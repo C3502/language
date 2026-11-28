@@ -172,6 +172,17 @@ jobs:
         with:
           tool: cargo-zigbuild
 
+      - name: Setup Android NDK
+        if: contains(matrix.target, 'android')
+        shell: bash
+        run: |
+          ndk_root="${ANDROID_NDK_LATEST_HOME:-}"
+          if [ -z "$ndk_root" ]; then
+            ndk_root="$(ls -d "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk/"* | sort -V | tail -1)"
+          fi
+          test -d "$ndk_root"
+          echo "ANDROID_NDK_LATEST_HOME=$ndk_root" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
