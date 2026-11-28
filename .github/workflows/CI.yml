@@ -139,7 +139,7 @@ jobs:
 
       - name: Build WASI binding
         if: ${{ matrix.wasm }}
-        run: pnpm exec vp run tsp-native#build:wasm
+        run: pnpm exec vp run tsp-native#build
 
       - name: Test native binding
         if: ${{ matrix.test && !matrix.wasm }}

@@ -13,11 +13,13 @@ const packageRoot = path.resolve(
 const repositoryRoot = path.resolve(packageRoot, '..', '..')
 const stagingDir = path.join(packageRoot, '.napi-native')
 const npmDir = path.join(packageRoot, 'npm')
-const napiBin = path.join(
+const napiCli = path.join(
   packageRoot,
   'node_modules',
-  '.bin',
-  process.platform === 'win32' ? 'napi.cmd' : 'napi',
+  '@napi-rs',
+  'cli',
+  'dist',
+  'cli.js',
 )
 const napiBuildArgs = process.argv.slice(2)
 
@@ -36,8 +38,9 @@ for (const file of fs.readdirSync(packageRoot)) {
 }
 
 const result = spawnSync(
-  napiBin,
+  process.execPath,
   [
+    napiCli,
     'build',
     ...napiBuildArgs,
     '--manifest-path',

@@ -307,8 +307,8 @@ const identifier: Identifier = quote {
     );
 
     assert_eq!(source_file.statements.len(), 5);
-    for index in 0..source_file.statements.len() {
-        let StatementKind::Variable(variable) = &source_file.statements[index].kind else {
+    for (index, statement) in source_file.statements.iter().enumerate() {
+        let StatementKind::Variable(variable) = &statement.kind else {
             panic!("expected a quote binding at index {index}");
         };
         assert!(matches!(
