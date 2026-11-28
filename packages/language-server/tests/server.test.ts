@@ -2149,6 +2149,301 @@ describe('tsp language server', () => {
     }
   }, 15_000)
 
+  it('offers std import quick fixes with minimal edits', async () => {
+    const text = [
+      'import { TypeNode } from "std/ast"',
+      'import type { setTimeout } from "std/async"',
+      'import { Arra } from "std/collections"',
+      'const marker = 1',
+      '',
+    ].join('\n')
+    const importTypeRange = rangeOf(text, 'type')
+    importTypeRange.end.character += 1
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/codeAction', {
+        textDocument: { uri: URI },
+        range: {
+          start: { line: 0, character: 0 },
+          end: { line: 4, character: 0 },
+        },
+        context: {
+          diagnostics: [
+            {
+              range: rangeOf(text, 'TypeNode'),
+              severity: 1,
+              source: 'tsp',
+              code: 'std-type-only-import',
+              message: 'type-only export',
+            },
+            {
+              range: rangeOf(text, 'setTimeout'),
+              severity: 1,
+              source: 'tsp',
+              code: 'std-value-only-type-import',
+              message: 'value-only export',
+            },
+            {
+              range: rangeOf(text, 'Arra'),
+              severity: 1,
+              source: 'tsp',
+              code: 'unknown-std-export',
+              message: 'unknown export',
+            },
+          ],
+        },
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const initialize = output.find(message => message.id === 1)
+    expect(
+      initialize?.result?.capabilities?.codeActionProvider,
+    ).toEqual({ codeActionKinds: [expect.any(String)] })
+
+    const actions = output.find(message => message.id === 2)?.result ?? []
+    expect(actions).toHaveLength(3)
+    expect(actions[0]?.title).toBe('Add `type` to import')
+    expect(
+      actions[0]?.edit?.changes?.[URI]?.[0],
+    ).toEqual({
+      range: {
+        start: positionOf(text, 'TypeNode'),
+        end: positionOf(text, 'TypeNode'),
+      },
+      newText: 'type ',
+    })
+    expect(actions[1]?.title).toBe('Remove `type` from import')
+    expect(
+      actions[1]?.edit?.changes?.[URI]?.[0],
+    ).toEqual({
+      range: importTypeRange,
+      newText: '',
+    })
+    expect(actions[2]?.title).toBe('Replace with `Array`')
+    expect(
+      actions[2]?.edit?.changes?.[URI]?.[0],
+    ).toEqual({
+      range: rangeOf(text, 'Arra'),
+      newText: 'Array',
+    })
+  }, 15_000)
+
+  it('links and defines literal dynamic imports without opening targets', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-dynamic-'))
+    const modulePath = path.join(directory, 'module.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const mainUri = url.pathToFileURL(mainPath).href
+    const moduleUri = url.pathToFileURL(modulePath).href
+    const text = [
+      'const loaded = import("./module")',
+      'type Loaded = typeof import("./module")',
+      'const missing = import("./missing")',
+      'const invalid = import(name)',
+      '',
+    ].join('\n')
+    fs.writeFileSync(modulePath, 'export const value = 1\n')
+    fs.writeFileSync(mainPath, text)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        notification('textDocument/didOpen', {
+          textDocument: {
+            uri: mainUri,
+            version: 1,
+            languageId: 'tsp',
+            text,
+          },
+        }),
+        request(2, 'textDocument/documentLink', {
+          textDocument: { uri: mainUri },
+        }),
+        request(3, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(text, './module'),
+        }),
+        request(4, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(text, './module', 1),
+        }),
+        request(5, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const links = output.find(message => message.id === 2)?.result ?? []
+      expect(links).toHaveLength(3)
+      expect(links.map((link: any) => link.target)).toEqual([
+        moduleUri,
+        moduleUri,
+        undefined,
+      ])
+      expect(links[0]?.tooltip).toBe('Dynamic module reference')
+      expect(links[1]?.tooltip).toBe('Type-only module reference')
+      expect(links[2]?.tooltip).toBe('Dynamic module reference')
+      expect(links.map((link: any) => link.range.start)).toEqual([
+        positionOf(text, './module'),
+        positionOf(text, './module', 1),
+        positionOf(text, './missing'),
+      ])
+
+      for (const id of [3, 4]) {
+        const definition = output.find(message => message.id === id)?.result
+        expect(definition?.uri).toBe(moduleUri)
+        expect(definition?.range?.start).toEqual({
+          line: 0,
+          character: 0,
+        })
+      }
+
+      const diagnostics = output
+        .filter(message =>
+          message.method === 'textDocument/publishDiagnostics'
+          && message.params?.uri === mainUri,
+        )
+        .flatMap(message => message.params?.diagnostics ?? [])
+      expect(
+        diagnostics.some(
+          (diagnostic: any) => diagnostic.code === 'module-not-found',
+        ),
+      ).toBe(true)
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('rechecks project diagnostics after watched files change', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-watch-'))
+    const modulePath = path.join(directory, 'module.tsp')
+    const moduleUri = url.pathToFileURL(modulePath).href
+    const mainPath = path.join(directory, 'main.tsp')
+    const mainUri = url.pathToFileURL(mainPath).href
+    const text = [
+      'import { value } from "./module"',
+      'const result: Number = value',
+      '',
+    ].join('\n')
+    fs.writeFileSync(mainPath, text)
+
+    try {
+      const output = await runSessionPhases([
+        {
+          messages: [
+            request(1, 'initialize', {
+              processId: null,
+              rootUri: url.pathToFileURL(directory).href,
+              capabilities: {},
+              workspaceFolders: [{
+                uri: url.pathToFileURL(directory).href,
+                name: 'fixture',
+              }],
+            }),
+            notification('initialized', {}),
+            notification('textDocument/didOpen', {
+              textDocument: {
+                uri: mainUri,
+                version: 1,
+                languageId: 'tsp',
+                text,
+              },
+            }),
+            request(2, 'textDocument/documentLink', {
+              textDocument: { uri: mainUri },
+            }),
+          ],
+          after() {
+            fs.writeFileSync(
+              modulePath,
+              'export const value: Number = 1\n',
+            )
+          },
+        },
+        {
+          messages: [
+            notification('workspace/didChangeWatchedFiles', {
+              changes: [{ uri: moduleUri, type: 1 }],
+            }),
+            request(3, 'textDocument/documentLink', {
+              textDocument: { uri: mainUri },
+            }),
+          ],
+          after() {
+            fs.writeFileSync(modulePath, 'export const value = ;\n')
+          },
+        },
+        {
+          messages: [
+            notification('workspace/didChangeWatchedFiles', {
+              changes: [{ uri: moduleUri, type: 2 }],
+            }),
+            request(4, 'textDocument/documentLink', {
+              textDocument: { uri: mainUri },
+            }),
+          ],
+          after() {
+            fs.rmSync(modulePath)
+          },
+        },
+        {
+          messages: [
+            notification('workspace/didChangeWatchedFiles', {
+              changes: [{ uri: moduleUri, type: 3 }],
+            }),
+            request(5, 'textDocument/documentLink', {
+              textDocument: { uri: mainUri },
+            }),
+          ],
+        },
+        {
+          messages: [
+            request(6, 'shutdown'),
+            notification('exit', {}),
+          ],
+        },
+      ])
+
+      const published = output
+        .filter(message =>
+          message.method === 'textDocument/publishDiagnostics'
+          && message.params?.uri === mainUri,
+        )
+        .map(message =>
+          (message.params?.diagnostics ?? []).map(
+            (diagnostic: any) => diagnostic.code,
+          ),
+        )
+      expect(published[0]).toContain('module-not-found')
+      expect(published[1]).toEqual([])
+      expect(published[2]?.length).toBeGreaterThan(0)
+      expect(published.at(-1)).toContain('module-not-found')
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
   it('provides signature help for unfinished calls', async () => {
     const text = [
       'function greet(name: String, times?: Number): void {}',

@@ -16,6 +16,12 @@ let restarting = false
 let languageServerState: LanguageServerState = 'stopped'
 let languageServerError: string | undefined
 
+const WATCHED_FILE_PATTERNS = [
+  '**/*.tsp',
+  '**/tspconfig.json',
+  '**/tspconfig.jsonc',
+] as const
+
 export type LanguageServerState = 'stopped' | 'starting' | 'running' | 'failed'
 
 export interface TspExtensionApi {
@@ -43,6 +49,7 @@ export async function activate(
   context.subscriptions.push(
     outputChannel,
     statusBarItem,
+    ...watchProjectFiles(),
     vscode.commands.registerCommand('tsp.restartServer', () =>
       restartServer(context)),
     vscode.commands.registerCommand('tsp.showServerOutput', () =>
@@ -65,6 +72,40 @@ export async function activate(
       ...(languageServerError ? { error: languageServerError } : {}),
     }),
   }
+}
+
+function watchProjectFiles(): vscode.Disposable[] {
+  return WATCHED_FILE_PATTERNS.map((pattern) => {
+    const watcher = vscode.workspace.createFileSystemWatcher(pattern)
+    watcher.onDidCreate(uri =>
+      notifyWatchedFile(uri, vscode.FileChangeType.Created))
+    watcher.onDidChange(uri =>
+      notifyWatchedFile(uri, vscode.FileChangeType.Changed))
+    watcher.onDidDelete(uri =>
+      notifyWatchedFile(uri, vscode.FileChangeType.Deleted))
+    return watcher
+  })
+}
+
+function notifyWatchedFile(
+  uri: vscode.Uri,
+  type: vscode.FileChangeType,
+): void {
+  const client = activeClient
+  if (!client || languageServerState !== 'running') {
+    return
+  }
+  void client.sendNotification(
+    'workspace/didChangeWatchedFiles',
+    {
+      changes: [{
+        uri: uri.toString(),
+        type,
+      }],
+    },
+  ).catch((error: unknown) => {
+    log(`Failed to forward watched file ${uri.fsPath}: ${formatError(error)}`)
+  })
 }
 
 export async function deactivate(): Promise<void> {

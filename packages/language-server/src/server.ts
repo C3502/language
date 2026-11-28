@@ -10,6 +10,7 @@ import type {
   Word,
 } from 'tsp-native'
 import type {
+  CodeAction,
   CompletionItem,
   CompletionItemKind,
   DocumentLink,
@@ -18,6 +19,7 @@ import type {
   InitializeResult,
   InlayHint,
   Location,
+  Diagnostic as LspDiagnostic,
   FoldingRange as LspFoldingRange,
   Position,
   Range,
@@ -35,6 +37,7 @@ import process from 'node:process'
 import url from 'node:url'
 import { TextDocument } from 'vscode-languageserver-textdocument'
 import {
+  CodeActionKind,
   createConnection,
   MarkupKind,
   PositionEncodingKind,
@@ -68,6 +71,7 @@ import {
   wordPrefixStart,
 } from './analysis'
 import { loadBinding } from './binding'
+import { moduleReferencesForAnalysis } from './module-references'
 import {
   stdEnumMemberHoverMarkdown,
   stdExport,
@@ -185,6 +189,9 @@ export function startServer(): void {
           documentLinkProvider: {
             resolveProvider: false,
           },
+          codeActionProvider: {
+            codeActionKinds: [CodeActionKind.QuickFix],
+          },
           completionProvider: {
             triggerCharacters: ['.', '?'],
           },
@@ -254,6 +261,15 @@ export function startServer(): void {
     for (const openDocument of documents.all()) {
       publishDocumentDiagnostics(openDocument)
     }
+  })
+
+  connection.onDidChangeWatchedFiles(() => {
+    externalDocuments.clear()
+    symbols.clearOccurrenceCache()
+    for (const openDocument of documents.all()) {
+      analyzeDocument(openDocument)
+    }
+    publishAllDiagnostics()
   })
 
   connection.onHover((params): Hover | null => {
@@ -398,6 +414,25 @@ export function startServer(): void {
       return null
     }
     const offset = document.offsetAt(params.position)
+    const moduleContext = moduleSpecifierContextAt(
+      document.getText(),
+      offset,
+    )
+    if (moduleContext) {
+      const target = symbols.resolveModuleUri(
+        document.uri,
+        moduleContext.specifier,
+      )
+      return target
+        ? {
+            uri: target,
+            range: {
+              start: { line: 0, character: 0 },
+              end: { line: 0, character: 0 },
+            },
+          }
+        : null
+    }
     const crossFile = symbols.definitionAt(
       { document, analysis },
       offset,
@@ -577,7 +612,10 @@ export function startServer(): void {
     if (!document || !analysis) {
       return null
     }
-    return analysis.moduleReferences.map((reference) => {
+    return moduleReferencesForAnalysis(
+      analysis,
+      document.getText(),
+    ).map((reference) => {
       const link: DocumentLink = {
         range: spanRange(document, reference.span),
       }
@@ -591,8 +629,24 @@ export function startServer(): void {
       if (reference.isTypeOnly) {
         link.tooltip = 'Type-only module reference'
       }
+      else if (reference.isDynamic) {
+        link.tooltip = 'Dynamic module reference'
+      }
       return link
     })
+  })
+
+  connection.onCodeAction((params): CodeAction[] | null => {
+    const document = documents.get(params.textDocument.uri)
+    const analysis = analyses.get(params.textDocument.uri)
+    if (!document || !analysis) {
+      return null
+    }
+    return stdImportCodeActions(
+      document,
+      analysis,
+      params.context.diagnostics,
+    )
   })
 
   connection.onCompletion((params) => {
@@ -873,10 +927,10 @@ export function startServer(): void {
   }
 
   function refreshProjectDiagnostics(): void {
-    const sources = collectProjectSources()
+    const collection = collectProjectSources()
     const result = binding.checkProject(
       JSON.stringify(
-        sources.map(source => ({
+        collection.sources.map(source => ({
           path: source.path,
           source: source.source,
         })),
@@ -885,8 +939,9 @@ export function startServer(): void {
       compilationTarget.architecture,
       compilationTarget.evaluation,
     )
+    const diagnostics = [...result, ...collection.diagnostics]
     const byPath = new Map<string, ProjectDiagnostic[]>()
-    for (const diagnostic of result) {
+    for (const diagnostic of diagnostics) {
       const key = normalizeProjectPath(diagnostic.path)
       const fileDiagnostics = byPath.get(key) ?? []
       fileDiagnostics.push(diagnostic)
@@ -905,11 +960,14 @@ export function startServer(): void {
     }
   }
 
-  function collectProjectSources(): Array<{
-    path: string
-    source: string
-    uri: string
-  }> {
+  function collectProjectSources(): {
+    sources: Array<{
+      path: string
+      source: string
+      uri: string
+    }>
+    diagnostics: ProjectDiagnostic[]
+  } {
     const sources = new Map<string, {
       path: string
       source: string
@@ -925,6 +983,8 @@ export function startServer(): void {
       source: string
       uri: string
     }> = []
+    const diagnostics: ProjectDiagnostic[] = []
+    const diagnosedMissing = new Set<string>()
 
     for (const document of documents.all()) {
       const path = fileUriPath(document.uri)
@@ -950,26 +1010,34 @@ export function startServer(): void {
       sources.set(currentPath, current)
       const analysis = documentAnalyses.get(current.uri)
         ?? analyzeSource(current.source)
-      for (const reference of analysis.moduleReferences) {
-        for (const candidate of relativeModuleCandidates(
+      for (const reference of moduleReferencesForAnalysis(
+        analysis,
+        current.source,
+      )) {
+        const candidates = relativeModuleCandidates(
           current.uri,
           reference.source,
-        )) {
+        )
+        let found = false
+        for (const candidate of candidates) {
           const candidatePath = fileUriPath(candidate)
           if (!candidatePath) {
             continue
           }
           const candidateKey = normalizeProjectPath(candidatePath)
           if (visited.has(candidateKey) || sources.has(candidateKey)) {
+            found = true
             continue
           }
           const open = openByPath.get(candidateKey)
           if (open) {
+            found = true
             pending.push(open)
             continue
           }
           try {
             if (fs.statSync(candidatePath).isFile()) {
+              found = true
               pending.push({
                 path: candidatePath,
                 source: fs.readFileSync(candidatePath, 'utf8'),
@@ -981,10 +1049,32 @@ export function startServer(): void {
             // A missing dependency is diagnosed by checkProject.
           }
         }
+        if (
+          reference.isDynamic
+          && !found
+          && candidates.length > 0
+          && !diagnosedMissing.has(
+            `${current.path}:${reference.span.start}:${reference.span.end}`,
+          )
+        ) {
+          diagnosedMissing.add(
+            `${current.path}:${reference.span.start}:${reference.span.end}`,
+          )
+          diagnostics.push({
+            path: current.path,
+            message: `cannot resolve module \`${reference.source}\` from \`${current.path}\``,
+            span: reference.span,
+            code: 'module-not-found',
+            phase: 'project',
+          })
+        }
       }
     }
 
-    return [...sources.values()]
+    return {
+      sources: [...sources.values()],
+      diagnostics,
+    }
   }
 
   function analyzeForCompletion(
@@ -4301,6 +4391,344 @@ function lspDiagnostic(
       phase: diagnostic.phase,
     },
   }
+}
+
+interface ImportSpecifierRange {
+  typeStart?: number
+  typeEnd?: number
+  importedStart: number
+  importedEnd: number
+}
+
+function stdImportCodeActions(
+  document: TextDocument,
+  analysis: AnalyzeResult,
+  diagnostics: LspDiagnostic[],
+): CodeAction[] {
+  const source = document.getText()
+  const actions: CodeAction[] = []
+  for (const diagnostic of diagnostics) {
+    const code = typeof diagnostic.code === 'string'
+      ? diagnostic.code
+      : undefined
+    if (
+      code !== 'std-type-only-import'
+      && code !== 'std-value-only-type-import'
+      && code !== 'unknown-std-export'
+    ) {
+      continue
+    }
+    const start = document.offsetAt(diagnostic.range.start)
+    const end = document.offsetAt(diagnostic.range.end)
+    const declaration = analysis.declarations.find(
+      candidate =>
+        candidate.importSource !== null
+        && candidate.fullSpan.start <= start
+        && end <= candidate.fullSpan.end,
+    )
+    if (!declaration?.importSource) {
+      continue
+    }
+    const specifier = declaration.importKind === 'named'
+      ? importSpecifierAt(
+          source,
+          analysis,
+          declaration,
+          start,
+          end,
+        )
+      : undefined
+    const action = code === 'std-type-only-import'
+      ? typeOnlyImportAction(
+          document,
+          diagnostic,
+          specifier,
+        )
+      : code === 'std-value-only-type-import'
+        ? valueImportAction(
+            document,
+            diagnostic,
+            declaration,
+            source,
+            specifier,
+          )
+        : unknownStdExportAction(
+            document,
+            diagnostic,
+            declaration,
+            source,
+            specifier,
+          )
+    if (action) {
+      actions.push(action)
+    }
+  }
+  return actions
+}
+
+function typeOnlyImportAction(
+  document: TextDocument,
+  diagnostic: LspDiagnostic,
+  specifier: ImportSpecifierRange | undefined,
+): CodeAction | undefined {
+  if (!specifier || specifier.typeStart !== undefined) {
+    return undefined
+  }
+  return {
+    title: 'Add `type` to import',
+    kind: CodeActionKind.QuickFix,
+    diagnostics: [diagnostic],
+    isPreferred: true,
+    edit: {
+      changes: {
+        [document.uri]: [
+          TextEdit.insert(
+            document.positionAt(specifier.importedStart),
+            'type ',
+          ),
+        ],
+      },
+    },
+  }
+}
+
+function valueImportAction(
+  document: TextDocument,
+  diagnostic: LspDiagnostic,
+  declaration: Declaration,
+  source: string,
+  specifier: ImportSpecifierRange | undefined,
+): CodeAction | undefined {
+  let typeStart = specifier?.typeStart
+  let typeEnd = specifier?.typeEnd
+  if (typeStart === undefined || typeEnd === undefined) {
+    const braces = source.indexOf('{', declaration.fullSpan.start)
+    const boundary = braces < 0 || braces > declaration.fullSpan.end
+      ? declaration.fullSpan.end
+      : braces
+    const typeWord = analysisTypeWord(
+      source,
+      declaration,
+      boundary,
+    )
+    typeStart = typeWord?.start
+    typeEnd = typeWord?.end
+  }
+  if (typeStart === undefined || typeEnd === undefined) {
+    return undefined
+  }
+  const removeEnd = skipHorizontalWhitespace(source, typeEnd)
+  return {
+    title: 'Remove `type` from import',
+    kind: CodeActionKind.QuickFix,
+    diagnostics: [diagnostic],
+    isPreferred: true,
+    edit: {
+      changes: {
+        [document.uri]: [
+          TextEdit.replace(
+            {
+              start: document.positionAt(typeStart),
+              end: document.positionAt(removeEnd),
+            },
+            '',
+          ),
+        ],
+      },
+    },
+  }
+}
+
+function unknownStdExportAction(
+  document: TextDocument,
+  diagnostic: LspDiagnostic,
+  declaration: Declaration,
+  source: string,
+  specifier: ImportSpecifierRange | undefined,
+): CodeAction | undefined {
+  if (!specifier || !declaration.importSource) {
+    return undefined
+  }
+  const imported = source.slice(
+    specifier.importedStart,
+    specifier.importedEnd,
+  )
+  const suggestion = uniqueStdExportSuggestion(
+    declaration.importSource,
+    imported,
+  )
+  if (!suggestion) {
+    return undefined
+  }
+  return {
+    title: `Replace with \`${suggestion}\``,
+    kind: CodeActionKind.QuickFix,
+    diagnostics: [diagnostic],
+    isPreferred: true,
+    edit: {
+      changes: {
+        [document.uri]: [
+          TextEdit.replace(
+            {
+              start: document.positionAt(specifier.importedStart),
+              end: document.positionAt(specifier.importedEnd),
+            },
+            suggestion,
+          ),
+        ],
+      },
+    },
+  }
+}
+
+function importSpecifierAt(
+  source: string,
+  analysis: AnalyzeResult,
+  declaration: Declaration,
+  diagnosticStart: number,
+  diagnosticEnd: number,
+): ImportSpecifierRange | undefined {
+  const braces = namedImportBounds(source, declaration)
+  if (!braces) {
+    return undefined
+  }
+  let segmentStart = braces.start
+  for (let cursor = braces.start; cursor <= braces.end; cursor += 1) {
+    if (cursor < braces.end && source[cursor] !== ',') {
+      continue
+    }
+    const segmentEnd = cursor
+    if (
+      segmentStart <= diagnosticStart
+      && diagnosticEnd <= segmentEnd
+    ) {
+      return importSpecifierRange(
+        source,
+        analysis,
+        segmentStart,
+        segmentEnd,
+      )
+    }
+    segmentStart = cursor + 1
+  }
+  return undefined
+}
+
+function namedImportBounds(
+  source: string,
+  declaration: Declaration,
+): { start: number, end: number } | undefined {
+  const open = source.indexOf('{', declaration.fullSpan.start)
+  if (open < 0 || open >= declaration.fullSpan.end) {
+    return undefined
+  }
+  const close = source.indexOf('}', open + 1)
+  if (close < 0 || close > declaration.fullSpan.end) {
+    return undefined
+  }
+  return { start: open + 1, end: close }
+}
+
+function importSpecifierRange(
+  source: string,
+  analysis: AnalyzeResult,
+  rawStart: number,
+  rawEnd: number,
+): ImportSpecifierRange | undefined {
+  const start = skipHorizontalWhitespace(source, rawStart)
+  let end = rawEnd
+  while (end > start && /[ \t]/u.test(source[end - 1]!)) {
+    end -= 1
+  }
+  const words = analysis.words.filter(
+    word => start <= word.span.start && word.span.end <= end,
+  )
+  const typeWord = words.find(word => word.text === 'type')
+  const names = words.filter(
+    word => word.text !== 'type' && word.text !== 'as',
+  )
+  const imported = names[0]
+  if (!imported) {
+    return undefined
+  }
+  return {
+    typeStart: typeWord?.span.start,
+    typeEnd: typeWord?.span.end,
+    importedStart: imported.span.start,
+    importedEnd: imported.span.end,
+  }
+}
+
+function analysisTypeWord(
+  source: string,
+  declaration: Declaration,
+  boundary: number,
+): { start: number, end: number } | undefined {
+  const importWord = /\bimport\b/u.exec(
+    source.slice(declaration.fullSpan.start, boundary),
+  )
+  if (!importWord) {
+    return undefined
+  }
+  const importEnd = declaration.fullSpan.start + importWord.index
+    + importWord[0].length
+  const match = /\btype\b/u.exec(
+    source.slice(importEnd, boundary),
+  )
+  return match
+    ? {
+        start: importEnd + match.index,
+        end: importEnd + match.index + match[0].length,
+      }
+    : undefined
+}
+
+function skipHorizontalWhitespace(source: string, start: number): number {
+  let cursor = start
+  while (cursor < source.length && /[ \t]/u.test(source[cursor]!)) {
+    cursor += 1
+  }
+  return cursor
+}
+
+function uniqueStdExportSuggestion(
+  moduleSpecifier: string,
+  imported: string,
+): string | undefined {
+  const module = stdModule(moduleSpecifier)
+  if (!module) {
+    return undefined
+  }
+  const normalized = imported.toLowerCase()
+  const threshold = Math.max(2, Math.floor(imported.length / 3))
+  const candidates = module.exports
+    .map(candidate => ({
+      name: candidate.name,
+      distance: levenshtein(
+        normalized,
+        candidate.name.toLowerCase(),
+      ),
+    }))
+    .filter(candidate => candidate.distance <= threshold)
+  return candidates.length === 1 ? candidates[0]!.name : undefined
+}
+
+function levenshtein(left: string, right: string): number {
+  let previous = Array.from({ length: right.length + 1 }, (_, index) => index)
+  for (let leftIndex = 1; leftIndex <= left.length; leftIndex += 1) {
+    const current = [leftIndex]
+    for (let rightIndex = 1; rightIndex <= right.length; rightIndex += 1) {
+      const substitution = previous[rightIndex - 1]!
+        + (left[leftIndex - 1] === right[rightIndex - 1] ? 0 : 1)
+      current[rightIndex] = Math.min(
+        previous[rightIndex]! + 1,
+        current[rightIndex - 1]! + 1,
+        substitution,
+      )
+    }
+    previous = current
+  }
+  return previous[right.length]!
 }
 
 function semanticTokens(

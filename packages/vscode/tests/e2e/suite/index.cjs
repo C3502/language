@@ -70,6 +70,40 @@ async function run() {
     `Completion for "titl" did not include "title"; received: ${labels.join(', ')}`,
   )
   log('completion received: title')
+
+  const quickFixUri = vscode.Uri.joinPath(workspaceFolder.uri, 'quickfix.tsp')
+  const quickFixDocument = await withTimeout(
+    vscode.workspace.openTextDocument(quickFixUri),
+    'opening the quick fix fixture',
+  )
+  await vscode.window.showTextDocument(quickFixDocument)
+  const quickFixDiagnostic = await waitFor(
+    () => vscode.languages.getDiagnostics(quickFixUri),
+    diagnostic =>
+      diagnostic.source === 'tsp'
+      && String(diagnostic.code) === 'std-type-only-import',
+    'TSP std-type-only-import diagnostic',
+  )
+  const codeActions = await withTimeout(
+    vscode.commands.executeCommand(
+      'vscode.executeCodeActionProvider',
+      quickFixUri,
+      quickFixDiagnostic.range,
+      vscode.CodeActionKind.QuickFix.value,
+    ),
+    'querying TSP quick fixes',
+  )
+  const quickFix = codeActions.find(action =>
+    action.title === 'Add `type` to import',
+  )
+  assert.ok(
+    quickFix,
+    `Expected an Add \`type\` quick fix; received: ${
+      codeActions.map(action => action.title).join(', ')
+    }`,
+  )
+  assert.ok(quickFix.edit, 'Quick fix did not include a WorkspaceEdit.')
+  log('quick fix received: Add `type` to import')
 }
 
 function withTimeout(promise, description) {
