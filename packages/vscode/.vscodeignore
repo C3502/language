@@ -1,0 +1,16 @@
+.vscode/**
+src/**
+scripts/**
+tests/**
+node_modules/**
+vite.config.ts
+tsconfig.json
+pnpm-lock.yaml
+*.vsix
+dist/**/*.map
+server/**/*.map
+server/**/*.d.cts
+server/**/*.d.ts
+server/native/tsconfig.json
+server/native/browser.js
+server/native/node_modules/**/*.debug.wasm

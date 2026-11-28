@@ -1,0 +1,179 @@
+use tsp::ast::*;
+use tsp::parse;
+
+fn parse_ok(source: &str) -> SourceFile {
+    parse(source).unwrap_or_else(|diagnostics| {
+        panic!(
+            "expected source to parse, diagnostics: {}",
+            diagnostics
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })
+}
+
+#[test]
+fn parses_all_confirmed_interface_forms() {
+    let source_file = parse_ok(
+        r#"
+interface Callback {
+  (a: Number): String
+}
+
+interface Callable<P, R> {
+  (...args: P): R
+}
+
+interface Constructor<T, P extends unknown[] = []> {
+  new (...args: P): T
+  create(): this
+}
+
+interface BoxConstructor {
+  new <T>(value: T): Box<T>
+}
+
+interface Identity<T> {
+  return T
+}
+
+interface Awaited<T> {
+  return match (T) {
+    Promise<infer V, infer E> => Awaited<V>,
+    _ => T,
+  }
+}
+
+@Transparent
+export interface Intersection<A, B> extends A, B {}
+"#,
+    );
+
+    let StatementKind::Interface(callback) = &source_file.statements[0].kind else {
+        panic!("expected a callable interface");
+    };
+    assert!(matches!(
+        callback.members[0].kind,
+        InterfaceMemberKind::CallSignature(_)
+    ));
+
+    let StatementKind::Interface(interface) = &source_file.statements[2].kind else {
+        panic!("expected a constructor interface");
+    };
+    assert!(matches!(
+        interface.members[0].kind,
+        InterfaceMemberKind::ConstructSignature(_)
+    ));
+    assert!(matches!(
+        interface.members[1].kind,
+        InterfaceMemberKind::Method(_)
+    ));
+
+    let StatementKind::Interface(identity) = &source_file.statements[4].kind else {
+        panic!("expected a type-calculation interface");
+    };
+    assert!(matches!(
+        identity.members[0].kind,
+        InterfaceMemberKind::Return(_)
+    ));
+
+    let StatementKind::Interface(awaited) = &source_file.statements[5].kind else {
+        panic!("expected a type-calculation interface");
+    };
+    let InterfaceMemberKind::Return(return_type) = &awaited.members[0].kind else {
+        panic!("expected a type return");
+    };
+    assert!(matches!(return_type.type_node.kind, TypeNodeKind::Match(_)));
+
+    let StatementKind::Export(export) = &source_file.statements[6].kind else {
+        panic!("expected an exported transparent interface");
+    };
+    let ExportKind::Declaration(declaration) = &export.kind else {
+        panic!("expected an exported declaration");
+    };
+    let StatementKind::Interface(intersection) = &declaration.kind else {
+        panic!("expected a transparent interface");
+    };
+    assert_eq!(intersection.annotations.len(), 1);
+    assert_eq!(
+        intersection.annotations[0].name.segments[0].name,
+        "Transparent"
+    );
+    assert_eq!(intersection.extends.len(), 2);
+}
+
+#[test]
+fn parses_interface_members_accessors_and_defaults() {
+    let source_file = parse_ok(
+        r#"
+interface Equatable<Operand> {
+  readonly value?: Operand
+
+  equals(operand: Operand): Boolean
+
+  notEquals(operand: Operand): Boolean {
+    return !this.equals(operand)
+  }
+
+  get current(): Operand
+  set current(value: Operand)
+
+  optionalMethod?(): void
+
+  @Throws(CompareError)
+  callback(@Inject value: Operand): void
+}
+"#,
+    );
+
+    let StatementKind::Interface(interface) = &source_file.statements[0].kind else {
+        panic!("expected an interface");
+    };
+    assert_eq!(interface.members.len(), 7);
+
+    let InterfaceMemberKind::Field(field) = &interface.members[0].kind else {
+        panic!("expected a readonly optional field");
+    };
+    assert!(field.optional);
+    assert!(field.modifiers.is_readonly);
+
+    let InterfaceMemberKind::Method(default_method) = &interface.members[2].kind else {
+        panic!("expected a default method");
+    };
+    assert!(default_method.body.is_some());
+
+    assert!(matches!(
+        interface.members[3].kind,
+        InterfaceMemberKind::Getter(_)
+    ));
+    assert!(matches!(
+        interface.members[4].kind,
+        InterfaceMemberKind::Setter(_)
+    ));
+
+    let InterfaceMemberKind::Method(callback) = &interface.members[6].kind else {
+        panic!("expected an annotated method");
+    };
+    assert_eq!(interface.members[6].annotations.len(), 1);
+    assert_eq!(callback.parameters[0].annotations.len(), 1);
+}
+
+#[test]
+fn parses_interface_generics_constraints_and_multiple_extends() {
+    let source_file = parse_ok(
+        r#"
+interface Combined<A, B, C extends Awaitable<A, Error> = Awaitable<A>> extends A, B {
+  value: C
+}
+"#,
+    );
+
+    let StatementKind::Interface(interface) = &source_file.statements[0].kind else {
+        panic!("expected an interface");
+    };
+    assert_eq!(interface.type_parameters.len(), 3);
+    assert!(interface.type_parameters[2].default.is_some());
+    assert_eq!(interface.extends.len(), 2);
+}

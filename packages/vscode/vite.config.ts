@@ -1,0 +1,43 @@
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  pack: {
+    entry: {
+      extension: 'src/extension.ts',
+    },
+    format: ['cjs'],
+    platform: 'node',
+    outDir: 'dist',
+    clean: true,
+    sourcemap: true,
+    dts: false,
+    deps: {
+      neverBundle: ['vscode'],
+      onlyBundle: false,
+    },
+  },
+  run: {
+    tasks: {
+      'build': 'vp pack',
+      'watch': 'vp pack --watch',
+      'check': 'tsc --noEmit',
+      'test': 'node tests/grammar/run.mjs',
+      'bundle': {
+        command: 'node scripts/bundle-server.mjs',
+        dependsOn: ['tsp-native#build', 'tsp-language-server#build'],
+      },
+      'package': {
+        command: 'node scripts/package-vsix.mjs',
+        dependsOn: [
+          'tsp-native#build',
+          'build',
+          'tsp-language-server#build',
+        ],
+      },
+      'package:platform': {
+        command: 'node scripts/package-vsix.mjs',
+        dependsOn: ['build', 'tsp-language-server#build'],
+      },
+    },
+  },
+})

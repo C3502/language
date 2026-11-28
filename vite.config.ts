@@ -1,0 +1,40 @@
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  defaultPackage: './packages/vscode',
+  run: {
+    cache: true,
+    tasks: {
+      'build': 'vp run --filter \'./packages/*\' build',
+      'test': [
+        'vp run --filter \'./packages/*\' test',
+        'vp run tsp-native#test:wasi',
+      ],
+      'check': [
+        'vp run rust:fmt:check',
+        'vp run rust:clippy',
+        'vp run rust:test',
+        'vp run lint',
+        'vp run typecheck',
+        'vp run test',
+      ],
+      'lint': 'eslint .',
+      'lint:fix': 'eslint . --fix',
+      'format': ['eslint . --fix', 'cargo fmt --all'],
+      'format:check': ['eslint .', 'cargo fmt --all -- --check'],
+      'typecheck': 'vp run --filter \'./packages/*\' check',
+      'rust:fmt': 'cargo fmt --all',
+      'rust:fmt:check': 'cargo fmt --all -- --check',
+      'rust:build': 'cargo build --workspace --all-targets',
+      'rust:clippy': 'cargo clippy --workspace --all-targets -- -D warnings',
+      'rust:test': 'cargo test --workspace --all-targets --no-fail-fast',
+      'vscode:build': 'vp run tsp-vscode#build',
+      'vscode:check': 'vp run tsp-vscode#check',
+      'vscode:prepare': [
+        'vp run tsp-vscode#build',
+        'vp run tsp-vscode#bundle',
+      ],
+      'package': 'vp run tsp-vscode#package',
+    },
+  },
+})

@@ -1,0 +1,62 @@
+# TSP Language Support for VS Code
+
+为 `.tsp` 文件提供语法高亮、诊断、补全、悬停、定义、引用、重命名和符号大纲。
+扩展启动内置的 Node 语言服务器，后者通过 napi-rs 调用 Rust 解析器。
+
+## 架构
+
+- `packages/vscode` 负责 VS Code 集成和扩展生命周期。
+- `packages/language-server` 是 stdio LSP 服务，不包含另一套解析器。
+- `tsp-native` 是统一加载器；平台 `.node` 包和 WASI 包分别作为独立 npm
+  包放在扩展的 `server/native/node_modules` 下，原生包缺失或加载失败时回退
+  到 WASI。
+- `crates/tsp-core` 与 `crates/tsp-lsp` 仍是语法、名称解析和分析索引的唯一实现。
+
+## 开发
+
+从仓库根目录运行：
+
+```bash
+pnpm install
+pnpm exec vp run vscode:prepare
+```
+
+在 VS Code 中按 `F5` 启动 `Launch TSP Extension` 调试配置。该配置会先执行
+`TSP: Prepare Extension`，再以 `packages/vscode` 作为开发扩展目录启动宿主。
+
+语言服务器可执行文件可用 `TSP_LANGUAGE_SERVER_PATH` 或 `tsp.server.path`
+覆盖；不设置时使用扩展内的 `server/language-server/bin.cjs`。
+
+语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供。运行下面的任务会用
+`vscode-textmate` 和 Oniguruma 校验所有正则，并检查
+`tests/grammar/basic.test.tsp` 中的 scope 断言：
+
+```bash
+pnpm exec vp run tsp-vscode#test
+```
+
+## 打包
+
+```bash
+pnpm exec vp run tsp-vscode#package
+```
+
+产物为当前宿主平台的 `packages/vscode/tsp-vscode-<target>.vsix`，包含
+`dist/extension.cjs`、Node 语言服务器、`tsp-native` 根加载器、
+`tsp-native-<platform>` 原生包、`tsp-native-wasm32-wasi` 以及 WASI 运行时依赖。
+
+CI 会为每个平台生成带 `TargetPlatform` 的独立 VSIX。先准备目标平台的原生包和
+WASI 包，再执行：
+
+```bash
+pnpm exec vp run tsp-vscode#package:platform \
+  --platform tsp-native-darwin-arm64 \
+  --target darwin-arm64
+```
+
+目前覆盖 `darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64`、
+`win32-x64` 和 `win32-arm64`。输出文件名为
+`tsp-vscode-<target>.vsix`，每个包只携带对应原生绑定和 WASI 回退。
+
+GitHub Actions 的 `.github/workflows/CI.yml` 会并行构建全部原生/WASI 目标，
+测试绑定，再为上述六个平台分别打包并上传 VSIX artifact。

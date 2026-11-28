@@ -1,0 +1,21 @@
+[package]
+name = "tsp-lsp"
+
+version.workspace = true
+
+edition.workspace = true
+
+publish.workspace = true
+
+[lib]
+name = "tsp_lsp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tsp-lsp"
+path = "src/bin/tsp-lsp.rs"
+
+[dependencies]
+serde_json = "1.0"
+tsp = { package = "tsp-core", path = "../tsp-core" }
+unicode-ident = "1.0"

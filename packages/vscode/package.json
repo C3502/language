@@ -1,0 +1,108 @@
+{
+  "publisher": "naily",
+  "name": "tsp-vscode",
+  "displayName": "TSP Language Support",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TSP language support powered by the TypeScript language server and Rust parser.",
+  "keywords": [
+    "tsp",
+    "language-server",
+    "lsp"
+  ],
+  "categories": [
+    "Programming Languages",
+    "Linters"
+  ],
+  "main": "./dist/extension.cjs",
+  "engines": {
+    "vscode": "^1.95.0",
+    "node": ">=22"
+  },
+  "activationEvents": [
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "The TSP extension launches a language server process."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "tsp",
+        "aliases": [
+          "TSP",
+          "tsp"
+        ],
+        "extensions": [
+          ".tsp"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "tsp",
+        "scopeName": "source.tsp",
+        "path": "./syntaxes/tsp.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "tsp.restartServer",
+        "title": "TSP: Restart Language Server"
+      },
+      {
+        "command": "tsp.showServerOutput",
+        "title": "TSP: Show Language Server Output"
+      }
+    ],
+    "configuration": {
+      "title": "TSP",
+      "properties": {
+        "tsp.server.path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null,
+          "description": "Optional path to a Node language server entry or executable. When empty, the extension starts its bundled TypeScript language server."
+        },
+        "tsp.server.args": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Additional arguments passed to the TSP language server."
+        },
+        "tsp.trace.server": {
+          "type": "string",
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
+          "default": "off",
+          "description": "Trace communication between VS Code and the TSP language server."
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "tsp-language-server": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "1.95.0",
+    "@vscode/vsce": "^4.0.0",
+    "vscode-languageclient": "^12.0.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.3.2"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "name": "tsp-eslint-config",
+  "type": "module",
+  "version": "0.1.0",
+  "private": true,
+  "devDependencies": {
+    "@antfu/eslint-config": "^9.5.1",
+    "naily-eslint-config": "0.2.0",
+    "typescript": "npm:typescript@^6.0.3"
+  }
+}

@@ -1,0 +1,17 @@
+[package]
+name = "tsp-cli"
+
+version.workspace = true
+
+edition.workspace = true
+
+publish.workspace = true
+
+[[bin]]
+name = "tsp"
+path = "src/main.rs"
+
+[dependencies]
+clap = "=4.6.7"
+tsp = { package = "tsp-core", path = "../tsp-core" }
+tsp-lsp = { path = "../tsp-lsp" }

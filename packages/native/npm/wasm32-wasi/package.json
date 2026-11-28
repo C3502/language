@@ -1,0 +1,25 @@
+{
+  "name": "tsp-native-wasm32-wasi",
+  "version": "0.1.0",
+  "main": "tsp-native.wasi.cjs",
+  "files": [
+    "tsp-native.wasm32-wasi.wasm",
+    "tsp-native.wasi.cjs",
+    "tsp-native.wasi.d.cts",
+    "tsp-native.wasi-browser.js",
+    "wasi-worker.mjs",
+    "wasi-worker-browser.mjs"
+  ],
+  "description": "napi-rs bindings for the TSP parser and analysis engine.",
+  "engines": {
+    "node": ">=22.13.0 <23.0.0-0 || >=23.5.0"
+  },
+  "types": "tsp-native.wasi.d.cts",
+  "browser": "tsp-native.wasi-browser.js",
+  "type": "module",
+  "dependencies": {
+    "@napi-rs/wasm-runtime": "~1.2.7",
+    "@emnapi/core": "2.0.0-beta.3",
+    "@emnapi/runtime": "2.0.0-beta.3"
+  }
+}

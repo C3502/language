@@ -1,0 +1,22 @@
+minimumReleaseAgeExcludePrune: true
+minimumReleaseAgeExclude:
+  - vscode-languageserver@11.0.2
+  - vscode-languageclient@12.0.0
+
+trustPolicy: no-downgrade
+trustPolicyExclude:
+  # @types/node 22.x currently resolves undici-types 6.21.0, whose published
+  # tarball lacks provenance even though the package itself is maintained by Node.
+  - undici-types@6.21.0
+  # vite-plus pins this exact tsrs build; the tarball is signed and has provenance.
+  - tsrs@7.1.0-beta.tsrs4
+
+shellEmulator: true
+
+packages:
+  - 'packages/*'
+  - 'packages/native/npm/*'
+  - 'tools/*'
+
+allowBuilds:
+  '@vscode/vsce-sign': true

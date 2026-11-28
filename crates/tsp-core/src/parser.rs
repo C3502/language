@@ -1,0 +1,6711 @@
+use crate::ast::*;
+use crate::diagnostic::Diagnostic;
+use crate::lexer::{self, Keyword, Punctuation, Token, TokenKind};
+use crate::span::Span;
+use std::collections::{HashMap, HashSet};
+
+pub type ParseResult<T> = Result<T, Diagnostic>;
+
+pub fn parse(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
+    let tokens = lexer::tokenize(source)?;
+    let source_file = Parser::new(tokens, source.to_owned(), source.len())
+        .parse_source_file()
+        .map_err(|diagnostic| vec![diagnostic])?;
+    let diagnostics = crate::validation::validate(&source_file);
+    if diagnostics.is_empty() {
+        Ok(source_file)
+    } else {
+        Err(diagnostics)
+    }
+}
+
+struct Parser {
+    tokens: Vec<Token>,
+    source: String,
+    index: usize,
+    source_length: usize,
+    suppress_in_operator: bool,
+    suppress_trailing_closure: bool,
+    stop_postfix_at_line_break: bool,
+    macro_type_parameters: HashMap<String, Vec<bool>>,
+    local_macro_or_annotation_names: HashSet<String>,
+}
+
+impl Parser {
+    fn new(tokens: Vec<Token>, source: String, source_length: usize) -> Self {
+        let (macro_type_parameters, local_macro_or_annotation_names) =
+            scan_local_annotation_signatures(&tokens);
+        Self {
+            tokens,
+            source,
+            index: 0,
+            source_length,
+            suppress_in_operator: false,
+            suppress_trailing_closure: false,
+            stop_postfix_at_line_break: false,
+            macro_type_parameters,
+            local_macro_or_annotation_names,
+        }
+    }
+
+    fn parse_source_file(mut self) -> ParseResult<SourceFile> {
+        let mut statements = Vec::new();
+        while !self.at_eof() {
+            statements.push(self.parse_statement()?);
+        }
+
+        Ok(SourceFile {
+            span: Span::new(0, self.source_length),
+            statements,
+        })
+    }
+
+    fn parse_statement(&mut self) -> ParseResult<Statement> {
+        let token = self.current().clone();
+
+        match token.kind {
+            TokenKind::Punctuation(Punctuation::At) => self.parse_annotated_statement(),
+            TokenKind::Keyword(Keyword::Import)
+                if self.peek(1).kind == TokenKind::Punctuation(Punctuation::LeftParen) =>
+            {
+                self.parse_expression_statement()
+            }
+            TokenKind::Keyword(Keyword::Import) => self.parse_import_statement(),
+            TokenKind::Keyword(Keyword::Export) => self.parse_export_statement(),
+            TokenKind::Keyword(Keyword::Declare) => self.parse_declare_statement(),
+            TokenKind::Keyword(Keyword::Function) => self.parse_function_statement(false),
+            TokenKind::Keyword(Keyword::Async)
+                if self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
+                    && !self.peek(1).line_break_before =>
+            {
+                self.parse_function_statement(false)
+            }
+            TokenKind::Keyword(Keyword::Class) => self.parse_class_statement(false),
+            TokenKind::Keyword(Keyword::Enum) => self.parse_enum_statement(),
+            TokenKind::Keyword(Keyword::Abstract) => self.parse_class_statement(false),
+            TokenKind::Keyword(Keyword::Interface) => self.parse_interface_statement(),
+            TokenKind::Keyword(Keyword::Namespace) => self.parse_namespace_statement(),
+            TokenKind::Keyword(Keyword::Annotation) => self.parse_annotation_statement(),
+            TokenKind::Keyword(Keyword::Macro) => self.parse_macro_statement(),
+            TokenKind::Keyword(Keyword::Let | Keyword::Const) => self.parse_variable_statement(),
+            TokenKind::Keyword(Keyword::Using) => self.parse_using_statement(false),
+            TokenKind::Keyword(Keyword::Await)
+                if self.peek(1).kind == TokenKind::Keyword(Keyword::Using) =>
+            {
+                self.parse_using_statement(true)
+            }
+            TokenKind::Keyword(Keyword::Return) => self.parse_return_statement(),
+            TokenKind::Keyword(Keyword::If) => self.parse_if_statement(),
+            TokenKind::Keyword(Keyword::While) => self.parse_while_statement(),
+            TokenKind::Keyword(Keyword::Do) => self.parse_do_while_statement(),
+            TokenKind::Keyword(Keyword::For) => self.parse_for_statement(),
+            TokenKind::Keyword(Keyword::Break) => self.parse_break_statement(),
+            TokenKind::Keyword(Keyword::Continue) => self.parse_continue_statement(),
+            TokenKind::Keyword(Keyword::Throw) => self.parse_throw_statement(),
+            TokenKind::Keyword(Keyword::Try) => self.parse_try_statement(),
+            TokenKind::Punctuation(Punctuation::LeftBrace) => self.parse_block_statement(),
+            TokenKind::Punctuation(Punctuation::Semicolon) => {
+                self.bump();
+                Ok(Statement {
+                    span: token.span,
+                    kind: StatementKind::Empty,
+                })
+            }
+            TokenKind::Keyword(Keyword::Var) => Err(Diagnostic::error(
+                token.span,
+                "`var` is removed; use `let` or `const`",
+            )),
+            TokenKind::Keyword(Keyword::Switch) => Err(Diagnostic::error(
+                token.span,
+                "`switch` is removed; use `match`",
+            )),
+            TokenKind::Keyword(Keyword::With) => {
+                Err(Diagnostic::error(token.span, "`with` is removed"))
+            }
+            TokenKind::Keyword(Keyword::Type) if self.looks_like_type_alias_declaration() => {
+                Err(Diagnostic::error(
+                    token.span,
+                    "type alias declarations are removed; use `interface` or inference",
+                ))
+            }
+            TokenKind::Keyword(Keyword::Async) => self.parse_expression_statement(),
+            TokenKind::Eof => Err(Diagnostic::error(
+                token.span,
+                "expected a statement, found end of file",
+            )),
+            _ => self.parse_expression_statement(),
+        }
+    }
+
+    fn parse_annotated_statement(&mut self) -> ParseResult<Statement> {
+        let annotations = self.parse_annotations()?;
+        let mut statement = self.parse_statement()?;
+        self.attach_annotations(&mut statement, annotations)?;
+        Ok(statement)
+    }
+
+    fn attach_annotations(
+        &mut self,
+        statement: &mut Statement,
+        annotations: Vec<Annotation>,
+    ) -> ParseResult<()> {
+        if annotations.is_empty() {
+            return Ok(());
+        }
+
+        match &mut statement.kind {
+            StatementKind::Import(import) => import.annotations = annotations,
+            StatementKind::Function(function) => function.annotations = annotations,
+            StatementKind::Class(class) => class.annotations = annotations,
+            StatementKind::Enum(enum_declaration) => enum_declaration.annotations = annotations,
+            StatementKind::Interface(interface) => interface.annotations = annotations,
+            StatementKind::Namespace(namespace) => namespace.annotations = annotations,
+            StatementKind::Annotation(annotation) => annotation.annotations = annotations,
+            StatementKind::Macro(macro_declaration) => macro_declaration.annotations = annotations,
+            StatementKind::Export(export) => match &mut export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    self.attach_annotations(inner, annotations)?
+                }
+                _ => {
+                    return Err(Diagnostic::error(
+                        statement.span,
+                        "annotations are not allowed on this export",
+                    ))
+                }
+            },
+            _ => {
+                return Err(Diagnostic::error(
+                    statement.span,
+                    "annotations are not allowed on this statement",
+                ))
+            }
+        }
+
+        Ok(())
+    }
+
+    fn parse_annotations(&mut self) -> ParseResult<Vec<Annotation>> {
+        let mut annotations = Vec::new();
+
+        while self.check_punct(Punctuation::At) {
+            annotations.push(self.parse_annotation()?);
+        }
+
+        Ok(annotations)
+    }
+
+    fn parse_annotation(&mut self) -> ParseResult<Annotation> {
+        let start = self
+            .expect_punct(Punctuation::At, "expected `@`")?
+            .span
+            .start;
+        let name = self.parse_entity_name()?;
+        let simple_name = (name.segments.len() == 1).then(|| name.segments[0].name.as_str());
+        let is_builtin_throws = simple_name == Some("Throws")
+            && !self.local_macro_or_annotation_names.contains("Throws");
+        let mut arguments = Vec::new();
+        let mut argument_index = 0usize;
+
+        if self.eat_punct(Punctuation::LeftParen) {
+            while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
+                if self.check_punct(Punctuation::Ellipsis) {
+                    arguments.push(AnnotationArgument::Spread(self.parse_spread_element()?));
+                } else if is_builtin_throws
+                    || simple_name.is_some_and(|name| {
+                        self.macro_parameter_uses_type_syntax(name, argument_index)
+                    })
+                {
+                    arguments.push(AnnotationArgument::Type(self.parse_type_node()?));
+                } else {
+                    let argument_start = self.index;
+                    match self.parse_expression() {
+                        Ok(expression) if self.at_annotation_argument_end() => {
+                            arguments.push(AnnotationArgument::Expression(expression));
+                        }
+                        Ok(_) => {
+                            self.index = argument_start;
+                            let type_node = self.parse_type_node()?;
+                            if !self.at_annotation_argument_end() {
+                                return Err(self.error_current(
+                                    "expected `,` or `)` after the annotation argument",
+                                ));
+                            }
+                            arguments.push(AnnotationArgument::Type(type_node));
+                        }
+                        Err(expression_diagnostic) => {
+                            self.index = argument_start;
+                            if let Ok(type_node) = self.parse_type_node() {
+                                if self.at_annotation_argument_end() {
+                                    arguments.push(AnnotationArgument::Type(type_node));
+                                } else {
+                                    return Err(expression_diagnostic);
+                                }
+                            } else {
+                                return Err(expression_diagnostic);
+                            }
+                        }
+                    }
+                }
+                argument_index += 1;
+                if !self.eat_punct(Punctuation::Comma) {
+                    break;
+                }
+            }
+            self.expect_punct(
+                Punctuation::RightParen,
+                "expected `)` after annotation arguments",
+            )?;
+        }
+
+        let span = Span::new(start, self.previous().span.end);
+        Ok(Annotation {
+            span,
+            name,
+            arguments,
+        })
+    }
+
+    fn at_annotation_argument_end(&self) -> bool {
+        self.check_punct(Punctuation::Comma)
+            || self.check_punct(Punctuation::RightParen)
+            || self.at_eof()
+    }
+
+    fn macro_parameter_uses_type_syntax(&self, name: &str, argument_index: usize) -> bool {
+        let Some(parameters) = self.macro_type_parameters.get(name) else {
+            return false;
+        };
+
+        parameters.get(argument_index + 1).copied().unwrap_or(false)
+    }
+
+    fn parse_declare_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Declare, "expected `declare`")?
+            .span
+            .start;
+
+        if self.check_word("global") {
+            self.bump();
+            let body = self.parse_namespace_body()?;
+            let span = Span::new(start, self.previous().span.end);
+            return Ok(Statement {
+                span,
+                kind: StatementKind::DeclareGlobal(DeclareGlobalDeclaration { span, body }),
+            });
+        }
+
+        Err(self.error_current("only `declare global` is supported by this parser"))
+    }
+
+    fn parse_namespace_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Namespace, "expected `namespace`")?
+            .span
+            .start;
+        let name = self.parse_entity_name()?;
+        let body = self.parse_namespace_body()?;
+        let span = Span::new(start, self.previous().span.end);
+
+        Ok(Statement {
+            span,
+            kind: StatementKind::Namespace(NamespaceDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                body,
+            }),
+        })
+    }
+
+    fn parse_namespace_body(&mut self) -> ParseResult<Vec<Statement>> {
+        self.expect_punct(Punctuation::LeftBrace, "expected `{` before namespace body")?;
+        let mut statements = Vec::new();
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            statements.push(self.parse_statement()?);
+        }
+        self.expect_punct(Punctuation::RightBrace, "expected `}` after namespace body")?;
+        Ok(statements)
+    }
+
+    fn parse_annotation_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Annotation, "expected `annotation`")?
+            .span
+            .start;
+        let name = self.expect_identifier()?;
+        self.expect_punct(
+            Punctuation::LeftBrace,
+            "expected `{` before annotation body",
+        )?;
+        let mut constructor = None;
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            if self.eat_keyword(Keyword::Constructor) {
+                let constructor_start = self.previous().span.start;
+                if constructor.is_some() {
+                    return Err(Diagnostic::error(
+                        Span::new(constructor_start, self.previous().span.end),
+                        "annotation declarations may contain at most one constructor",
+                    ));
+                }
+                let parameters = self.parse_parameter_list_allow_properties(true)?;
+                let body = self.parse_block()?;
+                if !body.statements.is_empty() {
+                    return Err(Diagnostic::error(
+                        body.span,
+                        "annotation constructors must have an empty body",
+                    ));
+                }
+                let constructor_span = Span::new(constructor_start, body.span.end);
+                constructor = Some(AnnotationConstructorDeclaration {
+                    span: constructor_span,
+                    parameters,
+                    body,
+                });
+            } else {
+                return Err(
+                    self.error_current("annotation declarations may only contain a constructor")
+                );
+            }
+        }
+
+        let end = self
+            .expect_punct(
+                Punctuation::RightBrace,
+                "expected `}` after annotation body",
+            )?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Annotation(AnnotationDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                constructor,
+            }),
+        })
+    }
+
+    fn parse_macro_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Macro, "expected `macro`")?
+            .span
+            .start;
+        let name = self.expect_identifier()?;
+        let type_parameters = self.parse_type_parameters()?;
+        let parameters = self.parse_parameter_list()?;
+        let return_type = if self.eat_punct(Punctuation::Colon) {
+            Some(self.parse_type_node()?)
+        } else {
+            None
+        };
+        let body = self.parse_block()?;
+        let span = Span::new(start, body.span.end);
+
+        Ok(Statement {
+            span,
+            kind: StatementKind::Macro(MacroDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                type_parameters,
+                parameters,
+                return_type,
+                body,
+            }),
+        })
+    }
+
+    fn parse_import_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Import, "expected `import`")?
+            .span
+            .start;
+        let is_type_only = self.check_keyword(Keyword::Type)
+            && !matches!(
+                self.peek(1).kind,
+                TokenKind::Keyword(Keyword::From)
+                    | TokenKind::Punctuation(Punctuation::Comma)
+                    | TokenKind::String
+            );
+        if is_type_only {
+            self.bump();
+        }
+
+        if self.check(TokenKind::String) {
+            let source = self.parse_string_literal()?;
+            self.finish_statement()?;
+            return Ok(Statement {
+                span: Span::new(start, self.previous().span.end),
+                kind: StatementKind::Import(ImportDeclaration {
+                    span: Span::new(start, self.previous().span.end),
+                    annotations: Vec::new(),
+                    is_type_only,
+                    default_import: None,
+                    namespace_import: None,
+                    named_imports: Vec::new(),
+                    source,
+                }),
+            });
+        }
+
+        let mut default_import = None;
+        let mut namespace_import = None;
+        let mut named_imports = Vec::new();
+
+        if self.starts_identifier() {
+            default_import = Some(self.expect_binding_identifier()?);
+            if self.eat_punct(Punctuation::Comma) {
+                if !self.check_punct(Punctuation::Star) && !self.check_punct(Punctuation::LeftBrace)
+                {
+                    return Err(self
+                        .error_current("expected a namespace import or named imports after `,`"));
+                }
+            } else if !self.check_keyword(Keyword::From) {
+                return Err(self.error_current("expected `from` after the default import"));
+            }
+        }
+
+        if self.eat_punct(Punctuation::Star) {
+            self.expect_keyword(Keyword::As, "expected `as` after `*`")?;
+            namespace_import = Some(self.expect_binding_identifier()?);
+        } else if self.check_punct(Punctuation::LeftBrace) {
+            named_imports = self.parse_import_specifiers()?;
+        } else if default_import.is_none() {
+            return Err(
+                self.error_current("expected a default import, namespace import, or named imports")
+            );
+        }
+
+        self.expect_keyword(Keyword::From, "expected `from` in import declaration")?;
+        let source = self.parse_string_literal()?;
+        self.finish_statement()?;
+
+        if is_type_only
+            && default_import.is_some()
+            && (namespace_import.is_some() || !named_imports.is_empty())
+        {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "a type-only import can specify a default import or named bindings, but not both",
+            ));
+        }
+
+        let span = Span::new(start, self.previous().span.end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Import(ImportDeclaration {
+                span,
+                annotations: Vec::new(),
+                is_type_only,
+                default_import,
+                namespace_import,
+                named_imports,
+                source,
+            }),
+        })
+    }
+
+    fn parse_import_specifiers(&mut self) -> ParseResult<Vec<ImportSpecifier>> {
+        self.expect_punct(Punctuation::LeftBrace, "expected `{`")?;
+        let mut specifiers = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            let start = self.current().span.start;
+            let is_type_only = self.is_type_only_specifier();
+            let imported = self.parse_module_export_name(true)?;
+            let local = if self.eat_keyword(Keyword::As) {
+                Some(self.expect_binding_identifier()?)
+            } else {
+                None
+            };
+            if local.is_none() {
+                if imported.as_identifier().is_none() {
+                    return Err(Diagnostic::error(
+                        imported.span(),
+                        "a string module export name requires an `as` binding",
+                    ));
+                }
+                if imported
+                    .as_identifier()
+                    .is_some_and(|identifier| is_forbidden_binding_name(&identifier.name))
+                {
+                    return Err(Diagnostic::error(
+                        imported.span(),
+                        "an unaliased import must bind a valid identifier",
+                    ));
+                }
+            }
+            let end = self.previous().span.end;
+
+            specifiers.push(ImportSpecifier {
+                span: Span::new(start, end),
+                is_type_only,
+                imported,
+                local,
+            });
+
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        self.expect_punct(
+            Punctuation::RightBrace,
+            "expected `}` after import specifiers",
+        )?;
+        Ok(specifiers)
+    }
+
+    fn parse_export_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Export, "expected `export`")?
+            .span
+            .start;
+
+        if self.eat_keyword(Keyword::Default) {
+            let statement = if self.check_keyword(Keyword::Function)
+                || (self.check_keyword(Keyword::Async)
+                    && self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
+                    && !self.peek(1).line_break_before)
+            {
+                Some(self.parse_function_statement(true)?)
+            } else if self.check_keyword(Keyword::Class) || self.check_keyword(Keyword::Abstract) {
+                Some(self.parse_class_statement(true)?)
+            } else {
+                None
+            };
+
+            if let Some(statement) = statement {
+                let span = Span::new(start, statement.span.end);
+                return Ok(Statement {
+                    span,
+                    kind: StatementKind::Export(ExportDeclaration {
+                        span,
+                        kind: ExportKind::DefaultDeclaration(Box::new(statement)),
+                    }),
+                });
+            }
+
+            let expression = self.parse_expression()?;
+            self.finish_statement()?;
+            let span = Span::new(start, self.previous().span.end);
+            return Ok(Statement {
+                span,
+                kind: StatementKind::Export(ExportDeclaration {
+                    span,
+                    kind: ExportKind::DefaultExpression(expression),
+                }),
+            });
+        }
+
+        let is_type_only = if self.check_keyword(Keyword::Type)
+            && (self.peek(1).kind == TokenKind::Punctuation(Punctuation::LeftBrace)
+                || self.peek(1).kind == TokenKind::Punctuation(Punctuation::Star))
+        {
+            self.bump();
+            true
+        } else {
+            false
+        };
+
+        if self.eat_punct(Punctuation::Star) {
+            let namespace = if self.eat_keyword(Keyword::As) {
+                Some(self.parse_module_export_name(true)?)
+            } else {
+                None
+            };
+            self.expect_keyword(Keyword::From, "expected `from` after `*`")?;
+            let source = self.parse_string_literal()?;
+            self.finish_statement()?;
+            let span = Span::new(start, self.previous().span.end);
+            return Ok(Statement {
+                span,
+                kind: StatementKind::Export(ExportDeclaration {
+                    span,
+                    kind: ExportKind::All {
+                        is_type_only,
+                        namespace,
+                        source,
+                    },
+                }),
+            });
+        }
+
+        if self.check_punct(Punctuation::LeftBrace) {
+            let specifiers = self.parse_export_specifiers()?;
+            let source = if self.eat_keyword(Keyword::From) {
+                Some(self.parse_string_literal()?)
+            } else {
+                None
+            };
+            if source.is_none() {
+                if let Some(specifier) = specifiers
+                    .iter()
+                    .find(|specifier| specifier.local.as_identifier().is_none())
+                {
+                    return Err(Diagnostic::error(
+                        specifier.local.span(),
+                        "a string module export name requires a `from` clause",
+                    ));
+                }
+            }
+            self.finish_statement()?;
+            let span = Span::new(start, self.previous().span.end);
+            return Ok(Statement {
+                span,
+                kind: StatementKind::Export(ExportDeclaration {
+                    span,
+                    kind: ExportKind::Named {
+                        is_type_only,
+                        specifiers,
+                        source,
+                    },
+                }),
+            });
+        }
+
+        if is_type_only {
+            return Err(self.error_current("expected `{` or `*` after `export type`"));
+        }
+
+        if matches!(
+            self.current().kind,
+            TokenKind::Keyword(
+                Keyword::Function
+                    | Keyword::Class
+                    | Keyword::Enum
+                    | Keyword::Interface
+                    | Keyword::Namespace
+                    | Keyword::Annotation
+                    | Keyword::Macro
+                    | Keyword::Abstract
+                    | Keyword::Let
+                    | Keyword::Const
+            )
+        ) || (self.check_keyword(Keyword::Async)
+            && self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
+            && !self.peek(1).line_break_before)
+        {
+            let statement = self.parse_statement()?;
+            let span = Span::new(start, statement.span.end);
+            return Ok(Statement {
+                span,
+                kind: StatementKind::Export(ExportDeclaration {
+                    span,
+                    kind: ExportKind::Declaration(Box::new(statement)),
+                }),
+            });
+        }
+
+        Err(self.error_current("expected a declaration or export list after `export`"))
+    }
+
+    fn parse_export_specifiers(&mut self) -> ParseResult<Vec<ExportSpecifier>> {
+        self.expect_punct(Punctuation::LeftBrace, "expected `{`")?;
+        let mut specifiers = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            let start = self.current().span.start;
+            let is_type_only = self.is_type_only_specifier();
+            let local = self.parse_module_export_name(true)?;
+            let exported = if self.eat_keyword(Keyword::As) {
+                Some(self.parse_module_export_name(true)?)
+            } else {
+                None
+            };
+            let end = self.previous().span.end;
+
+            specifiers.push(ExportSpecifier {
+                span: Span::new(start, end),
+                is_type_only,
+                local,
+                exported,
+            });
+
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        self.expect_punct(
+            Punctuation::RightBrace,
+            "expected `}` after export specifiers",
+        )?;
+        Ok(specifiers)
+    }
+
+    fn parse_function_statement(&mut self, allow_anonymous: bool) -> ParseResult<Statement> {
+        let declaration = self.parse_function_declaration(allow_anonymous)?;
+        let span = declaration.span;
+        Ok(Statement {
+            span,
+            kind: StatementKind::Function(declaration),
+        })
+    }
+
+    fn parse_function_declaration(
+        &mut self,
+        allow_anonymous: bool,
+    ) -> ParseResult<FunctionDeclaration> {
+        let start = self.current().span.start;
+        let is_async = self.eat_keyword(Keyword::Async);
+        self.expect_keyword(Keyword::Function, "expected `function`")?;
+        let is_generator = self.eat_punct(Punctuation::Star);
+        let name = if self.starts_identifier() {
+            self.expect_identifier()?
+        } else if allow_anonymous {
+            self.anonymous_identifier()
+        } else {
+            return Err(Diagnostic::error(
+                self.current().span,
+                "function declarations require a name; only `export default` may be anonymous",
+            ));
+        };
+        let type_parameters = self.parse_type_parameters()?;
+        let parameters = self.parse_parameter_list()?;
+        let return_type = if self.eat_punct(Punctuation::Colon) {
+            Some(self.parse_type_node()?)
+        } else {
+            None
+        };
+        let body = self.parse_block()?;
+        let span = Span::new(start, body.span.end);
+
+        Ok(FunctionDeclaration {
+            span,
+            annotations: Vec::new(),
+            name,
+            type_parameters,
+            parameters,
+            return_type,
+            body,
+            is_async,
+            is_generator,
+        })
+    }
+
+    fn parse_class_statement(&mut self, allow_anonymous: bool) -> ParseResult<Statement> {
+        let start = self.current().span.start;
+        let is_abstract = self.eat_keyword(Keyword::Abstract);
+        self.expect_keyword(Keyword::Class, "expected `class`")?;
+        let name = if self.starts_identifier() {
+            self.expect_identifier()?
+        } else if allow_anonymous {
+            self.anonymous_identifier()
+        } else {
+            return Err(Diagnostic::error(
+                self.current().span,
+                "class declarations require a name; only `export default` may be anonymous",
+            ));
+        };
+        let type_parameters = self.parse_type_parameters()?;
+
+        let extends = if self.eat_keyword(Keyword::Extends) {
+            Some(self.parse_class_heritage()?)
+        } else {
+            None
+        };
+
+        let mut implements = Vec::new();
+        if self.eat_keyword(Keyword::Implements) {
+            loop {
+                implements.push(self.parse_type_node()?);
+                if !self.eat_punct(Punctuation::Comma) {
+                    break;
+                }
+            }
+        }
+
+        let (members, end) = self.parse_class_body()?;
+
+        let span = Span::new(start, end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Class(ClassDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                is_abstract,
+                type_parameters,
+                extends,
+                implements,
+                members,
+            }),
+        })
+    }
+
+    fn parse_class_heritage(&mut self) -> ParseResult<ClassHeritage> {
+        let saved_index = self.index;
+        if let Ok(type_node) = self.parse_type_node() {
+            if self.check_punct(Punctuation::LeftBrace) || self.check_keyword(Keyword::Implements) {
+                return Ok(ClassHeritage::Type(type_node));
+            }
+        }
+        self.index = saved_index;
+        let previous_suppression = self.suppress_trailing_closure;
+        self.suppress_trailing_closure = true;
+        let expression = self.parse_expression();
+        self.suppress_trailing_closure = previous_suppression;
+        Ok(ClassHeritage::Expression(expression?))
+    }
+
+    fn parse_class_body(&mut self) -> ParseResult<(Vec<ClassMember>, usize)> {
+        self.expect_punct(Punctuation::LeftBrace, "expected `{` before class body")?;
+        let mut members = Vec::new();
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            if self.eat_punct(Punctuation::Semicolon) {
+                continue;
+            }
+            members.push(self.parse_class_member()?);
+        }
+        let end = self
+            .expect_punct(Punctuation::RightBrace, "expected `}` after class body")?
+            .span
+            .end;
+        Ok((members, end))
+    }
+
+    fn parse_interface_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Interface, "expected `interface`")?
+            .span
+            .start;
+        let name = self.expect_identifier()?;
+        let type_parameters = self.parse_type_parameters()?;
+        let mut extends = Vec::new();
+
+        if self.eat_keyword(Keyword::Extends) {
+            loop {
+                extends.push(self.parse_type_node()?);
+                if !self.eat_punct(Punctuation::Comma) {
+                    break;
+                }
+            }
+        }
+
+        self.expect_punct(Punctuation::LeftBrace, "expected `{` before interface body")?;
+        let mut members = Vec::new();
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            if self.eat_punct(Punctuation::Semicolon) {
+                continue;
+            }
+            members.push(self.parse_interface_member()?);
+        }
+        let end = self
+            .expect_punct(Punctuation::RightBrace, "expected `}` after interface body")?
+            .span
+            .end;
+        let span = Span::new(start, end);
+
+        Ok(Statement {
+            span,
+            kind: StatementKind::Interface(InterfaceDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                type_parameters,
+                extends,
+                members,
+            }),
+        })
+    }
+
+    fn parse_interface_member(&mut self) -> ParseResult<InterfaceMember> {
+        let start = self.current().span.start;
+        let annotations = self.parse_annotations()?;
+        let is_async = if self.looks_like_async_member_modifier() {
+            self.bump();
+            true
+        } else {
+            false
+        };
+        let is_generator = self.eat_punct(Punctuation::Star);
+
+        if self.looks_like_interface_type_return() {
+            if is_async || is_generator {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "async and generator markers require an interface method body",
+                ));
+            }
+            self.bump();
+            let type_node = self.parse_member_type()?;
+            self.finish_member()?;
+            let span = Span::new(start, self.previous().span.end);
+            return Ok(InterfaceMember {
+                span,
+                annotations,
+                kind: InterfaceMemberKind::Return(TypeReturnDeclaration { span, type_node }),
+            });
+        }
+
+        if self.check_punct(Punctuation::LeftParen) || self.check_punct(Punctuation::Less) {
+            if is_async || is_generator {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "async and generator markers require an interface method body",
+                ));
+            }
+            let type_parameters = self.parse_type_parameters()?;
+            let parameters = self.parse_parameter_list()?;
+            self.expect_punct(
+                Punctuation::Colon,
+                "expected a return type for the call signature",
+            )?;
+            let return_type = self.parse_member_type()?;
+            self.finish_member()?;
+            let span = Span::new(start, self.previous().span.end);
+            return Ok(InterfaceMember {
+                span,
+                annotations,
+                kind: InterfaceMemberKind::CallSignature(InterfaceCallSignature {
+                    span,
+                    type_parameters,
+                    parameters,
+                    return_type,
+                }),
+            });
+        }
+
+        if self.check_keyword(Keyword::New)
+            && matches!(
+                self.peek(1).kind,
+                TokenKind::Punctuation(Punctuation::Less | Punctuation::LeftParen)
+            )
+        {
+            if is_async || is_generator {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "async and generator markers require an interface method body",
+                ));
+            }
+            let construct_start = self.bump().span.start;
+            let type_parameters = self.parse_type_parameters()?;
+            let parameters = self.parse_parameter_list()?;
+            self.expect_punct(
+                Punctuation::Colon,
+                "expected a return type for the construct signature",
+            )?;
+            let return_type = self.parse_member_type()?;
+            self.finish_member()?;
+            let span = Span::new(construct_start, self.previous().span.end);
+            return Ok(InterfaceMember {
+                span,
+                annotations,
+                kind: InterfaceMemberKind::ConstructSignature(InterfaceCallSignature {
+                    span,
+                    type_parameters,
+                    parameters,
+                    return_type,
+                }),
+            });
+        }
+
+        let modifiers = self.parse_member_modifiers()?;
+        if modifiers.access.is_some() || modifiers.is_static || modifiers.is_abstract {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "interface members cannot use access, static, or abstract modifiers",
+            ));
+        }
+        if modifiers.is_override {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "interface members cannot use the `override` modifier",
+            ));
+        }
+
+        if self.looks_like_index_signature() {
+            let mut signature = self.parse_index_signature(start, modifiers.is_readonly)?;
+            self.finish_member()?;
+            signature.span = Span::new(start, self.previous().span.end);
+            return Ok(InterfaceMember {
+                span: signature.span,
+                annotations,
+                kind: InterfaceMemberKind::IndexSignature(signature),
+            });
+        }
+
+        if self.looks_like_interface_accessor() {
+            if is_generator {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "interface accessors cannot be generators",
+                ));
+            }
+            if modifiers.is_readonly {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "`readonly` is only valid on interface fields",
+                ));
+            }
+            let accessor_keyword = self.bump();
+            let name = self.parse_member_name()?;
+            let parameters = self.parse_parameter_list()?;
+            let return_type = if self.eat_punct(Punctuation::Colon) {
+                Some(self.parse_member_type()?)
+            } else {
+                None
+            };
+            let body = if self.check_punct(Punctuation::LeftBrace) {
+                Some(self.parse_block()?)
+            } else {
+                self.finish_member()?;
+                None
+            };
+            if let Some(body) = &body {
+                return Err(Diagnostic::error(
+                    body.span,
+                    "interface accessors cannot have a default implementation",
+                ));
+            }
+            let end = body
+                .as_ref()
+                .map(|block| block.span.end)
+                .unwrap_or(self.previous().span.end);
+            let span = Span::new(start, end);
+            let method = InterfaceMethodDeclaration {
+                span,
+                name,
+                optional: false,
+                type_parameters: Vec::new(),
+                parameters,
+                return_type,
+                body,
+                is_async,
+                is_generator: false,
+            };
+            let kind = if accessor_keyword.kind == TokenKind::Keyword(Keyword::Get) {
+                InterfaceMemberKind::Getter(method)
+            } else {
+                InterfaceMemberKind::Setter(method)
+            };
+            return Ok(InterfaceMember {
+                span,
+                annotations,
+                kind,
+            });
+        }
+
+        let name = self.parse_member_name()?;
+        let optional = self.eat_punct(Punctuation::Question);
+        let is_callable =
+            self.check_punct(Punctuation::Less) || self.check_punct(Punctuation::LeftParen);
+
+        if is_callable {
+            if modifiers.is_readonly {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "`readonly` is only valid on interface fields",
+                ));
+            }
+            let type_parameters = self.parse_type_parameters()?;
+            let parameters = self.parse_parameter_list()?;
+            let return_type = if self.eat_punct(Punctuation::Colon) {
+                Some(self.parse_member_type()?)
+            } else {
+                None
+            };
+            let body = if self.check_punct(Punctuation::LeftBrace) {
+                Some(self.parse_block()?)
+            } else {
+                self.finish_member()?;
+                None
+            };
+            if (is_async || is_generator) && body.is_none() {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "async and generator markers require an interface method body",
+                ));
+            }
+            let end = body
+                .as_ref()
+                .map(|block| block.span.end)
+                .unwrap_or(self.previous().span.end);
+            let span = Span::new(start, end);
+            return Ok(InterfaceMember {
+                span,
+                annotations,
+                kind: InterfaceMemberKind::Method(InterfaceMethodDeclaration {
+                    span,
+                    name,
+                    optional,
+                    type_parameters,
+                    parameters,
+                    return_type,
+                    body,
+                    is_async,
+                    is_generator,
+                }),
+            });
+        }
+
+        if is_async || is_generator {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "async and generator markers require an interface method body",
+            ));
+        }
+
+        self.expect_punct(
+            Punctuation::Colon,
+            "expected `:` after the interface field name",
+        )?;
+        let type_node = self.parse_member_type()?;
+        self.finish_member()?;
+        let span = Span::new(start, self.previous().span.end);
+        Ok(InterfaceMember {
+            span,
+            annotations,
+            kind: InterfaceMemberKind::Field(InterfaceFieldDeclaration {
+                span,
+                modifiers,
+                name,
+                optional,
+                type_node,
+            }),
+        })
+    }
+
+    fn finish_member(&mut self) -> ParseResult<()> {
+        if self.eat_punct(Punctuation::Semicolon) || self.eat_punct(Punctuation::Comma) {
+            return Ok(());
+        }
+        if self.check_punct(Punctuation::RightBrace) || self.current().line_break_before {
+            return Ok(());
+        }
+        Err(self.error_current("expected `;` or a line break after the member"))
+    }
+
+    fn parse_enum_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Enum, "expected `enum`")?
+            .span
+            .start;
+        let name = self.expect_identifier()?;
+        let type_parameters = self.parse_type_parameters()?;
+        self.expect_punct(Punctuation::LeftBrace, "expected `{` before enum body")?;
+        let mut members = Vec::new();
+        let mut has_tagged_members = false;
+        let mut has_const_initializers = false;
+        let mut has_member_type_arguments = false;
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            let member_start = self.current().span.start;
+            let member_name = self.expect_identifier()?;
+            let type_arguments = self.parse_type_arguments()?;
+            let fields = if self.eat_punct(Punctuation::LeftParen) {
+                let mut fields = Vec::new();
+                while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
+                    let field_start = self.current().span.start;
+                    let field_name = self.expect_identifier()?;
+                    self.expect_punct(
+                        Punctuation::Colon,
+                        "expected `:` after the enum member field name",
+                    )?;
+                    let type_node = self.parse_type_node()?;
+                    let field_end = type_node.span.end;
+                    fields.push(EnumMemberField {
+                        span: Span::new(field_start, field_end),
+                        name: field_name,
+                        type_node,
+                    });
+                    if !self.eat_punct(Punctuation::Comma) {
+                        break;
+                    }
+                }
+                self.expect_punct(
+                    Punctuation::RightParen,
+                    "expected `)` after the enum member fields",
+                )?;
+                Some(fields)
+            } else {
+                None
+            };
+            let initializer = if self.eat_punct(Punctuation::Assign) {
+                Some(self.parse_expression()?)
+            } else {
+                None
+            };
+            if fields.is_some() && initializer.is_some() {
+                return Err(Diagnostic::error(
+                    Span::new(member_start, self.previous().span.end),
+                    "a tagged enum member cannot have an initializer",
+                ));
+            }
+            has_tagged_members |= fields.is_some();
+            has_const_initializers |= initializer.is_some();
+            has_member_type_arguments |= !type_arguments.is_empty();
+            let member_end = self.previous().span.end;
+            members.push(EnumMember {
+                span: Span::new(member_start, member_end),
+                name: member_name,
+                type_arguments,
+                fields,
+                initializer,
+            });
+
+            if self.eat_punct(Punctuation::Comma) {
+                continue;
+            }
+            if self.check_punct(Punctuation::RightBrace) || self.current().line_break_before {
+                continue;
+            }
+            return Err(self.error_current("expected `,` or a line break after the enum member"));
+        }
+
+        if has_tagged_members
+            && members
+                .iter()
+                .any(|member| member.fields.is_none() || member.initializer.is_some())
+        {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "tagged enum members cannot be mixed with transparent or constant enum members in one declaration",
+            ));
+        }
+        if has_const_initializers && has_member_type_arguments {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "constant enum members cannot use transparent-union type arguments",
+            ));
+        }
+
+        let end = self
+            .expect_punct(Punctuation::RightBrace, "expected `}` after enum body")?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Enum(EnumDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                type_parameters,
+                members,
+            }),
+        })
+    }
+
+    fn parse_class_member(&mut self) -> ParseResult<ClassMember> {
+        let start = self.current().span.start;
+        let annotations = self.parse_annotations()?;
+        let modifiers = self.parse_member_modifiers()?;
+
+        if modifiers.is_static && self.check_punct(Punctuation::LeftBrace) {
+            if modifiers.access.is_some()
+                || modifiers.is_readonly
+                || modifiers.is_abstract
+                || modifiers.is_override
+            {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.current().span.end),
+                    "a static block cannot have access, readonly, abstract, or override modifiers",
+                ));
+            }
+            let body = self.parse_block()?;
+            let span = Span::new(start, body.span.end);
+            return Ok(ClassMember {
+                span,
+                annotations,
+                kind: ClassMemberKind::StaticBlock(ClassStaticBlockDeclaration { span, body }),
+            });
+        }
+
+        let is_async = if self.looks_like_async_member_modifier() {
+            self.bump();
+            true
+        } else {
+            false
+        };
+        let is_generator = self.eat_punct(Punctuation::Star);
+
+        if self.looks_like_index_signature() {
+            if is_async || is_generator {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "an index signature cannot be async or a generator",
+                ));
+            }
+            if modifiers.access.is_some()
+                || modifiers.is_static
+                || modifiers.is_abstract
+                || modifiers.is_override
+            {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.current().span.end),
+                    "a class index signature cannot use access, static, abstract, or override modifiers",
+                ));
+            }
+            let mut signature = self.parse_index_signature(start, modifiers.is_readonly)?;
+            self.finish_statement()?;
+            signature.span = Span::new(start, self.previous().span.end);
+            return Ok(ClassMember {
+                span: signature.span,
+                annotations,
+                kind: ClassMemberKind::IndexSignature(signature),
+            });
+        }
+
+        if self.check_keyword(Keyword::Constructor) {
+            let constructor_token = self.bump();
+            if is_async || is_generator {
+                return Err(Diagnostic::error(
+                    constructor_token.span,
+                    "constructors cannot be async or generators",
+                ));
+            }
+            if modifiers.is_static || modifiers.is_abstract || modifiers.is_readonly {
+                return Err(Diagnostic::error(
+                    Span::new(start, constructor_token.span.end),
+                    "constructors cannot be static, abstract, or readonly",
+                ));
+            }
+            if modifiers.is_override {
+                return Err(Diagnostic::error(
+                    Span::new(start, constructor_token.span.end),
+                    "constructors cannot use the `override` modifier",
+                ));
+            }
+            let type_parameters = self.parse_type_parameters()?;
+            let parameters = self.parse_parameter_list_allow_properties(true)?;
+            let body = self.parse_block()?;
+            let span = Span::new(start, body.span.end);
+            return Ok(ClassMember {
+                span,
+                annotations,
+                kind: ClassMemberKind::Constructor(ClassConstructorDeclaration {
+                    span,
+                    modifiers,
+                    type_parameters,
+                    parameters,
+                    body,
+                }),
+            });
+        }
+
+        if self.looks_like_class_accessor() {
+            let accessor_keyword = self.bump();
+            if is_generator {
+                return Err(Diagnostic::error(
+                    Span::new(start, accessor_keyword.span.end),
+                    "class accessors cannot be generators",
+                ));
+            }
+            let name = self.parse_member_name()?;
+            let parameters = self.parse_parameter_list()?;
+            let return_type = if self.eat_punct(Punctuation::Colon) {
+                Some(self.parse_member_type()?)
+            } else {
+                None
+            };
+            let body = if self.check_punct(Punctuation::LeftBrace) {
+                Some(self.parse_block()?)
+            } else {
+                if !modifiers.is_abstract {
+                    return Err(self.error_current("expected an accessor body"));
+                }
+                self.finish_statement()?;
+                None
+            };
+            let end = body
+                .as_ref()
+                .map(|block| block.span.end)
+                .unwrap_or(self.previous().span.end);
+            let span = Span::new(start, end);
+            let accessor = ClassAccessorDeclaration {
+                span,
+                modifiers,
+                name,
+                parameters,
+                return_type,
+                body,
+                is_async,
+            };
+            let kind = if accessor_keyword.kind == TokenKind::Keyword(Keyword::Get) {
+                ClassMemberKind::Getter(accessor)
+            } else {
+                ClassMemberKind::Setter(accessor)
+            };
+            return Ok(ClassMember {
+                span,
+                annotations,
+                kind,
+            });
+        }
+
+        let name = self.parse_member_name()?;
+        let optional = self.eat_punct(Punctuation::Question);
+
+        if self.check_punct(Punctuation::Less) || self.check_punct(Punctuation::LeftParen) {
+            let type_parameters = self.parse_type_parameters()?;
+            let parameters = self.parse_parameter_list()?;
+            let return_type = if self.eat_punct(Punctuation::Colon) {
+                Some(self.parse_member_type()?)
+            } else {
+                None
+            };
+            let body = if self.check_punct(Punctuation::LeftBrace) {
+                self.parse_block()?
+            } else {
+                if !modifiers.is_abstract {
+                    return Err(self.error_current("expected a method body"));
+                }
+                let empty = BlockStatement {
+                    span: Span::empty(self.current().span.start),
+                    statements: Vec::new(),
+                };
+                self.finish_statement()?;
+                empty
+            };
+            let span = Span::new(start, body.span.end);
+            return Ok(ClassMember {
+                span,
+                annotations,
+                kind: ClassMemberKind::Method(ClassMethodDeclaration {
+                    span,
+                    modifiers,
+                    name,
+                    type_parameters,
+                    parameters,
+                    return_type,
+                    body,
+                    is_async,
+                    is_generator,
+                }),
+            });
+        }
+
+        if is_async || is_generator {
+            return Err(Diagnostic::error(
+                Span::new(start, name.span().end),
+                "async and generator markers require a method body",
+            ));
+        }
+
+        let definite = self.eat_punct(Punctuation::Bang);
+        if optional && definite {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "a class field cannot be both optional and definitely assigned",
+            ));
+        }
+
+        let type_node = if self.eat_punct(Punctuation::Colon) {
+            Some(self.parse_member_type()?)
+        } else {
+            None
+        };
+        let initializer = if self.eat_punct(Punctuation::Assign) {
+            Some(self.parse_expression()?)
+        } else {
+            None
+        };
+        self.finish_statement()?;
+        let span = Span::new(start, self.previous().span.end);
+
+        Ok(ClassMember {
+            span,
+            annotations,
+            kind: ClassMemberKind::Field(ClassFieldDeclaration {
+                span,
+                modifiers,
+                name,
+                optional,
+                definite,
+                type_node,
+                initializer,
+            }),
+        })
+    }
+
+    fn parse_member_modifiers(&mut self) -> ParseResult<MemberModifiers> {
+        let mut modifiers = MemberModifiers::default();
+
+        loop {
+            let access = match self.current().kind {
+                TokenKind::Keyword(Keyword::Public) => Some(AccessModifier::Public),
+                TokenKind::Keyword(Keyword::Private) => Some(AccessModifier::Private),
+                TokenKind::Keyword(Keyword::Protected) => Some(AccessModifier::Protected),
+                _ => None,
+            };
+
+            if let Some(access) = access {
+                let token = self.bump();
+                if modifiers.access.replace(access).is_some() {
+                    return Err(Diagnostic::error(token.span, "duplicate access modifier"));
+                }
+            } else if self.check_keyword(Keyword::Static) {
+                let token = self.bump();
+                if modifiers.is_static {
+                    return Err(Diagnostic::error(token.span, "duplicate `static` modifier"));
+                }
+                modifiers.is_static = true;
+            } else if self.check_keyword(Keyword::Readonly) {
+                let token = self.bump();
+                if modifiers.is_readonly {
+                    return Err(Diagnostic::error(
+                        token.span,
+                        "duplicate `readonly` modifier",
+                    ));
+                }
+                modifiers.is_readonly = true;
+            } else if self.check_keyword(Keyword::Abstract) {
+                let token = self.bump();
+                if modifiers.is_abstract {
+                    return Err(Diagnostic::error(
+                        token.span,
+                        "duplicate `abstract` modifier",
+                    ));
+                }
+                modifiers.is_abstract = true;
+            } else if self.looks_like_override_modifier() {
+                let token = self.bump();
+                if modifiers.is_override {
+                    return Err(Diagnostic::error(
+                        token.span,
+                        "duplicate `override` modifier",
+                    ));
+                }
+                modifiers.is_override = true;
+            } else {
+                break;
+            }
+        }
+
+        Ok(modifiers)
+    }
+
+    fn looks_like_override_modifier(&self) -> bool {
+        if !self.check_word("override") {
+            return false;
+        }
+
+        !matches!(
+            self.peek(1).kind,
+            TokenKind::Punctuation(
+                Punctuation::LeftParen
+                    | Punctuation::Less
+                    | Punctuation::Colon
+                    | Punctuation::Question
+                    | Punctuation::Bang
+                    | Punctuation::Assign
+                    | Punctuation::Semicolon
+                    | Punctuation::Comma
+                    | Punctuation::RightBrace
+            )
+        )
+    }
+
+    fn looks_like_index_signature(&self) -> bool {
+        self.check_punct(Punctuation::LeftBracket)
+            && matches!(
+                self.peek(1).kind,
+                TokenKind::Identifier | TokenKind::Keyword(_)
+            )
+            && self.peek(2).kind == TokenKind::Punctuation(Punctuation::Colon)
+    }
+
+    fn parse_index_signature(
+        &mut self,
+        start: usize,
+        readonly: bool,
+    ) -> ParseResult<IndexSignatureDeclaration> {
+        self.expect_punct(
+            Punctuation::LeftBracket,
+            "expected `[` before the index signature",
+        )?;
+        let parameter_name = self.expect_word_identifier()?;
+        self.expect_punct(
+            Punctuation::Colon,
+            "expected `:` after the index signature parameter",
+        )?;
+        let parameter_type = self.parse_type_node()?;
+        self.expect_punct(
+            Punctuation::RightBracket,
+            "expected `]` after the index signature parameter",
+        )?;
+        self.expect_punct(Punctuation::Colon, "expected `:` after the index signature")?;
+        let type_node = self.parse_member_type()?;
+        let span = Span::new(start, type_node.span.end);
+        Ok(IndexSignatureDeclaration {
+            span,
+            readonly,
+            parameter_name,
+            parameter_type,
+            type_node,
+        })
+    }
+
+    fn parse_parameter_list(&mut self) -> ParseResult<Vec<Parameter>> {
+        self.parse_parameter_list_allow_properties(false)
+    }
+
+    fn parse_parameter_list_allow_properties(
+        &mut self,
+        allow_parameter_properties: bool,
+    ) -> ParseResult<Vec<Parameter>> {
+        self.expect_punct(Punctuation::LeftParen, "expected `(` before parameters")?;
+        let mut parameters = Vec::new();
+
+        while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
+            parameters.push(self.parse_parameter(allow_parameter_properties)?);
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        self.expect_punct(Punctuation::RightParen, "expected `)` after parameters")?;
+        Ok(parameters)
+    }
+
+    fn parse_parameter(&mut self, allow_parameter_properties: bool) -> ParseResult<Parameter> {
+        let initial_start = self.current().span.start;
+        let annotations = self.parse_annotations()?;
+        let start = annotations
+            .first()
+            .map(|annotation| annotation.span.start)
+            .unwrap_or(initial_start);
+        let modifiers = self.parse_parameter_modifiers()?;
+        if !modifiers.is_empty() && !allow_parameter_properties {
+            return Err(Diagnostic::error(
+                self.previous().span,
+                "parameter properties are only allowed in class and annotation constructors",
+            ));
+        }
+        let is_rest = self.eat_punct(Punctuation::Ellipsis);
+        let pattern = self.parse_binding_pattern()?;
+        if !modifiers.is_empty() && pattern.as_identifier().is_none() {
+            return Err(Diagnostic::error(
+                pattern.span(),
+                "parameter properties require an identifier",
+            ));
+        }
+        let optional = self.eat_punct(Punctuation::Question);
+        let type_node = if self.eat_punct(Punctuation::Colon) {
+            Some(self.parse_type_node()?)
+        } else {
+            None
+        };
+        let default_value = if self.eat_punct(Punctuation::Assign) {
+            Some(self.parse_expression()?)
+        } else {
+            None
+        };
+        if is_rest && (optional || default_value.is_some()) {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "a rest parameter cannot be optional or have a default value",
+            ));
+        }
+        if optional && default_value.is_some() {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "an optional parameter cannot have a default value",
+            ));
+        }
+        if is_rest && !modifiers.is_empty() {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "parameter properties cannot be rest parameters",
+            ));
+        }
+        let end = self.previous().span.end;
+
+        Ok(Parameter {
+            span: Span::new(start, end),
+            annotations,
+            pattern,
+            type_node,
+            default_value,
+            is_rest,
+            optional,
+            modifiers,
+        })
+    }
+
+    fn parse_parameter_modifiers(&mut self) -> ParseResult<Vec<ParameterModifier>> {
+        let mut modifiers = Vec::new();
+        let mut has_access = false;
+        let mut has_readonly = false;
+
+        loop {
+            let modifier = match self.current().kind {
+                TokenKind::Keyword(Keyword::Public) => Some(ParameterModifier::Public),
+                TokenKind::Keyword(Keyword::Private) => Some(ParameterModifier::Private),
+                TokenKind::Keyword(Keyword::Protected) => Some(ParameterModifier::Protected),
+                TokenKind::Keyword(Keyword::Readonly) => Some(ParameterModifier::Readonly),
+                _ => None,
+            };
+
+            let Some(modifier) = modifier else {
+                break;
+            };
+
+            let token = self.bump();
+            match modifier {
+                ParameterModifier::Readonly => {
+                    if has_readonly {
+                        return Err(Diagnostic::error(
+                            token.span,
+                            "duplicate `readonly` parameter modifier",
+                        ));
+                    }
+                    has_readonly = true;
+                }
+                ParameterModifier::Public
+                | ParameterModifier::Private
+                | ParameterModifier::Protected => {
+                    if has_access {
+                        return Err(Diagnostic::error(
+                            token.span,
+                            "duplicate parameter access modifier",
+                        ));
+                    }
+                    has_access = true;
+                }
+            }
+            modifiers.push(modifier);
+        }
+
+        Ok(modifiers)
+    }
+
+    fn parse_member_name(&mut self) -> ParseResult<MemberName> {
+        match self.current().kind {
+            TokenKind::String => Ok(MemberName::String(self.parse_string_literal()?)),
+            TokenKind::Number => {
+                let token = self.bump();
+                Ok(MemberName::Number {
+                    span: token.span,
+                    text: token.text,
+                })
+            }
+            TokenKind::Punctuation(Punctuation::LeftBracket) => {
+                let start = self.bump().span.start;
+                let expression = self.parse_expression()?;
+                let end = self
+                    .expect_punct(
+                        Punctuation::RightBracket,
+                        "expected `]` after the computed member name",
+                    )?
+                    .span
+                    .end;
+                Ok(MemberName::Computed(Box::new(Expression {
+                    span: Span::new(start, end),
+                    kind: expression.kind,
+                })))
+            }
+            _ => Ok(MemberName::Identifier(self.expect_word_identifier()?)),
+        }
+    }
+
+    fn parse_binding_pattern(&mut self) -> ParseResult<BindingPattern> {
+        if self.check_punct(Punctuation::LeftBracket) {
+            return self
+                .parse_array_binding_pattern()
+                .map(BindingPattern::Array);
+        }
+        if self.check_punct(Punctuation::LeftBrace) {
+            return Err(Diagnostic::error(
+                self.current().span,
+                "object destructuring is removed from the language",
+            ));
+        }
+
+        Ok(BindingPattern::Identifier(self.expect_identifier()?))
+    }
+
+    fn parse_array_binding_pattern(&mut self) -> ParseResult<ArrayBindingPattern> {
+        let start = self
+            .expect_punct(Punctuation::LeftBracket, "expected `[`")?
+            .span
+            .start;
+        let mut elements = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBracket) && !self.at_eof() {
+            if self.eat_punct(Punctuation::Comma) {
+                elements.push(ArrayBindingElement::Hole(self.previous().span));
+                continue;
+            }
+
+            if self.eat_punct(Punctuation::Ellipsis) {
+                let rest_start = self.previous().span.start;
+                let pattern = self.parse_binding_pattern()?;
+                let span = Span::new(rest_start, pattern.span().end);
+                elements.push(ArrayBindingElement::Rest(BindingRestElement {
+                    span,
+                    pattern: Box::new(pattern),
+                }));
+                if self.check_punct(Punctuation::Comma) {
+                    return Err(self.error_current("a rest binding element must be last"));
+                }
+                break;
+            }
+
+            let pattern = self.parse_binding_pattern()?;
+            let default_value = if self.eat_punct(Punctuation::Assign) {
+                Some(self.parse_expression()?)
+            } else {
+                None
+            };
+            let end = default_value
+                .as_ref()
+                .map(|expression| expression.span.end)
+                .unwrap_or(pattern.span().end);
+            elements.push(ArrayBindingElement::Binding {
+                span: Span::new(pattern.span().start, end),
+                pattern,
+                default_value,
+            });
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        let end = self
+            .expect_punct(
+                Punctuation::RightBracket,
+                "expected `]` after the binding pattern",
+            )?
+            .span
+            .end;
+        Ok(ArrayBindingPattern {
+            span: Span::new(start, end),
+            elements,
+        })
+    }
+
+    fn parse_type_parameters(&mut self) -> ParseResult<Vec<TypeParameter>> {
+        if !self.eat_punct(Punctuation::Less) {
+            return Ok(Vec::new());
+        }
+
+        if self.check_punct(Punctuation::Greater) {
+            return Err(self.error_current("type parameter lists cannot be empty"));
+        }
+
+        let mut parameters = Vec::new();
+        let mut saw_default = false;
+        loop {
+            let start = self.current().span.start;
+            let name = self.expect_identifier()?;
+            let constraint = if self.eat_keyword(Keyword::Extends) {
+                Some(self.parse_type_node()?)
+            } else {
+                None
+            };
+            let default = if self.eat_punct(Punctuation::Assign) {
+                Some(self.parse_type_node()?)
+            } else {
+                None
+            };
+            if default.is_some() {
+                saw_default = true;
+            } else if saw_default {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "a required type parameter cannot follow a defaulted type parameter",
+                ));
+            }
+            let end = self.previous().span.end;
+            parameters.push(TypeParameter {
+                span: Span::new(start, end),
+                name,
+                constraint,
+                default,
+            });
+
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+            if self.check_punct(Punctuation::Greater) {
+                break;
+            }
+        }
+
+        self.expect_punct(Punctuation::Greater, "expected `>` after type parameters")?;
+        Ok(parameters)
+    }
+
+    fn parse_variable_statement(&mut self) -> ParseResult<Statement> {
+        let start = self.current().span.start;
+        let kind_token = self.bump();
+        let kind = match kind_token.kind {
+            TokenKind::Keyword(Keyword::Let) => VariableKind::Let,
+            TokenKind::Keyword(Keyword::Const) => VariableKind::Const,
+            _ => unreachable!("caller checked variable keyword"),
+        };
+        let declarations = self.parse_variable_declarations()?;
+
+        self.finish_statement()?;
+        let span = Span::new(start, self.previous().span.end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Variable(VariableStatement {
+                span,
+                kind,
+                declarations,
+            }),
+        })
+    }
+
+    fn parse_variable_declarations(&mut self) -> ParseResult<Vec<VariableDeclarator>> {
+        let mut declarations = Vec::new();
+        loop {
+            let declaration_start = self.current().span.start;
+            let pattern = self.parse_binding_pattern()?;
+            let type_node = if self.eat_punct(Punctuation::Colon) {
+                Some(self.parse_type_node()?)
+            } else {
+                None
+            };
+            let initializer = if self.eat_punct(Punctuation::Assign) {
+                let mut initializer = self.parse_expression()?;
+                if let Some(type_node) = &type_node {
+                    self.apply_quote_category(&mut initializer, type_node)?;
+                }
+                Some(initializer)
+            } else {
+                None
+            };
+            let declaration_end = self.previous().span.end;
+            declarations.push(VariableDeclarator {
+                span: Span::new(declaration_start, declaration_end),
+                pattern,
+                type_node,
+                initializer,
+            });
+
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        Ok(declarations)
+    }
+
+    fn parse_return_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Return, "expected `return`")?
+            .span
+            .start;
+
+        let argument = if self.at_eof()
+            || self.check_punct(Punctuation::Semicolon)
+            || self.check_punct(Punctuation::RightBrace)
+            || self.current().line_break_before
+        {
+            None
+        } else {
+            Some(self.parse_expression()?)
+        };
+
+        self.finish_statement()?;
+        let span = Span::new(start, self.previous().span.end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Return(ReturnStatement { span, argument }),
+        })
+    }
+
+    fn parse_if_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::If, "expected `if`")?
+            .span
+            .start;
+        self.expect_punct(Punctuation::LeftParen, "expected `(` after `if`")?;
+        let condition = self.parse_expression()?;
+        self.expect_punct(Punctuation::RightParen, "expected `)` after the condition")?;
+        let then_branch = self.parse_embedded_statement()?;
+        let else_branch = if self.eat_keyword(Keyword::Else) {
+            Some(self.parse_embedded_statement()?)
+        } else {
+            None
+        };
+        let end = else_branch
+            .as_ref()
+            .map(|branch| branch.span.end)
+            .unwrap_or(then_branch.span.end);
+        let span = Span::new(start, end);
+
+        Ok(Statement {
+            span,
+            kind: StatementKind::If(IfStatement {
+                span,
+                condition,
+                then_branch,
+                else_branch,
+            }),
+        })
+    }
+
+    fn parse_while_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::While, "expected `while`")?
+            .span
+            .start;
+        self.expect_punct(Punctuation::LeftParen, "expected `(` after `while`")?;
+        let condition = self.parse_expression()?;
+        self.expect_punct(Punctuation::RightParen, "expected `)` after the condition")?;
+        let body = self.parse_embedded_statement()?;
+        let span = Span::new(start, body.span.end);
+
+        Ok(Statement {
+            span,
+            kind: StatementKind::While(WhileStatement {
+                span,
+                condition,
+                body,
+            }),
+        })
+    }
+
+    fn parse_do_while_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Do, "expected `do`")?
+            .span
+            .start;
+        let body = self.parse_embedded_statement()?;
+        self.expect_keyword(Keyword::While, "expected `while` after the do body")?;
+        self.expect_punct(Punctuation::LeftParen, "expected `(` after `while`")?;
+        let condition = self.parse_expression()?;
+        self.expect_punct(Punctuation::RightParen, "expected `)` after the condition")?;
+        self.finish_statement()?;
+        let span = Span::new(start, self.previous().span.end);
+
+        Ok(Statement {
+            span,
+            kind: StatementKind::DoWhile(DoWhileStatement {
+                span,
+                body,
+                condition,
+            }),
+        })
+    }
+
+    fn parse_for_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::For, "expected `for`")?
+            .span
+            .start;
+        let is_await = self.eat_keyword(Keyword::Await);
+        self.expect_punct(Punctuation::LeftParen, "expected `(` after `for`")?;
+
+        if self.eat_punct(Punctuation::Semicolon) {
+            if is_await {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "`for await` requires a `for...of` head",
+                ));
+            }
+            return self.parse_classic_for_rest(start, None);
+        }
+
+        let binding = self.parse_for_binding()?;
+        if self.eat_keyword(Keyword::In) {
+            let expression = self.parse_expression()?;
+            self.expect_punct(
+                Punctuation::RightParen,
+                "expected `)` after the loop expression",
+            )?;
+            let body = self.parse_embedded_statement()?;
+            if is_await {
+                return Err(Diagnostic::error(
+                    Span::new(start, body.span.end),
+                    "`for await` only supports `for...of`",
+                ));
+            }
+            let span = Span::new(start, body.span.end);
+            return Ok(Statement {
+                span,
+                kind: StatementKind::ForIn(ForInStatement {
+                    span,
+                    binding,
+                    expression,
+                    body,
+                }),
+            });
+        }
+
+        if self.eat_keyword(Keyword::Of) {
+            let expression = self.parse_expression()?;
+            self.expect_punct(
+                Punctuation::RightParen,
+                "expected `)` after the loop expression",
+            )?;
+            let body = self.parse_embedded_statement()?;
+            let span = Span::new(start, body.span.end);
+            return Ok(Statement {
+                span,
+                kind: StatementKind::ForOf(ForOfStatement {
+                    span,
+                    is_await,
+                    binding,
+                    expression,
+                    body,
+                }),
+            });
+        }
+
+        if is_await {
+            return Err(self.error_current("expected `of` in a `for await` loop"));
+        }
+
+        self.expect_punct(
+            Punctuation::Semicolon,
+            "expected `;` after the for initializer",
+        )?;
+        let initializer = Some(match binding {
+            ForEachBinding::Variable(variable) => ForInitializer::Variable(variable),
+            ForEachBinding::Expression(expression) => ForInitializer::Expression(expression),
+        });
+        self.parse_classic_for_rest(start, initializer)
+    }
+
+    fn parse_classic_for_rest(
+        &mut self,
+        start: usize,
+        initializer: Option<ForInitializer>,
+    ) -> ParseResult<Statement> {
+        let condition = if self.check_punct(Punctuation::Semicolon) {
+            None
+        } else {
+            Some(self.parse_expression()?)
+        };
+        self.expect_punct(
+            Punctuation::Semicolon,
+            "expected `;` after the for condition",
+        )?;
+        let update = if self.check_punct(Punctuation::RightParen) {
+            None
+        } else {
+            Some(self.parse_expression()?)
+        };
+        self.expect_punct(Punctuation::RightParen, "expected `)` after the for update")?;
+        let body = self.parse_embedded_statement()?;
+        let span = Span::new(start, body.span.end);
+
+        Ok(Statement {
+            span,
+            kind: StatementKind::For(ForStatement {
+                span,
+                initializer,
+                condition,
+                update,
+                body,
+            }),
+        })
+    }
+
+    fn parse_for_binding(&mut self) -> ParseResult<ForEachBinding> {
+        if self.check_keyword(Keyword::Let) || self.check_keyword(Keyword::Const) {
+            let start = self.current().span.start;
+            let kind = variable_kind(&self.bump().kind);
+            let previous = self.suppress_in_operator;
+            self.suppress_in_operator = true;
+            let declarations = self.parse_variable_declarations();
+            self.suppress_in_operator = previous;
+            let declarations = declarations?;
+            let end = declarations
+                .last()
+                .map(|declaration| declaration.span.end)
+                .unwrap_or(start);
+            return Ok(ForEachBinding::Variable(VariableStatement {
+                span: Span::new(start, end),
+                kind,
+                declarations,
+            }));
+        }
+
+        let previous = self.suppress_in_operator;
+        self.suppress_in_operator = true;
+        let expression = self.parse_expression();
+        self.suppress_in_operator = previous;
+        Ok(ForEachBinding::Expression(expression?))
+    }
+
+    fn parse_break_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Break, "expected `break`")?
+            .span
+            .start;
+        self.finish_statement()?;
+        let span = Span::new(start, self.previous().span.end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Break(BreakStatement { span }),
+        })
+    }
+
+    fn parse_continue_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Continue, "expected `continue`")?
+            .span
+            .start;
+        self.finish_statement()?;
+        let span = Span::new(start, self.previous().span.end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Continue(ContinueStatement { span }),
+        })
+    }
+
+    fn parse_throw_statement(&mut self) -> ParseResult<Statement> {
+        let token = self.expect_keyword(Keyword::Throw, "expected `throw`")?;
+        if self.current().line_break_before {
+            return Err(Diagnostic::error(
+                Span::new(token.span.start, token.span.end),
+                "a line break is not allowed after `throw`",
+            ));
+        }
+        let argument = self.parse_expression()?;
+        self.finish_statement()?;
+        let span = Span::new(token.span.start, self.previous().span.end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Throw(ThrowStatement { span, argument }),
+        })
+    }
+
+    fn parse_try_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Try, "expected `try`")?
+            .span
+            .start;
+        let body = self.parse_block()?;
+        let mut catch_clauses = Vec::new();
+
+        while self.eat_keyword(Keyword::Catch) {
+            let catch_start = self.previous().span.start;
+            let parameter = if self.check_punct(Punctuation::LeftParen) {
+                if self.peek(1).kind == TokenKind::Punctuation(Punctuation::RightParen) {
+                    return Err(Diagnostic::error(
+                        self.current().span.cover(self.peek(1).span),
+                        "an empty catch parameter list is not allowed; omit the parentheses for a catch-all",
+                    ));
+                }
+                let pattern = self.parse_pattern()?;
+                if matches!(pattern.kind, PatternKind::Wildcard) {
+                    return Err(Diagnostic::error(
+                        pattern.span,
+                        "`catch (_)` is not allowed; omit the parentheses for a catch-all",
+                    ));
+                }
+                if !is_catch_pattern(&pattern) {
+                    return Err(Diagnostic::error(
+                        pattern.span,
+                        "catch patterns only support bindings, type patterns, and `||` alternatives; object destructuring is not allowed",
+                    ));
+                }
+                let (name, type_node) = match &pattern.kind {
+                    PatternKind::Binding(identifier) => (identifier.clone(), None),
+                    PatternKind::Type {
+                        binding: Some(identifier),
+                        type_node,
+                    } => (identifier.clone(), Some(type_node.clone())),
+                    _ => (
+                        Identifier {
+                            span: Span::empty(pattern.span.start),
+                            name: String::new(),
+                        },
+                        None,
+                    ),
+                };
+                let guard = if self.eat_keyword(Keyword::If) {
+                    self.expect_punct(Punctuation::LeftParen, "expected `(` after `if`")?;
+                    let guard = self.parse_expression()?;
+                    self.expect_punct(Punctuation::RightParen, "expected `)` after the guard")?;
+                    Some(guard)
+                } else {
+                    None
+                };
+                let parameter_end = guard
+                    .as_ref()
+                    .map(|guard| guard.span.end)
+                    .unwrap_or(pattern.span.end);
+                Some(CatchParameter {
+                    span: Span::new(pattern.span.start, parameter_end),
+                    name,
+                    type_node,
+                    pattern: Some(pattern),
+                    guard,
+                })
+            } else {
+                None
+            };
+            let catch_body = self.parse_block()?;
+            let span = Span::new(catch_start, catch_body.span.end);
+            catch_clauses.push(CatchClause {
+                span,
+                parameter,
+                body: catch_body,
+            });
+        }
+
+        let finally_body = if self.eat_keyword(Keyword::Finally) {
+            Some(self.parse_block()?)
+        } else {
+            None
+        };
+
+        if catch_clauses.is_empty() && finally_body.is_none() {
+            return Err(self.error_current("expected `catch` or `finally` after a `try` block"));
+        }
+
+        let end = finally_body
+            .as_ref()
+            .map(|block| block.span.end)
+            .or_else(|| catch_clauses.last().map(|clause| clause.span.end))
+            .unwrap_or(body.span.end);
+        let span = Span::new(start, end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Try(TryStatement {
+                span,
+                body,
+                catch_clauses,
+                finally_body,
+            }),
+        })
+    }
+
+    fn parse_using_statement(&mut self, is_await: bool) -> ParseResult<Statement> {
+        let start = self.current().span.start;
+        if is_await {
+            self.expect_keyword(Keyword::Await, "expected `await`")?;
+        }
+        self.expect_keyword(Keyword::Using, "expected `using`")?;
+        let mut declarations = Vec::new();
+
+        loop {
+            let declaration_start = self.current().span.start;
+            let name = self.expect_identifier()?;
+            let type_node = if self.eat_punct(Punctuation::Colon) {
+                Some(self.parse_type_node()?)
+            } else {
+                None
+            };
+            self.expect_punct(
+                Punctuation::Assign,
+                "`using` declarations must be initialized",
+            )?;
+            let initializer = self.parse_expression()?;
+            let declaration_end = self.previous().span.end;
+            declarations.push(UsingDeclarator {
+                span: Span::new(declaration_start, declaration_end),
+                name,
+                type_node,
+                initializer,
+            });
+
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        self.finish_statement()?;
+        let span = Span::new(start, self.previous().span.end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::Using(UsingStatement {
+                span,
+                is_await,
+                declarations,
+            }),
+        })
+    }
+
+    fn parse_block_statement(&mut self) -> ParseResult<Statement> {
+        let block = self.parse_block()?;
+        let span = block.span;
+        Ok(Statement {
+            span,
+            kind: StatementKind::Block(block),
+        })
+    }
+
+    fn parse_embedded_statement(&mut self) -> ParseResult<Box<Statement>> {
+        let statement = self.parse_statement()?;
+        if matches!(
+            statement.kind,
+            StatementKind::Variable(_) | StatementKind::Using(_)
+        ) {
+            return Err(Diagnostic::error(
+                statement.span,
+                "lexical declarations require a block body",
+            ));
+        }
+        Ok(Box::new(statement))
+    }
+
+    fn parse_block(&mut self) -> ParseResult<BlockStatement> {
+        let start = self
+            .expect_punct(Punctuation::LeftBrace, "expected `{`")?
+            .span
+            .start;
+        let mut statements = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            statements.push(self.parse_statement()?);
+        }
+
+        let end = self
+            .expect_punct(Punctuation::RightBrace, "expected `}` after block")?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(BlockStatement { span, statements })
+    }
+
+    fn parse_expression_statement(&mut self) -> ParseResult<Statement> {
+        let expression = self.parse_expression()?;
+        let start = expression.span.start;
+        let has_semicolon = self.check_punct(Punctuation::Semicolon);
+        self.finish_statement()?;
+        let span = Span::new(start, self.previous().span.end);
+
+        Ok(Statement {
+            span,
+            kind: StatementKind::Expression(ExpressionStatement {
+                span,
+                has_semicolon,
+                expression,
+            }),
+        })
+    }
+
+    fn parse_expression(&mut self) -> ParseResult<Expression> {
+        self.parse_assignment_expression()
+    }
+
+    fn parse_assignment_expression(&mut self) -> ParseResult<Expression> {
+        if self.check_keyword(Keyword::Yield) {
+            return self.parse_yield_expression();
+        }
+
+        let target = self.parse_conditional_expression()?;
+        let Some((operator, token_count)) = self.assignment_operator() else {
+            return Ok(target);
+        };
+
+        for _ in 0..token_count {
+            self.bump();
+        }
+        let value = self.parse_assignment_expression()?;
+        let span = target.span.cover(value.span);
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Assignment {
+                target: Box::new(target),
+                operator,
+                value: Box::new(value),
+            },
+        })
+    }
+
+    fn parse_yield_expression(&mut self) -> ParseResult<Expression> {
+        let start = self
+            .expect_keyword(Keyword::Yield, "expected `yield`")?
+            .span
+            .start;
+        let delegate = !self.current().line_break_before && self.eat_punct(Punctuation::Star);
+        let argument = if self.at_eof()
+            || self.check_punct(Punctuation::Semicolon)
+            || self.check_punct(Punctuation::RightBrace)
+            || self.check_punct(Punctuation::RightParen)
+            || self.check_punct(Punctuation::RightBracket)
+            || self.current().line_break_before
+        {
+            None
+        } else {
+            Some(Box::new(self.parse_assignment_expression()?))
+        };
+        let end = argument
+            .as_ref()
+            .map(|argument| argument.span.end)
+            .unwrap_or(self.previous().span.end);
+        let span = Span::new(start, end);
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Yield(YieldExpression {
+                span,
+                delegate,
+                argument,
+            }),
+        })
+    }
+
+    fn parse_conditional_expression(&mut self) -> ParseResult<Expression> {
+        let condition = self.parse_binary_expression(0)?;
+        if !self.eat_punct(Punctuation::Question) {
+            return Ok(condition);
+        }
+
+        let when_true = self.parse_assignment_expression()?;
+        self.expect_punct(
+            Punctuation::Colon,
+            "expected `:` in the conditional expression",
+        )?;
+        let when_false = self.parse_assignment_expression()?;
+        let span = condition.span.cover(when_false.span);
+
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Conditional {
+                condition: Box::new(condition),
+                when_true: Box::new(when_true),
+                when_false: Box::new(when_false),
+            },
+        })
+    }
+
+    fn parse_binary_expression(&mut self, minimum_precedence: u8) -> ParseResult<Expression> {
+        let mut left = self.parse_unary_expression()?;
+
+        loop {
+            if let Some((operator, precedence, token_count)) = self.shift_operator() {
+                if precedence < minimum_precedence {
+                    break;
+                }
+                for _ in 0..token_count {
+                    self.bump();
+                }
+                let right = self.parse_binary_expression(precedence + 1)?;
+                let span = left.span.cover(right.span);
+                left = Expression {
+                    span,
+                    kind: ExpressionKind::Binary {
+                        left: Box::new(left),
+                        operator,
+                        right: Box::new(right),
+                    },
+                };
+                continue;
+            }
+
+            if self.check_keyword(Keyword::InstanceOf) {
+                let precedence = 7;
+                if precedence < minimum_precedence {
+                    break;
+                }
+                self.bump();
+                let type_node = self.parse_postfix_type()?;
+                let span = left.span.cover(type_node.span);
+                left = Expression {
+                    span,
+                    kind: ExpressionKind::InstanceOf {
+                        value: Box::new(left),
+                        type_node,
+                    },
+                };
+                continue;
+            }
+
+            let Some((operator, precedence, right_associative)) =
+                binary_operator(&self.current().kind)
+            else {
+                break;
+            };
+            if operator == BinaryOperator::In && self.suppress_in_operator {
+                break;
+            }
+            if precedence < minimum_precedence {
+                break;
+            }
+
+            let operator_span = self.current().span;
+            self.bump();
+            let next_precedence = if right_associative {
+                precedence
+            } else {
+                precedence + 1
+            };
+            let right = self.parse_binary_expression(next_precedence)?;
+            if operator == BinaryOperator::Exponent
+                && matches!(left.kind, ExpressionKind::Unary { .. })
+            {
+                return Err(Diagnostic::error(
+                    operator_span,
+                    "a unary expression must be parenthesized before `**`",
+                ));
+            }
+            if logical_nullish_conflict(&left, operator, &right) {
+                return Err(Diagnostic::error(
+                    operator_span,
+                    "`??` cannot be mixed with `||` or `&&` without parentheses",
+                ));
+            }
+            let span = left.span.cover(right.span);
+            left = Expression {
+                span,
+                kind: ExpressionKind::Binary {
+                    left: Box::new(left),
+                    operator,
+                    right: Box::new(right),
+                },
+            };
+        }
+
+        Ok(left)
+    }
+
+    fn shift_operator(&self) -> Option<(BinaryOperator, u8, usize)> {
+        let current = self.current();
+        let next = self.peek(1);
+        if current.kind != TokenKind::Punctuation(Punctuation::Less)
+            || next.kind != TokenKind::Punctuation(Punctuation::Less)
+            || current.span.end != next.span.start
+        {
+            if current.kind != TokenKind::Punctuation(Punctuation::Greater)
+                || next.kind != TokenKind::Punctuation(Punctuation::Greater)
+                || current.span.end != next.span.start
+            {
+                return None;
+            }
+
+            let third = self.peek(2);
+            if third.kind == TokenKind::Punctuation(Punctuation::Assign)
+                && next.span.end == third.span.start
+            {
+                return None;
+            }
+            if third.kind == TokenKind::Punctuation(Punctuation::Greater)
+                && next.span.end == third.span.start
+            {
+                let fourth = self.peek(3);
+                if fourth.kind == TokenKind::Punctuation(Punctuation::Assign)
+                    && third.span.end == fourth.span.start
+                {
+                    return None;
+                }
+                return Some((BinaryOperator::UnsignedShiftRight, 8, 3));
+            }
+            return Some((BinaryOperator::ShiftRight, 8, 2));
+        }
+
+        let third = self.peek(2);
+        if third.kind == TokenKind::Punctuation(Punctuation::Assign)
+            && next.span.end == third.span.start
+        {
+            return None;
+        }
+        Some((BinaryOperator::ShiftLeft, 8, 2))
+    }
+
+    fn assignment_operator(&self) -> Option<(AssignmentOperator, usize)> {
+        let current = self.current();
+        let next = self.peek(1);
+        if current.kind == TokenKind::Punctuation(Punctuation::Less)
+            && next.kind == TokenKind::Punctuation(Punctuation::Less)
+            && current.span.end == next.span.start
+        {
+            let third = self.peek(2);
+            if third.kind == TokenKind::Punctuation(Punctuation::Assign)
+                && next.span.end == third.span.start
+            {
+                return Some((AssignmentOperator::ShiftLeftAssign, 3));
+            }
+        }
+        if current.kind == TokenKind::Punctuation(Punctuation::Greater)
+            && next.kind == TokenKind::Punctuation(Punctuation::Greater)
+            && current.span.end == next.span.start
+        {
+            let third = self.peek(2);
+            if third.kind == TokenKind::Punctuation(Punctuation::Assign)
+                && next.span.end == third.span.start
+            {
+                return Some((AssignmentOperator::ShiftRightAssign, 3));
+            }
+            if third.kind == TokenKind::Punctuation(Punctuation::Greater)
+                && next.span.end == third.span.start
+            {
+                let fourth = self.peek(3);
+                if fourth.kind == TokenKind::Punctuation(Punctuation::Assign)
+                    && third.span.end == fourth.span.start
+                {
+                    return Some((AssignmentOperator::UnsignedShiftRightAssign, 4));
+                }
+            }
+        }
+
+        let operator = match &current.kind {
+            TokenKind::Punctuation(Punctuation::Assign) => AssignmentOperator::Assign,
+            TokenKind::Punctuation(Punctuation::PlusAssign) => AssignmentOperator::AddAssign,
+            TokenKind::Punctuation(Punctuation::MinusAssign) => AssignmentOperator::SubtractAssign,
+            TokenKind::Punctuation(Punctuation::StarAssign) => AssignmentOperator::MultiplyAssign,
+            TokenKind::Punctuation(Punctuation::SlashAssign) => AssignmentOperator::DivideAssign,
+            TokenKind::Punctuation(Punctuation::PercentAssign) => {
+                AssignmentOperator::RemainderAssign
+            }
+            TokenKind::Punctuation(Punctuation::StarStarAssign) => {
+                AssignmentOperator::ExponentAssign
+            }
+            TokenKind::Punctuation(Punctuation::AmpersandAmpersandAssign) => {
+                AssignmentOperator::LogicalAndAssign
+            }
+            TokenKind::Punctuation(Punctuation::PipePipeAssign) => {
+                AssignmentOperator::LogicalOrAssign
+            }
+            TokenKind::Punctuation(Punctuation::QuestionQuestionAssign) => {
+                AssignmentOperator::NullishAssign
+            }
+            TokenKind::Punctuation(Punctuation::AmpersandAssign) => {
+                AssignmentOperator::BitwiseAndAssign
+            }
+            TokenKind::Punctuation(Punctuation::PipeAssign) => AssignmentOperator::BitwiseOrAssign,
+            TokenKind::Punctuation(Punctuation::CaretAssign) => {
+                AssignmentOperator::BitwiseXorAssign
+            }
+            TokenKind::Punctuation(Punctuation::LessLessAssign) => {
+                AssignmentOperator::ShiftLeftAssign
+            }
+            TokenKind::Punctuation(Punctuation::GreaterGreaterAssign) => {
+                AssignmentOperator::ShiftRightAssign
+            }
+            TokenKind::Punctuation(Punctuation::GreaterGreaterGreaterAssign) => {
+                AssignmentOperator::UnsignedShiftRightAssign
+            }
+            _ => return None,
+        };
+        Some((operator, 1))
+    }
+
+    fn parse_unary_expression(&mut self) -> ParseResult<Expression> {
+        let update = match self.current().kind {
+            TokenKind::Punctuation(Punctuation::PlusPlus) => Some(UpdateOperator::Increment),
+            TokenKind::Punctuation(Punctuation::MinusMinus) => Some(UpdateOperator::Decrement),
+            _ => None,
+        };
+        if let Some(operator) = update {
+            let start = self.bump().span.start;
+            let operand = self.parse_unary_expression()?;
+            let span = Span::new(start, operand.span.end);
+            return Ok(Expression {
+                span,
+                kind: ExpressionKind::Update {
+                    operator,
+                    prefix: true,
+                    operand: Box::new(operand),
+                },
+            });
+        }
+
+        let operator = match self.current().kind {
+            TokenKind::Punctuation(Punctuation::Bang) => Some(UnaryOperator::Not),
+            TokenKind::Punctuation(Punctuation::Minus) => Some(UnaryOperator::Negate),
+            TokenKind::Punctuation(Punctuation::Plus) => Some(UnaryOperator::Positive),
+            TokenKind::Punctuation(Punctuation::Tilde) => Some(UnaryOperator::BitwiseNot),
+            _ => None,
+        };
+
+        if let Some(operator) = operator {
+            let start = self.bump().span.start;
+            let operand = self.parse_unary_expression()?;
+            let span = Span::new(start, operand.span.end);
+            return Ok(Expression {
+                span,
+                kind: ExpressionKind::Unary {
+                    operator,
+                    operand: Box::new(operand),
+                },
+            });
+        }
+
+        if self.eat_keyword(Keyword::Await) {
+            let start = self.previous().span.start;
+            let operand = self.parse_unary_expression()?;
+            let span = Span::new(start, operand.span.end);
+            return Ok(Expression {
+                span,
+                kind: ExpressionKind::Await(Box::new(operand)),
+            });
+        }
+
+        self.parse_postfix_expression()
+    }
+
+    fn parse_postfix_expression(&mut self) -> ParseResult<Expression> {
+        let mut expression = self.parse_primary_expression()?;
+
+        loop {
+            let optional = self.eat_punct(Punctuation::QuestionDot);
+            if optional {
+                if self.eat_punct(Punctuation::LeftBracket) {
+                    let index = self.parse_expression()?;
+                    let end = self
+                        .expect_punct(Punctuation::RightBracket, "expected `]` after index")?
+                        .span
+                        .end;
+                    let span = Span::new(expression.span.start, end);
+                    expression = Expression {
+                        span,
+                        kind: ExpressionKind::Index {
+                            object: Box::new(expression),
+                            index: Box::new(index),
+                            optional: true,
+                        },
+                    };
+                    continue;
+                }
+
+                if self.check_punct(Punctuation::LeftParen) {
+                    let arguments = self.parse_arguments()?;
+                    let trailing_closure = if self.check_punct(Punctuation::LeftBrace)
+                        && !self.current().line_break_before
+                        && !self.suppress_trailing_closure
+                    {
+                        Some(Box::new(self.parse_trailing_closure()?))
+                    } else {
+                        None
+                    };
+                    let end = trailing_closure
+                        .as_ref()
+                        .map(|closure| closure.span.end)
+                        .unwrap_or(self.previous().span.end);
+                    let span = Span::new(expression.span.start, end);
+                    expression = Expression {
+                        span,
+                        kind: ExpressionKind::Call {
+                            callee: Box::new(expression),
+                            type_arguments: Vec::new(),
+                            arguments,
+                            trailing_closure,
+                            optional: true,
+                        },
+                    };
+                    continue;
+                }
+
+                if self.check_punct(Punctuation::Less)
+                    && self.looks_like_type_arguments_followed_by_call()
+                {
+                    let type_arguments = self.parse_type_arguments()?;
+                    let arguments = if self.check_punct(Punctuation::LeftParen) {
+                        self.parse_arguments()?
+                    } else {
+                        Vec::new()
+                    };
+                    let trailing_closure = if self.check_punct(Punctuation::LeftBrace)
+                        && !self.current().line_break_before
+                        && !self.suppress_trailing_closure
+                    {
+                        Some(Box::new(self.parse_trailing_closure()?))
+                    } else {
+                        None
+                    };
+                    let end = trailing_closure
+                        .as_ref()
+                        .map(|closure| closure.span.end)
+                        .unwrap_or(self.previous().span.end);
+                    let span = Span::new(expression.span.start, end);
+                    expression = Expression {
+                        span,
+                        kind: ExpressionKind::Call {
+                            callee: Box::new(expression),
+                            type_arguments,
+                            arguments,
+                            trailing_closure,
+                            optional: true,
+                        },
+                    };
+                    continue;
+                }
+
+                let property = self.expect_word_identifier()?;
+                let span = expression.span.cover(property.span);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::Member {
+                        object: Box::new(expression),
+                        property,
+                        optional: true,
+                    },
+                };
+            } else if self.eat_punct(Punctuation::Dot) {
+                let property = self.expect_word_identifier()?;
+                let span = expression.span.cover(property.span);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::Member {
+                        object: Box::new(expression),
+                        property,
+                        optional: false,
+                    },
+                };
+            } else if self.eat_punct(Punctuation::LeftBracket) {
+                let index = self.parse_expression()?;
+                let end = self
+                    .expect_punct(Punctuation::RightBracket, "expected `]` after index")?
+                    .span
+                    .end;
+                let span = Span::new(expression.span.start, end);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::Index {
+                        object: Box::new(expression),
+                        index: Box::new(index),
+                        optional: false,
+                    },
+                };
+            } else if self.check_punct(Punctuation::Less)
+                && self.looks_like_type_arguments_followed_by_call()
+            {
+                let type_arguments = self.parse_type_arguments()?;
+                let arguments = if self.check_punct(Punctuation::LeftParen) {
+                    self.parse_arguments()?
+                } else {
+                    Vec::new()
+                };
+                let trailing_closure = if self.check_punct(Punctuation::LeftBrace)
+                    && !self.current().line_break_before
+                    && !self.suppress_trailing_closure
+                {
+                    Some(Box::new(self.parse_trailing_closure()?))
+                } else {
+                    None
+                };
+                let end = trailing_closure
+                    .as_ref()
+                    .map(|closure| closure.span.end)
+                    .unwrap_or(self.previous().span.end);
+                let span = Span::new(expression.span.start, end);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::Call {
+                        callee: Box::new(expression),
+                        type_arguments,
+                        arguments,
+                        trailing_closure,
+                        optional: false,
+                    },
+                };
+            } else if self.check_punct(Punctuation::LeftParen) {
+                let arguments = self.parse_arguments()?;
+                let trailing_closure = if self.check_punct(Punctuation::LeftBrace)
+                    && !self.current().line_break_before
+                    && !self.suppress_trailing_closure
+                {
+                    Some(Box::new(self.parse_trailing_closure()?))
+                } else {
+                    None
+                };
+                let end = trailing_closure
+                    .as_ref()
+                    .map(|closure| closure.span.end)
+                    .unwrap_or(self.previous().span.end);
+                let span = Span::new(expression.span.start, end);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::Call {
+                        callee: Box::new(expression),
+                        type_arguments: Vec::new(),
+                        arguments,
+                        trailing_closure,
+                        optional: false,
+                    },
+                };
+            } else if self.check_punct(Punctuation::LeftBrace)
+                && !self.current().line_break_before
+                && !self.suppress_trailing_closure
+            {
+                if matches!(
+                    &expression.kind,
+                    ExpressionKind::Call {
+                        trailing_closure: Some(_),
+                        ..
+                    } | ExpressionKind::New {
+                        trailing_closure: Some(_),
+                        ..
+                    }
+                ) {
+                    return Err(Diagnostic::error(
+                        self.current().span,
+                        "each call allows at most one trailing closure",
+                    ));
+                }
+                let closure = Box::new(self.parse_trailing_closure()?);
+                let span = Span::new(expression.span.start, closure.span.end);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::Call {
+                        callee: Box::new(expression),
+                        type_arguments: Vec::new(),
+                        arguments: Vec::new(),
+                        trailing_closure: Some(closure),
+                        optional: false,
+                    },
+                };
+            } else if self.eat_keyword(Keyword::As) {
+                let type_node = self.parse_type_node()?;
+                let span = expression.span.cover(type_node.span);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::As {
+                        expression: Box::new(expression),
+                        type_node,
+                    },
+                };
+            } else if !self.current().line_break_before && self.eat_punct(Punctuation::Bang) {
+                let span = expression.span.cover(self.previous().span);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::NonNull(Box::new(expression)),
+                };
+            } else if !self.current().line_break_before && self.eat_punct(Punctuation::PlusPlus) {
+                let span = expression.span.cover(self.previous().span);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::Update {
+                        operator: UpdateOperator::Increment,
+                        prefix: false,
+                        operand: Box::new(expression),
+                    },
+                };
+            } else if !self.current().line_break_before && self.eat_punct(Punctuation::MinusMinus) {
+                let span = expression.span.cover(self.previous().span);
+                expression = Expression {
+                    span,
+                    kind: ExpressionKind::Update {
+                        operator: UpdateOperator::Decrement,
+                        prefix: false,
+                        operand: Box::new(expression),
+                    },
+                };
+            } else {
+                break;
+            }
+        }
+
+        Ok(expression)
+    }
+
+    fn parse_trailing_closure(&mut self) -> ParseResult<ArrowFunctionExpression> {
+        let body = self.parse_block()?;
+        let span = body.span;
+        Ok(ArrowFunctionExpression {
+            span,
+            type_parameters: Vec::new(),
+            parameters: Vec::new(),
+            return_type: None,
+            body: ArrowFunctionBody::Block(body),
+            is_async: false,
+        })
+    }
+
+    fn parse_primary_expression(&mut self) -> ParseResult<Expression> {
+        let token = self.current().clone();
+
+        match token.kind {
+            TokenKind::Number => {
+                self.bump();
+                Ok(Expression {
+                    span: token.span,
+                    kind: ExpressionKind::NumberLiteral(token.text),
+                })
+            }
+            TokenKind::BigInt => {
+                self.bump();
+                Ok(Expression {
+                    span: token.span,
+                    kind: ExpressionKind::BigIntLiteral(token.text),
+                })
+            }
+            TokenKind::String => {
+                self.bump();
+                Ok(Expression {
+                    span: token.span,
+                    kind: ExpressionKind::StringLiteral(StringLiteral {
+                        span: token.span,
+                        value: token.text,
+                    }),
+                })
+            }
+            TokenKind::Template => {
+                self.bump();
+                self.parse_template_literal(token)
+            }
+            TokenKind::Punctuation(Punctuation::At) => {
+                let annotation = self.parse_annotation()?;
+                let span = annotation.span;
+                Ok(Expression {
+                    span,
+                    kind: ExpressionKind::Annotation(Box::new(annotation)),
+                })
+            }
+            TokenKind::Identifier => {
+                if self.peek(1).kind == TokenKind::Punctuation(Punctuation::Arrow) {
+                    let start = token.span.start;
+                    self.parse_single_parameter_arrow(start, false)
+                } else {
+                    let identifier = self.expect_identifier()?;
+                    Ok(Expression {
+                        span: identifier.span,
+                        kind: ExpressionKind::Identifier(identifier),
+                    })
+                }
+            }
+            TokenKind::Keyword(Keyword::Abstract)
+                if self.peek(1).kind == TokenKind::Keyword(Keyword::Class) =>
+            {
+                self.parse_class_expression()
+            }
+            TokenKind::Keyword(keyword) if is_contextual_identifier_keyword(keyword) => {
+                self.bump();
+                Ok(Expression {
+                    span: token.span,
+                    kind: ExpressionKind::Identifier(Identifier {
+                        span: token.span,
+                        name: token.text,
+                    }),
+                })
+            }
+            TokenKind::Keyword(Keyword::True | Keyword::False) => {
+                self.bump();
+                Ok(Expression {
+                    span: token.span,
+                    kind: ExpressionKind::BooleanLiteral(
+                        token.kind == TokenKind::Keyword(Keyword::True),
+                    ),
+                })
+            }
+            TokenKind::Keyword(Keyword::Null) => {
+                self.bump();
+                Ok(Expression {
+                    span: token.span,
+                    kind: ExpressionKind::NullLiteral,
+                })
+            }
+            TokenKind::Keyword(Keyword::Undefined) => {
+                self.bump();
+                Ok(Expression {
+                    span: token.span,
+                    kind: ExpressionKind::UndefinedLiteral,
+                })
+            }
+            TokenKind::Keyword(Keyword::This) => {
+                self.bump();
+                Ok(Expression {
+                    span: token.span,
+                    kind: ExpressionKind::This,
+                })
+            }
+            TokenKind::Keyword(Keyword::Super) => {
+                self.bump();
+                Ok(Expression {
+                    span: token.span,
+                    kind: ExpressionKind::Super,
+                })
+            }
+            TokenKind::Keyword(Keyword::New) => self.parse_new_expression(),
+            TokenKind::Keyword(Keyword::Import) => self.parse_import_expression(),
+            TokenKind::Keyword(Keyword::Match) => self.parse_match_expression(),
+            TokenKind::Keyword(Keyword::Quote) => self.parse_quote_expression(),
+            TokenKind::Keyword(Keyword::Function) => self.parse_function_expression(false),
+            TokenKind::Punctuation(Punctuation::LeftParen) => {
+                if self.looks_like_arrow_parameters() {
+                    self.parse_parenthesized_arrow(token.span.start, false)
+                } else {
+                    self.parse_parenthesized_expression()
+                }
+            }
+            TokenKind::Punctuation(Punctuation::Less) => {
+                self.parse_generic_arrow(token.span.start, false)
+            }
+            TokenKind::Punctuation(Punctuation::LeftBracket) => self.parse_array_literal(),
+            TokenKind::Punctuation(Punctuation::LeftBrace) => Err(Diagnostic::error(
+                token.span,
+                "object literals are removed from the language",
+            )),
+            TokenKind::Keyword(Keyword::Class) => self.parse_class_expression(),
+            TokenKind::Keyword(Keyword::Void) => Err(Diagnostic::error(
+                token.span,
+                "the `void` operator is removed; only the `void` type remains",
+            )),
+            TokenKind::Keyword(Keyword::Delete) => Err(Diagnostic::error(
+                token.span,
+                "the `delete` operator is removed",
+            )),
+            TokenKind::Keyword(Keyword::Typeof) => Err(Diagnostic::error(
+                token.span,
+                "runtime `typeof` is removed; `typeof` is only valid in a type position",
+            )),
+            TokenKind::Keyword(Keyword::Async) => {
+                if self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
+                    && !self.peek(1).line_break_before
+                {
+                    self.parse_function_expression(true)
+                } else if !self.peek(1).line_break_before
+                    && ((self.peek(1).kind == TokenKind::Identifier
+                        && self.peek(2).kind == TokenKind::Punctuation(Punctuation::Arrow))
+                        || (self.peek(1).kind == TokenKind::Punctuation(Punctuation::LeftParen)
+                            && self.looks_like_arrow_parameters_at(self.index + 1))
+                        || self.peek(1).kind == TokenKind::Punctuation(Punctuation::Less))
+                {
+                    self.parse_async_arrow_expression()
+                } else {
+                    self.bump();
+                    Ok(Expression {
+                        span: token.span,
+                        kind: ExpressionKind::Identifier(Identifier {
+                            span: token.span,
+                            name: token.text,
+                        }),
+                    })
+                }
+            }
+            TokenKind::Punctuation(Punctuation::Ellipsis) => Err(Diagnostic::error(
+                token.span,
+                "spread elements are not supported by the bootstrap parser",
+            )),
+            TokenKind::Eof => Err(Diagnostic::error(
+                token.span,
+                "expected an expression, found end of file",
+            )),
+            _ => Err(Diagnostic::error(
+                token.span,
+                format!("expected an expression, found `{}`", token.text),
+            )),
+        }
+    }
+
+    fn parse_function_expression(&mut self, is_async: bool) -> ParseResult<Expression> {
+        let start = self.current().span.start;
+        if is_async {
+            self.expect_keyword(Keyword::Async, "expected `async`")?;
+        }
+        self.expect_keyword(Keyword::Function, "expected `function`")?;
+        let is_generator = self.eat_punct(Punctuation::Star);
+        if !is_generator {
+            return Err(Diagnostic::error(
+                Span::new(start, self.previous().span.end),
+                "function expressions are removed; only generator function expressions remain",
+            ));
+        }
+        let name = if self.check(TokenKind::Identifier) {
+            return Err(Diagnostic::error(
+                self.current().span,
+                "generator function expressions must be anonymous",
+            ));
+        } else {
+            None
+        };
+        let type_parameters = self.parse_type_parameters()?;
+        let parameters = self.parse_parameter_list()?;
+        let return_type = if self.eat_punct(Punctuation::Colon) {
+            Some(self.parse_type_node()?)
+        } else {
+            None
+        };
+        let body = self.parse_block()?;
+        let span = Span::new(start, body.span.end);
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Function(Box::new(FunctionExpression {
+                span,
+                name,
+                type_parameters,
+                parameters,
+                return_type,
+                body,
+                is_async,
+                is_generator,
+            })),
+        })
+    }
+
+    fn parse_class_expression(&mut self) -> ParseResult<Expression> {
+        let start = self.current().span.start;
+        let is_abstract = self.eat_keyword(Keyword::Abstract);
+        self.expect_keyword(Keyword::Class, "expected `class`")?;
+        let name = if self.check(TokenKind::Identifier) {
+            Some(self.expect_identifier()?)
+        } else {
+            None
+        };
+        let type_parameters = self.parse_type_parameters()?;
+        let extends = if self.eat_keyword(Keyword::Extends) {
+            Some(self.parse_class_heritage()?)
+        } else {
+            None
+        };
+        let mut implements = Vec::new();
+        if self.eat_keyword(Keyword::Implements) {
+            loop {
+                implements.push(self.parse_type_node()?);
+                if !self.eat_punct(Punctuation::Comma) {
+                    break;
+                }
+            }
+        }
+        let (members, end) = self.parse_class_body()?;
+        let span = Span::new(start, end);
+
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Class(Box::new(ClassExpression {
+                span,
+                name,
+                is_abstract,
+                type_parameters,
+                extends,
+                implements,
+                members,
+            })),
+        })
+    }
+
+    fn parse_import_expression(&mut self) -> ParseResult<Expression> {
+        let start = self
+            .expect_keyword(Keyword::Import, "expected `import`")?
+            .span
+            .start;
+        self.expect_punct(Punctuation::LeftParen, "expected `(` after `import`")?;
+        let argument = Box::new(self.parse_expression()?);
+        let end = self
+            .expect_punct(
+                Punctuation::RightParen,
+                "expected `)` after the import path",
+            )?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Import(Box::new(ImportExpression { span, argument })),
+        })
+    }
+
+    fn parse_match_expression(&mut self) -> ParseResult<Expression> {
+        let start = self
+            .expect_keyword(Keyword::Match, "expected `match`")?
+            .span
+            .start;
+        self.expect_punct(Punctuation::LeftParen, "expected `(` after `match`")?;
+        let subject = Box::new(self.parse_expression()?);
+        self.expect_punct(
+            Punctuation::RightParen,
+            "expected `)` after the match value",
+        )?;
+        self.expect_punct(Punctuation::LeftBrace, "expected `{` after `match (...)`")?;
+        let mut arms = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            let arm_start = self.current().span.start;
+            let pattern = self.parse_pattern()?;
+            let guard = if self.eat_keyword(Keyword::If) {
+                self.expect_punct(Punctuation::LeftParen, "expected `(` after `if`")?;
+                let guard = self.parse_expression()?;
+                self.expect_punct(Punctuation::RightParen, "expected `)` after the guard")?;
+                Some(guard)
+            } else {
+                None
+            };
+            self.expect_punct(Punctuation::Arrow, "expected `=>` after the match pattern")?;
+            let body = if self.check_punct(Punctuation::LeftBrace) {
+                MatchArmBody::Block(self.parse_block()?)
+            } else {
+                MatchArmBody::Expression(Box::new(self.parse_expression()?))
+            };
+            let arm_end = match &body {
+                MatchArmBody::Expression(expression) => expression.span.end,
+                MatchArmBody::Block(block) => block.span.end,
+            };
+            arms.push(MatchArm {
+                span: Span::new(arm_start, arm_end),
+                pattern,
+                guard,
+                body,
+            });
+
+            if self.eat_punct(Punctuation::Comma) {
+                continue;
+            }
+            if self.check_punct(Punctuation::RightBrace) || self.current().line_break_before {
+                continue;
+            }
+            return Err(self.error_current("expected `,` or a line break after the match arm"));
+        }
+
+        let end = self
+            .expect_punct(Punctuation::RightBrace, "expected `}` after the match arms")?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Match(Box::new(MatchExpression {
+                span,
+                subject,
+                arms,
+            })),
+        })
+    }
+
+    fn parse_pattern(&mut self) -> ParseResult<Pattern> {
+        let start = self.current().span.start;
+
+        if self.check_punct(Punctuation::LeftBrace) {
+            return Err(Diagnostic::error(
+                self.current().span,
+                "object patterns are removed from the language",
+            ));
+        }
+
+        if self.check_punct(Punctuation::Ellipsis) {
+            return Err(Diagnostic::error(
+                self.current().span,
+                "rest patterns are only allowed inside array patterns",
+            ));
+        }
+
+        if self.eat_punct(Punctuation::LeftParen) {
+            let paren_start = self.previous().span.start;
+            if matches!(
+                self.current().kind,
+                TokenKind::Identifier | TokenKind::Keyword(_)
+            ) && self.peek(1).kind == TokenKind::Punctuation(Punctuation::Colon)
+            {
+                let binding = self.expect_identifier()?;
+                self.expect_punct(Punctuation::Colon, "expected `:` in the type pattern")?;
+                let type_node = self.parse_type_node()?;
+                let end = self
+                    .expect_punct(
+                        Punctuation::RightParen,
+                        "expected `)` after the type pattern",
+                    )?
+                    .span
+                    .end;
+                return Ok(Pattern {
+                    span: Span::new(paren_start, end),
+                    kind: PatternKind::Type {
+                        binding: Some(binding),
+                        type_node,
+                    },
+                });
+            }
+
+            let first = self.parse_pattern()?;
+            if self.eat_punct(Punctuation::PipePipe) {
+                let mut alternatives = vec![first];
+                loop {
+                    alternatives.push(self.parse_pattern()?);
+                    if !self.eat_punct(Punctuation::PipePipe) {
+                        break;
+                    }
+                }
+                let end = self
+                    .expect_punct(Punctuation::RightParen, "expected `)` after the pattern")?
+                    .span
+                    .end;
+                return Ok(Pattern {
+                    span: Span::new(paren_start, end),
+                    kind: PatternKind::Or(alternatives),
+                });
+            }
+            let end = self
+                .expect_punct(Punctuation::RightParen, "expected `)` after the pattern")?
+                .span
+                .end;
+            return Ok(Pattern {
+                span: Span::new(paren_start, end),
+                kind: first.kind,
+            });
+        }
+
+        if self.check_punct(Punctuation::LeftBracket) {
+            return self.parse_array_pattern();
+        }
+
+        match self.current().kind {
+            TokenKind::Number => {
+                let token = self.bump();
+                return Ok(Pattern {
+                    span: token.span,
+                    kind: PatternKind::Literal(PatternLiteral::Number(token.text)),
+                });
+            }
+            TokenKind::BigInt => {
+                let token = self.bump();
+                return Ok(Pattern {
+                    span: token.span,
+                    kind: PatternKind::Literal(PatternLiteral::BigInt(token.text)),
+                });
+            }
+            TokenKind::String => {
+                let value = self.parse_string_literal()?;
+                return Ok(Pattern {
+                    span: value.span,
+                    kind: PatternKind::Literal(PatternLiteral::String(value)),
+                });
+            }
+            TokenKind::Keyword(Keyword::True | Keyword::False) => {
+                let token = self.bump();
+                return Ok(Pattern {
+                    span: token.span,
+                    kind: PatternKind::Literal(PatternLiteral::Boolean(
+                        token.kind == TokenKind::Keyword(Keyword::True),
+                    )),
+                });
+            }
+            TokenKind::Keyword(Keyword::Null) => {
+                let token = self.bump();
+                return Ok(Pattern {
+                    span: token.span,
+                    kind: PatternKind::Literal(PatternLiteral::Null),
+                });
+            }
+            TokenKind::Keyword(Keyword::Undefined) => {
+                let token = self.bump();
+                return Ok(Pattern {
+                    span: token.span,
+                    kind: PatternKind::Literal(PatternLiteral::Undefined),
+                });
+            }
+            TokenKind::Punctuation(Punctuation::Minus) => {
+                let minus = self.bump();
+                if self.check(TokenKind::Number) {
+                    let number = self.bump();
+                    let span = minus.span.cover(number.span);
+                    return Ok(Pattern {
+                        span,
+                        kind: PatternKind::Literal(PatternLiteral::Number(format!(
+                            "-{}",
+                            number.text
+                        ))),
+                    });
+                }
+                if self.check(TokenKind::BigInt) {
+                    let number = self.bump();
+                    let span = minus.span.cover(number.span);
+                    return Ok(Pattern {
+                        span,
+                        kind: PatternKind::Literal(PatternLiteral::BigInt(format!(
+                            "-{}",
+                            number.text
+                        ))),
+                    });
+                }
+                if self.check_word("Infinity") {
+                    let name = self.expect_word_identifier()?;
+                    let span = minus.span.cover(name.span);
+                    return Ok(Pattern {
+                        span,
+                        kind: PatternKind::SpecialConstant(Identifier {
+                            span,
+                            name: "-Infinity".to_owned(),
+                        }),
+                    });
+                }
+                return Err(Diagnostic::error(
+                    minus.span,
+                    "only `-Infinity` is allowed as a negative pattern literal",
+                ));
+            }
+            _ => {}
+        }
+
+        if matches!(
+            self.current().kind,
+            TokenKind::Identifier | TokenKind::Keyword(_)
+        ) {
+            if self.check_word("_") {
+                let span = self.bump().span;
+                return Ok(Pattern {
+                    span,
+                    kind: PatternKind::Wildcard,
+                });
+            }
+            if self.check_word("NaN") || self.check_word("Infinity") {
+                let identifier = self.expect_word_identifier()?;
+                return Ok(Pattern {
+                    span: identifier.span,
+                    kind: PatternKind::SpecialConstant(identifier),
+                });
+            }
+
+            let first = self.expect_word_identifier()?;
+            let first_span = first.span;
+            let mut segments = vec![first.clone()];
+            while self.eat_punct(Punctuation::Dot) {
+                segments.push(self.expect_word_identifier()?);
+            }
+
+            let payload = if self.eat_punct(Punctuation::LeftParen) {
+                let mut patterns = Vec::new();
+                while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
+                    patterns.push(self.parse_pattern()?);
+                    if !self.eat_punct(Punctuation::Comma) {
+                        break;
+                    }
+                }
+                self.expect_punct(
+                    Punctuation::RightParen,
+                    "expected `)` after the enum pattern payload",
+                )?;
+                Some(patterns)
+            } else {
+                None
+            };
+
+            if segments.len() > 1 || payload.is_some() {
+                let member = segments.last().unwrap().clone();
+                let name_segments = if segments.len() > 1 {
+                    segments[..segments.len() - 1].to_vec()
+                } else {
+                    vec![member.clone()]
+                };
+                let name_span = Span::new(
+                    name_segments.first().unwrap().span.start,
+                    name_segments.last().unwrap().span.end,
+                );
+                let name = EntityName {
+                    span: name_span,
+                    segments: name_segments,
+                };
+                let end = payload
+                    .as_ref()
+                    .map(|_| self.previous().span.end)
+                    .unwrap_or(member.span.end);
+                return Ok(Pattern {
+                    span: Span::new(start, end),
+                    kind: PatternKind::Enum {
+                        name,
+                        member,
+                        payload,
+                    },
+                });
+            }
+
+            return Ok(Pattern {
+                span: first_span,
+                kind: PatternKind::Binding(first),
+            });
+        }
+
+        Err(self.error_current("expected a pattern"))
+    }
+
+    fn parse_array_pattern(&mut self) -> ParseResult<Pattern> {
+        let start = self
+            .expect_punct(Punctuation::LeftBracket, "expected `[`")?
+            .span
+            .start;
+        let mut elements = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBracket) && !self.at_eof() {
+            if self.eat_punct(Punctuation::Comma) {
+                elements.push(Pattern {
+                    span: self.previous().span,
+                    kind: PatternKind::Hole,
+                });
+                continue;
+            }
+            if self.check_punct(Punctuation::Ellipsis) {
+                let rest_start = self.bump().span.start;
+                let inner = self.parse_pattern()?;
+                let span = Span::new(rest_start, inner.span.end);
+                elements.push(Pattern {
+                    span,
+                    kind: PatternKind::Rest(Box::new(inner)),
+                });
+                if self.eat_punct(Punctuation::Comma) {
+                    return Err(self.error_current("an array rest pattern must be last"));
+                }
+                break;
+            }
+            elements.push(self.parse_pattern()?);
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        let end = self
+            .expect_punct(
+                Punctuation::RightBracket,
+                "expected `]` after the array pattern",
+            )?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(Pattern {
+            span,
+            kind: PatternKind::Array(ArrayPattern { span, elements }),
+        })
+    }
+
+    fn parse_quote_expression(&mut self) -> ParseResult<Expression> {
+        self.parse_quote_expression_with_category(None, None)
+    }
+
+    fn parse_quote_expression_with_category(
+        &mut self,
+        category: Option<QuoteCategory>,
+        expected_type_name: Option<&str>,
+    ) -> ParseResult<Expression> {
+        let start = self
+            .expect_keyword(Keyword::Quote, "expected `quote`")?
+            .span
+            .start;
+        if self.check_punct(Punctuation::Less) {
+            return Err(Diagnostic::error(
+                self.current().span,
+                "`quote<T>` is not supported; annotate the target variable instead",
+            ));
+        }
+        let body_open = self.expect_punct(Punctuation::LeftBrace, "expected `{` after `quote`")?;
+        let mut items = Vec::new();
+        let mut segment_start = body_open.span.end;
+        let mut depth = 0usize;
+
+        loop {
+            if self.at_eof() {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.current().span.end),
+                    "unterminated quote body",
+                ));
+            }
+
+            if self.check_punct(Punctuation::RightBrace) && depth == 0 {
+                if segment_start < self.current().span.start {
+                    items.push(QuoteItem::Syntax(QuoteSyntax {
+                        span: Span::new(segment_start, self.current().span.start),
+                        text: self.source[segment_start..self.current().span.start].to_owned(),
+                    }));
+                }
+                let end = self.bump().span.end;
+                let body_span = Span::new(body_open.span.end, end);
+                let span = Span::new(start, end);
+                self.validate_quote_body(category, expected_type_name, &items, body_span)?;
+                return Ok(Expression {
+                    span,
+                    kind: ExpressionKind::Quote(QuoteExpression {
+                        span,
+                        category: category.unwrap_or(QuoteCategory::Generic),
+                        body: QuoteBody {
+                            span: body_span,
+                            items,
+                        },
+                    }),
+                });
+            }
+
+            if self.check(TokenKind::Identifier)
+                && self.current().text == "$"
+                && self.peek(1).kind == TokenKind::Punctuation(Punctuation::LeftBrace)
+                && self.current().span.end == self.peek(1).span.start
+            {
+                if segment_start < self.current().span.start {
+                    items.push(QuoteItem::Syntax(QuoteSyntax {
+                        span: Span::new(segment_start, self.current().span.start),
+                        text: self.source[segment_start..self.current().span.start].to_owned(),
+                    }));
+                }
+                let interpolation_start = self.bump().span.start;
+                self.expect_punct(Punctuation::LeftBrace, "expected `{` after `$`")?;
+                let is_spread = self.eat_punct(Punctuation::Ellipsis);
+                let expression = self.parse_expression()?;
+                let end = self
+                    .expect_punct(
+                        Punctuation::RightBrace,
+                        "expected `}` after the quote interpolation",
+                    )?
+                    .span
+                    .end;
+                let span = Span::new(interpolation_start, end);
+                if !is_spread && !is_quote_interpolatable(&expression) {
+                    return Err(Diagnostic::error(
+                        span,
+                        "a quote interpolation must insert an AST node or expression, not a literal value",
+                    ));
+                }
+                items.push(QuoteItem::Interpolation(QuoteInterpolation {
+                    span,
+                    is_spread,
+                    expression,
+                }));
+                segment_start = end;
+                continue;
+            }
+
+            match self.current().kind {
+                TokenKind::Punctuation(Punctuation::LeftBrace) => depth += 1,
+                TokenKind::Punctuation(Punctuation::RightBrace) if depth > 0 => depth -= 1,
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    fn validate_quote_body(
+        &self,
+        category: Option<QuoteCategory>,
+        expected_type_name: Option<&str>,
+        items: &[QuoteItem],
+        span: Span,
+    ) -> ParseResult<()> {
+        let mut normalized = String::new();
+        for item in items {
+            match item {
+                QuoteItem::Syntax(syntax) => normalized.push_str(&syntax.text),
+                QuoteItem::Interpolation(interpolation) => {
+                    if interpolation.is_spread {
+                        normalized.push_str("__quote_spread__ ");
+                    } else {
+                        normalized.push_str("__quote_interpolation__ ");
+                    }
+                }
+            }
+        }
+
+        let tokens = lexer::tokenize_with_offset(&normalized, 0)
+            .map_err(|mut diagnostics| diagnostics.remove(0))?;
+        let spread_spans = items.iter().filter_map(|item| match item {
+            QuoteItem::Interpolation(interpolation) if interpolation.is_spread => {
+                Some(interpolation.span)
+            }
+            _ => None,
+        });
+        let spread_tokens = tokens
+            .iter()
+            .enumerate()
+            .filter(|(_, token)| token.text == "__quote_spread__");
+        for (spread_span, (index, _token)) in spread_spans.zip(spread_tokens) {
+            if !quote_spread_is_in_list_position(&tokens, index) {
+                return Err(Diagnostic::error(
+                    spread_span,
+                    "a spread quote interpolation is only allowed in a node list position",
+                ));
+            }
+        }
+        let source_length = normalized.len();
+        let mut parser = Parser::new(tokens, normalized, source_length);
+        let category = category.unwrap_or(QuoteCategory::Generic);
+        parser
+            .parse_quote_category(category, expected_type_name)
+            .map_err(|diagnostic| {
+                Diagnostic::error(
+                    span,
+                    format!("invalid quoted syntax: {}", diagnostic.message),
+                )
+            })?;
+        if !parser.at_eof() {
+            return Err(Diagnostic::error(
+                span,
+                "unexpected trailing token in the quoted syntax",
+            ));
+        }
+        Ok(())
+    }
+
+    fn apply_quote_category(
+        &self,
+        expression: &mut Expression,
+        type_node: &TypeNode,
+    ) -> ParseResult<()> {
+        let category = quote_category_for_type(type_node);
+        let expected_type_name = quote_expected_type_name(type_node);
+        self.apply_quote_category_to_expression(expression, category, expected_type_name.as_deref())
+    }
+
+    fn apply_quote_category_to_expression(
+        &self,
+        expression: &mut Expression,
+        category: QuoteCategory,
+        expected_type_name: Option<&str>,
+    ) -> ParseResult<()> {
+        match &mut expression.kind {
+            ExpressionKind::Quote(quote) => {
+                self.validate_quote_body(
+                    Some(category),
+                    expected_type_name,
+                    &quote.body.items,
+                    quote.body.span,
+                )?;
+                quote.category = category;
+                Ok(())
+            }
+            ExpressionKind::Parenthesized(inner) => {
+                self.apply_quote_category_to_expression(inner, category, expected_type_name)
+            }
+            ExpressionKind::As {
+                expression: inner, ..
+            }
+            | ExpressionKind::NonNull(inner) => {
+                self.apply_quote_category_to_expression(inner, category, expected_type_name)
+            }
+            ExpressionKind::Conditional {
+                when_true,
+                when_false,
+                ..
+            } => {
+                self.apply_quote_category_to_expression(when_true, category, expected_type_name)?;
+                self.apply_quote_category_to_expression(when_false, category, expected_type_name)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn parse_quote_category(
+        &mut self,
+        category: QuoteCategory,
+        expected_type_name: Option<&str>,
+    ) -> ParseResult<()> {
+        match category {
+            QuoteCategory::TypeNode => {
+                let type_node = self.parse_type_node()?;
+                self.expect_quoted_node_name(
+                    expected_type_name,
+                    type_node_matches_name(&type_node, expected_type_name),
+                )?;
+            }
+            QuoteCategory::ClassDeclaration => {
+                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Class(_)))?;
+            }
+            QuoteCategory::FunctionDeclaration => {
+                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Function(_)))?;
+            }
+            QuoteCategory::InterfaceDeclaration => {
+                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Interface(_)))?;
+            }
+            QuoteCategory::EnumDeclaration => {
+                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Enum(_)))?;
+            }
+            QuoteCategory::NamespaceDeclaration => {
+                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Namespace(_)))?;
+            }
+            QuoteCategory::AnnotationDeclaration => {
+                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Annotation(_)))?;
+            }
+            QuoteCategory::MacroDeclaration => {
+                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Macro(_)))?;
+            }
+            QuoteCategory::ImportDeclaration => {
+                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Import(_)))?;
+            }
+            QuoteCategory::ExportDeclaration => {
+                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Export(_)))?;
+            }
+            QuoteCategory::Expression => {
+                let expression = self.parse_expression()?;
+                self.expect_quoted_node_name(
+                    expected_type_name,
+                    expression_matches_name(&expression.kind, expected_type_name),
+                )?;
+            }
+            QuoteCategory::Statement => {
+                let statement = self.parse_statement()?;
+                self.expect_quoted_node_name(
+                    expected_type_name,
+                    statement_matches_name(&statement.kind, expected_type_name),
+                )?;
+            }
+            QuoteCategory::Declaration => {
+                let statement = self.parse_statement()?;
+                if !is_declaration_statement(&statement.kind) {
+                    return Err(Diagnostic::error(
+                        statement.span,
+                        "expected a declaration in the quoted syntax",
+                    ));
+                }
+                self.expect_quoted_node_name(
+                    expected_type_name,
+                    statement_matches_name(&statement.kind, expected_type_name),
+                )?;
+            }
+            QuoteCategory::Pattern => {
+                let pattern = self.parse_pattern()?;
+                self.expect_quoted_node_name(
+                    expected_type_name,
+                    pattern_matches_name(&pattern.kind, expected_type_name),
+                )?;
+            }
+            QuoteCategory::Identifier => {
+                self.expect_identifier()?;
+            }
+            QuoteCategory::Annotation => {
+                self.parse_annotation()?;
+            }
+            QuoteCategory::Generic => {
+                let saved_index = self.index;
+                if self.parse_type_node().is_ok() && self.at_eof() {
+                    return Ok(());
+                }
+                self.index = saved_index;
+                if self.parse_expression().is_ok() && self.at_eof() {
+                    return Ok(());
+                }
+                self.index = saved_index;
+                if self.parse_statement().is_ok() && self.at_eof() {
+                    return Ok(());
+                }
+                self.index = saved_index;
+                self.parse_class_statement(false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_quoted_declaration(
+        &mut self,
+        matches_expected_kind: impl FnOnce(&StatementKind) -> bool,
+    ) -> ParseResult<()> {
+        let statement = self.parse_statement()?;
+        if !matches_expected_kind(&statement.kind) {
+            return Err(Diagnostic::error(
+                statement.span,
+                "expected the declared quoted AST category",
+            ));
+        }
+        Ok(())
+    }
+
+    fn expect_quoted_node_name(
+        &self,
+        expected_type_name: Option<&str>,
+        matches_expected: bool,
+    ) -> ParseResult<()> {
+        if expected_type_name.is_some() && !matches_expected {
+            return Err(Diagnostic::error(
+                self.current().span,
+                format!(
+                    "quoted syntax does not match the expected `{}` AST category",
+                    expected_type_name.unwrap_or_default()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn parse_template_literal(&self, token: Token) -> ParseResult<Expression> {
+        let raw = token.text;
+        let raw_start = token.span.start + 1;
+        let mut quasis = Vec::new();
+        let mut expressions = Vec::new();
+        let mut segment_start = 0usize;
+        let mut index = 0usize;
+
+        while index < raw.len() {
+            if raw.as_bytes()[index] == b'$'
+                && index + 1 < raw.len()
+                && raw.as_bytes()[index + 1] == b'{'
+                && !is_escaped(&raw, index)
+            {
+                let quasi_end = index;
+                quasis.push(TemplateQuasi {
+                    span: Span::new(raw_start + segment_start, raw_start + quasi_end),
+                    raw: raw[segment_start..quasi_end].to_owned(),
+                });
+                let expression_start = index + 2;
+                let expression_end = find_template_expression_end(&raw, expression_start)
+                    .ok_or_else(|| {
+                        Diagnostic::error(token.span, "unterminated template interpolation")
+                    })?;
+                let expression_source = &raw[expression_start..expression_end];
+                let expression = self
+                    .parse_embedded_expression(expression_source, raw_start + expression_start)?;
+                expressions.push(expression);
+                index = expression_end + 1;
+                segment_start = index;
+                continue;
+            }
+            index += 1;
+        }
+
+        quasis.push(TemplateQuasi {
+            span: Span::new(raw_start + segment_start, raw_start + raw.len()),
+            raw: raw[segment_start..].to_owned(),
+        });
+        Ok(Expression {
+            span: token.span,
+            kind: ExpressionKind::Template(TemplateLiteral {
+                span: token.span,
+                quasis,
+                expressions,
+            }),
+        })
+    }
+
+    fn parse_embedded_expression(&self, source: &str, offset: usize) -> ParseResult<Expression> {
+        let tokens = lexer::tokenize_with_offset(source, offset)
+            .map_err(|mut diagnostics| diagnostics.remove(0))?;
+        let mut parser = Parser::new(tokens, self.source.clone(), self.source.len());
+        let expression = parser.parse_expression()?;
+        if !parser.at_eof() {
+            return Err(Diagnostic::error(
+                parser.current().span,
+                "unexpected token in the template interpolation",
+            ));
+        }
+        Ok(expression)
+    }
+
+    fn parse_async_arrow_expression(&mut self) -> ParseResult<Expression> {
+        let start = self
+            .expect_keyword(Keyword::Async, "expected `async`")?
+            .span
+            .start;
+
+        if self.check(TokenKind::Identifier)
+            && self.peek(1).kind == TokenKind::Punctuation(Punctuation::Arrow)
+        {
+            return self.parse_single_parameter_arrow(start, true);
+        }
+        if self.check_punct(Punctuation::LeftParen) && self.looks_like_arrow_parameters() {
+            return self.parse_parenthesized_arrow(start, true);
+        }
+        if self.check_punct(Punctuation::Less) {
+            return self.parse_generic_arrow(start, true);
+        }
+
+        Err(self.error_current(
+            "expected an identifier, type parameters, or parameter list for an async arrow function",
+        ))
+    }
+
+    fn parse_single_parameter_arrow(
+        &mut self,
+        start: usize,
+        is_async: bool,
+    ) -> ParseResult<Expression> {
+        let name = self.expect_identifier()?;
+        let parameter_span = name.span;
+        let parameter = Parameter {
+            span: parameter_span,
+            annotations: Vec::new(),
+            pattern: BindingPattern::Identifier(name),
+            type_node: None,
+            default_value: None,
+            is_rest: false,
+            optional: false,
+            modifiers: Vec::new(),
+        };
+        self.expect_punct(Punctuation::Arrow, "expected `=>`")?;
+        let body = self.parse_arrow_body()?;
+        let end = arrow_body_end(&body);
+        let span = Span::new(start, end);
+
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Arrow(Box::new(ArrowFunctionExpression {
+                span,
+                type_parameters: Vec::new(),
+                parameters: vec![parameter],
+                return_type: None,
+                body,
+                is_async,
+            })),
+        })
+    }
+
+    fn parse_parenthesized_arrow(
+        &mut self,
+        start: usize,
+        is_async: bool,
+    ) -> ParseResult<Expression> {
+        let parameters = self.parse_parameter_list()?;
+        self.finish_arrow_expression(start, Vec::new(), parameters, is_async)
+    }
+
+    fn parse_generic_arrow(&mut self, start: usize, is_async: bool) -> ParseResult<Expression> {
+        let type_parameters = self.parse_type_parameters()?;
+        if !self.check_punct(Punctuation::LeftParen) {
+            return Err(self.error_current("expected a parameter list after arrow type parameters"));
+        }
+        let parameters = self.parse_parameter_list()?;
+        self.finish_arrow_expression(start, type_parameters, parameters, is_async)
+    }
+
+    fn finish_arrow_expression(
+        &mut self,
+        start: usize,
+        type_parameters: Vec<TypeParameter>,
+        parameters: Vec<Parameter>,
+        is_async: bool,
+    ) -> ParseResult<Expression> {
+        let return_type = if self.eat_punct(Punctuation::Colon) {
+            Some(self.parse_type_node()?)
+        } else {
+            None
+        };
+        self.expect_punct(Punctuation::Arrow, "expected `=>`")?;
+        let body = self.parse_arrow_body()?;
+        let end = arrow_body_end(&body);
+        let span = Span::new(start, end);
+
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Arrow(Box::new(ArrowFunctionExpression {
+                span,
+                type_parameters,
+                parameters,
+                return_type,
+                body,
+                is_async,
+            })),
+        })
+    }
+
+    fn parse_arrow_body(&mut self) -> ParseResult<ArrowFunctionBody> {
+        if self.check_punct(Punctuation::LeftBrace) {
+            let block = self.parse_block()?;
+            Ok(ArrowFunctionBody::Block(block))
+        } else {
+            Ok(ArrowFunctionBody::Expression(Box::new(
+                self.parse_expression()?,
+            )))
+        }
+    }
+
+    fn parse_parenthesized_expression(&mut self) -> ParseResult<Expression> {
+        let start = self
+            .expect_punct(Punctuation::LeftParen, "expected `(`")?
+            .span
+            .start;
+        let previous = self.suppress_in_operator;
+        self.suppress_in_operator = false;
+        let expression = self.parse_expression()?;
+        self.suppress_in_operator = previous;
+        let end = self
+            .expect_punct(Punctuation::RightParen, "expected `)` after expression")?
+            .span
+            .end;
+        let span = Span::new(start, end);
+
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Parenthesized(Box::new(expression)),
+        })
+    }
+
+    fn parse_array_literal(&mut self) -> ParseResult<Expression> {
+        let start = self
+            .expect_punct(Punctuation::LeftBracket, "expected `[`")?
+            .span
+            .start;
+        let mut elements = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBracket) && !self.at_eof() {
+            if self.check_punct(Punctuation::Comma) {
+                elements.push(ArrayElement::Hole);
+                self.bump();
+                continue;
+            }
+            if self.check_punct(Punctuation::Ellipsis) {
+                elements.push(ArrayElement::Spread(self.parse_spread_element()?));
+            } else {
+                elements.push(ArrayElement::Expression(self.parse_expression()?));
+            }
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        let end = self
+            .expect_punct(
+                Punctuation::RightBracket,
+                "expected `]` after array literal",
+            )?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::ArrayLiteral(elements),
+        })
+    }
+
+    fn parse_arguments(&mut self) -> ParseResult<Vec<CallArgument>> {
+        self.expect_punct(Punctuation::LeftParen, "expected `(` before arguments")?;
+        let mut arguments = Vec::new();
+
+        while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
+            if self.check_punct(Punctuation::Ellipsis) {
+                arguments.push(CallArgument::Spread(self.parse_spread_element()?));
+            } else {
+                arguments.push(CallArgument::Expression(self.parse_expression()?));
+            }
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        self.expect_punct(Punctuation::RightParen, "expected `)` after arguments")?;
+        Ok(arguments)
+    }
+
+    fn parse_spread_element(&mut self) -> ParseResult<SpreadElement> {
+        let start = self
+            .expect_punct(Punctuation::Ellipsis, "expected `...`")?
+            .span
+            .start;
+        let argument = self.parse_expression()?;
+        let span = Span::new(start, argument.span.end);
+        Ok(SpreadElement {
+            span,
+            argument: Box::new(argument),
+        })
+    }
+
+    fn parse_new_expression(&mut self) -> ParseResult<Expression> {
+        let start = self
+            .expect_keyword(Keyword::New, "expected `new`")?
+            .span
+            .start;
+        let mut callee = self.parse_primary_expression()?;
+
+        while self.eat_punct(Punctuation::Dot) {
+            let property = self.expect_word_identifier()?;
+            let span = callee.span.cover(property.span);
+            callee = Expression {
+                span,
+                kind: ExpressionKind::Member {
+                    object: Box::new(callee),
+                    property,
+                    optional: false,
+                },
+            };
+        }
+
+        let type_arguments = if self.check_punct(Punctuation::Less)
+            && self.looks_like_type_arguments_followed_by_new_suffix()
+        {
+            self.parse_type_arguments()?
+        } else {
+            Vec::new()
+        };
+
+        let arguments = if self.check_punct(Punctuation::LeftParen) {
+            self.parse_arguments()?
+        } else {
+            Vec::new()
+        };
+        let trailing_closure = if self.check_punct(Punctuation::LeftBrace)
+            && !self.current().line_break_before
+            && !self.suppress_trailing_closure
+        {
+            Some(Box::new(self.parse_trailing_closure()?))
+        } else {
+            None
+        };
+        let end = trailing_closure
+            .as_ref()
+            .map(|closure| closure.span.end)
+            .unwrap_or(self.previous().span.end);
+        let span = Span::new(start, end);
+
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::New {
+                callee: Box::new(callee),
+                type_arguments,
+                arguments,
+                trailing_closure,
+            },
+        })
+    }
+
+    fn parse_type_node(&mut self) -> ParseResult<TypeNode> {
+        let mut type_node = self.parse_type_comparison()?;
+
+        if self.eat_keyword(Keyword::Extends) {
+            let check_type = Box::new(type_node);
+            let extends_type = Box::new(self.parse_type_node()?);
+            self.expect_punct(
+                Punctuation::Question,
+                "expected `?` in the conditional type",
+            )?;
+            let true_type = Box::new(self.parse_type_node()?);
+            self.expect_punct(Punctuation::Colon, "expected `:` in the conditional type")?;
+            let false_type = Box::new(self.parse_type_node()?);
+            let span = Span::new(check_type.span.start, false_type.span.end);
+            type_node = TypeNode {
+                span,
+                kind: TypeNodeKind::Conditional {
+                    check_type,
+                    extends_type,
+                    true_type,
+                    false_type,
+                },
+            };
+        }
+
+        Ok(type_node)
+    }
+
+    fn parse_member_type(&mut self) -> ParseResult<TypeNode> {
+        let previous = self.stop_postfix_at_line_break;
+        self.stop_postfix_at_line_break = true;
+        let result = self.parse_type_node();
+        self.stop_postfix_at_line_break = previous;
+        result
+    }
+
+    fn parse_type_comparison(&mut self) -> ParseResult<TypeNode> {
+        let mut left = self.parse_postfix_type()?;
+
+        while matches!(
+            self.current().kind,
+            TokenKind::Keyword(Keyword::InstanceOf) | TokenKind::Punctuation(Punctuation::Equal)
+        ) {
+            let operator = if self.eat_keyword(Keyword::InstanceOf) {
+                TypeComparisonOperator::InstanceOf
+            } else {
+                self.expect_punct(
+                    Punctuation::Equal,
+                    "expected `instanceof` or `==` between types",
+                )?;
+                TypeComparisonOperator::Equal
+            };
+            let right = self.parse_postfix_type()?;
+            let span = left.span.cover(right.span);
+            left = TypeNode {
+                span,
+                kind: TypeNodeKind::Comparison {
+                    left: Box::new(left),
+                    operator,
+                    right: Box::new(right),
+                },
+            };
+        }
+
+        Ok(left)
+    }
+
+    fn parse_postfix_type(&mut self) -> ParseResult<TypeNode> {
+        let mut type_node = self.parse_primary_type()?;
+
+        while self.check_punct(Punctuation::LeftBracket)
+            && !(self.stop_postfix_at_line_break && self.current().line_break_before)
+        {
+            if self.peek(1).kind == TokenKind::Punctuation(Punctuation::RightBracket) {
+                let start = type_node.span.start;
+                self.bump();
+                let end = self.bump().span.end;
+                type_node = TypeNode {
+                    span: Span::new(start, end),
+                    kind: TypeNodeKind::Array(Box::new(type_node)),
+                };
+                continue;
+            }
+
+            let start = type_node.span.start;
+            self.bump();
+            let index_type = self.parse_type_node()?;
+            let end = self
+                .expect_punct(
+                    Punctuation::RightBracket,
+                    "expected `]` after the indexed access type",
+                )?
+                .span
+                .end;
+            type_node = TypeNode {
+                span: Span::new(start, end),
+                kind: TypeNodeKind::IndexedAccess {
+                    object_type: Box::new(type_node),
+                    index_type: Box::new(index_type),
+                },
+            };
+        }
+
+        Ok(type_node)
+    }
+
+    fn parse_primary_type(&mut self) -> ParseResult<TypeNode> {
+        if self.eat_keyword(Keyword::Readonly) {
+            let start = self.previous().span.start;
+            let inner = self.parse_postfix_type()?;
+            let span = Span::new(start, inner.span.end);
+            return Ok(TypeNode {
+                span,
+                kind: TypeNodeKind::Readonly(Box::new(inner)),
+            });
+        }
+
+        if self.check_punct(Punctuation::LeftBracket) {
+            return self.parse_tuple_type();
+        }
+
+        if self.check_punct(Punctuation::LeftParen) {
+            if self.looks_like_arrow_parameters() {
+                return self.parse_type_function(Vec::new(), false);
+            }
+            return self.parse_parenthesized_type();
+        }
+
+        if self.check_punct(Punctuation::Less) {
+            let saved_index = self.index;
+            if let Ok(type_parameters) = self.parse_type_parameters() {
+                if self.check_punct(Punctuation::LeftParen) && self.looks_like_arrow_parameters() {
+                    return self.parse_type_function(type_parameters, false);
+                }
+            }
+            self.index = saved_index;
+            return Err(self.error_current("expected a generic function type"));
+        }
+
+        if self.check_punct(Punctuation::LeftBrace) {
+            if self.looks_like_mapped_type() {
+                return self.parse_mapped_type();
+            }
+            return self.parse_object_type();
+        }
+
+        if self.check_keyword(Keyword::New) {
+            return self.parse_construct_type();
+        }
+
+        if self.check_keyword(Keyword::Match) || self.check_word("match") {
+            return self.parse_type_match();
+        }
+
+        if self.check_keyword(Keyword::Typeof) {
+            return self.parse_type_query();
+        }
+
+        if self.check_keyword(Keyword::Infer) {
+            let start = self.bump().span.start;
+            let name = self.expect_identifier()?;
+            let span = Span::new(start, name.span.end);
+            return Ok(TypeNode {
+                span,
+                kind: TypeNodeKind::Infer(name),
+            });
+        }
+
+        if self.check_word("_") {
+            let span = self.bump().span;
+            return Ok(TypeNode {
+                span,
+                kind: TypeNodeKind::Wildcard,
+            });
+        }
+
+        if self.check(TokenKind::Template) {
+            let token = self.bump();
+            return self.parse_template_literal_type(token);
+        }
+
+        if self.check_punct(Punctuation::Minus) {
+            let minus = self.bump();
+            let (kind, end) = match self.current().kind {
+                TokenKind::Number => {
+                    let number = self.bump();
+                    (
+                        TypeLiteral::Number(format!("-{}", number.text)),
+                        number.span.end,
+                    )
+                }
+                TokenKind::BigInt => {
+                    let bigint = self.bump();
+                    (
+                        TypeLiteral::BigInt(format!("-{}", bigint.text)),
+                        bigint.span.end,
+                    )
+                }
+                _ => {
+                    return Err(Diagnostic::error(
+                        minus.span,
+                        "a negative literal type must be a number or BigInt",
+                    ))
+                }
+            };
+            return Ok(TypeNode {
+                span: Span::new(minus.span.start, end),
+                kind: TypeNodeKind::Literal(kind),
+            });
+        }
+
+        let literal = match self.current().kind {
+            TokenKind::Number => Some(TypeLiteral::Number(self.bump().text)),
+            TokenKind::BigInt => Some(TypeLiteral::BigInt(self.bump().text)),
+            TokenKind::String => Some(TypeLiteral::String(self.parse_string_literal()?)),
+            TokenKind::Keyword(Keyword::True) => {
+                self.bump();
+                Some(TypeLiteral::Boolean(true))
+            }
+            TokenKind::Keyword(Keyword::False) => {
+                self.bump();
+                Some(TypeLiteral::Boolean(false))
+            }
+            TokenKind::Keyword(Keyword::Null) => {
+                self.bump();
+                Some(TypeLiteral::Null)
+            }
+            TokenKind::Keyword(Keyword::Undefined) => {
+                self.bump();
+                Some(TypeLiteral::Undefined)
+            }
+            _ => None,
+        };
+        if let Some(literal) = literal {
+            let span = match &literal {
+                TypeLiteral::String(value) => value.span,
+                TypeLiteral::Number(_) | TypeLiteral::BigInt(_) => self.previous().span,
+                TypeLiteral::Boolean(_) | TypeLiteral::Null | TypeLiteral::Undefined => {
+                    self.previous().span
+                }
+            };
+            return Ok(TypeNode {
+                span,
+                kind: TypeNodeKind::Literal(literal),
+            });
+        }
+
+        let first = self.expect_word_identifier()?;
+        if first.name == "any" {
+            return Err(Diagnostic::error(
+                first.span,
+                "`any` is removed; use `unknown` or a concrete type",
+            ));
+        }
+        if first.name == "keyof" {
+            return Err(Diagnostic::error(
+                first.span,
+                "the `keyof` type operator is removed",
+            ));
+        }
+        if self.eat_punct(Punctuation::Dot) {
+            let mut segments = vec![first];
+            segments.push(self.expect_word_identifier()?);
+            while self.eat_punct(Punctuation::Dot) {
+                segments.push(self.expect_word_identifier()?);
+            }
+            let arguments = self.parse_type_arguments()?;
+            let name_end = segments.last().unwrap().span.end;
+            let end = arguments
+                .last()
+                .map(|argument| argument.span.end)
+                .unwrap_or(name_end);
+            let name = EntityName {
+                span: Span::new(segments[0].span.start, name_end),
+                segments,
+            };
+            return Ok(TypeNode {
+                span: Span::new(name.span.start, end),
+                kind: TypeNodeKind::Qualified { name, arguments },
+            });
+        }
+
+        let arguments = self.parse_type_arguments()?;
+        let end = arguments
+            .last()
+            .map(|argument| argument.span.end)
+            .unwrap_or(first.span.end);
+        let span = Span::new(first.span.start, end);
+
+        Ok(TypeNode {
+            span,
+            kind: TypeNodeKind::Named {
+                name: first,
+                arguments,
+            },
+        })
+    }
+
+    fn parse_parenthesized_type(&mut self) -> ParseResult<TypeNode> {
+        let start = self
+            .expect_punct(Punctuation::LeftParen, "expected `(`")?
+            .span
+            .start;
+        let inner = self.parse_type_node()?;
+        let end = self
+            .expect_punct(Punctuation::RightParen, "expected `)` after the type")?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(TypeNode {
+            span,
+            kind: TypeNodeKind::Parenthesized(Box::new(inner)),
+        })
+    }
+
+    fn parse_type_function(
+        &mut self,
+        type_parameters: Vec<TypeParameter>,
+        is_construct: bool,
+    ) -> ParseResult<TypeNode> {
+        let start = type_parameters
+            .first()
+            .map(|parameter| parameter.span.start)
+            .unwrap_or(self.current().span.start);
+        let parameters = self.parse_type_function_parameters()?;
+        self.expect_punct(
+            Punctuation::Arrow,
+            "expected `=>` after the function type parameters",
+        )?;
+        let return_type = self.parse_type_node()?;
+        let span = Span::new(start, return_type.span.end);
+        Ok(TypeNode {
+            span,
+            kind: TypeNodeKind::Function(TypeFunction {
+                type_parameters,
+                parameters,
+                type_node: Box::new(return_type),
+                is_construct,
+            }),
+        })
+    }
+
+    fn parse_construct_type(&mut self) -> ParseResult<TypeNode> {
+        let start = self
+            .expect_keyword(Keyword::New, "expected `new`")?
+            .span
+            .start;
+        let type_parameters = self.parse_type_parameters()?;
+        let parameters = self.parse_type_function_parameters()?;
+        self.expect_punct(
+            Punctuation::Arrow,
+            "expected `=>` after the construct signature parameters",
+        )?;
+        let return_type = self.parse_type_node()?;
+        let span = Span::new(start, return_type.span.end);
+        Ok(TypeNode {
+            span,
+            kind: TypeNodeKind::Function(TypeFunction {
+                type_parameters,
+                parameters,
+                type_node: Box::new(return_type),
+                is_construct: true,
+            }),
+        })
+    }
+
+    fn parse_type_function_parameters(&mut self) -> ParseResult<Vec<TypeFunctionParameter>> {
+        self.expect_punct(
+            Punctuation::LeftParen,
+            "expected `(` before function type parameters",
+        )?;
+        let mut parameters = Vec::new();
+        let mut saw_optional = false;
+        let mut saw_rest = false;
+
+        while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
+            let start = self.current().span.start;
+            let is_rest = self.eat_punct(Punctuation::Ellipsis);
+            if saw_rest {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "a rest parameter must be the last parameter",
+                ));
+            }
+            let named_parameter = matches!(
+                self.current().kind,
+                TokenKind::Identifier | TokenKind::Keyword(_)
+            ) && (self.peek(1).kind
+                == TokenKind::Punctuation(Punctuation::Colon)
+                || (self.peek(1).kind == TokenKind::Punctuation(Punctuation::Question)
+                    && self.peek(2).kind == TokenKind::Punctuation(Punctuation::Colon)));
+            let name = if named_parameter {
+                Some(self.expect_word_identifier()?)
+            } else {
+                None
+            };
+            let optional = self.eat_punct(Punctuation::Question);
+            if is_rest && optional {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.previous().span.end),
+                    "a rest parameter cannot be optional",
+                ));
+            }
+            if optional {
+                saw_optional = true;
+            } else if !is_rest && saw_optional {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.current().span.end),
+                    "a required parameter cannot follow an optional parameter",
+                ));
+            }
+            if is_rest {
+                saw_rest = true;
+            }
+            if named_parameter {
+                self.expect_punct(
+                    Punctuation::Colon,
+                    "expected `:` after the function type parameter name",
+                )?;
+            }
+            let type_node = self.parse_type_node()?;
+            let end = type_node.span.end;
+            parameters.push(TypeFunctionParameter {
+                span: Span::new(start, end),
+                name,
+                type_node,
+                optional,
+                is_rest,
+            });
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        self.expect_punct(
+            Punctuation::RightParen,
+            "expected `)` after function type parameters",
+        )?;
+        Ok(parameters)
+    }
+
+    fn parse_object_type(&mut self) -> ParseResult<TypeNode> {
+        let start = self
+            .expect_punct(Punctuation::LeftBrace, "expected `{`")?
+            .span
+            .start;
+        let mut members = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            if self.eat_punct(Punctuation::Comma) || self.eat_punct(Punctuation::Semicolon) {
+                continue;
+            }
+
+            members.push(self.parse_type_member()?);
+            if !self.eat_punct(Punctuation::Comma)
+                && !self.eat_punct(Punctuation::Semicolon)
+                && !self.check_punct(Punctuation::RightBrace)
+                && !self.current().line_break_before
+            {
+                return Err(self.error_current(
+                    "expected `,`, `;`, or a line break after the object type member",
+                ));
+            }
+        }
+
+        let end = self
+            .expect_punct(
+                Punctuation::RightBrace,
+                "expected `}` after the object type",
+            )?
+            .span
+            .end;
+        Ok(TypeNode {
+            span: Span::new(start, end),
+            kind: TypeNodeKind::Object(TypeObject { members }),
+        })
+    }
+
+    fn parse_type_member(&mut self) -> ParseResult<TypeMember> {
+        let start = self.current().span.start;
+
+        if self.check_punct(Punctuation::LeftParen) || self.check_punct(Punctuation::Less) {
+            let function = self.parse_type_member_call_signature(start, false)?;
+            return Ok(TypeMember {
+                span: Span::new(start, function.type_node.span.end),
+                kind: TypeMemberKind::CallSignature(function),
+            });
+        }
+
+        if self.check_keyword(Keyword::New)
+            && matches!(
+                self.peek(1).kind,
+                TokenKind::Punctuation(Punctuation::LeftParen | Punctuation::Less)
+            )
+        {
+            self.bump();
+            let function = self.parse_type_member_call_signature(start, true)?;
+            return Ok(TypeMember {
+                span: Span::new(start, function.type_node.span.end),
+                kind: TypeMemberKind::ConstructSignature(function),
+            });
+        }
+
+        let readonly = self.check_keyword(Keyword::Readonly)
+            && !matches!(
+                self.peek(1).kind,
+                TokenKind::Punctuation(
+                    Punctuation::Colon
+                        | Punctuation::Question
+                        | Punctuation::LeftParen
+                        | Punctuation::Less
+                )
+            );
+        if readonly {
+            self.bump();
+        }
+
+        if self.looks_like_index_signature() {
+            let signature = self.parse_index_signature(start, readonly)?;
+            return Ok(TypeMember {
+                span: signature.span,
+                kind: TypeMemberKind::IndexSignature(signature),
+            });
+        }
+
+        let accessor = matches!(
+            self.current().kind,
+            TokenKind::Keyword(Keyword::Get | Keyword::Set)
+        ) && matches!(
+            self.peek(1).kind,
+            TokenKind::Identifier | TokenKind::Keyword(_)
+        ) && self.peek(2).kind == TokenKind::Punctuation(Punctuation::LeftParen);
+
+        if accessor {
+            if readonly {
+                return Err(Diagnostic::error(
+                    Span::new(start, self.current().span.end),
+                    "`readonly` is only valid on object type properties",
+                ));
+            }
+            let is_getter = self.check_keyword(Keyword::Get);
+            self.bump();
+            let name = self.parse_type_member_name()?;
+            let parameters = self.parse_type_function_parameters()?;
+            let return_type = if self.eat_punct(Punctuation::Colon) {
+                Some(self.parse_member_type()?)
+            } else {
+                None
+            };
+            let end = return_type
+                .as_ref()
+                .map(|type_node| type_node.span.end)
+                .unwrap_or(self.previous().span.end);
+            let method = TypeMethodSignature {
+                span: Span::new(start, end),
+                name,
+                optional: false,
+                type_parameters: Vec::new(),
+                parameters,
+                return_type,
+            };
+            return Ok(TypeMember {
+                span: method.span,
+                kind: if is_getter {
+                    TypeMemberKind::Getter(method)
+                } else {
+                    TypeMemberKind::Setter(method)
+                },
+            });
+        }
+
+        let name = self.parse_type_member_name()?;
+        let optional = self.eat_punct(Punctuation::Question);
+        let is_callable =
+            self.check_punct(Punctuation::Less) || self.check_punct(Punctuation::LeftParen);
+
+        if is_callable {
+            if readonly {
+                return Err(Diagnostic::error(
+                    Span::new(start, name.span().end),
+                    "`readonly` is only valid on object type properties",
+                ));
+            }
+            let type_parameters = self.parse_type_parameters()?;
+            let parameters = self.parse_type_function_parameters()?;
+            self.expect_punct(
+                Punctuation::Colon,
+                "expected a return type for the object type method",
+            )?;
+            let return_type = self.parse_member_type()?;
+            let method = TypeMethodSignature {
+                span: Span::new(start, return_type.span.end),
+                name,
+                optional,
+                type_parameters,
+                parameters,
+                return_type: Some(return_type),
+            };
+            return Ok(TypeMember {
+                span: method.span,
+                kind: TypeMemberKind::Method(method),
+            });
+        }
+
+        self.expect_punct(
+            Punctuation::Colon,
+            "expected `:` after the object type property name",
+        )?;
+        let type_node = self.parse_member_type()?;
+        let span = Span::new(start, type_node.span.end);
+        Ok(TypeMember {
+            span,
+            kind: TypeMemberKind::Property(TypePropertySignature {
+                span,
+                readonly,
+                name,
+                optional,
+                type_node,
+            }),
+        })
+    }
+
+    fn parse_type_member_call_signature(
+        &mut self,
+        start: usize,
+        is_construct: bool,
+    ) -> ParseResult<TypeFunction> {
+        let type_parameters = self.parse_type_parameters()?;
+        let parameters = self.parse_type_function_parameters()?;
+        self.expect_punct(
+            Punctuation::Colon,
+            "expected a return type for the object type call signature",
+        )?;
+        let return_type = self.parse_member_type()?;
+        let _ = start;
+        Ok(TypeFunction {
+            type_parameters,
+            parameters,
+            type_node: Box::new(return_type),
+            is_construct,
+        })
+    }
+
+    fn parse_type_member_name(&mut self) -> ParseResult<TypeMemberName> {
+        match self.current().kind {
+            TokenKind::String => Ok(TypeMemberName::String(self.parse_string_literal()?)),
+            TokenKind::Number => {
+                let token = self.bump();
+                Ok(TypeMemberName::Number {
+                    span: token.span,
+                    text: token.text,
+                })
+            }
+            TokenKind::Punctuation(Punctuation::LeftBracket) => Err(Diagnostic::error(
+                self.current().span,
+                "expected an object type member name",
+            )),
+            _ => Ok(TypeMemberName::Identifier(self.expect_word_identifier()?)),
+        }
+    }
+
+    fn parse_template_literal_type(&self, token: Token) -> ParseResult<TypeNode> {
+        let raw = token.text;
+        let raw_start = token.span.start + 1;
+        let mut quasis = Vec::new();
+        let mut types = Vec::new();
+        let mut segment_start = 0usize;
+        let mut index = 0usize;
+
+        while index < raw.len() {
+            if raw.as_bytes()[index] == b'$'
+                && index + 1 < raw.len()
+                && raw.as_bytes()[index + 1] == b'{'
+                && !is_escaped(&raw, index)
+            {
+                quasis.push(TemplateQuasi {
+                    span: Span::new(raw_start + segment_start, raw_start + index),
+                    raw: raw[segment_start..index].to_owned(),
+                });
+                let type_start = index + 2;
+                let type_end = find_template_expression_end(&raw, type_start).ok_or_else(|| {
+                    Diagnostic::error(token.span, "unterminated template literal type")
+                })?;
+                types.push(
+                    self.parse_embedded_type(&raw[type_start..type_end], raw_start + type_start)?,
+                );
+                index = type_end + 1;
+                segment_start = index;
+                continue;
+            }
+            index += 1;
+        }
+
+        quasis.push(TemplateQuasi {
+            span: Span::new(raw_start + segment_start, raw_start + raw.len()),
+            raw: raw[segment_start..].to_owned(),
+        });
+        Ok(TypeNode {
+            span: token.span,
+            kind: TypeNodeKind::TemplateLiteral(TemplateLiteralType { quasis, types }),
+        })
+    }
+
+    fn parse_embedded_type(&self, source: &str, offset: usize) -> ParseResult<TypeNode> {
+        let tokens = lexer::tokenize_with_offset(source, offset)
+            .map_err(|mut diagnostics| diagnostics.remove(0))?;
+        let mut parser = Parser::new(tokens, self.source.clone(), self.source.len());
+        let type_node = parser.parse_type_node()?;
+        if !parser.at_eof() {
+            return Err(Diagnostic::error(
+                parser.current().span,
+                "unexpected token in the template literal type",
+            ));
+        }
+        Ok(type_node)
+    }
+
+    fn parse_mapped_type(&mut self) -> ParseResult<TypeNode> {
+        let start = self
+            .expect_punct(Punctuation::LeftBrace, "expected `{`")?
+            .span
+            .start;
+        let readonly = self.parse_mapped_readonly_modifier()?;
+        self.expect_punct(Punctuation::LeftBracket, "expected `[` in the mapped type")?;
+        let type_parameter = self.expect_identifier()?;
+        self.expect_keyword(Keyword::In, "expected `in` in the mapped type")?;
+        let constraint = Box::new(self.parse_type_node()?);
+        let name_type = if self.eat_keyword(Keyword::As) {
+            Some(Box::new(self.parse_type_node()?))
+        } else {
+            None
+        };
+        self.expect_punct(Punctuation::RightBracket, "expected `]` in the mapped type")?;
+        let optional = self.parse_mapped_optional_modifier()?;
+        self.expect_punct(Punctuation::Colon, "expected `:` in the mapped type")?;
+        let value_type = Box::new(self.parse_type_node()?);
+        let _ = self.eat_punct(Punctuation::Semicolon) || self.eat_punct(Punctuation::Comma);
+        let end = self
+            .expect_punct(
+                Punctuation::RightBrace,
+                "expected `}` after the mapped type",
+            )?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(TypeNode {
+            span,
+            kind: TypeNodeKind::Mapped(TypeMapped {
+                type_parameter,
+                constraint,
+                name_type,
+                value_type,
+                optional,
+                readonly,
+            }),
+        })
+    }
+
+    fn parse_mapped_readonly_modifier(&mut self) -> ParseResult<TypeMappedModifier> {
+        if self.eat_keyword(Keyword::Readonly) {
+            return Ok(TypeMappedModifier::Add);
+        }
+
+        if self.check_punct(Punctuation::Plus) || self.check_punct(Punctuation::Minus) {
+            let remove = self.check_punct(Punctuation::Minus);
+            self.bump();
+            if !self.eat_keyword(Keyword::Readonly) {
+                return Err(self.error_current("expected `readonly` after a mapped type modifier"));
+            }
+            return Ok(if remove {
+                TypeMappedModifier::Remove
+            } else {
+                TypeMappedModifier::Add
+            });
+        }
+
+        Ok(TypeMappedModifier::Preserve)
+    }
+
+    fn parse_mapped_optional_modifier(&mut self) -> ParseResult<TypeMappedModifier> {
+        if self.eat_punct(Punctuation::Question) {
+            return Ok(TypeMappedModifier::Add);
+        }
+
+        if self.check_punct(Punctuation::Plus) || self.check_punct(Punctuation::Minus) {
+            let remove = self.check_punct(Punctuation::Minus);
+            self.bump();
+            self.expect_punct(
+                Punctuation::Question,
+                "expected `?` after a mapped type optionality modifier",
+            )?;
+            return Ok(if remove {
+                TypeMappedModifier::Remove
+            } else {
+                TypeMappedModifier::Add
+            });
+        }
+
+        Ok(TypeMappedModifier::Preserve)
+    }
+
+    fn looks_like_mapped_type(&self) -> bool {
+        let mut index = self.index;
+        if self.token_at(index).kind != TokenKind::Punctuation(Punctuation::LeftBrace) {
+            return false;
+        }
+        index += 1;
+
+        if self.token_at(index).kind == TokenKind::Punctuation(Punctuation::Plus)
+            || self.token_at(index).kind == TokenKind::Punctuation(Punctuation::Minus)
+        {
+            index += 1;
+            if self.token_at(index).kind != TokenKind::Keyword(Keyword::Readonly) {
+                return false;
+            }
+            index += 1;
+        } else if self.token_at(index).kind == TokenKind::Keyword(Keyword::Readonly) {
+            index += 1;
+        }
+
+        if self.token_at(index).kind != TokenKind::Punctuation(Punctuation::LeftBracket) {
+            return false;
+        }
+        index += 1;
+        if !matches!(
+            self.token_at(index).kind,
+            TokenKind::Identifier | TokenKind::Keyword(_)
+        ) {
+            return false;
+        }
+        index += 1;
+        self.token_at(index).kind == TokenKind::Keyword(Keyword::In)
+    }
+
+    fn parse_type_match(&mut self) -> ParseResult<TypeNode> {
+        let start = self.bump().span.start;
+        self.expect_punct(Punctuation::LeftParen, "expected `(` after `match`")?;
+        let subject = Box::new(self.parse_type_node()?);
+        self.expect_punct(Punctuation::RightParen, "expected `)` after the match type")?;
+        self.expect_punct(Punctuation::LeftBrace, "expected `{` after `match (...)`")?;
+        let mut arms = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            let arm_start = self.current().span.start;
+            let pattern = self.parse_type_node()?;
+            let guard = if self.eat_keyword(Keyword::If) {
+                self.expect_punct(Punctuation::LeftParen, "expected `(` after `if`")?;
+                let guard = self.parse_type_node()?;
+                self.expect_punct(Punctuation::RightParen, "expected `)` after the guard")?;
+                Some(guard)
+            } else {
+                None
+            };
+            self.expect_punct(Punctuation::Arrow, "expected `=>` in the type match")?;
+            let body = if self.check_punct(Punctuation::LeftBrace) {
+                TypeMatchArmBody::Block(self.parse_type_match_block()?)
+            } else {
+                TypeMatchArmBody::Type(self.parse_type_node()?)
+            };
+            let arm_end = match &body {
+                TypeMatchArmBody::Type(type_node) => type_node.span.end,
+                TypeMatchArmBody::Block(block) => block.span.end,
+            };
+            let arm_span = Span::new(arm_start, arm_end);
+            arms.push(TypeMatchArm {
+                span: arm_span,
+                pattern,
+                guard,
+                body,
+            });
+            if self.eat_punct(Punctuation::Comma) {
+                continue;
+            }
+            if self.check_punct(Punctuation::RightBrace) || self.current().line_break_before {
+                continue;
+            }
+            return Err(self.error_current("expected `,` or a line break after the type match arm"));
+        }
+
+        let end = self
+            .expect_punct(Punctuation::RightBrace, "expected `}` after the type match")?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(TypeNode {
+            span,
+            kind: TypeNodeKind::Match(TypeMatchExpression {
+                span,
+                subject,
+                arms,
+            }),
+        })
+    }
+
+    fn parse_type_match_block(&mut self) -> ParseResult<TypeMatchBlock> {
+        let start = self
+            .expect_punct(Punctuation::LeftBrace, "expected `{`")?
+            .span
+            .start;
+        let mut statements = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            let statement_start = self.current().span.start;
+            if self.eat_keyword(Keyword::Yield) {
+                let type_node = self.parse_type_node()?;
+                self.finish_member()?;
+                let span = Span::new(statement_start, self.previous().span.end);
+                statements.push(TypeMatchBlockStatement::Yield { span, type_node });
+            } else if self.eat_keyword(Keyword::Return) {
+                let type_node = self.parse_type_node()?;
+                self.finish_member()?;
+                let span = Span::new(statement_start, self.previous().span.end);
+                statements.push(TypeMatchBlockStatement::Return { span, type_node });
+            } else {
+                let type_node = self.parse_type_node()?;
+                let has_semicolon = self.check_punct(Punctuation::Semicolon);
+                self.finish_member()?;
+                let span = Span::new(statement_start, self.previous().span.end);
+                statements.push(TypeMatchBlockStatement::Expression {
+                    span,
+                    type_node,
+                    has_semicolon,
+                });
+            }
+        }
+
+        let end = self
+            .expect_punct(
+                Punctuation::RightBrace,
+                "expected `}` after the type match block",
+            )?
+            .span
+            .end;
+        Ok(TypeMatchBlock {
+            span: Span::new(start, end),
+            statements,
+        })
+    }
+
+    fn parse_type_query(&mut self) -> ParseResult<TypeNode> {
+        let start = self
+            .expect_keyword(Keyword::Typeof, "expected `typeof`")?
+            .span
+            .start;
+
+        let operand = if self.eat_keyword(Keyword::Import) {
+            self.expect_punct(Punctuation::LeftParen, "expected `(` after `import`")?;
+            let source = self.parse_string_literal()?;
+            self.expect_punct(
+                Punctuation::RightParen,
+                "expected `)` after the module path",
+            )?;
+            TypeQueryOperand::Import(source)
+        } else {
+            TypeQueryOperand::EntityName(self.parse_entity_name()?)
+        };
+        let span = Span::new(start, self.previous().span.end);
+        Ok(TypeNode {
+            span,
+            kind: TypeNodeKind::TypeQuery(TypeQuery { span, operand }),
+        })
+    }
+
+    fn parse_entity_name(&mut self) -> ParseResult<EntityName> {
+        let mut segments = vec![self.expect_identifier()?];
+        while self.eat_punct(Punctuation::Dot) {
+            segments.push(self.expect_word_identifier()?);
+        }
+        let span = segments
+            .first()
+            .map(|segment| Span::new(segment.span.start, segments.last().unwrap().span.end))
+            .expect("entity names have at least one segment");
+        Ok(EntityName { span, segments })
+    }
+
+    fn parse_type_arguments(&mut self) -> ParseResult<Vec<TypeNode>> {
+        if !self.eat_punct(Punctuation::Less) {
+            return Ok(Vec::new());
+        }
+
+        if self.check_punct(Punctuation::Greater) {
+            return Err(self.error_current("type argument lists cannot be empty"));
+        }
+
+        let mut arguments = Vec::new();
+        loop {
+            arguments.push(self.parse_type_node()?);
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+            if self.check_punct(Punctuation::Greater) {
+                break;
+            }
+        }
+
+        self.expect_punct(Punctuation::Greater, "expected `>` after type arguments")?;
+        Ok(arguments)
+    }
+
+    fn parse_tuple_type(&mut self) -> ParseResult<TypeNode> {
+        let start = self
+            .expect_punct(Punctuation::LeftBracket, "expected `[`")?
+            .span
+            .start;
+        let mut elements = Vec::new();
+        let mut saw_optional = false;
+
+        while !self.check_punct(Punctuation::RightBracket) && !self.at_eof() {
+            let element_start = self.current().span.start;
+            let is_rest = self.eat_punct(Punctuation::Ellipsis);
+            let named_element = matches!(
+                self.current().kind,
+                TokenKind::Identifier | TokenKind::Keyword(_)
+            ) && (self.peek(1).kind
+                == TokenKind::Punctuation(Punctuation::Colon)
+                || (self.peek(1).kind == TokenKind::Punctuation(Punctuation::Question)
+                    && self.peek(2).kind == TokenKind::Punctuation(Punctuation::Colon)));
+            let (name, optional, type_node) = if named_element {
+                let name = self.expect_word_identifier()?;
+                let optional = self.eat_punct(Punctuation::Question);
+                self.expect_punct(
+                    Punctuation::Colon,
+                    "expected `:` after the tuple element name",
+                )?;
+                let type_node = self.parse_type_node()?;
+                (Some(name), optional, type_node)
+            } else {
+                let type_node = self.parse_type_node()?;
+                let optional = self.eat_punct(Punctuation::Question);
+                (None, optional, type_node)
+            };
+            let end = self.previous().span.end;
+            let span = Span::new(element_start, end);
+            if optional {
+                saw_optional = true;
+            } else if !is_rest && saw_optional {
+                return Err(Diagnostic::error(
+                    span,
+                    "a required tuple element cannot follow an optional tuple element",
+                ));
+            }
+            let mut element = if let Some(name) = name {
+                TypeNode {
+                    span,
+                    kind: TypeNodeKind::NamedTupleElement {
+                        name,
+                        optional,
+                        type_node: Box::new(type_node),
+                    },
+                }
+            } else if optional {
+                TypeNode {
+                    span,
+                    kind: TypeNodeKind::Optional(Box::new(type_node)),
+                }
+            } else {
+                type_node
+            };
+            if is_rest {
+                if optional {
+                    return Err(Diagnostic::error(
+                        span,
+                        "a tuple rest element cannot be optional",
+                    ));
+                }
+                element = TypeNode {
+                    span,
+                    kind: TypeNodeKind::Rest(Box::new(element)),
+                };
+            }
+            elements.push(element);
+            if !self.eat_punct(Punctuation::Comma) {
+                break;
+            }
+        }
+
+        let end = self
+            .expect_punct(Punctuation::RightBracket, "expected `]` after tuple type")?
+            .span
+            .end;
+        let span = Span::new(start, end);
+        Ok(TypeNode {
+            span,
+            kind: TypeNodeKind::Tuple(elements),
+        })
+    }
+
+    fn parse_string_literal(&mut self) -> ParseResult<StringLiteral> {
+        let token = self.current().clone();
+        if token.kind != TokenKind::String {
+            return Err(Diagnostic::error(
+                token.span,
+                format!("expected a string literal, found `{}`", token.text),
+            ));
+        }
+        self.bump();
+        Ok(StringLiteral {
+            span: token.span,
+            value: token.text,
+        })
+    }
+
+    fn parse_module_export_name(&mut self, allow_string: bool) -> ParseResult<ModuleExportName> {
+        if self.check(TokenKind::String) {
+            if !allow_string {
+                return Err(
+                    self.error_current("a string is not allowed as a module namespace export name")
+                );
+            }
+            return Ok(ModuleExportName::String(self.parse_string_literal()?));
+        }
+
+        Ok(ModuleExportName::Identifier(self.expect_word_identifier()?))
+    }
+
+    fn finish_statement(&mut self) -> ParseResult<()> {
+        if self.eat_punct(Punctuation::Semicolon) {
+            return Ok(());
+        }
+
+        if self.at_eof()
+            || self.check_punct(Punctuation::RightBrace)
+            || self.current().line_break_before
+        {
+            return Ok(());
+        }
+
+        Err(self.error_current("expected `;` or a line break"))
+    }
+
+    fn is_type_only_specifier(&mut self) -> bool {
+        if !self.check_keyword(Keyword::Type) {
+            return false;
+        }
+
+        let starts_name = match self.peek(1).kind {
+            TokenKind::Identifier | TokenKind::String => true,
+            TokenKind::Keyword(Keyword::As) => {
+                matches!(
+                    self.peek(2).kind,
+                    TokenKind::Punctuation(Punctuation::RightBrace | Punctuation::Comma)
+                ) || (self.peek(2).kind == TokenKind::Keyword(Keyword::As)
+                    && (matches!(
+                        self.peek(3).kind,
+                        TokenKind::Identifier | TokenKind::String | TokenKind::Keyword(_)
+                    )))
+            }
+            TokenKind::Keyword(_) => true,
+            _ => false,
+        };
+        if !starts_name {
+            return false;
+        }
+
+        self.bump();
+        true
+    }
+
+    fn looks_like_type_alias_declaration(&self) -> bool {
+        self.check_keyword(Keyword::Type)
+            && matches!(
+                self.peek(1).kind,
+                TokenKind::Identifier | TokenKind::Keyword(_)
+            )
+            && matches!(
+                self.peek(2).kind,
+                TokenKind::Punctuation(Punctuation::Assign | Punctuation::Less)
+            )
+    }
+
+    fn looks_like_arrow_parameters(&self) -> bool {
+        self.looks_like_arrow_parameters_at(self.index)
+    }
+
+    fn looks_like_interface_accessor(&self) -> bool {
+        matches!(
+            self.current().kind,
+            TokenKind::Keyword(Keyword::Get | Keyword::Set)
+        ) && self.starts_member_name_at(1)
+    }
+
+    fn looks_like_async_member_modifier(&self) -> bool {
+        if !self.check_keyword(Keyword::Async) || self.peek(1).line_break_before {
+            return false;
+        }
+
+        match self.peek(1).kind {
+            TokenKind::Punctuation(Punctuation::Star) => true,
+            TokenKind::Identifier | TokenKind::String | TokenKind::Number => true,
+            TokenKind::Keyword(_) => !matches!(
+                self.peek(1).kind,
+                TokenKind::Keyword(
+                    Keyword::Get
+                        | Keyword::Set
+                        | Keyword::Static
+                        | Keyword::Public
+                        | Keyword::Private
+                        | Keyword::Protected
+                        | Keyword::Readonly
+                        | Keyword::Abstract
+                )
+            ),
+            TokenKind::Punctuation(Punctuation::LeftBracket) => true,
+            _ => false,
+        }
+    }
+
+    fn looks_like_interface_type_return(&self) -> bool {
+        if !self.check_keyword(Keyword::Return) {
+            return false;
+        }
+
+        match self.peek(1).kind {
+            TokenKind::Punctuation(Punctuation::Colon | Punctuation::Question) => false,
+            TokenKind::Punctuation(Punctuation::Less | Punctuation::LeftParen) => {
+                !self.looks_like_interface_member_signature_at(self.index + 1)
+            }
+            _ => true,
+        }
+    }
+
+    fn looks_like_interface_member_signature_at(&self, start: usize) -> bool {
+        let mut index = start;
+        if self.token_at(index).kind == TokenKind::Punctuation(Punctuation::Less) {
+            let mut depth = 0usize;
+            loop {
+                match self.token_at(index).kind {
+                    TokenKind::Punctuation(Punctuation::Less) => depth += 1,
+                    TokenKind::Punctuation(Punctuation::Greater) => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            index += 1;
+                            break;
+                        }
+                    }
+                    TokenKind::Eof => return false,
+                    _ => {}
+                }
+                index += 1;
+            }
+        }
+
+        if self.token_at(index).kind != TokenKind::Punctuation(Punctuation::LeftParen) {
+            return false;
+        }
+
+        let mut depth = 0usize;
+        loop {
+            match self.token_at(index).kind {
+                TokenKind::Punctuation(Punctuation::LeftParen) => depth += 1,
+                TokenKind::Punctuation(Punctuation::RightParen) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let next = self.token_at(index + 1);
+                        return matches!(
+                            next.kind,
+                            TokenKind::Punctuation(Punctuation::Colon | Punctuation::LeftBrace)
+                        );
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+
+    fn looks_like_class_accessor(&self) -> bool {
+        matches!(
+            self.current().kind,
+            TokenKind::Keyword(Keyword::Get | Keyword::Set)
+        ) && self.starts_member_name_at(1)
+    }
+
+    fn starts_member_name_at(&self, offset: usize) -> bool {
+        matches!(
+            self.peek(offset).kind,
+            TokenKind::Identifier
+                | TokenKind::String
+                | TokenKind::Number
+                | TokenKind::Punctuation(Punctuation::LeftBracket)
+                | TokenKind::Keyword(_)
+        )
+    }
+
+    fn looks_like_arrow_parameters_at(&self, start_index: usize) -> bool {
+        if self.token_at(start_index).kind != TokenKind::Punctuation(Punctuation::LeftParen) {
+            return false;
+        }
+
+        let mut depth = 0usize;
+        let mut index = start_index;
+        loop {
+            let token = self.token_at(index);
+            match token.kind {
+                TokenKind::Punctuation(Punctuation::LeftParen) => depth += 1,
+                TokenKind::Punctuation(Punctuation::RightParen) => {
+                    depth -= 1;
+                    if depth == 0 {
+                        index += 1;
+                        break;
+                    }
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            index += 1;
+        }
+
+        if self.token_at(index).kind == TokenKind::Punctuation(Punctuation::Arrow) {
+            return true;
+        }
+
+        if self.token_at(index).kind != TokenKind::Punctuation(Punctuation::Colon) {
+            return false;
+        }
+
+        index += 1;
+        let mut angle_depth = 0usize;
+        let mut bracket_depth = 0usize;
+        loop {
+            match self.token_at(index).kind {
+                TokenKind::Punctuation(Punctuation::Arrow)
+                    if angle_depth == 0 && bracket_depth == 0 =>
+                {
+                    return true;
+                }
+                TokenKind::Punctuation(Punctuation::Less) => angle_depth += 1,
+                TokenKind::Punctuation(Punctuation::Greater) => {
+                    angle_depth = angle_depth.saturating_sub(1);
+                }
+                TokenKind::Punctuation(Punctuation::LeftBracket) => bracket_depth += 1,
+                TokenKind::Punctuation(Punctuation::RightBracket) => {
+                    bracket_depth = bracket_depth.saturating_sub(1);
+                }
+                TokenKind::Punctuation(Punctuation::Comma)
+                    if angle_depth == 0 && bracket_depth == 0 =>
+                {
+                    return false;
+                }
+                TokenKind::Punctuation(
+                    Punctuation::LeftParen
+                    | Punctuation::LeftBrace
+                    | Punctuation::RightParen
+                    | Punctuation::RightBrace
+                    | Punctuation::Semicolon,
+                )
+                | TokenKind::Eof => return false,
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+
+    fn looks_like_type_arguments_followed_by_call(&self) -> bool {
+        if !self.check_punct(Punctuation::Less) {
+            return false;
+        }
+
+        let mut depth = 0usize;
+        let mut index = self.index;
+        loop {
+            match self.token_at(index).kind {
+                TokenKind::Punctuation(Punctuation::Less) => depth += 1,
+                TokenKind::Punctuation(Punctuation::Greater) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        index += 1;
+                        break;
+                    }
+                }
+                TokenKind::Eof
+                | TokenKind::Punctuation(
+                    Punctuation::Semicolon
+                    | Punctuation::Arrow
+                    | Punctuation::LeftBrace
+                    | Punctuation::RightBrace,
+                ) => return false,
+                _ => {}
+            }
+            index += 1;
+        }
+
+        matches!(
+            self.token_at(index).kind,
+            TokenKind::Punctuation(Punctuation::LeftParen | Punctuation::LeftBrace)
+        )
+    }
+
+    fn looks_like_type_arguments_followed_by_new_suffix(&self) -> bool {
+        if !self.check_punct(Punctuation::Less) {
+            return false;
+        }
+
+        let mut depth = 0usize;
+        let mut index = self.index;
+        loop {
+            match self.token_at(index).kind {
+                TokenKind::Punctuation(Punctuation::Less) => depth += 1,
+                TokenKind::Punctuation(Punctuation::Greater) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        index += 1;
+                        break;
+                    }
+                }
+                TokenKind::Eof
+                | TokenKind::Punctuation(
+                    Punctuation::Semicolon
+                    | Punctuation::Arrow
+                    | Punctuation::RightBrace
+                    | Punctuation::Comma,
+                ) => return false,
+                _ => {}
+            }
+            index += 1;
+        }
+
+        let next = self.token_at(index);
+        next.line_break_before
+            || matches!(
+                next.kind,
+                TokenKind::Eof
+                    | TokenKind::Punctuation(
+                        Punctuation::LeftParen
+                            | Punctuation::LeftBrace
+                            | Punctuation::Semicolon
+                            | Punctuation::RightBrace
+                            | Punctuation::RightParen
+                            | Punctuation::RightBracket
+                    )
+            )
+    }
+
+    fn current(&self) -> &Token {
+        self.token_at(self.index)
+    }
+
+    fn token_at(&self, index: usize) -> &Token {
+        &self.tokens[index.min(self.tokens.len() - 1)]
+    }
+
+    fn peek(&self, offset: usize) -> &Token {
+        self.token_at(self.index + offset)
+    }
+
+    fn previous(&self) -> &Token {
+        self.token_at(self.index.saturating_sub(1))
+    }
+
+    fn bump(&mut self) -> Token {
+        let token = self.current().clone();
+        if self.index + 1 < self.tokens.len() {
+            self.index += 1;
+        }
+        token
+    }
+
+    fn at_eof(&self) -> bool {
+        matches!(self.current().kind, TokenKind::Eof)
+    }
+
+    fn check(&self, kind: TokenKind) -> bool {
+        self.current().kind == kind
+    }
+
+    fn check_keyword(&self, keyword: Keyword) -> bool {
+        self.current().kind == TokenKind::Keyword(keyword)
+    }
+
+    fn check_word(&self, word: &str) -> bool {
+        self.current().text == word
+            && matches!(
+                self.current().kind,
+                TokenKind::Identifier | TokenKind::Keyword(_)
+            )
+    }
+
+    fn check_punct(&self, punctuation: Punctuation) -> bool {
+        self.current().kind == TokenKind::Punctuation(punctuation)
+    }
+
+    fn eat_keyword(&mut self, keyword: Keyword) -> bool {
+        if self.check_keyword(keyword) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn eat_punct(&mut self, punctuation: Punctuation) -> bool {
+        if self.check_punct(punctuation) {
+            self.bump();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect_keyword(&mut self, keyword: Keyword, message: &str) -> ParseResult<Token> {
+        if self.check_keyword(keyword) {
+            Ok(self.bump())
+        } else {
+            Err(Diagnostic::error(
+                self.current().span,
+                format!("{message}, found `{}`", self.current().text),
+            ))
+        }
+    }
+
+    fn expect_punct(&mut self, punctuation: Punctuation, message: &str) -> ParseResult<Token> {
+        if self.check_punct(punctuation) {
+            Ok(self.bump())
+        } else {
+            Err(Diagnostic::error(
+                self.current().span,
+                format!("{message}, found `{}`", self.current().text),
+            ))
+        }
+    }
+
+    fn expect_identifier(&mut self) -> ParseResult<Identifier> {
+        let token = self.current().clone();
+        let is_identifier = token.kind == TokenKind::Identifier
+            || matches!(token.kind, TokenKind::Keyword(keyword) if is_contextual_identifier_keyword(keyword));
+        if !is_identifier {
+            return Err(Diagnostic::error(
+                token.span,
+                format!("expected an identifier, found `{}`", token.text),
+            ));
+        }
+        self.bump();
+        Ok(Identifier {
+            span: token.span,
+            name: token.text,
+        })
+    }
+
+    fn expect_binding_identifier(&mut self) -> ParseResult<Identifier> {
+        let token = self.current().clone();
+        let is_identifier = match token.kind {
+            TokenKind::Identifier => true,
+            TokenKind::Keyword(keyword) => !is_forbidden_binding_keyword(keyword),
+            _ => false,
+        };
+        if !is_identifier {
+            return Err(Diagnostic::error(
+                token.span,
+                format!("expected a binding identifier, found `{}`", token.text),
+            ));
+        }
+        self.bump();
+        Ok(Identifier {
+            span: token.span,
+            name: token.text,
+        })
+    }
+
+    fn starts_identifier(&self) -> bool {
+        self.current().kind == TokenKind::Identifier
+            || matches!(
+                self.current().kind,
+                TokenKind::Keyword(keyword) if is_contextual_identifier_keyword(keyword)
+            )
+    }
+
+    fn anonymous_identifier(&self) -> Identifier {
+        Identifier {
+            span: Span::empty(self.current().span.start),
+            name: String::new(),
+        }
+    }
+
+    fn expect_word_identifier(&mut self) -> ParseResult<Identifier> {
+        let token = self.current().clone();
+        if !matches!(token.kind, TokenKind::Identifier | TokenKind::Keyword(_)) {
+            return Err(Diagnostic::error(
+                token.span,
+                format!("expected a name, found `{}`", token.text),
+            ));
+        }
+        self.bump();
+        Ok(Identifier {
+            span: token.span,
+            name: token.text,
+        })
+    }
+
+    fn error_current(&self, message: impl Into<String>) -> Diagnostic {
+        Diagnostic::error(self.current().span, message)
+    }
+}
+
+fn scan_local_annotation_signatures(
+    tokens: &[Token],
+) -> (HashMap<String, Vec<bool>>, HashSet<String>) {
+    let mut macro_type_parameters = HashMap::new();
+    let mut local_names = HashSet::new();
+    let mut index = 0usize;
+
+    while index + 1 < tokens.len() {
+        match tokens[index].kind {
+            TokenKind::Keyword(Keyword::Macro) => {
+                let name_token = &tokens[index + 1];
+                if is_word_token(name_token) {
+                    local_names.insert(name_token.text.clone());
+                    if let Some(flags) = scan_macro_parameter_type_flags(tokens, index + 2) {
+                        macro_type_parameters.insert(name_token.text.clone(), flags);
+                    }
+                }
+            }
+            TokenKind::Keyword(Keyword::Annotation) => {
+                let name_token = &tokens[index + 1];
+                if is_word_token(name_token) {
+                    local_names.insert(name_token.text.clone());
+                }
+            }
+            _ => {}
+        }
+        index += 1;
+    }
+
+    (macro_type_parameters, local_names)
+}
+
+fn is_word_token(token: &Token) -> bool {
+    matches!(token.kind, TokenKind::Identifier | TokenKind::Keyword(_))
+}
+
+fn scan_macro_parameter_type_flags(tokens: &[Token], mut index: usize) -> Option<Vec<bool>> {
+    if token_is_punctuation(tokens.get(index), Punctuation::Less) {
+        let mut depth = 0usize;
+        loop {
+            let token = tokens.get(index)?;
+            match token.kind {
+                TokenKind::Punctuation(Punctuation::Less) => depth += 1,
+                TokenKind::Punctuation(Punctuation::Greater) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        index += 1;
+                        break;
+                    }
+                }
+                TokenKind::Eof => return None,
+                _ => {}
+            }
+            index += 1;
+        }
+    }
+
+    if !token_is_punctuation(tokens.get(index), Punctuation::LeftParen) {
+        return None;
+    }
+    index += 1;
+
+    let mut flags = Vec::new();
+    let mut segment_start = index;
+    let mut paren_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
+    let mut angle_depth = 0usize;
+
+    loop {
+        let token = tokens.get(index)?;
+        match token.kind {
+            TokenKind::Punctuation(Punctuation::LeftParen) => paren_depth += 1,
+            TokenKind::Punctuation(Punctuation::RightParen) => {
+                if paren_depth == 0 && bracket_depth == 0 && brace_depth == 0 && angle_depth == 0 {
+                    if index > segment_start || !flags.is_empty() {
+                        flags.push(parameter_uses_type_node(&tokens[segment_start..index]));
+                    }
+                    return Some(flags);
+                }
+                paren_depth = paren_depth.saturating_sub(1);
+            }
+            TokenKind::Punctuation(Punctuation::LeftBracket) => bracket_depth += 1,
+            TokenKind::Punctuation(Punctuation::RightBracket) => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+            }
+            TokenKind::Punctuation(Punctuation::LeftBrace) => brace_depth += 1,
+            TokenKind::Punctuation(Punctuation::RightBrace) => {
+                brace_depth = brace_depth.saturating_sub(1);
+            }
+            TokenKind::Punctuation(Punctuation::Less) => angle_depth += 1,
+            TokenKind::Punctuation(Punctuation::Greater) => {
+                angle_depth = angle_depth.saturating_sub(1);
+            }
+            TokenKind::Punctuation(Punctuation::Comma)
+                if paren_depth == 0
+                    && bracket_depth == 0
+                    && brace_depth == 0
+                    && angle_depth == 0 =>
+            {
+                flags.push(parameter_uses_type_node(&tokens[segment_start..index]));
+                segment_start = index + 1;
+            }
+            TokenKind::Eof => return None,
+            _ => {}
+        }
+        index += 1;
+    }
+}
+
+fn parameter_uses_type_node(tokens: &[Token]) -> bool {
+    let Some(colon) = tokens
+        .iter()
+        .position(|token| token.kind == TokenKind::Punctuation(Punctuation::Colon))
+    else {
+        return false;
+    };
+
+    let Some(first) = tokens.get(colon + 1) else {
+        return false;
+    };
+    if first.text == "TypeNode" {
+        return true;
+    }
+    tokens
+        .get(colon + 2)
+        .is_some_and(|token| token.kind == TokenKind::Punctuation(Punctuation::Dot))
+        && tokens
+            .get(colon + 3)
+            .is_some_and(|token| token.text == "TypeNode")
+}
+
+fn token_is_punctuation(token: Option<&Token>, punctuation: Punctuation) -> bool {
+    token.is_some_and(|token| token.kind == TokenKind::Punctuation(punctuation))
+}
+
+fn quote_spread_is_in_list_position(tokens: &[Token], index: usize) -> bool {
+    let previous = index
+        .checked_sub(1)
+        .and_then(|previous| tokens.get(previous));
+    let next = tokens.get(index + 1);
+
+    let previous_is_list_delimiter = previous.is_some_and(|token| {
+        matches!(
+            token.kind,
+            TokenKind::Punctuation(
+                Punctuation::LeftBrace
+                    | Punctuation::LeftParen
+                    | Punctuation::LeftBracket
+                    | Punctuation::Comma
+                    | Punctuation::Semicolon
+                    | Punctuation::Less
+            )
+        )
+    });
+    let next_is_list_delimiter = next.is_some_and(|token| {
+        matches!(
+            token.kind,
+            TokenKind::Punctuation(
+                Punctuation::RightBrace
+                    | Punctuation::RightParen
+                    | Punctuation::RightBracket
+                    | Punctuation::Comma
+                    | Punctuation::Semicolon
+                    | Punctuation::Greater
+            )
+        )
+    });
+
+    let token = tokens.get(index);
+    let next_line_break = next.is_some_and(|token| token.line_break_before);
+    let has_line_boundary = token.is_some_and(|token| token.line_break_before) || next_line_break;
+
+    previous_is_list_delimiter && (next_is_list_delimiter || has_line_boundary)
+}
+
+fn is_quote_interpolatable(expression: &Expression) -> bool {
+    !matches!(
+        expression.kind,
+        ExpressionKind::NumberLiteral(_)
+            | ExpressionKind::BigIntLiteral(_)
+            | ExpressionKind::StringLiteral(_)
+            | ExpressionKind::BooleanLiteral(_)
+            | ExpressionKind::NullLiteral
+            | ExpressionKind::UndefinedLiteral
+            | ExpressionKind::ArrayLiteral(_)
+            | ExpressionKind::Template(_)
+    )
+}
+
+fn quote_category_for_type(type_node: &TypeNode) -> QuoteCategory {
+    let name = match &type_node.kind {
+        TypeNodeKind::Named { name, .. } => Some(name.name.as_str()),
+        TypeNodeKind::Qualified { name, .. } => {
+            name.segments.last().map(|segment| segment.name.as_str())
+        }
+        _ => None,
+    };
+    let Some(name) = name else {
+        return QuoteCategory::Generic;
+    };
+
+    match name {
+        "TypeNode"
+        | "TypeReference"
+        | "ArrayType"
+        | "TupleType"
+        | "LiteralType"
+        | "TypeQuery"
+        | "ConditionalType"
+        | "MappedType"
+        | "TemplateLiteralType"
+        | "TypeMatchExpression"
+        | "FunctionType"
+        | "ObjectType"
+        | "IndexedAccessType" => QuoteCategory::TypeNode,
+        "ClassDeclaration" => QuoteCategory::ClassDeclaration,
+        "FunctionDeclaration" => QuoteCategory::FunctionDeclaration,
+        "InterfaceDeclaration" => QuoteCategory::InterfaceDeclaration,
+        "EnumDeclaration" => QuoteCategory::EnumDeclaration,
+        "NamespaceDeclaration" => QuoteCategory::NamespaceDeclaration,
+        "AnnotationDeclaration" => QuoteCategory::AnnotationDeclaration,
+        "MacroDeclaration" => QuoteCategory::MacroDeclaration,
+        "ImportDeclaration" => QuoteCategory::ImportDeclaration,
+        "ExportDeclaration" => QuoteCategory::ExportDeclaration,
+        "Statement" | "StatementNode" => QuoteCategory::Statement,
+        "Declaration" | "DeclarationNode" => QuoteCategory::Declaration,
+        "Pattern" | "PatternNode" => QuoteCategory::Pattern,
+        "Identifier" => QuoteCategory::Identifier,
+        "Annotation" => QuoteCategory::Annotation,
+        "NumberLiteral" | "NumericLiteral" | "BigIntLiteral" | "StringLiteral"
+        | "BooleanLiteral" | "NullLiteral" | "UndefinedLiteral" | "TemplateLiteral" => {
+            QuoteCategory::Expression
+        }
+        value if value.ends_with("Expression") => QuoteCategory::Expression,
+        value if value.ends_with("Statement") => QuoteCategory::Statement,
+        value if value.ends_with("Declaration") => QuoteCategory::Declaration,
+        value if value.ends_with("Pattern") => QuoteCategory::Pattern,
+        _ => QuoteCategory::Generic,
+    }
+}
+
+fn quote_expected_type_name(type_node: &TypeNode) -> Option<String> {
+    match &type_node.kind {
+        TypeNodeKind::Named { name, .. } => Some(name.name.clone()),
+        TypeNodeKind::Qualified { name, .. } => {
+            name.segments.last().map(|segment| segment.name.clone())
+        }
+        _ => None,
+    }
+}
+
+fn type_node_matches_name(type_node: &TypeNode, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+
+    match expected {
+        "TypeNode" | "Type" => true,
+        "TypeReference" | "NamedType" => matches!(
+            type_node.kind,
+            TypeNodeKind::Named { .. } | TypeNodeKind::Qualified { .. }
+        ),
+        "ArrayType" | "ArrayTypeNode" => matches!(type_node.kind, TypeNodeKind::Array(_)),
+        "IndexedAccessType" => matches!(type_node.kind, TypeNodeKind::IndexedAccess { .. }),
+        "TupleType" | "TupleTypeNode" => matches!(type_node.kind, TypeNodeKind::Tuple(_)),
+        "LiteralType" => matches!(type_node.kind, TypeNodeKind::Literal(_)),
+        "TypeQuery" | "TypeofType" => matches!(type_node.kind, TypeNodeKind::TypeQuery(_)),
+        "ConditionalType" => matches!(type_node.kind, TypeNodeKind::Conditional { .. }),
+        "MappedType" => matches!(type_node.kind, TypeNodeKind::Mapped(_)),
+        "TemplateLiteralType" => {
+            matches!(type_node.kind, TypeNodeKind::TemplateLiteral(_))
+        }
+        "TypeMatchExpression" => matches!(type_node.kind, TypeNodeKind::Match(_)),
+        "FunctionType" | "ArrowFunctionType" => {
+            matches!(type_node.kind, TypeNodeKind::Function(_))
+        }
+        "ObjectType" => matches!(type_node.kind, TypeNodeKind::Object(_)),
+        _ => true,
+    }
+}
+
+fn expression_matches_name(kind: &ExpressionKind, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+
+    match expected {
+        "Expression" | "ExpressionNode" => true,
+        "Identifier" | "IdentifierExpression" => matches!(kind, ExpressionKind::Identifier(_)),
+        "NumberLiteral" | "NumericLiteral" => {
+            matches!(kind, ExpressionKind::NumberLiteral(_))
+        }
+        "BigIntLiteral" => matches!(kind, ExpressionKind::BigIntLiteral(_)),
+        "StringLiteral" => matches!(kind, ExpressionKind::StringLiteral(_)),
+        "BooleanLiteral" => matches!(kind, ExpressionKind::BooleanLiteral(_)),
+        "NullLiteral" => matches!(kind, ExpressionKind::NullLiteral),
+        "UndefinedLiteral" => matches!(kind, ExpressionKind::UndefinedLiteral),
+        "ThisExpression" => matches!(kind, ExpressionKind::This),
+        "SuperExpression" => matches!(kind, ExpressionKind::Super),
+        "ArrayLiteral" | "ArrayLiteralExpression" | "ArrayExpression" => {
+            matches!(kind, ExpressionKind::ArrayLiteral(_))
+        }
+        "ParenthesizedExpression" => matches!(kind, ExpressionKind::Parenthesized(_)),
+        "UnaryExpression" => matches!(kind, ExpressionKind::Unary { .. }),
+        "UpdateExpression" => matches!(kind, ExpressionKind::Update { .. }),
+        "BinaryExpression" | "ComparisonExpression" => {
+            matches!(
+                kind,
+                ExpressionKind::Binary { .. } | ExpressionKind::InstanceOf { .. }
+            )
+        }
+        "InstanceOfExpression" => matches!(kind, ExpressionKind::InstanceOf { .. }),
+        "ConditionalExpression" | "TernaryExpression" => {
+            matches!(kind, ExpressionKind::Conditional { .. })
+        }
+        "AssignmentExpression" => matches!(kind, ExpressionKind::Assignment { .. }),
+        "CallExpression" => matches!(kind, ExpressionKind::Call { .. }),
+        "MemberExpression" | "PropertyAccessExpression" => {
+            matches!(kind, ExpressionKind::Member { .. })
+        }
+        "IndexExpression" | "ElementAccessExpression" => {
+            matches!(kind, ExpressionKind::Index { .. })
+        }
+        "NewExpression" => matches!(kind, ExpressionKind::New { .. }),
+        "AwaitExpression" => matches!(kind, ExpressionKind::Await(_)),
+        "YieldExpression" => matches!(kind, ExpressionKind::Yield(_)),
+        "ArrowFunctionExpression" | "ArrowExpression" => {
+            matches!(kind, ExpressionKind::Arrow(_))
+        }
+        "FunctionExpression" | "GeneratorFunctionExpression" => {
+            matches!(kind, ExpressionKind::Function(_))
+        }
+        "ClassExpression" => matches!(kind, ExpressionKind::Class(_)),
+        "ImportExpression" | "DynamicImportExpression" => {
+            matches!(kind, ExpressionKind::Import(_))
+        }
+        "AsExpression" | "CastExpression" => matches!(kind, ExpressionKind::As { .. }),
+        "NonNullExpression" | "NonNullAssertionExpression" => {
+            matches!(kind, ExpressionKind::NonNull(_))
+        }
+        "MatchExpression" => matches!(kind, ExpressionKind::Match(_)),
+        "TemplateLiteral" | "TemplateExpression" => {
+            matches!(kind, ExpressionKind::Template(_))
+        }
+        "QuoteExpression" => matches!(kind, ExpressionKind::Quote(_)),
+        "AnnotationExpression" => matches!(kind, ExpressionKind::Annotation(_)),
+        name if name.ends_with("Expression") => false,
+        _ => true,
+    }
+}
+
+fn statement_matches_name(kind: &StatementKind, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+
+    match expected {
+        "Statement" | "StatementNode" | "Declaration" | "DeclarationNode" => true,
+        "ImportDeclaration" => matches!(kind, StatementKind::Import(_)),
+        "ExportDeclaration" => matches!(kind, StatementKind::Export(_)),
+        "FunctionDeclaration" => matches!(kind, StatementKind::Function(_)),
+        "ClassDeclaration" => matches!(kind, StatementKind::Class(_)),
+        "EnumDeclaration" => matches!(kind, StatementKind::Enum(_)),
+        "InterfaceDeclaration" => matches!(kind, StatementKind::Interface(_)),
+        "NamespaceDeclaration" => matches!(kind, StatementKind::Namespace(_)),
+        "AnnotationDeclaration" => matches!(kind, StatementKind::Annotation(_)),
+        "MacroDeclaration" => matches!(kind, StatementKind::Macro(_)),
+        "VariableStatement" | "VariableDeclaration" => {
+            matches!(kind, StatementKind::Variable(_))
+        }
+        "ReturnStatement" => matches!(kind, StatementKind::Return(_)),
+        "IfStatement" => matches!(kind, StatementKind::If(_)),
+        "WhileStatement" => matches!(kind, StatementKind::While(_)),
+        "DoWhileStatement" => matches!(kind, StatementKind::DoWhile(_)),
+        "ForStatement" => matches!(kind, StatementKind::For(_)),
+        "ForInStatement" => matches!(kind, StatementKind::ForIn(_)),
+        "ForOfStatement" => matches!(kind, StatementKind::ForOf(_)),
+        "BreakStatement" => matches!(kind, StatementKind::Break(_)),
+        "ContinueStatement" => matches!(kind, StatementKind::Continue(_)),
+        "ThrowStatement" => matches!(kind, StatementKind::Throw(_)),
+        "TryStatement" => matches!(kind, StatementKind::Try(_)),
+        "UsingStatement" => matches!(kind, StatementKind::Using(_)),
+        "BlockStatement" => matches!(kind, StatementKind::Block(_)),
+        "ExpressionStatement" => matches!(kind, StatementKind::Expression(_)),
+        "EmptyStatement" => matches!(kind, StatementKind::Empty),
+        "DeclareGlobalDeclaration" => matches!(kind, StatementKind::DeclareGlobal(_)),
+        _ => false,
+    }
+}
+
+fn pattern_matches_name(kind: &PatternKind, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+
+    match expected {
+        "Pattern" | "PatternNode" => true,
+        "BindingPattern" => matches!(kind, PatternKind::Binding(_)),
+        "TypePattern" => matches!(kind, PatternKind::Type { .. }),
+        "OrPattern" | "UnionPattern" => matches!(kind, PatternKind::Or(_)),
+        "ArrayPattern" => matches!(kind, PatternKind::Array(_)),
+        "EnumPattern" | "EnumMemberPattern" => matches!(kind, PatternKind::Enum { .. }),
+        "WildcardPattern" => matches!(kind, PatternKind::Wildcard),
+        "HolePattern" => matches!(kind, PatternKind::Hole),
+        "RestPattern" => matches!(kind, PatternKind::Rest(_)),
+        "LiteralPattern" => matches!(kind, PatternKind::Literal(_)),
+        "SpecialConstantPattern" => matches!(kind, PatternKind::SpecialConstant(_)),
+        name if name.ends_with("Pattern") => false,
+        _ => true,
+    }
+}
+
+fn is_declaration_statement(kind: &StatementKind) -> bool {
+    !matches!(
+        kind,
+        StatementKind::Variable(_)
+            | StatementKind::Return(_)
+            | StatementKind::If(_)
+            | StatementKind::While(_)
+            | StatementKind::DoWhile(_)
+            | StatementKind::For(_)
+            | StatementKind::ForIn(_)
+            | StatementKind::ForOf(_)
+            | StatementKind::Break(_)
+            | StatementKind::Continue(_)
+            | StatementKind::Throw(_)
+            | StatementKind::Try(_)
+            | StatementKind::Using(_)
+            | StatementKind::Block(_)
+            | StatementKind::Expression(_)
+            | StatementKind::Empty
+    )
+}
+
+fn arrow_body_end(body: &ArrowFunctionBody) -> usize {
+    match body {
+        ArrowFunctionBody::Block(block) => block.span.end,
+        ArrowFunctionBody::Expression(expression) => expression.span.end,
+    }
+}
+
+fn is_catch_pattern(pattern: &Pattern) -> bool {
+    match &pattern.kind {
+        PatternKind::Binding(_) => true,
+        PatternKind::Type {
+            binding: Some(_), ..
+        } => true,
+        PatternKind::Or(alternatives) => {
+            !alternatives.is_empty() && alternatives.iter().all(is_catch_pattern)
+        }
+        _ => false,
+    }
+}
+
+fn is_contextual_identifier_keyword(keyword: Keyword) -> bool {
+    matches!(
+        keyword,
+        Keyword::Type
+            | Keyword::From
+            | Keyword::As
+            | Keyword::Constructor
+            | Keyword::Get
+            | Keyword::Set
+            | Keyword::Readonly
+            | Keyword::Static
+            | Keyword::Of
+            | Keyword::Namespace
+            | Keyword::Abstract
+    )
+}
+
+fn is_forbidden_binding_keyword(keyword: Keyword) -> bool {
+    matches!(
+        keyword,
+        Keyword::Await
+            | Keyword::Break
+            | Keyword::Case
+            | Keyword::Catch
+            | Keyword::Class
+            | Keyword::Const
+            | Keyword::Continue
+            | Keyword::Debugger
+            | Keyword::Default
+            | Keyword::Delete
+            | Keyword::Do
+            | Keyword::Else
+            | Keyword::Enum
+            | Keyword::Export
+            | Keyword::Extends
+            | Keyword::False
+            | Keyword::Finally
+            | Keyword::For
+            | Keyword::Function
+            | Keyword::If
+            | Keyword::Implements
+            | Keyword::Import
+            | Keyword::In
+            | Keyword::InstanceOf
+            | Keyword::Interface
+            | Keyword::Let
+            | Keyword::New
+            | Keyword::Null
+            | Keyword::Private
+            | Keyword::Protected
+            | Keyword::Public
+            | Keyword::Return
+            | Keyword::Static
+            | Keyword::Super
+            | Keyword::Switch
+            | Keyword::This
+            | Keyword::Throw
+            | Keyword::True
+            | Keyword::Try
+            | Keyword::Typeof
+            | Keyword::Var
+            | Keyword::Void
+            | Keyword::While
+            | Keyword::With
+            | Keyword::Yield
+    )
+}
+
+fn is_forbidden_binding_name(name: &str) -> bool {
+    matches!(
+        name,
+        "await"
+            | "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "implements"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "interface"
+            | "let"
+            | "new"
+            | "null"
+            | "private"
+            | "protected"
+            | "public"
+            | "return"
+            | "static"
+            | "super"
+            | "switch"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+            | "yield"
+    )
+}
+
+fn variable_kind(kind: &TokenKind) -> VariableKind {
+    match kind {
+        TokenKind::Keyword(Keyword::Let) => VariableKind::Let,
+        TokenKind::Keyword(Keyword::Const) => VariableKind::Const,
+        _ => unreachable!("caller checked the variable keyword"),
+    }
+}
+
+fn binary_operator(kind: &TokenKind) -> Option<(BinaryOperator, u8, bool)> {
+    let result = match kind {
+        TokenKind::Punctuation(Punctuation::PipePipe) => (BinaryOperator::LogicalOr, 1, false),
+        TokenKind::Punctuation(Punctuation::QuestionQuestion) => {
+            (BinaryOperator::NullishCoalescing, 1, false)
+        }
+        TokenKind::Punctuation(Punctuation::AmpersandAmpersand) => {
+            (BinaryOperator::LogicalAnd, 2, false)
+        }
+        TokenKind::Punctuation(Punctuation::Pipe) => (BinaryOperator::BitwiseOr, 3, false),
+        TokenKind::Punctuation(Punctuation::Caret) => (BinaryOperator::BitwiseXor, 4, false),
+        TokenKind::Punctuation(Punctuation::Ampersand) => (BinaryOperator::BitwiseAnd, 5, false),
+        TokenKind::Punctuation(Punctuation::Equal) => (BinaryOperator::Equal, 6, false),
+        TokenKind::Punctuation(Punctuation::StrictEqual) => (BinaryOperator::StrictEqual, 6, false),
+        TokenKind::Punctuation(Punctuation::NotEqual) => (BinaryOperator::NotEqual, 6, false),
+        TokenKind::Punctuation(Punctuation::StrictNotEqual) => {
+            (BinaryOperator::StrictNotEqual, 6, false)
+        }
+        TokenKind::Punctuation(Punctuation::Less) => (BinaryOperator::Less, 7, false),
+        TokenKind::Punctuation(Punctuation::LessEqual) => (BinaryOperator::LessEqual, 7, false),
+        TokenKind::Punctuation(Punctuation::Greater) => (BinaryOperator::Greater, 7, false),
+        TokenKind::Punctuation(Punctuation::GreaterEqual) => {
+            (BinaryOperator::GreaterEqual, 7, false)
+        }
+        TokenKind::Keyword(Keyword::In) => (BinaryOperator::In, 7, false),
+        TokenKind::Punctuation(Punctuation::Plus) => (BinaryOperator::Add, 9, false),
+        TokenKind::Punctuation(Punctuation::Minus) => (BinaryOperator::Subtract, 9, false),
+        TokenKind::Punctuation(Punctuation::Star) => (BinaryOperator::Multiply, 10, false),
+        TokenKind::Punctuation(Punctuation::Slash) => (BinaryOperator::Divide, 10, false),
+        TokenKind::Punctuation(Punctuation::Percent) => (BinaryOperator::Remainder, 10, false),
+        TokenKind::Punctuation(Punctuation::StarStar) => (BinaryOperator::Exponent, 11, true),
+        _ => return None,
+    };
+
+    Some(result)
+}
+
+fn logical_nullish_conflict(
+    left: &Expression,
+    operator: BinaryOperator,
+    right: &Expression,
+) -> bool {
+    let is_nullish = |expression: &Expression| {
+        matches!(
+            expression.kind,
+            ExpressionKind::Binary {
+                operator: BinaryOperator::NullishCoalescing,
+                ..
+            }
+        )
+    };
+    let is_logical = |expression: &Expression| {
+        matches!(
+            expression.kind,
+            ExpressionKind::Binary {
+                operator: BinaryOperator::LogicalAnd | BinaryOperator::LogicalOr,
+                ..
+            }
+        )
+    };
+
+    match operator {
+        BinaryOperator::NullishCoalescing => is_logical(left) || is_logical(right),
+        BinaryOperator::LogicalAnd | BinaryOperator::LogicalOr => {
+            is_nullish(left) || is_nullish(right)
+        }
+        _ => false,
+    }
+}
+
+fn is_escaped(source: &str, index: usize) -> bool {
+    let bytes = source.as_bytes();
+    let mut cursor = index;
+    let mut count = 0usize;
+    while cursor > 0 && bytes[cursor - 1] == b'\\' {
+        count += 1;
+        cursor -= 1;
+    }
+    count % 2 == 1
+}
+
+fn find_template_expression_end(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut index = start;
+    let mut depth = 0usize;
+
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            b'\'' | b'"' => {
+                index = skip_template_quoted(source, index, bytes[index])?;
+            }
+            b'`' => {
+                index = skip_template_quoted(source, index, b'`')?;
+            }
+            b'{' => {
+                depth += 1;
+                index += 1;
+            }
+            b'}' if depth == 0 => return Some(index),
+            b'}' => {
+                depth -= 1;
+                index += 1;
+            }
+            _ => index += 1,
+        }
+    }
+
+    None
+}
+
+fn skip_template_quoted(source: &str, start: usize, quote: u8) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let mut index = start + 1;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'\\' => index += 2,
+            byte if byte == quote => return Some(index + 1),
+            _ => index += 1,
+        }
+    }
+    None
+}

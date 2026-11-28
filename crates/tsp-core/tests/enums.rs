@@ -1,0 +1,145 @@
+use tsp::ast::*;
+use tsp::{parse, resolve_source};
+
+fn parse_ok(source: &str) -> SourceFile {
+    parse(source).unwrap_or_else(|diagnostics| {
+        panic!(
+            "expected source to parse, diagnostics: {}",
+            diagnostics
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        )
+    })
+}
+
+fn parse_error_message(source: &str) -> String {
+    parse(source)
+        .expect_err("expected source to fail parsing")
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn parses_all_confirmed_enum_member_forms() {
+    let source_file = parse_ok(
+        r#"
+enum Value {
+  Number
+  String
+  Boolean
+}
+
+enum Result<T, E> {
+  Ok(value: T),
+  Err(error: E),
+  Empty(),
+}
+
+export enum Direction {
+  Up = 0,
+  Down = 1,
+}
+
+export enum Awaitable<T, E extends Error = never> {
+  T,
+  Promise<T, E>,
+}
+"#,
+    );
+
+    let StatementKind::Enum(value) = &source_file.statements[0].kind else {
+        panic!("expected an enum declaration");
+    };
+    assert_eq!(value.members.len(), 3);
+    assert!(value
+        .members
+        .iter()
+        .all(|member| { member.fields.is_none() && member.initializer.is_none() }));
+
+    let StatementKind::Enum(result) = &source_file.statements[1].kind else {
+        panic!("expected an enum declaration");
+    };
+    assert_eq!(result.type_parameters.len(), 2);
+    assert_eq!(result.members[0].fields.as_ref().expect("tagged").len(), 1);
+    assert!(result.members[2]
+        .fields
+        .as_ref()
+        .expect("tagged without fields")
+        .is_empty());
+
+    let StatementKind::Export(export) = &source_file.statements[2].kind else {
+        panic!("expected an export declaration");
+    };
+    let ExportKind::Declaration(declaration) = &export.kind else {
+        panic!("expected an exported declaration");
+    };
+    let StatementKind::Enum(direction) = &declaration.kind else {
+        panic!("expected an exported enum");
+    };
+    assert!(direction
+        .members
+        .iter()
+        .all(|member| { member.fields.is_none() && member.initializer.is_some() }));
+
+    let StatementKind::Export(export) = &source_file.statements[3].kind else {
+        panic!("expected an exported enum");
+    };
+    let ExportKind::Declaration(declaration) = &export.kind else {
+        panic!("expected an exported declaration");
+    };
+    let StatementKind::Enum(awaitable) = &declaration.kind else {
+        panic!("expected a transparent union enum");
+    };
+    assert_eq!(awaitable.members[1].type_arguments.len(), 2);
+}
+
+#[test]
+fn rejects_invalid_enum_member_shapes() {
+    let message = parse_error_message(
+        r#"
+enum Broken {
+  Ok(value: Number) = 1
+}
+"#,
+    );
+    assert!(message.contains("tagged enum member cannot have an initializer"));
+}
+
+#[test]
+fn resolves_enum_declarations_and_initializer_names() {
+    let source = r#"
+const start = 1
+enum Direction {
+  Up = start,
+  Down = start + 1,
+}
+
+Direction
+"#;
+    if let Err(diagnostics) = resolve_source(source) {
+        panic!(
+            "expected name resolution to pass, diagnostics: {}",
+            diagnostics
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+
+    let messages = resolve_source("enum Value { A = missing }\nValue = Value")
+        .expect_err("expected name resolution to fail")
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect::<Vec<_>>();
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("cannot find name `missing`")));
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("cannot assign to `Value`")));
+}

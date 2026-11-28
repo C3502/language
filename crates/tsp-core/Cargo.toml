@@ -1,0 +1,15 @@
+[package]
+name = "tsp-core"
+
+version.workspace = true
+
+edition.workspace = true
+
+publish.workspace = true
+
+[lib]
+name = "tsp"
+path = "src/lib.rs"
+
+[dependencies]
+unicode-ident = "1.0"

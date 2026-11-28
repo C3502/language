@@ -1,0 +1,15 @@
+#![forbid(unsafe_code)]
+
+mod annotations;
+pub mod ast;
+pub mod diagnostic;
+pub mod lexer;
+pub mod parser;
+pub mod resolve;
+pub mod span;
+mod validation;
+
+pub use diagnostic::Diagnostic;
+pub use parser::parse;
+pub use resolve::{resolve, resolve_source, Resolution};
+pub use span::Span;

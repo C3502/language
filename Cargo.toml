@@ -1,0 +1,13 @@
+[workspace]
+members = [
+  "crates/tsp-core",
+  "crates/tsp-cli",
+  "crates/tsp-lsp",
+  "crates/tsp-napi",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+publish = false

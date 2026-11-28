@@ -1,0 +1,259 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+    tags-ignore:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: '0'
+  DEBUG: napi:*
+
+jobs:
+  check:
+    name: Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.25.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+          targets: wasm32-wasip1-threads
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-check-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-check-cargo-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check workspace
+        run: pnpm exec vp run check
+
+      - name: Upload native loader
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsp-native-loader
+          path: packages/native/binding.cjs
+          if-no-files-found: error
+
+  build-native:
+    name: Native ${{ matrix.target }} (node 24)
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: macos-15
+            target: aarch64-apple-darwin
+            npm_dir: darwin-arm64
+            test: true
+          - host: macos-15-intel
+            target: x86_64-apple-darwin
+            npm_dir: darwin-x64
+            test: true
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            npm_dir: linux-x64-gnu
+            test: true
+          - host: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            npm_dir: linux-arm64-gnu
+            test: true
+          - host: windows-latest
+            target: x86_64-pc-windows-msvc
+            npm_dir: win32-x64-msvc
+            test: true
+          - host: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            npm_dir: win32-arm64-msvc
+            test: true
+          - host: ubuntu-latest
+            target: wasm32-wasip1-threads
+            npm_dir: wasm32-wasi
+            wasm: true
+            test: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.25.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ matrix.target }}-cargo-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build native binding
+        if: ${{ !matrix.wasm }}
+        run: pnpm exec vp run tsp-native#build:native --target ${{ matrix.target }}
+
+      - name: Build WASI binding
+        if: ${{ matrix.wasm }}
+        run: pnpm exec vp run tsp-native#build:wasm
+
+      - name: Test native binding
+        if: ${{ matrix.test && !matrix.wasm }}
+        run: node packages/native/test.cjs
+
+      - name: Test WASI binding
+        if: ${{ matrix.wasm }}
+        run: node packages/native/test.cjs
+        env:
+          NAPI_RS_FORCE_WASI: error
+
+      - name: Upload native artifact
+        if: ${{ !matrix.wasm }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: bindings-${{ matrix.target }}
+          path: packages/native/npm/${{ matrix.npm_dir }}/*.node
+          if-no-files-found: error
+
+      - name: Upload WASI artifact
+        if: ${{ matrix.wasm }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: bindings-${{ matrix.target }}
+          path: |
+            packages/native/npm/wasm32-wasi/*.wasm
+            packages/native/npm/wasm32-wasi/*.cjs
+            packages/native/npm/wasm32-wasi/*.mjs
+            packages/native/npm/wasm32-wasi/*.d.cts
+          if-no-files-found: error
+
+  package-vscode:
+    name: VSIX ${{ matrix.target }}
+    needs:
+      - check
+      - build-native
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            native_package: tsp-native-darwin-arm64
+            rust_target: aarch64-apple-darwin
+            npm_dir: darwin-arm64
+          - target: darwin-x64
+            native_package: tsp-native-darwin-x64
+            rust_target: x86_64-apple-darwin
+            npm_dir: darwin-x64
+          - target: linux-x64
+            native_package: tsp-native-linux-x64-gnu
+            rust_target: x86_64-unknown-linux-gnu
+            npm_dir: linux-x64-gnu
+          - target: linux-arm64
+            native_package: tsp-native-linux-arm64-gnu
+            rust_target: aarch64-unknown-linux-gnu
+            npm_dir: linux-arm64-gnu
+          - target: win32-x64
+            native_package: tsp-native-win32-x64-msvc
+            rust_target: x86_64-pc-windows-msvc
+            npm_dir: win32-x64-msvc
+          - target: win32-arm64
+            native_package: tsp-native-win32-arm64-msvc
+            rust_target: aarch64-pc-windows-msvc
+            npm_dir: win32-arm64-msvc
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.25.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download native binding
+        uses: actions/download-artifact@v8
+        with:
+          name: bindings-${{ matrix.rust_target }}
+          path: packages/native/npm/${{ matrix.npm_dir }}
+
+      - name: Download WASI binding
+        uses: actions/download-artifact@v8
+        with:
+          name: bindings-wasm32-wasip1-threads
+          path: packages/native/npm/wasm32-wasi
+
+      - name: Download native loader
+        uses: actions/download-artifact@v8
+        with:
+          name: tsp-native-loader
+          path: packages/native
+
+      - name: Package VSIX
+        run: >-
+          pnpm exec vp run tsp-vscode#package:platform
+          --platform ${{ matrix.native_package }}
+          --target ${{ matrix.target }}
+
+      - name: Verify VSIX layout
+        run: |
+          vsix="packages/vscode/tsp-vscode-${{ matrix.target }}.vsix"
+          unzip -l "$vsix" | grep -q "server/native/node_modules/${{ matrix.native_package }}/"
+          unzip -l "$vsix" | grep -q "server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasm32-wasi.wasm"
+
+      - name: Upload VSIX
+        uses: actions/upload-artifact@v7
+        with:
+          name: vsix-${{ matrix.target }}
+          path: packages/vscode/tsp-vscode-${{ matrix.target }}.vsix
+          if-no-files-found: error

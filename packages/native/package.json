@@ -1,0 +1,46 @@
+{
+  "name": "tsp-native",
+  "version": "0.1.0",
+  "description": "napi-rs bindings for the TSP parser and analysis engine.",
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
+  "browser": "./browser.js",
+  "files": [
+    "binding.cjs",
+    "browser.js",
+    "index.cjs",
+    "index.d.ts"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "napi": {
+    "binaryName": "tsp-native",
+    "packageName": "tsp-native",
+    "targets": [
+      "aarch64-apple-darwin",
+      "aarch64-pc-windows-msvc",
+      "aarch64-unknown-linux-gnu",
+      "wasm32-wasip1-threads",
+      "x86_64-apple-darwin",
+      "x86_64-pc-windows-msvc",
+      "x86_64-unknown-linux-gnu"
+    ],
+    "wasm": {
+      "cpu": false
+    }
+  },
+  "optionalDependencies": {
+    "tsp-native-darwin-arm64": "workspace:*",
+    "tsp-native-darwin-x64": "workspace:*",
+    "tsp-native-linux-arm64-gnu": "workspace:*",
+    "tsp-native-linux-x64-gnu": "workspace:*",
+    "tsp-native-wasm32-wasi": "workspace:*",
+    "tsp-native-win32-arm64-msvc": "workspace:*",
+    "tsp-native-win32-x64-msvc": "workspace:*"
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "3.11.1",
+    "emnapi": "2.0.0-beta.3"
+  }
+}
