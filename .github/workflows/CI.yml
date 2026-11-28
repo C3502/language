@@ -240,8 +240,13 @@ jobs:
         if: matrix.target == 'x86_64-pc-windows-gnu'
         shell: pwsh
         run: |
-          "LIBNODE_PATH=C:\msys64\ucrt64\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "RUSTFLAGS=-Lnative=C:/msys64/ucrt64/lib" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $libnodeDir = Join-Path $env:GITHUB_WORKSPACE 'packages\native\.libnode'
+          New-Item -ItemType Directory -Force $libnodeDir | Out-Null
+          Copy-Item 'C:\msys64\ucrt64\bin\libnode.dll' $libnodeDir
+          Copy-Item 'C:\msys64\ucrt64\lib\libnode.dll.a' $libnodeDir
+          $libnodeDir = $libnodeDir.Replace('\', '/')
+          "LIBNODE_PATH=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RUSTFLAGS=-Lnative=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Setup OpenHarmony SDK
         if: matrix.ohos
