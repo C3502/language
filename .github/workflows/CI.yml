@@ -166,6 +166,11 @@ jobs:
             build_args: --cross-compile
             zig: true
           - host: ubuntu-latest
+            target: aarch64-unknown-freebsd
+            npm_dir: freebsd-arm64
+            build_args: --cross-compile
+            zig: true
+          - host: ubuntu-latest
             target: wasm32-wasip1-threads
             npm_dir: wasm32-wasi
             wasm: true
@@ -221,13 +226,22 @@ jobs:
         with:
           msystem: MINGW64
           update: false
-          install: mingw-w64-x86_64-toolchain
+          install: >-
+            mingw-w64-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-nodejs
 
       - name: Add MinGW to PATH
         if: matrix.msys2
         shell: pwsh
         run: |
           "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Configure Windows GNU Node
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        shell: pwsh
+        run: |
+          "LIBNODE_PATH=C:\msys64\ucrt64\bin" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RUSTFLAGS=-Lnative=C:/msys64/ucrt64/lib" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Setup OpenHarmony SDK
         if: matrix.ohos
@@ -334,45 +348,6 @@ jobs:
         with:
           name: bindings-universal-apple-darwin
           path: packages/native/npm/darwin-universal/*.node
-          if-no-files-found: error
-
-  build-native-freebsd-arm64:
-    name: Native aarch64-unknown-freebsd (node 24)
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Build in FreeBSD arm64 VM
-        uses: cross-platform-actions/action@v1.8.0
-        with:
-          operating_system: freebsd
-          architecture: arm64
-          version: '15.1'
-          memory: 8G
-          cpu_count: 4
-          shell: bash
-          run: |
-            sudo pkg install -y -f node rust curl libnghttp2 npm cmake
-            node -v
-            rustc -V
-            npm install -g pnpm@11.25.0
-            pnpm install --frozen-lockfile
-            cd packages/native
-            node node_modules/@napi-rs/cli/dist/cli.js build \
-              --manifest-path ../../crates/tsp-napi/Cargo.toml \
-              --platform \
-              --release \
-              --js binding.cjs \
-              --dts binding.d.cts
-            mv tsp-native.freebsd-arm64.node npm/freebsd-arm64/
-            node test.cjs
-
-      - name: Upload FreeBSD arm64 artifact
-        uses: actions/upload-artifact@v7
-        with:
-          name: bindings-aarch64-unknown-freebsd
-          path: packages/native/npm/freebsd-arm64/*.node
           if-no-files-found: error
 
   package-vscode:

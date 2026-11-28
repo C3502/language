@@ -23,12 +23,12 @@ export default defineConfig({
       'build:wasm': {
         command:
           'napi build --manifest-path ../../crates/tsp-napi/Cargo.toml --platform --release --target wasm32-wasip1-threads --output-dir npm/wasm32-wasi --js tsp-native.wasi.cjs --dts tsp-native.wasi.d.cts',
-        dependsOn: ['packages'],
+        dependsOn: ['packages', 'build:native'],
       },
       'build:wasm:threadless': {
         command:
           'napi build --manifest-path ../../crates/tsp-napi/Cargo.toml --platform --release --target wasm32-wasip1 --output-dir npm/wasm32-wasip1 --js tsp-native.wasip1.cjs --dts tsp-native.wasip1.d.cts',
-        dependsOn: ['packages'],
+        dependsOn: ['packages', 'build:native'],
       },
       'build:universal': {
         command: 'node scripts/build-universal.mjs',

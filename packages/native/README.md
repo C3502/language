@@ -8,7 +8,7 @@
 - `tsp-native-darwin-arm64`（`packages/native/npm/darwin-arm64`）：macOS
   Apple Silicon 原生 `.node` 包；其他平台使用相同结构，包括
   `darwin-universal`、`win32-x64-gnu`、`openharmony-arm64` 和
-  `freebsd-ppc64` 等 napi target。
+  `freebsd-arm64` 等 napi target。
 - `tsp-native-wasm32-wasi`（`packages/native/npm/wasm32-wasi`）：线程版
   WASI WebAssembly 包。
 - `tsp-native-wasm32-wasip1`（`packages/native/npm/wasm32-wasip1`）：无线程
@@ -75,3 +75,7 @@ pnpm --filter tsp-native pack
 
 其他平台只需在 `napi.targets` 增加 Rust target，然后重新执行
 `vp run tsp-native#packages` 与 `vp run tsp-native#build`。
+
+`powerpc64le-unknown-freebsd` 仍属于 Rust Tier 3，官方不提供预编译
+`rust-std`，GitHub Actions 也没有可用的原生 FreeBSD ppc64 runner，因此当前
+不纳入构建与发布矩阵。

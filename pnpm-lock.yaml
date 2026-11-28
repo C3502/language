@@ -76,9 +76,6 @@ importers:
       tsp-native-freebsd-arm64:
         specifier: workspace:*
         version: link:npm/freebsd-arm64
-      tsp-native-freebsd-ppc64:
-        specifier: workspace:*
-        version: link:npm/freebsd-ppc64
       tsp-native-freebsd-x64:
         specifier: workspace:*
         version: link:npm/freebsd-x64
@@ -148,8 +145,6 @@ importers:
   packages/native/npm/darwin-x64: {}
 
   packages/native/npm/freebsd-arm64: {}
-
-  packages/native/npm/freebsd-ppc64: {}
 
   packages/native/npm/freebsd-x64: {}
 
