@@ -154,7 +154,18 @@ pnpm exec vp run tsp-vscode#package:platform \
 
 在 VS Code 中按 `F5` 会执行 `TSP: Prepare Extension` 任务并启动扩展开发宿主。
 本地包位于 `packages/vscode/tsp-vscode-<target>.vsix`。GitHub Actions 会构建
-并测试 napi 支持的原生/WASI 目标，然后生成六个平台的 VSIX artifact。
+并测试 napi 支持的原生/WASI 目标，为 CLI 构建 macOS、Windows、Linux 和
+FreeBSD 的多架构二进制，然后生成六个平台的 VSIX artifact。
+
+Rust CLI 的跨平台构建通过 Vite+ task 执行：
+
+```bash
+pnpm exec vp run rust:cli:build --target aarch64-apple-darwin
+pnpm exec vp run rust:cli:build:zig --target x86_64-unknown-linux-musl
+```
+
+CI artifact 命名为 `tsp-cli-<target>`，macOS 额外提供
+`tsp-cli-universal-apple-darwin`。
 
 Rust 侧的原有 LSP 入口仍可用于对照：
 

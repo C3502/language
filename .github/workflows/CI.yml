@@ -67,6 +67,224 @@ jobs:
           path: packages/native/binding.cjs
           if-no-files-found: error
 
+  build-cli:
+    name: CLI ${{ matrix.target }}
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: macos-15
+            target: aarch64-apple-darwin
+            test: true
+          - host: macos-15-intel
+            target: x86_64-apple-darwin
+            test: true
+          - host: windows-latest
+            target: x86_64-pc-windows-msvc
+            test: true
+          - host: windows-latest
+            target: x86_64-pc-windows-gnu
+            msys2: true
+            test: true
+          - host: windows-11-arm
+            target: aarch64-pc-windows-msvc
+            test: true
+          - host: windows-latest
+            target: i686-pc-windows-msvc
+            test: true
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            test: true
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            setup: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
+            linker: aarch64-linux-gnu-gcc
+          - host: ubuntu-latest
+            target: armv7-unknown-linux-gnueabihf
+            setup: sudo apt-get update && sudo apt-get install -y gcc-arm-linux-gnueabihf
+            linker: arm-linux-gnueabihf-gcc
+          - host: ubuntu-latest
+            target: powerpc64le-unknown-linux-gnu
+            setup: sudo apt-get update && sudo apt-get install -y gcc-powerpc64le-linux-gnu
+            linker: powerpc64le-linux-gnu-gcc
+          - host: ubuntu-latest
+            target: s390x-unknown-linux-gnu
+            setup: sudo apt-get update && sudo apt-get install -y gcc-s390x-linux-gnu
+            linker: s390x-linux-gnu-gcc
+          - host: ubuntu-latest
+            target: riscv64gc-unknown-linux-gnu
+            setup: sudo apt-get update && sudo apt-get install -y gcc-riscv64-linux-gnu
+            linker: riscv64-linux-gnu-gcc
+          - host: ubuntu-latest
+            target: loongarch64-unknown-linux-gnu
+            setup: sudo apt-get update && sudo apt-get install -y gcc-13-loongarch64-linux-gnu
+            linker: loongarch64-linux-gnu-gcc-13
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            zig: true
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            zig: true
+          - host: ubuntu-latest
+            target: armv7-unknown-linux-musleabihf
+            zig: true
+          - host: ubuntu-latest
+            target: x86_64-unknown-freebsd
+            zig: true
+          - host: ubuntu-latest
+            target: aarch64-unknown-freebsd
+            zig: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.25.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cli-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cli-${{ matrix.target }}-cargo-
+
+      - uses: mlugg/setup-zig@v2
+        if: matrix.zig
+        with:
+          version: 0.15.2
+
+      - uses: taiki-e/install-action@v2
+        if: matrix.zig
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          tool: cargo-zigbuild
+
+      - uses: msys2/setup-msys2@v2
+        if: matrix.msys2
+        id: msys2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-toolchain
+
+      - name: Add MinGW to PATH
+        if: matrix.msys2
+        shell: pwsh
+        run: |
+          "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Setup cross linker
+        if: matrix.linker
+        shell: bash
+        run: |
+          target_env="$(printf '%s' '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')"
+          echo "CARGO_TARGET_${target_env}_LINKER=${{ matrix.linker }}" >> "$GITHUB_ENV"
+
+      - name: Setup cross compiler
+        if: matrix.setup
+        run: ${{ matrix.setup }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build CLI
+        if: ${{ !matrix.zig }}
+        run: pnpm exec vp run rust:cli:build --target ${{ matrix.target }}
+
+      - name: Build CLI with Zig
+        if: ${{ matrix.zig }}
+        run: pnpm exec vp run rust:cli:build:zig --target ${{ matrix.target }}
+
+      - name: Test CLI
+        if: matrix.test
+        shell: bash
+        run: |
+          binary="target/${{ matrix.target }}/release/tsp"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            binary="$binary.exe"
+          fi
+          "$binary" --version
+
+      - name: Upload CLI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsp-cli-${{ matrix.target }}
+          path: target/${{ matrix.target }}/release/tsp${{ runner.os == 'Windows' && '.exe' || '' }}
+          if-no-files-found: error
+
+  build-cli-universal:
+    name: CLI universal-apple-darwin
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.25.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cli-universal-apple-darwin-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cli-universal-apple-darwin-cargo-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build arm64 CLI
+        run: pnpm exec vp run rust:cli:build --target aarch64-apple-darwin
+
+      - name: Build x64 CLI
+        run: pnpm exec vp run rust:cli:build --target x86_64-apple-darwin
+
+      - name: Create universal CLI
+        run: |
+          mkdir -p dist
+          lipo -create \
+            target/aarch64-apple-darwin/release/tsp \
+            target/x86_64-apple-darwin/release/tsp \
+            -output dist/tsp-universal-apple-darwin
+          lipo -info dist/tsp-universal-apple-darwin
+          dist/tsp-universal-apple-darwin --version
+
+      - name: Upload universal CLI artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: tsp-cli-universal-apple-darwin
+          path: dist/tsp-universal-apple-darwin
+          if-no-files-found: error
+
   build-native:
     name: Native ${{ matrix.target }} (node 24)
     runs-on: ${{ matrix.host }}

@@ -27,6 +27,14 @@ export default defineConfig({
       'rust:fmt': 'cargo fmt --all',
       'rust:fmt:check': 'cargo fmt --all -- --check',
       'rust:build': 'cargo build --workspace --all-targets',
+      'rust:cli:build': {
+        command: 'cargo build --locked --release -p tsp-cli --bin tsp',
+        cache: false,
+      },
+      'rust:cli:build:zig': {
+        command: 'cargo zigbuild --locked --release -p tsp-cli --bin tsp',
+        cache: false,
+      },
       'rust:clippy': 'cargo clippy --workspace --all-targets -- -D warnings',
       'rust:test': 'cargo test --workspace --all-targets --no-fail-fast',
       'vscode:build': 'vp run tsp-vscode#build',
