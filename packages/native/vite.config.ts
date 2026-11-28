@@ -8,6 +8,9 @@ export default defineConfig({
       'build:native': {
         command: 'node scripts/build-native.mjs',
         dependsOn: ['packages'],
+        cache: {
+          untrackedEnv: ['ANDROID_NDK_LATEST_HOME'],
+        },
       },
       'build:wasm': {
         command:
