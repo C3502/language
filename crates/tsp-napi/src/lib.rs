@@ -271,9 +271,10 @@ fn analysis_json(
                 "span": span_json(source, reference.span),
                 "source": reference.source,
                 "isTypeOnly": reference.is_type_only,
+                "isDynamic": reference.is_dynamic,
             }))
             .collect::<Vec<_>>(),
-        "words": analysis::words(analysis_source)
+        "words": analysis.navigation_words(analysis_source)
             .into_iter()
             .map(|word| json!({
                 "text": word.text,
@@ -537,6 +538,7 @@ mod tests {
             .is_some());
         assert_eq!(result["moduleReferences"][0]["source"], "./types");
         assert_eq!(result["moduleReferences"][0]["isTypeOnly"], false);
+        assert_eq!(result["moduleReferences"][0]["isDynamic"], false);
     }
 
     #[test]
@@ -595,8 +597,105 @@ mod tests {
                 "enumMember",
                 "decorator",
                 "keyword",
+                "annotation",
+                "macro",
             ])
         );
+    }
+
+    #[test]
+    fn filters_quote_words_and_exposes_dynamic_and_extension_metadata() {
+        let source = concat!(
+            "annotation Marker { constructor() {} }\n",
+            "macro Rewrite(declaration: ClassDeclaration): ClassDeclaration {\n",
+            "  return declaration\n",
+            "}\n",
+            "@Marker\n",
+            "@Rewrite\n",
+            "class PlainOnly {}\n",
+            "class Interpolated {}\n",
+            "const members = []\n",
+            "const plain: TypeNode = quote { PlainOnly }\n",
+            "const node: ClassDeclaration = quote { class ${Interpolated} { ${...members} } }\n",
+            "const lazy = import(\"./lazy\")\n",
+            "const path = \"./lazy\"\n",
+            "const dynamic = import(path)\n",
+        );
+        let result: Value = serde_json::from_str(&analyze(source.to_owned(), None, None, None))
+            .expect("analysis should be JSON");
+
+        let declarations = result["declarations"]
+            .as_array()
+            .expect("declarations array");
+        let marker = declarations
+            .iter()
+            .find(|declaration| declaration["name"] == "Marker")
+            .expect("annotation declaration");
+        assert_eq!(marker["kind"], "annotation");
+        assert_eq!(marker["lspKind"], 27);
+        let rewrite = declarations
+            .iter()
+            .find(|declaration| declaration["name"] == "Rewrite")
+            .expect("macro declaration");
+        assert_eq!(rewrite["kind"], "macro");
+        assert_eq!(rewrite["lspKind"], 28);
+
+        let outline = result["outline"].as_array().expect("outline array");
+        assert!(outline
+            .iter()
+            .any(|symbol| { symbol["name"] == "Marker" && symbol["lspKind"] == 27 }));
+        assert!(outline
+            .iter()
+            .any(|symbol| { symbol["name"] == "Rewrite" && symbol["lspKind"] == 28 }));
+
+        let quote_plain = source.match_indices("PlainOnly").nth(1).unwrap().0;
+        let quote_plain_utf16 = utf16_offset(source, quote_plain);
+        let interpolation = source.match_indices("Interpolated").nth(1).unwrap().0;
+        let interpolation_utf16 = utf16_offset(source, interpolation);
+        let spread = source.match_indices("members").nth(1).unwrap().0;
+        let spread_utf16 = utf16_offset(source, spread);
+        let words = result["words"].as_array().expect("words array");
+        assert!(words
+            .iter()
+            .all(|word| word["span"]["start"] != quote_plain_utf16));
+        assert_eq!(
+            words
+                .iter()
+                .filter(|word| word["span"]["start"] == interpolation_utf16)
+                .count(),
+            1
+        );
+        assert_eq!(
+            words
+                .iter()
+                .filter(|word| word["span"]["start"] == spread_utf16)
+                .count(),
+            1
+        );
+
+        let references = result["moduleReferences"]
+            .as_array()
+            .expect("module references");
+        assert_eq!(references.len(), 1, "{references:?}");
+        assert_eq!(references[0]["source"], "./lazy");
+        assert_eq!(references[0]["isDynamic"], true);
+        assert_eq!(references[0]["isTypeOnly"], false);
+
+        let tokens: Value =
+            serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None))
+                .expect("semantic tokens should be JSON");
+        let tokens = tokens.as_array().expect("semantic tokens array");
+        assert!(tokens
+            .iter()
+            .all(|token| token["span"]["start"] != quote_plain_utf16));
+        let marker_use = utf16_offset(source, source.find("@Marker").unwrap() + 1);
+        let rewrite_use = utf16_offset(source, source.find("@Rewrite").unwrap() + 1);
+        assert!(tokens.iter().any(|token| {
+            token["span"]["start"] == marker_use && token["tokenType"] == "annotation"
+        }));
+        assert!(tokens.iter().any(|token| {
+            token["span"]["start"] == rewrite_use && token["tokenType"] == "macro"
+        }));
     }
 
     #[test]

@@ -1046,7 +1046,9 @@ fn serves_semantic_tokens_with_utf16_offsets_and_a_stable_legend() {
             "property",
             "enumMember",
             "decorator",
-            "keyword"
+            "keyword",
+            "annotation",
+            "macro"
         ]))
     );
     assert_eq!(
@@ -1153,7 +1155,7 @@ fn serves_semantic_token_types_at_declaration_positions() {
         );
     };
 
-    assert_token(1, "Marker", 12);
+    assert_token(1, "Marker", 14);
     assert_token(2, "Decorated", 1);
     assert_token(3, "decorated", 10);
     assert_token(6, "Geometry", 0);
@@ -1307,7 +1309,10 @@ fn decode_semantic_tokens(response: &Value) -> Vec<(usize, usize, usize, usize)>
     let mut line = 0usize;
     let mut character = 0usize;
     let mut tokens = Vec::new();
-    for token in data.chunks_exact(5) {
+    for index in (0..data.len()).step_by(5) {
+        let Some(token) = data.get(index..index + 5) else {
+            break;
+        };
         let delta_line = token[0].as_u64().expect("delta line") as usize;
         let delta_character = token[1].as_u64().expect("delta character") as usize;
         let length = token[2].as_u64().expect("token length") as usize;

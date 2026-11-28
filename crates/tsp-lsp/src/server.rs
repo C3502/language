@@ -5,7 +5,9 @@ use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path, PathBuf};
-use tsp::ast::AccessModifier;
+use tsp::ast::{
+    AccessModifier, ExportKind, ImportDeclaration, ModuleExportName, Statement, StatementKind,
+};
 use tsp::{
     check_with_target, filter_source_file, parse_syntax, Architecture, CheckPhase,
     CompilationTarget, Diagnostic, EvaluationPhase, Platform, Span,
@@ -23,6 +25,9 @@ fn target_analysis(source: &str, target: CompilationTarget) -> Option<(String, A
 pub struct Server {
     documents: HashMap<String, Document>,
     compilation_target: CompilationTarget,
+    watched_files_dynamic_registration: bool,
+    watched_files_registered: bool,
+    pending_server_requests: HashSet<String>,
     shutdown_requested: bool,
     exit_requested: bool,
 }
@@ -38,6 +43,9 @@ impl Server {
         Self {
             documents: HashMap::new(),
             compilation_target: CompilationTarget::default(),
+            watched_files_dynamic_registration: false,
+            watched_files_registered: false,
+            pending_server_requests: HashSet::new(),
             shutdown_requested: false,
             exit_requested: false,
         }
@@ -58,6 +66,12 @@ impl Server {
     pub fn handle_message(&mut self, message: Value) -> Vec<Value> {
         let id = message.get("id").cloned();
         let Some(method) = message.get("method").and_then(Value::as_str) else {
+            if id.as_ref().is_some_and(|id| {
+                id.as_str()
+                    .is_some_and(|id| self.pending_server_requests.remove(id))
+            }) {
+                return Vec::new();
+            }
             return id
                 .map(|id| {
                     vec![error_response(
@@ -89,11 +103,19 @@ impl Server {
                 {
                     self.compilation_target = target;
                 }
+                self.watched_files_dynamic_registration = params
+                    .pointer("/capabilities/workspace/didChangeWatchedFiles/dynamicRegistration")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
                 id.map(|id| vec![response(id, initialize_result())])
                     .unwrap_or_default()
             }
-            "initialized" => Vec::new(),
+            "initialized" => self.initialized(),
             "workspace/didChangeConfiguration" => self.did_change_configuration(params),
+            "workspace/didChangeWatchedFiles" => self.did_change_watched_files(params),
+            "workspace/didCreateFiles" => self.refresh_after_file_operation(),
+            "workspace/didRenameFiles" => self.refresh_after_file_operation(),
+            "workspace/didDeleteFiles" => self.refresh_after_file_operation(),
             "shutdown" => {
                 self.shutdown_requested = true;
                 id.map(|id| vec![response(id, Value::Null)])
@@ -122,6 +144,7 @@ impl Server {
             "textDocument/prepareRename" => self.respond(id, self.prepare_rename(params)),
             "textDocument/rename" => self.respond(id, self.rename(params)),
             "textDocument/documentSymbol" => self.respond(id, self.document_symbols(params)),
+            "textDocument/codeAction" => self.respond(id, self.code_actions(params)),
             "workspace/symbol" => self.respond(id, self.workspace_symbols(params)),
             _ => id
                 .map(|id| {
@@ -261,6 +284,43 @@ impl Server {
         self.publish_all_diagnostics()
     }
 
+    fn did_change_watched_files(&mut self, params: Value) -> Vec<Value> {
+        let changes = params.get("changes").and_then(Value::as_array);
+        if changes.is_none() {
+            return Vec::new();
+        }
+        self.refresh_after_file_operation()
+    }
+
+    fn initialized(&mut self) -> Vec<Value> {
+        if !self.watched_files_dynamic_registration || self.watched_files_registered {
+            return Vec::new();
+        }
+        self.watched_files_registered = true;
+        let id = "tsp-register-watched-files".to_owned();
+        self.pending_server_requests.insert(id.clone());
+        vec![json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "client/registerCapability",
+            "params": {
+                "registrations": [{
+                    "id": "tsp-watched-files",
+                    "method": "workspace/didChangeWatchedFiles",
+                    "registerOptions": {
+                        "watchers": [{
+                            "globPattern": "**/*.tsp"
+                        }]
+                    }
+                }]
+            }
+        })]
+    }
+
+    fn refresh_after_file_operation(&mut self) -> Vec<Value> {
+        self.publish_all_diagnostics()
+    }
+
     fn publish_all_diagnostics(&mut self) -> Vec<Value> {
         self.refresh_project_diagnostics();
         self.documents
@@ -358,6 +418,9 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
+        if document.is_quote_syntax(offset) {
+            return Ok(Value::Null);
+        }
         if let Some(specifier) = analysis::module_specifier_at(&document.analysis_source, offset) {
             if tsp::stdlib::is_std_specifier(&specifier.value) {
                 return Ok(json!({
@@ -369,7 +432,7 @@ impl Server {
                 }));
             }
         }
-        let Some(word) = analysis::word_at(&document.analysis_source, offset) else {
+        let Some(word) = document.navigation_word_at(offset) else {
             return Ok(Value::Null);
         };
         if let Some(info) = document
@@ -381,6 +444,11 @@ impl Server {
                 (info.enum_name.as_deref(), info.enum_member)
             {
                 std_enum_member_markdown(&info.module, enum_name, &enum_member)
+            } else if let Some(member) = info.ast_member.as_ref() {
+                format!(
+                    "method `{}.{}`\n\nReturn type: `{}`",
+                    member.contract_name, member.signature, member.return_type
+                )
             } else {
                 match info.export {
                     Some(export) => std_export_markdown(&info.module, &export),
@@ -438,7 +506,10 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
-        let Some(word) = analysis::word_at(&document.analysis_source, offset) else {
+        if document.is_quote_syntax(offset) {
+            return Ok(Value::Null);
+        }
+        let Some(word) = document.navigation_word_at(offset) else {
             return Ok(Value::Null);
         };
         let workspace = self.semantic_workspace();
@@ -465,6 +536,9 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
+        if document.is_quote_syntax(offset) {
+            return Ok(Value::Null);
+        }
         let workspace = self.semantic_workspace();
         if let Some(snapshot) = workspace.snapshot(&document.uri) {
             if let Some(occurrence) = workspace.occurrence_at(snapshot, offset) {
@@ -473,7 +547,7 @@ impl Server {
                     .unwrap_or(Value::Null));
             }
         }
-        let Some(word) = analysis::word_at(&document.analysis_source, offset) else {
+        let Some(word) = document.navigation_word_at(offset) else {
             return Ok(Value::Null);
         };
         let Some(type_index) = document
@@ -503,6 +577,9 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
+        if document.is_quote_syntax(offset) {
+            return Ok(Value::Null);
+        }
         let include_declaration = params
             .pointer("/context/includeDeclaration")
             .and_then(Value::as_bool)
@@ -542,6 +619,9 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
+        if document.is_quote_syntax(offset) {
+            return Ok(Value::Null);
+        }
         let workspace = self.semantic_workspace();
         if let Some(snapshot) = workspace.snapshot(&document.uri) {
             if let Some(occurrence) = workspace.occurrence_at(snapshot, offset) {
@@ -642,7 +722,9 @@ impl Server {
                         }
                         link.insert(
                             "tooltip".to_owned(),
-                            Value::String(if reference.is_type_only {
+                            Value::String(if reference.is_dynamic {
+                                "Dynamic module reference".to_owned()
+                            } else if reference.is_type_only {
                                 "Type-only module reference".to_owned()
                             } else {
                                 "Module reference".to_owned()
@@ -663,6 +745,9 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(json!({"isIncomplete": false, "items": []}));
         };
+        if document.is_quote_syntax(offset) {
+            return Ok(json!({"isIncomplete": false, "items": []}));
+        }
         let completion = document
             .analysis
             .clone()
@@ -679,7 +764,11 @@ impl Server {
             workspace
                 .snapshot(&document.uri)
                 .and_then(|snapshot| {
-                    workspace.member_completions(snapshot, &analysis_source, offset)
+                    workspace
+                        .annotation_completions(snapshot, &analysis_source, offset)
+                        .or_else(|| {
+                            workspace.member_completions(snapshot, &analysis_source, offset)
+                        })
                 })
                 .unwrap_or_else(|| completion_analysis.completions(&analysis_source, offset))
         } else {
@@ -723,8 +812,13 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
+        if document.is_quote_syntax(offset) {
+            return Ok(Value::Null);
+        }
         let help = if let Some(analysis) = document.analysis.as_ref() {
-            analysis.signature_help(&document.analysis_source, offset)
+            self.semantic_workspace()
+                .signature_help(&document.uri, &document.analysis_source, analysis, offset)
+                .or_else(|| analysis.signature_help(&document.analysis_source, offset))
         } else {
             let Some((recovered, source_file)) = analysis::parse_recovering(&document.text, offset)
             else {
@@ -732,8 +826,15 @@ impl Server {
             };
             let filtered = filter_source_file(&source_file, self.compilation_target);
             let analysis_source = filtered.masked_source(&recovered);
-            Analysis::new(&analysis_source, &filtered.source_file)
-                .signature_help(&analysis_source, offset)
+            let recovered_analysis = Analysis::new(&analysis_source, &filtered.source_file);
+            self.semantic_workspace_with_override(Some(SymbolSnapshot::new(
+                document.uri.clone(),
+                document.text.clone(),
+                analysis_source.clone(),
+                recovered_analysis.clone(),
+            )))
+            .signature_help(&document.uri, &analysis_source, &recovered_analysis, offset)
+            .or_else(|| recovered_analysis.signature_help(&analysis_source, offset))
         };
         let Some(help) = help else {
             return Ok(Value::Null);
@@ -816,7 +917,10 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
-        let Some(word) = analysis::word_at(&document.analysis_source, offset) else {
+        if document.is_quote_syntax(offset) {
+            return Ok(Value::Null);
+        }
+        let Some(word) = document.navigation_word_at(offset) else {
             return Ok(Value::Null);
         };
         let workspace = self.semantic_workspace();
@@ -870,6 +974,9 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
+        if document.is_quote_syntax(offset) {
+            return Ok(Value::Null);
+        }
         let workspace = self.semantic_workspace();
         if let Some(snapshot) = workspace.snapshot(&document.uri) {
             if let Some(occurrence) = workspace.occurrence_at(snapshot, offset) {
@@ -930,13 +1037,60 @@ impl Server {
             .unwrap_or("")
             .to_lowercase();
         let mut symbols = Vec::new();
-        for document in self.documents.values() {
-            let Some(analysis) = &document.analysis else {
-                continue;
-            };
-            collect_workspace_symbols(document, &analysis.outline, &query, None, &mut symbols);
+        let workspace = self.semantic_workspace();
+        let mut snapshots = workspace.snapshots.values().collect::<Vec<_>>();
+        snapshots.sort_by(|left, right| left.uri.cmp(&right.uri));
+        for snapshot in snapshots {
+            collect_snapshot_workspace_symbols(
+                snapshot,
+                &snapshot.analysis.outline,
+                &query,
+                None,
+                &mut symbols,
+            );
         }
         Ok(Value::Array(symbols))
+    }
+
+    fn code_actions(&self, params: Value) -> Result<Value, String> {
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(json!([]));
+        };
+        let diagnostics = params
+            .pointer("/context/diagnostics")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut actions = Vec::new();
+        for diagnostic in diagnostics {
+            let Some(code) = diagnostic.get("code").and_then(Value::as_str) else {
+                continue;
+            };
+            let Some(offset) = range_offset(
+                document,
+                diagnostic.get("range").and_then(|range| range.get("start")),
+            ) else {
+                continue;
+            };
+            let Some(fix) = std_import_fix(&document.text, offset, code) else {
+                continue;
+            };
+            actions.push(json!({
+                "title": fix.title,
+                "kind": "quickfix",
+                "diagnostics": [diagnostic],
+                "isPreferred": true,
+                "edit": {
+                    "changes": {
+                        document.uri.clone(): [{
+                                "range": edit_range_json(document, fix.span),
+                            "newText": fix.new_text
+                        }]
+                    }
+                }
+            }));
+        }
+        Ok(Value::Array(actions))
     }
 
     fn semantic_workspace(&self) -> SemanticWorkspace {
@@ -1160,8 +1314,20 @@ impl Document {
     }
 
     fn target_at(&self, offset: usize) -> Option<usize> {
-        let word = analysis::word_at(&self.text, offset)?;
+        let word = self.navigation_word_at(offset)?;
         self.analysis.as_ref()?.resolve_word(&word)
+    }
+
+    fn is_quote_syntax(&self, offset: usize) -> bool {
+        self.analysis
+            .as_ref()
+            .is_some_and(|analysis| analysis.is_quote_syntax(offset))
+    }
+
+    fn navigation_word_at(&self, offset: usize) -> Option<analysis::Word> {
+        self.analysis
+            .as_ref()?
+            .navigation_word_at(&self.analysis_source, offset)
     }
 
     fn declaration_for_word(&self, word: &analysis::Word) -> Option<&analysis::Declaration> {
@@ -1254,7 +1420,7 @@ struct SymbolSnapshot {
 impl SymbolSnapshot {
     fn new(uri: String, text: String, words_source: String, analysis: Analysis) -> Self {
         let line_index = LineIndex::new(&text);
-        let words = analysis::words(&words_source);
+        let words = analysis.navigation_words(&words_source);
         Self {
             uri,
             text,
@@ -1876,6 +2042,187 @@ impl SemanticWorkspace {
                     || self.is_subtype(&receiver.target, context, &mut HashSet::new())
             }
         }
+    }
+
+    fn annotation_completions(
+        &self,
+        snapshot: &SymbolSnapshot,
+        source: &str,
+        offset: usize,
+    ) -> Option<Vec<analysis::Completion>> {
+        let prefix = analysis::annotation_completion_prefix(source, offset)?;
+        let mut completions = snapshot
+            .analysis
+            .annotation_completions(source, offset)
+            .unwrap_or_default();
+        let mut seen = completions
+            .iter()
+            .map(|completion| completion.label.clone())
+            .collect::<HashSet<_>>();
+
+        for declaration in &snapshot.analysis.declarations {
+            if declaration.import_source.is_none()
+                || !declaration.name.starts_with(&prefix)
+                || !snapshot
+                    .analysis
+                    .declarations
+                    .iter()
+                    .any(|candidate| candidate.span == declaration.span && candidate.lexical)
+            {
+                continue;
+            }
+            let resolution = self.resolve_import_target(snapshot, declaration);
+            if resolution.ambiguous {
+                continue;
+            }
+            let Some(SemanticTarget::Declaration(target)) = resolution.target else {
+                continue;
+            };
+            if !matches!(
+                target.kind,
+                analysis::SymbolKind::Annotation | analysis::SymbolKind::Macro
+            ) || !seen.insert(declaration.name.clone())
+            {
+                continue;
+            }
+            completions.push(analysis::Completion {
+                label: declaration.name.clone(),
+                kind: target.kind.completion_kind(),
+                detail: target.detail,
+            });
+        }
+        completions.sort_by(|left, right| left.label.cmp(&right.label));
+        Some(completions)
+    }
+
+    fn signature_help(
+        &self,
+        uri: &str,
+        source: &str,
+        _analysis: &Analysis,
+        offset: usize,
+    ) -> Option<analysis::SignatureHelp> {
+        let snapshot = self.snapshot(uri)?;
+        let call = analysis::call_site(source, offset)?;
+        if let Some(occurrence) = self.occurrence_at(snapshot, call.name_span.start) {
+            if let Some(target) = occurrence
+                .logical
+                .as_ref()
+                .and_then(SemanticTarget::declaration)
+            {
+                if canonical_uri(&target.uri) != canonical_uri(uri) {
+                    if let Some(help) = self.signature_help_for_declaration_target(target, &call) {
+                        return Some(help);
+                    }
+                }
+            }
+        }
+        (!call.member)
+            .then(|| self.imported_signature_help(snapshot, &call))
+            .flatten()
+    }
+
+    fn signature_help_for_declaration_target(
+        &self,
+        target: &DeclarationTarget,
+        call: &analysis::CallContext,
+    ) -> Option<analysis::SignatureHelp> {
+        let target_snapshot = self.snapshot(&target.uri)?;
+        let declaration_index =
+            target_snapshot
+                .analysis
+                .declarations
+                .iter()
+                .position(|declaration| {
+                    declaration.span == target.span && declaration.name == target.name
+                })?;
+        let signatures = self.signatures_for_declaration(target_snapshot, declaration_index, call);
+        analysis::signature_help_for_signatures(call, signatures)
+    }
+
+    fn signatures_for_declaration(
+        &self,
+        snapshot: &SymbolSnapshot,
+        declaration_index: usize,
+        call: &analysis::CallContext,
+    ) -> Vec<analysis::Signature> {
+        let Some(declaration) = snapshot.analysis.declarations.get(declaration_index) else {
+            return Vec::new();
+        };
+        match declaration.kind {
+            analysis::SymbolKind::Class => snapshot
+                .analysis
+                .signatures
+                .iter()
+                .filter(|signature| {
+                    signature.declaration_index == declaration_index && signature.is_constructor
+                })
+                .cloned()
+                .collect(),
+            analysis::SymbolKind::Interface => {
+                let signature_name = if call.is_new { "new" } else { "call" };
+                snapshot
+                    .analysis
+                    .signatures
+                    .iter()
+                    .filter(|signature| {
+                        signature.container.as_deref() == Some(declaration.name.as_str())
+                            && signature.name == signature_name
+                    })
+                    .cloned()
+                    .collect()
+            }
+            _ => snapshot
+                .analysis
+                .signatures
+                .iter()
+                .filter(|signature| {
+                    signature.declaration_index == declaration_index
+                        || (signature.name == declaration.name
+                            && signature.container == declaration.container
+                            && signature.member == declaration.member)
+                })
+                .cloned()
+                .collect(),
+        }
+    }
+
+    fn imported_signature_help(
+        &self,
+        snapshot: &SymbolSnapshot,
+        call: &analysis::CallContext,
+    ) -> Option<analysis::SignatureHelp> {
+        let declaration_index =
+            snapshot
+                .analysis
+                .resolve_name(&call.name, call.name_span.start, false, None)?;
+        let declaration = snapshot.analysis.declarations.get(declaration_index)?;
+        let module_source = declaration.import_source.as_deref()?;
+        let imported_name = declaration
+            .imported_name
+            .as_deref()
+            .unwrap_or(&declaration.name);
+        let module_uri = self.resolve_module_uri(&snapshot.uri, module_source)?;
+        let target_snapshot = self.snapshot(&module_uri)?;
+        let mut declaration_indexes = target_snapshot
+            .analysis
+            .exports
+            .iter()
+            .filter(|binding| binding.name == imported_name && binding.module_source.is_none())
+            .filter_map(|binding| binding.declaration_index)
+            .collect::<Vec<_>>();
+        declaration_indexes.sort_unstable();
+        declaration_indexes.dedup();
+        if declaration_indexes.is_empty() {
+            return None;
+        }
+        let mut seen = HashSet::new();
+        let signatures = declaration_indexes
+            .into_iter()
+            .flat_map(|index| self.signatures_for_declaration(target_snapshot, index, call))
+            .filter(|signature| seen.insert(signature.label.clone()))
+            .collect::<Vec<_>>();
+        analysis::signature_help_for_signatures(call, signatures)
     }
 
     fn member_completions(
@@ -3024,6 +3371,16 @@ fn position_offset(text: &str, line_index: &LineIndex, position: Option<&Value>)
 }
 
 fn std_export_markdown(module: &str, export: &tsp::stdlib::StdExport) -> String {
+    if module == "std/ast" {
+        if let Some((signature, return_type)) = analysis::ast_function(export.name) {
+            return format!(
+                "standard library function `{signature}`\n\nReturn type: `{return_type}`"
+            );
+        }
+        if let Some(description) = analysis::ast_contract_description(export.name) {
+            return format!("standard library type `{}`\n\n{description}", export.name);
+        }
+    }
     format!(
         "standard library {} export `{}`\n\nModule: `{module}`",
         analysis::std_export_kind_label(export),
@@ -3404,7 +3761,7 @@ fn initialize_result() -> Value {
                 "resolveProvider": false
             },
             "completionProvider": {
-                "triggerCharacters": [".", "?"]
+                "triggerCharacters": ["@", ".", "?"]
             },
             "signatureHelpProvider": {
                 "triggerCharacters": ["(", ","]
@@ -3414,7 +3771,27 @@ fn initialize_result() -> Value {
                 "prepareProvider": true
             },
             "documentSymbolProvider": true,
+            "codeActionProvider": {
+                "codeActionKinds": ["quickfix"]
+            },
             "workspaceSymbolProvider": true,
+            "workspace": {
+                "workspaceFolders": {
+                    "supported": true,
+                    "changeNotifications": true
+                },
+                "fileOperations": {
+                    "didCreate": {
+                        "filters": [{"pattern": {"glob": "**/*.tsp"}}]
+                    },
+                    "didRename": {
+                        "filters": [{"pattern": {"glob": "**/*.tsp"}}]
+                    },
+                    "didDelete": {
+                        "filters": [{"pattern": {"glob": "**/*.tsp"}}]
+                    }
+                }
+            },
             "semanticTokensProvider": {
                 "legend": {
                     "tokenTypes": analysis::SEMANTIC_TOKEN_TYPES.as_slice(),
@@ -3475,8 +3852,183 @@ fn has_target_keys(object: &Map<String, Value>) -> bool {
         || object.contains_key("evaluation")
 }
 
-fn collect_workspace_symbols(
-    document: &Document,
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StdImportFix {
+    title: String,
+    span: Span,
+    new_text: String,
+}
+
+fn edit_range_json(document: &Document, span: Span) -> Value {
+    if span.start == span.end {
+        let position = document.position_json(span.start);
+        json!({
+            "start": position,
+            "end": position
+        })
+    } else {
+        document.range_json(span)
+    }
+}
+
+fn std_import_fix(source: &str, offset: usize, code: &str) -> Option<StdImportFix> {
+    let source_file = tsp::parse_syntax(source).ok()?;
+    let mut imports = Vec::new();
+    collect_imports(&source_file.statements, &mut imports);
+    for import in imports {
+        if !tsp::stdlib::is_std_specifier(&import.source.value) {
+            continue;
+        }
+        let Some(specifier) = import.named_imports.iter().find(|specifier| {
+            (specifier.span.start <= offset && offset <= specifier.span.end)
+                || specifier.local.as_ref().is_some_and(|local| {
+                    (local.span.start <= offset && offset <= local.span.end)
+                        || local.span.end == offset
+                })
+                || (specifier.imported.span().start <= offset
+                    && offset <= specifier.imported.span().end)
+        }) else {
+            continue;
+        };
+        return match code {
+            "std-type-only-import" if !import.is_type_only && !specifier.is_type_only => {
+                Some(StdImportFix {
+                    title: "Add `type` to standard library import".to_owned(),
+                    span: Span::empty(specifier.imported.span().start),
+                    new_text: "type ".to_owned(),
+                })
+            }
+            "std-value-only-type-import" if specifier.is_type_only => Some(StdImportFix {
+                title: "Remove `type` from standard library import".to_owned(),
+                span: keyword_prefix_span(
+                    source,
+                    specifier.span.start,
+                    specifier.imported.span().start,
+                    "type",
+                )?,
+                new_text: String::new(),
+            }),
+            "std-value-only-type-import" if import.is_type_only => {
+                let first_binding = import
+                    .default_import
+                    .as_ref()
+                    .map(|identifier| identifier.span.start)
+                    .into_iter()
+                    .chain(
+                        import
+                            .namespace_import
+                            .as_ref()
+                            .map(|identifier| identifier.span.start),
+                    )
+                    .chain(import.named_imports.iter().map(|item| item.span.start))
+                    .min()?;
+                Some(StdImportFix {
+                    title: "Remove `type` from standard library import".to_owned(),
+                    span: keyword_prefix_span(source, import.span.start, first_binding, "type")?,
+                    new_text: String::new(),
+                })
+            }
+            "unknown-std-export" => {
+                let exported = module_export_name_text(&specifier.imported);
+                let candidate = unique_std_export_candidate(&import.source.value, &exported)?;
+                Some(StdImportFix {
+                    title: format!("Import `{candidate}` from `{}`", import.source.value),
+                    span: specifier.imported.span(),
+                    new_text: candidate,
+                })
+            }
+            _ => None,
+        };
+    }
+    None
+}
+
+fn collect_imports<'statement>(
+    statements: &'statement [Statement],
+    imports: &mut Vec<&'statement ImportDeclaration>,
+) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Import(import) => imports.push(import),
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => {
+                    collect_imports(std::slice::from_ref(declaration.as_ref()), imports);
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                collect_imports(&namespace.body, imports);
+            }
+            StatementKind::DeclareGlobal(declare_global) => {
+                collect_imports(&declare_global.body, imports);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn module_export_name_text(name: &ModuleExportName) -> String {
+    match name {
+        ModuleExportName::Identifier(identifier) => identifier.name.clone(),
+        ModuleExportName::String(string) => string.value.clone(),
+    }
+}
+
+fn keyword_prefix_span(source: &str, start: usize, end: usize, keyword: &str) -> Option<Span> {
+    let slice = source.get(start..end)?;
+    let relative = slice.find(keyword)?;
+    let start = start + relative;
+    let mut end = start + keyword.len();
+    while let Some(character) = source.get(end..)?.chars().next() {
+        if !character.is_whitespace() {
+            break;
+        }
+        end += character.len_utf8();
+    }
+    Some(Span::new(start, end))
+}
+
+fn unique_std_export_candidate(module: &str, missing: &str) -> Option<String> {
+    let mut candidates = tsp::stdlib::module_exports(module)?
+        .iter()
+        .map(|export| (export.name, levenshtein(missing, export.name)))
+        .collect::<Vec<_>>();
+    candidates.sort_by_key(|(_, distance)| *distance);
+    let (best, distance) = candidates.first().copied()?;
+    if distance == 0
+        || candidates
+            .get(1)
+            .is_some_and(|(_, next_distance)| *next_distance == distance)
+    {
+        return None;
+    }
+    let threshold = 2usize.max(missing.len() / 3);
+    (distance <= threshold).then(|| best.to_owned())
+}
+
+fn levenshtein(left: &str, right: &str) -> usize {
+    let right = right.chars().collect::<Vec<_>>();
+    let mut previous = (0..=right.len()).collect::<Vec<_>>();
+    for (left_index, left_character) in left.chars().enumerate() {
+        let mut current = Vec::with_capacity(right.len() + 1);
+        current.push(left_index + 1);
+        for (right_index, right_character) in right.iter().enumerate() {
+            let substitution =
+                previous[right_index] + usize::from(left_character != *right_character);
+            current.push(
+                substitution
+                    .min(previous[right_index + 1] + 1)
+                    .min(current[right_index] + 1),
+            );
+        }
+        previous = current;
+    }
+    previous[right.len()]
+}
+
+fn collect_snapshot_workspace_symbols(
+    snapshot: &SymbolSnapshot,
     outline: &[OutlineSymbol],
     query: &str,
     container: Option<&str>,
@@ -3488,8 +4040,8 @@ fn collect_workspace_symbols(
                 "name": symbol.name,
                 "kind": symbol.kind.lsp_kind(),
                 "location": {
-                    "uri": document.uri,
-                    "range": document.range_json(symbol.span)
+                    "uri": snapshot.uri,
+                    "range": snapshot.range_json(symbol.span)
                 }
             });
             if let Some(container) = container {
@@ -3497,8 +4049,8 @@ fn collect_workspace_symbols(
             }
             output.push(item);
         }
-        collect_workspace_symbols(
-            document,
+        collect_snapshot_workspace_symbols(
+            snapshot,
             &symbol.children,
             query,
             Some(&symbol.name),
@@ -3509,7 +4061,7 @@ fn collect_workspace_symbols(
 
 fn selection_range_json(document: &Document, analysis: &Analysis, offset: usize) -> Value {
     let mut spans = Vec::new();
-    if let Some(word) = analysis::word_at(&document.analysis_source, offset) {
+    if let Some(word) = document.navigation_word_at(offset) {
         spans.push(word.span);
     }
     collect_selection_spans(&analysis.outline, offset, &mut spans);
@@ -3607,7 +4159,10 @@ mod tests {
         let mut line = 0usize;
         let mut character = 0usize;
         let mut texts = Vec::new();
-        for token in data.chunks_exact(5) {
+        for index in (0..data.len()).step_by(5) {
+            let Some(token) = data.get(index..index + 5) else {
+                break;
+            };
             let delta_line = token[0].as_u64().unwrap_or(0) as usize;
             let delta_character = token[1].as_u64().unwrap_or(0) as usize;
             let length = token[2].as_u64().unwrap_or(0) as usize;
@@ -3643,6 +4198,20 @@ mod tests {
             initialize[0].pointer("/result/capabilities/textDocumentSync/change"),
             Some(&json!(2))
         );
+        assert_eq!(
+            initialize[0].pointer("/result/capabilities/completionProvider/triggerCharacters"),
+            Some(&json!(["@", ".", "?"]))
+        );
+        assert_eq!(
+            initialize[0].pointer("/result/capabilities/codeActionProvider/codeActionKinds"),
+            Some(&json!(["quickfix"]))
+        );
+        assert_eq!(
+            initialize[0].pointer(
+                "/result/capabilities/workspace/fileOperations/didCreate/filters/0/pattern/glob"
+            ),
+            Some(&json!("**/*.tsp"))
+        );
 
         let opened = server.handle_message(json!({
             "jsonrpc": "2.0",
@@ -3670,6 +4239,64 @@ mod tests {
         assert!(!diagnostics.is_empty());
         assert_eq!(diagnostics[0].pointer("/code"), Some(&json!("parse-error")));
         assert_eq!(diagnostics[0].pointer("/data/phase"), Some(&json!("parse")));
+    }
+
+    #[test]
+    fn registers_watched_files_when_the_client_supports_dynamic_registration() {
+        let mut server = Server::new();
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "capabilities": {
+                    "workspace": {
+                        "didChangeWatchedFiles": {
+                            "dynamicRegistration": true
+                        }
+                    }
+                }
+            }
+        }));
+
+        let initialized = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "initialized",
+            "params": {}
+        }));
+        assert_eq!(initialized.len(), 1);
+        assert_eq!(
+            initialized[0].get("method"),
+            Some(&json!("client/registerCapability"))
+        );
+        assert_eq!(
+            initialized[0].pointer("/params/registrations/0/method"),
+            Some(&json!("workspace/didChangeWatchedFiles"))
+        );
+        assert_eq!(
+            initialized[0]
+                .pointer("/params/registrations/0/registerOptions/watchers/0/globPattern"),
+            Some(&json!("**/*.tsp"))
+        );
+
+        let request_id = initialized[0]
+            .get("id")
+            .cloned()
+            .expect("registration request id");
+        assert!(server
+            .handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "result": null
+            }))
+            .is_empty());
+
+        let repeated = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "initialized",
+            "params": {}
+        }));
+        assert!(repeated.is_empty());
     }
 
     #[test]
@@ -6318,6 +6945,672 @@ customAnnotated()
         assert_eq!(closed[0].pointer("/result"), Some(&json!([])));
     }
 
+    #[test]
+    fn excludes_quote_syntax_from_navigation_but_serves_interpolations() {
+        let source = concat!(
+            "class PlainOnly {}\n",
+            "class Interpolated {}\n",
+            "const members = []\n",
+            "const plain: TypeNode = quote { PlainOnly }\n",
+            "const node: ClassDeclaration = quote { class ${Interpolated} { ${...members} } }\n",
+        );
+        let uri = "file:///quote-navigation.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+
+        let plain_offset = nth_offset(source, "PlainOnly", 1);
+        for (id, method) in [
+            (70, "textDocument/hover"),
+            (71, "textDocument/definition"),
+            (72, "textDocument/references"),
+            (73, "textDocument/documentHighlight"),
+            (74, "textDocument/prepareRename"),
+        ] {
+            assert_eq!(
+                language_request_at(&mut server, id, method, uri, source, plain_offset)
+                    .get("result"),
+                Some(&Value::Null),
+                "{method}"
+            );
+        }
+        let rename = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 75,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_json(source, plain_offset),
+                "newName": "Renamed"
+            }
+        }));
+        assert_eq!(rename[0].pointer("/result"), Some(&Value::Null));
+        assert!(completion_labels_at(
+            &mut server,
+            uri,
+            source,
+            plain_offset + "PlainOnly".len(),
+            76
+        )
+        .is_empty());
+
+        let tokens = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "textDocument/semanticTokens/full",
+            "params": {
+                "textDocument": {"uri": uri}
+            }
+        }));
+        let token_texts = semantic_token_texts(&tokens, 77, source);
+        assert_eq!(
+            token_texts
+                .iter()
+                .filter(|text| *text == "PlainOnly")
+                .count(),
+            1,
+            "{token_texts:?}"
+        );
+        assert_eq!(
+            token_texts
+                .iter()
+                .filter(|text| *text == "Interpolated")
+                .count(),
+            2,
+            "{token_texts:?}"
+        );
+        assert_eq!(
+            token_texts.iter().filter(|text| *text == "members").count(),
+            2,
+            "{token_texts:?}"
+        );
+
+        let interpolated_offset = nth_offset(source, "Interpolated", 1);
+        let hover = language_request_at(
+            &mut server,
+            78,
+            "textDocument/hover",
+            uri,
+            source,
+            interpolated_offset,
+        );
+        assert!(hover
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.contains("Interpolated")));
+        let definition = language_request_at(
+            &mut server,
+            79,
+            "textDocument/definition",
+            uri,
+            source,
+            interpolated_offset,
+        );
+        assert_eq!(
+            definition.pointer("/result/range/start/line"),
+            Some(&json!(1))
+        );
+        let references = language_request_at(
+            &mut server,
+            80,
+            "textDocument/references",
+            uri,
+            source,
+            interpolated_offset,
+        );
+        assert_eq!(
+            references
+                .pointer("/result")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2)
+        );
+        let rename = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 81,
+            "method": "textDocument/rename",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_json(source, interpolated_offset),
+                "newName": "Renamed"
+            }
+        }));
+        assert_eq!(
+            rename[0]
+                .pointer("/result/changes")
+                .and_then(|changes| changes.get(uri))
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2)
+        );
+
+        let spread_offset = nth_offset(source, "members", 1);
+        let definition = language_request_at(
+            &mut server,
+            82,
+            "textDocument/definition",
+            uri,
+            source,
+            spread_offset,
+        );
+        assert_eq!(
+            definition.pointer("/result/range/start/line"),
+            Some(&json!(2))
+        );
+    }
+
+    #[test]
+    fn reports_annotations_and_macros_with_distinct_symbol_identities() {
+        let source = concat!(
+            "annotation Marker { constructor() {} }\n",
+            "macro Rewrite(declaration: ClassDeclaration): ClassDeclaration {\n",
+            "  return declaration\n",
+            "}\n",
+            "@Marker\n",
+            "@Rewrite\n",
+            "class Decorated {}\n",
+            "@__tsp_completion\n",
+            "class Pending {}\n",
+        );
+        let uri = "file:///annotation-macro.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+
+        let symbols = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 83,
+            "method": "textDocument/documentSymbol",
+            "params": {
+                "textDocument": {"uri": uri}
+            }
+        }));
+        let symbols = symbols[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("document symbols");
+        assert!(symbols
+            .iter()
+            .any(|symbol| symbol.get("name") == Some(&json!("Marker"))
+                && symbol.get("kind") == Some(&json!(27))));
+        assert!(symbols
+            .iter()
+            .any(|symbol| symbol.get("name") == Some(&json!("Rewrite"))
+                && symbol.get("kind") == Some(&json!(28))));
+
+        let marker_hover = language_request_at(
+            &mut server,
+            84,
+            "textDocument/hover",
+            uri,
+            source,
+            source.find("@Marker").unwrap() + 1,
+        );
+        assert!(marker_hover
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.contains("annotation `Marker`")));
+        let rewrite_hover = language_request_at(
+            &mut server,
+            85,
+            "textDocument/hover",
+            uri,
+            source,
+            source.find("@Rewrite").unwrap() + 1,
+        );
+        assert!(rewrite_hover
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.contains("macro `Rewrite`")));
+
+        let completion = completion_labels_at(
+            &mut server,
+            uri,
+            source,
+            source.find("@__tsp_completion").unwrap() + 1,
+            86,
+        );
+        for expected in [
+            "Marker",
+            "Rewrite",
+            "Target",
+            "Retention",
+            "Repeatable",
+            "Inherited",
+            "Transparent",
+            "Evaluation",
+            "Platform",
+            "Architecture",
+        ] {
+            assert!(
+                completion.iter().any(|label| label == expected),
+                "missing `@{expected}` completion in {completion:?}"
+            );
+        }
+        assert!(!completion.iter().any(|label| label == "Decorated"));
+
+        for (id, query, name, kind) in
+            [(87, "Marker", "Marker", 27), (88, "Rewrite", "Rewrite", 28)]
+        {
+            let response = server.handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "workspace/symbol",
+                "params": {"query": query}
+            }));
+            assert!(response[0]
+                .pointer("/result")
+                .and_then(Value::as_array)
+                .is_some_and(|symbols| symbols.iter().any(|symbol| {
+                    symbol.get("name") == Some(&json!(name))
+                        && symbol.get("kind") == Some(&json!(kind))
+                })));
+        }
+    }
+
+    #[test]
+    fn serves_macro_context_members_hover_and_signature_help() {
+        let source = concat!(
+            "import { useMacroContext } from \"std/ast\"\n",
+            "macro M(declaration: TypeNode, diagnostic: Diagnostic): TypeNode {\n",
+            "  const context = useMacroContext()\n",
+            "  const checker = context.getTypeChecker()\n",
+            "  const sourceFile = context.getSourceFile()\n",
+            "  context.report(diagnostic)\n",
+            "  return declaration\n",
+            "}\n",
+        );
+        let uri = "file:///macro-context.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+
+        let member_offset = source.find("context.getTypeChecker").unwrap() + "context.".len();
+        let labels = completion_labels_at(&mut server, uri, source, member_offset, 90);
+        for expected in ["getTypeChecker", "getSourceFile", "report"] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "missing MacroContext member `{expected}` in {labels:?}"
+            );
+        }
+
+        let report_hover = language_request_at(
+            &mut server,
+            91,
+            "textDocument/hover",
+            uri,
+            source,
+            source.find("context.report").unwrap() + "context.".len(),
+        );
+        assert!(report_hover
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                value.contains("MacroContext.report(diagnostic: Diagnostic): void")
+                    && value.contains("Diagnostic")
+            }));
+
+        for (id, marker, expected) in [
+            (92, "useMacroContext(", "useMacroContext(): MacroContext"),
+            (
+                93,
+                "context.report(",
+                "MacroContext.report(diagnostic: Diagnostic): void",
+            ),
+        ] {
+            let offset = source.find(marker).unwrap() + marker.len();
+            let help = language_request_at(
+                &mut server,
+                id,
+                "textDocument/signatureHelp",
+                uri,
+                source,
+                offset,
+            );
+            assert_eq!(
+                help.pointer("/result/signatures/0/label")
+                    .and_then(Value::as_str),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn serves_cross_file_signatures_from_unopened_disk_dependencies() {
+        let directory = temporary_directory("tsp-lsp-cross-file-signatures");
+        let base_path = directory.join("base.tsp");
+        let main_path = directory.join("main.tsp");
+        let base_text = concat!(
+            "export function greet(name: String, times?: Number): void { return }\n",
+            "export function pick(value: String): String { return value }\n",
+            "export function pick(value: Number): Number { return value }\n",
+            "export class User {\n",
+            "  constructor(name: String, age?: Number) {}\n",
+            "}\n",
+        );
+        let main_text = concat!(
+            "import { greet, pick, User } from \"./base\"\n",
+            "const emoji = \"😀\"\n",
+            "greet(\"😀\", 1)\n",
+            "pick(1)\n",
+            "new User(\"a\", 1)\n",
+        );
+        fs::write(&base_path, base_text).expect("write base");
+        fs::write(&main_path, main_text).expect("write main");
+        let main_uri = path_to_file_uri(&main_path);
+        let mut server = Server::new();
+        open_document(&mut server, &main_uri, main_text);
+
+        let greet_offset = main_text.find("greet(\"😀\",").unwrap() + "greet(\"😀\",".len();
+        let greet = language_request_at(
+            &mut server,
+            94,
+            "textDocument/signatureHelp",
+            &main_uri,
+            main_text,
+            greet_offset,
+        );
+        assert_eq!(
+            greet
+                .pointer("/result/signatures/0/label")
+                .and_then(Value::as_str),
+            Some("function greet(name: String, times?: Number): void")
+        );
+        assert_eq!(greet.pointer("/result/activeParameter"), Some(&json!(1)));
+
+        let pick_offset = main_text.find("pick(1)").unwrap() + "pick(1".len();
+        let pick = language_request_at(
+            &mut server,
+            95,
+            "textDocument/signatureHelp",
+            &main_uri,
+            main_text,
+            pick_offset,
+        );
+        assert_eq!(
+            pick.pointer("/result/signatures")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(pick.pointer("/result/activeSignature"), Some(&json!(1)));
+
+        let user_offset = main_text.find("new User(\"a\",").unwrap() + "new User(\"a\",".len();
+        let constructor = language_request_at(
+            &mut server,
+            96,
+            "textDocument/signatureHelp",
+            &main_uri,
+            main_text,
+            user_offset,
+        );
+        assert!(constructor
+            .pointer("/result/signatures/0/label")
+            .and_then(Value::as_str)
+            .is_some_and(|label| label.contains("new User(name: String, age?: Number)")));
+        assert_eq!(
+            constructor.pointer("/result/activeParameter"),
+            Some(&json!(1))
+        );
+
+        let incomplete_text = "import { greet } from \"./base\"\ngreet(";
+        let mut incomplete_server = Server::new();
+        open_document(&mut incomplete_server, &main_uri, incomplete_text);
+        let incomplete = language_request_at(
+            &mut incomplete_server,
+            97,
+            "textDocument/signatureHelp",
+            &main_uri,
+            incomplete_text,
+            incomplete_text.len(),
+        );
+        assert_eq!(
+            incomplete
+                .pointer("/result/signatures/0/label")
+                .and_then(Value::as_str),
+            Some("function greet(name: String, times?: Number): void")
+        );
+
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn links_literal_dynamic_imports_and_indexes_their_dependencies() {
+        let directory = temporary_directory("tsp-lsp-dynamic-import");
+        let lazy_path = directory.join("lazy.tsp");
+        let main_path = directory.join("main.tsp");
+        let lazy_text = "export const lazyValue = 1\n";
+        let main_text = concat!(
+            "const lazy = import(\"./lazy\")\n",
+            "const path = \"./lazy\"\n",
+            "const dynamic = import(path)\n",
+        );
+        fs::write(&lazy_path, lazy_text).expect("write lazy module");
+        fs::write(&main_path, main_text).expect("write main");
+        let lazy_uri = path_to_file_uri(&lazy_path);
+        let main_uri = path_to_file_uri(&main_path);
+        let mut server = Server::new();
+        open_document(&mut server, &main_uri, main_text);
+
+        let links = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 97,
+            "method": "textDocument/documentLink",
+            "params": {
+                "textDocument": {"uri": main_uri}
+            }
+        }));
+        let links = links[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("document links");
+        assert_eq!(links.len(), 1, "{links:?}");
+        assert_eq!(
+            links[0].pointer("/tooltip"),
+            Some(&json!("Dynamic module reference"))
+        );
+        assert_eq!(
+            links[0].pointer("/target").and_then(Value::as_str),
+            Some(lazy_uri.as_str())
+        );
+
+        let symbols = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 98,
+            "method": "workspace/symbol",
+            "params": {"query": "lazyValue"}
+        }));
+        assert!(symbols[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .is_some_and(|symbols| symbols.iter().any(|symbol| {
+                symbol.get("name") == Some(&json!("lazyValue"))
+                    && symbol.pointer("/location/uri").and_then(Value::as_str)
+                        == Some(lazy_uri.as_str())
+            })));
+
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn reloads_disk_dependencies_after_watched_file_changes() {
+        let directory = temporary_directory("tsp-lsp-watched-files");
+        let dependency_path = directory.join("dependency.tsp");
+        let main_path = directory.join("main.tsp");
+        let main_text = concat!(
+            "import { value } from \"./dependency\"\n",
+            "const use = value\n",
+        );
+        fs::write(&dependency_path, "export const other = 1\n").expect("write dependency");
+        fs::write(&main_path, main_text).expect("write main");
+        let dependency_uri = path_to_file_uri(&dependency_path);
+        let main_uri = path_to_file_uri(&main_path);
+        let mut server = Server::new();
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": main_uri,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": main_text
+                }
+            }
+        }));
+        let initial = diagnostic_codes(&opened);
+        assert!(
+            initial.contains("module-export-missing"),
+            "initial diagnostics: {initial:?}"
+        );
+
+        fs::write(&dependency_path, "export const value = 1\n").expect("rewrite dependency");
+        let changed = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "workspace/didChangeWatchedFiles",
+            "params": {
+                "changes": [
+                    {
+                        "uri": dependency_uri,
+                        "type": 2
+                    }
+                ]
+            }
+        }));
+        let refreshed = diagnostic_codes(&changed);
+        assert!(
+            !refreshed.contains("module-export-missing"),
+            "refreshed diagnostics: {refreshed:?}"
+        );
+
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn offers_std_import_quick_fixes_with_minimal_ranges() {
+        let source = concat!(
+            "import { TypeNode } from \"std/ast\"\n",
+            "import type { useMacroContext } from \"std/ast\"\n",
+            "import { TypeChekcer } from \"std/ast\"\n",
+            "import { ArchExpression } from \"std/ast\"\n",
+            "import { type setTimeout } from \"std/async\"\n",
+            "const marker = 1\n",
+        );
+        let uri = "file:///quick-fixes.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+
+        let diagnostics = [
+            ("std-type-only-import", "TypeNode"),
+            ("std-value-only-type-import", "useMacroContext"),
+            ("std-value-only-type-import", "setTimeout"),
+            ("unknown-std-export", "TypeChekcer"),
+            ("unknown-std-export", "ArchExpression"),
+        ]
+        .into_iter()
+        .map(|(code, needle)| {
+            json!({
+                "range": range_for(source, needle, 0),
+                "severity": 1,
+                "source": "tsp",
+                "code": code,
+                "message": "import diagnostic"
+            })
+        })
+        .collect::<Vec<_>>();
+        let response = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 99,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": position_json(source, source.len())
+                },
+                "context": {"diagnostics": diagnostics}
+            }
+        }));
+        let actions = response[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("code actions");
+        assert_eq!(actions.len(), 4, "{actions:?}");
+
+        assert_eq!(
+            actions[0].get("title"),
+            Some(&json!("Add `type` to standard library import"))
+        );
+        let add_range = actions[0]
+            .pointer("/edit/changes")
+            .and_then(|changes| changes.get(uri))
+            .and_then(Value::as_array)
+            .and_then(|edits| edits.first())
+            .expect("add type edit");
+        let type_node_position = position_json(source, source.find("TypeNode").unwrap());
+        assert_eq!(
+            add_range.get("range"),
+            Some(&json!({
+                "start": type_node_position,
+                "end": type_node_position
+            }))
+        );
+        assert_eq!(add_range.get("newText"), Some(&json!("type ")));
+
+        assert_eq!(
+            actions[1].get("title"),
+            Some(&json!("Remove `type` from standard library import"))
+        );
+        let remove_range = actions[1]
+            .pointer("/edit/changes")
+            .and_then(|changes| changes.get(uri))
+            .and_then(Value::as_array)
+            .and_then(|edits| edits.first())
+            .expect("remove type edit");
+        let type_start = source.find("type {").unwrap();
+        assert_eq!(
+            remove_range.get("range"),
+            Some(&json!({
+                "start": position_json(source, type_start),
+                "end": position_json(source, type_start + "type ".len())
+            }))
+        );
+        assert_eq!(remove_range.get("newText"), Some(&json!("")));
+
+        assert_eq!(
+            actions[2].get("title"),
+            Some(&json!("Remove `type` from standard library import"))
+        );
+        let inline_type_start = source.find("type setTimeout").unwrap();
+        let inline_remove_range = actions[2]
+            .pointer("/edit/changes")
+            .and_then(|changes| changes.get(uri))
+            .and_then(Value::as_array)
+            .and_then(|edits| edits.first())
+            .expect("remove inline type edit");
+        assert_eq!(
+            inline_remove_range.get("range"),
+            Some(&json!({
+                "start": position_json(source, inline_type_start),
+                "end": position_json(source, inline_type_start + "type ".len())
+            }))
+        );
+        assert_eq!(inline_remove_range.get("newText"), Some(&json!("")));
+
+        assert_eq!(
+            actions[3].get("title"),
+            Some(&json!("Import `TypeChecker` from `std/ast`"))
+        );
+        let replace_range = actions[3]
+            .pointer("/edit/changes")
+            .and_then(|changes| changes.get(uri))
+            .and_then(Value::as_array)
+            .and_then(|edits| edits.first())
+            .expect("replace import edit");
+        assert_eq!(
+            replace_range.get("range"),
+            Some(&range_for(source, "TypeChekcer", 0))
+        );
+        assert_eq!(replace_range.get("newText"), Some(&json!("TypeChecker")));
+    }
+
     fn completion_labels_at(
         server: &mut Server,
         uri: &str,
@@ -6343,6 +7636,27 @@ customAnnotated()
             .filter_map(|item| item.get("label").and_then(Value::as_str))
             .map(str::to_owned)
             .collect()
+    }
+
+    fn language_request_at(
+        server: &mut Server,
+        id: u64,
+        method: &str,
+        uri: &str,
+        source: &str,
+        offset: usize,
+    ) -> Value {
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": position_json(source, offset),
+                "context": {"includeDeclaration": true}
+            }
+        }))[0]
+            .clone()
     }
 
     fn assert_members(labels: &[String], expected: &[&str]) {
@@ -6405,5 +7719,21 @@ customAnnotated()
             .map(|line| line.encode_utf16().count())
             .unwrap_or(0);
         (line, character)
+    }
+
+    fn position_json(source: &str, offset: usize) -> Value {
+        let (line, character) = position_of(source, offset);
+        json!({
+            "line": line,
+            "character": character
+        })
+    }
+
+    fn range_for(source: &str, needle: &str, occurrence: usize) -> Value {
+        let offset = nth_offset(source, needle, occurrence);
+        json!({
+            "start": position_json(source, offset),
+            "end": position_json(source, offset + needle.len())
+        })
     }
 }

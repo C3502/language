@@ -81,6 +81,8 @@ pub enum SymbolKind {
     TypeParameter,
     Parameter,
     Operator,
+    Annotation,
+    Macro,
 }
 
 impl SymbolKind {
@@ -102,6 +104,8 @@ impl SymbolKind {
             Self::EnumMember => 22,
             Self::TypeParameter => 26,
             Self::Operator => 25,
+            Self::Annotation => 27,
+            Self::Macro => 28,
         }
     }
 
@@ -122,6 +126,8 @@ impl SymbolKind {
             Self::EnumMember => 20,
             Self::TypeParameter => 25,
             Self::Operator => 24,
+            Self::Annotation => 26,
+            Self::Macro => 27,
         }
     }
 
@@ -144,6 +150,8 @@ impl SymbolKind {
             Self::TypeParameter => "type parameter",
             Self::Parameter => "parameter",
             Self::Operator => "operator",
+            Self::Annotation => "annotation",
+            Self::Macro => "macro",
         }
     }
 }
@@ -166,7 +174,7 @@ fn has_declared_type(kind: SymbolKind) -> bool {
     )
 }
 
-pub const SEMANTIC_TOKEN_TYPES: [&str; 14] = [
+pub const SEMANTIC_TOKEN_TYPES: [&str; 16] = [
     "namespace",
     "class",
     "interface",
@@ -181,6 +189,8 @@ pub const SEMANTIC_TOKEN_TYPES: [&str; 14] = [
     "enumMember",
     "decorator",
     "keyword",
+    "annotation",
+    "macro",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +209,8 @@ pub enum SemanticTokenType {
     EnumMember,
     Decorator,
     Keyword,
+    Annotation,
+    Macro,
 }
 
 impl SemanticTokenType {
@@ -218,6 +230,8 @@ impl SemanticTokenType {
             Self::EnumMember => 11,
             Self::Decorator => 12,
             Self::Keyword => 13,
+            Self::Annotation => 14,
+            Self::Macro => 15,
         }
     }
 }
@@ -471,6 +485,7 @@ pub struct ModuleReference {
     pub span: Span,
     pub source: String,
     pub is_type_only: bool,
+    pub is_dynamic: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -481,6 +496,15 @@ pub struct StdWordInfo {
     pub enum_member: Option<tsp_stdlib::StdEnumMember>,
     pub contract: Option<tsp_stdlib::StdTypeContract>,
     pub member: Option<tsp_stdlib::StdMember>,
+    pub ast_member: Option<AstMemberInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AstMemberInfo {
+    pub contract_name: String,
+    pub name: String,
+    pub signature: String,
+    pub return_type: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -532,6 +556,7 @@ pub struct Analysis {
     pub outline: Vec<OutlineSymbol>,
     pub folding_ranges: Vec<FoldingRange>,
     pub module_references: Vec<ModuleReference>,
+    quote_syntax_spans: Vec<Span>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -546,13 +571,17 @@ impl Analysis {
             source,
             declarations: Vec::new(),
             signatures: Vec::new(),
+            quote_syntax_spans: Vec::new(),
+            module_references: Vec::new(),
         };
         builder.visit_statements(&source_file.statements, source_file.span, None);
         let exports = build_exports(&source_file.statements, &builder.declarations);
         let namespace_members =
             build_namespace_members(&source_file.statements, &builder.declarations);
-        let mut module_references = Vec::new();
+        let mut module_references = builder.module_references;
         collect_module_references(&source_file.statements, &mut module_references);
+        module_references.sort_by_key(|reference| (reference.span.start, reference.span.end));
+        module_references.dedup_by(|left, right| left.span == right.span);
         Self {
             declarations: builder.declarations,
             signatures: builder.signatures,
@@ -561,7 +590,28 @@ impl Analysis {
             outline: build_outline(source, &source_file.statements),
             folding_ranges: build_folding_ranges(source),
             module_references,
+            quote_syntax_spans: builder.quote_syntax_spans,
         }
+    }
+
+    pub fn is_quote_syntax(&self, offset: usize) -> bool {
+        self.quote_syntax_spans
+            .iter()
+            .any(|span| span.start <= offset && offset < span.end)
+    }
+
+    pub fn navigation_words(&self, source: &str) -> Vec<Word> {
+        words(source)
+            .into_iter()
+            .filter(|word| !self.is_quote_syntax(word.span.start))
+            .collect()
+    }
+
+    pub fn navigation_word_at(&self, source: &str, offset: usize) -> Option<Word> {
+        self.navigation_words(source).into_iter().find(|word| {
+            (word.span.start <= offset && offset < word.span.end)
+                || (word.span.end == offset && word.span.start < offset)
+        })
     }
 
     pub fn declaration_index_at(&self, offset: usize) -> Option<usize> {
@@ -660,9 +710,10 @@ impl Analysis {
         let decorators = decorator_spans(source);
         let mut tokens = words(source)
             .into_iter()
+            .filter(|word| !self.is_quote_syntax(word.span.start))
             .filter_map(|word| {
                 let token_type = if decorators.contains(&word.span) {
-                    SemanticTokenType::Decorator
+                    self.annotation_use_token_type(&word)
                 } else if let Some(declaration_index) = self
                     .declaration_index_at(word.span.start)
                     .filter(|index| {
@@ -707,7 +758,7 @@ impl Analysis {
             return Vec::new();
         };
         let mut spans = Vec::new();
-        for word in words(source) {
+        for word in self.navigation_words(source) {
             if word.text != declaration.name {
                 continue;
             }
@@ -723,7 +774,40 @@ impl Analysis {
         spans
     }
 
+    fn annotation_use_token_type(&self, word: &Word) -> SemanticTokenType {
+        if let Some(index) = self.resolve_word(word) {
+            let declaration = &self.declarations[index];
+            if declaration.kind == SymbolKind::Annotation {
+                return SemanticTokenType::Annotation;
+            }
+            if declaration.kind == SymbolKind::Macro {
+                return SemanticTokenType::Macro;
+            }
+            if declaration.import_source.as_deref() == Some("std/ast") {
+                if let Some(name) = declaration.imported_name.as_deref() {
+                    if is_builtin_macro(name) {
+                        return SemanticTokenType::Macro;
+                    }
+                }
+            }
+            return SemanticTokenType::Decorator;
+        }
+        if is_builtin_macro(&word.text) {
+            SemanticTokenType::Macro
+        } else if is_builtin_meta_annotation(&word.text) {
+            SemanticTokenType::Annotation
+        } else {
+            SemanticTokenType::Decorator
+        }
+    }
+
     pub fn completions(&self, source: &str, offset: usize) -> Vec<Completion> {
+        if self.is_quote_syntax(offset) {
+            return Vec::new();
+        }
+        if let Some(completions) = self.annotation_completions(source, offset) {
+            return completions;
+        }
         if let Some(completions) = std_context_completions(source, offset) {
             return completions;
         }
@@ -736,6 +820,15 @@ impl Analysis {
         let mut seen = HashSet::new();
 
         if member {
+            if let Some(receiver) = receiver.as_deref() {
+                self.push_ast_contract_member_completions(
+                    receiver,
+                    prefix,
+                    offset,
+                    &mut seen,
+                    &mut completions,
+                );
+            }
             match receiver.as_deref() {
                 Some("this" | "super") => {
                     let container = self.enclosing_container(offset);
@@ -879,6 +972,48 @@ impl Analysis {
         completions
     }
 
+    pub fn annotation_completions(&self, source: &str, offset: usize) -> Option<Vec<Completion>> {
+        let prefix = annotation_completion_prefix(source, offset)?;
+        let mut seen = HashSet::new();
+        let mut completions = Vec::new();
+        for declaration in &self.declarations {
+            if !declaration.lexical
+                || !declaration.scope.contains(offset)
+                || !matches!(declaration.kind, SymbolKind::Annotation | SymbolKind::Macro)
+                || !declaration.name.starts_with(&prefix)
+            {
+                continue;
+            }
+            if seen.insert(declaration.name.clone()) {
+                completions.push(Completion {
+                    label: declaration.name.clone(),
+                    kind: declaration.kind.completion_kind(),
+                    detail: declaration.detail.clone(),
+                });
+            }
+        }
+        for name in BUILTIN_ANNOTATIONS {
+            if name.starts_with(&prefix) && seen.insert((*name).to_owned()) {
+                completions.push(Completion {
+                    label: (*name).to_owned(),
+                    kind: SymbolKind::Annotation.completion_kind(),
+                    detail: "built-in meta annotation".to_owned(),
+                });
+            }
+        }
+        for name in BUILTIN_MACROS {
+            if name.starts_with(&prefix) && seen.insert((*name).to_owned()) {
+                completions.push(Completion {
+                    label: (*name).to_owned(),
+                    kind: SymbolKind::Macro.completion_kind(),
+                    detail: "built-in compiler macro".to_owned(),
+                });
+            }
+        }
+        completions.sort_by(|left, right| left.label.cmp(&right.label));
+        Some(completions)
+    }
+
     pub fn std_word_info(&self, word: &Word) -> Option<StdWordInfo> {
         if word.member {
             if let Some(receiver) = word.receiver.as_deref() {
@@ -895,8 +1030,22 @@ impl Analysis {
                             enum_member: Some(enum_member),
                             contract: None,
                             member: None,
+                            ast_member: None,
                         });
                     }
+                }
+                if let Some(ast_member) =
+                    self.ast_member_at_receiver(receiver, &word.text, word.span.start)
+                {
+                    return Some(StdWordInfo {
+                        module: "std/ast".to_owned(),
+                        export: None,
+                        enum_name: None,
+                        enum_member: None,
+                        contract: None,
+                        member: None,
+                        ast_member: Some(ast_member),
+                    });
                 }
                 if let Some((contract, member, _)) =
                     self.std_contract_member_at_receiver(receiver, &word.text, word.span.start)
@@ -908,6 +1057,7 @@ impl Analysis {
                         enum_member: None,
                         contract: Some(contract),
                         member: Some(member),
+                        ast_member: None,
                     });
                 }
                 if let Some(ResolvedPath::Declaration(index)) =
@@ -922,6 +1072,7 @@ impl Analysis {
                             enum_member: None,
                             contract: None,
                             member: None,
+                            ast_member: None,
                         });
                     }
                 }
@@ -948,6 +1099,7 @@ impl Analysis {
             enum_member: None,
             contract: None,
             member: None,
+            ast_member: None,
         })
     }
 
@@ -1056,6 +1208,49 @@ impl Analysis {
             .map(|(owner, member)| (owner, member, false))
     }
 
+    fn receiver_contract_type(&self, receiver: &str, offset: usize) -> Option<String> {
+        let index = match self.resolve_path(receiver, offset)? {
+            ResolvedPath::Declaration(index) => index,
+            ResolvedPath::Namespace(_) => return None,
+        };
+        let declaration = self.declarations.get(index)?;
+        let type_name = declaration.type_name.as_deref()?;
+        let expanded = self.expand_type_alias_name(type_name, offset);
+        TypeReference::parse(&expanded).map(|reference| reference.name)
+    }
+
+    fn ast_member_at_receiver(
+        &self,
+        receiver: &str,
+        member_name: &str,
+        offset: usize,
+    ) -> Option<AstMemberInfo> {
+        let contract = self.receiver_contract_type(receiver, offset)?;
+        ast_contract_member(&contract, member_name)
+    }
+
+    fn push_ast_contract_member_completions(
+        &self,
+        receiver: &str,
+        prefix: &str,
+        offset: usize,
+        seen: &mut HashSet<String>,
+        completions: &mut Vec<Completion>,
+    ) {
+        let Some(contract) = self.receiver_contract_type(receiver, offset) else {
+            return;
+        };
+        for (name, signature, _) in ast_contract_members(&contract) {
+            if name.starts_with(prefix) && seen.insert((*name).to_owned()) {
+                completions.push(Completion {
+                    label: (*name).to_owned(),
+                    kind: SymbolKind::Method.completion_kind(),
+                    detail: format!("method {contract}.{signature}"),
+                });
+            }
+        }
+    }
+
     fn push_member_completions(
         &self,
         prefix: &str,
@@ -1131,7 +1326,34 @@ impl Analysis {
                         active_parameter: call.active_parameter,
                     });
                 }
+                if let Some(member) = self.ast_member_at_receiver(receiver, &call.name, offset) {
+                    return Some(SignatureHelp {
+                        signatures: vec![signature_from_label(
+                            &member.name,
+                            Some(&member.contract_name),
+                            &member.signature,
+                            &member.return_type,
+                            true,
+                            false,
+                        )],
+                        active_signature: 0,
+                        active_parameter: call.active_parameter,
+                    });
+                }
             }
+        } else if let Some((label, return_type)) = ast_function(&call.name) {
+            return Some(SignatureHelp {
+                signatures: vec![signature_from_label(
+                    &call.name,
+                    None,
+                    label,
+                    return_type,
+                    false,
+                    false,
+                )],
+                active_signature: 0,
+                active_parameter: call.active_parameter,
+            });
         }
         let declaration_index = if call.member {
             let container = call
@@ -1201,21 +1423,7 @@ impl Analysis {
         if signatures.is_empty() {
             return None;
         }
-
-        let mut active_signature = 0usize;
-        let mut best_score = i32::MIN;
-        for (index, signature) in signatures.iter().enumerate() {
-            let score = signature_score(signature, &call);
-            if score > best_score {
-                active_signature = index;
-                best_score = score;
-            }
-        }
-        Some(SignatureHelp {
-            active_signature,
-            active_parameter: call.active_parameter,
-            signatures,
-        })
+        signature_help_for_signatures(&call, signatures)
     }
 
     fn lexical_candidates(&self, name: &str, offset: usize) -> Vec<usize> {
@@ -1618,6 +1826,7 @@ fn collect_module_references(statements: &[Statement], references: &mut Vec<Modu
                 span: import.source.span,
                 source: import.source.value.clone(),
                 is_type_only: import.is_type_only,
+                is_dynamic: false,
             }),
             StatementKind::Export(export) => match &export.kind {
                 ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
@@ -1631,6 +1840,7 @@ fn collect_module_references(statements: &[Statement], references: &mut Vec<Modu
                     span: source.span,
                     source: source.value.clone(),
                     is_type_only: *is_type_only,
+                    is_dynamic: false,
                 }),
                 ExportKind::All {
                     is_type_only,
@@ -1640,6 +1850,7 @@ fn collect_module_references(statements: &[Statement], references: &mut Vec<Modu
                     span: source.span,
                     source: source.value.clone(),
                     is_type_only: *is_type_only,
+                    is_dynamic: false,
                 }),
                 ExportKind::DefaultExpression(_) | ExportKind::Named { source: None, .. } => {}
             },
@@ -1655,6 +1866,93 @@ fn collect_module_references(statements: &[Statement], references: &mut Vec<Modu
 }
 
 const BUILTINS: &[&str] = tsp_stdlib::PRELUDE_VALUES;
+
+const BUILTIN_ANNOTATIONS: &[&str] = &["Target", "Retention", "Repeatable", "Inherited"];
+
+const BUILTIN_MACROS: &[&str] = &["Transparent", "Evaluation", "Platform", "Architecture"];
+
+fn is_builtin_meta_annotation(name: &str) -> bool {
+    BUILTIN_ANNOTATIONS.contains(&name)
+}
+
+fn is_builtin_macro(name: &str) -> bool {
+    BUILTIN_MACROS.contains(&name)
+}
+
+const AST_MACRO_CONTEXT_MEMBERS: &[(&str, &str, &str)] = &[
+    (
+        "getTypeChecker",
+        "getTypeChecker(): TypeChecker",
+        "TypeChecker",
+    ),
+    ("getSourceFile", "getSourceFile(): SourceFile", "SourceFile"),
+    ("report", "report(diagnostic: Diagnostic): void", "void"),
+];
+
+const AST_FUNCTIONS: &[(&str, &str, &str)] = &[
+    (
+        "useMacroContext",
+        "useMacroContext(): MacroContext",
+        "MacroContext",
+    ),
+    (
+        "createIdentifier",
+        "createIdentifier(name: String): Identifier",
+        "Identifier",
+    ),
+    (
+        "createClassDeclaration",
+        "createClassDeclaration(...args): ClassDeclaration",
+        "ClassDeclaration",
+    ),
+    (
+        "createFunctionDeclaration",
+        "createFunctionDeclaration(...args): FunctionDeclaration",
+        "FunctionDeclaration",
+    ),
+];
+
+pub(crate) fn ast_function(name: &str) -> Option<(&'static str, &'static str)> {
+    AST_FUNCTIONS
+        .iter()
+        .find(|(candidate, _, _)| *candidate == name)
+        .map(|(_, signature, return_type)| (*signature, *return_type))
+}
+
+fn ast_contract_member(contract_name: &str, member_name: &str) -> Option<AstMemberInfo> {
+    if contract_name != "MacroContext" {
+        return None;
+    }
+    AST_MACRO_CONTEXT_MEMBERS
+        .iter()
+        .find(|(name, _, _)| *name == member_name)
+        .map(|(name, signature, return_type)| AstMemberInfo {
+            contract_name: contract_name.to_owned(),
+            name: (*name).to_owned(),
+            signature: (*signature).to_owned(),
+            return_type: (*return_type).to_owned(),
+        })
+}
+
+fn ast_contract_members(
+    contract_name: &str,
+) -> &'static [(&'static str, &'static str, &'static str)] {
+    if contract_name == "MacroContext" {
+        AST_MACRO_CONTEXT_MEMBERS
+    } else {
+        &[]
+    }
+}
+
+pub fn ast_contract_description(type_name: &str) -> Option<&'static str> {
+    match type_name {
+        "MacroContext" => Some("macro context with type checking, source access, and diagnostics"),
+        "TypeChecker" => Some("compile-time type checker supplied by the macro context"),
+        "SourceFile" => Some("read-only source file supplied by the macro context"),
+        "Diagnostic" => Some("compiler diagnostic value accepted by MacroContext.report"),
+        _ => None,
+    }
+}
 
 const STD_MODULES: &[&str] = &[
     "std",
@@ -1897,6 +2195,47 @@ fn std_enum_signature(module: &str, enum_name: &str, member_name: &str) -> Optio
         return_type: Some(format!("{enum_name}<T, R>")),
         parameters,
     })
+}
+
+fn signature_from_label(
+    name: &str,
+    container: Option<&str>,
+    signature: &str,
+    return_type: &str,
+    member: bool,
+    is_constructor: bool,
+) -> Signature {
+    let parameters = signature
+        .find('(')
+        .zip(signature.rfind(')'))
+        .filter(|(open, close)| open < close)
+        .map(|(open, close)| split_top_level_types(&signature[open + 1..close], ','))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|label| SignatureParameter {
+            type_name: label
+                .split_once(':')
+                .map(|(_, type_name)| type_name.trim().to_owned()),
+            optional: label
+                .split_once(':')
+                .is_some_and(|(name, _)| name.trim_end().ends_with('?')),
+            is_rest: label.starts_with("..."),
+            label,
+        })
+        .collect();
+    Signature {
+        declaration_index: 0,
+        name: name.to_owned(),
+        container: container.map(str::to_owned),
+        member,
+        is_constructor,
+        label: match container {
+            Some(container) => format!("{container}.{signature}"),
+            None => signature.to_owned(),
+        },
+        return_type: Some(return_type.to_owned()),
+        parameters,
+    }
 }
 
 fn std_module_completions(prefix: &str) -> Vec<Completion> {
@@ -2226,6 +2565,8 @@ fn semantic_token_type(declaration: &Declaration) -> Option<SemanticTokenType> {
         SymbolKind::Property | SymbolKind::Field => SemanticTokenType::Property,
         SymbolKind::EnumMember => SemanticTokenType::EnumMember,
         SymbolKind::Operator => return None,
+        SymbolKind::Annotation => SemanticTokenType::Annotation,
+        SymbolKind::Macro => SemanticTokenType::Macro,
     })
 }
 
@@ -2264,6 +2605,18 @@ pub(crate) fn word_prefix_start(source: &str, offset: usize) -> usize {
         }
     }
     start
+}
+
+pub fn annotation_completion_prefix(source: &str, offset: usize) -> Option<String> {
+    let offset = offset.min(source.len());
+    if !source.is_char_boundary(offset) {
+        return None;
+    }
+    let prefix_start = word_prefix_start(source, offset);
+    let before_prefix = source.get(..prefix_start)?.trim_end();
+    before_prefix
+        .ends_with('@')
+        .then(|| source[prefix_start..offset].to_owned())
 }
 
 fn fallback_words(source: &str) -> Vec<Word> {
@@ -2330,13 +2683,13 @@ fn receiver_before_offset(source: &str, word_start: usize) -> Option<String> {
 }
 
 #[derive(Debug, Clone)]
-struct CallContext {
-    name: String,
-    name_span: Span,
-    member: bool,
-    receiver: Option<String>,
-    is_new: bool,
-    active_parameter: usize,
+pub(crate) struct CallContext {
+    pub(crate) name: String,
+    pub(crate) name_span: Span,
+    pub(crate) member: bool,
+    pub(crate) receiver: Option<String>,
+    pub(crate) is_new: bool,
+    pub(crate) active_parameter: usize,
     argument_hints: Vec<ArgumentTypeHint>,
 }
 
@@ -2349,6 +2702,11 @@ enum ArgumentTypeHint {
 
 fn call_context(tokens: &[lexer::Token], offset: usize) -> Option<CallContext> {
     paren_call_context(tokens, offset).or_else(|| trailing_closure_call_context(tokens, offset))
+}
+
+pub(crate) fn call_site(source: &str, offset: usize) -> Option<CallContext> {
+    let tokens = lexer::tokenize(source).ok()?;
+    call_context(&tokens, offset)
 }
 
 fn paren_call_context(tokens: &[lexer::Token], offset: usize) -> Option<CallContext> {
@@ -2718,6 +3076,29 @@ fn signature_score(signature: &Signature, call: &CallContext) -> i32 {
     score
 }
 
+pub(crate) fn signature_help_for_signatures(
+    call: &CallContext,
+    signatures: Vec<Signature>,
+) -> Option<SignatureHelp> {
+    if signatures.is_empty() {
+        return None;
+    }
+    let mut active_signature = 0usize;
+    let mut best_score = i32::MIN;
+    for (index, signature) in signatures.iter().enumerate() {
+        let score = signature_score(signature, call);
+        if score > best_score {
+            active_signature = index;
+            best_score = score;
+        }
+    }
+    Some(SignatureHelp {
+        active_signature,
+        active_parameter: call.active_parameter,
+        signatures,
+    })
+}
+
 fn same_type_name(expected: &str, actual: &str) -> bool {
     expected == actual
         || expected
@@ -2754,6 +3135,8 @@ struct IndexBuilder<'source> {
     source: &'source str,
     declarations: Vec<Declaration>,
     signatures: Vec<Signature>,
+    quote_syntax_spans: Vec<Span>,
+    module_references: Vec<ModuleReference>,
 }
 
 impl<'source> IndexBuilder<'source> {
@@ -2965,7 +3348,7 @@ impl<'source> IndexBuilder<'source> {
                 self.push(
                     &annotation.name,
                     annotation.span,
-                    SymbolKind::Class,
+                    SymbolKind::Annotation,
                     format!("annotation {}", annotation.name.name),
                     scope,
                     true,
@@ -2994,7 +3377,7 @@ impl<'source> IndexBuilder<'source> {
                 if let Some(index) = self.push(
                     &macro_declaration.name,
                     macro_declaration.span,
-                    SymbolKind::Function,
+                    SymbolKind::Macro,
                     detail.clone(),
                     scope,
                     true,
@@ -3407,6 +3790,22 @@ impl<'source> IndexBuilder<'source> {
             ExpressionKind::Call { callee, .. } => {
                 let name = expression_path_name(callee, self.source)?;
                 let name = name.rsplit('.').next().unwrap_or(&name);
+                if let Some((_, return_type)) = ast_function(name) {
+                    return Some(return_type.to_owned());
+                }
+                if let Some(member) = self
+                    .declarations
+                    .iter()
+                    .rev()
+                    .find(|declaration| {
+                        declaration.lexical
+                            && declaration.type_name.as_deref() == Some("MacroContext")
+                            && declaration.scope.contains(expression.span.start)
+                    })
+                    .and_then(|_| ast_contract_member("MacroContext", name))
+                {
+                    return Some(member.return_type);
+                }
                 self.signatures
                     .iter()
                     .rev()
@@ -4349,7 +4748,17 @@ impl<'source> IndexBuilder<'source> {
                     self.visit_expression(expression, scope);
                 }
             }
-            ExpressionKind::Import(import) => self.visit_expression(&import.argument, scope),
+            ExpressionKind::Import(import) => {
+                if let ExpressionKind::StringLiteral(string) = &import.argument.kind {
+                    self.module_references.push(ModuleReference {
+                        span: string.span,
+                        source: string.value.clone(),
+                        is_type_only: false,
+                        is_dynamic: true,
+                    });
+                }
+                self.visit_expression(&import.argument, scope);
+            }
             ExpressionKind::As {
                 expression: inner,
                 type_node,
@@ -4382,8 +4791,13 @@ impl<'source> IndexBuilder<'source> {
             }
             ExpressionKind::Quote(quote) => {
                 for item in &quote.body.items {
-                    if let QuoteItem::Interpolation(interpolation) = item {
-                        self.visit_expression(&interpolation.expression, scope);
+                    match item {
+                        QuoteItem::Syntax(syntax) => {
+                            self.quote_syntax_spans.push(syntax.span);
+                        }
+                        QuoteItem::Interpolation(interpolation) => {
+                            self.visit_expression(&interpolation.expression, scope);
+                        }
                     }
                 }
             }
@@ -5399,7 +5813,7 @@ fn outline_statement(source: &str, statement: &Statement, output: &mut Vec<Outli
         StatementKind::Annotation(annotation) => output.push(OutlineSymbol {
             name: annotation.name.name.clone(),
             detail: format!("annotation {}", annotation.name.name),
-            kind: SymbolKind::Class,
+            kind: SymbolKind::Annotation,
             span: annotation.span,
             selection_span: annotation.name.span,
             children: annotation
@@ -5420,7 +5834,7 @@ fn outline_statement(source: &str, statement: &Statement, output: &mut Vec<Outli
         StatementKind::Macro(macro_declaration) => output.push(OutlineSymbol {
             name: macro_declaration.name.name.clone(),
             detail: signature_until(source, macro_declaration.span, macro_declaration.body.span),
-            kind: SymbolKind::Function,
+            kind: SymbolKind::Macro,
             span: macro_declaration.span,
             selection_span: macro_declaration.name.span,
             children: block_using_outline(&macro_declaration.body),
@@ -5785,7 +6199,7 @@ fn signature_until(source: &str, start: Span, body: Span) -> String {
 mod tests {
     use super::{
         is_reserved_word, module_specifier_at, parse_recovering, std_context_completions, word_at,
-        Analysis, ImportKind,
+        Analysis, ImportKind, SemanticTokenType, SymbolKind,
     };
     use tsp::parse;
 
@@ -6633,5 +7047,239 @@ type Missing = Models.Hidden;
             let specifier = module_specifier_at(source, offset).expect("module context");
             assert_eq!(specifier.value, expected);
         }
+    }
+
+    #[test]
+    fn excludes_quote_syntax_from_navigation_and_indexes_interpolations() {
+        let source = concat!(
+            "class PlainOnly {}\n",
+            "class Interpolated {}\n",
+            "const members = []\n",
+            "const plain: TypeNode = quote { PlainOnly }\n",
+            "const node: ClassDeclaration = quote { class ${Interpolated} { ${...members} } }\n",
+        );
+        let source_file = parse(source).expect("quote source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        let plain_offset = source.match_indices("PlainOnly").nth(1).unwrap().0;
+        let interpolation_offset = source.match_indices("Interpolated").nth(1).unwrap().0;
+        let spread_offset = source.match_indices("members").nth(1).unwrap().0;
+
+        assert!(analysis.is_quote_syntax(plain_offset));
+        assert!(!analysis.is_quote_syntax(interpolation_offset));
+        assert!(!analysis.is_quote_syntax(spread_offset));
+        assert!(analysis.navigation_word_at(source, plain_offset).is_none());
+        assert_eq!(
+            analysis
+                .navigation_word_at(source, interpolation_offset)
+                .expect("interpolation word")
+                .text,
+            "Interpolated"
+        );
+        assert_eq!(
+            analysis
+                .navigation_word_at(source, spread_offset)
+                .expect("spread word")
+                .text,
+            "members"
+        );
+
+        let plain_index = analysis
+            .declarations
+            .iter()
+            .position(|declaration| {
+                declaration.name == "PlainOnly" && declaration.kind == SymbolKind::Class
+            })
+            .expect("PlainOnly declaration");
+        assert_eq!(
+            analysis.references(source, plain_index, true),
+            vec![analysis.declarations[plain_index].span]
+        );
+
+        let interpolated_index = analysis
+            .declarations
+            .iter()
+            .position(|declaration| {
+                declaration.name == "Interpolated" && declaration.kind == SymbolKind::Class
+            })
+            .expect("Interpolated declaration");
+        assert_eq!(
+            analysis.references(source, interpolated_index, true).len(),
+            2
+        );
+
+        let tokens = analysis.semantic_tokens(source);
+        assert!(tokens.iter().all(|token| token.span.start != plain_offset));
+        assert!(tokens.iter().any(|token| {
+            token.span.start == interpolation_offset && token.token_type == SemanticTokenType::Class
+        }));
+        assert!(tokens.iter().any(|token| {
+            token.span.start == spread_offset && token.token_type == SemanticTokenType::Variable
+        }));
+    }
+
+    #[test]
+    fn indexes_annotations_and_macros_with_independent_identities() {
+        let source = concat!(
+            "annotation Marker { constructor() {} }\n",
+            "macro Rewrite(declaration: ClassDeclaration): ClassDeclaration {\n",
+            "  return declaration\n",
+            "}\n",
+            "@Marker\n",
+            "@Rewrite\n",
+            "class Decorated {}\n",
+            "@__tsp_completion\n",
+            "class Pending {}\n",
+        );
+        let source_file = parse(source).expect("annotation and macro source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        let marker = analysis
+            .declarations
+            .iter()
+            .find(|declaration| declaration.name == "Marker")
+            .expect("annotation declaration");
+        assert_eq!(marker.kind, SymbolKind::Annotation);
+        assert_eq!(marker.kind.lsp_kind(), 27);
+        let rewrite = analysis
+            .declarations
+            .iter()
+            .find(|declaration| declaration.name == "Rewrite")
+            .expect("macro declaration");
+        assert_eq!(rewrite.kind, SymbolKind::Macro);
+        assert_eq!(rewrite.kind.lsp_kind(), 28);
+
+        let marker_outline = analysis
+            .outline
+            .iter()
+            .find(|symbol| symbol.name == "Marker")
+            .expect("annotation outline");
+        assert_eq!(marker_outline.kind, SymbolKind::Annotation);
+        let rewrite_outline = analysis
+            .outline
+            .iter()
+            .find(|symbol| symbol.name == "Rewrite")
+            .expect("macro outline");
+        assert_eq!(rewrite_outline.kind, SymbolKind::Macro);
+
+        let marker_declaration = source.find("Marker").unwrap();
+        let marker_use = source.find("@Marker").unwrap() + 1;
+        let rewrite_declaration = source.find("Rewrite").unwrap();
+        let rewrite_use = source.find("@Rewrite").unwrap() + 1;
+        let tokens = analysis.semantic_tokens(source);
+        for (offset, token_type) in [
+            (marker_declaration, SemanticTokenType::Annotation),
+            (marker_use, SemanticTokenType::Annotation),
+            (rewrite_declaration, SemanticTokenType::Macro),
+            (rewrite_use, SemanticTokenType::Macro),
+        ] {
+            assert!(
+                tokens
+                    .iter()
+                    .any(|token| token.span.start == offset && token.token_type == token_type),
+                "missing semantic token at {offset}"
+            );
+        }
+
+        let completion_offset = source.find("@__tsp_completion").unwrap() + 1;
+        let labels = analysis
+            .completions(source, completion_offset)
+            .into_iter()
+            .map(|completion| completion.label)
+            .collect::<Vec<_>>();
+        for expected in [
+            "Marker",
+            "Rewrite",
+            "Target",
+            "Retention",
+            "Repeatable",
+            "Inherited",
+            "Transparent",
+            "Evaluation",
+            "Platform",
+            "Architecture",
+        ] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "missing `@{expected}` completion in {labels:?}"
+            );
+        }
+        assert!(!labels.iter().any(|label| label == "Decorated"));
+    }
+
+    #[test]
+    fn exposes_the_std_ast_macro_context_contract() {
+        let source = concat!(
+            "import { useMacroContext } from \"std/ast\"\n",
+            "macro M(declaration: TypeNode, diagnostic: Diagnostic): TypeNode {\n",
+            "  const context = useMacroContext()\n",
+            "  const checker = context.getTypeChecker()\n",
+            "  const sourceFile = context.getSourceFile()\n",
+            "  context.report(diagnostic)\n",
+            "  return declaration\n",
+            "}\n",
+        );
+        let source_file = parse(source).expect("macro context source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        for (name, expected_type) in [
+            ("context", "MacroContext"),
+            ("checker", "TypeChecker"),
+            ("sourceFile", "SourceFile"),
+        ] {
+            let declaration = analysis
+                .declarations
+                .iter()
+                .find(|declaration| declaration.name == name)
+                .unwrap_or_else(|| panic!("missing `{name}` declaration"));
+            assert_eq!(
+                declaration.type_name.as_deref(),
+                Some(expected_type),
+                "{name}"
+            );
+        }
+
+        let member_offset = source.find("context.getTypeChecker").unwrap() + "context.".len();
+        let labels = analysis
+            .completions(source, member_offset)
+            .into_iter()
+            .map(|completion| completion.label)
+            .collect::<Vec<_>>();
+        for expected in ["getTypeChecker", "getSourceFile", "report"] {
+            assert!(
+                labels.iter().any(|label| label == expected),
+                "missing MacroContext member `{expected}` in {labels:?}"
+            );
+        }
+
+        let use_context_call = source.find("useMacroContext(").unwrap() + "useMacroContext(".len();
+        let help = analysis
+            .signature_help(source, use_context_call)
+            .expect("useMacroContext signature help");
+        assert_eq!(help.signatures[0].label, "useMacroContext(): MacroContext");
+        assert_eq!(
+            help.signatures[0].return_type.as_deref(),
+            Some("MacroContext")
+        );
+
+        let report_call = source.find("context.report(").unwrap() + "context.report(".len();
+        let help = analysis
+            .signature_help(source, report_call)
+            .expect("MacroContext.report signature help");
+        assert_eq!(
+            help.signatures[0].label,
+            "MacroContext.report(diagnostic: Diagnostic): void"
+        );
+        assert_eq!(help.signatures[0].return_type.as_deref(), Some("void"));
+
+        let checker_use = source.find("context.getTypeChecker").unwrap() + "context.".len();
+        let word = word_at(source, checker_use).expect("getTypeChecker word");
+        let info = analysis
+            .std_word_info(&word)
+            .and_then(|info| info.ast_member)
+            .expect("MacroContext.getTypeChecker info");
+        assert_eq!(info.contract_name, "MacroContext");
+        assert_eq!(info.signature, "getTypeChecker(): TypeChecker");
+        assert_eq!(info.return_type, "TypeChecker");
     }
 }
