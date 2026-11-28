@@ -166,91 +166,22 @@ const template: `item-${Number}-${"ok"}-${Namespace.Type}` = value
 }
 
 #[test]
-fn parses_annotation_type_syntax_arguments() {
-    let source_file = parse_ok(
-        r#"
-@Throws(ParseError)
-@Throws(A, B)
-@Throws(Box<String>)
-@Throws(Errors.Parse<Number>)
-@Throws(Error[])
-@Throws(() => Error)
-@Throws([Error, TypeError])
-@Throws(-1)
-@Throws(`Error${Suffix}`)
-@Throws(A, ...MoreErrors)
-function guarded(value: Box<String>): void {}
-"#,
-    );
-
-    let StatementKind::Function(function) = &source_file.statements[0].kind else {
-        panic!("expected a function");
-    };
-    assert!(matches!(
-        function.annotations[0].arguments[0],
-        AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Named { .. },
-            ..
-        })
-    ));
-    assert_eq!(function.annotations[1].arguments.len(), 2);
-    assert!(function.annotations[1]
-        .arguments
-        .iter()
-        .all(|argument| matches!(argument, AnnotationArgument::Type(_))));
-    assert!(matches!(
-        function.annotations[2].arguments[0],
-        AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Named { .. },
-            ..
-        })
-    ));
-    assert!(matches!(
-        function.annotations[3].arguments[0],
-        AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Qualified { .. },
-            ..
-        })
-    ));
-    assert!(matches!(
-        function.annotations[4].arguments[0],
-        AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Array(_),
-            ..
-        })
-    ));
-    assert!(matches!(
-        function.annotations[5].arguments[0],
-        AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Function(_),
-            ..
-        })
-    ));
-    assert!(matches!(
-        function.annotations[6].arguments[0],
-        AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Tuple(_),
-            ..
-        })
-    ));
-    assert!(matches!(
-        function.annotations[7].arguments[0],
-        AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Literal(TypeLiteral::Number(_)),
-            ..
-        })
-    ));
-    assert!(matches!(
-        function.annotations[8].arguments[0],
-        AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::TemplateLiteral(_),
-            ..
-        })
-    ));
-    assert!(matches!(
-        function.annotations[9].arguments[1],
-        AnnotationArgument::Spread(_)
-    ));
+fn rejects_removed_throws_annotation_arguments() {
+    for source in [
+        "@Throws(ParseError) function guarded(): void {}",
+        "@Throws(A, B) function guarded(): void {}",
+        "@Throws(Box<String>) function guarded(): void {}",
+        "@Throws(Errors.Parse<Number>) function guarded(): void {}",
+        "@Throws(Error[]) function guarded(): void {}",
+        "@Throws(() => Error) function guarded(): void {}",
+        "@Throws([Error, TypeError]) function guarded(): void {}",
+        "@Throws(A, ...MoreErrors) function guarded(): void {}",
+    ] {
+        assert!(
+            parse(source).is_err(),
+            "expected removed @Throws annotation to be rejected: {source}"
+        );
+    }
 }
 
 #[test]
@@ -549,9 +480,7 @@ interface ObjectContract {
 }
 
 interface Callable {
-  @Throws(InputError)
   <T>(value: T): T
-  @Throws(ParseError)
   (value: String): Number
 }
 
@@ -935,7 +864,6 @@ async function controlFlow(): Promise<void> {
 
   using resource = open()
   await using asyncResource = openAsync()
-  throw Error("failure")
   return
 }
 
@@ -1759,79 +1687,32 @@ fn rejects_removed_object_literal_forms_prototype_syntax_and_using_destructuring
 }
 
 #[test]
-fn parses_all_confirmed_operator_annotations_and_rejects_old_operator_syntax() {
-    let source_file = parse_ok(
+fn rejects_removed_operator_annotations_and_syntax() {
+    parse_ok(
         r#"
-@Fixity
 export interface Additive {
   associativity: "left"
 }
 
-@Fixity
-export interface Multiplicative {
-  associativity: "left"
-  higherThan: [Additive]
-}
-
-@OperatorPosition("infix")
-@OperatorFixity(Multiplicative)
 export interface Multiplication<Operand = this, Output = this> {
-  @Operator("*")
-  @OperatorReceiver(Left)
-  @OperatorEvaluation("deferred")
   multiply(operand: Operand): Output
 }
 "#,
     );
 
-    let StatementKind::Export(export) = &source_file.statements[0].kind else {
-        panic!("expected the additive fixity interface");
-    };
-    let ExportKind::Declaration(declaration) = &export.kind else {
-        panic!("expected an exported additive fixity interface");
-    };
-    let StatementKind::Interface(additive) = &declaration.kind else {
-        panic!("expected the additive interface");
-    };
-    assert_eq!(additive.annotations[0].name.segments[0].name, "Fixity");
-
-    let StatementKind::Export(export) = &source_file.statements[1].kind else {
-        panic!("expected the multiplicative fixity interface");
-    };
-    let ExportKind::Declaration(declaration) = &export.kind else {
-        panic!("expected an exported multiplicative fixity interface");
-    };
-    let StatementKind::Interface(multiplicative) = &declaration.kind else {
-        panic!("expected the multiplicative interface");
-    };
-    assert_eq!(
-        multiplicative.annotations[0].name.segments[0].name,
-        "Fixity"
-    );
-
-    let StatementKind::Export(export) = &source_file.statements[2].kind else {
-        panic!("expected the multiplication interface");
-    };
-    let ExportKind::Declaration(declaration) = &export.kind else {
-        panic!("expected an exported multiplication interface");
-    };
-    let StatementKind::Interface(multiplication) = &declaration.kind else {
-        panic!("expected the multiplication interface");
-    };
-    assert_eq!(multiplication.annotations.len(), 2);
-    let annotations = &multiplication.members[0].annotations;
-    assert_eq!(annotations.len(), 3);
-    assert_eq!(annotations[0].name.segments[0].name, "Operator");
-    assert_eq!(annotations[1].name.segments[0].name, "OperatorReceiver");
-    assert_eq!(annotations[2].name.segments[0].name, "OperatorEvaluation");
-
     for source in [
         "fixity Additive {}",
         "interface I { operator +(other: I): I }",
+        "@Fixity interface Additive {}",
+        "@OperatorPosition(\"infix\") interface Addition {}",
+        "@OperatorFixity(Additive) interface Addition {}",
+        "@Operator(\"+\") interface Addition { add(value: Number): Number }",
+        "@OperatorReceiver(Left) interface Addition { add(value: Number): Number }",
+        "@OperatorEvaluation(\"deferred\") interface Addition { add(value: Number): Number }",
     ] {
         assert!(
             parse(source).is_err(),
-            "expected old operator syntax to be rejected: {source}"
+            "expected removed operator syntax to be rejected: {source}"
         );
     }
 }

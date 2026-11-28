@@ -146,7 +146,7 @@ fn parses_try_catch_and_finally() {
         r#"
 function run(): Number {
   try {
-    throw Error("boom")
+    execute()
   } catch (error: Error) {
     return 1
   } catch (fallback) {
@@ -200,7 +200,7 @@ async function run(): Promise<void> {
 
 #[test]
 fn rejects_invalid_exception_and_resource_syntax() {
-    assert!(parse_error_message("throw\nError(\"boom\")").contains("line break"));
+    assert!(parse_error_message("throw Error(\"boom\")").contains("`throw` is removed"));
     assert!(parse_error_message("try {}").contains("expected `catch` or `finally`"));
     assert!(parse_error_message("try {} catch () {}").contains("empty catch parameter"));
     assert!(parse_error_message("try {} catch (_) {}").contains("catch (_)"));
@@ -259,7 +259,7 @@ fn resolves_try_scopes_and_requires_a_trailing_catch_all() {
     resolve_ok(
         r#"
 try {
-  throw Error("boom")
+  Number("1")
 } catch (error: Error) {
   error
 } finally {
@@ -271,7 +271,7 @@ try {
     assert_resolve_error_contains(
         r#"
 try {
-  throw Error("boom")
+  Number("1")
 } catch (error) {
   error = Error("other")
 }

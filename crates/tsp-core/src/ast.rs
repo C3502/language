@@ -34,7 +34,6 @@ pub enum StatementKind {
     ForOf(ForOfStatement),
     Break(BreakStatement),
     Continue(ContinueStatement),
-    Throw(ThrowStatement),
     Try(TryStatement),
     Using(UsingStatement),
     Block(BlockStatement),
@@ -601,12 +600,6 @@ pub struct ContinueStatement {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ThrowStatement {
-    pub span: Span,
-    pub argument: Expression,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TryStatement {
     pub span: Span,
     pub body: BlockStatement,
@@ -738,7 +731,6 @@ pub enum ExpressionKind {
         expression: Box<Expression>,
         type_node: TypeNode,
     },
-    NonNull(Box<Expression>),
     Match(Box<MatchExpression>),
     Template(TemplateLiteral),
     Quote(QuoteExpression),
@@ -969,7 +961,6 @@ pub enum BinaryOperator {
     BitwiseAnd,
     BitwiseOr,
     BitwiseXor,
-    In,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

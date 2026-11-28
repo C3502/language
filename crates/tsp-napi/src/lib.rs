@@ -1,8 +1,8 @@
 use napi_derive::napi;
 use serde_json::{json, Value};
 use tsp::ast::{Identifier, Statement, StatementKind};
-use tsp::{parse as parse_tsp, resolve, Diagnostic, Span};
-use tsp_lsp::analysis::{self, Declaration, OutlineSymbol};
+use tsp::{parse as parse_tsp, resolve, CheckPhase, Diagnostic, Span};
+use tsp_lsp::analysis::{self, Declaration, ExportBinding, OutlineSymbol};
 
 #[napi]
 pub fn version() -> String {
@@ -23,7 +23,7 @@ pub fn parse(source: String) -> String {
         }),
         Err(diagnostics) => json!({
             "ok": false,
-            "diagnostics": diagnostics_json(&source, &diagnostics),
+            "diagnostics": diagnostics_json(&source, &diagnostics, CheckPhase::Parse),
             "statements": [],
         }),
     };
@@ -38,11 +38,16 @@ pub fn analyze(source: String) -> String {
             let analysis = analysis::Analysis::new(&source, &source_file);
             json!({
                 "ok": true,
-                "diagnostics": diagnostics_json(&source, &diagnostics),
+                "diagnostics": diagnostics_json(&source, &diagnostics, CheckPhase::Resolve),
                 "declarations": analysis
                     .declarations
                     .iter()
                     .map(|declaration| declaration_json(&source, declaration))
+                    .collect::<Vec<_>>(),
+                "exports": analysis
+                    .exports
+                    .iter()
+                    .map(|binding| export_json(&source, binding))
                     .collect::<Vec<_>>(),
                 "outline": analysis
                     .outline
@@ -62,8 +67,9 @@ pub fn analyze(source: String) -> String {
         }
         Err(diagnostics) => json!({
             "ok": false,
-            "diagnostics": diagnostics_json(&source, &diagnostics),
+            "diagnostics": diagnostics_json(&source, &diagnostics, CheckPhase::Parse),
             "declarations": [],
+            "exports": [],
             "outline": [],
             "words": [],
         }),
@@ -71,13 +77,18 @@ pub fn analyze(source: String) -> String {
     value.to_string()
 }
 
-fn diagnostics_json(source: &str, diagnostics: &[Diagnostic]) -> Vec<Value> {
+fn diagnostics_json(source: &str, diagnostics: &[Diagnostic], phase: CheckPhase) -> Vec<Value> {
     diagnostics
         .iter()
         .map(|diagnostic| {
             json!({
                 "message": diagnostic.message,
                 "span": span_json(source, diagnostic.span),
+                "code": diagnostic
+                    .code
+                    .as_deref()
+                    .unwrap_or_else(|| phase.fallback_code()),
+                "phase": phase.label(),
             })
         })
         .collect()
@@ -100,6 +111,22 @@ fn declaration_json(source: &str, declaration: &Declaration) -> Value {
             .container_span
             .map(|span| span_json(source, span)),
         "typeName": declaration.type_name,
+        "importSource": declaration.import_source,
+        "importedName": declaration.imported_name,
+        "importKind": declaration
+            .import_kind
+            .map(|kind| kind.label()),
+    })
+}
+
+fn export_json(source: &str, binding: &ExportBinding) -> Value {
+    json!({
+        "name": binding.name,
+        "span": span_json(source, binding.span),
+        "declarationIndex": binding.declaration_index,
+        "moduleSource": binding.module_source,
+        "importedName": binding.imported_name,
+        "isTypeOnly": binding.is_type_only,
     })
 }
 
@@ -153,7 +180,6 @@ fn statement_kind(statement: &StatementKind) -> &'static str {
         StatementKind::ForOf(_) => "ForOfStatement",
         StatementKind::Break(_) => "BreakStatement",
         StatementKind::Continue(_) => "ContinueStatement",
-        StatementKind::Throw(_) => "ThrowStatement",
         StatementKind::Try(_) => "TryStatement",
         StatementKind::Expression(_) => "ExpressionStatement",
         StatementKind::Empty => "EmptyStatement",
@@ -245,5 +271,7 @@ mod tests {
             .as_array()
             .expect("diagnostics array")
             .is_empty());
+        assert_eq!(result["diagnostics"][0]["code"], "parse-error");
+        assert_eq!(result["diagnostics"][0]["phase"], "parse");
     }
 }

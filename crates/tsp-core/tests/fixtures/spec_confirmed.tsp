@@ -128,7 +128,7 @@ export interface Iterable<T, R = void,
 export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, Error>> {
   dispose(): R
 }
-// 同步异常泛型与 @Throws 的泛型支持待定。
+// 可恢复错误通过 Promise<T, E> 的拒绝通道传播。
 
 // spec-block: 014 (1.7.5)
 export enum Awaitable<T, E extends Error = never> {
@@ -168,21 +168,16 @@ Column {
 execute(async () => { await sleep(1000) })
 
 // spec-block: 018 (1.9)
-@Fixity
 export interface Additive {
   associativity: "left"
 }
 
-@Fixity
 export interface Multiplicative {
   associativity: "left"
   higherThan: [Additive]
 }
 
-@OperatorPosition("infix")
-@OperatorFixity(Multiplicative)
 export interface Multiplication<Operand = this, Output = this> {
-  @Operator("*")
   multiply(operand: Operand): Output
 }
 

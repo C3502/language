@@ -131,110 +131,29 @@ fn parses_string_module_export_names_and_default_aliases() {
 }
 
 #[test]
-fn parses_throws_type_syntax_forms() {
-    let source_file = parse_ok(
-        r#"
-@Throws(E)
-@Throws(E[])
-@Throws(() => E)
-@Throws([E, F])
-@Throws(-1)
-@Throws(`E${Suffix}`)
-@Throws(Namespace.Error)
-@Throws(E, ...MoreErrors)
-function risky<E extends Error>(): void {}
-"#,
-    );
-
-    let StatementKind::Function(function) = &source_file.statements[0].kind else {
-        panic!("expected a function declaration");
-    };
-    assert_eq!(function.annotations.len(), 8);
-    for annotation in &function.annotations {
-        assert_eq!(annotation.name.segments.len(), 1);
-        assert_eq!(annotation.name.segments[0].name, "Throws");
+fn rejects_removed_throws_type_syntax_forms() {
+    for source in [
+        "@Throws(E) function risky<E extends Error>(): void {}",
+        "@Throws(E[]) function risky(): void {}",
+        "@Throws(() => E) function risky(): void {}",
+        "@Throws([E, F]) function risky(): void {}",
+        "@Throws(-1) function risky(): void {}",
+        "@Throws(`E${Suffix}`) function risky(): void {}",
+        "@Throws(Namespace.Error) function risky(): void {}",
+        "@Throws(E, ...MoreErrors) function risky(): void {}",
+    ] {
+        let messages = parse(source)
+            .expect_err("expected removed @Throws annotation to be rejected")
+            .into_iter()
+            .map(|diagnostic| diagnostic.message)
+            .collect::<Vec<_>>();
+        assert!(
+            messages
+                .iter()
+                .any(|message| message.contains("`@Throws` is removed")),
+            "expected a removed-annotation diagnostic for {source}, got {messages:?}"
+        );
     }
-
-    assert!(matches!(
-        function.annotations[0].arguments.as_slice(),
-        [AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Named { name, .. },
-            ..
-        })] if name.name == "E"
-    ));
-    assert!(matches!(
-        function.annotations[1].arguments.as_slice(),
-        [AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Array(inner),
-            ..
-        })] if matches!(
-            &inner.kind,
-            TypeNodeKind::Named { name, .. } if name.name == "E"
-        )
-    ));
-    assert!(matches!(
-        function.annotations[2].arguments.as_slice(),
-        [AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Function(function_type),
-            ..
-        })] if !function_type.is_construct
-            && matches!(
-                &function_type.type_node.kind,
-                TypeNodeKind::Named { name, .. } if name.name == "E"
-            )
-    ));
-    assert!(matches!(
-        function.annotations[3].arguments.as_slice(),
-        [AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Tuple(elements),
-            ..
-        })] if elements.len() == 2
-            && matches!(
-                &elements[0].kind,
-                TypeNodeKind::Named { name, .. } if name.name == "E"
-            )
-            && matches!(
-                &elements[1].kind,
-                TypeNodeKind::Named { name, .. } if name.name == "F"
-            )
-    ));
-    assert!(matches!(
-        function.annotations[4].arguments.as_slice(),
-        [AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Literal(TypeLiteral::Number(value)),
-            ..
-        })] if value == "-1"
-    ));
-    assert!(matches!(
-        function.annotations[5].arguments.as_slice(),
-        [AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::TemplateLiteral(template),
-            ..
-        })] if template.types.len() == 1
-    ));
-    assert!(matches!(
-        function.annotations[6].arguments.as_slice(),
-        [AnnotationArgument::Type(TypeNode {
-            kind: TypeNodeKind::Qualified { name, .. },
-            ..
-        })] if name.segments.len() == 2
-            && name.segments[0].name == "Namespace"
-            && name.segments[1].name == "Error"
-    ));
-    assert!(matches!(
-        function.annotations[7].arguments.as_slice(),
-        [
-            AnnotationArgument::Type(TypeNode {
-                kind: TypeNodeKind::Named { name, .. },
-                ..
-            }),
-            AnnotationArgument::Spread(SpreadElement { argument, .. }),
-        ] if name.name == "E"
-            && matches!(
-                &argument.kind,
-                ExpressionKind::Identifier(identifier) if identifier.name == "MoreErrors"
-            )
-    ));
 }
 
 #[test]

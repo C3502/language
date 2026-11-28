@@ -1,7 +1,7 @@
 {
   "name": "tsp-language-server",
   "type": "commonjs",
-  "version": "0.1.0",
+  "version": "0.1.56",
   "private": true,
   "description": "TypeScript language server for TSP, backed by the Rust parser.",
   "main": "./dist/index.cjs",

@@ -1,7 +1,10 @@
 import bufferModule from 'node:buffer'
 
 import child_process from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
+import url from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 
 const SERVER_PATH = path.resolve(__dirname, '../dist/bin.cjs')
@@ -32,7 +35,11 @@ describe('tsp language server', () => {
         },
         contentChanges: [
           {
-            text: 'const value = 1;\nconst copy = value;\n',
+            range: {
+              start: { line: 0, character: 14 },
+              end: { line: 0, character: 15 },
+            },
+            text: '1;\nconst copy = value;\n',
           },
         ],
       }),
@@ -52,7 +59,7 @@ describe('tsp language server', () => {
     const initialize = output.find(message => message.id === 1)
     expect(
       initialize?.result?.capabilities?.textDocumentSync?.change,
-    ).toBe(1)
+    ).toBe(2)
     expect(initialize?.result?.serverInfo?.name).toBe(
       'tsp-language-server',
     )
@@ -63,6 +70,12 @@ describe('tsp language server', () => {
     )
     expect(diagnostics).toHaveLength(2)
     expect(diagnostics[0]?.params?.diagnostics?.length).toBeGreaterThan(0)
+    expect(
+      diagnostics[0]?.params?.diagnostics?.[0]?.data?.phase,
+    ).toBe('parse')
+    expect(diagnostics[0]?.params?.diagnostics?.[0]?.code).toBe(
+      'parse-error',
+    )
     expect(diagnostics[1]?.params?.diagnostics).toEqual([])
 
     const hover = output.find(message => message.id === 2)
@@ -74,7 +87,184 @@ describe('tsp language server', () => {
     const shutdown = output.find(message => message.id === 4)
     expect(shutdown?.result).toBeNull()
   }, 15_000)
+
+  it('publishes stable diagnostic codes and phases', async () => {
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text: 'const value = maybe!;\n',
+        },
+      }),
+      request(2, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const diagnostics = output.find(
+      message =>
+        message.method === 'textDocument/publishDiagnostics',
+    )
+    expect(diagnostics?.params?.diagnostics?.[0]?.code).toBe(
+      'removed-syntax',
+    )
+    expect(diagnostics?.params?.diagnostics?.[0]?.data?.phase).toBe(
+      'parse',
+    )
+  }, 15_000)
+
+  it('resolves definitions across imported files', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-'))
+    const modelsPath = path.join(directory, 'models.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const mainUri = url.pathToFileURL(mainPath).href
+    fs.writeFileSync(modelsPath, 'export const answer = 42;\n')
+    fs.writeFileSync(
+      mainPath,
+      'import { answer } from "./models";\nconst copy = answer;\n',
+    )
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        notification('textDocument/didOpen', {
+          textDocument: {
+            uri: mainUri,
+            version: 1,
+            languageId: 'tsp',
+            text: fs.readFileSync(mainPath, 'utf8'),
+          },
+        }),
+        request(2, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: { line: 1, character: 14 },
+        }),
+        request(3, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const definition = output.find(message => message.id === 2)
+      expect(definition?.result?.uri).toBe(url.pathToFileURL(modelsPath).href)
+      expect(definition?.result?.range?.start?.line).toBe(0)
+      expect(definition?.result?.range?.start?.character).toBe(13)
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('follows default, renamed, and star re-exports', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-reexport-'))
+    const basePath = path.join(directory, 'base.tsp')
+    const barrelPath = path.join(directory, 'barrel.tsp')
+    const starPath = path.join(directory, 'star.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const mainUri = url.pathToFileURL(mainPath).href
+    const baseUri = url.pathToFileURL(basePath).href
+    const mainText = [
+      'import make from "./base";',
+      'import { create, renamed } from "./barrel";',
+      'import { answer as starred } from "./star";',
+      'const values = [renamed, starred];',
+      'const created = create;',
+      'const direct = make;',
+      '',
+    ].join('\n')
+    fs.writeFileSync(
+      basePath,
+      'export const answer = 42;\nexport default function create(): Number { return answer; }\n',
+    )
+    fs.writeFileSync(
+      barrelPath,
+      'export { answer as renamed } from "./base";\nexport { default as create } from "./base";\n',
+    )
+    fs.writeFileSync(starPath, 'export * from "./base";\n')
+    fs.writeFileSync(mainPath, mainText)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        notification('textDocument/didOpen', {
+          textDocument: {
+            uri: mainUri,
+            version: 1,
+            languageId: 'tsp',
+            text: mainText,
+          },
+        }),
+        request(2, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'renamed'),
+        }),
+        request(3, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'starred'),
+        }),
+        request(4, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'create'),
+        }),
+        request(5, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'make'),
+        }),
+        request(6, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const renamed = output.find(message => message.id === 2)
+      expect(renamed?.result?.uri).toBe(baseUri)
+      expect(renamed?.result?.range?.start?.line).toBe(0)
+
+      const starred = output.find(message => message.id === 3)
+      expect(starred?.result?.uri).toBe(baseUri)
+      expect(starred?.result?.range?.start?.line).toBe(0)
+
+      const reexportedDefault = output.find(message => message.id === 4)
+      expect(reexportedDefault?.result?.uri).toBe(baseUri)
+      expect(reexportedDefault?.result?.range?.start?.line).toBe(1)
+
+      const defaultImport = output.find(message => message.id === 5)
+      expect(defaultImport?.result?.uri).toBe(baseUri)
+      expect(defaultImport?.result?.range?.start?.line).toBe(1)
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
 })
+
+function positionOf(source: string, text: string): {
+  line: number
+  character: number
+} {
+  const offset = source.indexOf(text)
+  const lines = source.slice(0, offset).split('\n')
+  return {
+    line: lines.length - 1,
+    character: lines.at(-1)?.length ?? 0,
+  }
+}
 
 interface JsonRpcMessage {
   jsonrpc?: string

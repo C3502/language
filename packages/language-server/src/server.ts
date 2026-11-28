@@ -1,5 +1,6 @@
 import type {
   AnalyzeResult,
+  Declaration,
   OutlineSymbol,
   SourceSpan,
   Diagnostic as TspDiagnostic,
@@ -17,7 +18,10 @@ import type {
   SymbolKind,
   WorkspaceEdit,
 } from 'vscode-languageserver/node'
+import fs from 'node:fs'
+import path from 'node:path'
 import process from 'node:process'
+import url from 'node:url'
 import { TextDocument } from 'vscode-languageserver-textdocument'
 import {
   createConnection,
@@ -48,6 +52,7 @@ export function startServer(): void {
   )
   const documents = new TextDocuments(TextDocument)
   const analyses = new Map<string, AnalyzeResult>()
+  const externalDocuments = new Map<string, OpenDocument>()
 
   process.stderr.write(
     `[tsp-language-server] native backend: ${binding.getBackend()}\n`,
@@ -59,7 +64,7 @@ export function startServer(): void {
         positionEncoding: PositionEncodingKind.UTF16,
         textDocumentSync: {
           openClose: true,
-          change: 1,
+          change: 2,
           save: {
             includeText: true,
           },
@@ -113,16 +118,22 @@ export function startServer(): void {
     if (!word || !declaration) {
       return null
     }
+    const external = declaration.importSource
+      ? followDefinition(document.uri, declaration, new Set())
+      : undefined
+    const target = external
+      ? external.declaration
+      : declaration
     return {
       contents: {
         kind: MarkupKind.Markdown,
-        value: `${declaration.kind} \`${declaration.name}\`\n\n\`\`\`tsp\n${declaration.detail}\n\`\`\``,
+        value: `${target.kind} \`${target.name}\`\n\n\`\`\`tsp\n${target.detail}\n\`\`\``,
       },
-      range: spanRange(document, declaration.span),
+      range: spanRange(document, word.span),
     }
   })
 
-  connection.onDefinition((params): Location | null => {
+  connection.onDefinition((params): Location | Location[] | null => {
     const document = documents.get(params.textDocument.uri)
     const analysis = analyses.get(params.textDocument.uri)
     if (!document || !analysis) {
@@ -135,6 +146,15 @@ export function startServer(): void {
       : undefined
     if (!declaration) {
       return null
+    }
+    const external = declaration.importSource
+      ? followDefinition(document.uri, declaration, new Set())
+      : undefined
+    if (external) {
+      return {
+        uri: external.document.uri,
+        range: spanRange(external.document, external.declaration.span),
+      }
     }
     return {
       uri: document.uri,
@@ -283,6 +303,185 @@ export function startServer(): void {
       ),
     })
   }
+
+  function followDefinition(
+    fromUri: string,
+    declaration: Declaration,
+    seen: Set<string>,
+  ): { document: TextDocument, declaration: Declaration } | undefined {
+    if (!declaration.importSource) {
+      return undefined
+    }
+    const moduleUri = resolveModuleUri(fromUri, declaration.importSource)
+    if (!moduleUri) {
+      return undefined
+    }
+    const importedName = declaration.importKind === 'namespace'
+      ? '*'
+      : declaration.importedName ?? 'default'
+    return followExport(moduleUri, importedName, seen)
+  }
+
+  function followExport(
+    uri: string,
+    name: string,
+    seen: Set<string>,
+  ): { document: TextDocument, declaration: Declaration } | undefined {
+    const key = `${uri}#${name}`
+    if (seen.has(key)) {
+      return undefined
+    }
+    seen.add(key)
+
+    const snapshot = documentForUri(uri)
+    if (!snapshot) {
+      return undefined
+    }
+    const direct = snapshot.analysis.exports.find(binding => binding.name === name)
+    if (direct) {
+      if (direct.declarationIndex !== null) {
+        const declaration
+          = snapshot.analysis.declarations[direct.declarationIndex]
+        if (declaration?.importSource) {
+          return followDefinition(uri, declaration, seen)
+        }
+        if (declaration) {
+          return { document: snapshot.document, declaration }
+        }
+      }
+      if (direct.moduleSource && direct.importedName) {
+        const moduleUri = resolveModuleUri(uri, direct.moduleSource)
+        return moduleUri
+          ? followExport(moduleUri, direct.importedName, seen)
+          : undefined
+      }
+      return {
+        document: snapshot.document,
+        declaration: exportDeclaration(snapshot, direct.span),
+      }
+    }
+
+    if (name === '*') {
+      return {
+        document: snapshot.document,
+        declaration: exportDeclaration(snapshot, { start: 0, end: 0 }),
+      }
+    }
+
+    for (const binding of snapshot.analysis.exports) {
+      if (binding.name !== '*' || !binding.moduleSource) {
+        continue
+      }
+      const moduleUri = resolveModuleUri(uri, binding.moduleSource)
+      if (!moduleUri) {
+        continue
+      }
+      const result = followExport(moduleUri, name, seen)
+      if (result) {
+        return result
+      }
+    }
+    return undefined
+  }
+
+  function documentForUri(uri: string): OpenDocument | undefined {
+    const document = documents.get(uri)
+    const analysis = analyses.get(uri)
+    if (document && analysis) {
+      return { document, analysis }
+    }
+    if (document) {
+      return undefined
+    }
+    const cached = externalDocuments.get(uri)
+    if (cached) {
+      return cached
+    }
+    if (!uri.startsWith('file:')) {
+      return undefined
+    }
+    try {
+      const text = fs.readFileSync(url.fileURLToPath(uri), 'utf8')
+      const result = binding.analyze(text)
+      if (!result.ok) {
+        return undefined
+      }
+      const snapshot = {
+        document: TextDocument.create(uri, 'tsp', 0, text),
+        analysis: result,
+      }
+      externalDocuments.set(uri, snapshot)
+      return snapshot
+    }
+    catch {
+      return undefined
+    }
+  }
+}
+
+interface OpenDocument {
+  document: TextDocument
+  analysis: AnalyzeResult
+}
+
+function exportDeclaration(
+  snapshot: OpenDocument,
+  span: SourceSpan,
+): Declaration {
+  return {
+    name: 'module export',
+    span,
+    fullSpan: span,
+    kind: 'module',
+    lspKind: 2,
+    completionKind: 9,
+    detail: 'module export',
+    scope: { start: 0, end: snapshot.document.getText().length },
+    lexical: true,
+    member: false,
+    container: null,
+    containerSpan: null,
+    typeName: null,
+    importSource: null,
+    importedName: null,
+    importKind: null,
+  }
+}
+
+function resolveModuleUri(fromUri: string, specifier: string): string | undefined {
+  if (
+    !fromUri.startsWith('file:')
+    || !(
+      specifier.startsWith('./')
+      || specifier.startsWith('../')
+      || specifier.startsWith('/')
+    )
+  ) {
+    return undefined
+  }
+  try {
+    const base = new URL(specifier, fromUri)
+    const pathname = url.fileURLToPath(base)
+    const candidates = [
+      pathname,
+      `${pathname}.tsp`,
+      path.join(pathname, 'index.tsp'),
+    ]
+    for (const candidate of candidates) {
+      try {
+        if (fs.statSync(candidate).isFile()) {
+          return url.pathToFileURL(candidate).href
+        }
+      }
+      catch {
+        // Continue with the next extension candidate.
+      }
+    }
+  }
+  catch {
+    return undefined
+  }
+  return undefined
 }
 
 function lspDiagnostic(
@@ -293,7 +492,11 @@ function lspDiagnostic(
     range: spanRange(document, diagnostic.span),
     severity: 1 as const,
     source: 'tsp',
+    code: diagnostic.code,
     message: diagnostic.message,
+    data: {
+      phase: diagnostic.phase,
+    },
   }
 }
 

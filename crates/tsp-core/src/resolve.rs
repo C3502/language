@@ -1,5 +1,6 @@
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
+use crate::span::Span;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +50,25 @@ struct Binding {
     kind: BindingKind,
     initialized: bool,
     scope_id: usize,
+    type_id: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+enum StaticType {
+    Tuple(usize),
+    Class(String),
+}
+
+#[derive(Debug, Clone, Default)]
+struct ClassInfo {
+    readonly_fields: HashSet<String>,
+    base: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ClassContext {
+    name: String,
+    readonly_initialization: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +105,9 @@ struct Resolver {
     diagnostics: Vec<Diagnostic>,
     scopes: Vec<Scope>,
     contexts: Vec<Context>,
+    class_contexts: Vec<ClassContext>,
+    classes: HashMap<String, ClassInfo>,
+    types: Vec<StaticType>,
     next_scope_id: usize,
 }
 
@@ -101,6 +124,9 @@ impl Resolver {
                 break_allowed: false,
                 continue_allowed: false,
             }],
+            class_contexts: Vec::new(),
+            classes: HashMap::new(),
+            types: Vec::new(),
             next_scope_id: 1,
         }
     }
@@ -169,6 +195,7 @@ impl Resolver {
                     kind: BindingKind::Builtin,
                     initialized: true,
                     scope_id,
+                    type_id: None,
                 },
             );
         }
@@ -185,7 +212,11 @@ impl Resolver {
             StatementKind::Import(import) => self.predeclare_import(import),
             StatementKind::Function(function) => self.declare_function(function),
             StatementKind::Class(class) if !class.name.name.is_empty() => {
+                self.register_class(&class.name.name, class.extends.as_ref(), &class.members);
                 self.declare(&class.name, BindingKind::Class, false);
+            }
+            StatementKind::Interface(interface) => {
+                self.register_interface(interface);
             }
             StatementKind::Enum(enum_declaration) => {
                 self.declare(&enum_declaration.name, BindingKind::Enum, false);
@@ -229,6 +260,12 @@ impl Resolver {
         };
         for declaration in &variable.declarations {
             self.declare_binding_pattern(&declaration.pattern, kind, false);
+            if let Some(type_node) = &declaration.type_node {
+                let type_id = self.static_type_for_annotation(type_node);
+                if let Some(identifier) = declaration.pattern.as_identifier() {
+                    self.set_binding_type(&identifier.name, type_id);
+                }
+            }
         }
     }
 
@@ -281,9 +318,159 @@ impl Resolver {
                 kind,
                 initialized,
                 scope_id,
+                type_id: None,
             },
         );
         true
+    }
+
+    fn register_class(
+        &mut self,
+        class_name: &str,
+        extends: Option<&ClassHeritage>,
+        members: &[ClassMember],
+    ) {
+        let mut readonly_fields = HashSet::new();
+        for member in members {
+            match &member.kind {
+                ClassMemberKind::Field(field) if field.modifiers.is_readonly => {
+                    if let Some(name) = member_name_key(&field.name) {
+                        readonly_fields.insert(name);
+                    }
+                }
+                ClassMemberKind::Constructor(constructor) => {
+                    for parameter in &constructor.parameters {
+                        if parameter
+                            .modifiers
+                            .iter()
+                            .any(|modifier| matches!(modifier, ParameterModifier::Readonly))
+                        {
+                            if let Some(identifier) = parameter.pattern.as_identifier() {
+                                readonly_fields.insert(identifier.name.clone());
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let base = extends.and_then(|heritage| match heritage {
+            ClassHeritage::Type(type_node) => type_node_class_name(type_node),
+            ClassHeritage::Expression(expression) => {
+                direct_identifier(expression).map(|identifier| identifier.name.clone())
+            }
+        });
+        self.classes.insert(
+            class_name.to_owned(),
+            ClassInfo {
+                readonly_fields,
+                base,
+            },
+        );
+    }
+
+    fn register_interface(&mut self, interface: &InterfaceDeclaration) {
+        let mut readonly_fields = HashSet::new();
+        for member in &interface.members {
+            match &member.kind {
+                InterfaceMemberKind::Field(field) if field.modifiers.is_readonly => {
+                    if let Some(name) = member_name_key(&field.name) {
+                        readonly_fields.insert(name);
+                    }
+                }
+                InterfaceMemberKind::IndexSignature(signature) if signature.readonly => {
+                    readonly_fields.insert(format!("[{}]", signature.parameter_name.name));
+                }
+                _ => {}
+            }
+        }
+        let base = interface.extends.first().and_then(type_node_class_name);
+        self.classes.insert(
+            interface.name.name.clone(),
+            ClassInfo {
+                readonly_fields,
+                base,
+            },
+        );
+    }
+
+    fn is_readonly_field(&self, class_name: &str, field: &str) -> bool {
+        let mut current = Some(class_name);
+        let mut visited = HashSet::new();
+        while let Some(class_name) = current {
+            if !visited.insert(class_name) {
+                break;
+            }
+            let Some(info) = self.classes.get(class_name) else {
+                break;
+            };
+            if info.readonly_fields.contains(field) {
+                return true;
+            }
+            current = info.base.as_deref();
+        }
+        false
+    }
+
+    fn intern_type(&mut self, static_type: StaticType) -> usize {
+        if let Some(index) = self
+            .types
+            .iter()
+            .position(|candidate| static_type_key(candidate) == static_type_key(&static_type))
+        {
+            return index;
+        }
+        let index = self.types.len();
+        self.types.push(static_type);
+        index
+    }
+
+    fn set_binding_type(&mut self, name: &str, type_id: Option<usize>) {
+        if let Some(binding) = self
+            .scopes
+            .last_mut()
+            .and_then(|scope| scope.values.get_mut(name))
+        {
+            binding.type_id = type_id;
+        }
+    }
+
+    fn binding_static_type(&self, binding: Binding) -> Option<StaticType> {
+        binding
+            .type_id
+            .and_then(|index| self.types.get(index))
+            .cloned()
+    }
+
+    fn static_type_for_annotation(&mut self, type_node: &TypeNode) -> Option<usize> {
+        let static_type = match &type_node.kind {
+            TypeNodeKind::Named { name, .. } => StaticType::Class(name.name.clone()),
+            TypeNodeKind::Parenthesized(inner) => {
+                return self.static_type_for_annotation(inner);
+            }
+            TypeNodeKind::Readonly(inner) => {
+                return self.static_type_for_annotation(inner);
+            }
+            TypeNodeKind::Tuple(elements) if tuple_has_static_length(elements) => {
+                StaticType::Tuple(elements.len())
+            }
+            _ => return None,
+        };
+        Some(self.intern_type(static_type))
+    }
+
+    fn static_type_for_expression(&mut self, expression: &Expression) -> Option<usize> {
+        match &expression.kind {
+            ExpressionKind::Parenthesized(inner) => return self.static_type_for_expression(inner),
+            ExpressionKind::Call { callee, .. } | ExpressionKind::New { callee, .. } => {
+                let identifier = direct_identifier(callee)?;
+                if self.classes.contains_key(&identifier.name) {
+                    return Some(self.intern_type(StaticType::Class(identifier.name.clone())));
+                }
+            }
+            _ => {}
+        }
+        None
     }
 
     fn declare_function(&mut self, function: &FunctionDeclaration) {
@@ -550,6 +737,21 @@ impl Resolver {
         self.contexts.pop();
     }
 
+    fn push_class_context(&mut self, name: &str, readonly_initialization: bool) {
+        self.class_contexts.push(ClassContext {
+            name: name.to_owned(),
+            readonly_initialization,
+        });
+    }
+
+    fn pop_class_context(&mut self) {
+        self.class_contexts.pop();
+    }
+
+    fn class_context(&self) -> Option<&ClassContext> {
+        self.class_contexts.last()
+    }
+
     fn resolve_statement(&mut self, statement: &Statement, is_module_scope: bool) {
         match &statement.kind {
             StatementKind::Import(import) => {
@@ -739,9 +941,6 @@ impl Resolver {
                     ));
                 }
             }
-            StatementKind::Throw(throw_statement) => {
-                self.resolve_expression(&throw_statement.argument);
-            }
             StatementKind::Try(try_statement) => self.resolve_try(try_statement),
             StatementKind::Using(using_statement) => {
                 if using_statement.is_await && !self.context().await_allowed {
@@ -753,6 +952,10 @@ impl Resolver {
                 for declaration in &using_statement.declarations {
                     if !self.current_scope_contains(&declaration.name.name) {
                         self.declare(&declaration.name, BindingKind::Const, false);
+                    }
+                    if let Some(type_node) = &declaration.type_node {
+                        let type_id = self.static_type_for_annotation(type_node);
+                        self.set_binding_type(&declaration.name.name, type_id);
                     }
                 }
                 for declaration in &using_statement.declarations {
@@ -790,6 +993,10 @@ impl Resolver {
         }
 
         for declaration in &variable.declarations {
+            let declared_type = match &declaration.type_node {
+                Some(type_node) => self.static_type_for_annotation(type_node),
+                None => None,
+            };
             if let Some(initializer) = &declaration.initializer {
                 self.resolve_expression(initializer);
             } else {
@@ -808,6 +1015,17 @@ impl Resolver {
             }
 
             self.initialize_binding_pattern(&declaration.pattern);
+            if let Some(identifier) = declaration.pattern.as_identifier() {
+                let inferred_type = if declaration.type_node.is_none() {
+                    declaration
+                        .initializer
+                        .as_ref()
+                        .and_then(|initializer| self.static_type_for_expression(initializer))
+                } else {
+                    None
+                };
+                self.set_binding_type(&identifier.name, declared_type.or(inferred_type));
+            }
             self.resolve_binding_pattern_defaults(&declaration.pattern);
         }
     }
@@ -823,6 +1041,12 @@ impl Resolver {
                     self.ensure_binding_pattern_declared(&declaration.pattern, kind);
                 }
                 for declaration in &variable.declarations {
+                    if let Some(type_node) = &declaration.type_node {
+                        let type_id = self.static_type_for_annotation(type_node);
+                        if let Some(identifier) = declaration.pattern.as_identifier() {
+                            self.set_binding_type(&identifier.name, type_id);
+                        }
+                    }
                     if let Some(initializer) = &declaration.initializer {
                         self.diagnostics.push(Diagnostic::error(
                             declaration.span,
@@ -834,17 +1058,8 @@ impl Resolver {
                 }
             }
             ForEachBinding::Expression(expression) => {
+                self.check_assignment_target(expression);
                 self.resolve_expression(expression);
-                if let ExpressionKind::Identifier(identifier) = &expression.kind {
-                    if let Some(binding) = self.lookup(&identifier.name) {
-                        if !binding.kind.is_assignable() {
-                            self.diagnostics.push(Diagnostic::error(
-                                identifier.span,
-                                format!("cannot assign to `{}`", identifier.name),
-                            ));
-                        }
-                    }
-                }
             }
         }
     }
@@ -877,6 +1092,10 @@ impl Resolver {
                     self.declare_catch_pattern(pattern);
                 } else if !parameter.name.name.is_empty() {
                     self.declare(&parameter.name, BindingKind::Const, true);
+                }
+                if let Some(type_node) = &parameter.type_node {
+                    let type_id = self.static_type_for_annotation(type_node);
+                    self.set_binding_type(&parameter.name.name, type_id);
                 }
                 if let Some(guard) = &parameter.guard {
                     self.resolve_expression(guard);
@@ -1016,6 +1235,12 @@ impl Resolver {
             optional_seen |= parameter.optional;
 
             self.declare_binding_pattern(&parameter.pattern, BindingKind::Parameter, true);
+            if let Some(type_node) = &parameter.type_node {
+                let type_id = self.static_type_for_annotation(type_node);
+                if let Some(identifier) = parameter.pattern.as_identifier() {
+                    self.set_binding_type(&identifier.name, type_id);
+                }
+            }
             if let Some(default_value) = &parameter.default_value {
                 self.resolve_expression(default_value);
             }
@@ -1024,6 +1249,7 @@ impl Resolver {
     }
 
     fn resolve_class(&mut self, class: &ClassDeclaration) {
+        self.register_class(&class.name.name, class.extends.as_ref(), &class.members);
         self.push_scope();
         self.declare_type_parameters(&class.type_parameters);
         self.resolve_class_members(&class.name.name, &class.members);
@@ -1034,6 +1260,7 @@ impl Resolver {
         self.push_scope();
         if let Some(name) = &class.name {
             self.declare(name, BindingKind::Class, true);
+            self.register_class(&name.name, class.extends.as_ref(), &class.members);
         }
         self.declare_type_parameters(&class.type_parameters);
         let class_name = class
@@ -1055,6 +1282,7 @@ impl Resolver {
                     let Some(initializer) = &field.initializer else {
                         continue;
                     };
+                    self.push_class_context(class_name, !field.modifiers.is_static);
                     self.push_context(Context {
                         returns_allowed: false,
                         await_allowed: false,
@@ -1065,6 +1293,7 @@ impl Resolver {
                     });
                     self.resolve_expression(initializer);
                     self.pop_context();
+                    self.pop_class_context();
                 }
                 ClassMemberKind::Method(method) => {
                     if let Some(name) = member_name_key(&method.name) {
@@ -1083,6 +1312,7 @@ impl Resolver {
                             signatures.push(signature);
                         }
                     }
+                    self.push_class_context(class_name, false);
                     self.resolve_callable(
                         &method.type_parameters,
                         &method.parameters,
@@ -1090,9 +1320,11 @@ impl Resolver {
                         true,
                         method.is_async,
                     );
+                    self.pop_class_context();
                 }
                 ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
                     if let Some(body) = &accessor.body {
+                        self.push_class_context(class_name, false);
                         self.resolve_callable(
                             &[],
                             &accessor.parameters,
@@ -1100,6 +1332,7 @@ impl Resolver {
                             true,
                             accessor.is_async,
                         );
+                        self.pop_class_context();
                     }
                 }
                 ClassMemberKind::Constructor(constructor) => {
@@ -1120,6 +1353,7 @@ impl Resolver {
                     } else {
                         constructor_signatures.push(signature);
                     }
+                    self.push_class_context(class_name, true);
                     self.resolve_callable(
                         &constructor.type_parameters,
                         &constructor.parameters,
@@ -1127,8 +1361,10 @@ impl Resolver {
                         true,
                         false,
                     );
+                    self.pop_class_context();
                 }
                 ClassMemberKind::StaticBlock(block) => {
+                    self.push_class_context(class_name, false);
                     self.push_context(Context {
                         returns_allowed: false,
                         await_allowed: false,
@@ -1139,6 +1375,7 @@ impl Resolver {
                     });
                     self.resolve_block(&block.body);
                     self.pop_context();
+                    self.pop_class_context();
                 }
                 ClassMemberKind::IndexSignature(_) => {}
             }
@@ -1183,6 +1420,107 @@ impl Resolver {
         self.pop_context();
     }
 
+    fn check_assignment_target(&mut self, target: &Expression) {
+        match &target.kind {
+            ExpressionKind::Identifier(identifier) => {
+                if let Some(binding) = self.lookup(&identifier.name) {
+                    if !binding.kind.is_assignable() {
+                        self.diagnostics.push(Diagnostic::error(
+                            identifier.span,
+                            format!("cannot assign to `{}`", identifier.name),
+                        ));
+                    }
+                }
+            }
+            ExpressionKind::Member {
+                object, property, ..
+            } => self.check_readonly_member_assignment(object, property),
+            ExpressionKind::Index { object, index, .. } => {
+                if let ExpressionKind::StringLiteral(property) = &index.kind {
+                    self.check_readonly_member_assignment_by_name(
+                        object,
+                        &property.value,
+                        index.span,
+                    );
+                }
+            }
+            ExpressionKind::Parenthesized(inner) => self.check_assignment_target(inner),
+            _ => {}
+        }
+    }
+
+    fn check_readonly_member_assignment(&mut self, object: &Expression, property: &Identifier) {
+        self.check_readonly_member_assignment_by_name(object, &property.name, property.span);
+    }
+
+    fn check_readonly_member_assignment_by_name(
+        &mut self,
+        object: &Expression,
+        property: &str,
+        span: Span,
+    ) {
+        let class_name = match &object.kind {
+            ExpressionKind::This => {
+                let Some(context) = self.class_context() else {
+                    return;
+                };
+                if context.readonly_initialization {
+                    return;
+                }
+                context.name.clone()
+            }
+            ExpressionKind::Identifier(identifier) => {
+                let Some(binding) = self.lookup(&identifier.name) else {
+                    return;
+                };
+                let Some(StaticType::Class(class_name)) = self.binding_static_type(binding) else {
+                    return;
+                };
+                class_name
+            }
+            ExpressionKind::Parenthesized(inner) => {
+                return self.check_readonly_member_assignment_by_name(inner, property, span);
+            }
+            _ => return,
+        };
+
+        if self.is_readonly_field(&class_name, property) {
+            self.diagnostics.push(Diagnostic::error_with_code(
+                span,
+                "readonly-assignment",
+                format!(
+                    "cannot assign to readonly field `{}.{}` outside its initializer or constructor",
+                    class_name, property
+                ),
+            ));
+        }
+    }
+
+    fn check_static_tuple_index(&mut self, object: &Expression, index: &Expression) {
+        let ExpressionKind::Identifier(identifier) = &object.kind else {
+            return;
+        };
+        let Some(binding) = self.lookup(&identifier.name) else {
+            return;
+        };
+        let Some(StaticType::Tuple(length)) = self.binding_static_type(binding) else {
+            return;
+        };
+        let Some(index_value) = static_tuple_index(index) else {
+            return;
+        };
+        if index_value < 0 || index_value as usize >= length {
+            self.diagnostics.push(Diagnostic::error_with_code(
+                index.span,
+                "tuple-index-out-of-bounds",
+                format!(
+                    "tuple index {index_value} is out of bounds; `{}` has {length} element(s)",
+                    identifier.name
+                ),
+            ));
+        }
+    }
+
     fn resolve_expression(&mut self, expression: &Expression) {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => self.resolve_identifier(identifier),
@@ -1207,6 +1545,7 @@ impl Resolver {
                 index,
                 optional: _,
             } => {
+                self.check_static_tuple_index(object, index);
                 self.resolve_expression(object);
                 if let ExpressionKind::StringLiteral(property) = &index.kind {
                     if property.value == "prototype" || property.value == "__proto__" {
@@ -1254,16 +1593,7 @@ impl Resolver {
             ExpressionKind::Parenthesized(inner) => self.resolve_expression(inner),
             ExpressionKind::Unary { operand, .. } => self.resolve_expression(operand),
             ExpressionKind::Update { operand, .. } => {
-                if let ExpressionKind::Identifier(identifier) = &operand.kind {
-                    if let Some(binding) = self.lookup(&identifier.name) {
-                        if !binding.kind.is_assignable() {
-                            self.diagnostics.push(Diagnostic::error(
-                                identifier.span,
-                                format!("cannot assign to `{}`", identifier.name),
-                            ));
-                        }
-                    }
-                }
+                self.check_assignment_target(operand);
                 self.resolve_expression(operand);
             }
             ExpressionKind::Binary { left, right, .. } => {
@@ -1290,17 +1620,8 @@ impl Resolver {
                 operator: _,
                 value,
             } => {
+                self.check_assignment_target(target);
                 self.resolve_expression(target);
-                if let ExpressionKind::Identifier(identifier) = &target.kind {
-                    if let Some(binding) = self.lookup(&identifier.name) {
-                        if !binding.kind.is_assignable() {
-                            self.diagnostics.push(Diagnostic::error(
-                                identifier.span,
-                                format!("cannot assign to `{}`", identifier.name),
-                            ));
-                        }
-                    }
-                }
                 self.resolve_expression(value);
             }
             ExpressionKind::New {
@@ -1346,7 +1667,6 @@ impl Resolver {
             ExpressionKind::Class(class) => self.resolve_class_expression(class),
             ExpressionKind::Import(import) => self.resolve_expression(&import.argument),
             ExpressionKind::As { expression, .. } => self.resolve_expression(expression),
-            ExpressionKind::NonNull(inner) => self.resolve_expression(inner),
             ExpressionKind::Match(match_expression) => {
                 self.resolve_expression(&match_expression.subject);
                 for arm in &match_expression.arms {
@@ -1468,6 +1788,54 @@ fn import_bindings(import: &ImportDeclaration) -> Vec<&Identifier> {
         bindings.push(local);
     }
     bindings
+}
+
+fn static_type_key(static_type: &StaticType) -> String {
+    match static_type {
+        StaticType::Tuple(length) => format!("tuple:{length}"),
+        StaticType::Class(name) => format!("class:{name}"),
+    }
+}
+
+fn tuple_has_static_length(elements: &[TypeNode]) -> bool {
+    elements.iter().all(|element| {
+        !matches!(
+            element.kind,
+            TypeNodeKind::Rest(_)
+                | TypeNodeKind::Optional(_)
+                | TypeNodeKind::NamedTupleElement { optional: true, .. }
+        )
+    })
+}
+
+fn type_node_class_name(type_node: &TypeNode) -> Option<String> {
+    match &type_node.kind {
+        TypeNodeKind::Named { name, .. } => Some(name.name.clone()),
+        TypeNodeKind::Parenthesized(inner) => type_node_class_name(inner),
+        _ => None,
+    }
+}
+
+fn static_tuple_index(expression: &Expression) -> Option<i128> {
+    match &expression.kind {
+        ExpressionKind::NumberLiteral(text) => {
+            let normalized = text.replace('_', "");
+            if normalized.contains(['.', 'e', 'E']) {
+                return None;
+            }
+            normalized.parse().ok()
+        }
+        ExpressionKind::Unary {
+            operator: UnaryOperator::Negate,
+            operand,
+        } => static_tuple_index(operand).map(|index| -index),
+        ExpressionKind::Unary {
+            operator: UnaryOperator::Positive,
+            operand,
+        } => static_tuple_index(operand),
+        ExpressionKind::Parenthesized(inner) => static_tuple_index(inner),
+        _ => None,
+    }
 }
 
 fn interface_has_construct_signature(interface: &InterfaceDeclaration) -> bool {

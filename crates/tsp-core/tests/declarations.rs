@@ -58,8 +58,8 @@ abstract class Base {
 fn parses_function_and_class_annotations() {
     let source_file = parse_ok(
         r#"
-@Throws(ParseError)
-@Throws(IOError, ParseError)
+@Trace
+@Cache("parse")
 function parse(@Inject source: String): Number {
   return Number(source)
 }
@@ -96,18 +96,14 @@ class User {
 }
 
 #[test]
-fn parses_macros_and_operator_annotations() {
+fn parses_macros_and_plain_operator_interfaces() {
     let source_file = parse_ok(
         r#"
-@Fixity
 export interface Additive {
   associativity: "left"
 }
 
-@OperatorPosition("infix")
-@OperatorFixity(Multiplicative)
 export interface Multiplication<Operand = this, Output = this> {
-  @Operator("*")
   multiply(operand: Operand): Output
 }
 
@@ -119,7 +115,7 @@ export macro Serializable(declaration: ClassDeclaration): ClassDeclaration {
 
     assert_eq!(source_file.statements.len(), 3);
     let StatementKind::Export(export) = &source_file.statements[1].kind else {
-        panic!("expected an exported operator interface");
+        panic!("expected an exported interface");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
         panic!("expected an exported declaration");
@@ -127,8 +123,8 @@ export macro Serializable(declaration: ClassDeclaration): ClassDeclaration {
     let StatementKind::Interface(interface) = &declaration.kind else {
         panic!("expected an interface");
     };
-    assert_eq!(interface.annotations.len(), 2);
-    assert_eq!(interface.members[0].annotations.len(), 1);
+    assert!(interface.annotations.is_empty());
+    assert_eq!(interface.members.len(), 1);
 
     let StatementKind::Export(export) = &source_file.statements[2].kind else {
         panic!("expected an exported macro");

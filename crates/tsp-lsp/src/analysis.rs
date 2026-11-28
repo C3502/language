@@ -98,6 +98,36 @@ pub struct Declaration {
     pub container: Option<String>,
     pub container_span: Option<Span>,
     pub type_name: Option<String>,
+    pub import_source: Option<String>,
+    pub imported_name: Option<String>,
+    pub import_kind: Option<ImportKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImportKind {
+    Default,
+    Named,
+    Namespace,
+}
+
+impl ImportKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Named => "named",
+            Self::Namespace => "namespace",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ExportBinding {
+    pub name: String,
+    pub span: Span,
+    pub declaration_index: Option<usize>,
+    pub module_source: Option<String>,
+    pub imported_name: Option<String>,
+    pub is_type_only: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -128,6 +158,7 @@ pub struct Completion {
 #[derive(Debug, Clone, Default)]
 pub struct Analysis {
     pub declarations: Vec<Declaration>,
+    pub exports: Vec<ExportBinding>,
     pub outline: Vec<OutlineSymbol>,
 }
 
@@ -138,8 +169,10 @@ impl Analysis {
             declarations: Vec::new(),
         };
         builder.visit_statements(&source_file.statements, source_file.span, None);
+        let exports = build_exports(&source_file.statements, &builder.declarations);
         Self {
             declarations: builder.declarations,
+            exports,
             outline: build_outline(source, &source_file.statements),
         }
     }
@@ -782,9 +815,6 @@ impl<'source> IndexBuilder<'source> {
                 self.visit_expression(&for_of_statement.expression, scope);
                 self.visit_statement(&for_of_statement.body, scope, namespace);
             }
-            StatementKind::Throw(throw_statement) => {
-                self.visit_expression(&throw_statement.argument, scope);
-            }
             StatementKind::Try(try_statement) => {
                 self.visit_statements(
                     &try_statement.body.statements,
@@ -827,7 +857,7 @@ impl<'source> IndexBuilder<'source> {
 
     fn visit_import(&mut self, import: &ImportDeclaration, scope: Span) {
         let detail = format!("import from {:?}", import.source.value);
-        for identifier in import_bindings(import) {
+        if let Some(identifier) = &import.default_import {
             self.push(
                 identifier,
                 import.span,
@@ -840,6 +870,70 @@ impl<'source> IndexBuilder<'source> {
                 None,
                 None,
             );
+            if let Some(declaration) = self
+                .declarations
+                .iter_mut()
+                .find(|declaration| declaration.span == identifier.span)
+            {
+                declaration.import_source = Some(import.source.value.clone());
+                declaration.imported_name = Some("default".to_owned());
+                declaration.import_kind = Some(ImportKind::Default);
+            }
+        }
+        if let Some(identifier) = &import.namespace_import {
+            self.push(
+                identifier,
+                import.span,
+                SymbolKind::Module,
+                detail.clone(),
+                scope,
+                true,
+                false,
+                None,
+                None,
+                None,
+            );
+            if let Some(declaration) = self
+                .declarations
+                .iter_mut()
+                .find(|declaration| declaration.span == identifier.span)
+            {
+                declaration.import_source = Some(import.source.value.clone());
+                declaration.imported_name = Some("*".to_owned());
+                declaration.import_kind = Some(ImportKind::Namespace);
+            }
+        }
+        for specifier in &import.named_imports {
+            let local = specifier
+                .local
+                .as_ref()
+                .or_else(|| specifier.imported.as_identifier())
+                .expect("string import names require an explicit local binding");
+            self.push(
+                local,
+                import.span,
+                SymbolKind::Module,
+                format!(
+                    "{} imported from {:?}",
+                    module_export_name_text(&specifier.imported),
+                    import.source.value
+                ),
+                scope,
+                true,
+                false,
+                None,
+                None,
+                None,
+            );
+            if let Some(declaration) = self
+                .declarations
+                .iter_mut()
+                .find(|declaration| declaration.span == local.span)
+            {
+                declaration.import_source = Some(import.source.value.clone());
+                declaration.imported_name = Some(module_export_name_text(&specifier.imported));
+                declaration.import_kind = Some(ImportKind::Named);
+            }
         }
     }
 
@@ -1109,6 +1203,9 @@ impl<'source> IndexBuilder<'source> {
                         container: Some(class_name.to_owned()),
                         container_span: Some(class_span),
                         type_name: None,
+                        import_source: None,
+                        imported_name: None,
+                        import_kind: None,
                     });
                     self.visit_type_parameters(&constructor.type_parameters, constructor.span);
                     self.visit_parameters(
@@ -1140,6 +1237,9 @@ impl<'source> IndexBuilder<'source> {
                         container: Some(class_name.to_owned()),
                         container_span: Some(class_span),
                         type_name: type_name(Some(&signature.type_node)),
+                        import_source: None,
+                        imported_name: None,
+                        import_kind: None,
                     });
                 }
                 ClassMemberKind::StaticBlock(block) => {
@@ -1210,6 +1310,9 @@ impl<'source> IndexBuilder<'source> {
                         container: Some(interface_name.to_owned()),
                         container_span: Some(interface_span),
                         type_name: type_name(Some(&signature.type_node)),
+                        import_source: None,
+                        imported_name: None,
+                        import_kind: None,
                     });
                 }
                 InterfaceMemberKind::CallSignature(signature)
@@ -1230,6 +1333,9 @@ impl<'source> IndexBuilder<'source> {
                         container: Some(interface_name.to_owned()),
                         container_span: Some(interface_span),
                         type_name: None,
+                        import_source: None,
+                        imported_name: None,
+                        import_kind: None,
                     });
                     self.visit_type_parameters(&signature.type_parameters, member.span);
                     self.visit_parameters(
@@ -1464,8 +1570,7 @@ impl<'source> IndexBuilder<'source> {
             ExpressionKind::Parenthesized(inner)
             | ExpressionKind::Unary { operand: inner, .. }
             | ExpressionKind::Update { operand: inner, .. }
-            | ExpressionKind::Await(inner)
-            | ExpressionKind::NonNull(inner) => self.visit_expression(inner, scope),
+            | ExpressionKind::Await(inner) => self.visit_expression(inner, scope),
             ExpressionKind::Binary { left, right, .. } => {
                 self.visit_expression(left, scope);
                 self.visit_expression(right, scope);
@@ -1738,6 +1843,9 @@ impl<'source> IndexBuilder<'source> {
             container: Some(container.to_owned()),
             container_span: Some(container_span),
             type_name,
+            import_source: None,
+            imported_name: None,
+            import_kind: None,
         });
     }
 
@@ -1765,6 +1873,9 @@ impl<'source> IndexBuilder<'source> {
             container: None,
             container_span: Some(container_span),
             type_name,
+            import_source: None,
+            imported_name: None,
+            import_kind: None,
         });
     }
 
@@ -1797,6 +1908,9 @@ impl<'source> IndexBuilder<'source> {
             container,
             container_span,
             type_name,
+            import_source: None,
+            imported_name: None,
+            import_kind: None,
         });
     }
 
@@ -1916,6 +2030,174 @@ fn member_name_text_opt(name: &MemberName) -> Option<String> {
         MemberName::String(string) => Some(string.value.clone()),
         MemberName::Number { text, .. } => Some(text.clone()),
         MemberName::Computed(_) => None,
+    }
+}
+
+fn build_exports(statements: &[Statement], declarations: &[Declaration]) -> Vec<ExportBinding> {
+    let mut exports = Vec::new();
+    for statement in statements {
+        let StatementKind::Export(export) = &statement.kind else {
+            continue;
+        };
+        match &export.kind {
+            ExportKind::Declaration(declaration) => {
+                for identifier in declaration_bindings(declaration) {
+                    exports.push(local_export(identifier, declarations, false));
+                }
+            }
+            ExportKind::DefaultDeclaration(declaration) => {
+                let identifier = declaration_bindings(declaration).into_iter().next();
+                exports.push(ExportBinding {
+                    name: "default".to_owned(),
+                    span: identifier
+                        .map(|identifier| identifier.span)
+                        .unwrap_or(export.span),
+                    declaration_index: identifier
+                        .and_then(|identifier| find_declaration(identifier, declarations)),
+                    module_source: None,
+                    imported_name: None,
+                    is_type_only: false,
+                });
+            }
+            ExportKind::DefaultExpression(_) => exports.push(ExportBinding {
+                name: "default".to_owned(),
+                span: export.span,
+                declaration_index: None,
+                module_source: None,
+                imported_name: None,
+                is_type_only: false,
+            }),
+            ExportKind::Named {
+                is_type_only,
+                specifiers,
+                source,
+            } => {
+                for specifier in specifiers {
+                    let local = module_export_name_text(&specifier.local);
+                    let exported = specifier
+                        .exported
+                        .as_ref()
+                        .map(module_export_name_text)
+                        .unwrap_or_else(|| local.clone());
+                    let declaration_index = specifier
+                        .local
+                        .as_identifier()
+                        .and_then(|identifier| find_declaration(identifier, declarations));
+                    exports.push(ExportBinding {
+                        name: exported,
+                        span: specifier
+                            .exported
+                            .as_ref()
+                            .map(ModuleExportName::span)
+                            .unwrap_or_else(|| specifier.local.span()),
+                        declaration_index,
+                        module_source: source.as_ref().map(|source| source.value.clone()),
+                        imported_name: source.as_ref().map(|_| local).filter(|name| name != "*"),
+                        is_type_only: *is_type_only || specifier.is_type_only,
+                    });
+                }
+            }
+            ExportKind::All {
+                is_type_only,
+                namespace,
+                source,
+            } => {
+                let (name, span, imported_name) = match namespace {
+                    Some(namespace) => (module_export_name_text(namespace), namespace.span(), None),
+                    None => ("*".to_owned(), export.span, None),
+                };
+                exports.push(ExportBinding {
+                    name,
+                    span,
+                    declaration_index: None,
+                    module_source: Some(source.value.clone()),
+                    imported_name,
+                    is_type_only: *is_type_only,
+                });
+            }
+        }
+    }
+    exports
+}
+
+fn local_export(
+    identifier: &Identifier,
+    declarations: &[Declaration],
+    is_type_only: bool,
+) -> ExportBinding {
+    ExportBinding {
+        name: identifier.name.clone(),
+        span: identifier.span,
+        declaration_index: find_declaration(identifier, declarations),
+        module_source: None,
+        imported_name: None,
+        is_type_only,
+    }
+}
+
+fn find_declaration(identifier: &Identifier, declarations: &[Declaration]) -> Option<usize> {
+    declarations
+        .iter()
+        .position(|declaration| {
+            declaration.lexical
+                && declaration.name == identifier.name
+                && declaration.span == identifier.span
+        })
+        .or_else(|| {
+            declarations.iter().position(|declaration| {
+                declaration.lexical
+                    && declaration.name == identifier.name
+                    && declaration.span.contains(identifier.span.start)
+            })
+        })
+}
+
+fn declaration_bindings(statement: &Statement) -> Vec<&Identifier> {
+    match &statement.kind {
+        StatementKind::Function(declaration) => vec![&declaration.name],
+        StatementKind::Class(declaration) => vec![&declaration.name],
+        StatementKind::Interface(declaration) => vec![&declaration.name],
+        StatementKind::Enum(declaration) => vec![&declaration.name],
+        StatementKind::Namespace(declaration) => {
+            declaration.name.segments.first().into_iter().collect()
+        }
+        StatementKind::Annotation(declaration) => vec![&declaration.name],
+        StatementKind::Macro(declaration) => vec![&declaration.name],
+        StatementKind::Variable(declaration) => declaration
+            .declarations
+            .iter()
+            .flat_map(|declaration| binding_pattern_identifiers(&declaration.pattern))
+            .collect(),
+        StatementKind::Using(declaration) => declaration
+            .declarations
+            .iter()
+            .map(|binding| &binding.name)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn binding_pattern_identifiers(pattern: &BindingPattern) -> Vec<&Identifier> {
+    match pattern {
+        BindingPattern::Identifier(identifier) => vec![identifier],
+        BindingPattern::Array(array) => array
+            .elements
+            .iter()
+            .flat_map(|element| match element {
+                ArrayBindingElement::Binding { pattern, .. } => {
+                    binding_pattern_identifiers(pattern)
+                }
+                ArrayBindingElement::Rest(rest) => binding_pattern_identifiers(&rest.pattern),
+                ArrayBindingElement::Hole(_) => Vec::new(),
+            })
+            .collect(),
+    }
+}
+
+fn module_export_name_text(name: &ModuleExportName) -> String {
+    match name {
+        ModuleExportName::Identifier(identifier) => identifier.name.clone(),
+        ModuleExportName::String(string) => string.value.clone(),
     }
 }
 
@@ -2093,7 +2375,6 @@ fn outline_statement(source: &str, statement: &Statement, output: &mut Vec<Outli
         | StatementKind::ForOf(_)
         | StatementKind::Break(_)
         | StatementKind::Continue(_)
-        | StatementKind::Throw(_)
         | StatementKind::Try(_)
         | StatementKind::Expression(_)
         | StatementKind::Empty => {}
@@ -2293,4 +2574,77 @@ fn signature_until(source: &str, start: Span, body: Span) -> String {
         .trim()
         .trim_end_matches(['{', ';', ' ', '\r', '\n'])
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Analysis, ImportKind};
+    use tsp::parse;
+
+    #[test]
+    fn indexes_imports_and_exports() {
+        let source = r#"
+import Default, { answer as value, type Shape } from "./models"
+import * as Models from "./models"
+
+export const local = value
+export { value as renamed } from "./models"
+export * from "./other"
+export * as Other from "./other"
+export default function create(): Number {
+  return local
+}
+"#;
+        let source_file = parse(source).expect("source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        let default_import = analysis
+            .declarations
+            .iter()
+            .find(|declaration| declaration.name == "Default")
+            .expect("default import");
+        assert_eq!(default_import.import_source.as_deref(), Some("./models"));
+        assert_eq!(default_import.imported_name.as_deref(), Some("default"));
+        assert_eq!(default_import.import_kind, Some(ImportKind::Default));
+
+        let named_import = analysis
+            .declarations
+            .iter()
+            .find(|declaration| declaration.name == "value")
+            .expect("named import");
+        assert_eq!(named_import.imported_name.as_deref(), Some("answer"));
+        assert_eq!(named_import.import_kind, Some(ImportKind::Named));
+
+        let namespace_import = analysis
+            .declarations
+            .iter()
+            .find(|declaration| declaration.name == "Models")
+            .expect("namespace import");
+        assert_eq!(namespace_import.imported_name.as_deref(), Some("*"));
+        assert_eq!(namespace_import.import_kind, Some(ImportKind::Namespace));
+
+        assert!(analysis
+            .exports
+            .iter()
+            .any(|binding| binding.name == "local" && binding.declaration_index.is_some()));
+        assert!(analysis.exports.iter().any(|binding| {
+            binding.name == "renamed"
+                && binding.module_source.as_deref() == Some("./models")
+                && binding.imported_name.as_deref() == Some("value")
+        }));
+        assert!(analysis
+            .exports
+            .iter()
+            .any(|binding| binding.name == "*"
+                && binding.module_source.as_deref() == Some("./other")));
+        assert!(analysis
+            .exports
+            .iter()
+            .any(|binding| binding.name == "Other"
+                && binding.module_source.as_deref() == Some("./other")));
+        assert!(analysis
+            .exports
+            .iter()
+            .any(|binding| binding.name == "default"));
+    }
 }

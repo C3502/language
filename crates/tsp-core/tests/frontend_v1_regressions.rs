@@ -98,43 +98,16 @@ const Second = class extends new Factory() {}
 }
 
 #[test]
-fn parses_non_null_assertions_and_rejects_non_assignable_targets() {
-    let source_file = parse_ok(
-        r#"
-const maybe: Box<Number> = value
-const field = maybe!.field
-const bare = maybe!
-maybe!.run()
-"#,
-    );
-
-    let StatementKind::Variable(field) = &source_file.statements[1].kind else {
-        panic!("expected a member binding");
-    };
-    assert!(matches!(
-        field.declarations[0]
-            .initializer
-            .as_ref()
-            .map(|expression| &expression.kind),
-        Some(ExpressionKind::Member {
-            object,
-            ..
-        }) if matches!(object.kind, ExpressionKind::NonNull(_))
-    ));
-
-    let StatementKind::Variable(bare) = &source_file.statements[2].kind else {
-        panic!("expected a non-null binding");
-    };
-    assert!(matches!(
-        bare.declarations[0]
-            .initializer
-            .as_ref()
-            .map(|expression| &expression.kind),
-        Some(ExpressionKind::NonNull(_))
-    ));
-
-    parse_error_contains("const value = maybe!++", "invalid update target");
-    parse_error_contains("maybe! = 1", "invalid assignment target");
+fn rejects_removed_non_null_assertions() {
+    for source in [
+        "const field = maybe!.field",
+        "const bare = maybe!",
+        "maybe!.run()",
+        "const value = maybe!++",
+        "maybe! = 1",
+    ] {
+        parse_error_contains(source, "postfix non-null assertions are removed");
+    }
 }
 
 #[test]
@@ -383,23 +356,9 @@ const third = left ?? (middle || right)
 }
 
 #[test]
-fn validates_operator_annotations_and_macro_phase_annotations() {
+fn validates_macro_phase_and_rejects_removed_operator_annotations() {
     parse_ok(
         r#"
-@Fixity
-interface Additive {
-  associativity: "left"
-}
-
-@OperatorPosition("infix")
-@OperatorFixity(Additive)
-interface Addition<Operand = this, Output = this> {
-  @Operator("+")
-  @OperatorReceiver(Left)
-  @OperatorEvaluation("deferred")
-  add(operand: Operand): Output
-}
-
 @MacroPhase(MacroPhase.Syntax)
 macro Syntax(declaration: ClassDeclaration): ClassDeclaration {
   return declaration
@@ -416,6 +375,9 @@ macro Typed(declaration: ClassDeclaration): ClassDeclaration {
         "@Fixity class C {}",
         "@Operator(\"+\") class C { run(): void {} }",
         "@OperatorPosition(\"infix\") class C {}",
+        "@OperatorFixity(Additive) interface Addition {}",
+        "@OperatorReceiver(Left) interface Addition { add(value: Number): Number }",
+        "@OperatorEvaluation(\"deferred\") interface Addition { add(value: Number): Number }",
         "@MacroPhase(MacroPhase.Syntax) class C {}",
         "@MacroPhase(MacroPhase.Unknown) macro M(declaration: ClassDeclaration): ClassDeclaration { return declaration }",
         "@MacroPhase(\"syntax\") macro M(declaration: ClassDeclaration): ClassDeclaration { return declaration }",

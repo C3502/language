@@ -4,7 +4,7 @@ use crate::text::LineIndex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use tsp::{parse, resolve, Diagnostic, Span};
+use tsp::{parse, resolve, CheckPhase, Diagnostic, Span};
 use unicode_ident::{is_xid_continue, is_xid_start};
 
 pub struct Server {
@@ -146,13 +146,9 @@ impl Server {
         let Some(changes) = params.get("contentChanges").and_then(Value::as_array) else {
             return Vec::new();
         };
-        let Some(text) = changes
-            .iter()
-            .rev()
-            .find_map(|change| change.get("text").and_then(Value::as_str))
-        else {
+        if changes.is_empty() {
             return Vec::new();
-        };
+        }
 
         if let Some(version) = params
             .pointer("/textDocument/version")
@@ -160,7 +156,24 @@ impl Server {
         {
             document.version = version;
         }
-        document.text = text.to_owned();
+        for change in changes {
+            let Some(text) = change.get("text").and_then(Value::as_str) else {
+                continue;
+            };
+            if let Some(range) = change.get("range") {
+                let Some(start) = range_offset(document, range.get("start")) else {
+                    continue;
+                };
+                let Some(end) = range_offset(document, range.get("end")) else {
+                    continue;
+                };
+                if start <= end && end <= document.text.len() {
+                    document.text.replace_range(start..end, text);
+                }
+            } else {
+                document.text = text.to_owned();
+            }
+        }
         document.reparse();
         vec![document.publish_diagnostics()]
     }
@@ -413,7 +426,7 @@ struct Document {
     text: String,
     line_index: LineIndex,
     analysis: Option<Analysis>,
-    diagnostics: Vec<Diagnostic>,
+    diagnostics: Vec<(Diagnostic, CheckPhase)>,
 }
 
 impl Document {
@@ -435,11 +448,18 @@ impl Document {
         self.line_index = LineIndex::new(&self.text);
         match parse(&self.text) {
             Ok(source_file) => {
-                self.diagnostics = resolve(&source_file).diagnostics;
+                self.diagnostics = resolve(&source_file)
+                    .diagnostics
+                    .into_iter()
+                    .map(|diagnostic| (diagnostic, CheckPhase::Resolve))
+                    .collect();
                 self.analysis = Some(Analysis::new(&self.text, &source_file));
             }
             Err(diagnostics) => {
-                self.diagnostics = diagnostics;
+                self.diagnostics = diagnostics
+                    .into_iter()
+                    .map(|diagnostic| (diagnostic, CheckPhase::Parse))
+                    .collect();
                 self.analysis = None;
             }
         }
@@ -449,12 +469,19 @@ impl Document {
         let diagnostics = self
             .diagnostics
             .iter()
-            .map(|diagnostic| {
+            .map(|(diagnostic, phase)| {
                 json!({
                     "range": self.range_json(diagnostic.span),
                     "severity": 1,
                     "source": "tsp",
-                    "message": diagnostic.message
+                    "message": diagnostic.message,
+                    "code": diagnostic
+                        .code
+                        .as_deref()
+                        .unwrap_or_else(|| phase.fallback_code()),
+                    "data": {
+                        "phase": phase.label()
+                    }
                 })
             })
             .collect::<Vec<_>>();
@@ -516,13 +543,20 @@ impl Document {
     }
 }
 
+fn range_offset(document: &Document, position: Option<&Value>) -> Option<usize> {
+    let position = position?;
+    let line = usize::try_from(position.get("line")?.as_u64()?).ok()?;
+    let character = usize::try_from(position.get("character")?.as_u64()?).ok()?;
+    Some(document.line_index.offset(&document.text, line, character))
+}
+
 fn initialize_result() -> Value {
     json!({
         "capabilities": {
             "positionEncoding": "utf-16",
             "textDocumentSync": {
                 "openClose": true,
-                "change": 1,
+                "change": 2,
                 "save": {
                     "includeText": true
                 }
@@ -611,7 +645,7 @@ mod tests {
         assert_eq!(initialize.len(), 1);
         assert_eq!(
             initialize[0].pointer("/result/capabilities/textDocumentSync/change"),
-            Some(&json!(1))
+            Some(&json!(2))
         );
 
         let opened = server.handle_message(json!({
@@ -633,11 +667,13 @@ mod tests {
                 .and_then(|value| value.as_str()),
             Some("textDocument/publishDiagnostics")
         );
-        assert!(!opened[0]
+        let diagnostics = opened[0]
             .pointer("/params/diagnostics")
             .and_then(|value| value.as_array())
-            .expect("diagnostics array")
-            .is_empty());
+            .expect("diagnostics array");
+        assert!(!diagnostics.is_empty());
+        assert_eq!(diagnostics[0].pointer("/code"), Some(&json!("parse-error")));
+        assert_eq!(diagnostics[0].pointer("/data/phase"), Some(&json!("parse")));
     }
 
     #[test]

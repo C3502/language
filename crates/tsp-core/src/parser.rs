@@ -2,7 +2,7 @@ use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Keyword, Punctuation, Token, TokenKind};
 use crate::span::Span;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 pub type ParseResult<T> = Result<T, Diagnostic>;
 
@@ -24,27 +24,24 @@ struct Parser {
     source: String,
     index: usize,
     source_length: usize,
-    suppress_in_operator: bool,
+    stop_before_in: bool,
     suppress_trailing_closure: bool,
     stop_postfix_at_line_break: bool,
     macro_type_parameters: HashMap<String, Vec<bool>>,
-    local_macro_or_annotation_names: HashSet<String>,
 }
 
 impl Parser {
     fn new(tokens: Vec<Token>, source: String, source_length: usize) -> Self {
-        let (macro_type_parameters, local_macro_or_annotation_names) =
-            scan_local_annotation_signatures(&tokens);
+        let macro_type_parameters = scan_local_macro_signatures(&tokens);
         Self {
             tokens,
             source,
             index: 0,
             source_length,
-            suppress_in_operator: false,
+            stop_before_in: false,
             suppress_trailing_closure: false,
             stop_postfix_at_line_break: false,
             macro_type_parameters,
-            local_macro_or_annotation_names,
         }
     }
 
@@ -101,7 +98,11 @@ impl Parser {
             TokenKind::Keyword(Keyword::For) => self.parse_for_statement(),
             TokenKind::Keyword(Keyword::Break) => self.parse_break_statement(),
             TokenKind::Keyword(Keyword::Continue) => self.parse_continue_statement(),
-            TokenKind::Keyword(Keyword::Throw) => self.parse_throw_statement(),
+            TokenKind::Keyword(Keyword::Throw) => Err(Diagnostic::error_with_code(
+                token.span,
+                "removed-syntax",
+                "`throw` is removed; return `Promise.reject(error)` and propagate rejection with `await`",
+            )),
             TokenKind::Keyword(Keyword::Try) => self.parse_try_statement(),
             TokenKind::Punctuation(Punctuation::LeftBrace) => self.parse_block_statement(),
             TokenKind::Punctuation(Punctuation::Semicolon) => {
@@ -111,20 +112,25 @@ impl Parser {
                     kind: StatementKind::Empty,
                 })
             }
-            TokenKind::Keyword(Keyword::Var) => Err(Diagnostic::error(
+            TokenKind::Keyword(Keyword::Var) => Err(Diagnostic::error_with_code(
                 token.span,
+                "removed-syntax",
                 "`var` is removed; use `let` or `const`",
             )),
-            TokenKind::Keyword(Keyword::Switch) => Err(Diagnostic::error(
+            TokenKind::Keyword(Keyword::Switch) => Err(Diagnostic::error_with_code(
                 token.span,
+                "removed-syntax",
                 "`switch` is removed; use `match`",
             )),
-            TokenKind::Keyword(Keyword::With) => {
-                Err(Diagnostic::error(token.span, "`with` is removed"))
-            }
+            TokenKind::Keyword(Keyword::With) => Err(Diagnostic::error_with_code(
+                token.span,
+                "removed-syntax",
+                "`with` is removed",
+            )),
             TokenKind::Keyword(Keyword::Type) if self.looks_like_type_alias_declaration() => {
-                Err(Diagnostic::error(
+                Err(Diagnostic::error_with_code(
                     token.span,
+                    "removed-syntax",
                     "type alias declarations are removed; use `interface` or inference",
                 ))
             }
@@ -201,8 +207,6 @@ impl Parser {
             .start;
         let name = self.parse_entity_name()?;
         let simple_name = (name.segments.len() == 1).then(|| name.segments[0].name.as_str());
-        let is_builtin_throws = simple_name == Some("Throws")
-            && !self.local_macro_or_annotation_names.contains("Throws");
         let mut arguments = Vec::new();
         let mut argument_index = 0usize;
 
@@ -210,10 +214,8 @@ impl Parser {
             while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
                 if self.check_punct(Punctuation::Ellipsis) {
                     arguments.push(AnnotationArgument::Spread(self.parse_spread_element()?));
-                } else if is_builtin_throws
-                    || simple_name.is_some_and(|name| {
-                        self.macro_parameter_uses_type_syntax(name, argument_index)
-                    })
+                } else if simple_name
+                    .is_some_and(|name| self.macro_parameter_uses_type_syntax(name, argument_index))
                 {
                     arguments.push(AnnotationArgument::Type(self.parse_type_node()?));
                 } else {
@@ -2207,11 +2209,7 @@ impl Parser {
         if self.check_keyword(Keyword::Let) || self.check_keyword(Keyword::Const) {
             let start = self.current().span.start;
             let kind = variable_kind(&self.bump().kind);
-            let previous = self.suppress_in_operator;
-            self.suppress_in_operator = true;
-            let declarations = self.parse_variable_declarations();
-            self.suppress_in_operator = previous;
-            let declarations = declarations?;
+            let declarations = self.parse_variable_declarations()?;
             let end = declarations
                 .last()
                 .map(|declaration| declaration.span.end)
@@ -2223,10 +2221,10 @@ impl Parser {
             }));
         }
 
-        let previous = self.suppress_in_operator;
-        self.suppress_in_operator = true;
+        let previous = self.stop_before_in;
+        self.stop_before_in = true;
         let expression = self.parse_expression();
-        self.suppress_in_operator = previous;
+        self.stop_before_in = previous;
         Ok(ForEachBinding::Expression(expression?))
     }
 
@@ -2253,23 +2251,6 @@ impl Parser {
         Ok(Statement {
             span,
             kind: StatementKind::Continue(ContinueStatement { span }),
-        })
-    }
-
-    fn parse_throw_statement(&mut self) -> ParseResult<Statement> {
-        let token = self.expect_keyword(Keyword::Throw, "expected `throw`")?;
-        if self.current().line_break_before {
-            return Err(Diagnostic::error(
-                Span::new(token.span.start, token.span.end),
-                "a line break is not allowed after `throw`",
-            ));
-        }
-        let argument = self.parse_expression()?;
-        self.finish_statement()?;
-        let span = Span::new(token.span.start, self.previous().span.end);
-        Ok(Statement {
-            span,
-            kind: StatementKind::Throw(ThrowStatement { span, argument }),
         })
     }
 
@@ -2607,14 +2588,22 @@ impl Parser {
                 continue;
             }
 
+            if self.check_keyword(Keyword::In) {
+                if self.stop_before_in {
+                    break;
+                }
+                return Err(Diagnostic::error_with_code(
+                    self.current().span,
+                    "removed-syntax",
+                    "the `in` operator is removed; use `for...in` for iteration",
+                ));
+            }
+
             let Some((operator, precedence, right_associative)) =
                 binary_operator(&self.current().kind)
             else {
                 break;
             };
-            if operator == BinaryOperator::In && self.suppress_in_operator {
-                break;
-            }
             if precedence < minimum_precedence {
                 break;
             }
@@ -3042,6 +3031,13 @@ impl Parser {
                     },
                 };
             } else if self.eat_keyword(Keyword::As) {
+                if self.check_keyword(Keyword::Const) {
+                    return Err(Diagnostic::error_with_code(
+                        self.current().span,
+                        "removed-syntax",
+                        "`as const` is removed; use an interface or a literal type",
+                    ));
+                }
                 let type_node = self.parse_type_node()?;
                 let span = expression.span.cover(type_node.span);
                 expression = Expression {
@@ -3051,12 +3047,12 @@ impl Parser {
                         type_node,
                     },
                 };
-            } else if !self.current().line_break_before && self.eat_punct(Punctuation::Bang) {
-                let span = expression.span.cover(self.previous().span);
-                expression = Expression {
-                    span,
-                    kind: ExpressionKind::NonNull(Box::new(expression)),
-                };
+            } else if !self.current().line_break_before && self.check_punct(Punctuation::Bang) {
+                return Err(Diagnostic::error_with_code(
+                    self.current().span,
+                    "removed-syntax",
+                    "postfix non-null assertions are removed; use `match`, `instanceof`, or an explicit `undefined` check",
+                ));
             } else if !self.current().line_break_before && self.eat_punct(Punctuation::PlusPlus) {
                 let span = expression.span.cover(self.previous().span);
                 expression = Expression {
@@ -3935,10 +3931,7 @@ impl Parser {
             }
             ExpressionKind::As {
                 expression: inner, ..
-            }
-            | ExpressionKind::NonNull(inner) => {
-                self.apply_quote_category_to_expression(inner, category, expected_type_name)
-            }
+            } => self.apply_quote_category_to_expression(inner, category, expected_type_name),
             ExpressionKind::Conditional {
                 when_true,
                 when_false,
@@ -4267,10 +4260,7 @@ impl Parser {
             .expect_punct(Punctuation::LeftParen, "expected `(`")?
             .span
             .start;
-        let previous = self.suppress_in_operator;
-        self.suppress_in_operator = false;
         let expression = self.parse_expression()?;
-        self.suppress_in_operator = previous;
         let end = self
             .expect_punct(Punctuation::RightParen, "expected `)` after expression")?
             .span
@@ -6004,36 +5994,23 @@ impl Parser {
     }
 }
 
-fn scan_local_annotation_signatures(
-    tokens: &[Token],
-) -> (HashMap<String, Vec<bool>>, HashSet<String>) {
+fn scan_local_macro_signatures(tokens: &[Token]) -> HashMap<String, Vec<bool>> {
     let mut macro_type_parameters = HashMap::new();
-    let mut local_names = HashSet::new();
     let mut index = 0usize;
 
     while index + 1 < tokens.len() {
-        match tokens[index].kind {
-            TokenKind::Keyword(Keyword::Macro) => {
-                let name_token = &tokens[index + 1];
-                if is_word_token(name_token) {
-                    local_names.insert(name_token.text.clone());
-                    if let Some(flags) = scan_macro_parameter_type_flags(tokens, index + 2) {
-                        macro_type_parameters.insert(name_token.text.clone(), flags);
-                    }
+        if let TokenKind::Keyword(Keyword::Macro) = tokens[index].kind {
+            let name_token = &tokens[index + 1];
+            if is_word_token(name_token) {
+                if let Some(flags) = scan_macro_parameter_type_flags(tokens, index + 2) {
+                    macro_type_parameters.insert(name_token.text.clone(), flags);
                 }
             }
-            TokenKind::Keyword(Keyword::Annotation) => {
-                let name_token = &tokens[index + 1];
-                if is_word_token(name_token) {
-                    local_names.insert(name_token.text.clone());
-                }
-            }
-            _ => {}
         }
         index += 1;
     }
 
-    (macro_type_parameters, local_names)
+    macro_type_parameters
 }
 
 fn is_word_token(token: &Token) -> bool {
@@ -6342,9 +6319,6 @@ fn expression_matches_name(kind: &ExpressionKind, expected: Option<&str>) -> boo
             matches!(kind, ExpressionKind::Import(_))
         }
         "AsExpression" | "CastExpression" => matches!(kind, ExpressionKind::As { .. }),
-        "NonNullExpression" | "NonNullAssertionExpression" => {
-            matches!(kind, ExpressionKind::NonNull(_))
-        }
         "MatchExpression" => matches!(kind, ExpressionKind::Match(_)),
         "TemplateLiteral" | "TemplateExpression" => {
             matches!(kind, ExpressionKind::Template(_))
@@ -6384,7 +6358,6 @@ fn statement_matches_name(kind: &StatementKind, expected: Option<&str>) -> bool 
         "ForOfStatement" => matches!(kind, StatementKind::ForOf(_)),
         "BreakStatement" => matches!(kind, StatementKind::Break(_)),
         "ContinueStatement" => matches!(kind, StatementKind::Continue(_)),
-        "ThrowStatement" => matches!(kind, StatementKind::Throw(_)),
         "TryStatement" => matches!(kind, StatementKind::Try(_)),
         "UsingStatement" => matches!(kind, StatementKind::Using(_)),
         "BlockStatement" => matches!(kind, StatementKind::Block(_)),
@@ -6430,7 +6403,6 @@ fn is_declaration_statement(kind: &StatementKind) -> bool {
             | StatementKind::ForOf(_)
             | StatementKind::Break(_)
             | StatementKind::Continue(_)
-            | StatementKind::Throw(_)
             | StatementKind::Try(_)
             | StatementKind::Using(_)
             | StatementKind::Block(_)
@@ -6610,7 +6582,6 @@ fn binary_operator(kind: &TokenKind) -> Option<(BinaryOperator, u8, bool)> {
         TokenKind::Punctuation(Punctuation::GreaterEqual) => {
             (BinaryOperator::GreaterEqual, 7, false)
         }
-        TokenKind::Keyword(Keyword::In) => (BinaryOperator::In, 7, false),
         TokenKind::Punctuation(Punctuation::Plus) => (BinaryOperator::Add, 9, false),
         TokenKind::Punctuation(Punctuation::Minus) => (BinaryOperator::Subtract, 9, false),
         TokenKind::Punctuation(Punctuation::Star) => (BinaryOperator::Multiply, 10, false),

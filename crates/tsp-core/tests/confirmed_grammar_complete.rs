@@ -153,7 +153,6 @@ fn parses_all_confirmed_function_and_control_flow_forms() {
         "try { execute() } catch (e: IOError) { handle(e) } catch ((e: A) || (e: B)) if (recoverable) { handle(e) } catch (e) { handle(e) } catch { cleanup() } finally { finalize() }",
         "using first = open(), second: Disposable<Promise<void>> = openAsync()",
         "await using first = open(), second = openAsync()",
-        "throw Error(\"failure\")",
         "return",
         "function f(): void { return; }",
     ] {
@@ -173,6 +172,10 @@ fn parses_all_confirmed_function_and_control_flow_forms() {
         "typeof value",
         "function f() { const { value } = input }",
         "using [value] = source",
+        "throw Error(\"failure\")",
+        "const found = \"value\" in object",
+        "const value = maybe!",
+        "const value = input as const",
     ] {
         assert_rejected(source);
     }
@@ -256,7 +259,7 @@ fn parses_all_confirmed_module_annotation_and_namespace_forms() {
         "declare global { interface Number { isEven(): Boolean { return this % 2 == 0 } } }",
         "@Target(AnnotationTarget.ClassDeclaration) @Target(AnnotationTarget.ClassMethodDeclaration) @Retention(RetentionPolicy.Runtime) @Repeatable @Inherited annotation Route { constructor(public readonly path: String = \"/\", ...rest: String[]) {} }",
         "@Route(\"/users\", [1, 2], Result.Ok, @Header(\"content-type\")) class User { @Route method(): void {} }",
-        "@Throws(E) @Throws(A, B) @Throws(...Errors) function risky<E extends Error>(): void {}",
+        "async function risky<E extends Error>(): Promise<void, E> { await work() }",
         "@Platform(PlatformTarget.Windows) @Architecture(ArchitectureTarget.X64) import { open } from \"./native/windows\"",
         "export macro Serializable<T extends Declaration>(declaration: T): ClassDeclaration { return declaration }",
         "const type: TypeNode = quote { Array<String> }",
@@ -282,6 +285,8 @@ fn parses_all_confirmed_module_annotation_and_namespace_forms() {
         "annotation A { constructor() { return } }",
         "try {} catch () {}",
         "try {} catch (_) {}",
+        "@Throws(E) function risky(): void {}",
+        "@Operator(\"+\") interface Addition {}",
     ] {
         assert_rejected(source);
     }

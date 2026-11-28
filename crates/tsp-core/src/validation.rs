@@ -267,9 +267,6 @@ impl Validator {
                 self.statement(&for_of_statement.body, context, in_trailing_closure);
             }
             StatementKind::Break(_) | StatementKind::Continue(_) => {}
-            StatementKind::Throw(throw_statement) => {
-                self.expression(&throw_statement.argument, context, in_trailing_closure);
-            }
             StatementKind::Try(try_statement) => {
                 self.block(&try_statement.body, context, in_trailing_closure);
                 for (index, clause) in try_statement.catch_clauses.iter().enumerate() {
@@ -1185,9 +1182,6 @@ impl Validator {
                 self.expression(inner, context, in_trailing_closure);
                 self.type_node(type_node);
             }
-            ExpressionKind::NonNull(inner) => {
-                self.expression(inner, context, in_trailing_closure);
-            }
             ExpressionKind::Match(match_expression) => {
                 self.expression(&match_expression.subject, context, in_trailing_closure);
                 for arm in &match_expression.arms {
@@ -1988,7 +1982,6 @@ fn validation_child_statements(statement: &Statement) -> Vec<&Statement> {
         | StatementKind::Return(_)
         | StatementKind::Break(_)
         | StatementKind::Continue(_)
-        | StatementKind::Throw(_)
         | StatementKind::Using(_)
         | StatementKind::Expression(_)
         | StatementKind::Empty => {}

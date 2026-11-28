@@ -4,20 +4,13 @@ use crate::span::Span;
 use std::collections::{HashMap, HashSet};
 
 const META_ANNOTATIONS: [&str; 4] = ["Target", "Retention", "Repeatable", "Inherited"];
-const BUILTIN_ANNOTATIONS: [&str; 13] = [
+const BUILTIN_ANNOTATIONS: [&str; 6] = [
     "Target",
     "Retention",
     "Repeatable",
     "Inherited",
-    "Throws",
     "Transparent",
-    "Fixity",
     "MacroPhase",
-    "Operator",
-    "OperatorPosition",
-    "OperatorFixity",
-    "OperatorReceiver",
-    "OperatorEvaluation",
 ];
 const BUILTIN_CONDITIONAL_ANNOTATIONS: [&str; 3] = ["Evaluation", "Platform", "Architecture"];
 
@@ -359,9 +352,6 @@ impl AnnotationValidator<'_> {
                 self.check_for_each_binding(&for_of_statement.binding);
                 self.check_expression(&for_of_statement.expression);
             }
-            StatementKind::Throw(throw_statement) => {
-                self.check_expression(&throw_statement.argument);
-            }
             StatementKind::Try(try_statement) => {
                 for clause in &try_statement.catch_clauses {
                     if let Some(parameter) = &clause.parameter {
@@ -423,8 +413,7 @@ impl AnnotationValidator<'_> {
             ExpressionKind::Parenthesized(inner)
             | ExpressionKind::Unary { operand: inner, .. }
             | ExpressionKind::Update { operand: inner, .. }
-            | ExpressionKind::Await(inner)
-            | ExpressionKind::NonNull(inner) => self.check_expression(inner),
+            | ExpressionKind::Await(inner) => self.check_expression(inner),
             ExpressionKind::Binary { left, right, .. } => {
                 self.check_expression(left);
                 self.check_expression(right);
@@ -803,10 +792,10 @@ impl AnnotationValidator<'_> {
     fn check_annotations(
         &mut self,
         target: Option<AnnotationTarget>,
-        throws_allowed: bool,
+        _throws_allowed: bool,
         annotations: &[Annotation],
     ) {
-        self.check_annotations_with_macro_phase(target, throws_allowed, false, annotations);
+        self.check_annotations_with_macro_phase(target, false, false, annotations);
     }
 
     fn check_macro_annotations(&mut self, annotations: &[Annotation]) {
@@ -816,7 +805,7 @@ impl AnnotationValidator<'_> {
     fn check_annotations_with_macro_phase(
         &mut self,
         target: Option<AnnotationTarget>,
-        throws_allowed: bool,
+        _throws_allowed: bool,
         macro_declaration: bool,
         annotations: &[Annotation],
     ) {
@@ -878,25 +867,29 @@ impl AnnotationValidator<'_> {
                 continue;
             }
 
-            if self.shadowed_builtins.contains(name)
-                || !is_builtin_annotation(name)
-                || name == "Transparent"
-            {
+            if self.shadowed_builtins.contains(name) {
                 continue;
             }
-            if name == "Throws" && !throws_allowed {
-                self.error(
+            if is_removed_builtin_annotation(name) {
+                let message = if name == "Throws" {
+                    "`@Throws` is removed; express recoverable errors with `Promise<T, E>` and automatic rejection propagation"
+                        .to_owned()
+                } else {
+                    format!(
+                        "`@{name}` is removed; use the standard operator interfaces without operator macros or custom precedence"
+                    )
+                };
+                self.diagnostics.push(Diagnostic::error_with_code(
                     annotation.span,
-                    "`@Throws` is only allowed on callable declarations and signatures",
-                );
-            } else if name == "Fixity"
-                && !matches!(target, Some(AnnotationTarget::InterfaceDeclaration))
-            {
-                self.error(
-                    annotation.span,
-                    "`@Fixity` is only allowed on interface declarations",
-                );
-            } else if name == "MacroPhase" {
+                    "removed-annotation",
+                    message,
+                ));
+                continue;
+            }
+            if !is_builtin_annotation(name) || name == "Transparent" {
+                continue;
+            }
+            if name == "MacroPhase" {
                 if target.is_some() || !macro_declaration {
                     self.error(
                         annotation.span,
@@ -909,20 +902,6 @@ impl AnnotationValidator<'_> {
                 self.error(
                     annotation.span,
                     format!("built-in meta-annotation `@{name}` is only allowed on annotation declarations"),
-                );
-            } else if matches!(name, "Operator" | "OperatorReceiver" | "OperatorEvaluation")
-                && !matches!(target, Some(AnnotationTarget::InterfaceMethodDeclaration))
-            {
-                self.error(
-                    annotation.span,
-                    format!("`@{name}` is only allowed on operator methods"),
-                );
-            } else if matches!(name, "OperatorPosition" | "OperatorFixity")
-                && !matches!(target, Some(AnnotationTarget::InterfaceDeclaration))
-            {
-                self.error(
-                    annotation.span,
-                    format!("`@{name}` is only allowed on interface declarations"),
                 );
             } else if matches!(name, "Evaluation" | "Platform" | "Architecture") {
                 self.validate_conditional_macro_arguments(annotation, name);
@@ -1136,7 +1115,6 @@ impl AnnotationValidator<'_> {
             ExpressionKind::As { expression, .. } => {
                 self.validate_annotation_value(expression);
             }
-            ExpressionKind::NonNull(inner) => self.validate_annotation_value(inner),
             ExpressionKind::Update { .. } => {
                 self.error(
                     expression.span,
@@ -1316,7 +1294,6 @@ fn statement_child_statements(statement: &Statement) -> Vec<&Statement> {
         | StatementKind::Return(_)
         | StatementKind::Break(_)
         | StatementKind::Continue(_)
-        | StatementKind::Throw(_)
         | StatementKind::Using(_)
         | StatementKind::Expression(_)
         | StatementKind::Empty => {}
@@ -1342,6 +1319,19 @@ fn annotation_target_value(expression: &Expression) -> Option<&str> {
 
 fn is_builtin_annotation(name: &str) -> bool {
     BUILTIN_ANNOTATIONS.contains(&name) || BUILTIN_CONDITIONAL_ANNOTATIONS.contains(&name)
+}
+
+fn is_removed_builtin_annotation(name: &str) -> bool {
+    matches!(
+        name,
+        "Throws"
+            | "Fixity"
+            | "Operator"
+            | "OperatorPosition"
+            | "OperatorFixity"
+            | "OperatorReceiver"
+            | "OperatorEvaluation"
+    )
 }
 
 pub(crate) fn checks_builtin(name: &str, shadowed: &HashSet<String>) -> bool {

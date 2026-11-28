@@ -43,7 +43,11 @@ fn serves_diagnostics_and_queries_over_stdio() {
                 },
                 "contentChanges": [
                     {
-                        "text": "const value = 1;\nconst copy = value;\n"
+                        "range": {
+                            "start": {"line": 0, "character": 14},
+                            "end": {"line": 0, "character": 15}
+                        },
+                        "text": "1;\nconst copy = value;\n"
                     }
                 ]
             }
@@ -76,7 +80,7 @@ fn serves_diagnostics_and_queries_over_stdio() {
         .expect("initialize response");
     assert_eq!(
         initialize.pointer("/result/capabilities/textDocumentSync/change"),
-        Some(&json!(1))
+        Some(&json!(2))
     );
     assert_eq!(
         initialize.pointer("/result/serverInfo/name"),
@@ -93,6 +97,10 @@ fn serves_diagnostics_and_queries_over_stdio() {
         .and_then(Value::as_array)
         .expect("first diagnostics array")
         .is_empty());
+    assert_eq!(
+        diagnostics[0].pointer("/params/diagnostics/0/data/phase"),
+        Some(&json!("parse"))
+    );
     assert!(diagnostics[1]
         .pointer("/params/diagnostics")
         .and_then(Value::as_array)

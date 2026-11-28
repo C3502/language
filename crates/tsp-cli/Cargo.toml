@@ -13,5 +13,6 @@ path = "src/main.rs"
 
 [dependencies]
 clap = "=4.6.7"
+serde_json = "1.0"
 tsp = { package = "tsp-core", path = "../tsp-core" }
 tsp-lsp = { path = "../tsp-lsp" }

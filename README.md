@@ -1,6 +1,6 @@
 # TSP bootstrap frontend
 
-这是 TSP 语言在 Rust 中的第一个可运行实现切片，对应语言规范 v0.1.52 的
+这是 TSP 语言在 Rust 中的第一个可运行实现切片，对应语言规范 v0.1.56 的
 `Confirmed` 部分。Rust 侧是唯一的词法、语法和名称解析实现；Node 语言服务器
 通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。当前实现止于
 “源码 -> AST”、最小名称解析和语言服务，不实现类型检查、宏执行、代码生成或
@@ -21,12 +21,13 @@
   函数/构造签名、条件类型、映射类型及键 `as` 重映射、索引访问类型、对象/
   interface 索引签名、类型比较和类型级 `match`。
 - 表达式：标量/数组/模板字面量、`this`/`super`、成员访问、索引、调用、
-  可选链、非空断言、`new`、展开、更新、一元/二元/条件/赋值运算、箭头函数、
+  可选链、`new`、展开、更新、一元/二元/条件/赋值运算、箭头函数、
   匿名生成器函数、类表达式与表达式形式的类继承、稀疏数组、`await`、`yield`、
   动态 `import()`、受检查的 `as`、`match` 和 `quote`。
 - 控制流：`return`、`if`/`else`、`while`、`do...while`、经典 `for`、
-  `for...in`、`for...of`、`for await...of`、`break`、`continue`、`throw`、
-  多分支 `catch` 和 `finally`。
+  `for...in`、`for...of`、`for await...of`、`break`、`continue`、多分支
+  `catch` 和 `finally`。可恢复错误由 `Promise<T, E>` 和 `await` 拒绝传播，
+  不存在同步 `throw`。
 - 模式：字面量、绑定、类型模式、`||` 多模式、数组模式、枚举载荷模式、
   通配符和特殊常量模式。
 
@@ -36,6 +37,8 @@
 
 - 移除语法：`var`、`switch`、`with`、类型别名、`any`、`keyof`、
   运行时 `typeof`、`void`/`delete` 运算符、对象字面量和对象解构。
+- v0.1.55 移除：`throw`、`@Throws`、同步异常推导、后缀非空断言 `!`、
+  表达式级 `in`、`as const`、运算符宏和自定义运算符注解。
 - enum 三种形式消歧：全裸成员为透明枚举；含初始化器时为常量枚举，允许裸成员
   与初始化成员共存；带标签成员必须全部使用括号，不能与其他形式混用。
 - interface 五种形式不得混用；禁止内联箭头函数类型；`@Transparent` 仅用于
@@ -65,6 +68,8 @@
 - 块级词法作用域、遮蔽、导入绑定、重复绑定和函数声明提升。
 - 未定义名称、导出列表中的未定义名称，以及向 `const`、函数、类、枚举、导入、
   `using` 等不可变绑定赋值或执行 `++`/`--`。
+- `readonly` 字段和构造参数属性只能在字段初始化器或构造器中赋值；继承链上的
+  `readonly` 字段同样受检查。静态长度元组的数字索引会在编译期检测越界。
 - `const` 初始化要求，可选参数/剩余参数顺序，以及剩余参数必须位于末尾。
 - `return`、`this`、`super`、`await`、`break`、`continue` 的允许上下文。
 - 循环作用域、catch 作用域、无参数 catch 必须位于最后，以及 `this` 在普通函数
@@ -83,14 +88,19 @@ napi-rs 绑定调用 `tsp-core::parse()`、`resolve()` 和 `tsp-lsp` 的轻量�
 它支持原生 `.node` 后端，并在不可用时回退到 WASI。`crates/tsp-lsp` 仍保留为
 Rust 参考实现和 CLI 入口。当前支持：
 
-- 全量文本同步：`didOpen`、`didChange`、`didSave`、`didClose`。
-- 发布解析期和名称解析期诊断，错误范围转换为 LSP UTF-16 坐标。
-- 悬停、定义跳转、引用查找、补全、重命名和 `prepareRename`。
+- 增量文本同步：`didOpen`、`didChange`（range 编辑）、`didSave`、`didClose`。
+- 发布解析期和名称解析期诊断，诊断包含稳定错误码和阶段元数据，错误范围转换为
+  LSP UTF-16 坐标。
+- 悬停、定义跳转、引用查找、补全、重命名和 `prepareRename`。Node 语言服务器会
+  解析相对模块路径，在导入、命名导出、默认导出、`export *` 和重命名再导出之间
+  跨文件追踪定义。
 - 文档符号大纲和跨已打开文档的 `workspace/symbol` 搜索。
-- 单文件内的词法作用域、类/interface/enum 成员和类型参数的轻量索引。
+- 单文件内的词法作用域、类/interface/enum 成员和类型参数索引，以及跨文件
+  import/export 绑定元数据。
 
-第一版刻意不实现增量同步、跨文件解析/模块跳转、类型感知成员补全、代码操作、
-格式化或 semantic tokens。成员解析基于标识符和轻量容器索引，不等同于类型检查。
+第一版仍不实现类型感知成员补全、代码操作、格式化或 semantic tokens。模块定义
+跳转只处理相对 `.tsp` 路径，不解析 `@std/*`、node_modules、路径映射或远程模块。
+成员解析基于标识符和轻量容器索引，不等同于类型检查。
 
 ## 明确不实现
 
@@ -123,10 +133,14 @@ pnpm exec vp run check
 pnpm exec vp run build
 cargo run -p tsp-cli -- parse crates/tsp-core/examples/basic.tsp
 cargo run -p tsp-cli -- resolve crates/tsp-core/examples/basic.tsp
+cargo run -p tsp-cli -- check crates/tsp-core/examples
+cargo run -p tsp-cli -- check crates/tsp-core/examples --json
 ```
 
-`parse` 输出 `Debug` 格式 AST；`resolve` 在最小名称解析通过时输出成功信息。
-失败时以非零状态退出并打印带源码位置的诊断。
+`parse` 输出 `Debug` 格式 AST；`resolve` 在最小名称解析通过时输出成功信息；
+`check` 可递归检查目录中的 `.tsp` 文件，输出带错误码、阶段和源码片段的诊断，
+`--json` 用于 CI 或编辑器集成。没有专用错误码的诊断会按阶段回退为
+`parse-error` 或 `semantic-error`。失败时均以非零状态退出。
 
 构建并测试 napi 绑定的原生与 WASI 目标：
 
@@ -178,8 +192,8 @@ cargo run -p tsp-cli -- lsp
 
 - `crates/tsp-core`：核心库，lib target 仍命名为 `tsp`，包含词法、AST、解析、
   语法校验和名称解析。
-- `crates/tsp-cli`：`tsp` 命令，使用 `clap` 提供 `parse`、`resolve` 和 `lsp`
-  子命令。
+- `crates/tsp-cli`：`tsp` 命令，使用 `clap` 提供 `parse`、`resolve`、`check`
+  和 `lsp` 子命令。
 - `crates/tsp-lsp`：LSP 协议 framing、UTF-16 位置转换、AST 索引、服务端和
   `tsp-lsp` 二进制。
 - `crates/tsp-napi`：napi-rs 边界，将 `parse()`、`analyze()` 和 UTF-16 位置
@@ -193,7 +207,8 @@ cargo run -p tsp-cli -- lsp
 `tsp-core` 内部模块：
 
 - `src/span.rs`：源码范围。
-- `src/diagnostic.rs`：诊断与行列转换。
+- `src/diagnostic.rs`：诊断、稳定错误码与行列转换。
+- `src/check.rs`：解析/名称解析统一检查入口，供 CLI 和编辑器复用。
 - `src/lexer.rs`：词法分析。
 - `src/ast.rs`：公开 AST 数据结构。
 - `src/parser.rs`：解析器和公开的 `parse(source: &str)`。
@@ -202,9 +217,10 @@ cargo run -p tsp-cli -- lsp
 
 测试按词法、声明、类型、结构语法、模式、控制流、模块、元编程和名称解析拆分；
 `crates/tsp-core/tests/fixtures/spec_confirmed.tsp` 汇总规范 Confirmed 区的
-全部 25 个代码块。`crates/tsp-lsp/tests/stdio.rs` 验证 Rust LSP，
-`packages/language-server/tests/server.test.ts` 会启动真实 Node 语言服务器并验证
-初始化、诊断更新、悬停、引用、关闭和退出流程。
+全部 25 个代码块。`crates/tsp-core/tests/v0_1_56_semantics.rs` 覆盖移除语法、
+`readonly` 和元组越界检查。`crates/tsp-lsp/tests/stdio.rs` 验证 Rust LSP 的
+增量编辑，`packages/language-server/tests/server.test.ts` 会启动真实 Node 语言
+服务器并验证初始化、增量诊断、悬停、跨文件定义、引用、关闭和退出流程。
 
 ## 解析约定
 

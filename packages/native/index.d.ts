@@ -6,6 +6,8 @@ export interface SourceSpan {
 export interface Diagnostic {
   message: string;
   span: SourceSpan;
+  code: string;
+  phase: "parse" | "resolve";
 }
 
 export interface ParseStatement {
@@ -34,6 +36,18 @@ export interface Declaration {
   container: string | null;
   containerSpan: SourceSpan | null;
   typeName: string | null;
+  importSource: string | null;
+  importedName: string | null;
+  importKind: "default" | "named" | "namespace" | null;
+}
+
+export interface ExportBinding {
+  name: string;
+  span: SourceSpan;
+  declarationIndex: number | null;
+  moduleSource: string | null;
+  importedName: string | null;
+  isTypeOnly: boolean;
 }
 
 export interface OutlineSymbol {
@@ -56,6 +70,7 @@ export interface AnalyzeResult {
   ok: boolean;
   diagnostics: Diagnostic[];
   declarations: Declaration[];
+  exports: ExportBinding[];
   outline: OutlineSymbol[];
   words: Word[];
 }

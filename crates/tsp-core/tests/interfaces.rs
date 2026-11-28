@@ -122,7 +122,6 @@ interface Equatable<Operand> {
 
   optionalMethod?(): void
 
-  @Throws(CompareError)
   callback(@Inject value: Operand): void
 }
 "#,
@@ -156,7 +155,7 @@ interface Equatable<Operand> {
     let InterfaceMemberKind::Method(callback) = &interface.members[6].kind else {
         panic!("expected an annotated method");
     };
-    assert_eq!(interface.members[6].annotations.len(), 1);
+    assert!(interface.members[6].annotations.is_empty());
     assert_eq!(callback.parameters[0].annotations.len(), 1);
 }
 

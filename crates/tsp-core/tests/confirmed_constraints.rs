@@ -281,7 +281,7 @@ fn enforces_anonymous_declaration_and_generator_expression_rules() {
 }
 
 #[test]
-fn enforces_annotation_declaration_shape_and_parses_throws_spread() {
+fn enforces_annotation_declaration_shape_and_parses_spread_arguments() {
     assert_parse_error_contains(
         "annotation Broken { constructor() {} constructor() {} }",
         "at most one constructor",
@@ -301,29 +301,31 @@ fn enforces_annotation_declaration_shape_and_parses_throws_spread() {
 
     let source_file = parse_ok(
         r#"
-@Throws(ParseError, ...Errors)
-function parse(): void {}
-
 annotation Version {
   constructor(public value: BigInt) {}
 }
 
-@Version(1n)
+@Version(1n, ...versions)
 function versioned(): void {}
 "#,
     );
 
-    let StatementKind::Function(function) = &source_file.statements[0].kind else {
+    let StatementKind::Function(function) = &source_file.statements[1].kind else {
         panic!("expected a function");
     };
     assert!(matches!(
         function.annotations[0].arguments[1],
         AnnotationArgument::Spread(_)
     ));
+
+    assert_parse_error_contains(
+        "@Throws(ParseError) function parse(): void {}",
+        "@Throws` is removed",
+    );
 }
 
 #[test]
-fn parses_bigint_in_contextual_identifiers_in_and_semicolon_state() {
+fn parses_bigint_contextual_identifiers_for_in_and_semicolon_state() {
     let source_file = parse_ok(
         r#"
 type()
@@ -331,7 +333,6 @@ type.field
 
 const value = 123n
 const literalType: 123n = value
-const found = "value" in object
 for (key in object) {
   key
 }
@@ -378,26 +379,12 @@ function inspect(): void {
         Some(TypeNodeKind::Literal(TypeLiteral::BigInt(value))) if value == "123n"
     ));
 
-    let StatementKind::Variable(in_expression) = &source_file.statements[4].kind else {
-        panic!("expected an `in` expression");
-    };
-    assert!(matches!(
-        in_expression.declarations[0]
-            .initializer
-            .as_ref()
-            .map(|value| &value.kind),
-        Some(ExpressionKind::Binary {
-            operator: BinaryOperator::In,
-            ..
-        })
-    ));
-
-    let StatementKind::ForIn(for_in) = &source_file.statements[5].kind else {
+    let StatementKind::ForIn(for_in) = &source_file.statements[4].kind else {
         panic!("expected a for...in statement");
     };
     assert!(matches!(for_in.binding, ForEachBinding::Expression(_)));
 
-    let StatementKind::Function(function) = &source_file.statements[7].kind else {
+    let StatementKind::Function(function) = &source_file.statements[6].kind else {
         panic!("expected a function");
     };
     let StatementKind::Expression(without_semicolon) = &function.body.statements[0].kind else {
@@ -408,6 +395,11 @@ function inspect(): void {
     };
     assert!(!without_semicolon.has_semicolon);
     assert!(with_semicolon.has_semicolon);
+
+    assert_parse_error_contains(
+        "const found = \"value\" in object",
+        "`in` operator is removed",
+    );
 }
 
 #[test]
