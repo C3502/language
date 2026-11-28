@@ -43,7 +43,8 @@ pnpm exec vp run tsp-vscode#package
 
 产物为当前宿主平台的 `packages/vscode/tsp-vscode-<target>.vsix`，包含
 `dist/extension.cjs`、Node 语言服务器、`tsp-native` 根加载器、
-`tsp-native-<platform>` 原生包、`tsp-native-wasm32-wasi` 以及 WASI 运行时依赖。
+`tsp-native-<platform>` 原生包、`tsp-native-wasm32-wasi`、
+`tsp-native-wasm32-wasip1` 以及 WASI 运行时依赖。
 
 CI 会为每个平台生成带 `TargetPlatform` 的独立 VSIX。先准备目标平台的原生包和
 WASI 包，再执行：
@@ -56,7 +57,7 @@ pnpm exec vp run tsp-vscode#package:platform \
 
 目前覆盖 `darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64`、
 `win32-x64` 和 `win32-arm64`。输出文件名为
-`tsp-vscode-<target>.vsix`，每个包只携带对应原生绑定和 WASI 回退。
+`tsp-vscode-<target>.vsix`，每个包只携带对应原生绑定和两种 WASI 回退。
 
-GitHub Actions 的 `.github/workflows/CI.yml` 会并行构建全部原生/WASI 目标，
-测试绑定，再为上述六个平台分别打包并上传 VSIX artifact。
+GitHub Actions 的 `.github/workflows/CI.yml` 会并行构建 napi 支持的原生/WASI
+目标，测试绑定，再为上述六个平台分别打包并上传 VSIX artifact。

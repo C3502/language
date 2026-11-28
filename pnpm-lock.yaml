@@ -67,36 +67,72 @@ importers:
       tsp-native-darwin-arm64:
         specifier: workspace:*
         version: link:npm/darwin-arm64
+      tsp-native-darwin-universal:
+        specifier: workspace:*
+        version: link:npm/darwin-universal
       tsp-native-darwin-x64:
         specifier: workspace:*
         version: link:npm/darwin-x64
+      tsp-native-freebsd-arm64:
+        specifier: workspace:*
+        version: link:npm/freebsd-arm64
+      tsp-native-freebsd-ppc64:
+        specifier: workspace:*
+        version: link:npm/freebsd-ppc64
       tsp-native-freebsd-x64:
         specifier: workspace:*
         version: link:npm/freebsd-x64
       tsp-native-linux-arm-gnueabihf:
         specifier: workspace:*
         version: link:npm/linux-arm-gnueabihf
+      tsp-native-linux-arm-musleabihf:
+        specifier: workspace:*
+        version: link:npm/linux-arm-musleabihf
       tsp-native-linux-arm64-gnu:
         specifier: workspace:*
         version: link:npm/linux-arm64-gnu
       tsp-native-linux-arm64-musl:
         specifier: workspace:*
         version: link:npm/linux-arm64-musl
+      tsp-native-linux-loong64-gnu:
+        specifier: workspace:*
+        version: link:npm/linux-loong64-gnu
+      tsp-native-linux-ppc64-gnu:
+        specifier: workspace:*
+        version: link:npm/linux-ppc64-gnu
+      tsp-native-linux-riscv64-gnu:
+        specifier: workspace:*
+        version: link:npm/linux-riscv64-gnu
+      tsp-native-linux-s390x-gnu:
+        specifier: workspace:*
+        version: link:npm/linux-s390x-gnu
       tsp-native-linux-x64-gnu:
         specifier: workspace:*
         version: link:npm/linux-x64-gnu
       tsp-native-linux-x64-musl:
         specifier: workspace:*
         version: link:npm/linux-x64-musl
+      tsp-native-openharmony-arm64:
+        specifier: workspace:*
+        version: link:npm/openharmony-arm64
+      tsp-native-openharmony-x64:
+        specifier: workspace:*
+        version: link:npm/openharmony-x64
       tsp-native-wasm32-wasi:
         specifier: workspace:*
         version: link:npm/wasm32-wasi
+      tsp-native-wasm32-wasip1:
+        specifier: workspace:*
+        version: link:npm/wasm32-wasip1
       tsp-native-win32-arm64-msvc:
         specifier: workspace:*
         version: link:npm/win32-arm64-msvc
       tsp-native-win32-ia32-msvc:
         specifier: workspace:*
         version: link:npm/win32-ia32-msvc
+      tsp-native-win32-x64-gnu:
+        specifier: workspace:*
+        version: link:npm/win32-x64-gnu
       tsp-native-win32-x64-msvc:
         specifier: workspace:*
         version: link:npm/win32-x64-msvc
@@ -107,21 +143,53 @@ importers:
 
   packages/native/npm/darwin-arm64: {}
 
+  packages/native/npm/darwin-universal: {}
+
   packages/native/npm/darwin-x64: {}
+
+  packages/native/npm/freebsd-arm64: {}
+
+  packages/native/npm/freebsd-ppc64: {}
 
   packages/native/npm/freebsd-x64: {}
 
   packages/native/npm/linux-arm-gnueabihf: {}
 
+  packages/native/npm/linux-arm-musleabihf: {}
+
   packages/native/npm/linux-arm64-gnu: {}
 
   packages/native/npm/linux-arm64-musl: {}
+
+  packages/native/npm/linux-loong64-gnu: {}
+
+  packages/native/npm/linux-ppc64-gnu: {}
+
+  packages/native/npm/linux-riscv64-gnu: {}
+
+  packages/native/npm/linux-s390x-gnu: {}
 
   packages/native/npm/linux-x64-gnu: {}
 
   packages/native/npm/linux-x64-musl: {}
 
+  packages/native/npm/openharmony-arm64: {}
+
+  packages/native/npm/openharmony-x64: {}
+
   packages/native/npm/wasm32-wasi:
+    dependencies:
+      '@emnapi/core':
+        specifier: 2.0.0-beta.3
+        version: 2.0.0-beta.3
+      '@emnapi/runtime':
+        specifier: 2.0.0-beta.3
+        version: 2.0.0-beta.3
+      '@napi-rs/wasm-runtime':
+        specifier: ~1.2.7
+        version: 1.2.7(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)
+
+  packages/native/npm/wasm32-wasip1:
     dependencies:
       '@emnapi/core':
         specifier: 2.0.0-beta.3
@@ -136,6 +204,8 @@ importers:
   packages/native/npm/win32-arm64-msvc: {}
 
   packages/native/npm/win32-ia32-msvc: {}
+
+  packages/native/npm/win32-x64-gnu: {}
 
   packages/native/npm/win32-x64-msvc: {}
 

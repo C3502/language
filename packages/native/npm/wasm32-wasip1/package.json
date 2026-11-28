@@ -1,0 +1,47 @@
+{
+  "name": "tsp-native-wasm32-wasip1",
+  "version": "0.1.0",
+  "main": "tsp-native.wasip1.cjs",
+  "files": [
+    "tsp-native.wasm32-wasip1.wasm",
+    "tsp-native.wasip1.cjs",
+    "tsp-native.wasip1.d.cts",
+    "tsp-native.wasip1-browser.js",
+    "tsp-native.wasip1-deferred.js",
+    "tsp-native.wasip1-deferred.d.ts",
+    "tsp-native.wasm32-wasip1.wasm.d.ts"
+  ],
+  "description": "napi-rs bindings for the TSP parser and analysis engine.",
+  "engines": {
+    "node": ">=22.13.0 <23.0.0-0 || >=23.5.0"
+  },
+  "types": "tsp-native.wasip1.d.cts",
+  "browser": "tsp-native.wasip1-browser.js",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./tsp-native.wasip1.d.cts",
+      "browser": "./tsp-native.wasip1-browser.js",
+      "require": "./tsp-native.wasip1.cjs",
+      "default": "./tsp-native.wasip1.cjs"
+    },
+    "./workerd": {
+      "types": "./tsp-native.wasip1-deferred.d.ts",
+      "default": "./tsp-native.wasip1-deferred.js"
+    },
+    "./wasm": {
+      "types": "./tsp-native.wasm32-wasip1.wasm.d.ts",
+      "default": "./tsp-native.wasm32-wasip1.wasm"
+    },
+    "./wasm.wasm": {
+      "types": "./tsp-native.wasm32-wasip1.wasm.d.ts",
+      "default": "./tsp-native.wasm32-wasip1.wasm"
+    },
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "@napi-rs/wasm-runtime": "~1.2.7",
+    "@emnapi/core": "2.0.0-beta.3",
+    "@emnapi/runtime": "2.0.0-beta.3"
+  }
+}

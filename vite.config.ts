@@ -9,6 +9,7 @@ export default defineConfig({
       'test': [
         'vp run --filter \'./packages/*\' test',
         'vp run tsp-native#test:wasi',
+        'vp run tsp-native#test:wasi:threadless',
       ],
       'check': [
         'vp run rust:fmt:check',

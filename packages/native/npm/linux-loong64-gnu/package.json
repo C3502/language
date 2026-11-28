@@ -1,0 +1,21 @@
+{
+  "name": "tsp-native-linux-loong64-gnu",
+  "version": "0.1.0",
+  "cpu": [
+    "loong64"
+  ],
+  "main": "tsp-native.linux-loong64-gnu.node",
+  "files": [
+    "tsp-native.linux-loong64-gnu.node"
+  ],
+  "description": "napi-rs bindings for the TSP parser and analysis engine.",
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "linux"
+  ],
+  "libc": [
+    "glibc"
+  ]
+}

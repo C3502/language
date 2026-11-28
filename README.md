@@ -154,7 +154,7 @@ pnpm exec vp run tsp-vscode#package:platform \
 
 在 VS Code 中按 `F5` 会执行 `TSP: Prepare Extension` 任务并启动扩展开发宿主。
 本地包位于 `packages/vscode/tsp-vscode-<target>.vsix`。GitHub Actions 会构建
-并测试全部 napi 目标，然后生成六个平台的 VSIX artifact。
+并测试 napi 支持的原生/WASI 目标，然后生成六个平台的 VSIX artifact。
 
 Rust 侧的原有 LSP 入口仍可用于对照：
 

@@ -41,7 +41,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
-          targets: wasm32-wasip1-threads
+          targets: wasm32-wasip1,wasm32-wasip1-threads
 
       - uses: actions/cache@v6
         with:
@@ -87,6 +87,10 @@ jobs:
             target: x86_64-pc-windows-msvc
             npm_dir: win32-x64-msvc
             test: true
+          - host: windows-latest
+            target: x86_64-pc-windows-gnu
+            npm_dir: win32-x64-gnu
+            msys2: true
           - host: windows-11-arm
             target: aarch64-pc-windows-msvc
             npm_dir: win32-arm64-msvc
@@ -108,6 +112,31 @@ jobs:
             npm_dir: linux-arm-gnueabihf
             build_args: --use-napi-cross
           - host: ubuntu-latest
+            target: armv7-unknown-linux-musleabihf
+            npm_dir: linux-arm-musleabihf
+            build_args: --cross-compile
+            zig: true
+          - host: ubuntu-latest
+            target: powerpc64le-unknown-linux-gnu
+            npm_dir: linux-ppc64-gnu
+            build_args: --use-napi-cross
+          - host: ubuntu-latest
+            target: s390x-unknown-linux-gnu
+            npm_dir: linux-s390x-gnu
+            build_args: --use-napi-cross
+          - host: ubuntu-latest
+            target: riscv64gc-unknown-linux-gnu
+            npm_dir: linux-riscv64-gnu
+            setup: |
+              sudo apt-get update
+              sudo apt-get install -y gcc-riscv64-linux-gnu
+          - host: ubuntu-latest
+            target: loongarch64-unknown-linux-gnu
+            npm_dir: linux-loong64-gnu
+            setup: |
+              sudo apt-get update
+              sudo apt-get install -y gcc-13-loongarch64-linux-gnu
+          - host: ubuntu-latest
             target: x86_64-unknown-linux-musl
             npm_dir: linux-x64-musl
             build_args: --cross-compile
@@ -123,6 +152,14 @@ jobs:
           - host: ubuntu-latest
             target: armv7-linux-androideabi
             npm_dir: android-arm-eabi
+          - host: ubuntu-24.04
+            target: aarch64-unknown-linux-ohos
+            npm_dir: openharmony-arm64
+            ohos: true
+          - host: ubuntu-24.04
+            target: x86_64-unknown-linux-ohos
+            npm_dir: openharmony-x64
+            ohos: true
           - host: ubuntu-latest
             target: x86_64-unknown-freebsd
             npm_dir: freebsd-x64
@@ -132,7 +169,14 @@ jobs:
             target: wasm32-wasip1-threads
             npm_dir: wasm32-wasi
             wasm: true
+            wasm_task: build:wasm
             test: true
+          - host: ubuntu-latest
+            target: wasm32-wasip1
+            npm_dir: wasm32-wasip1
+            wasm: true
+            wasm_task: build:wasm:threadless
+            wasi_flavor: wasm32-wasip1
     steps:
       - uses: actions/checkout@v7
 
@@ -172,6 +216,27 @@ jobs:
         with:
           tool: cargo-zigbuild
 
+      - uses: msys2/setup-msys2@v2
+        if: matrix.msys2
+        with:
+          msystem: MINGW64
+          update: false
+          install: mingw-w64-x86_64-toolchain
+
+      - name: Add MinGW to PATH
+        if: matrix.msys2
+        shell: pwsh
+        run: |
+          "C:\msys64\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+
+      - name: Setup OpenHarmony SDK
+        if: matrix.ohos
+        uses: openharmony-rs/setup-ohos-sdk@v1.0
+
+      - name: Setup cross compiler
+        if: matrix.setup
+        run: ${{ matrix.setup }}
+
       - name: Setup Android NDK
         if: contains(matrix.target, 'android')
         shell: bash
@@ -195,7 +260,7 @@ jobs:
 
       - name: Build WASI binding
         if: ${{ matrix.wasm }}
-        run: pnpm exec vp run tsp-native#build
+        run: pnpm exec vp run tsp-native#${{ matrix.wasm_task }}
 
       - name: Test native binding
         if: ${{ matrix.test && !matrix.wasm }}
@@ -206,6 +271,7 @@ jobs:
         run: node packages/native/test.cjs
         env:
           NAPI_RS_FORCE_WASI: error
+          NAPI_RS_WASI_FLAVOR: ${{ matrix.wasi_flavor }}
 
       - name: Upload native artifact
         if: ${{ !matrix.wasm }}
@@ -220,7 +286,93 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.target }}
-          path: packages/native/npm/wasm32-wasi/*
+          path: packages/native/npm/${{ matrix.npm_dir }}/*
+          if-no-files-found: error
+
+  build-native-universal:
+    name: Native universal-apple-darwin (node 24)
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.25.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin,aarch64-apple-darwin
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-universal-apple-darwin-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-universal-apple-darwin-cargo-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build universal binding
+        run: pnpm exec vp run tsp-native#build:universal
+
+      - name: Test universal binding
+        run: node packages/native/test.cjs
+
+      - name: Upload universal artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bindings-universal-apple-darwin
+          path: packages/native/npm/darwin-universal/*.node
+          if-no-files-found: error
+
+  build-native-freebsd-arm64:
+    name: Native aarch64-unknown-freebsd (node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build in FreeBSD arm64 VM
+        uses: cross-platform-actions/action@v1.8.0
+        with:
+          operating_system: freebsd
+          architecture: arm64
+          version: '15.1'
+          memory: 8G
+          cpu_count: 4
+          shell: bash
+          run: |
+            sudo pkg install -y -f node rust curl libnghttp2 npm cmake
+            node -v
+            rustc -V
+            npm install -g pnpm@11.25.0
+            pnpm install --frozen-lockfile
+            cd packages/native
+            node node_modules/@napi-rs/cli/dist/cli.js build \
+              --manifest-path ../../crates/tsp-napi/Cargo.toml \
+              --platform \
+              --release \
+              --js binding.cjs \
+              --dts binding.d.cts
+            mv tsp-native.freebsd-arm64.node npm/freebsd-arm64/
+            node test.cjs
+
+      - name: Upload FreeBSD arm64 artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: bindings-aarch64-unknown-freebsd
+          path: packages/native/npm/freebsd-arm64/*.node
           if-no-files-found: error
 
   package-vscode:
@@ -279,11 +431,17 @@ jobs:
           name: bindings-${{ matrix.rust_target }}
           path: packages/native/npm/${{ matrix.npm_dir }}
 
-      - name: Download WASI binding
+      - name: Download threaded WASI binding
         uses: actions/download-artifact@v8
         with:
           name: bindings-wasm32-wasip1-threads
           path: packages/native/npm/wasm32-wasi
+
+      - name: Download threadless WASI binding
+        uses: actions/download-artifact@v8
+        with:
+          name: bindings-wasm32-wasip1
+          path: packages/native/npm/wasm32-wasip1
 
       - name: Download native loader
         uses: actions/download-artifact@v8
@@ -302,6 +460,7 @@ jobs:
           vsix="packages/vscode/tsp-vscode-${{ matrix.target }}.vsix"
           unzip -l "$vsix" | grep -q "server/native/node_modules/${{ matrix.native_package }}/"
           unzip -l "$vsix" | grep -q "server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasm32-wasi.wasm"
+          unzip -l "$vsix" | grep -q "server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasm32-wasip1.wasm"
 
       - name: Upload VSIX
         uses: actions/upload-artifact@v7

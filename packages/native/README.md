@@ -6,10 +6,14 @@
 - `tsp-native`（`packages/native`）：只包含加载器、类型声明和生成的
   `binding.cjs`，通过 `optionalDependencies` 选择平台包。
 - `tsp-native-darwin-arm64`（`packages/native/npm/darwin-arm64`）：macOS
-  Apple Silicon 原生 `.node` 包；`darwin-x64`、`linux-x64-gnu`、
-  `linux-arm64-gnu`、`win32-x64-msvc`、`win32-arm64-msvc` 使用相同结构。
-- `tsp-native-wasm32-wasi`（`packages/native/npm/wasm32-wasi`）：WASI
-  WebAssembly 包及 `@emnapi/*`、`@napi-rs/wasm-runtime` 运行时依赖。
+  Apple Silicon 原生 `.node` 包；其他平台使用相同结构，包括
+  `darwin-universal`、`win32-x64-gnu`、`openharmony-arm64` 和
+  `freebsd-ppc64` 等 napi target。
+- `tsp-native-wasm32-wasi`（`packages/native/npm/wasm32-wasi`）：线程版
+  WASI WebAssembly 包。
+- `tsp-native-wasm32-wasip1`（`packages/native/npm/wasm32-wasip1`）：无线程
+  WASI WebAssembly 包；两者都携带 `@emnapi/*` 和 `@napi-rs/wasm-runtime`
+  运行时依赖。
 
 ## API
 
@@ -32,10 +36,11 @@ pnpm exec vp run tsp-native#test:wasi
 
 `packages` 仅在新增 napi target 时需要执行，它生成 `npm/<target>/package.json`
 等平台包元数据。`build` 会先确保平台包元数据存在，再生成当前平台的原生
-`.node` 和 `wasm32-wasip1-threads` WASI 产物：
+`.node` 以及 `wasm32-wasip1-threads`、`wasm32-wasip1` 两种 WASI 产物：
 
 - 原生产物写入 `npm/<platform-arch-abi>/`。
 - WASI 产物写入 `npm/wasm32-wasi/`。
+- 无线程 WASI 产物写入 `npm/wasm32-wasip1/`。
 - 根目录只保留生成的 `binding.cjs` 作为统一加载入口。
 
 平台二进制、WASM、worker 和生成的 JS/类型声明均不提交到 Git；平台包的
@@ -51,10 +56,12 @@ pnpm exec vp run tsp-native#build:native --target x86_64-unknown-linux-gnu
 
 ```bash
 NAPI_RS_FORCE_WASI=error node packages/native/test.cjs
+NAPI_RS_FORCE_WASI=error NAPI_RS_WASI_FLAVOR=wasm32-wasip1 node packages/native/test.cjs
 ```
 
 生成的 `binding.cjs` 会优先加载 `tsp-native-<platform>-<arch>`，缺失或加载
-失败时回退到 `tsp-native-wasm32-wasi`。消费方只需要依赖根包 `tsp-native`。
+失败时回退到 `tsp-native-wasm32-wasi` 或 `tsp-native-wasm32-wasip1`。消费方
+只需要依赖根包 `tsp-native`。
 
 ## 发布
 

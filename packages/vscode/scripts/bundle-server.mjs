@@ -86,7 +86,7 @@ while (queue.length > 0) {
     continue
   }
   const { name } = item
-  const wasmPackage = name === 'tsp-native-wasm32-wasi'
+  const wasmPackage = isWasiPackage(name)
   const nativePlatformPackage = name.startsWith('tsp-native-') && !wasmPackage
   if (
     nativePlatformPackage
@@ -203,6 +203,13 @@ function resolvePackageDirectory(from, name) {
 
 function formatError(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+function isWasiPackage(name) {
+  return (
+    name === 'tsp-native-wasm32-wasi'
+    || name === 'tsp-native-wasm32-wasip1'
+  )
 }
 
 function readOption(name) {
