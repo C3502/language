@@ -2,7 +2,7 @@ use crate::annotations::AnnotationValidation;
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) fn validate(source_file: &SourceFile) -> Vec<Diagnostic> {
     let AnnotationValidation {
@@ -21,10 +21,474 @@ pub(crate) fn validate(source_file: &SourceFile) -> Vec<Diagnostic> {
         StatementScope::Module,
         &mut declare_global_diagnostics,
     );
+    validate_heritage_declarations(&source_file.statements, &mut declare_global_diagnostics);
+    validate_member_conflicts(&source_file.statements, &mut declare_global_diagnostics);
     let mut diagnostics = validator.diagnostics;
     diagnostics.extend(annotation_diagnostics);
     diagnostics.extend(declare_global_diagnostics);
     diagnostics
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClassMemberShape {
+    Field,
+    Method,
+    Getter,
+    Setter,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParameterShape {
+    optional: bool,
+    is_rest: bool,
+    type_key: Option<String>,
+}
+
+fn access_key(access: Option<AccessModifier>) -> u8 {
+    match access {
+        Some(AccessModifier::Private) => 2,
+        Some(AccessModifier::Protected) => 1,
+        Some(AccessModifier::Public) | None => 0,
+    }
+}
+
+fn validate_member_conflicts(statements: &[Statement], diagnostics: &mut Vec<Diagnostic>) {
+    for statement in statements {
+        let statement = match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => declaration.as_ref(),
+                _ => statement,
+            },
+            _ => statement,
+        };
+
+        match &statement.kind {
+            StatementKind::Class(class) => {
+                let mut members: HashMap<(bool, String), ClassMemberShape> = HashMap::new();
+                let mut constructor_access: Option<u8> = None;
+                for member in &class.members {
+                    let (shape, name) = match &member.kind {
+                        ClassMemberKind::Field(field) => {
+                            (ClassMemberShape::Field, member_name_key(&field.name))
+                        }
+                        ClassMemberKind::Method(method) => {
+                            (ClassMemberShape::Method, member_name_key(&method.name))
+                        }
+                        ClassMemberKind::Getter(accessor) => {
+                            (ClassMemberShape::Getter, member_name_key(&accessor.name))
+                        }
+                        ClassMemberKind::Setter(accessor) => {
+                            (ClassMemberShape::Setter, member_name_key(&accessor.name))
+                        }
+                        ClassMemberKind::Constructor(constructor) => {
+                            let access = access_key(constructor.modifiers.access);
+                            if let Some(previous) = constructor_access {
+                                if previous != access {
+                                    diagnostics.push(Diagnostic::error_with_code(
+                                        member.span,
+                                        "constructor-access-mismatch",
+                                        "constructor overloads must use the same access modifier",
+                                    ));
+                                }
+                            } else {
+                                constructor_access = Some(access);
+                            }
+                            continue;
+                        }
+                        ClassMemberKind::IndexSignature(_) | ClassMemberKind::StaticBlock(_) => {
+                            continue;
+                        }
+                    };
+                    let Some(name) = name else {
+                        continue;
+                    };
+                    let modifiers = match &member.kind {
+                        ClassMemberKind::Field(field) => Some(&field.modifiers),
+                        ClassMemberKind::Method(method) => Some(&method.modifiers),
+                        ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+                            Some(&accessor.modifiers)
+                        }
+                        _ => None,
+                    };
+                    let key = (
+                        modifiers.is_some_and(|modifiers| modifiers.is_static),
+                        name.clone(),
+                    );
+                    if let Some(existing) = members.get(&key).copied() {
+                        let compatible = matches!(
+                            (existing, shape),
+                            (ClassMemberShape::Method, ClassMemberShape::Method)
+                                | (ClassMemberShape::Getter, ClassMemberShape::Setter)
+                                | (ClassMemberShape::Setter, ClassMemberShape::Getter)
+                        );
+                        if !compatible {
+                            let message = if existing == shape
+                                && matches!(
+                                    shape,
+                                    ClassMemberShape::Getter | ClassMemberShape::Setter
+                                ) {
+                                format!("duplicate class accessor `{name}`")
+                            } else {
+                                format!("duplicate class member `{name}`")
+                            };
+                            diagnostics.push(Diagnostic::error_with_code(
+                                member.span,
+                                "duplicate-member",
+                                message,
+                            ));
+                        }
+                    } else {
+                        members.insert(key, shape);
+                    }
+                }
+            }
+            StatementKind::Interface(interface) => {
+                let mut members: HashMap<String, ClassMemberShape> = HashMap::new();
+                let mut method_signatures: HashMap<String, Vec<Vec<ParameterShape>>> =
+                    HashMap::new();
+                for member in &interface.members {
+                    let (shape, name) = match &member.kind {
+                        InterfaceMemberKind::Field(field) => {
+                            (ClassMemberShape::Field, member_name_key(&field.name))
+                        }
+                        InterfaceMemberKind::Method(method) => {
+                            (ClassMemberShape::Method, member_name_key(&method.name))
+                        }
+                        InterfaceMemberKind::Getter(method) => {
+                            (ClassMemberShape::Getter, member_name_key(&method.name))
+                        }
+                        InterfaceMemberKind::Setter(method) => {
+                            (ClassMemberShape::Setter, member_name_key(&method.name))
+                        }
+                        InterfaceMemberKind::IndexSignature(_)
+                        | InterfaceMemberKind::CallSignature(_)
+                        | InterfaceMemberKind::ConstructSignature(_)
+                        | InterfaceMemberKind::Return(_)
+                        | InterfaceMemberKind::TypeAlias(_) => continue,
+                    };
+                    let Some(name) = name else {
+                        continue;
+                    };
+                    if let InterfaceMemberKind::Method(method) = &member.kind {
+                        let signature = method
+                            .parameters
+                            .iter()
+                            .map(|parameter| ParameterShape {
+                                optional: parameter.optional,
+                                is_rest: parameter.is_rest,
+                                type_key: parameter
+                                    .type_node
+                                    .as_ref()
+                                    .map(crate::resolve::type_key),
+                            })
+                            .collect::<Vec<_>>();
+                        let signatures = method_signatures.entry(name.clone()).or_default();
+                        if signatures.contains(&signature) {
+                            diagnostics.push(Diagnostic::error_with_code(
+                                member.span,
+                                "duplicate-overload",
+                                format!(
+                                    "duplicate interface overload `{name}` with the same parameter signature"
+                                ),
+                            ));
+                        } else {
+                            signatures.push(signature);
+                        }
+                    }
+                    if let Some(existing) = members.get(&name).copied() {
+                        let compatible = matches!(
+                            (existing, shape),
+                            (ClassMemberShape::Method, ClassMemberShape::Method)
+                                | (ClassMemberShape::Getter, ClassMemberShape::Setter)
+                                | (ClassMemberShape::Setter, ClassMemberShape::Getter)
+                        );
+                        if !compatible {
+                            diagnostics.push(Diagnostic::error_with_code(
+                                member.span,
+                                "duplicate-member",
+                                format!("duplicate interface member `{name}`"),
+                            ));
+                        }
+                    } else {
+                        members.insert(name, shape);
+                    }
+                }
+            }
+            _ => {}
+        }
+
+        for child in validation_child_statements(statement) {
+            validate_member_conflicts(std::slice::from_ref(child), diagnostics);
+        }
+    }
+}
+
+fn member_name_key(name: &MemberName) -> Option<String> {
+    match name {
+        MemberName::Identifier(identifier) => Some(identifier.name.clone()),
+        MemberName::String(string) => Some(string.value.clone()),
+        MemberName::Number { text, .. } => Some(text.clone()),
+        MemberName::Computed(_) => None,
+    }
+}
+
+fn collect_pattern_coverage(
+    pattern: &Pattern,
+    keys: &mut Vec<(String, Span)>,
+    catch_all: &mut bool,
+) {
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Binding(_) => *catch_all = true,
+        PatternKind::Literal(literal) => {
+            keys.push((pattern_literal_key(literal), pattern.span));
+        }
+        PatternKind::SpecialConstant(identifier) => {
+            keys.push((format!("special:{}", identifier.name), pattern.span));
+        }
+        PatternKind::Enum {
+            name,
+            member,
+            payload,
+        } if payload.as_ref().is_none_or(Vec::is_empty) => {
+            keys.push((
+                format!("enum:{}.{}", entity_name_key(name), member.name),
+                pattern.span,
+            ));
+        }
+        PatternKind::Or(alternatives) => {
+            for alternative in alternatives {
+                collect_pattern_coverage(alternative, keys, catch_all);
+            }
+        }
+        PatternKind::Rest(inner) => collect_pattern_coverage(inner, keys, catch_all),
+        PatternKind::Hole
+        | PatternKind::Type { .. }
+        | PatternKind::Enum { .. }
+        | PatternKind::Array(_) => {}
+    }
+}
+
+fn pattern_literal_key(literal: &PatternLiteral) -> String {
+    match literal {
+        PatternLiteral::Number(text) => format!("number:{}", canonical_number(text)),
+        PatternLiteral::BigInt(text) => {
+            format!("bigint:{}", text.replace('_', "").trim_end_matches('n'))
+        }
+        PatternLiteral::String(string) => format!("string:{}", string.value),
+        PatternLiteral::Boolean(value) => format!("boolean:{value}"),
+        PatternLiteral::Null => "null".to_owned(),
+        PatternLiteral::Undefined => "undefined".to_owned(),
+    }
+}
+
+fn collect_type_pattern_coverage(
+    type_node: &TypeNode,
+    keys: &mut Vec<(String, Span)>,
+    catch_all: &mut bool,
+) {
+    match &type_node.kind {
+        TypeNodeKind::Wildcard | TypeNodeKind::Infer { .. } => *catch_all = true,
+        TypeNodeKind::Literal(literal) => {
+            keys.push((type_literal_key(literal), type_node.span));
+        }
+        TypeNodeKind::Named { name, arguments } if arguments.is_empty() => {
+            keys.push((format!("type:{}", name.name), type_node.span));
+        }
+        TypeNodeKind::Qualified { name, arguments } if arguments.is_empty() => {
+            keys.push((format!("type:{}", entity_name_key(name)), type_node.span));
+        }
+        TypeNodeKind::Parenthesized(inner) => {
+            collect_type_pattern_coverage(inner, keys, catch_all);
+        }
+        _ => {}
+    }
+}
+
+fn type_literal_key(literal: &TypeLiteral) -> String {
+    match literal {
+        TypeLiteral::String(string) => format!("type:string:{}", string.value),
+        TypeLiteral::Number(text) => format!("type:number:{}", canonical_number(text)),
+        TypeLiteral::BigInt(text) => format!(
+            "type:bigint:{}",
+            text.replace('_', "").trim_end_matches('n')
+        ),
+        TypeLiteral::Boolean(value) => format!("type:boolean:{value}"),
+        TypeLiteral::Null => "type:null".to_owned(),
+        TypeLiteral::Undefined => "type:undefined".to_owned(),
+    }
+}
+
+fn canonical_number(text: &str) -> String {
+    let normalized = text.replace('_', "");
+    match normalized.parse::<f64>() {
+        Ok(0.0) => 0f64.to_bits().to_string(),
+        Ok(value) if value.is_finite() => value.to_bits().to_string(),
+        _ => normalized,
+    }
+}
+
+fn entity_name_key(name: &EntityName) -> String {
+    name.segments
+        .iter()
+        .map(|segment| segment.name.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+#[derive(Debug)]
+struct HeritageDeclaration {
+    name: String,
+    parents: Vec<(String, Span)>,
+    type_parameters: HashSet<String>,
+}
+
+fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Vec<Diagnostic>) {
+    let mut declarations = Vec::new();
+    for statement in statements {
+        let statement = match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration) => declaration.as_ref(),
+                _ => statement,
+            },
+            _ => statement,
+        };
+        match &statement.kind {
+            StatementKind::Class(class) => {
+                let mut parents = Vec::new();
+                if let Some(extends) = &class.extends {
+                    if let Some((name, span)) = class_heritage_name(extends) {
+                        parents.push((name, span));
+                    }
+                }
+                parents.extend(class.implements.iter().filter_map(type_heritage_name));
+                declarations.push(HeritageDeclaration {
+                    name: class.name.name.clone(),
+                    parents,
+                    type_parameters: class
+                        .type_parameters
+                        .iter()
+                        .map(|parameter| parameter.name.name.clone())
+                        .collect(),
+                });
+            }
+            StatementKind::Interface(interface) => {
+                declarations.push(HeritageDeclaration {
+                    name: interface.name.name.clone(),
+                    parents: interface
+                        .extends
+                        .iter()
+                        .filter_map(type_heritage_name)
+                        .collect(),
+                    type_parameters: interface
+                        .type_parameters
+                        .iter()
+                        .map(|parameter| parameter.name.name.clone())
+                        .collect(),
+                });
+            }
+            StatementKind::Namespace(namespace) => {
+                validate_heritage_declarations(&namespace.body, diagnostics);
+            }
+            StatementKind::DeclareGlobal(declare_global) => {
+                validate_heritage_declarations(&declare_global.body, diagnostics);
+            }
+            _ => {}
+        }
+    }
+
+    for declaration in &declarations {
+        let mut seen = HashSet::new();
+        for (parent, span) in &declaration.parents {
+            if !seen.insert(parent.as_str()) {
+                diagnostics.push(Diagnostic::error(
+                    *span,
+                    format!(
+                        "duplicate inherited type `{parent}` in `{}`",
+                        declaration.name
+                    ),
+                ));
+            }
+        }
+    }
+
+    let declaration_indices = declarations
+        .iter()
+        .enumerate()
+        .map(|(index, declaration)| (declaration.name.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let mut states = vec![0_u8; declarations.len()];
+    for index in 0..declarations.len() {
+        if states[index] == 0 {
+            visit_heritage(
+                index,
+                &declarations,
+                &declaration_indices,
+                &mut states,
+                diagnostics,
+            );
+        }
+    }
+}
+
+fn visit_heritage(
+    index: usize,
+    declarations: &[HeritageDeclaration],
+    declaration_indices: &HashMap<&str, usize>,
+    states: &mut [u8],
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    states[index] = 1;
+    for (parent, span) in &declarations[index].parents {
+        if declarations[index].type_parameters.contains(parent) {
+            continue;
+        }
+        let Some(parent_index) = declaration_indices.get(parent.as_str()).copied() else {
+            continue;
+        };
+        if states[parent_index] == 1 {
+            diagnostics.push(Diagnostic::error(
+                *span,
+                format!("circular inheritance involving `{parent}`"),
+            ));
+        } else if states[parent_index] == 0 {
+            visit_heritage(
+                parent_index,
+                declarations,
+                declaration_indices,
+                states,
+                diagnostics,
+            );
+        }
+    }
+    states[index] = 2;
+}
+
+fn class_heritage_name(heritage: &ClassHeritage) -> Option<(String, Span)> {
+    match heritage {
+        ClassHeritage::Type(type_node) => type_heritage_name(type_node),
+        ClassHeritage::Expression(expression) => {
+            let ExpressionKind::Identifier(identifier) = &expression.kind else {
+                return None;
+            };
+            Some((identifier.name.clone(), identifier.span))
+        }
+    }
+}
+
+fn type_heritage_name(type_node: &TypeNode) -> Option<(String, Span)> {
+    match &type_node.kind {
+        TypeNodeKind::Named { name, .. } => Some((name.name.clone(), name.span)),
+        TypeNodeKind::Qualified { name, .. } => Some((
+            name.segments
+                .iter()
+                .map(|segment| segment.name.as_str())
+                .collect::<Vec<_>>()
+                .join("."),
+            type_node.span,
+        )),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -47,6 +511,82 @@ struct Validator {
 impl Validator {
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(span, message));
+    }
+
+    fn check_match_reachability(&mut self, match_expression: &MatchExpression) {
+        let mut covered = HashSet::new();
+        let mut covered_all = false;
+        for arm in &match_expression.arms {
+            if covered_all {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    arm.pattern.span,
+                    "unreachable-match-arm",
+                    "unreachable match arm after an unguarded catch-all pattern",
+                ));
+                continue;
+            }
+
+            let mut keys = Vec::new();
+            let mut catch_all = false;
+            collect_pattern_coverage(&arm.pattern, &mut keys, &mut catch_all);
+            let mut seen_in_arm = HashSet::new();
+            for (key, span) in keys {
+                if !seen_in_arm.insert(key.clone()) {
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        span,
+                        "duplicate-match-pattern",
+                        "duplicate match pattern in the same arm",
+                    ));
+                } else if arm.guard.is_none() && !covered.insert(key) {
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        span,
+                        "duplicate-match-pattern",
+                        "match pattern is already covered by an earlier arm",
+                    ));
+                }
+            }
+            if arm.guard.is_none() && catch_all {
+                covered_all = true;
+            }
+        }
+    }
+
+    fn check_type_match_reachability(&mut self, match_expression: &TypeMatchExpression) {
+        let mut covered = HashSet::new();
+        let mut covered_all = false;
+        for arm in &match_expression.arms {
+            if covered_all {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    arm.pattern.span,
+                    "unreachable-match-arm",
+                    "unreachable type match arm after an unguarded wildcard pattern",
+                ));
+                continue;
+            }
+
+            let mut keys = Vec::new();
+            let mut catch_all = false;
+            collect_type_pattern_coverage(&arm.pattern, &mut keys, &mut catch_all);
+            let mut seen_in_arm = HashSet::new();
+            for (key, span) in keys {
+                if !seen_in_arm.insert(key.clone()) {
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        span,
+                        "duplicate-match-pattern",
+                        "duplicate type match pattern in the same arm",
+                    ));
+                } else if arm.guard.is_none() && !covered.insert(key) {
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        span,
+                        "duplicate-match-pattern",
+                        "type match pattern is already covered by an earlier arm",
+                    ));
+                }
+            }
+            if arm.guard.is_none() && catch_all {
+                covered_all = true;
+            }
+        }
     }
 
     fn default_export_limit(&mut self, statements: &[Statement]) {
@@ -183,6 +723,10 @@ impl Validator {
             }
             StatementKind::Interface(interface) => {
                 self.interface(interface, context, in_trailing_closure);
+            }
+            StatementKind::TypeAlias(type_alias) => {
+                self.type_parameters(&type_alias.type_parameters);
+                self.type_node(&type_alias.type_node);
             }
             StatementKind::Namespace(namespace) => {
                 self.statements(&namespace.body, context, in_trailing_closure);
@@ -700,16 +1244,27 @@ impl Validator {
             .members
             .iter()
             .any(|member| matches!(member.kind, InterfaceMemberKind::Return(_)));
+        let has_type_alias = interface
+            .members
+            .iter()
+            .any(|member| matches!(member.kind, InterfaceMemberKind::TypeAlias(_)));
 
         if has_return
-            && interface
-                .members
-                .iter()
-                .any(|member| !matches!(member.kind, InterfaceMemberKind::Return(_)))
+            && interface.members.iter().any(|member| {
+                !matches!(
+                    member.kind,
+                    InterfaceMemberKind::Return(_) | InterfaceMemberKind::TypeAlias(_)
+                )
+            })
         {
             self.error(
                 interface.span,
-                "type calculation interfaces may only contain `return <Type>` members",
+                "type calculation interfaces may only contain local `type` aliases and `return <Type>` members",
+            );
+        } else if has_type_alias && !has_return {
+            self.error(
+                interface.span,
+                "local `type` aliases are only allowed in type calculation interfaces with a `return` member",
             );
         } else if has_call && has_construct {
             self.error(
@@ -824,6 +1379,10 @@ impl Validator {
                 }
                 InterfaceMemberKind::Return(return_type) => {
                     self.type_node(&return_type.type_node);
+                }
+                InterfaceMemberKind::TypeAlias(type_alias) => {
+                    self.type_parameters(&type_alias.type_parameters);
+                    self.type_node(&type_alias.type_node);
                 }
                 InterfaceMemberKind::IndexSignature(signature) => {
                     self.type_node(&signature.parameter_type);
@@ -1184,6 +1743,7 @@ impl Validator {
             }
             ExpressionKind::Match(match_expression) => {
                 self.expression(&match_expression.subject, context, in_trailing_closure);
+                self.check_match_reachability(match_expression);
                 for arm in &match_expression.arms {
                     self.pattern(&arm.pattern);
                     let arm_context = YieldContext {
@@ -1303,12 +1863,15 @@ impl Validator {
                     self.type_node(argument);
                 }
             }
-            TypeNodeKind::Infer(_) => {
+            TypeNodeKind::Infer { constraint, .. } => {
                 if self.infer_allowed == 0 {
                     self.error(
                         type_node.span,
                         "`infer` is only valid in conditional `extends` clauses and type-match patterns",
                     );
+                }
+                if let Some(constraint) = constraint {
+                    self.type_node(constraint);
                 }
             }
             TypeNodeKind::Wildcard => {
@@ -1450,6 +2013,7 @@ impl Validator {
             }
             TypeNodeKind::Match(match_expression) => {
                 self.type_node(&match_expression.subject);
+                self.check_type_match_reachability(match_expression);
                 for arm in &match_expression.arms {
                     if let Some(span) = first_inline_function_type(&arm.pattern)
                         .or_else(|| first_anonymous_callable_signature(&arm.pattern))
@@ -1523,6 +2087,7 @@ impl Validator {
             StatementKind::Class(class) => &class.annotations,
             StatementKind::Enum(enum_declaration) => &enum_declaration.annotations,
             StatementKind::Interface(_) => return None,
+            StatementKind::TypeAlias(type_alias) => &type_alias.annotations,
             StatementKind::Namespace(namespace) => &namespace.annotations,
             StatementKind::Annotation(annotation) => &annotation.annotations,
             StatementKind::Macro(macro_declaration) => &macro_declaration.annotations,
@@ -1634,7 +2199,7 @@ fn first_inline_function_type(type_node: &TypeNode) -> Option<Span> {
                 })
             })
         }
-        TypeNodeKind::Infer(_)
+        TypeNodeKind::Infer { .. }
         | TypeNodeKind::Wildcard
         | TypeNodeKind::Literal(_)
         | TypeNodeKind::TypeQuery(_) => None,
@@ -1751,6 +2316,7 @@ fn declaration_export_names(statement: &Statement) -> Vec<String> {
         }
         StatementKind::Enum(enum_declaration) => vec![enum_declaration.name.name.clone()],
         StatementKind::Interface(interface) => vec![interface.name.name.clone()],
+        StatementKind::TypeAlias(type_alias) => vec![type_alias.name.name.clone()],
         StatementKind::Namespace(namespace) => namespace
             .name
             .segments
@@ -1809,6 +2375,12 @@ fn validate_statement_placement(
                     "`import` declarations are only allowed at module or namespace scope",
                 ));
             }
+            StatementKind::TypeAlias(_) if scope == StatementScope::Local => {
+                diagnostics.push(Diagnostic::error(
+                    statement.span,
+                    "`type` aliases are only allowed at module or namespace scope, or inside a type calculation interface",
+                ));
+            }
             StatementKind::Export(export) => {
                 if scope == StatementScope::Local {
                     diagnostics.push(Diagnostic::error(
@@ -1844,6 +2416,19 @@ fn validate_statement_placement(
 
         if let StatementKind::Namespace(namespace) = &statement.kind {
             validate_statement_placement(&namespace.body, StatementScope::Namespace, diagnostics);
+            continue;
+        }
+
+        if let StatementKind::Export(export) = &statement.kind {
+            if let ExportKind::Declaration(declaration)
+            | ExportKind::DefaultDeclaration(declaration) = &export.kind
+            {
+                validate_statement_placement(
+                    std::slice::from_ref(declaration.as_ref()),
+                    scope,
+                    diagnostics,
+                );
+            }
             continue;
         }
 
@@ -1933,6 +2518,7 @@ fn validation_child_statements(statement: &Statement) -> Vec<&Statement> {
                 }
             }
         }
+        StatementKind::TypeAlias(_) => {}
         StatementKind::Namespace(namespace) => {
             children.extend(namespace.body.iter());
         }

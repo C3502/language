@@ -4,7 +4,7 @@ use crate::text::LineIndex;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::io::{self, BufRead, Write};
-use tsp::{parse, resolve, CheckPhase, Diagnostic, Span};
+use tsp::{parse_syntax, resolve, validate_source, CheckPhase, Diagnostic, Span};
 use unicode_ident::{is_xid_continue, is_xid_start};
 
 pub struct Server {
@@ -88,7 +88,12 @@ impl Server {
             "textDocument/hover" => self.respond(id, self.hover(params)),
             "textDocument/definition" => self.respond(id, self.definition(params)),
             "textDocument/references" => self.respond(id, self.references(params)),
+            "textDocument/documentHighlight" => self.respond(id, self.document_highlights(params)),
+            "textDocument/foldingRange" => self.respond(id, self.folding_ranges(params)),
+            "textDocument/selectionRange" => self.respond(id, self.selection_ranges(params)),
+            "textDocument/documentLink" => self.respond(id, self.document_links(params)),
             "textDocument/completion" => self.respond(id, self.completion(params)),
+            "textDocument/signatureHelp" => self.respond(id, self.signature_help(params)),
             "textDocument/prepareRename" => self.respond(id, self.prepare_rename(params)),
             "textDocument/rename" => self.respond(id, self.rename(params)),
             "textDocument/documentSymbol" => self.respond(id, self.document_symbols(params)),
@@ -284,6 +289,111 @@ impl Server {
         Ok(Value::Array(locations))
     }
 
+    fn document_highlights(&self, params: Value) -> Result<Value, String> {
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(Value::Null);
+        };
+        let Some(offset) = document.offset(&params) else {
+            return Ok(Value::Null);
+        };
+        let Some(target) = document.target_at(offset) else {
+            return Ok(Value::Null);
+        };
+        let highlights = document
+            .analysis
+            .as_ref()
+            .expect("analysis exists when a target resolves")
+            .references(&document.text, target, true)
+            .into_iter()
+            .map(|span| {
+                json!({
+                    "range": document.range_json(span),
+                    "kind": 1
+                })
+            })
+            .collect::<Vec<_>>();
+        Ok(Value::Array(highlights))
+    }
+
+    fn folding_ranges(&self, params: Value) -> Result<Value, String> {
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(Value::Null);
+        };
+        let ranges = document
+            .analysis
+            .as_ref()
+            .map(|analysis| {
+                analysis
+                    .folding_ranges
+                    .iter()
+                    .filter_map(|range| {
+                        let start = document
+                            .line_index
+                            .position(&document.text, range.span.start)
+                            .0;
+                        let end = document
+                            .line_index
+                            .position(&document.text, range.span.end.saturating_sub(1))
+                            .0;
+                        (start < end).then(|| {
+                            json!({
+                                "startLine": start,
+                                "endLine": end,
+                                "kind": "region"
+                            })
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(Value::Array(ranges))
+    }
+
+    fn selection_ranges(&self, params: Value) -> Result<Value, String> {
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(Value::Null);
+        };
+        let Some(analysis) = document.analysis.as_ref() else {
+            return Ok(Value::Null);
+        };
+        let Some(positions) = params.get("positions").and_then(Value::as_array) else {
+            return Ok(Value::Null);
+        };
+        let ranges = positions
+            .iter()
+            .filter_map(|position| range_offset(document, Some(position)))
+            .map(|offset| selection_range_json(document, analysis, offset))
+            .collect::<Vec<_>>();
+        Ok(Value::Array(ranges))
+    }
+
+    fn document_links(&self, params: Value) -> Result<Value, String> {
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(Value::Null);
+        };
+        let links = document
+            .analysis
+            .as_ref()
+            .map(|analysis| {
+                analysis
+                    .module_references
+                    .iter()
+                    .map(|reference| {
+                        json!({
+                            "range": document.range_json(reference.span),
+                            "tooltip": if reference.is_type_only {
+                                "Type-only module reference"
+                            } else {
+                                "Module reference"
+                            }
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        Ok(Value::Array(links))
+    }
+
     fn completion(&self, params: Value) -> Result<Value, String> {
         let Some(document) = self.document_for_params(&params) else {
             return Ok(json!({"isIncomplete": false, "items": []}));
@@ -308,6 +418,41 @@ impl Server {
         Ok(json!({
             "isIncomplete": false,
             "items": items
+        }))
+    }
+
+    fn signature_help(&self, params: Value) -> Result<Value, String> {
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(Value::Null);
+        };
+        let Some(offset) = document.offset(&params) else {
+            return Ok(Value::Null);
+        };
+        let Some(analysis) = document.analysis.as_ref() else {
+            return Ok(Value::Null);
+        };
+        let Some(help) = analysis.signature_help(&document.text, offset) else {
+            return Ok(Value::Null);
+        };
+        Ok(json!({
+            "signatures": help
+                .signatures
+                .iter()
+                .map(|signature| {
+                    json!({
+                        "label": signature.label,
+                        "parameters": signature
+                            .parameters
+                            .iter()
+                            .map(|parameter| json!({
+                                "label": parameter.label
+                            }))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect::<Vec<_>>(),
+            "activeSignature": help.active_signature,
+            "activeParameter": help.active_parameter
         }))
     }
 
@@ -446,12 +591,18 @@ impl Document {
 
     fn reparse(&mut self) {
         self.line_index = LineIndex::new(&self.text);
-        match parse(&self.text) {
+        match parse_syntax(&self.text) {
             Ok(source_file) => {
-                self.diagnostics = resolve(&source_file)
-                    .diagnostics
+                let validation = validate_source(&source_file);
+                self.diagnostics = validation
                     .into_iter()
-                    .map(|diagnostic| (diagnostic, CheckPhase::Resolve))
+                    .map(|diagnostic| (diagnostic, CheckPhase::Validate))
+                    .chain(
+                        resolve(&source_file)
+                            .diagnostics
+                            .into_iter()
+                            .map(|diagnostic| (diagnostic, CheckPhase::Resolve)),
+                    )
                     .collect();
                 self.analysis = Some(Analysis::new(&self.text, &source_file));
             }
@@ -460,7 +611,11 @@ impl Document {
                     .into_iter()
                     .map(|diagnostic| (diagnostic, CheckPhase::Parse))
                     .collect();
-                self.analysis = None;
+                if let Some((recovered, source_file)) =
+                    analysis::parse_recovering(&self.text, self.text.len())
+                {
+                    self.analysis = Some(Analysis::new(&recovered, &source_file));
+                }
             }
         }
     }
@@ -564,8 +719,17 @@ fn initialize_result() -> Value {
             "hoverProvider": true,
             "definitionProvider": true,
             "referencesProvider": true,
+            "documentHighlightProvider": true,
+            "foldingRangeProvider": true,
+            "selectionRangeProvider": true,
+            "documentLinkProvider": {
+                "resolveProvider": false
+            },
             "completionProvider": {
                 "triggerCharacters": [".", "?"]
+            },
+            "signatureHelpProvider": {
+                "triggerCharacters": ["(", ","]
             },
             "renameProvider": {
                 "prepareProvider": true
@@ -609,6 +773,41 @@ fn collect_workspace_symbols(
             Some(&symbol.name),
             output,
         );
+    }
+}
+
+fn selection_range_json(document: &Document, analysis: &Analysis, offset: usize) -> Value {
+    let mut spans = Vec::new();
+    if let Some(word) = analysis::word_at(&document.text, offset) {
+        spans.push(word.span);
+    }
+    collect_selection_spans(&analysis.outline, offset, &mut spans);
+    spans.retain(|span| span.start <= offset && offset <= span.end);
+    spans.sort_by_key(|span| std::cmp::Reverse(span.len()));
+    spans.dedup();
+
+    let mut chain = None;
+    for span in spans {
+        let mut item = json!({ "range": document.range_json(span) });
+        if let Some(parent) = chain {
+            item["parent"] = parent;
+        }
+        chain = Some(item);
+    }
+    chain.unwrap_or_else(|| {
+        let empty = Span::empty(offset);
+        json!({ "range": document.range_json(empty) })
+    })
+}
+
+fn collect_selection_spans(outline: &[OutlineSymbol], offset: usize, spans: &mut Vec<Span>) {
+    for symbol in outline {
+        for span in [symbol.span, symbol.selection_span] {
+            if span.start <= offset && offset <= span.end {
+                spans.push(span);
+            }
+        }
+        collect_selection_spans(&symbol.children, offset, spans);
     }
 }
 
@@ -674,6 +873,44 @@ mod tests {
         assert!(!diagnostics.is_empty());
         assert_eq!(diagnostics[0].pointer("/code"), Some(&json!("parse-error")));
         assert_eq!(diagnostics[0].pointer("/data/phase"), Some(&json!("parse")));
+    }
+
+    #[test]
+    fn keeps_analysis_for_validation_diagnostics() {
+        let mut server = Server::new();
+        let source = "class Box {\n  value: Number;\n  value: String;\n}\n";
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "file:///validation-error.tsp",
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }));
+        let diagnostics = opened[0]
+            .pointer("/params/diagnostics")
+            .and_then(Value::as_array)
+            .expect("diagnostics array");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.pointer("/code") == Some(&json!("duplicate-member"))));
+        assert!(diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.pointer("/data/phase") == Some(&json!("validate"))));
+
+        let symbols = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/documentSymbol",
+            "params": {
+                "textDocument": {"uri": "file:///validation-error.tsp"}
+            }
+        }));
+        assert_eq!(symbols[0].pointer("/result/0/name"), Some(&json!("Box")));
     }
 
     #[test]
@@ -835,5 +1072,152 @@ mod tests {
                 .map(Vec::len),
             Some(1)
         );
+    }
+
+    #[test]
+    fn resolves_type_aliases_and_document_highlights() {
+        let mut server = Server::new();
+        let source = concat!(
+            "type Value = Number;\n",
+            "const first: Value = 1;\n",
+            "const second: Value = first;\n",
+        );
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "file:///types.tsp",
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }));
+
+        let hover = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": "file:///types.tsp"},
+                "position": {"line": 1, "character": 14}
+            }
+        }));
+        assert!(hover[0]
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.contains("type alias `Value`")));
+
+        let definition = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": "file:///types.tsp"},
+                "position": {"line": 2, "character": 14}
+            }
+        }));
+        assert_eq!(
+            definition[0].pointer("/result/range/start"),
+            Some(&json!({"line": 0, "character": 5}))
+        );
+
+        let highlights = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "textDocument/documentHighlight",
+            "params": {
+                "textDocument": {"uri": "file:///types.tsp"},
+                "position": {"line": 2, "character": 14}
+            }
+        }));
+        assert_eq!(
+            highlights[0]
+                .pointer("/result")
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(3)
+        );
+
+        let symbols = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "textDocument/documentSymbol",
+            "params": {
+                "textDocument": {"uri": "file:///types.tsp"}
+            }
+        }));
+        assert_eq!(symbols[0].pointer("/result/0/name"), Some(&json!("Value")));
+        assert_eq!(symbols[0].pointer("/result/0/kind"), Some(&json!(11)));
+    }
+
+    #[test]
+    fn reports_folding_ranges_and_module_links() {
+        let mut server = Server::new();
+        let source = concat!(
+            "import { Value } from \"./types\";\n",
+            "\n",
+            "class Box {\n",
+            "  value: Value = 1;\n",
+            "}\n",
+        );
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": "file:///main.tsp",
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }));
+
+        let folding = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "textDocument/foldingRange",
+            "params": {
+                "textDocument": {"uri": "file:///main.tsp"}
+            }
+        }));
+        assert_eq!(
+            folding[0].pointer("/result/0"),
+            Some(&json!({
+                "startLine": 2,
+                "endLine": 4,
+                "kind": "region"
+            }))
+        );
+
+        let links = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "textDocument/documentLink",
+            "params": {
+                "textDocument": {"uri": "file:///main.tsp"}
+            }
+        }));
+        assert_eq!(
+            links[0].pointer("/result/0/range/start"),
+            Some(&json!({"line": 0, "character": 22}))
+        );
+
+        let selection = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 22,
+            "method": "textDocument/selectionRange",
+            "params": {
+                "textDocument": {"uri": "file:///main.tsp"},
+                "positions": [{"line": 3, "character": 4}]
+            }
+        }));
+        assert_eq!(
+            selection[0].pointer("/result/0/range/start"),
+            Some(&json!({"line": 3, "character": 2}))
+        );
+        assert!(selection[0].pointer("/result/0/parent/range").is_some());
     }
 }

@@ -14,12 +14,13 @@
 - 模块语法：命名、默认、命名空间、副作用和 `import type` 导入；声明导出、
   列表导出、别名、`export *`、`export * as`、`export type *` 和
   `export type * as`、字符串模块名和 `export default`。
-- 声明：`let`/`const`、`using`/`await using`、函数、类、interface、enum、
-  namespace、annotation、macro、`declare global`；类支持 `static {}` 初始化块、
-  明确赋值字段、`override` 和索引签名。
-- 类型语法：命名/限定类型、泛型实参、数组、元组、字面量、静态 `typeof`、
-  函数/构造签名、条件类型、映射类型及键 `as` 重映射、索引访问类型、对象/
-  interface 索引签名、类型比较和类型级 `match`。
+- 声明：`let`/`const`、`using`/`await using`、函数、类、interface、不可变
+  `type` 别名、enum、namespace、annotation、macro、`declare global`；类支持
+  `static {}` 初始化块、明确赋值字段、`override` 和索引签名。
+- 类型语法：命名/限定类型、泛型实参、模块/namespace/泛型/类型计算接口局部
+  `type` 别名、数组、元组、字面量、静态 `typeof`、函数/构造签名、条件类型、
+  映射类型及键 `as` 重映射、索引访问类型、对象/interface 索引签名、类型比较
+  和类型级 `match`。
 - 表达式：标量/数组/模板字面量、`this`/`super`、成员访问、索引、调用、
   可选链、`new`、展开、更新、一元/二元/条件/赋值运算、箭头函数、
   匿名生成器函数、类表达式与表达式形式的类继承、稀疏数组、`await`、`yield`、
@@ -35,7 +36,7 @@
 
 `parse()` 在构建 AST 后会执行本地语法校验，并累积返回多个诊断。当前覆盖：
 
-- 移除语法：`var`、`switch`、`with`、类型别名、`any`、`keyof`、
+- 移除语法：`var`、`switch`、`with`、`any`、`keyof`、
   运行时 `typeof`、`void`/`delete` 运算符、对象字面量和对象解构。
 - v0.1.55 移除：`throw`、`@Throws`、同步异常推导、后缀非空断言 `!`、
   表达式级 `in`、`as const`、运算符宏和自定义运算符注解。
@@ -60,6 +61,12 @@
 - annotation 声明仅允许一个空体构造器。
 - catch 仅允许绑定、类型与 `||` 组合；禁止 `catch ()`、`catch (_)`、字面量、
   对象/数组解构和枚举载荷模式。
+- 泛型参数不得重名，必需参数不能跟在带默认值的参数之后。
+- `type` 仅允许在模块、namespace 或类型计算接口局部声明；后者禁止类型级
+  `const`/`let`，且必须包含 `return`。
+- 同一继承列表不得重复父类型，类与接口的继承关系不得形成循环。
+- match 分支会检查重复字面量、重复类型模式，以及无守卫兜底分支之后的不可达
+  分支；带守卫的分支不参与覆盖。完整穷尽性仍待类型系统补全。
 
 ## 名称解析范围
 
@@ -68,8 +75,22 @@
 - 块级词法作用域、遮蔽、导入绑定、重复绑定和函数声明提升。
 - 未定义名称、导出列表中的未定义名称，以及向 `const`、函数、类、枚举、导入、
   `using` 等不可变绑定赋值或执行 `++`/`--`。
+- 登记类、interface、enum 与 `type` 别名的类型名称并检测同一作用域的重名。
+- 解析命名、限定、泛型与类型参数引用，校验未知类型、类型实参数量和约束；
+  模块级、namespace 与类型计算接口局部 `type` 别名均参与解析，仍不检查完整
+  类型兼容。
 - `readonly` 字段和构造参数属性只能在字段初始化器或构造器中赋值；继承链上的
   `readonly` 字段同样受检查。静态长度元组的数字索引会在编译期检测越界。
+- 检查显式返回类型的所有正常路径；`void`、`undefined`、`never` 与
+  `Promise<void>` 不要求返回值。
+- 检查 `override` 目标及静态/实例放置，支持完整基类链。
+- 检查类是否以公开实例成员满足 interface 契约；可选成员和 interface 默认方法
+  不要求实现，参数属性计入实例成员，未知外部接口与索引/调用签名接口会跳过。
+- 检查类成员及构造器的 `private`/`protected` 可见性、静态与实例位置，以及抽象
+  类实例化；`super()` 仅允许在派生类构造器中调用可访问的基类构造器。
+- 对静态类型明确为 `Boolean` 或本地 enum 的运行时/类型级 match 检查顶层成员
+  穷尽性；带 guard 的分支不参与覆盖，无法可靠映射的复杂模式保持保守跳过。
+- 检查 interface 方法中参数类型等价的重复重载。
 - `const` 初始化要求，可选参数/剩余参数顺序，以及剩余参数必须位于末尾。
 - `return`、`this`、`super`、`await`、`break`、`continue` 的允许上下文。
 - 循环作用域、catch 作用域、无参数 catch 必须位于最后，以及 `this` 在普通函数
@@ -78,8 +99,8 @@
 - 类 `static {}` 初始化块允许 `this`/`super`，但禁止 `return`、`await`、
   `yield`、`break` 和 `continue`；其局部声明使用独立块作用域。
 
-名称解析不检查类型名称、类型兼容、成员存在性、索引签名键类型、映射键重映射
-结果、模式绑定类型、match 穷尽性、重载决议或模块解析。
+名称解析不检查完整类型兼容、索引签名键类型、映射键重映射结果、模式绑定类型、
+完整 match 穷尽性、重载决议或模块解析。
 
 ## 语言服务
 
@@ -91,12 +112,14 @@ Rust 参考实现和 CLI 入口。当前支持：
 - 增量文本同步：`didOpen`、`didChange`（range 编辑）、`didSave`、`didClose`。
 - 发布解析期和名称解析期诊断，诊断包含稳定错误码和阶段元数据，错误范围转换为
   LSP UTF-16 坐标。
-- 悬停、定义跳转、引用查找、补全、重命名和 `prepareRename`。Node 语言服务器会
-  解析相对模块路径，在导入、命名导出、默认导出、`export *` 和重命名再导出之间
-  跨文件追踪定义。
+- 悬停、定义跳转、引用查找、文档高亮、补全、重载签名帮助、选择范围、重命名和
+  `prepareRename`。
+  Node 语言服务器会解析相对模块路径，在导入、命名导出、默认导出、
+  `export *` 和重命名再导出之间跨文件追踪定义。
+- 折叠范围、相对模块文档链接，以及未闭合调用/括号下的容错分析与签名帮助。
 - 文档符号大纲和跨已打开文档的 `workspace/symbol` 搜索。
-- 单文件内的词法作用域、类/interface/enum 成员和类型参数索引，以及跨文件
-  import/export 绑定元数据。
+- 单文件内的词法作用域、类/interface/enum 成员、`type` 别名和类型参数索引，
+  以及跨文件 import/export 绑定元数据。
 
 第一版仍不实现类型感知成员补全、代码操作、格式化或 semantic tokens。模块定义
 跳转只处理相对 `.tsp` 路径，不解析 `@std/*`、node_modules、路径映射或远程模块。
@@ -108,18 +131,18 @@ Rust 参考实现和 CLI 入口。当前支持：
 
 - `Proposals` 和 `Open Questions` 中尚未确认的规则。解析器不会为未定语法自行
   选择语义。
-- 类型检查、类型推导、控制流分析、异常效果、RTTI、重载解析、match 穷尽性、
-  隐式尾表达式返回判定和编译期求值。
+- 完整类型检查、类型推导、异常效果、RTTI、按实参类型进行的重载解析、完整
+  match 穷尽性、隐式尾表达式返回判定和编译期求值。当前 match 穷尽性仅覆盖
+  静态类型明确的 `Boolean` 与本地 enum 的直接成员模式；其余情况保守跳过。
 - 宏展开、宏卫生、`useMacroContext()` 运行时/编译期实现，以及 `@std/compiler`
   标准库。
 - 规范最终定稿的 AST 公开 interface 字段、独立 `createXxx()` 工厂、访问器/
-  遍历器和节点更新 API。当前 `crates/tsp-core/src/ast.rs` 只是引导阶段的具体
-  AST 表示；
-  `quote` 保留原始语法片段、已解析插值并校验语法类别、括号/后缀和插值槽位，
-  但不组装目标 AST。
+  遍历器和节点更新 API。当前 `crates/tsp-core/src/ast.rs` 仍是编译器内部的具体
+  AST 表示；`quote` 已生成与语法类别对应的结构化 `QuoteNode`，但插值仍是待宏
+  执行阶段替换的占位项，尚未实现宏展开与 AST 工厂调用。
 - 宏沙箱、增量编译、模块加载、代码生成和执行运行时。
-- 类静态初始化块的执行语义、`override` 的继承成员检查、索引签名与映射类型的
-  类型检查/求值，以及动态 import 的非字面量路径常量折叠。
+- 类静态初始化块的执行语义、类 `implements` 的完整成员类型兼容、索引签名与
+  映射类型的类型检查/求值，以及动态 import 的非字面量路径常量折叠。
 - 规范 1.3 声明删除小写 `number`/`string`/`boolean`。源码示例统一使用
   `Number`/`String`/`Boolean`；小写名称会在解析后的语法校验中报错。
 
@@ -168,8 +191,9 @@ pnpm exec vp run tsp-vscode#package:platform \
 
 在 VS Code 中按 `F5` 会执行 `TSP: Prepare Extension` 任务并启动扩展开发宿主。
 本地包位于 `packages/vscode/tsp-vscode-<target>.vsix`。GitHub Actions 会构建
-并测试 napi 支持的原生/WASI 目标，为 CLI 构建 macOS、Windows、Linux 和
-FreeBSD 的多架构二进制，然后生成六个平台的 VSIX artifact。
+并测试 napi 支持的原生/WASI 目标，为 CLI 构建 18 个 macOS、Windows、Linux
+和 FreeBSD target（另含 macOS universal 二进制），然后生成六个平台的 VSIX
+artifact。
 
 Rust CLI 的跨平台构建通过 Vite+ task 执行：
 
@@ -196,8 +220,8 @@ cargo run -p tsp-cli -- lsp
   和 `lsp` 子命令。
 - `crates/tsp-lsp`：LSP 协议 framing、UTF-16 位置转换、AST 索引、服务端和
   `tsp-lsp` 二进制。
-- `crates/tsp-napi`：napi-rs 边界，将 `parse()`、`analyze()` 和 UTF-16 位置
-  转换为 JS 可消费的 JSON。
+- `crates/tsp-napi`：napi-rs 边界，将 `parse()`、`analyze()`、
+  `signatureHelp()` 和 UTF-16 位置转换为 JS 可消费的 JSON。
 - `packages/native`：napi-rs 根加载器、类型声明和跨目标测试；
   `packages/native/npm/*` 分别发布原生 `.node` 平台包和 WASI 平台包。
 - `packages/language-server`：基于 `vscode-languageserver` 的 Node LSP 实现。
@@ -217,10 +241,19 @@ cargo run -p tsp-cli -- lsp
 
 测试按词法、声明、类型、结构语法、模式、控制流、模块、元编程和名称解析拆分；
 `crates/tsp-core/tests/fixtures/spec_confirmed.tsp` 汇总规范 Confirmed 区的
-全部 25 个代码块。`crates/tsp-core/tests/v0_1_56_semantics.rs` 覆盖移除语法、
-`readonly` 和元组越界检查。`crates/tsp-lsp/tests/stdio.rs` 验证 Rust LSP 的
-增量编辑，`packages/language-server/tests/server.test.ts` 会启动真实 Node 语言
-服务器并验证初始化、增量诊断、悬停、跨文件定义、引用、关闭和退出流程。
+全部 25 个代码块。`crates/tsp-core/tests/type_aliases.rs` 覆盖 `type` 别名的
+声明、作用域、导出与 `quote` 结构；`crates/tsp-core/tests/heritage_validation.rs`
+覆盖泛型重名、重复父类型和循环继承；
+`crates/tsp-core/tests/implements_contracts.rs` 覆盖接口成员契约；
+`crates/tsp-core/tests/access_control.rs` 覆盖成员、构造器和静态位置访问控制；
+`crates/tsp-core/tests/match_reachability.rs` 覆盖 match 重复与不可达分支；
+`crates/tsp-core/tests/match_exhaustiveness.rs` 覆盖已知 Boolean/enum 的运行时
+与类型级穷尽性；
+`crates/tsp-core/tests/v0_1_56_semantics.rs` 覆盖移除语法、`readonly` 和元组
+越界检查。`crates/tsp-lsp/tests/stdio.rs` 验证 Rust LSP 的增量编辑与未闭合调用
+签名帮助，`packages/language-server/tests/server.test.ts` 会启动真实 Node 语言
+服务器并验证初始化、增量诊断、悬停、类型别名、文档高亮、跨文件定义、引用、
+折叠、文档链接、签名帮助、关闭和退出流程。
 
 ## 解析约定
 

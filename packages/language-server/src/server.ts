@@ -8,12 +8,16 @@ import type {
 import type {
   CompletionItem,
   CompletionItemKind,
+  DocumentLink,
   DocumentSymbol,
   Hover,
   InitializeResult,
   Location,
+  FoldingRange as LspFoldingRange,
   Position,
   Range,
+  SelectionRange,
+  SignatureHelp,
   SymbolInformation,
   SymbolKind,
   WorkspaceEdit,
@@ -72,8 +76,17 @@ export function startServer(): void {
         hoverProvider: true,
         definitionProvider: true,
         referencesProvider: true,
+        documentHighlightProvider: true,
+        foldingRangeProvider: true,
+        selectionRangeProvider: true,
+        documentLinkProvider: {
+          resolveProvider: false,
+        },
         completionProvider: {
           triggerCharacters: ['.', '?'],
+        },
+        signatureHelpProvider: {
+          triggerCharacters: ['(', ','],
         },
         renameProvider: {
           prepareProvider: true,
@@ -147,10 +160,15 @@ export function startServer(): void {
     if (!declaration) {
       return null
     }
-    const external = declaration.importSource
-      ? followDefinition(document.uri, declaration, new Set())
-      : undefined
-    if (external) {
+    if (declaration.importSource) {
+      const external = followDefinition(
+        document.uri,
+        declaration,
+        new Set(),
+      )
+      if (!external) {
+        return null
+      }
       return {
         uri: external.document.uri,
         range: spanRange(external.document, external.declaration.span),
@@ -182,6 +200,70 @@ export function startServer(): void {
     }))
   })
 
+  connection.onDocumentHighlight((params) => {
+    const document = documents.get(params.textDocument.uri)
+    const analysis = analyses.get(params.textDocument.uri)
+    if (!document || !analysis) {
+      return null
+    }
+    const target = targetAt(analysis, document.offsetAt(params.position))
+    if (target === undefined) {
+      return null
+    }
+    return references(analysis, target, true).map(span => ({
+      range: spanRange(document, span),
+      kind: 1,
+    }))
+  })
+
+  connection.onFoldingRanges((params): LspFoldingRange[] | null => {
+    const document = documents.get(params.textDocument.uri)
+    const analysis = analyses.get(params.textDocument.uri)
+    if (!document || !analysis) {
+      return null
+    }
+    return analysis.foldingRanges.flatMap(({ span }) => {
+      const start = document.positionAt(span.start)
+      const end = document.positionAt(Math.max(span.start, span.end - 1))
+      return start.line < end.line
+        ? [{ startLine: start.line, endLine: end.line, kind: 'region' }]
+        : []
+    })
+  })
+
+  connection.onSelectionRanges((params): SelectionRange[] | null => {
+    const document = documents.get(params.textDocument.uri)
+    const analysis = analyses.get(params.textDocument.uri)
+    if (!document || !analysis) {
+      return null
+    }
+    return params.positions.map((position) => {
+      const offset = document.offsetAt(position)
+      return selectionRangeAt(document, analysis, offset)
+    })
+  })
+
+  connection.onDocumentLinks((params): DocumentLink[] | null => {
+    const document = documents.get(params.textDocument.uri)
+    const analysis = analyses.get(params.textDocument.uri)
+    if (!document || !analysis) {
+      return null
+    }
+    return analysis.moduleReferences.map((reference) => {
+      const link: DocumentLink = {
+        range: spanRange(document, reference.span),
+      }
+      const target = resolveModuleUri(document.uri, reference.source)
+      if (target) {
+        link.target = target
+      }
+      if (reference.isTypeOnly) {
+        link.tooltip = 'Type-only module reference'
+      }
+      return link
+    })
+  })
+
   connection.onCompletion((params) => {
     const document = documents.get(params.textDocument.uri)
     const analysis = analyses.get(params.textDocument.uri)
@@ -199,6 +281,30 @@ export function startServer(): void {
       detail: completion.detail,
     }))
     return { isIncomplete: false, items }
+  })
+
+  connection.onSignatureHelp((params): SignatureHelp | null => {
+    const document = documents.get(params.textDocument.uri)
+    if (!document) {
+      return null
+    }
+    const help = binding.signatureHelp(
+      document.getText(),
+      document.offsetAt(params.position),
+    )
+    if (!help) {
+      return null
+    }
+    return {
+      signatures: help.signatures.map(signature => ({
+        label: signature.label,
+        parameters: signature.parameters.map(parameter => ({
+          label: parameter.label,
+        })),
+      })),
+      activeSignature: help.activeSignature,
+      activeParameter: help.activeParameter,
+    }
   })
 
   connection.onPrepareRename((params) => {
@@ -292,9 +398,6 @@ export function startServer(): void {
     if (analysis.ok) {
       analyses.set(document.uri, analysis)
     }
-    else {
-      analyses.delete(document.uri)
-    }
     void connection.sendDiagnostics({
       uri: document.uri,
       version: document.version,
@@ -368,6 +471,14 @@ export function startServer(): void {
       }
     }
 
+    if (name === 'default') {
+      return undefined
+    }
+
+    const starMatches = new Map<string, {
+      document: TextDocument
+      declaration: Declaration
+    }>()
     for (const binding of snapshot.analysis.exports) {
       if (binding.name !== '*' || !binding.moduleSource) {
         continue
@@ -378,10 +489,13 @@ export function startServer(): void {
       }
       const result = followExport(moduleUri, name, seen)
       if (result) {
-        return result
+        const key = `${result.document.uri}:${result.declaration.span.start}:${result.declaration.span.end}`
+        starMatches.set(key, result)
       }
     }
-    return undefined
+    return starMatches.size === 1
+      ? starMatches.values().next().value
+      : undefined
   }
 
   function documentForUri(uri: string): OpenDocument | undefined {
@@ -526,5 +640,41 @@ function outlineSymbol(
     children: symbol.children.map(child =>
       outlineSymbol(document, child),
     ),
+  }
+}
+
+function selectionRangeAt(
+  document: TextDocument,
+  analysis: AnalyzeResult,
+  offset: number,
+): SelectionRange {
+  const spans = new Map<string, SourceSpan>()
+  const word = wordAt(analysis, offset)
+  if (word) {
+    spans.set(`${word.span.start}:${word.span.end}`, word.span)
+  }
+  for (const { symbol } of flattenOutline(analysis.outline)) {
+    for (const span of [symbol.span, symbol.selectionSpan]) {
+      if (span.start <= offset && offset <= span.end) {
+        spans.set(`${span.start}:${span.end}`, span)
+      }
+    }
+  }
+
+  const containing = [...spans.values()].sort(
+    (left, right) => right.end - right.start - (left.end - left.start),
+  )
+  let result: SelectionRange | undefined
+  for (const span of containing) {
+    result = {
+      range: spanRange(document, span),
+      parent: result,
+    }
+  }
+  return result ?? {
+    range: {
+      start: document.positionAt(offset),
+      end: document.positionAt(offset),
+    },
   }
 }

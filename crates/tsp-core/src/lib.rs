@@ -12,6 +12,6 @@ mod validation;
 
 pub use check::{check, CheckDiagnostic, CheckPhase, CheckResult};
 pub use diagnostic::Diagnostic;
-pub use parser::parse;
+pub use parser::{parse, parse_syntax, validate_source};
 pub use resolve::{resolve, resolve_source, Resolution};
 pub use span::Span;

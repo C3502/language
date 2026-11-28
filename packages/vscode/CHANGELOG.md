@@ -3,8 +3,19 @@
 ## 0.1.56
 
 - Updated the language frontend to the v0.1.56 semantics.
+- Restored immutable `type` aliases across the parser, resolver, and language server.
+- Added duplicate/cyclic heritage validation and duplicate generic parameter diagnostics.
+- Added document highlights and improved type-alias and standard-library highlighting.
 - Added cross-file module definition lookup and incremental document sync.
 - Added diagnostic phases and stable diagnostic codes.
+- Added signature help, folding ranges, module document links, and recovery analysis
+  for unfinished calls.
+- Added selection ranges and active overload selection in signature help.
+- Added compiler checks for type references, return paths, `override`, interface
+  contracts, and duplicate or unreachable match arms.
+- Added `private`/`protected`/static member checks, constructor visibility,
+  abstract-class instantiation checks, and conservative enum/Boolean match
+  exhaustiveness diagnostics.
 
 ## 0.1.0
 

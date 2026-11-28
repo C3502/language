@@ -20,6 +20,7 @@ pub enum StatementKind {
     Class(ClassDeclaration),
     Enum(EnumDeclaration),
     Interface(InterfaceDeclaration),
+    TypeAlias(TypeAliasDeclaration),
     Namespace(NamespaceDeclaration),
     Annotation(AnnotationDeclaration),
     Macro(MacroDeclaration),
@@ -408,6 +409,15 @@ pub struct InterfaceDeclaration {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeAliasDeclaration {
+    pub span: Span,
+    pub annotations: Vec<Annotation>,
+    pub name: Identifier,
+    pub type_parameters: Vec<TypeParameter>,
+    pub type_node: TypeNode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceMember {
     pub span: Span,
     pub annotations: Vec<Annotation>,
@@ -424,6 +434,7 @@ pub enum InterfaceMemberKind {
     CallSignature(InterfaceCallSignature),
     ConstructSignature(InterfaceCallSignature),
     Return(TypeReturnDeclaration),
+    TypeAlias(TypeAliasDeclaration),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -864,6 +875,7 @@ pub enum QuoteCategory {
     FunctionDeclaration,
     InterfaceDeclaration,
     EnumDeclaration,
+    TypeAliasDeclaration,
     NamespaceDeclaration,
     AnnotationDeclaration,
     MacroDeclaration,
@@ -882,6 +894,7 @@ pub enum QuoteCategory {
 pub struct QuoteBody {
     pub span: Span,
     pub items: Vec<QuoteItem>,
+    pub node: Option<Box<QuoteNode>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -901,6 +914,16 @@ pub struct QuoteInterpolation {
     pub span: Span,
     pub is_spread: bool,
     pub expression: Expression,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuoteNode {
+    Type(TypeNode),
+    Statement(Box<Statement>),
+    Expression(Box<Expression>),
+    Pattern(Pattern),
+    Identifier(Identifier),
+    Annotation(Annotation),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1015,7 +1038,10 @@ pub enum TypeNodeKind {
         name: EntityName,
         arguments: Vec<TypeNode>,
     },
-    Infer(Identifier),
+    Infer {
+        name: Identifier,
+        constraint: Option<Box<TypeNode>>,
+    },
     Wildcard,
     Literal(TypeLiteral),
     TypeQuery(TypeQuery),

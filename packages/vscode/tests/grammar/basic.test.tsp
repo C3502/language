@@ -17,6 +17,10 @@
 //^ punctuation.decorator.tsp
 // ^^^^^^^^^^^ entity.name.function.decorator.tsp
 
+  type Pair<T> = [first: T, second: T]
+//^^^^ storage.type.type.tsp
+//     ^^^^ entity.name.type.tsp
+
   export class User implements Entity<User> {
 //^^^^^^ keyword.control.import.tsp
 //       ^^^^^ storage.type.tsp

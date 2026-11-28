@@ -123,6 +123,71 @@ fn serves_diagnostics_and_queries_over_stdio() {
     assert_eq!(shutdown.get("result"), Some(&Value::Null));
 }
 
+#[test]
+fn serves_signature_help_for_unfinished_calls() {
+    let messages = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": "function greet(name: String, times?: Number): void {}\ngreet("
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/signatureHelp",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": 1, "character": 6}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ];
+
+    let output = run_session(messages);
+    let initialize = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(1)))
+        .expect("initialize response");
+    assert_eq!(
+        initialize.pointer("/result/capabilities/signatureHelpProvider/triggerCharacters"),
+        Some(&json!(["(", ","]))
+    );
+
+    let signature = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(2)))
+        .expect("signature help response");
+    assert_eq!(
+        signature.pointer("/result/activeParameter"),
+        Some(&json!(0))
+    );
+    assert!(signature
+        .pointer("/result/signatures/0/label")
+        .and_then(Value::as_str)
+        .is_some_and(|label| label.contains("greet(name: String")));
+}
+
 fn run_session(messages: Vec<Value>) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_tsp-lsp"))
         .stdin(Stdio::piped())

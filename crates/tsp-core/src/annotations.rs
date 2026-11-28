@@ -4,13 +4,12 @@ use crate::span::Span;
 use std::collections::{HashMap, HashSet};
 
 const META_ANNOTATIONS: [&str; 4] = ["Target", "Retention", "Repeatable", "Inherited"];
-const BUILTIN_ANNOTATIONS: [&str; 6] = [
+const BUILTIN_ANNOTATIONS: [&str; 5] = [
     "Target",
     "Retention",
     "Repeatable",
     "Inherited",
     "Transparent",
-    "MacroPhase",
 ];
 const BUILTIN_CONDITIONAL_ANNOTATIONS: [&str; 3] = ["Evaluation", "Platform", "Architecture"];
 
@@ -92,16 +91,35 @@ pub(crate) struct AnnotationValidation {
 
 pub(crate) fn validate(source_file: &SourceFile) -> AnnotationValidation {
     let shadowed_builtins = collect_local_annotation_names(&source_file.statements);
+    let local_macro_names = collect_local_macro_names(&source_file.statements);
     let rules = collect_rules(&source_file.statements, &shadowed_builtins);
     let mut validator = AnnotationValidator {
         rules: &rules,
         shadowed_builtins: &shadowed_builtins,
+        local_macro_names: &local_macro_names,
         diagnostics: Vec::new(),
     };
     validator.check_statements(&source_file.statements);
     AnnotationValidation {
         diagnostics: validator.diagnostics,
         shadowed_builtins,
+    }
+}
+
+fn collect_local_macro_names(statements: &[Statement]) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for statement in statements {
+        collect_local_macro_names_from_statement(statement, &mut names);
+    }
+    names
+}
+
+fn collect_local_macro_names_from_statement(statement: &Statement, names: &mut HashSet<String>) {
+    if let StatementKind::Macro(macro_declaration) = &statement.kind {
+        names.insert(macro_declaration.name.name.clone());
+    }
+    for child in statement_child_statements(statement) {
+        collect_local_macro_names_from_statement(child, names);
     }
 }
 
@@ -221,6 +239,7 @@ fn collect_rules_from_statement(
 struct AnnotationValidator<'a> {
     rules: &'a HashMap<String, UserAnnotationRule>,
     shadowed_builtins: &'a HashSet<String>,
+    local_macro_names: &'a HashSet<String>,
     diagnostics: Vec<Diagnostic>,
 }
 
@@ -238,7 +257,7 @@ impl AnnotationValidator<'_> {
     fn check_statement(&mut self, statement: &Statement) {
         match &statement.kind {
             StatementKind::Import(import) => {
-                self.check_annotations(None, false, &import.annotations);
+                self.check_import_annotations(&import.annotations);
             }
             StatementKind::Export(export) => {
                 if let ExportKind::DefaultExpression(expression) = &export.kind {
@@ -286,6 +305,9 @@ impl AnnotationValidator<'_> {
                     &interface.annotations,
                 );
                 self.check_interface_members(&interface.members);
+            }
+            StatementKind::TypeAlias(type_alias) => {
+                self.check_annotations(None, false, &type_alias.annotations);
             }
             StatementKind::Namespace(namespace) => {
                 self.check_annotations(None, false, &namespace.annotations);
@@ -647,6 +669,9 @@ impl AnnotationValidator<'_> {
                 InterfaceMemberKind::Return(_) => {
                     self.check_annotations(None, false, &member.annotations);
                 }
+                InterfaceMemberKind::TypeAlias(type_alias) => {
+                    self.check_annotations(None, false, &type_alias.annotations);
+                }
                 InterfaceMemberKind::IndexSignature(_) => {
                     self.check_annotations(None, false, &member.annotations);
                 }
@@ -795,18 +820,68 @@ impl AnnotationValidator<'_> {
         _throws_allowed: bool,
         annotations: &[Annotation],
     ) {
-        self.check_annotations_with_macro_phase(target, false, false, annotations);
+        self.check_annotations_impl(target, annotations);
+    }
+
+    fn check_import_annotations(&mut self, annotations: &[Annotation]) {
+        for annotation in annotations {
+            let Some(name) = simple_annotation_name(annotation) else {
+                continue;
+            };
+            if self.local_macro_names.contains(name) {
+                continue;
+            }
+            if self.rules.contains_key(name) {
+                self.error(
+                    annotation.span,
+                    format!(
+                        "ordinary annotation `@{name}` cannot modify an import; only macros may do so"
+                    ),
+                );
+                continue;
+            }
+            if is_removed_builtin_annotation(name) {
+                let message = if name == "MacroPhase" {
+                    "`@MacroPhase` is removed; macros use one unified scheduling model"
+                } else if name == "Throws" {
+                    "`@Throws` is removed; express recoverable errors with `Promise<T, E>`"
+                } else {
+                    "operator annotations are removed; import macros are the only supported import modifiers"
+                };
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    annotation.span,
+                    "removed-annotation",
+                    message,
+                ));
+                continue;
+            }
+            if matches!(name, "Target" | "Retention" | "Repeatable" | "Inherited") {
+                self.error(
+                    annotation.span,
+                    format!("built-in meta-annotation `@{name}` cannot modify an import"),
+                );
+                continue;
+            }
+            if name == "Transparent" {
+                self.error(
+                    annotation.span,
+                    "`@Transparent` is only allowed on interface declarations",
+                );
+                continue;
+            }
+            if matches!(name, "Evaluation" | "Platform" | "Architecture") {
+                self.validate_conditional_macro_arguments(annotation, name);
+            }
+        }
     }
 
     fn check_macro_annotations(&mut self, annotations: &[Annotation]) {
-        self.check_annotations_with_macro_phase(None, false, true, annotations);
+        self.check_annotations_impl(None, annotations);
     }
 
-    fn check_annotations_with_macro_phase(
+    fn check_annotations_impl(
         &mut self,
         target: Option<AnnotationTarget>,
-        _throws_allowed: bool,
-        macro_declaration: bool,
         annotations: &[Annotation],
     ) {
         let mut counts: HashMap<&str, usize> = HashMap::new();
@@ -871,13 +946,15 @@ impl AnnotationValidator<'_> {
                 continue;
             }
             if is_removed_builtin_annotation(name) {
-                let message = if name == "Throws" {
-                    "`@Throws` is removed; express recoverable errors with `Promise<T, E>` and automatic rejection propagation"
-                        .to_owned()
-                } else {
-                    format!(
+                let message = match name {
+                    "Throws" => "`@Throws` is removed; express recoverable errors with `Promise<T, E>` and automatic rejection propagation"
+                        .to_owned(),
+                    "MacroPhase" => {
+                        "`@MacroPhase` is removed; macros use one unified scheduling model".to_owned()
+                    }
+                    _ => format!(
                         "`@{name}` is removed; use the standard operator interfaces without operator macros or custom precedence"
-                    )
+                    ),
                 };
                 self.diagnostics.push(Diagnostic::error_with_code(
                     annotation.span,
@@ -889,16 +966,7 @@ impl AnnotationValidator<'_> {
             if !is_builtin_annotation(name) || name == "Transparent" {
                 continue;
             }
-            if name == "MacroPhase" {
-                if target.is_some() || !macro_declaration {
-                    self.error(
-                        annotation.span,
-                        "`@MacroPhase` is only allowed on macro declarations",
-                    );
-                } else {
-                    self.validate_macro_phase_arguments(annotation);
-                }
-            } else if META_ANNOTATIONS.contains(&name) {
+            if META_ANNOTATIONS.contains(&name) {
                 self.error(
                     annotation.span,
                     format!("built-in meta-annotation `@{name}` is only allowed on annotation declarations"),
@@ -906,48 +974,6 @@ impl AnnotationValidator<'_> {
             } else if matches!(name, "Evaluation" | "Platform" | "Architecture") {
                 self.validate_conditional_macro_arguments(annotation, name);
             }
-        }
-    }
-
-    fn validate_macro_phase_arguments(&mut self, annotation: &Annotation) {
-        if annotation.arguments.len() != 1 {
-            self.error(
-                annotation.span,
-                "`@MacroPhase` requires exactly one macro phase",
-            );
-            return;
-        }
-        let expression = match &annotation.arguments[0] {
-            AnnotationArgument::Expression(expression) => expression,
-            AnnotationArgument::Type(type_node) => {
-                self.error(
-                    type_node.span,
-                    "`@MacroPhase` requires `MacroPhase.Syntax` or `MacroPhase.Typed`",
-                );
-                return;
-            }
-            AnnotationArgument::Spread(spread) => {
-                self.error(
-                    spread.span,
-                    "`@MacroPhase` requires `MacroPhase.Syntax` or `MacroPhase.Typed`",
-                );
-                return;
-            }
-        };
-        let valid = matches!(
-            &expression.kind,
-            ExpressionKind::Member { object, property, .. }
-                if matches!(
-                    &object.kind,
-                    ExpressionKind::Identifier(identifier)
-                        if identifier.name == "MacroPhase"
-                ) && matches!(property.name.as_str(), "Syntax" | "Typed")
-        );
-        if !valid {
-            self.error(
-                expression.span,
-                "`@MacroPhase` requires `MacroPhase.Syntax` or `MacroPhase.Typed`",
-            );
         }
     }
 
@@ -1245,6 +1271,7 @@ fn statement_child_statements(statement: &Statement) -> Vec<&Statement> {
                 }
             }
         }
+        StatementKind::TypeAlias(_) => {}
         StatementKind::Namespace(namespace) => {
             children.extend(namespace.body.iter());
         }
@@ -1325,6 +1352,7 @@ fn is_removed_builtin_annotation(name: &str) -> bool {
     matches!(
         name,
         "Throws"
+            | "MacroPhase"
             | "Fixity"
             | "Operator"
             | "OperatorPosition"

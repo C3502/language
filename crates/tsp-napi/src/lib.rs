@@ -1,7 +1,9 @@
 use napi_derive::napi;
 use serde_json::{json, Value};
 use tsp::ast::{Identifier, Statement, StatementKind};
-use tsp::{parse as parse_tsp, resolve, CheckPhase, Diagnostic, Span};
+use tsp::{
+    parse as parse_tsp, parse_syntax, resolve, validate_source, CheckPhase, Diagnostic, Span,
+};
 use tsp_lsp::analysis::{self, Declaration, ExportBinding, OutlineSymbol};
 
 #[napi]
@@ -32,47 +34,134 @@ pub fn parse(source: String) -> String {
 
 #[napi]
 pub fn analyze(source: String) -> String {
-    let value = match parse_tsp(&source) {
+    let value = match parse_syntax(&source) {
         Ok(source_file) => {
-            let diagnostics = resolve(&source_file).diagnostics;
             let analysis = analysis::Analysis::new(&source, &source_file);
-            json!({
-                "ok": true,
-                "diagnostics": diagnostics_json(&source, &diagnostics, CheckPhase::Resolve),
-                "declarations": analysis
-                    .declarations
-                    .iter()
-                    .map(|declaration| declaration_json(&source, declaration))
-                    .collect::<Vec<_>>(),
-                "exports": analysis
-                    .exports
-                    .iter()
-                    .map(|binding| export_json(&source, binding))
-                    .collect::<Vec<_>>(),
-                "outline": analysis
-                    .outline
-                    .iter()
-                    .map(|symbol| outline_json(&source, symbol))
-                    .collect::<Vec<_>>(),
-                "words": analysis::words(&source)
-                    .into_iter()
-                    .map(|word| json!({
-                        "text": word.text,
-                        "span": span_json(&source, word.span),
-                        "member": word.member,
-                        "receiver": word.receiver,
-                    }))
-                    .collect::<Vec<_>>(),
-            })
+            let mut diagnostics = diagnostics_json(
+                &source,
+                &validate_source(&source_file),
+                CheckPhase::Validate,
+            );
+            diagnostics.extend(diagnostics_json(
+                &source,
+                &resolve(&source_file).diagnostics,
+                CheckPhase::Resolve,
+            ));
+            analysis_json(&source, &analysis, true, diagnostics)
         }
-        Err(diagnostics) => json!({
-            "ok": false,
-            "diagnostics": diagnostics_json(&source, &diagnostics, CheckPhase::Parse),
-            "declarations": [],
-            "exports": [],
-            "outline": [],
-            "words": [],
-        }),
+        Err(diagnostics) => {
+            if let Some((recovered, source_file)) =
+                analysis::parse_recovering(&source, source.len())
+            {
+                let analysis = analysis::Analysis::new(&recovered, &source_file);
+                analysis_json(
+                    &source,
+                    &analysis,
+                    true,
+                    diagnostics_json(&source, &diagnostics, CheckPhase::Parse),
+                )
+            } else {
+                json!({
+                    "ok": false,
+                    "diagnostics": diagnostics_json(&source, &diagnostics, CheckPhase::Parse),
+                    "declarations": [],
+                    "exports": [],
+                    "outline": [],
+                    "foldingRanges": [],
+                    "moduleReferences": [],
+                    "words": [],
+                })
+            }
+        }
+    };
+    value.to_string()
+}
+
+fn analysis_json(
+    source: &str,
+    analysis: &analysis::Analysis,
+    ok: bool,
+    diagnostics: Vec<Value>,
+) -> Value {
+    json!({
+        "ok": ok,
+        "diagnostics": diagnostics,
+        "declarations": analysis
+            .declarations
+            .iter()
+            .map(|declaration| declaration_json(source, declaration))
+            .collect::<Vec<_>>(),
+        "exports": analysis
+            .exports
+            .iter()
+            .map(|binding| export_json(source, binding))
+            .collect::<Vec<_>>(),
+        "outline": analysis
+            .outline
+            .iter()
+            .map(|symbol| outline_json(source, symbol))
+            .collect::<Vec<_>>(),
+        "foldingRanges": analysis
+            .folding_ranges
+            .iter()
+            .map(|range| json!({
+                "span": span_json(source, range.span),
+            }))
+            .collect::<Vec<_>>(),
+        "moduleReferences": analysis
+            .module_references
+            .iter()
+            .map(|reference| json!({
+                "span": span_json(source, reference.span),
+                "source": reference.source,
+                "isTypeOnly": reference.is_type_only,
+            }))
+            .collect::<Vec<_>>(),
+        "words": analysis::words(source)
+            .into_iter()
+            .map(|word| json!({
+                "text": word.text,
+                "span": span_json(source, word.span),
+                "member": word.member,
+                "receiver": word.receiver,
+            }))
+            .collect::<Vec<_>>(),
+    })
+}
+
+#[napi]
+pub fn signature_help(source: String, offset: u32) -> String {
+    let offset = byte_offset_for_utf16(&source, offset as usize);
+    let value = match analysis::parse_recovering(&source, offset) {
+        Some((parsed_source, source_file)) => {
+            let analysis = analysis::Analysis::new(&parsed_source, &source_file);
+            match analysis.signature_help(&parsed_source, offset) {
+                Some(help) => json!({
+                    "signatures": help
+                        .signatures
+                        .iter()
+                        .map(|signature| json!({
+                            "label": signature.label,
+                            "parameters": signature
+                                .parameters
+                                .iter()
+                                .map(|parameter| json!({
+                                    "label": parameter.label,
+                                    "optional": parameter.optional,
+                                    "isRest": parameter.is_rest,
+                                }))
+                                .collect::<Vec<_>>(),
+                            "returnType": signature.return_type,
+                            "isConstructor": signature.is_constructor,
+                        }))
+                        .collect::<Vec<_>>(),
+                    "activeSignature": help.active_signature,
+                    "activeParameter": help.active_parameter,
+                }),
+                None => Value::Null,
+            }
+        }
+        None => Value::Null,
     };
     value.to_string()
 }
@@ -163,6 +252,7 @@ fn statement_kind(statement: &StatementKind) -> &'static str {
         StatementKind::Function(_) => "FunctionDeclaration",
         StatementKind::Class(_) => "ClassDeclaration",
         StatementKind::Interface(_) => "InterfaceDeclaration",
+        StatementKind::TypeAlias(_) => "TypeAliasDeclaration",
         StatementKind::Enum(_) => "EnumDeclaration",
         StatementKind::Namespace(_) => "NamespaceDeclaration",
         StatementKind::Annotation(_) => "AnnotationDeclaration",
@@ -191,6 +281,7 @@ fn statement_name(statement: &StatementKind) -> Option<&str> {
         StatementKind::Function(declaration) => Some(&declaration.name.name),
         StatementKind::Class(declaration) => Some(&declaration.name.name),
         StatementKind::Interface(declaration) => Some(&declaration.name.name),
+        StatementKind::TypeAlias(declaration) => Some(&declaration.name.name),
         StatementKind::Enum(declaration) => Some(&declaration.name.name),
         StatementKind::Namespace(declaration) => declaration
             .name
@@ -231,9 +322,20 @@ fn utf16_offset(source: &str, byte_offset: usize) -> usize {
     source[..offset].encode_utf16().count()
 }
 
+fn byte_offset_for_utf16(source: &str, utf16_offset: usize) -> usize {
+    let mut units = 0usize;
+    for (index, character) in source.char_indices() {
+        if units >= utf16_offset {
+            return index;
+        }
+        units += character.len_utf16();
+    }
+    source.len()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{analyze, parse};
+    use super::{analyze, parse, signature_help};
     use serde_json::Value;
 
     #[test]
@@ -243,6 +345,39 @@ mod tests {
         assert_eq!(result["ok"], true);
         assert_eq!(result["statements"][0]["kind"], "VariableStatement");
         assert_eq!(result["statements"][0]["name"], "answer");
+    }
+
+    #[test]
+    fn returns_type_alias_summaries() {
+        let result: Value =
+            serde_json::from_str(&parse("export type Value<T> = Array<T>;".to_owned()))
+                .expect("parse result should be JSON");
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["statements"][0]["kind"], "ExportDeclaration");
+        let exported = &result["statements"][0];
+        assert_eq!(exported["name"], Value::Null);
+
+        let result: Value = serde_json::from_str(&parse("type Value<T> = Array<T>;".to_owned()))
+            .expect("parse result should be JSON");
+        assert_eq!(result["statements"][0]["kind"], "TypeAliasDeclaration");
+        assert_eq!(result["statements"][0]["name"], "Value");
+    }
+
+    #[test]
+    fn returns_folding_ranges_and_module_references() {
+        let source = concat!(
+            "import { Value } from \"./types\";\n",
+            "class Box {\n",
+            "  value: Value = 1;\n",
+            "}\n",
+        );
+        let result: Value =
+            serde_json::from_str(&analyze(source.to_owned())).expect("analysis should be JSON");
+        assert!(result["foldingRanges"][0]["span"]["start"]
+            .as_u64()
+            .is_some());
+        assert_eq!(result["moduleReferences"][0]["source"], "./types");
+        assert_eq!(result["moduleReferences"][0]["isTypeOnly"], false);
     }
 
     #[test]
@@ -273,5 +408,34 @@ mod tests {
             .is_empty());
         assert_eq!(result["diagnostics"][0]["code"], "parse-error");
         assert_eq!(result["diagnostics"][0]["phase"], "parse");
+    }
+
+    #[test]
+    fn keeps_analysis_available_for_validation_diagnostics() {
+        let source = "class Box {\n  value: Number;\n  value: String;\n}\n";
+        let result: Value =
+            serde_json::from_str(&analyze(source.to_owned())).expect("analysis should be JSON");
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["declarations"][0]["name"], "Box");
+        let diagnostics = result["diagnostics"].as_array().expect("diagnostics array");
+        assert!(diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic["code"] == "duplicate-member"));
+        assert!(diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic["phase"] == "validate"));
+    }
+
+    #[test]
+    fn returns_signature_help_with_utf16_offsets() {
+        let source = "const prefix = \"😀\"\nfunction greet(name: String): void {}\ngreet(";
+        let offset = source.encode_utf16().count();
+        let value: Value =
+            serde_json::from_str(&signature_help(source.to_owned(), offset as u32)).unwrap();
+        assert_eq!(value["activeParameter"], 0);
+        assert_eq!(
+            value["signatures"][0]["label"],
+            "function greet(name: String): void"
+        );
     }
 }

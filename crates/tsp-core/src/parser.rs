@@ -2,15 +2,23 @@ use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Keyword, Punctuation, Token, TokenKind};
 use crate::span::Span;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub type ParseResult<T> = Result<T, Diagnostic>;
 
-pub fn parse(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
+pub fn parse_syntax(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
     let tokens = lexer::tokenize(source)?;
-    let source_file = Parser::new(tokens, source.to_owned(), source.len())
+    Parser::new(tokens, source.to_owned(), source.len())
         .parse_source_file()
-        .map_err(|diagnostic| vec![diagnostic])?;
+        .map_err(|diagnostic| vec![diagnostic])
+}
+
+pub fn validate_source(source_file: &SourceFile) -> Vec<Diagnostic> {
+    crate::validation::validate(source_file)
+}
+
+pub fn parse(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
+    let source_file = parse_syntax(source)?;
     let diagnostics = crate::validation::validate(&source_file);
     if diagnostics.is_empty() {
         Ok(source_file)
@@ -128,11 +136,7 @@ impl Parser {
                 "`with` is removed",
             )),
             TokenKind::Keyword(Keyword::Type) if self.looks_like_type_alias_declaration() => {
-                Err(Diagnostic::error_with_code(
-                    token.span,
-                    "removed-syntax",
-                    "type alias declarations are removed; use `interface` or inference",
-                ))
+                self.parse_type_alias_statement()
             }
             TokenKind::Keyword(Keyword::Async) => self.parse_expression_statement(),
             TokenKind::Eof => Err(Diagnostic::error(
@@ -165,6 +169,7 @@ impl Parser {
             StatementKind::Class(class) => class.annotations = annotations,
             StatementKind::Enum(enum_declaration) => enum_declaration.annotations = annotations,
             StatementKind::Interface(interface) => interface.annotations = annotations,
+            StatementKind::TypeAlias(type_alias) => type_alias.annotations = annotations,
             StatementKind::Namespace(namespace) => namespace.annotations = annotations,
             StatementKind::Annotation(annotation) => annotation.annotations = annotations,
             StatementKind::Macro(macro_declaration) => macro_declaration.annotations = annotations,
@@ -674,23 +679,25 @@ impl Parser {
             return Err(self.error_current("expected `{` or `*` after `export type`"));
         }
 
-        if matches!(
-            self.current().kind,
-            TokenKind::Keyword(
-                Keyword::Function
-                    | Keyword::Class
-                    | Keyword::Enum
-                    | Keyword::Interface
-                    | Keyword::Namespace
-                    | Keyword::Annotation
-                    | Keyword::Macro
-                    | Keyword::Abstract
-                    | Keyword::Let
-                    | Keyword::Const
+        if (self.check_keyword(Keyword::Type) && self.looks_like_type_alias_declaration())
+            || matches!(
+                self.current().kind,
+                TokenKind::Keyword(
+                    Keyword::Function
+                        | Keyword::Class
+                        | Keyword::Enum
+                        | Keyword::Interface
+                        | Keyword::Namespace
+                        | Keyword::Annotation
+                        | Keyword::Macro
+                        | Keyword::Abstract
+                        | Keyword::Let
+                        | Keyword::Const
+                )
             )
-        ) || (self.check_keyword(Keyword::Async)
-            && self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
-            && !self.peek(1).line_break_before)
+            || (self.check_keyword(Keyword::Async)
+                && self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
+                && !self.peek(1).line_break_before)
         {
             let statement = self.parse_statement()?;
             let span = Span::new(start, statement.span.end);
@@ -916,9 +923,50 @@ impl Parser {
         })
     }
 
+    fn parse_type_alias_statement(&mut self) -> ParseResult<Statement> {
+        let start = self
+            .expect_keyword(Keyword::Type, "expected `type`")?
+            .span
+            .start;
+        let name = self.expect_identifier()?;
+        let type_parameters = self.parse_type_parameters()?;
+        self.expect_punct(Punctuation::Assign, "expected `=` in the type alias")?;
+        let type_node = self.parse_type_node()?;
+        self.finish_statement()?;
+        let span = Span::new(start, self.previous().span.end);
+        Ok(Statement {
+            span,
+            kind: StatementKind::TypeAlias(TypeAliasDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                type_parameters,
+                type_node,
+            }),
+        })
+    }
+
     fn parse_interface_member(&mut self) -> ParseResult<InterfaceMember> {
         let start = self.current().span.start;
         let annotations = self.parse_annotations()?;
+        if matches!(
+            self.current().kind,
+            TokenKind::Keyword(Keyword::Let | Keyword::Const)
+        ) {
+            return Err(Diagnostic::error_with_code(
+                self.current().span,
+                "type-level-variable",
+                "type computation interfaces cannot declare `const` or `let`; use an immutable `type` alias",
+            ));
+        }
+        if self.looks_like_type_alias_declaration() {
+            let alias = self.parse_type_alias_declaration(start)?;
+            return Ok(InterfaceMember {
+                span: alias.span,
+                annotations,
+                kind: InterfaceMemberKind::TypeAlias(alias),
+            });
+        }
         let is_async = if self.looks_like_async_member_modifier() {
             self.bump();
             true
@@ -1181,6 +1229,23 @@ impl Parser {
             return Ok(());
         }
         Err(self.error_current("expected `;` or a line break after the member"))
+    }
+
+    fn parse_type_alias_declaration(&mut self, start: usize) -> ParseResult<TypeAliasDeclaration> {
+        self.expect_keyword(Keyword::Type, "expected `type`")?;
+        let name = self.expect_identifier()?;
+        let type_parameters = self.parse_type_parameters()?;
+        self.expect_punct(Punctuation::Assign, "expected `=` in the type alias")?;
+        let type_node = self.parse_type_node()?;
+        self.finish_member()?;
+        let span = Span::new(start, self.previous().span.end);
+        Ok(TypeAliasDeclaration {
+            span,
+            annotations: Vec::new(),
+            name,
+            type_parameters,
+            type_node,
+        })
     }
 
     fn parse_enum_statement(&mut self) -> ParseResult<Statement> {
@@ -1893,10 +1958,17 @@ impl Parser {
         }
 
         let mut parameters = Vec::new();
+        let mut names = HashSet::new();
         let mut saw_default = false;
         loop {
             let start = self.current().span.start;
             let name = self.expect_identifier()?;
+            if !names.insert(name.name.clone()) {
+                return Err(Diagnostic::error(
+                    name.span,
+                    format!("duplicate type parameter `{}`", name.name),
+                ));
+            }
             let constraint = if self.eat_keyword(Keyword::Extends) {
                 Some(self.parse_type_node()?)
             } else {
@@ -3777,7 +3849,8 @@ impl Parser {
                 let end = self.bump().span.end;
                 let body_span = Span::new(body_open.span.end, end);
                 let span = Span::new(start, end);
-                self.validate_quote_body(category, expected_type_name, &items, body_span)?;
+                let node =
+                    self.validate_quote_body(category, expected_type_name, &items, body_span)?;
                 return Ok(Expression {
                     span,
                     kind: ExpressionKind::Quote(QuoteExpression {
@@ -3786,6 +3859,7 @@ impl Parser {
                         body: QuoteBody {
                             span: body_span,
                             items,
+                            node: Some(Box::new(node)),
                         },
                     }),
                 });
@@ -3844,22 +3918,51 @@ impl Parser {
         expected_type_name: Option<&str>,
         items: &[QuoteItem],
         span: Span,
-    ) -> ParseResult<()> {
-        let mut normalized = String::new();
+    ) -> ParseResult<QuoteNode> {
+        let mut normalized = String::with_capacity(span.len());
+        let mut interpolation_index = 0usize;
         for item in items {
             match item {
                 QuoteItem::Syntax(syntax) => normalized.push_str(&syntax.text),
                 QuoteItem::Interpolation(interpolation) => {
                     if interpolation.is_spread {
-                        normalized.push_str("__quote_spread__ ");
+                        let placeholder_length = interpolation.span.len().saturating_sub(3);
+                        if placeholder_length == 0 {
+                            return Err(Diagnostic::error(
+                                interpolation.span,
+                                "a spread quote interpolation requires an expression",
+                            ));
+                        }
+                        normalized.push_str(&quote_spread_placeholder(
+                            interpolation_index,
+                            interpolation.span.len(),
+                        ));
                     } else {
-                        normalized.push_str("__quote_interpolation__ ");
+                        if interpolation.span.is_empty() {
+                            return Err(Diagnostic::error(
+                                interpolation.span,
+                                "a quote interpolation requires an expression",
+                            ));
+                        }
+                        normalized.push_str(&quote_placeholder(
+                            interpolation_index,
+                            interpolation.span.len(),
+                        ));
                     }
+                    interpolation_index += 1;
                 }
             }
         }
 
-        let tokens = lexer::tokenize_with_offset(&normalized, 0)
+        let quoted_body_length = span.len().saturating_sub(1);
+        if normalized.len() != quoted_body_length {
+            return Err(Diagnostic::error(
+                span,
+                "quote interpolation offsets do not match the quoted syntax",
+            ));
+        }
+
+        let tokens = lexer::tokenize_with_offset(&normalized, span.start)
             .map_err(|mut diagnostics| diagnostics.remove(0))?;
         let spread_spans = items.iter().filter_map(|item| match item {
             QuoteItem::Interpolation(interpolation) if interpolation.is_spread => {
@@ -3870,7 +3973,7 @@ impl Parser {
         let spread_tokens = tokens
             .iter()
             .enumerate()
-            .filter(|(_, token)| token.text == "__quote_spread__");
+            .filter(|(_, token)| token.text.starts_with("__qs"));
         for (spread_span, (index, _token)) in spread_spans.zip(spread_tokens) {
             if !quote_spread_is_in_list_position(&tokens, index) {
                 return Err(Diagnostic::error(
@@ -3879,10 +3982,9 @@ impl Parser {
                 ));
             }
         }
-        let source_length = normalized.len();
-        let mut parser = Parser::new(tokens, normalized, source_length);
+        let mut parser = Parser::new(tokens, self.source.clone(), self.source.len());
         let category = category.unwrap_or(QuoteCategory::Generic);
-        parser
+        let node = parser
             .parse_quote_category(category, expected_type_name)
             .map_err(|diagnostic| {
                 Diagnostic::error(
@@ -3896,7 +3998,7 @@ impl Parser {
                 "unexpected trailing token in the quoted syntax",
             ));
         }
-        Ok(())
+        Ok(node)
     }
 
     fn apply_quote_category(
@@ -3917,13 +4019,14 @@ impl Parser {
     ) -> ParseResult<()> {
         match &mut expression.kind {
             ExpressionKind::Quote(quote) => {
-                self.validate_quote_body(
+                let node = self.validate_quote_body(
                     Some(category),
                     expected_type_name,
                     &quote.body.items,
                     quote.body.span,
                 )?;
                 quote.category = category;
+                quote.body.node = Some(Box::new(node));
                 Ok(())
             }
             ExpressionKind::Parenthesized(inner) => {
@@ -3948,7 +4051,7 @@ impl Parser {
         &mut self,
         category: QuoteCategory,
         expected_type_name: Option<&str>,
-    ) -> ParseResult<()> {
+    ) -> ParseResult<QuoteNode> {
         match category {
             QuoteCategory::TypeNode => {
                 let type_node = self.parse_type_node()?;
@@ -3956,40 +4059,45 @@ impl Parser {
                     expected_type_name,
                     type_node_matches_name(&type_node, expected_type_name),
                 )?;
+                Ok(QuoteNode::Type(type_node))
             }
-            QuoteCategory::ClassDeclaration => {
-                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Class(_)))?;
-            }
-            QuoteCategory::FunctionDeclaration => {
-                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Function(_)))?;
-            }
-            QuoteCategory::InterfaceDeclaration => {
-                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Interface(_)))?;
-            }
-            QuoteCategory::EnumDeclaration => {
-                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Enum(_)))?;
-            }
-            QuoteCategory::NamespaceDeclaration => {
-                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Namespace(_)))?;
-            }
-            QuoteCategory::AnnotationDeclaration => {
-                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Annotation(_)))?;
-            }
-            QuoteCategory::MacroDeclaration => {
-                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Macro(_)))?;
-            }
-            QuoteCategory::ImportDeclaration => {
-                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Import(_)))?;
-            }
-            QuoteCategory::ExportDeclaration => {
-                self.parse_quoted_declaration(|kind| matches!(kind, StatementKind::Export(_)))?;
-            }
+            QuoteCategory::ClassDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::Class(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
+            QuoteCategory::FunctionDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::Function(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
+            QuoteCategory::InterfaceDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::Interface(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
+            QuoteCategory::EnumDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::Enum(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
+            QuoteCategory::TypeAliasDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::TypeAlias(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
+            QuoteCategory::NamespaceDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::Namespace(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
+            QuoteCategory::AnnotationDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::Annotation(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
+            QuoteCategory::MacroDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::Macro(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
+            QuoteCategory::ImportDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::Import(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
+            QuoteCategory::ExportDeclaration => self
+                .parse_quoted_declaration(|kind| matches!(kind, StatementKind::Export(_)))
+                .map(|statement| QuoteNode::Statement(Box::new(statement))),
             QuoteCategory::Expression => {
                 let expression = self.parse_expression()?;
                 self.expect_quoted_node_name(
                     expected_type_name,
                     expression_matches_name(&expression.kind, expected_type_name),
                 )?;
+                Ok(QuoteNode::Expression(Box::new(expression)))
             }
             QuoteCategory::Statement => {
                 let statement = self.parse_statement()?;
@@ -3997,6 +4105,7 @@ impl Parser {
                     expected_type_name,
                     statement_matches_name(&statement.kind, expected_type_name),
                 )?;
+                Ok(QuoteNode::Statement(Box::new(statement)))
             }
             QuoteCategory::Declaration => {
                 let statement = self.parse_statement()?;
@@ -4010,6 +4119,7 @@ impl Parser {
                     expected_type_name,
                     statement_matches_name(&statement.kind, expected_type_name),
                 )?;
+                Ok(QuoteNode::Statement(Box::new(statement)))
             }
             QuoteCategory::Pattern => {
                 let pattern = self.parse_pattern()?;
@@ -4017,37 +4127,40 @@ impl Parser {
                     expected_type_name,
                     pattern_matches_name(&pattern.kind, expected_type_name),
                 )?;
+                Ok(QuoteNode::Pattern(pattern))
             }
-            QuoteCategory::Identifier => {
-                self.expect_identifier()?;
-            }
-            QuoteCategory::Annotation => {
-                self.parse_annotation()?;
-            }
+            QuoteCategory::Identifier => self.expect_identifier().map(QuoteNode::Identifier),
+            QuoteCategory::Annotation => self.parse_annotation().map(QuoteNode::Annotation),
             QuoteCategory::Generic => {
                 let saved_index = self.index;
-                if self.parse_type_node().is_ok() && self.at_eof() {
-                    return Ok(());
+                if let Ok(type_node) = self.parse_type_node() {
+                    if self.at_eof() {
+                        return Ok(QuoteNode::Type(type_node));
+                    }
                 }
                 self.index = saved_index;
-                if self.parse_expression().is_ok() && self.at_eof() {
-                    return Ok(());
+                if let Ok(expression) = self.parse_expression() {
+                    if self.at_eof() {
+                        return Ok(QuoteNode::Expression(Box::new(expression)));
+                    }
                 }
                 self.index = saved_index;
-                if self.parse_statement().is_ok() && self.at_eof() {
-                    return Ok(());
+                if let Ok(statement) = self.parse_statement() {
+                    if self.at_eof() {
+                        return Ok(QuoteNode::Statement(Box::new(statement)));
+                    }
                 }
                 self.index = saved_index;
-                self.parse_class_statement(false)?;
+                self.parse_class_statement(false)
+                    .map(|statement| QuoteNode::Statement(Box::new(statement)))
             }
         }
-        Ok(())
     }
 
     fn parse_quoted_declaration(
         &mut self,
         matches_expected_kind: impl FnOnce(&StatementKind) -> bool,
-    ) -> ParseResult<()> {
+    ) -> ParseResult<Statement> {
         let statement = self.parse_statement()?;
         if !matches_expected_kind(&statement.kind) {
             return Err(Diagnostic::error(
@@ -4055,7 +4168,7 @@ impl Parser {
                 "expected the declared quoted AST category",
             ));
         }
-        Ok(())
+        Ok(statement)
     }
 
     fn expect_quoted_node_name(
@@ -4561,10 +4674,20 @@ impl Parser {
         if self.check_keyword(Keyword::Infer) {
             let start = self.bump().span.start;
             let name = self.expect_identifier()?;
-            let span = Span::new(start, name.span.end);
+            let constraint = if self.eat_keyword(Keyword::Extends) {
+                Some(Box::new(self.parse_type_node()?))
+            } else {
+                None
+            };
+            let span = Span::new(
+                start,
+                constraint
+                    .as_ref()
+                    .map_or(name.span.end, |constraint| constraint.span.end),
+            );
             return Ok(TypeNode {
                 span,
-                kind: TypeNodeKind::Infer(name),
+                kind: TypeNodeKind::Infer { name, constraint },
             });
         }
 
@@ -6157,6 +6280,17 @@ fn quote_spread_is_in_list_position(tokens: &[Token], index: usize) -> bool {
     previous_is_list_delimiter && (next_is_list_delimiter || has_line_boundary)
 }
 
+fn quote_placeholder(_index: usize, length: usize) -> String {
+    "_".repeat(length)
+}
+
+fn quote_spread_placeholder(index: usize, length: usize) -> String {
+    let mut placeholder = format!("__qs{index}");
+    placeholder.truncate(length);
+    placeholder.push_str(&"_".repeat(length.saturating_sub(placeholder.len())));
+    placeholder
+}
+
 fn is_quote_interpolatable(expression: &Expression) -> bool {
     !matches!(
         expression.kind,
@@ -6201,6 +6335,7 @@ fn quote_category_for_type(type_node: &TypeNode) -> QuoteCategory {
         "FunctionDeclaration" => QuoteCategory::FunctionDeclaration,
         "InterfaceDeclaration" => QuoteCategory::InterfaceDeclaration,
         "EnumDeclaration" => QuoteCategory::EnumDeclaration,
+        "TypeAliasDeclaration" => QuoteCategory::TypeAliasDeclaration,
         "NamespaceDeclaration" => QuoteCategory::NamespaceDeclaration,
         "AnnotationDeclaration" => QuoteCategory::AnnotationDeclaration,
         "MacroDeclaration" => QuoteCategory::MacroDeclaration,
@@ -6342,6 +6477,7 @@ fn statement_matches_name(kind: &StatementKind, expected: Option<&str>) -> bool 
         "FunctionDeclaration" => matches!(kind, StatementKind::Function(_)),
         "ClassDeclaration" => matches!(kind, StatementKind::Class(_)),
         "EnumDeclaration" => matches!(kind, StatementKind::Enum(_)),
+        "TypeAliasDeclaration" => matches!(kind, StatementKind::TypeAlias(_)),
         "InterfaceDeclaration" => matches!(kind, StatementKind::Interface(_)),
         "NamespaceDeclaration" => matches!(kind, StatementKind::Namespace(_)),
         "AnnotationDeclaration" => matches!(kind, StatementKind::Annotation(_)),

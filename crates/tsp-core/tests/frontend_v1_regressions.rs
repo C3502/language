@@ -356,15 +356,13 @@ const third = left ?? (middle || right)
 }
 
 #[test]
-fn validates_macro_phase_and_rejects_removed_operator_annotations() {
+fn rejects_removed_macro_phase_and_operator_annotations() {
     parse_ok(
         r#"
-@MacroPhase(MacroPhase.Syntax)
 macro Syntax(declaration: ClassDeclaration): ClassDeclaration {
   return declaration
 }
 
-@MacroPhase(MacroPhase.Typed)
 macro Typed(declaration: ClassDeclaration): ClassDeclaration {
   return declaration
 }
@@ -378,6 +376,7 @@ macro Typed(declaration: ClassDeclaration): ClassDeclaration {
         "@OperatorFixity(Additive) interface Addition {}",
         "@OperatorReceiver(Left) interface Addition { add(value: Number): Number }",
         "@OperatorEvaluation(\"deferred\") interface Addition { add(value: Number): Number }",
+        "@MacroPhase(MacroPhase.Syntax) macro M(declaration: ClassDeclaration): ClassDeclaration { return declaration }",
         "@MacroPhase(MacroPhase.Syntax) class C {}",
         "@MacroPhase(MacroPhase.Unknown) macro M(declaration: ClassDeclaration): ClassDeclaration { return declaration }",
         "@MacroPhase(\"syntax\") macro M(declaration: ClassDeclaration): ClassDeclaration { return declaration }",

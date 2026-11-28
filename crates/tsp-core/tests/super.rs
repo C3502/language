@@ -62,6 +62,11 @@ class Child extends Base {
 fn resolves_super_only_from_class_member_contexts() {
     resolve_ok(
         r#"
+class Base {
+  read(): Number {
+    return 1
+  }
+}
 class Child extends Base {
   value: Number = super.read()
 
@@ -80,6 +85,7 @@ class Child extends Base {
     assert_resolve_error_contains("super.read()", "`super` is only available");
     assert_resolve_error_contains(
         r#"
+class Base {}
 class Child extends Base {
   read(): Number {
     function inner(): Number {

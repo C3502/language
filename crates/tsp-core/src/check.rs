@@ -1,9 +1,10 @@
 use crate::diagnostic::Diagnostic;
-use crate::{parse, resolve};
+use crate::{parse_syntax, resolve, validate_source};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CheckPhase {
     Parse,
+    Validate,
     Resolve,
 }
 
@@ -11,6 +12,7 @@ impl CheckPhase {
     pub fn label(self) -> &'static str {
         match self {
             Self::Parse => "parse",
+            Self::Validate => "validate",
             Self::Resolve => "resolve",
         }
     }
@@ -18,6 +20,7 @@ impl CheckPhase {
     pub fn fallback_code(self) -> &'static str {
         match self {
             Self::Parse => "parse-error",
+            Self::Validate => "validation-error",
             Self::Resolve => "semantic-error",
         }
     }
@@ -50,7 +53,7 @@ impl CheckResult {
 }
 
 pub fn check(source: &str) -> CheckResult {
-    let source_file = match parse(source) {
+    let source_file = match parse_syntax(source) {
         Ok(source_file) => source_file,
         Err(diagnostics) => {
             return CheckResult {
@@ -64,6 +67,19 @@ pub fn check(source: &str) -> CheckResult {
             };
         }
     };
+
+    let validation = validate_source(&source_file);
+    if !validation.is_empty() {
+        return CheckResult {
+            diagnostics: validation
+                .into_iter()
+                .map(|diagnostic| CheckDiagnostic {
+                    phase: CheckPhase::Validate,
+                    diagnostic,
+                })
+                .collect(),
+        };
+    }
 
     CheckResult {
         diagnostics: resolve(&source_file)

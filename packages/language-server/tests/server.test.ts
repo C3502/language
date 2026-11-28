@@ -121,6 +121,126 @@ describe('tsp language server', () => {
     )
   }, 15_000)
 
+  it('keeps analysis available for validation errors', async () => {
+    const text = [
+      'class Box {',
+      '  value: Number;',
+      '  value: String;',
+      '}',
+      'const box = new Box();',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/documentSymbol', {
+        textDocument: { uri: URI },
+      }),
+      request(3, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'Box'),
+      }),
+      request(4, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const diagnostics = output.find(
+      message =>
+        message.method === 'textDocument/publishDiagnostics',
+    )
+    expect(diagnostics?.params?.diagnostics?.[0]?.code).toBe(
+      'duplicate-member',
+    )
+    expect(diagnostics?.params?.diagnostics?.[0]?.data?.phase).toBe(
+      'validate',
+    )
+
+    const symbols = output.find(message => message.id === 2)
+    expect(symbols?.result?.[0]?.name).toBe('Box')
+    const hover = output.find(message => message.id === 3)
+    expect(hover?.result?.contents?.value).toContain('Box')
+  }, 15_000)
+
+  it('resolves type aliases and document highlights', async () => {
+    const text = [
+      'type Value = Number;',
+      'const first: Value = 1;',
+      'const copy: Value = first;',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'Value', 1),
+      }),
+      request(3, 'textDocument/definition', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'Value', 2),
+      }),
+      request(4, 'textDocument/documentHighlight', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'Value', 2),
+      }),
+      request(5, 'textDocument/documentSymbol', {
+        textDocument: { uri: URI },
+      }),
+      request(6, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const initialize = output.find(message => message.id === 1)
+    expect(
+      initialize?.result?.capabilities?.documentHighlightProvider,
+    ).toBe(true)
+
+    const hover = output.find(message => message.id === 2)
+    expect(hover?.result?.contents?.value).toContain('type alias `Value`')
+
+    const definition = output.find(message => message.id === 3)
+    expect(definition?.result?.range?.start).toEqual({
+      line: 0,
+      character: 5,
+    })
+
+    const highlights = output.find(message => message.id === 4)
+    expect(highlights?.result).toHaveLength(3)
+    expect(highlights?.result?.every(
+      (highlight: { kind?: number }) => highlight.kind === 1,
+    )).toBe(true)
+
+    const symbols = output.find(message => message.id === 5)
+    expect(symbols?.result?.[0]?.name).toBe('Value')
+    expect(symbols?.result?.[0]?.kind).toBe(11)
+  }, 15_000)
+
   it('resolves definitions across imported files', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-'))
     const modelsPath = path.join(directory, 'models.tsp')
@@ -161,6 +281,63 @@ describe('tsp language server', () => {
       expect(definition?.result?.uri).toBe(url.pathToFileURL(modelsPath).href)
       expect(definition?.result?.range?.start?.line).toBe(0)
       expect(definition?.result?.range?.start?.character).toBe(13)
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('resolves imported type aliases across files', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-types-'))
+    const typesPath = path.join(directory, 'types.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const mainUri = url.pathToFileURL(mainPath).href
+    const text = [
+      'import type { Value } from "./types";',
+      'const list: Value<String> = [];',
+      '',
+    ].join('\n')
+    fs.writeFileSync(typesPath, 'export type Value<T> = Array<T>;\n')
+    fs.writeFileSync(mainPath, text)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        notification('textDocument/didOpen', {
+          textDocument: {
+            uri: mainUri,
+            version: 1,
+            languageId: 'tsp',
+            text,
+          },
+        }),
+        request(2, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(text, 'Value', 1),
+        }),
+        request(3, 'textDocument/hover', {
+          textDocument: { uri: mainUri },
+          position: positionOf(text, 'Value', 1),
+        }),
+        request(4, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const definition = output.find(message => message.id === 2)
+      expect(definition?.result?.uri).toBe(url.pathToFileURL(typesPath).href)
+      expect(definition?.result?.range?.start).toEqual({
+        line: 0,
+        character: 12,
+      })
+
+      const hover = output.find(message => message.id === 3)
+      expect(hover?.result?.contents?.value).toContain('type alias `Value`')
     }
     finally {
       fs.rmSync(directory, { recursive: true, force: true })
@@ -252,13 +429,339 @@ describe('tsp language server', () => {
       fs.rmSync(directory, { recursive: true, force: true })
     }
   }, 15_000)
+
+  it('keeps star re-exports free of defaults and ambiguity', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-star-'))
+    const firstPath = path.join(directory, 'first.tsp')
+    const secondPath = path.join(directory, 'second.tsp')
+    const starPath = path.join(directory, 'star.tsp')
+    const conflictPath = path.join(directory, 'conflict.tsp')
+    const resolvedPath = path.join(directory, 'resolved.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const mainUri = url.pathToFileURL(mainPath).href
+    const firstUri = url.pathToFileURL(firstPath).href
+    const mainText = [
+      'import starDefault from "./star";',
+      'import { shared as conflictShared } from "./conflict";',
+      'import { shared as resolvedShared } from "./resolved";',
+      'const values = [starDefault, conflictShared, resolvedShared];',
+      '',
+    ].join('\n')
+    fs.writeFileSync(
+      firstPath,
+      'export const shared = 1;\nexport default function first(): Number { return shared; }\n',
+    )
+    fs.writeFileSync(secondPath, 'export const shared = 2;\n')
+    fs.writeFileSync(starPath, 'export * from "./first";\n')
+    fs.writeFileSync(
+      conflictPath,
+      'export * from "./first";\nexport * from "./second";\n',
+    )
+    fs.writeFileSync(
+      resolvedPath,
+      'export * from "./first";\nexport * from "./second";\nexport { shared } from "./first";\n',
+    )
+    fs.writeFileSync(mainPath, mainText)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        notification('textDocument/didOpen', {
+          textDocument: {
+            uri: mainUri,
+            version: 1,
+            languageId: 'tsp',
+            text: mainText,
+          },
+        }),
+        request(2, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'starDefault'),
+        }),
+        request(3, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'conflictShared'),
+        }),
+        request(4, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'resolvedShared'),
+        }),
+        request(5, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      expect(output.find(message => message.id === 2)?.result).toBeNull()
+      expect(output.find(message => message.id === 3)?.result).toBeNull()
+      const resolved = output.find(message => message.id === 4)
+      expect(resolved?.result?.uri).toBe(firstUri)
+      expect(resolved?.result?.range?.start?.line).toBe(0)
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('provides folding ranges and module document links', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-links-'))
+    const modulePath = path.join(directory, 'module.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const mainUri = url.pathToFileURL(mainPath).href
+    const text = [
+      'import { value } from "./module";',
+      '',
+      'class Box {',
+      '  method(): Number {',
+      '    return value;',
+      '  }',
+      '}',
+      '',
+    ].join('\n')
+    fs.writeFileSync(modulePath, 'export const value = 1;\n')
+    fs.writeFileSync(mainPath, text)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        notification('textDocument/didOpen', {
+          textDocument: {
+            uri: mainUri,
+            version: 1,
+            languageId: 'tsp',
+            text,
+          },
+        }),
+        request(2, 'textDocument/foldingRange', {
+          textDocument: { uri: mainUri },
+        }),
+        request(3, 'textDocument/documentLink', {
+          textDocument: { uri: mainUri },
+        }),
+        request(4, 'textDocument/selectionRange', {
+          textDocument: { uri: mainUri },
+          positions: [{ line: 4, character: 12 }],
+        }),
+        request(5, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const initialize = output.find(message => message.id === 1)
+      expect(initialize?.result?.capabilities?.foldingRangeProvider).toBe(true)
+      expect(initialize?.result?.capabilities?.selectionRangeProvider).toBe(true)
+      expect(
+        initialize?.result?.capabilities?.documentLinkProvider,
+      ).toEqual({ resolveProvider: false })
+
+      const folding = output.find(message => message.id === 2)
+      expect(folding?.result).toContainEqual({
+        startLine: 2,
+        endLine: 6,
+        kind: 'region',
+      })
+      expect(folding?.result).toContainEqual({
+        startLine: 3,
+        endLine: 5,
+        kind: 'region',
+      })
+
+      const links = output.find(message => message.id === 3)
+      expect(links?.result?.[0]?.target).toBe(
+        url.pathToFileURL(modulePath).href,
+      )
+      expect(links?.result?.[0]?.range?.start).toEqual(
+        positionOf(text, '"./module"'),
+      )
+
+      const selection = output.find(message => message.id === 4)
+      expect(selection?.result?.[0]?.range?.start).toEqual({
+        line: 4,
+        character: 11,
+      })
+      expect(selection?.result?.[0]?.parent?.range).toBeDefined()
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('provides signature help for unfinished calls', async () => {
+    const text = [
+      'function greet(name: String, times?: Number): void {}',
+      'greet(',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/signatureHelp', {
+        textDocument: { uri: URI },
+        position: { line: 1, character: 6 },
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const initialize = output.find(message => message.id === 1)
+    expect(
+      initialize?.result?.capabilities?.signatureHelpProvider
+        ?.triggerCharacters,
+    ).toEqual(['(', ','])
+
+    const signature = output.find(message => message.id === 2)
+    expect(signature?.result?.activeSignature).toBe(0)
+    expect(signature?.result?.activeParameter).toBe(0)
+    expect(signature?.result?.signatures?.[0]?.label).toContain(
+      'greet(name: String',
+    )
+  }, 15_000)
+
+  it('selects the overload that accepts the active parameter', async () => {
+    const text = [
+      'function format(value: String): String { return value }',
+      'function format(value: String, width: Number): String { return value }',
+      'format("x", ',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/signatureHelp', {
+        textDocument: { uri: URI },
+        position: { line: 2, character: 'format("x", '.length },
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const signature = output.find(message => message.id === 2)
+    expect(signature?.result?.signatures).toHaveLength(2)
+    expect(signature?.result?.activeSignature).toBe(1)
+    expect(signature?.result?.activeParameter).toBe(1)
+  }, 15_000)
+
+  it('publishes interface contract diagnostics', async () => {
+    const text = [
+      'interface Entity { id: Number }',
+      'class User implements Entity {}',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const diagnostics = output.find(
+      message =>
+        message.method === 'textDocument/publishDiagnostics',
+    )
+    expect(
+      diagnostics?.params?.diagnostics?.[0]?.code,
+    ).toBe('implements-member-missing')
+  }, 15_000)
+
+  it('publishes access-control and exhaustiveness diagnostics', async () => {
+    const text = [
+      'class Vault {',
+      '  private secret: Number = 1',
+      '}',
+      'const vault = new Vault()',
+      'vault.secret',
+      'enum Direction { Up = 0, Down = 1 }',
+      'function pick(direction: Direction): Number {',
+      '  return match (direction) { Direction.Up => 1 }',
+      '}',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const diagnostics = output.find(
+      message =>
+        message.method === 'textDocument/publishDiagnostics',
+    )
+    const codes = diagnostics?.params?.diagnostics?.map(
+      (diagnostic: { code?: string }) => diagnostic.code,
+    )
+    expect(codes).toContain('private-member-access')
+    expect(codes).toContain('non-exhaustive-match')
+  }, 15_000)
 })
 
-function positionOf(source: string, text: string): {
+function positionOf(source: string, text: string, occurrence = 0): {
   line: number
   character: number
 } {
-  const offset = source.indexOf(text)
+  let offset = -1
+  for (let index = 0; index <= occurrence; index += 1) {
+    offset = source.indexOf(text, offset + 1)
+  }
   const lines = source.slice(0, offset).split('\n')
   return {
     line: lines.length - 1,

@@ -64,7 +64,7 @@ fn enforces_interface_forms_and_member_constraints() {
     );
     assert_parse_error_contains(
         "interface Broken { return Number; value: Number }",
-        "type calculation interfaces may only contain `return <Type>` members",
+        "type calculation interfaces may only contain local `type` aliases and `return <Type>` members",
     );
     assert_parse_error_contains(
         "@Transparent interface Broken { value: Number }",

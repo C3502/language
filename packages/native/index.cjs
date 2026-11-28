@@ -5,8 +5,11 @@ const implementation = require('./binding.cjs')
 if (
   typeof implementation.parse !== 'function'
   || typeof implementation.analyze !== 'function'
+  || typeof implementation.signatureHelp !== 'function'
 ) {
-  throw new TypeError('The TSP napi binding does not expose parse/analyze')
+  throw new TypeError(
+    'The TSP napi binding does not expose parse/analyze/signatureHelp',
+  )
 }
 
 const target = typeof implementation.__napiBindingTarget === 'string'
@@ -20,6 +23,10 @@ module.exports = {
   },
   analyze(source) {
     return JSON.parse(implementation.analyze(source))
+  },
+  signatureHelp(source, offset) {
+    const result = implementation.signatureHelp(source, offset)
+    return result === null ? null : JSON.parse(result)
   },
   version() {
     return implementation.version()

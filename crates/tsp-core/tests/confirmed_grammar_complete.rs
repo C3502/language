@@ -88,7 +88,7 @@ fn parses_all_confirmed_type_forms() {
         "const value: keyof Type = input",
         "const value: A | B = input",
         "const value: A & B = input",
-        "type Alias = Number",
+        "interface Alias = Number",
         "interface Alias = Number",
     ] {
         assert_rejected(source);
@@ -102,7 +102,7 @@ fn parses_all_confirmed_class_and_interface_forms() {
         "abstract class C { abstract field: Number; abstract method(value: Number): String; abstract get current(): Number; abstract set current(value: Number) }",
         "class C { public static readonly value?: Number = 0; protected field: String; private hidden(): void {} }",
         "class C { \"quoted\"(): void {}; 0 = 1; [computed]: Number; [computed](): void {} }",
-        "class C { constructor<T>(public readonly value: T) {}; protected constructor() {} }",
+        "class C { constructor<T>(public readonly value: T) {}; public constructor() {} }",
         "class C { async *values(): Generator<Number> { yield 1 } }",
         "class C { get value(): Number { return 1 }; set value(value: Number) {} }",
         "class C { static value = 1 }",
@@ -201,7 +201,7 @@ fn parses_all_confirmed_expression_and_operator_forms() {
         "let value = 1; value = 2; value += 3; value -= 4; value *= 5; value /= 6; value %= 7; value **= 8; value <<= 1; value >>= 1; value >>>= 1; value &= 1; value |= 1; value ^= 1; value &&= 2; value ||= 3; value ??= 4",
         "value++; ++value; value--; --value",
         "const value = a == b || a === b || a != b || a !== b",
-        "const value = match (input) { 0 => \"zero\", -1 => \"negative\", 1n => \"bigint\", \"text\" => \"string\", true => \"boolean\", null => null, undefined => undefined, NaN => NaN, Infinity => Infinity, -Infinity => -Infinity, (n: Number) if (n > 0) => n, ((n: Number) || (n: String)) => n, [first, , ...rest] => first, Result.Ok(value) => value, Result.None() => 0, binding => binding, _ => { yield fallback } }",
+        "const value = match (input) { 0 => \"zero\", -1 => \"negative\", 1n => \"bigint\", \"text\" => \"string\", true => \"boolean\", null => null, undefined => undefined, NaN => NaN, Infinity => Infinity, -Infinity => -Infinity, (n: Number) if (n > 0) => n, ((n: Number) || (n: String)) => n, [first, , ...rest] => first, Result.Ok(value) => value, Result.None() => 0, binding => { yield fallback } }",
         "Column { Text(\"Hello\"); Button(\"Continue\").onClick { navigate() }.width(200) }.padding(24)",
         "execute(async () => { await sleep(1000) })",
     ] {

@@ -107,6 +107,10 @@ class Box {
 
 const box: Box = new Box("one")
 const label = box.label
+
+class Config {
+  static readonly version: Number = 1
+}
 "#,
     );
 
@@ -118,6 +122,16 @@ class Box {
 
 const box: Box = new Box()
 box.value = 2
+"#,
+        "readonly-assignment",
+    );
+    assert_code(
+        r#"
+class Config {
+  static readonly version: Number = 1
+}
+
+Config.version = 2
 "#,
         "readonly-assignment",
     );
@@ -152,6 +166,21 @@ class Base {
 
 class Derived extends Base {
   update(): void {
+    this.value = 2
+  }
+}
+"#,
+        "readonly-assignment",
+    );
+    assert_code(
+        r#"
+class Base {
+  readonly value: Number = 1
+}
+
+class Derived extends Base {
+  constructor() {
+    super()
     this.value = 2
   }
 }

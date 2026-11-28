@@ -169,6 +169,18 @@
           }
         },
         {
+          "name": "meta.type.alias.declaration.tsp",
+          "match": "\\b(type)\\s+((?!\\$\\{)[\\p{L}_$][\\p{L}\\p{N}_$]*)(?:\\s*<[^>\\n]*>)?\\s*=",
+          "captures": {
+            "1": {
+              "name": "storage.type.type.tsp"
+            },
+            "2": {
+              "name": "entity.name.type.tsp"
+            }
+          }
+        },
+        {
           "name": "meta.type.declaration.tsp",
           "match": "\\b(class|interface|enum|annotation|namespace)\\s+((?!\\$\\{)[\\p{L}_$][\\p{L}\\p{N}_$]*(?:\\s*\\.\\s*[\\p{L}_$][\\p{L}\\p{N}_$]*)*)",
           "captures": {
@@ -359,7 +371,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.tsp",
-          "match": "\\b(?:void|never|unknown|Number|String|Boolean|BigInt|Object|Function|Array|Map|Set|WeakMap|WeakSet|Promise|Error|RegExp|Symbol|Date|AbortController|AbortSignal)\\b"
+          "match": "\\b(?:void|never|unknown|Number|String|Boolean|BigInt|Object|Function|Array|Map|Set|WeakMap|WeakSet|WeakRef|Promise|Error|SuppressedError|RegExp|Symbol|Date|AbortController|AbortSignal|Awaitable|Disposable|Iterator|Iterable|Generator|Hashable|Cloneable|Equatable)\\b"
         },
         {
           "name": "entity.name.type.tsp",

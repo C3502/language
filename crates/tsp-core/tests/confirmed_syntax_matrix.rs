@@ -387,7 +387,7 @@ fn rejects_confirmed_removed_and_invalid_forms() {
         "const value = new Number(1)",
         "const value = new String(\"value\")",
         "const value = new Boolean(true)",
-        "type Alias = Number",
+        "interface Alias = Number",
         "interface Alias = Number",
         "const value: any = input",
         "const value: keyof Type = input",
@@ -1090,8 +1090,7 @@ const result = match (input) {
   [first, second, ...rest] => first,
   Result.Ok(value) => value,
   Result.None() => 0,
-  binding => binding,
-  _ => { yield fallback },
+  binding => { yield fallback },
 }
 
 try {
@@ -1118,7 +1117,7 @@ try {
     else {
         panic!("expected a match expression");
     };
-    assert_eq!(match_expression.arms.len(), 17);
+    assert_eq!(match_expression.arms.len(), 16);
     assert!(matches!(
         match_expression.arms[8].pattern.kind,
         PatternKind::SpecialConstant(_)
@@ -1146,10 +1145,6 @@ try {
     assert!(matches!(
         match_expression.arms[15].pattern.kind,
         PatternKind::Binding(_)
-    ));
-    assert!(matches!(
-        match_expression.arms[16].pattern.kind,
-        PatternKind::Wildcard
     ));
 
     let StatementKind::Try(try_statement) = &source_file.statements[1].kind else {

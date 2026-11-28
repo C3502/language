@@ -258,44 +258,61 @@ class C extends Base {
 fn keeps_override_available_as_an_ordinary_member_name() {
     let source_file = parse_ok(
         r#"
-class C {
+class MethodC {
   override(): void {}
+}
+class GenericMethodC {
   override<T>(value: T): T { return value }
+}
+class FieldC {
   override: Number = 0
+}
+class OptionalFieldC {
   override?: String
+}
+class DefiniteFieldC {
   override!: Boolean
+}
+class StaticFieldC {
   static override = 1
 }
 "#,
     );
 
-    let StatementKind::Class(class) = &source_file.statements[0].kind else {
-        panic!("expected a class declaration");
-    };
-    let ClassMemberKind::Method(method) = &class.members[0].kind else {
+    let classes = source_file
+        .statements
+        .iter()
+        .map(|statement| {
+            let StatementKind::Class(class) = &statement.kind else {
+                panic!("expected a class declaration");
+            };
+            class
+        })
+        .collect::<Vec<_>>();
+    let ClassMemberKind::Method(method) = &classes[0].members[0].kind else {
         panic!("expected a method named override");
     };
     assert!(!method.modifiers.is_override);
     assert_eq!(method.name.as_identifier().unwrap().name, "override");
-    let ClassMemberKind::Method(method) = &class.members[1].kind else {
+    let ClassMemberKind::Method(method) = &classes[1].members[0].kind else {
         panic!("expected a generic method named override");
     };
     assert!(!method.modifiers.is_override);
-    let ClassMemberKind::Field(field) = &class.members[2].kind else {
+    let ClassMemberKind::Field(field) = &classes[2].members[0].kind else {
         panic!("expected a field named override");
     };
     assert!(!field.modifiers.is_override);
     assert_eq!(field.name.as_identifier().unwrap().name, "override");
-    let ClassMemberKind::Field(field) = &class.members[3].kind else {
+    let ClassMemberKind::Field(field) = &classes[3].members[0].kind else {
         panic!("expected an optional field named override");
     };
     assert!(!field.modifiers.is_override);
-    let ClassMemberKind::Field(field) = &class.members[4].kind else {
+    let ClassMemberKind::Field(field) = &classes[4].members[0].kind else {
         panic!("expected a definite field named override");
     };
     assert!(!field.modifiers.is_override);
     assert!(field.definite);
-    let ClassMemberKind::Field(field) = &class.members[5].kind else {
+    let ClassMemberKind::Field(field) = &classes[5].members[0].kind else {
         panic!("expected a static field named override");
     };
     assert!(!field.modifiers.is_override);
@@ -324,9 +341,11 @@ fn resolves_static_block_contexts() {
     let source_file = parse_ok(
         r#"
 function initialize(): void {}
-class Base {}
+class Base {
+  static value: Number = 0
+}
 class C extends Base {
-  value!: Number
+  static value: Number = 1
   static { initialize(); this.value; super.value }
 }
 "#,
