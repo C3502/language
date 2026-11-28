@@ -19,24 +19,38 @@
     "packageName": "tsp-native",
     "targets": [
       "aarch64-apple-darwin",
+      "aarch64-linux-android",
       "aarch64-pc-windows-msvc",
       "aarch64-unknown-linux-gnu",
+      "aarch64-unknown-linux-musl",
+      "armv7-linux-androideabi",
+      "armv7-unknown-linux-gnueabihf",
+      "i686-pc-windows-msvc",
       "wasm32-wasip1-threads",
       "x86_64-apple-darwin",
       "x86_64-pc-windows-msvc",
-      "x86_64-unknown-linux-gnu"
+      "x86_64-unknown-freebsd",
+      "x86_64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl"
     ],
     "wasm": {
       "cpu": false
     }
   },
   "optionalDependencies": {
+    "tsp-native-android-arm-eabi": "workspace:*",
+    "tsp-native-android-arm64": "workspace:*",
     "tsp-native-darwin-arm64": "workspace:*",
     "tsp-native-darwin-x64": "workspace:*",
+    "tsp-native-freebsd-x64": "workspace:*",
+    "tsp-native-linux-arm-gnueabihf": "workspace:*",
     "tsp-native-linux-arm64-gnu": "workspace:*",
+    "tsp-native-linux-arm64-musl": "workspace:*",
     "tsp-native-linux-x64-gnu": "workspace:*",
+    "tsp-native-linux-x64-musl": "workspace:*",
     "tsp-native-wasm32-wasi": "workspace:*",
     "tsp-native-win32-arm64-msvc": "workspace:*",
+    "tsp-native-win32-ia32-msvc": "workspace:*",
     "tsp-native-win32-x64-msvc": "workspace:*"
   },
   "devDependencies": {

@@ -1,0 +1,18 @@
+{
+  "name": "tsp-native-freebsd-x64",
+  "version": "0.1.0",
+  "cpu": [
+    "x64"
+  ],
+  "main": "tsp-native.freebsd-x64.node",
+  "files": [
+    "tsp-native.freebsd-x64.node"
+  ],
+  "description": "napi-rs bindings for the TSP parser and analysis engine.",
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "freebsd"
+  ]
+}

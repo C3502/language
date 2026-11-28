@@ -2,7 +2,7 @@ import bufferModule from 'node:buffer'
 
 import child_process from 'node:child_process'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it } from 'vite-plus/test'
 
 const SERVER_PATH = path.resolve(__dirname, '../dist/bin.cjs')
 const URI = 'file:///language-server-test.tsp'
@@ -77,6 +77,7 @@ describe('tsp language server', () => {
 })
 
 interface JsonRpcMessage {
+  jsonrpc?: string
   id?: number
   method?: string
   result?: any

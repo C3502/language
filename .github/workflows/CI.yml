@@ -19,6 +19,7 @@ concurrency:
 env:
   CARGO_INCREMENTAL: '0'
   DEBUG: napi:*
+  MACOSX_DEPLOYMENT_TARGET: '10.13'
 
 jobs:
   check:
@@ -82,14 +83,6 @@ jobs:
             target: x86_64-apple-darwin
             npm_dir: darwin-x64
             test: true
-          - host: ubuntu-latest
-            target: x86_64-unknown-linux-gnu
-            npm_dir: linux-x64-gnu
-            test: true
-          - host: ubuntu-24.04-arm
-            target: aarch64-unknown-linux-gnu
-            npm_dir: linux-arm64-gnu
-            test: true
           - host: windows-latest
             target: x86_64-pc-windows-msvc
             npm_dir: win32-x64-msvc
@@ -98,6 +91,43 @@ jobs:
             target: aarch64-pc-windows-msvc
             npm_dir: win32-arm64-msvc
             test: true
+          - host: windows-latest
+            target: i686-pc-windows-msvc
+            npm_dir: win32-ia32-msvc
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            npm_dir: linux-x64-gnu
+            build_args: --use-napi-cross
+            test: true
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-gnu
+            npm_dir: linux-arm64-gnu
+            build_args: --use-napi-cross
+          - host: ubuntu-latest
+            target: armv7-unknown-linux-gnueabihf
+            npm_dir: linux-arm-gnueabihf
+            build_args: --use-napi-cross
+          - host: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            npm_dir: linux-x64-musl
+            build_args: --cross-compile
+            zig: true
+          - host: ubuntu-latest
+            target: aarch64-unknown-linux-musl
+            npm_dir: linux-arm64-musl
+            build_args: --cross-compile
+            zig: true
+          - host: ubuntu-latest
+            target: aarch64-linux-android
+            npm_dir: android-arm64
+          - host: ubuntu-latest
+            target: armv7-linux-androideabi
+            npm_dir: android-arm-eabi
+          - host: ubuntu-latest
+            target: x86_64-unknown-freebsd
+            npm_dir: freebsd-x64
+            build_args: --cross-compile
+            zig: true
           - host: ubuntu-latest
             target: wasm32-wasip1-threads
             npm_dir: wasm32-wasi
@@ -130,12 +160,27 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ matrix.target }}-cargo-
 
+      - uses: mlugg/setup-zig@v2
+        if: matrix.zig
+        with:
+          version: 0.15.2
+
+      - uses: taiki-e/install-action@v2
+        if: matrix.zig
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          tool: cargo-zigbuild
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Build native binding
         if: ${{ !matrix.wasm }}
-        run: pnpm exec vp run tsp-native#build:native --target ${{ matrix.target }}
+        run: >-
+          pnpm exec vp run tsp-native#build:native
+          --target ${{ matrix.target }}
+          ${{ matrix.build_args }}
 
       - name: Build WASI binding
         if: ${{ matrix.wasm }}
@@ -164,11 +209,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.target }}
-          path: |
-            packages/native/npm/wasm32-wasi/*.wasm
-            packages/native/npm/wasm32-wasi/*.cjs
-            packages/native/npm/wasm32-wasi/*.mjs
-            packages/native/npm/wasm32-wasi/*.d.cts
+          path: packages/native/npm/wasm32-wasi/*
           if-no-files-found: error
 
   package-vscode:

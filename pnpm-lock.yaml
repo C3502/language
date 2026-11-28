@@ -58,35 +58,68 @@ importers:
         specifier: 2.0.0-beta.3
         version: 2.0.0-beta.3
     optionalDependencies:
+      tsp-native-android-arm-eabi:
+        specifier: workspace:*
+        version: link:npm/android-arm-eabi
+      tsp-native-android-arm64:
+        specifier: workspace:*
+        version: link:npm/android-arm64
       tsp-native-darwin-arm64:
         specifier: workspace:*
         version: link:npm/darwin-arm64
       tsp-native-darwin-x64:
         specifier: workspace:*
         version: link:npm/darwin-x64
+      tsp-native-freebsd-x64:
+        specifier: workspace:*
+        version: link:npm/freebsd-x64
+      tsp-native-linux-arm-gnueabihf:
+        specifier: workspace:*
+        version: link:npm/linux-arm-gnueabihf
       tsp-native-linux-arm64-gnu:
         specifier: workspace:*
         version: link:npm/linux-arm64-gnu
+      tsp-native-linux-arm64-musl:
+        specifier: workspace:*
+        version: link:npm/linux-arm64-musl
       tsp-native-linux-x64-gnu:
         specifier: workspace:*
         version: link:npm/linux-x64-gnu
+      tsp-native-linux-x64-musl:
+        specifier: workspace:*
+        version: link:npm/linux-x64-musl
       tsp-native-wasm32-wasi:
         specifier: workspace:*
         version: link:npm/wasm32-wasi
       tsp-native-win32-arm64-msvc:
         specifier: workspace:*
         version: link:npm/win32-arm64-msvc
+      tsp-native-win32-ia32-msvc:
+        specifier: workspace:*
+        version: link:npm/win32-ia32-msvc
       tsp-native-win32-x64-msvc:
         specifier: workspace:*
         version: link:npm/win32-x64-msvc
+
+  packages/native/npm/android-arm-eabi: {}
+
+  packages/native/npm/android-arm64: {}
 
   packages/native/npm/darwin-arm64: {}
 
   packages/native/npm/darwin-x64: {}
 
+  packages/native/npm/freebsd-x64: {}
+
+  packages/native/npm/linux-arm-gnueabihf: {}
+
   packages/native/npm/linux-arm64-gnu: {}
 
+  packages/native/npm/linux-arm64-musl: {}
+
   packages/native/npm/linux-x64-gnu: {}
+
+  packages/native/npm/linux-x64-musl: {}
 
   packages/native/npm/wasm32-wasi:
     dependencies:
@@ -101,6 +134,8 @@ importers:
         version: 1.2.7(@emnapi/core@2.0.0-beta.3)(@emnapi/runtime@2.0.0-beta.3)
 
   packages/native/npm/win32-arm64-msvc: {}
+
+  packages/native/npm/win32-ia32-msvc: {}
 
   packages/native/npm/win32-x64-msvc: {}
 
