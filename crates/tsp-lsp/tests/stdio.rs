@@ -1,11 +1,27 @@
 use serde_json::{json, Value};
+use std::fs;
 use std::io::{BufReader, Read};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tsp_lsp::protocol::{read_message, write_message};
 
 const URI: &str = "file:///stdio-test.tsp";
+
+fn temporary_directory(label: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock")
+        .as_nanos();
+    let path = std::env::temp_dir().join(format!("{label}-{}-{nanos}", std::process::id()));
+    fs::create_dir_all(&path).expect("create temporary directory");
+    path
+}
+
+fn file_uri(path: &Path) -> String {
+    format!("file://{}", path.to_string_lossy())
+}
 
 #[test]
 fn serves_diagnostics_and_queries_over_stdio() {
@@ -186,6 +202,1140 @@ fn serves_signature_help_for_unfinished_calls() {
         .pointer("/result/signatures/0/label")
         .and_then(Value::as_str)
         .is_some_and(|label| label.contains("greet(name: String")));
+}
+
+#[test]
+fn serves_std_completions_and_relative_module_links() {
+    let source = concat!(
+        "import {  } from \"std\";\n",
+        "import * as Collections from \"std/collections\";\n",
+        "import { Value } from \"./types\";\n",
+        "Collections.Array",
+    );
+    let messages = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": 0, "character": 8}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": 3, "character": "Collections.".len()}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/documentLink",
+            "params": {
+                "textDocument": {"uri": URI}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ];
+
+    let output = run_session(messages);
+    let import_completion = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(2)))
+        .expect("std import completion");
+    assert!(import_completion
+        .pointer("/result/items")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items
+            .iter()
+            .any(|item| item.get("label") == Some(&json!("Number")))));
+
+    let namespace_completion = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(3)))
+        .expect("std namespace completion");
+    assert!(namespace_completion
+        .pointer("/result/items")
+        .and_then(Value::as_array)
+        .is_some_and(|items| items
+            .iter()
+            .any(|item| item.get("label") == Some(&json!("Array")))));
+
+    let links = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(4)))
+        .expect("document links");
+    assert!(links
+        .pointer("/result")
+        .and_then(Value::as_array)
+        .is_some_and(|links| links
+            .iter()
+            .any(|link| link.get("target") == Some(&json!("file:///types.tsp")))));
+}
+
+#[test]
+fn serves_type_definitions_for_value_declarations_and_annotations() {
+    let source = concat!(
+        "interface Named { name: String; }\n",
+        "class Model { value: Number = 1; }\n",
+        "enum Mode { On, Off }\n",
+        "type Alias = Number;\n",
+        "class Holder {\n",
+        "  field: Model = new Model();\n",
+        "  method(value: Named, alias: Alias, mode: Mode): void {\n",
+        "    const copy = value;\n",
+        "  }\n",
+        "}\n",
+        "const item: Model = new Model();\n",
+        "const plain = 1;\n",
+    );
+    let (item_line, item_character) = position_for(source, "item", 0);
+    let (field_line, field_character) = position_for(source, "field", 0);
+    let (value_line, value_character) = position_for(source, "value", 1);
+    let (alias_line, alias_character) = position_for(source, "Alias", 1);
+    let (mode_line, mode_character) = position_for(source, "Mode", 1);
+    let (plain_line, plain_character) = position_for(source, "plain", 0);
+    let messages = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/typeDefinition",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": item_line, "character": item_character}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/typeDefinition",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": field_line, "character": field_character}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/typeDefinition",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": value_line, "character": value_character}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "textDocument/typeDefinition",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": alias_line, "character": alias_character}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "textDocument/typeDefinition",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": mode_line, "character": mode_character}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 7,
+            "method": "textDocument/typeDefinition",
+            "params": {
+                "textDocument": {"uri": URI},
+                "position": {"line": plain_line, "character": plain_character}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ];
+
+    let output = run_session(messages);
+    assert_eq!(
+        response_with_id(&output, 1).pointer("/result/capabilities/typeDefinitionProvider"),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        response_with_id(&output, 2).pointer("/result/range/start"),
+        Some(&json!({"line": 1, "character": 6}))
+    );
+    assert_eq!(
+        response_with_id(&output, 3).pointer("/result/range/start"),
+        Some(&json!({"line": 1, "character": 6}))
+    );
+    assert_eq!(
+        response_with_id(&output, 4).pointer("/result/range/start"),
+        Some(&json!({"line": 0, "character": 10}))
+    );
+    assert_eq!(
+        response_with_id(&output, 5).pointer("/result/range/start"),
+        Some(&json!({"line": 3, "character": 5}))
+    );
+    assert_eq!(
+        response_with_id(&output, 6).pointer("/result/range/start"),
+        Some(&json!({"line": 2, "character": 5}))
+    );
+    assert_eq!(
+        response_with_id(&output, 7).get("result"),
+        Some(&Value::Null)
+    );
+}
+
+#[test]
+fn serves_type_aware_bindings_and_std_signature_help() {
+    let source = concat!(
+        "import type {  } from \"std/async\";\n",
+        "import {  } from \"std/async\";\n",
+        "import { Promise } from \"std/async\";\n",
+        "import { IteratorResult } from \"std/collections\";\n",
+        "interface Named {\n",
+        "  name: String;\n",
+        "}\n",
+        "interface Aged {\n",
+        "  age: Number;\n",
+        "}\n",
+        "interface Payload {\n",
+        "  label: String;\n",
+        "}\n",
+        "interface User {\n",
+        "  name: String;\n",
+        "}\n",
+        "interface Resource {\n",
+        "  label: String;\n",
+        "  dispose(): void;\n",
+        "}\n",
+        "@Transparent\n",
+        "interface Both<A, B> extends A, B {}\n",
+        "enum Result<T, E> {\n",
+        "  Ok(value: T),\n",
+        "  Err(error: E),\n",
+        "}\n",
+        "function inspectTypes(both: Intersection<Named, Aged>, generic: Both<Named, Aged>): String {\n",
+        "  both.__both\n",
+        "  generic.__generic\n",
+        "  return both.name\n",
+        "}\n",
+        "const result: Result<Payload, String> = Result.Ok(new Payload())\n",
+        "match (result) {\n",
+        "  Result.Ok(value) => {\n",
+        "    value.__payload\n",
+        "    const label = value.label\n",
+        "  }\n",
+        "  Result.Err(error) => {\n",
+        "    const message = error\n",
+        "  }\n",
+        "}\n",
+        "const numeric: Result<Number, String> = Result.Ok(1)\n",
+        "match (numeric) {\n",
+        "  Result.Ok(numberValue) => {\n",
+        "    const amount = numberValue\n",
+        "  }\n",
+        "  Result.Err(error) => {}\n",
+        "}\n",
+        "const users: Array<User> = []\n",
+        "for (const user of users) {\n",
+        "  user.__user\n",
+        "  const name = user.name\n",
+        "}\n",
+        "async function run(pending: Array<Promise<User>>, pendingUser: Promise<User>): Promise<void> {\n",
+        "  for await (const user of pending) {\n",
+        "    user.__forAwait\n",
+        "    const name = user.name\n",
+        "  }\n",
+        "  const resolved = await pendingUser\n",
+        "  resolved.__await\n",
+        "  const name = resolved.name\n",
+        "  await using resource = new Resource()\n",
+        "  resource.__resource\n",
+        "  const label = resource.label\n",
+        "}\n",
+        "Promise.__static\n",
+        "const resolvedPromise = Promise.resolve(1)\n",
+        "const yielded = IteratorResult.Yield(1)\n",
+    );
+    let mut next_id = 2;
+    let mut messages = vec![json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+    })];
+    messages.push(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": URI,
+                "version": 1,
+                "languageId": "tsp",
+                "text": source
+            }
+        }
+    }));
+
+    let both_completion = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/completion",
+        position_for(source, "__both", 0),
+    );
+    let generic_completion = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/completion",
+        position_for(source, "__generic", 0),
+    );
+    let definition = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/definition",
+        after_text(source, "both.", 1),
+    );
+    let rename = next_id;
+    next_id += 1;
+    let (rename_line, rename_character) = after_text(source, "both.", 1);
+    messages.push(json!({
+        "jsonrpc": "2.0",
+        "id": rename,
+        "method": "textDocument/rename",
+        "params": {
+            "textDocument": {"uri": URI},
+            "position": {"line": rename_line, "character": rename_character},
+            "newName": "fullName"
+        }
+    }));
+    let payload_completion = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/completion",
+        position_for(source, "__payload", 0),
+    );
+    let payload_hover = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/hover",
+        position_for(source, "value.label", 0),
+    );
+    let numeric_hover = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/hover",
+        position_for(source, "numberValue", 0),
+    );
+    let user_completion = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/completion",
+        position_for(source, "__user", 0),
+    );
+    let user_hover = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/hover",
+        position_for(source, "user.name", 0),
+    );
+    let for_await_completion = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/completion",
+        position_for(source, "__forAwait", 0),
+    );
+    let for_await_hover = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/hover",
+        position_for(source, "user.name", 1),
+    );
+    let await_hover = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/hover",
+        position_for(source, "resolved.name", 0),
+    );
+    let resource_completion = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/completion",
+        position_for(source, "__resource", 0),
+    );
+    let resource_hover = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/hover",
+        position_for(source, "resource.label", 0),
+    );
+    let document_symbols = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/documentSymbol",
+        (0, 0),
+    );
+    let type_import_completion = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/completion",
+        after_text(source, "import type {", 0),
+    );
+    let value_import_completion = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/completion",
+        after_text(source, "import {", 0),
+    );
+    let static_completion = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/completion",
+        position_for(source, "__static", 0),
+    );
+    let promise_signature = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/signatureHelp",
+        after_text(source, "Promise.resolve(", 0),
+    );
+    let yield_signature = push_request(
+        &mut messages,
+        &mut next_id,
+        "textDocument/signatureHelp",
+        after_text(source, "IteratorResult.Yield(", 0),
+    );
+    messages.push(json!({
+        "jsonrpc": "2.0",
+        "id": next_id,
+        "method": "shutdown"
+    }));
+    messages.push(json!({
+        "jsonrpc": "2.0",
+        "method": "exit"
+    }));
+
+    let output = run_session(messages);
+    for id in [both_completion, generic_completion] {
+        let labels = completion_labels(response_with_id(&output, id));
+        for expected in ["name", "age"] {
+            assert!(
+                labels.contains(&expected),
+                "missing `{expected}` in completion response {id}: {labels:?}"
+            );
+        }
+    }
+
+    let expected_name = position_for(source, "name: String", 0);
+    assert_eq!(
+        response_with_id(&output, definition).pointer("/result/range/start"),
+        Some(&json!({"line": expected_name.0, "character": expected_name.1}))
+    );
+    let rename_edits = response_with_id(&output, rename)
+        .pointer("/result/changes")
+        .and_then(|changes| changes.get(URI))
+        .and_then(Value::as_array)
+        .expect("rename edits");
+    assert_eq!(rename_edits.len(), 2);
+    let expected_usage = after_text(source, "both.", 1);
+    for expected in [expected_name, expected_usage] {
+        assert!(rename_edits.iter().any(|edit| {
+            edit.pointer("/range/start")
+                == Some(&json!({
+                    "line": expected.0,
+                    "character": expected.1
+                }))
+        }));
+    }
+    assert!(rename_edits
+        .iter()
+        .all(|edit| edit.get("newText") == Some(&json!("fullName"))));
+
+    let payload_labels = completion_labels(response_with_id(&output, payload_completion));
+    assert!(payload_labels.contains(&"label"));
+    assert!(hover_text(response_with_id(&output, payload_hover)).contains("Payload"));
+    assert!(hover_text(response_with_id(&output, numeric_hover)).contains("Number"));
+
+    let user_labels = completion_labels(response_with_id(&output, user_completion));
+    assert!(user_labels.contains(&"name"));
+    assert!(hover_text(response_with_id(&output, user_hover)).contains("User"));
+    let for_await_labels = completion_labels(response_with_id(&output, for_await_completion));
+    assert!(for_await_labels.contains(&"name"));
+    assert!(hover_text(response_with_id(&output, for_await_hover)).contains("User"));
+    assert!(hover_text(response_with_id(&output, await_hover)).contains("User"));
+
+    let resource_labels = completion_labels(response_with_id(&output, resource_completion));
+    assert!(resource_labels.contains(&"label"));
+    assert!(resource_labels.contains(&"dispose"));
+    let resource_hover = hover_text(response_with_id(&output, resource_hover));
+    assert!(resource_hover.contains("await using"));
+    assert!(resource_hover.contains("Resource"));
+
+    let symbols = response_with_id(&output, document_symbols)
+        .pointer("/result")
+        .and_then(Value::as_array)
+        .expect("document symbols");
+    let resource_symbol = symbols
+        .iter()
+        .find(|symbol| symbol.get("name") == Some(&json!("run")))
+        .and_then(|symbol| symbol.get("children"))
+        .and_then(Value::as_array)
+        .and_then(|children| {
+            children
+                .iter()
+                .find(|symbol| symbol.get("name") == Some(&json!("resource")))
+        })
+        .expect("await using document symbol");
+    assert!(resource_symbol
+        .get("detail")
+        .and_then(Value::as_str)
+        .is_some_and(|detail| detail.contains("await using")));
+
+    let type_import_labels = completion_labels(response_with_id(&output, type_import_completion));
+    assert!(type_import_labels.contains(&"Promise"));
+    assert!(type_import_labels.contains(&"Awaited"));
+    assert!(!type_import_labels.contains(&"setTimeout"));
+    let value_import_labels = completion_labels(response_with_id(&output, value_import_completion));
+    assert!(value_import_labels.contains(&"Promise"));
+    assert!(value_import_labels.contains(&"Awaited"));
+    assert!(value_import_labels.contains(&"setTimeout"));
+
+    let static_labels = completion_labels(response_with_id(&output, static_completion));
+    for expected in ["resolve", "reject", "all"] {
+        assert!(static_labels.contains(&expected));
+    }
+    assert!(response_with_id(&output, promise_signature)
+        .pointer("/result/signatures/0/label")
+        .and_then(Value::as_str)
+        .is_some_and(|label| label.starts_with("Promise.resolve")));
+    assert_eq!(
+        response_with_id(&output, yield_signature)
+            .pointer("/result/signatures/0/label")
+            .and_then(Value::as_str),
+        Some("IteratorResult.Yield(value: T)")
+    );
+}
+
+#[test]
+fn publishes_project_diagnostics_for_open_modules_and_clears_them_on_close() {
+    let directory = temporary_directory("tsp-lsp-project-diagnostics");
+    let models_path = directory.join("models.tsp");
+    let main_path = directory.join("main.tsp");
+    let models_text = "export const answer = 42;\n";
+    let main_text = "import { missing } from \"./models\";\nconst value = missing;\n";
+    fs::write(&models_path, models_text).expect("write models");
+    fs::write(&main_path, main_text).expect("write main");
+    let models_uri = file_uri(&models_path);
+    let main_uri = file_uri(&main_path);
+
+    let output = run_session(vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": models_uri,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": models_text
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": main_uri,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": main_text
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didClose",
+            "params": {
+                "textDocument": {
+                    "uri": main_uri
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ]);
+
+    let main_diagnostics = output
+        .iter()
+        .filter(|message| {
+            message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+                && message.pointer("/params/uri") == Some(&json!(main_uri))
+        })
+        .collect::<Vec<_>>();
+    let project = main_diagnostics
+        .iter()
+        .find_map(|message| {
+            message
+                .pointer("/params/diagnostics")
+                .and_then(Value::as_array)
+                .and_then(|diagnostics| {
+                    diagnostics.iter().find(|diagnostic| {
+                        diagnostic.get("code") == Some(&json!("module-export-missing"))
+                    })
+                })
+        })
+        .expect("missing export diagnostic for the open importing module");
+    assert_eq!(
+        project.get("data").and_then(|data| data.get("phase")),
+        Some(&json!("project"))
+    );
+    assert_eq!(project.pointer("/range/start/line"), Some(&json!(0)));
+
+    let closed = main_diagnostics
+        .last()
+        .expect("diagnostics for the closed document");
+    assert_eq!(
+        closed.pointer("/params/diagnostics"),
+        Some(&json!([])),
+        "closed documents must not retain project diagnostics"
+    );
+
+    let models_missing = output.iter().any(|message| {
+        message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+            && message.pointer("/params/uri") == Some(&json!(models_uri))
+            && message
+                .pointer("/params/diagnostics")
+                .and_then(Value::as_array)
+                .is_some_and(|diagnostics| !diagnostics.is_empty())
+    });
+    assert!(
+        !models_missing,
+        "project diagnostics must stay on the importing document"
+    );
+
+    let _ = fs::remove_dir_all(directory);
+}
+
+#[test]
+fn loads_unopened_disk_dependencies_for_project_diagnostics() {
+    let directory = temporary_directory("tsp-lsp-project-dependency");
+    let models_path = directory.join("models.tsp");
+    let main_path = directory.join("main.tsp");
+    fs::write(&models_path, "export const answer = 42;\n").expect("write models");
+    let main_text = "import { missing } from \"./models\";\nconst value = missing;\n";
+    fs::write(&main_path, main_text).expect("write main");
+    let main_uri = file_uri(&main_path);
+
+    let output = run_session(vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": main_uri,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": main_text
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ]);
+
+    let diagnostic = output
+        .iter()
+        .find_map(|message| {
+            message
+                .pointer("/params/diagnostics")
+                .and_then(Value::as_array)
+                .and_then(|diagnostics| {
+                    diagnostics.iter().find(|diagnostic| {
+                        diagnostic.get("code") == Some(&json!("module-export-missing"))
+                    })
+                })
+        })
+        .expect("project diagnostics must load unopened dependencies from disk");
+    assert_eq!(diagnostic.pointer("/data/phase"), Some(&json!("project")));
+
+    let _ = fs::remove_dir_all(directory);
+}
+
+fn completion_labels(response: &Value) -> Vec<&str> {
+    response
+        .pointer("/result/items")
+        .and_then(Value::as_array)
+        .expect("completion items")
+        .iter()
+        .filter_map(|item| item.get("label").and_then(Value::as_str))
+        .collect()
+}
+
+fn push_request(
+    messages: &mut Vec<Value>,
+    next_id: &mut u64,
+    method: &str,
+    position: (usize, usize),
+) -> u64 {
+    let id = *next_id;
+    *next_id += 1;
+    messages.push(json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "method": method,
+        "params": {
+            "textDocument": {"uri": URI},
+            "position": {"line": position.0, "character": position.1}
+        }
+    }));
+    id
+}
+
+fn hover_text(response: &Value) -> &str {
+    response
+        .pointer("/result/contents/value")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+}
+
+#[test]
+fn serves_semantic_tokens_with_utf16_offsets_and_a_stable_legend() {
+    let source = "const emoji = \"😀\"; const value = emoji;\n";
+    let messages = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/semanticTokens/full",
+            "params": {
+                "textDocument": {"uri": URI}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ];
+
+    let output = run_session(messages);
+    let initialize = response_with_id(&output, 1);
+    assert_eq!(
+        initialize.pointer("/result/capabilities/semanticTokensProvider/full"),
+        Some(&json!(true))
+    );
+    assert_eq!(
+        initialize.pointer("/result/capabilities/semanticTokensProvider/range"),
+        Some(&json!(false))
+    );
+    assert_eq!(
+        initialize.pointer("/result/capabilities/semanticTokensProvider/legend/tokenTypes"),
+        Some(&json!([
+            "namespace",
+            "class",
+            "interface",
+            "enum",
+            "type",
+            "typeParameter",
+            "function",
+            "method",
+            "variable",
+            "parameter",
+            "property",
+            "enumMember",
+            "decorator",
+            "keyword"
+        ]))
+    );
+    assert_eq!(
+        initialize.pointer("/result/capabilities/semanticTokensProvider/legend/tokenModifiers"),
+        Some(&json!([]))
+    );
+
+    let tokens = decode_semantic_tokens(response_with_id(&output, 2));
+    assert_eq!(
+        tokens,
+        vec![
+            (0, 0, 5, 13),
+            (0, 6, 5, 8),
+            (0, 20, 5, 13),
+            (0, 26, 5, 8),
+            (0, 34, 5, 8),
+        ]
+    );
+    assert_non_overlapping(&tokens);
+}
+
+#[test]
+fn serves_semantic_token_types_at_declaration_positions() {
+    let source = concat!(
+        "annotation Marker { constructor() {} }\n",
+        "@Marker\n",
+        "class Decorated {\n",
+        "  decorated: Number;\n",
+        "}\n",
+        "\n",
+        "namespace Geometry {\n",
+        "  interface Shape {\n",
+        "    size: Number;\n",
+        "    draw(value: Number): void;\n",
+        "  }\n",
+        "  class Circle<T> implements Shape {\n",
+        "    radius: T;\n",
+        "    constructor(radius: T) {\n",
+        "      this.radius = radius;\n",
+        "    }\n",
+        "    draw(value: T): void {\n",
+        "      const scaled = value;\n",
+        "    }\n",
+        "  }\n",
+        "  enum Color {\n",
+        "    Red,\n",
+        "    Blue,\n",
+        "  }\n",
+        "  type Pair<T> = { first: T; second: T };\n",
+        "  function paint(shape: Circle<Number>): void {}\n",
+        "}\n",
+    );
+    let messages = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/semanticTokens/full",
+            "params": {
+                "textDocument": {"uri": URI}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ];
+
+    let output = run_session(messages);
+    let tokens = decode_semantic_tokens(response_with_id(&output, 2));
+    let assert_token = |line: usize, needle: &str, token_type: usize| {
+        let character = source
+            .lines()
+            .nth(line)
+            .expect("source line")
+            .find(needle)
+            .expect("token text");
+        let length = needle.encode_utf16().count();
+        assert!(
+            tokens.contains(&(line, character, length, token_type)),
+            "missing ({line}, {character}, {length}, {token_type}) for {needle}"
+        );
+    };
+
+    assert_token(1, "Marker", 12);
+    assert_token(2, "Decorated", 1);
+    assert_token(3, "decorated", 10);
+    assert_token(6, "Geometry", 0);
+    assert_token(7, "Shape", 2);
+    assert_token(8, "size", 10);
+    assert_token(9, "draw", 7);
+    assert_token(9, "value", 9);
+    assert_token(11, "Circle", 1);
+    assert_token(11, "T", 5);
+    assert_token(12, "radius", 10);
+    assert_token(13, "radius", 9);
+    assert_token(16, "draw", 7);
+    assert_token(16, "value", 9);
+    assert_token(17, "scaled", 8);
+    assert_token(20, "Color", 3);
+    assert_token(21, "Red", 11);
+    assert_token(22, "Blue", 11);
+    assert_token(24, "Pair", 4);
+    assert_token(24, "T", 5);
+    assert_token(24, "first", 10);
+    assert_token(24, "second", 10);
+    assert_token(25, "paint", 6);
+    assert_token(25, "shape", 9);
+    assert_token(25, "Circle", 1);
+    assert_non_overlapping(&tokens);
+}
+
+#[test]
+fn returns_empty_semantic_tokens_for_missing_and_unparseable_documents() {
+    let messages = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": "const value = 1;\n"
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/semanticTokens/full",
+            "params": {
+                "textDocument": {"uri": URI}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 2
+                },
+                "contentChanges": [
+                    {"text": "const value = \"\n"}
+                ]
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/semanticTokens/full",
+            "params": {
+                "textDocument": {"uri": URI}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/semanticTokens/full",
+            "params": {
+                "textDocument": {"uri": "file:///missing.tsp"}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ];
+
+    let output = run_session(messages);
+    assert!(!decode_semantic_tokens(response_with_id(&output, 2)).is_empty());
+    assert_eq!(
+        response_with_id(&output, 3).pointer("/result/data"),
+        Some(&json!([]))
+    );
+    assert_eq!(
+        response_with_id(&output, 4).pointer("/result/data"),
+        Some(&json!([]))
+    );
+}
+
+fn response_with_id(output: &[Value], id: u64) -> &Value {
+    output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(id)))
+        .expect("response with id")
+}
+
+fn position_for(source: &str, needle: &str, occurrence: usize) -> (usize, usize) {
+    let mut search_from = 0;
+    let mut offset = 0;
+    for index in 0..=occurrence {
+        let relative = source[search_from..]
+            .find(needle)
+            .expect("needle occurrence");
+        offset = search_from + relative;
+        if index < occurrence {
+            search_from = offset + needle.len();
+        }
+    }
+    let prefix = &source[..offset];
+    let line = prefix.matches('\n').count();
+    let character = prefix
+        .rsplit('\n')
+        .next()
+        .unwrap_or_default()
+        .encode_utf16()
+        .count();
+    (line, character)
+}
+
+fn after_text(source: &str, needle: &str, occurrence: usize) -> (usize, usize) {
+    let (line, character) = position_for(source, needle, occurrence);
+    (line, character + needle.encode_utf16().count())
+}
+
+fn decode_semantic_tokens(response: &Value) -> Vec<(usize, usize, usize, usize)> {
+    let data = response
+        .pointer("/result/data")
+        .and_then(Value::as_array)
+        .expect("semantic token data");
+    assert_eq!(data.len() % 5, 0);
+
+    let mut line = 0usize;
+    let mut character = 0usize;
+    let mut tokens = Vec::new();
+    for token in data.chunks_exact(5) {
+        let delta_line = token[0].as_u64().expect("delta line") as usize;
+        let delta_character = token[1].as_u64().expect("delta character") as usize;
+        let length = token[2].as_u64().expect("token length") as usize;
+        let token_type = token[3].as_u64().expect("token type") as usize;
+        let modifiers = token[4].as_u64().expect("token modifiers");
+        assert_eq!(modifiers, 0);
+
+        line += delta_line;
+        character = if delta_line == 0 {
+            character + delta_character
+        } else {
+            delta_character
+        };
+        tokens.push((line, character, length, token_type));
+    }
+    tokens
+}
+
+fn assert_non_overlapping(tokens: &[(usize, usize, usize, usize)]) {
+    for pair in tokens.windows(2) {
+        let (line, character, length, _) = pair[0];
+        let (next_line, next_character, _, _) = pair[1];
+        if line == next_line {
+            assert!(character + length <= next_character);
+        } else {
+            assert!(line < next_line);
+        }
+    }
 }
 
 fn run_session(messages: Vec<Value>) -> Vec<Value> {

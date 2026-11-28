@@ -1,0 +1,460 @@
+use std::path::{Path, PathBuf};
+
+use tsp::project::{
+    build_module_graph, build_module_graph_with_target, ExportKinds, ModuleDependencyKind,
+    ModuleDependencyTarget, ProjectModuleGraph, ProjectSource,
+};
+use tsp::{Architecture, CompilationTarget, EvaluationPhase, Platform};
+
+fn build(files: &[(&str, &str)]) -> ProjectModuleGraph {
+    let sources = files
+        .iter()
+        .map(|(path, source)| ProjectSource::new(*path, *source))
+        .collect::<Vec<_>>();
+    build_module_graph(&sources)
+}
+
+fn module<'a>(graph: &'a ProjectModuleGraph, path: &str) -> &'a tsp::project::ProjectModuleNode {
+    graph
+        .module(path)
+        .unwrap_or_else(|| panic!("expected module `{path}` in graph"))
+}
+
+fn dependency_specifiers(dependencies: &[tsp::project::ModuleDependency]) -> Vec<&str> {
+    dependencies
+        .iter()
+        .map(|dependency| dependency.specifier.as_str())
+        .collect()
+}
+
+#[test]
+fn separates_static_dynamic_and_type_query_dependencies() {
+    let graph = build(&[
+        (
+            "src/main.tsp",
+            r#"
+import { runtime } from "./runtime"
+import type { Shape } from "./types"
+export { value } from "./bridge"
+
+const deferred = import("./deferred")
+type Deferred = typeof import("./deferred-types")
+"#,
+        ),
+        ("src/runtime.tsp", "export const runtime = 1"),
+        ("src/types.tsp", "export interface Shape {}"),
+        ("src/bridge.tsp", "export const value = 1"),
+        ("src/deferred.tsp", "export const later = 1"),
+        ("src/deferred-types.tsp", "export interface Later {}"),
+    ]);
+
+    let main = module(&graph, "src/main.tsp");
+    assert!(!main.ast.statements.is_empty());
+    assert_eq!(
+        dependency_specifiers(&main.static_dependencies),
+        ["./runtime", "./types", "./bridge", "./deferred-types"]
+    );
+    assert_eq!(
+        main.static_dependencies
+            .iter()
+            .map(|dependency| dependency.kind)
+            .collect::<Vec<_>>(),
+        [
+            ModuleDependencyKind::Static,
+            ModuleDependencyKind::TypeOnly,
+            ModuleDependencyKind::Static,
+            ModuleDependencyKind::TypeQuery,
+        ]
+    );
+    assert_eq!(
+        dependency_specifiers(&main.dynamic_dependencies),
+        ["./deferred"]
+    );
+    assert_eq!(
+        main.dynamic_dependencies[0].target,
+        ModuleDependencyTarget::Project(PathBuf::from("src/deferred.tsp"))
+    );
+    assert!(main
+        .static_dependency_paths()
+        .all(|path| { path != Path::new("src/deferred.tsp") }));
+}
+
+#[test]
+fn reports_dynamic_import_resolution_and_path_errors() {
+    let graph = build(&[
+        (
+            "src/main.tsp",
+            r#"
+const present = import("./present")
+const missing = import("./missing")
+const bare = import("package-name")
+const dynamic = import(userPath)
+const standard = import("std/array")
+"#,
+        ),
+        ("src/present.tsp", "export const value = 1"),
+    ]);
+
+    let main = module(&graph, "src/main.tsp");
+    assert_eq!(
+        dependency_specifiers(&main.dynamic_dependencies),
+        ["./present", "./missing", "package-name", "std/array"]
+    );
+    assert_eq!(
+        main.dynamic_dependencies[3].target,
+        ModuleDependencyTarget::StandardLibrary
+    );
+
+    let codes = graph
+        .diagnostics()
+        .iter()
+        .filter_map(|diagnostic| diagnostic.diagnostic.code.as_deref())
+        .collect::<Vec<_>>();
+    assert!(codes.contains(&"module-not-found"), "{codes:?}");
+    assert!(codes.contains(&"unsupported-bare-module"), "{codes:?}");
+    assert!(
+        codes.contains(&"unsupported-dynamic-import-path"),
+        "{codes:?}"
+    );
+    assert!(
+        !codes.contains(&"unsupported-standard-library"),
+        "{codes:?}"
+    );
+}
+
+#[test]
+fn exposes_namespace_import_targets() {
+    let graph = build(&[
+        (
+            "src/main.tsp",
+            r#"
+import * as Models from "./models"
+import type * as Types from "./types"
+import * as Missing from "./missing"
+import * as Std from "std/array"
+"#,
+        ),
+        ("src/models.tsp", "export const value = 1"),
+        ("src/types.tsp", "export interface Shape {}"),
+    ]);
+
+    let main = module(&graph, "src/main.tsp");
+    let imports = main
+        .namespace_imports
+        .iter()
+        .map(|import| {
+            (
+                import.local.as_str(),
+                import.type_only,
+                import.target.clone(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        imports,
+        [
+            (
+                "Models",
+                false,
+                ModuleDependencyTarget::Project(PathBuf::from("src/models.tsp"))
+            ),
+            (
+                "Types",
+                true,
+                ModuleDependencyTarget::Project(PathBuf::from("src/types.tsp"))
+            ),
+            ("Missing", false, ModuleDependencyTarget::Unresolved),
+            ("Std", false, ModuleDependencyTarget::StandardLibrary),
+        ]
+    );
+}
+
+#[test]
+fn namespace_export_table_tracks_kinds_default_and_ambiguity() {
+    let graph = build(&[
+        ("src/main.tsp", "export * from \"./barrel\""),
+        (
+            "src/barrel.tsp",
+            r#"
+export * from "./left"
+export * from "./right"
+export { default } from "./left"
+export * as Names from "./left"
+"#,
+        ),
+        (
+            "src/left.tsp",
+            r#"
+export default 1
+export const shared = 1
+export interface Type {}
+"#,
+        ),
+        ("src/right.tsp", "export const shared = 2"),
+    ]);
+
+    let barrel = module(&graph, "src/barrel.tsp");
+    let shared = barrel.export("shared").expect("shared export");
+    assert!(shared.ambiguous);
+    assert_eq!(shared.kinds, ExportKinds::VALUE);
+    assert_eq!(
+        shared
+            .origins
+            .iter()
+            .map(|origin| origin.module.clone())
+            .collect::<Vec<_>>(),
+        [
+            PathBuf::from("src/left.tsp"),
+            PathBuf::from("src/right.tsp")
+        ]
+    );
+
+    let default = barrel.export("default").expect("explicit default export");
+    assert!(!default.ambiguous);
+    assert_eq!(default.kinds, ExportKinds::VALUE);
+    assert_eq!(default.origins[0].module, PathBuf::from("src/left.tsp"));
+
+    let ty = barrel.export("Type").expect("type export");
+    assert!(!ty.ambiguous);
+    assert_eq!(ty.kinds, ExportKinds::TYPE);
+
+    let namespace = barrel.export("Names").expect("namespace reexport");
+    assert_eq!(namespace.kinds, ExportKinds::BOTH);
+
+    let main = module(&graph, "src/main.tsp");
+    assert!(main.export("default").is_none());
+    assert!(main.export("Names").is_some());
+}
+
+#[test]
+fn explicit_export_disambiguates_star_exports() {
+    let graph = build(&[
+        (
+            "src/barrel.tsp",
+            r#"
+export * from "./left"
+export * from "./right"
+export const shared = 3
+"#,
+        ),
+        ("src/left.tsp", "export const shared = 1"),
+        ("src/right.tsp", "export const shared = 2"),
+    ]);
+
+    let shared = module(&graph, "src/barrel.tsp")
+        .export("shared")
+        .expect("explicit shared export");
+    assert!(!shared.ambiguous);
+    assert_eq!(
+        shared
+            .origins
+            .iter()
+            .map(|origin| origin.module.clone())
+            .collect::<Vec<_>>(),
+        [PathBuf::from("src/barrel.tsp")]
+    );
+}
+
+#[test]
+fn export_kinds_do_not_depend_on_declaration_order() {
+    let graph = build(&[(
+        "src/main.tsp",
+        r#"
+export { later, Shape }
+export const later = 1
+export interface Shape {}
+"#,
+    )]);
+
+    let main = module(&graph, "src/main.tsp");
+    assert_eq!(main.export("later").unwrap().kinds, ExportKinds::VALUE);
+    assert_eq!(main.export("Shape").unwrap().kinds, ExportKinds::TYPE);
+}
+
+#[test]
+fn collects_global_extensions_from_static_compile_dependencies_only() {
+    let graph = build(&[
+        (
+            "src/main.tsp",
+            r#"
+import "./runtime-global"
+import type { Contract } from "./type-global"
+const deferred = import("./dynamic-global")
+"#,
+        ),
+        (
+            "src/runtime-global.tsp",
+            r#"
+declare global {
+  interface Number {
+    isEven(): Boolean { return true }
+  }
+}
+"#,
+        ),
+        (
+            "src/type-global.tsp",
+            r#"
+export interface Contract {}
+declare global {
+  interface String {
+    typeOnlyExtension(): Boolean { return true }
+  }
+}
+"#,
+        ),
+        (
+            "src/dynamic-global.tsp",
+            r#"
+type Loaded = typeof import("./dynamic-type-global")
+declare global {
+  interface Boolean {
+    dynamicOnlyExtension(): Boolean { return true }
+  }
+}
+"#,
+        ),
+        (
+            "src/dynamic-type-global.tsp",
+            r#"
+declare global {
+  interface Object {
+    dynamicTypeOnlyExtension(): Boolean { return true }
+  }
+}
+"#,
+        ),
+    ]);
+
+    let names = graph
+        .global_extensions()
+        .iter()
+        .map(|extension| {
+            (
+                extension.name(),
+                extension.module.clone(),
+                extension.has_default_implementation(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        names,
+        [
+            ("Number", PathBuf::from("src/runtime-global.tsp"), true),
+            ("String", PathBuf::from("src/type-global.tsp"), true),
+        ]
+    );
+    assert_eq!(
+        graph.global_extensions_for("src/runtime-global.tsp").len(),
+        1
+    );
+    assert!(graph
+        .global_extensions_for("src/dynamic-global.tsp")
+        .is_empty());
+    assert!(graph
+        .global_extensions_for("src/dynamic-type-global.tsp")
+        .is_empty());
+}
+
+#[test]
+fn detects_same_module_global_extension_conflicts_without_rejecting_overloads() {
+    let graph = build(&[(
+        "src/conflict.tsp",
+        r#"
+declare global {
+  interface Number {
+    value: Number
+    convert(input: Number): String
+  }
+}
+
+declare global {
+  interface Number {
+    value: String
+    convert(input: Number): String
+    convert(input: String): Number
+  }
+}
+"#,
+    )]);
+
+    assert_eq!(graph.global_extension_conflicts().len(), 2);
+    assert_eq!(
+        graph
+            .global_extension_conflicts()
+            .iter()
+            .map(|conflict| conflict.member.as_str())
+            .collect::<Vec<_>>(),
+        ["value", "convert"]
+    );
+    assert_eq!(
+        graph
+            .diagnostics()
+            .iter()
+            .filter(|diagnostic| {
+                diagnostic.diagnostic.code.as_deref() == Some("global-extension-conflict")
+            })
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn handles_module_cycles_without_panicking() {
+    let graph = build(&[
+        (
+            "src/a.tsp",
+            r#"
+import { b } from "./b"
+export const a = 1
+"#,
+        ),
+        (
+            "src/b.tsp",
+            r#"
+import { a } from "./a"
+export const b = 2
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        module(&graph, "src/a.tsp").export("a").unwrap().kinds,
+        ExportKinds::VALUE
+    );
+    assert_eq!(
+        module(&graph, "src/b.tsp").export("b").unwrap().kinds,
+        ExportKinds::VALUE
+    );
+}
+
+#[test]
+fn conditional_imports_only_enter_the_matching_module_graph() {
+    let sources = [ProjectSource::new(
+        "src/main.tsp",
+        r#"
+@Platform(PlatformTarget.Windows)
+import "./windows"
+"#,
+    )];
+    let windows_target = CompilationTarget {
+        platform: Platform::Windows,
+        architecture: Architecture::X64,
+        evaluation: EvaluationPhase::Runtime,
+    };
+    let linux_target = CompilationTarget {
+        platform: Platform::Linux,
+        ..windows_target
+    };
+
+    let windows = build_module_graph_with_target(&sources, windows_target);
+    assert_eq!(
+        dependency_specifiers(&module(&windows, "src/main.tsp").static_dependencies),
+        ["./windows"]
+    );
+
+    let linux = build_module_graph_with_target(&sources, linux_target);
+    assert!(module(&linux, "src/main.tsp")
+        .static_dependencies
+        .is_empty());
+}

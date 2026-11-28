@@ -61,7 +61,7 @@ fn tokenizes_confirmed_numeric_literal_forms() {
 fn rejects_malformed_numeric_literals() {
     for source in [
         "0x", "0b", "0o", "0b102", "0x1.2", "1__0", "1_", "0b_1", "0x_1", "1e", "1e_2", "1.0n",
-        "1e2n", "123abc", "0x1n_",
+        "1e2n", "123abc", "0x1n_", "0123", "08", "0_1",
     ] {
         assert!(
             tokenize(source).is_err(),
@@ -78,6 +78,25 @@ fn decodes_confirmed_string_escape_forms() {
     assert_eq!(string_value(&source_file, 0), "\u{0008}\u{000C}\u{000B}ABC");
     assert_eq!(string_value(&source_file, 1), "😀");
     assert_eq!(string_value(&source_file, 2), "ab");
+}
+
+#[test]
+fn skips_comments_while_scanning_template_interpolations() {
+    let source_file = parse_ok("const block = `a${ /* } */ 1 }b`\nconst line = `a${ // }\n1 }b`\n");
+
+    for statement in &source_file.statements {
+        let StatementKind::Variable(variable) = &statement.kind else {
+            panic!("expected a variable statement");
+        };
+        let Some(Expression {
+            kind: ExpressionKind::Template(template),
+            ..
+        }) = variable.declarations[0].initializer.as_ref()
+        else {
+            panic!("expected a template literal");
+        };
+        assert_eq!(template.expressions.len(), 1);
+    }
 }
 
 #[test]

@@ -26,6 +26,9 @@ fn resolve_ok(source: &str) {
 fn resolves_type_names_across_supported_scopes() {
     resolve_ok(
         r#"
+import { Error } from "std"
+import { Promise } from "std/async"
+
 interface Box<T extends unknown = unknown> {
   value: T
 }
@@ -47,8 +50,8 @@ interface AwaitError<T> {
 }
 
 type Model = Models.User
-const model: Box<Model> = []
-const user: Models.User = model
+let model: Box<Model>
+let user: Models.User
 "#,
     );
 }
@@ -70,6 +73,8 @@ const second: Types.Model = first
 fn rejects_unknown_types_and_invalid_type_arguments() {
     let messages = diagnostics(
         r#"
+import type { Array } from "std/collections"
+
 type Missing<T> = UnknownType
 type TooFew = Array
 type TooMany = Number<String>
@@ -123,6 +128,85 @@ export type { Value }
     assert!(messages
         .iter()
         .any(|message| message.contains("cannot find exported type `Missing`")));
+}
+
+#[test]
+fn resolves_qualified_namespace_types_and_rejects_missing_members() {
+    resolve_ok(
+        r#"
+namespace Models {
+  export interface User {
+    id: Number
+  }
+}
+
+namespace Network.Http {
+  export interface Config {
+    timeout: Number
+  }
+}
+
+let user: Models.User
+let config: Network.Http.Config
+"#,
+    );
+
+    let messages = diagnostics(
+        r#"
+namespace Models {
+  export interface User {}
+}
+
+type Missing = Models.Missing
+"#,
+    );
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("cannot find type name `Models.Missing`")));
+}
+
+#[test]
+fn validates_standard_library_imports_and_arity() {
+    resolve_ok(
+        r#"
+import { Array } from "std/collections"
+import type { Promise } from "std/async"
+import type { TypeNode } from "std/ast"
+import { useMacroContext } from "std/ast"
+import { Uint8Array } from "std/binary"
+
+type Values = Array<Number>
+let pending: Promise<Number>
+let node: TypeNode
+let bytes: Uint8Array
+const context = useMacroContext()
+"#,
+    );
+
+    let messages = diagnostics(
+        r#"
+import { Missing } from "std"
+import { Array } from "std"
+import { TypeNode } from "std/ast"
+import type { setTimeout } from "std/async"
+import { Thing } from "std/core"
+"#,
+    );
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("does not export `Missing`")));
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("does not export `Array`")));
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("`TypeNode` is a type-only export")));
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("`setTimeout` is a value-only export")));
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("unknown standard module `std/core`")));
 }
 
 #[test]

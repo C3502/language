@@ -5,6 +5,7 @@ use crate::{parse_syntax, resolve, validate_source};
 pub enum CheckPhase {
     Parse,
     Validate,
+    Expand,
     Resolve,
 }
 
@@ -13,6 +14,7 @@ impl CheckPhase {
         match self {
             Self::Parse => "parse",
             Self::Validate => "validate",
+            Self::Expand => "expand",
             Self::Resolve => "resolve",
         }
     }
@@ -21,6 +23,7 @@ impl CheckPhase {
         match self {
             Self::Parse => "parse-error",
             Self::Validate => "validation-error",
+            Self::Expand => "macro-error",
             Self::Resolve => "semantic-error",
         }
     }
@@ -81,8 +84,35 @@ pub fn check(source: &str) -> CheckResult {
         };
     }
 
+    let expansion = crate::macros::expand_file(&source_file, &[]);
+    if !expansion.diagnostics.is_empty() {
+        return CheckResult {
+            diagnostics: expansion
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| CheckDiagnostic {
+                    phase: CheckPhase::Expand,
+                    diagnostic,
+                })
+                .collect(),
+        };
+    }
+
+    let validation = validate_source(&expansion.source_file);
+    if !validation.is_empty() {
+        return CheckResult {
+            diagnostics: validation
+                .into_iter()
+                .map(|diagnostic| CheckDiagnostic {
+                    phase: CheckPhase::Validate,
+                    diagnostic,
+                })
+                .collect(),
+        };
+    }
+
     CheckResult {
-        diagnostics: resolve(&source_file)
+        diagnostics: resolve(&expansion.source_file)
             .diagnostics
             .into_iter()
             .map(|diagnostic| CheckDiagnostic {

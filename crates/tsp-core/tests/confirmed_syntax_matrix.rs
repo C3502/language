@@ -620,7 +620,7 @@ enum MarkerTarget {
   ClassMethodDeclaration,
 }
 
-@Route("/users", [1, 2], Result.Ok, @Header("content-type"))
+@Route("/users", "public")
 @Marker
 class User {
   @Marker
@@ -1185,7 +1185,7 @@ import {
   TypeNode,
   createClassDeclaration,
   createIdentifier,
-} from "@std/compiler"
+} from "std/ast"
 
 enum EvaluationTarget { CompileTime = "compile-time", Runtime = "runtime" }
 enum PlatformTarget { Windows = "windows", Linux = "linux" }

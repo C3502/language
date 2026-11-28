@@ -1,17 +1,28 @@
 use clap::{Arg, ArgAction, Command as ClapCommand};
 use serde_json::json;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use tsp::{check, resolve_source, CheckDiagnostic};
+use tsp::project::{check_modules_with_target, normalize_project_path, ProjectSource};
+use tsp::{
+    check_with_target, resolve_source_with_target, Architecture, CheckDiagnostic,
+    CompilationTarget, EvaluationPhase, Platform,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliCommand {
     Parse(String),
-    Resolve(String),
-    Check { paths: Vec<String>, json: bool },
+    Resolve {
+        path: String,
+        target: CompilationTarget,
+    },
+    Check {
+        paths: Vec<String>,
+        json: bool,
+        target: CompilationTarget,
+    },
     Lsp,
 }
 
@@ -29,8 +40,12 @@ fn main() -> ExitCode {
 
     match command {
         CliCommand::Parse(path) => run_parse(&path),
-        CliCommand::Resolve(path) => run_resolve(&path),
-        CliCommand::Check { paths, json } => run_check(&paths, json),
+        CliCommand::Resolve { path, target } => run_resolve(&path, target),
+        CliCommand::Check {
+            paths,
+            json,
+            target,
+        } => run_check(&paths, json, target),
         CliCommand::Lsp => run_lsp(),
     }
 }
@@ -48,12 +63,13 @@ where
                 .expect("clap requires the source-file argument")
                 .clone(),
         )),
-        Some(("resolve", matches)) => Ok(CliCommand::Resolve(
-            matches
+        Some(("resolve", matches)) => Ok(CliCommand::Resolve {
+            path: matches
                 .get_one::<String>("source-file")
                 .expect("clap requires the source-file argument")
                 .clone(),
-        )),
+            target: target_from_matches(matches),
+        }),
         Some(("check", matches)) => Ok(CliCommand::Check {
             paths: matches
                 .get_many::<String>("paths")
@@ -61,6 +77,7 @@ where
                 .cloned()
                 .collect(),
             json: matches.get_flag("json"),
+            target: target_from_matches(matches),
         }),
         Some(("lsp", _)) => Ok(CliCommand::Lsp),
         _ => unreachable!("clap requires a known subcommand"),
@@ -81,7 +98,8 @@ fn cli() -> ClapCommand {
         .subcommand(
             ClapCommand::new("resolve")
                 .about("Parse a TSP source file and run name resolution")
-                .arg(source_file_argument()),
+                .arg(source_file_argument())
+                .args(target_arguments()),
         )
         .subcommand(
             ClapCommand::new("check")
@@ -98,7 +116,8 @@ fn cli() -> ClapCommand {
                         .help("Print machine-readable JSON diagnostics")
                         .long("json")
                         .action(ArgAction::SetTrue),
-                ),
+                )
+                .args(target_arguments()),
         )
         .subcommand(ClapCommand::new("lsp").about("Run the TSP language server over stdio"))
 }
@@ -108,6 +127,40 @@ fn source_file_argument() -> Arg {
         .help("TSP source file to process")
         .required(true)
         .value_name("source-file")
+}
+
+fn target_arguments() -> Vec<Arg> {
+    vec![
+        Arg::new("platform")
+            .help("Compile for a target platform instead of the host")
+            .long("platform")
+            .value_name("platform")
+            .value_parser(clap::value_parser!(Platform)),
+        Arg::new("architecture")
+            .help("Compile for a target architecture instead of the host")
+            .long("architecture")
+            .value_name("architecture")
+            .value_parser(clap::value_parser!(Architecture)),
+        Arg::new("evaluation")
+            .help("Select compile-time or runtime conditional implementations")
+            .long("evaluation")
+            .value_name("phase")
+            .value_parser(clap::value_parser!(EvaluationPhase)),
+    ]
+}
+
+fn target_from_matches(matches: &clap::ArgMatches) -> CompilationTarget {
+    let mut target = CompilationTarget::default();
+    if let Some(platform) = matches.get_one::<Platform>("platform") {
+        target.platform = *platform;
+    }
+    if let Some(architecture) = matches.get_one::<Architecture>("architecture") {
+        target.architecture = *architecture;
+    }
+    if let Some(evaluation) = matches.get_one::<EvaluationPhase>("evaluation") {
+        target.evaluation = *evaluation;
+    }
+    target
 }
 
 fn run_parse(path: &str) -> ExitCode {
@@ -130,13 +183,13 @@ fn run_parse(path: &str) -> ExitCode {
     }
 }
 
-fn run_resolve(path: &str) -> ExitCode {
+fn run_resolve(path: &str, target: CompilationTarget) -> ExitCode {
     let source = match read_source(path) {
         Ok(source) => source,
         Err(exit_code) => return exit_code,
     };
 
-    match resolve_source(&source) {
+    match resolve_source_with_target(&source, target) {
         Ok(_) => {
             println!("name resolution passed");
             ExitCode::SUCCESS
@@ -150,7 +203,7 @@ fn run_resolve(path: &str) -> ExitCode {
     }
 }
 
-fn run_check(inputs: &[String], json_output: bool) -> ExitCode {
+fn run_check(inputs: &[String], json_output: bool, target: CompilationTarget) -> ExitCode {
     let (paths, mut io_errors) = collect_source_files(inputs);
     if paths.is_empty() {
         if io_errors.is_empty() {
@@ -164,10 +217,12 @@ fn run_check(inputs: &[String], json_output: bool) -> ExitCode {
     }
 
     let mut files = Vec::new();
+    let mut project_sources = Vec::new();
     for path in paths {
         match fs::read_to_string(&path) {
             Ok(source) => {
-                let diagnostics = check(&source).diagnostics;
+                let diagnostics = check_with_target(&source, target).diagnostics;
+                project_sources.push(ProjectSource::new(&path, source.clone()));
                 files.push(CheckedFile {
                     path,
                     source,
@@ -175,6 +230,20 @@ fn run_check(inputs: &[String], json_output: bool) -> ExitCode {
                 });
             }
             Err(error) => io_errors.push(format!("could not read `{}`: {error}", path.display())),
+        }
+    }
+
+    let file_indices = files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| (normalize_project_path(&file.path), index))
+        .collect::<HashMap<_, _>>();
+    for diagnostic in check_modules_with_target(&project_sources, target) {
+        if let Some(index) = file_indices.get(&normalize_project_path(&diagnostic.path)) {
+            files[*index].diagnostics.push(CheckDiagnostic {
+                phase: tsp::CheckPhase::Resolve,
+                diagnostic: diagnostic.diagnostic,
+            });
         }
     }
 
@@ -403,7 +472,9 @@ fn diagnostic_json(source: &str, diagnostic: &CheckDiagnostic) -> serde_json::Va
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_arguments, CliCommand};
+    use super::{
+        parse_arguments, Architecture, CliCommand, CompilationTarget, EvaluationPhase, Platform,
+    };
 
     #[test]
     fn parses_file_subcommands() {
@@ -413,7 +484,10 @@ mod tests {
         );
         assert_eq!(
             parse_arguments(["tsp", "resolve", "input.tsp"]).unwrap(),
-            CliCommand::Resolve("input.tsp".to_owned())
+            CliCommand::Resolve {
+                path: "input.tsp".to_owned(),
+                target: CompilationTarget::default(),
+            }
         );
     }
 
@@ -423,9 +497,86 @@ mod tests {
             parse_arguments(["tsp", "check", "src", "--json"]).unwrap(),
             CliCommand::Check {
                 paths: vec!["src".to_owned()],
-                json: true
+                json: true,
+                target: CompilationTarget::default()
             }
         );
+    }
+
+    #[test]
+    fn parses_explicit_resolve_target() {
+        assert_eq!(
+            parse_arguments([
+                "tsp",
+                "resolve",
+                "input.tsp",
+                "--platform",
+                "freebsd",
+                "--architecture",
+                "riscv64",
+                "--evaluation",
+                "runtime",
+            ])
+            .unwrap(),
+            CliCommand::Resolve {
+                path: "input.tsp".to_owned(),
+                target: CompilationTarget {
+                    platform: Platform::FreeBSD,
+                    architecture: Architecture::RISCV64,
+                    evaluation: EvaluationPhase::Runtime,
+                },
+            }
+        );
+    }
+
+    #[test]
+    fn parses_explicit_check_target() {
+        assert_eq!(
+            parse_arguments([
+                "tsp",
+                "check",
+                "src",
+                "--platform",
+                "windows",
+                "--architecture",
+                "arm64",
+                "--evaluation",
+                "compile-time"
+            ])
+            .unwrap(),
+            CliCommand::Check {
+                paths: vec!["src".to_owned()],
+                json: false,
+                target: CompilationTarget {
+                    platform: Platform::Windows,
+                    architecture: Architecture::ARM64,
+                    evaluation: EvaluationPhase::CompileTime,
+                }
+            }
+        );
+    }
+
+    #[test]
+    fn accepts_stable_target_aliases_and_rejects_unknown_targets() {
+        let command = parse_arguments([
+            "tsp",
+            "check",
+            "src",
+            "--platform",
+            "darwin",
+            "--architecture",
+            "amd64",
+        ])
+        .unwrap();
+        let CliCommand::Check { target, .. } = command else {
+            panic!("expected a check command");
+        };
+        assert_eq!(target.platform, Platform::MacOS);
+        assert_eq!(target.architecture, Architecture::X64);
+
+        assert!(parse_arguments(["tsp", "check", "src", "--platform", "plan9"]).is_err());
+        assert!(parse_arguments(["tsp", "check", "src", "--architecture", "mips"]).is_err());
+        assert!(parse_arguments(["tsp", "check", "src", "--evaluation", "macro"]).is_err());
     }
 
     #[test]

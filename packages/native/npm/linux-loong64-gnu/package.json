@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-linux-loong64-gnu",
-  "version": "0.1.56",
+  "version": "0.1.57",
   "cpu": [
     "loong64"
   ],
@@ -10,7 +10,7 @@
   ],
   "description": "napi-rs bindings for the TSP parser and analysis engine.",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "os": [
     "linux"

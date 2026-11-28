@@ -1,13 +1,13 @@
 {
   "name": "tsp-native-darwin-universal",
-  "version": "0.1.56",
+  "version": "0.1.57",
   "main": "tsp-native.darwin-universal.node",
   "files": [
     "tsp-native.darwin-universal.node"
   ],
   "description": "napi-rs bindings for the TSP parser and analysis engine.",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "os": [
     "darwin"

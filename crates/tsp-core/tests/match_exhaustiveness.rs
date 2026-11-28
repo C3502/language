@@ -29,6 +29,8 @@ fn assert_non_exhaustive(source: &str, missing: &str) {
 fn checks_runtime_enum_and_boolean_matches() {
     resolve_ok(
         r#"
+import { Error } from "std"
+
 enum Direction { Up = 0, Down = 1 }
 
 function number(direction: Direction): Number {
@@ -80,6 +82,8 @@ function choose(flag: Boolean): Number {
     );
     assert_non_exhaustive(
         r#"
+import { Error } from "std"
+
 enum Result<T, E> { Ok(value: T), Err(error: E) }
 
 function unwrapOr(result: Result<Number, Error>): Number {
@@ -178,6 +182,43 @@ function number(direction: Direction): Number {
   return match (direction) {
     0 => 1,
     1 => 2,
+  }
+}
+"#,
+    );
+}
+
+#[test]
+fn checks_finite_tagged_enum_payload_coverage() {
+    assert_non_exhaustive(
+        r#"
+enum Maybe {
+  Some(value: Boolean),
+  None(),
+}
+
+function number(value: Maybe): Number {
+  return match (value) {
+    Maybe.Some(true) => 1,
+    Maybe.None() => 0,
+  }
+}
+"#,
+        "Maybe.Some(false)",
+    );
+
+    resolve_ok(
+        r#"
+enum Maybe {
+  Some(value: Boolean),
+  None(),
+}
+
+function number(value: Maybe): Number {
+  return match (value) {
+    Maybe.Some(true) => 1,
+    Maybe.Some(false) => 2,
+    Maybe.None() => 0,
   }
 }
 "#,

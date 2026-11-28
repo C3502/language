@@ -1,5 +1,5 @@
 use tsp::ast::*;
-use tsp::{parse, resolve_source};
+use tsp::{check, parse, resolve_source, CheckPhase};
 
 fn parse_ok(source: &str) -> SourceFile {
     parse(source).unwrap_or_else(|diagnostics| {
@@ -21,6 +21,15 @@ fn parse_error_message(source: &str) -> String {
         .map(|diagnostic| diagnostic.message)
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+fn resolve_codes(source: &str) -> Vec<String> {
+    check(source)
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| diagnostic.phase == CheckPhase::Resolve)
+        .filter_map(|diagnostic| diagnostic.diagnostic.code)
+        .collect()
 }
 
 #[test]
@@ -142,4 +151,121 @@ Direction
     assert!(messages
         .iter()
         .any(|message| message.contains("cannot assign to `Value`")));
+}
+
+#[test]
+fn rejects_unknown_enum_members_in_expressions() {
+    let codes = resolve_codes(
+        r#"
+enum Direction {
+  Up = 0,
+  Down = 1,
+}
+
+Direction.Missing
+"#,
+    );
+    assert!(codes.iter().any(|code| code == "unknown-enum-member"));
+}
+
+#[test]
+fn checks_tagged_enum_payload_arity() {
+    let codes = resolve_codes(
+        r#"
+enum Result<T> {
+  Ok(value: T),
+  None(),
+}
+
+Result.Ok()
+Result.None(1)
+"#,
+    );
+    assert_eq!(
+        codes
+            .iter()
+            .filter(|code| code.as_str() == "enum-payload-arity")
+            .count(),
+        2
+    );
+
+    let codes = resolve_codes(
+        r#"
+enum Result<T> {
+  Ok(value: T),
+  None(),
+}
+
+enum Direction {
+  Up = 0,
+  Down = 1,
+}
+
+enum Value {
+  Number,
+  String,
+}
+
+Result.Ok(1)
+Result.None()
+Direction.Up()
+Value.Number()
+"#,
+    );
+    assert!(!codes.iter().any(|code| code == "enum-payload-arity"));
+    assert!(!codes.iter().any(|code| code == "unknown-enum-member"));
+}
+
+#[test]
+fn checks_tagged_enum_payload_types_and_pattern_bindings() {
+    let codes = resolve_codes(
+        r#"
+enum Maybe {
+  Some(value: Boolean),
+  None(),
+}
+
+const value = Maybe.Some(1)
+"#,
+    );
+    assert!(codes.iter().any(|code| code == "enum-payload-type"));
+
+    let codes = resolve_codes(
+        r#"
+enum Maybe {
+  Some(value: Boolean),
+  None(),
+}
+
+function read(value: Maybe): Number {
+  return match (value) {
+    Maybe.Some(payload) => {
+      const wrong: String = payload
+      return 1
+    },
+    Maybe.None() => 0,
+  }
+}
+"#,
+    );
+    assert!(codes.iter().any(|code| code == "initializer-type-mismatch"));
+
+    let codes = resolve_codes(
+        r#"
+enum Maybe {
+  Some(value: Boolean),
+  None(),
+}
+
+enum Direction {
+  Up = 0,
+  Down = 1,
+}
+
+const good: Maybe = Maybe.Some(true)
+const bad: Maybe = Direction.Up
+"#,
+    );
+    assert!(codes.iter().any(|code| code == "initializer-type-mismatch"));
+    assert!(!codes.iter().any(|code| code == "enum-payload-type"));
 }

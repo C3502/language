@@ -20,8 +20,34 @@ env:
   CARGO_INCREMENTAL: '0'
   DEBUG: napi:*
   MACOSX_DEPLOYMENT_TARGET: '10.13'
+  # VS Code 1.101+ ships Node 22.15.1 in the extension host; runtime packages
+  # require Node >=22.13. setup-node resolves 24 to the latest 24.x, satisfying
+  # Vite+ (^24.11.0) and the WASI runtime floor.
+  NODE_VERSION: '24'
 
 jobs:
+  workflow-contract:
+    name: Workflow contract
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: taiki-e/install-action@v2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        with:
+          tool: actionlint
+
+      - name: Lint workflows
+        run: actionlint
+
+      - name: Validate release manifest and matrices
+        run: ruby packages/vscode/scripts/verify-release-contract.rb
+
+      - name: Validate artifact manifest tables
+        run: python3 packages/vscode/scripts/verify-release-artifacts.py manifest
+
   check:
     name: Check
     runs-on: ubuntu-latest
@@ -35,7 +61,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -96,46 +122,78 @@ jobs:
             test: true
           - host: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            zig: true
+            glibc: '2.17'
+            zig_target: x86_64-unknown-linux-gnu.2.17
             test: true
           - host: ubuntu-latest
             target: aarch64-unknown-linux-gnu
-            setup: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-            linker: aarch64-linux-gnu-gcc
+            zig: true
+            glibc: '2.17'
+            zig_target: aarch64-unknown-linux-gnu.2.17
+            test: false
+            test_skip_reason: x64 Ubuntu runner cannot execute AArch64 GNU binaries.
           - host: ubuntu-latest
             target: armv7-unknown-linux-gnueabihf
-            setup: sudo apt-get update && sudo apt-get install -y gcc-arm-linux-gnueabihf
-            linker: arm-linux-gnueabihf-gcc
+            zig: true
+            glibc: '2.17'
+            zig_target: armv7-unknown-linux-gnueabihf.2.17
+            test: false
+            test_skip_reason: x64 Ubuntu runner cannot execute ARMv7 GNU binaries.
           - host: ubuntu-latest
             target: powerpc64le-unknown-linux-gnu
-            setup: sudo apt-get update && sudo apt-get install -y gcc-powerpc64le-linux-gnu
-            linker: powerpc64le-linux-gnu-gcc
+            zig: true
+            # Zig 0.15.2 has no glibc 2.17 sysroot for ppc64le. 2.19 is the
+            # oldest supported baseline and links against at most GLIBC_2.18.
+            glibc: '2.19'
+            zig_target: powerpc64le-unknown-linux-gnu.2.19
+            test: false
+            test_skip_reason: x64 Ubuntu runner cannot execute PowerPC64LE GNU binaries.
           - host: ubuntu-latest
             target: s390x-unknown-linux-gnu
-            setup: sudo apt-get update && sudo apt-get install -y gcc-s390x-linux-gnu
-            linker: s390x-linux-gnu-gcc
+            zig: true
+            glibc: '2.17'
+            zig_target: s390x-unknown-linux-gnu.2.17
+            test: false
+            test_skip_reason: x64 Ubuntu runner cannot execute s390x GNU binaries.
           - host: ubuntu-latest
             target: riscv64gc-unknown-linux-gnu
-            setup: sudo apt-get update && sudo apt-get install -y gcc-riscv64-linux-gnu
-            linker: riscv64-linux-gnu-gcc
+            zig: true
+            glibc: '2.29'
+            zig_target: riscv64gc-unknown-linux-gnu.2.29
+            test: false
+            test_skip_reason: x64 Ubuntu runner cannot execute RISC-V 64 GNU binaries.
           - host: ubuntu-latest
             target: loongarch64-unknown-linux-gnu
-            setup: sudo apt-get update && sudo apt-get install -y gcc-13-loongarch64-linux-gnu
-            linker: loongarch64-linux-gnu-gcc-13
+            zig: true
+            glibc: '2.36'
+            zig_target: loongarch64-unknown-linux-gnu.2.36
+            test: false
+            test_skip_reason: x64 Ubuntu runner cannot execute LoongArch64 GNU binaries.
           - host: ubuntu-latest
             target: x86_64-unknown-linux-musl
             zig: true
+            test: true
           - host: ubuntu-latest
             target: aarch64-unknown-linux-musl
             zig: true
+            test: false
+            test_skip_reason: x64 Ubuntu runner cannot execute AArch64 musl binaries.
           - host: ubuntu-latest
             target: armv7-unknown-linux-musleabihf
             zig: true
+            test: false
+            test_skip_reason: x64 Ubuntu runner cannot execute ARMv7 musl binaries.
           - host: ubuntu-latest
             target: x86_64-unknown-freebsd
             zig: true
+            test: false
+            test_skip_reason: Ubuntu runner cannot execute FreeBSD binaries.
           - host: ubuntu-latest
             target: aarch64-unknown-freebsd
             zig: true
+            test: false
+            test_skip_reason: Ubuntu runner cannot execute FreeBSD binaries.
     steps:
       - uses: actions/checkout@v7
 
@@ -145,7 +203,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -189,17 +247,6 @@ jobs:
         run: |
           "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
-      - name: Setup cross linker
-        if: matrix.linker
-        shell: bash
-        run: |
-          target_env="$(printf '%s' '${{ matrix.target }}' | tr '[:lower:]-' '[:upper:]_')"
-          echo "CARGO_TARGET_${target_env}_LINKER=${{ matrix.linker }}" >> "$GITHUB_ENV"
-
-      - name: Setup cross compiler
-        if: matrix.setup
-        run: ${{ matrix.setup }}
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -209,17 +256,121 @@ jobs:
 
       - name: Build CLI with Zig
         if: ${{ matrix.zig }}
-        run: pnpm exec vp run rust:cli:build:zig --target ${{ matrix.target }}
+        run: >-
+          pnpm exec vp run rust:cli:build:zig
+          --target ${{ matrix.zig_target || matrix.target }}
+
+      - name: Verify CLI artifact path
+        shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          binary="target/$CLI_TARGET/release/tsp"
+          expected="tsp"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            binary="$binary.exe"
+            expected="tsp.exe"
+          fi
+          test -f "$binary"
+          test "$(basename "$binary")" = "$expected"
 
       - name: Test CLI
         if: matrix.test
         shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.target }}
         run: |
-          binary="target/${{ matrix.target }}/release/tsp"
+          set -euo pipefail
+          binary="target/$CLI_TARGET/release/tsp"
           if [ "$RUNNER_OS" = "Windows" ]; then
             binary="$binary.exe"
           fi
-          "$binary" --version
+          version="$("$binary" --version)"
+          test -n "$version"
+          printf '%s\n' "$version"
+          "$binary" parse crates/tsp-core/examples/cli-smoke.tsp >/dev/null
+          "$binary" resolve crates/tsp-core/examples/cli-smoke.tsp >/dev/null
+          "$binary" check crates/tsp-core/examples/cli-smoke.tsp >/dev/null
+
+      - name: Smoke CLI on Unix absolute paths
+        if: ${{ matrix.test && runner.os != 'Windows' }}
+        shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          binary="$(pwd)/target/$CLI_TARGET/release/tsp"
+          smoke_root="$(mktemp -d)"
+          trap 'rm -rf "$smoke_root"' EXIT
+          smoke_dir="$smoke_root/absolute path smoke"
+          mkdir -p "$smoke_dir"
+          cat > "$smoke_dir/dep.tsp" <<'TSP'
+          export const value: Number = 1
+          TSP
+          cat > "$smoke_dir/main.tsp" <<'TSP'
+          import { value } from "./dep"
+          const result: Number = value
+          TSP
+          test "${smoke_dir#/}" != "$smoke_dir"
+          version="$("$binary" --version)"
+          test -n "$version"
+          printf '%s\n' "$version"
+          "$binary" parse "$smoke_dir/main.tsp" >/dev/null
+          "$binary" resolve "$smoke_dir/main.tsp" >/dev/null
+          "$binary" check "$smoke_dir" >/dev/null
+          (cd "$smoke_dir" && "$binary" check . >/dev/null)
+
+      - name: Smoke CLI on Windows drive paths
+        if: ${{ matrix.test && runner.os == 'Windows' }}
+        shell: pwsh
+        env:
+          CLI_TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $binary = [System.IO.Path]::Combine($env:GITHUB_WORKSPACE, 'target', $env:CLI_TARGET, 'release', 'tsp.exe')
+          $smokeRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($env:RUNNER_TEMP, "tsp-cli-smoke-$env:CLI_TARGET"))
+          $smokeDir = [System.IO.Path]::Combine($smokeRoot, 'absolute path smoke')
+          New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
+          Set-Content -Path (Join-Path $smokeDir 'dep.tsp') -Value 'export const value: Number = 1' -Encoding utf8NoBOM
+          Set-Content -Path (Join-Path $smokeDir 'main.tsp') -Value @(
+            'import { value } from "./dep"'
+            'const result: Number = value'
+          ) -Encoding utf8NoBOM
+          if ($smokeDir -notmatch '^[A-Za-z]:\\') {
+            throw "Expected a Windows drive path, got: $smokeDir"
+          }
+          $version = (& $binary --version | Out-String).Trim()
+          if ($LASTEXITCODE -ne 0 -or $version.Length -eq 0) {
+            throw "CLI --version failed with exit code $LASTEXITCODE"
+          }
+          Write-Output $version
+          & $binary parse (Join-Path $smokeDir 'main.tsp') > $null
+          if ($LASTEXITCODE -ne 0) {
+            throw "CLI parse failed with exit code $LASTEXITCODE"
+          }
+          & $binary resolve (Join-Path $smokeDir 'main.tsp') > $null
+          if ($LASTEXITCODE -ne 0) {
+            throw "CLI resolve failed with exit code $LASTEXITCODE"
+          }
+          & $binary check $smokeDir > $null
+          if ($LASTEXITCODE -ne 0) {
+            throw "CLI check failed with exit code $LASTEXITCODE"
+          }
+          Push-Location $smokeDir
+          try {
+            & $binary check . > $null
+            if ($LASTEXITCODE -ne 0) {
+              throw "CLI relative check failed with exit code $LASTEXITCODE"
+            }
+          } finally {
+            Pop-Location
+          }
+
+      - name: Report skipped CLI execution
+        if: ${{ !matrix.test }}
+        run: |
+          echo "::notice::Skipping CLI smoke tests for ${{ matrix.target }}: ${{ matrix.test_skip_reason }}"
 
       - name: Upload CLI artifact
         uses: actions/upload-artifact@v7
@@ -241,7 +392,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -270,13 +421,45 @@ jobs:
 
       - name: Create universal CLI
         run: |
+          set -euo pipefail
           mkdir -p dist
           lipo -create \
             target/aarch64-apple-darwin/release/tsp \
             target/x86_64-apple-darwin/release/tsp \
             -output dist/tsp-universal-apple-darwin
           lipo -info dist/tsp-universal-apple-darwin
-          dist/tsp-universal-apple-darwin --version
+          lipo dist/tsp-universal-apple-darwin -verify_arch arm64
+          lipo dist/tsp-universal-apple-darwin -verify_arch x86_64
+          test "$(lipo -archs dist/tsp-universal-apple-darwin | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
+          version="$(dist/tsp-universal-apple-darwin --version)"
+          test -n "$version"
+          printf '%s\n' "$version"
+          dist/tsp-universal-apple-darwin parse crates/tsp-core/examples/cli-smoke.tsp >/dev/null
+          dist/tsp-universal-apple-darwin resolve crates/tsp-core/examples/cli-smoke.tsp >/dev/null
+          dist/tsp-universal-apple-darwin check crates/tsp-core/examples/cli-smoke.tsp >/dev/null
+
+      - name: Smoke universal CLI absolute paths
+        run: |
+          set -euo pipefail
+          binary="$(pwd)/dist/tsp-universal-apple-darwin"
+          smoke_root="$(mktemp -d)"
+          trap 'rm -rf "$smoke_root"' EXIT
+          smoke_dir="$smoke_root/absolute path smoke"
+          mkdir -p "$smoke_dir"
+          cat > "$smoke_dir/dep.tsp" <<'TSP'
+          export const value: Number = 1
+          TSP
+          cat > "$smoke_dir/main.tsp" <<'TSP'
+          import { value } from "./dep"
+          const result: Number = value
+          TSP
+          test "${smoke_dir#/}" != "$smoke_dir"
+          version="$("$binary" --version)"
+          test -n "$version"
+          printf '%s\n' "$version"
+          "$binary" parse "$smoke_dir/main.tsp" >/dev/null
+          "$binary" resolve "$smoke_dir/main.tsp" >/dev/null
+          "$binary" check "$smoke_dir" >/dev/null
 
       - name: Upload universal CLI artifact
         uses: actions/upload-artifact@v7
@@ -409,7 +592,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -460,7 +643,9 @@ jobs:
         shell: pwsh
         run: |
           $msys2 = '${{ steps.msys2.outputs.msys2-location }}'
-          $libnodeDir = Join-Path $env:GITHUB_WORKSPACE 'packages\native\.libnode'
+          $libnodeDir = [System.IO.Path]::GetFullPath(
+            (Join-Path $env:GITHUB_WORKSPACE 'packages\native\.libnode')
+          )
           New-Item -ItemType Directory -Force -Path $libnodeDir | Out-Null
           Copy-Item "$msys2\ucrt64\bin\libnode.dll" $libnodeDir -Force -ErrorAction Stop
           Copy-Item "$msys2\ucrt64\lib\libnode.dll.a" $libnodeDir -Force -ErrorAction Stop
@@ -474,7 +659,7 @@ jobs:
           Get-ChildItem $libnodeDir
           "LIBNODE_PATH=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
           "LIBPATH=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "RUSTFLAGS=-Lnative=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          $libnodeDir | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Setup OpenHarmony SDK
         if: matrix.ohos
@@ -498,8 +683,21 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Build Windows GNU native binding
+        if: matrix.target == 'x86_64-pc-windows-gnu'
+        env:
+          LIBNODE_PATH: ${{ github.workspace }}\packages\native\.libnode
+          LIBPATH: ${{ github.workspace }}\packages\native\.libnode
+          RUSTFLAGS: >-
+            -Lnative=${{ github.workspace }}\packages\native\.libnode
+            -C target-feature=+crt-static
+        run: >-
+          pnpm exec vp run tsp-native#build:native
+          --target ${{ matrix.target }}
+          ${{ matrix.build_args }}
+
       - name: Build native binding
-        if: ${{ !matrix.wasm }}
+        if: ${{ !matrix.wasm && matrix.target != 'x86_64-pc-windows-gnu' }}
         run: >-
           pnpm exec vp run tsp-native#build:native
           --target ${{ matrix.target }}
@@ -533,7 +731,10 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.target }}
-          path: packages/native/npm/${{ matrix.npm_dir }}/*
+          path: |
+            packages/native/npm/${{ matrix.npm_dir }}/*
+            !packages/native/npm/${{ matrix.npm_dir }}/*.debug.wasm
+            !packages/native/npm/${{ matrix.npm_dir }}/node_modules/**
           if-no-files-found: error
 
   build-native-universal:
@@ -549,7 +750,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
@@ -573,6 +774,13 @@ jobs:
       - name: Build universal binding
         run: pnpm exec vp run tsp-native#build:universal
 
+      - name: Verify universal binding architectures
+        run: |
+          binding="packages/native/npm/darwin-universal/tsp-native.darwin-universal.node"
+          lipo "$binding" -verify_arch arm64
+          lipo "$binding" -verify_arch x86_64
+          test "$(lipo -archs "$binding" | tr ' ' '\n' | sort | tr '\n' ' ')" = "arm64 x86_64 "
+
       - name: Test universal binding
         run: node packages/native/test.cjs
 
@@ -582,6 +790,50 @@ jobs:
           name: bindings-universal-apple-darwin
           path: packages/native/npm/darwin-universal/*.node
           if-no-files-found: error
+
+  vscode-e2e:
+    name: VS Code extension host E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.25.0
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip1,wasm32-wasip1-threads
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-vscode-e2e-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-vscode-e2e-cargo-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Xvfb
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+
+      - name: Run Extension Host E2E
+        run: pnpm exec vp run tsp-vscode#test:e2e
+        env:
+          TSP_VSCODE_CACHE: ${{ runner.temp }}/tsp-vscode-test-electron
 
   package-vscode:
     name: VSIX ${{ matrix.target }}
@@ -598,26 +850,47 @@ jobs:
             native_package: tsp-native-darwin-arm64
             rust_target: aarch64-apple-darwin
             npm_dir: darwin-arm64
+            native_binary: tsp-native.darwin-arm64.node
           - target: darwin-x64
             native_package: tsp-native-darwin-x64
             rust_target: x86_64-apple-darwin
             npm_dir: darwin-x64
+            native_binary: tsp-native.darwin-x64.node
           - target: linux-x64
             native_package: tsp-native-linux-x64-gnu
             rust_target: x86_64-unknown-linux-gnu
             npm_dir: linux-x64-gnu
+            native_binary: tsp-native.linux-x64-gnu.node
           - target: linux-arm64
             native_package: tsp-native-linux-arm64-gnu
             rust_target: aarch64-unknown-linux-gnu
             npm_dir: linux-arm64-gnu
+            native_binary: tsp-native.linux-arm64-gnu.node
+          - target: linux-armhf
+            native_package: tsp-native-linux-arm-gnueabihf
+            rust_target: armv7-unknown-linux-gnueabihf
+            npm_dir: linux-arm-gnueabihf
+            native_binary: tsp-native.linux-arm-gnueabihf.node
+          - target: alpine-x64
+            native_package: tsp-native-linux-x64-musl
+            rust_target: x86_64-unknown-linux-musl
+            npm_dir: linux-x64-musl
+            native_binary: tsp-native.linux-x64-musl.node
+          - target: alpine-arm64
+            native_package: tsp-native-linux-arm64-musl
+            rust_target: aarch64-unknown-linux-musl
+            npm_dir: linux-arm64-musl
+            native_binary: tsp-native.linux-arm64-musl.node
           - target: win32-x64
             native_package: tsp-native-win32-x64-msvc
             rust_target: x86_64-pc-windows-msvc
             npm_dir: win32-x64-msvc
+            native_binary: tsp-native.win32-x64-msvc.node
           - target: win32-arm64
             native_package: tsp-native-win32-arm64-msvc
             rust_target: aarch64-pc-windows-msvc
             npm_dir: win32-arm64-msvc
+            native_binary: tsp-native.win32-arm64-msvc.node
     steps:
       - uses: actions/checkout@v7
 
@@ -627,7 +900,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24
+          node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
       - name: Install dependencies
@@ -666,9 +939,12 @@ jobs:
       - name: Verify VSIX layout
         run: |
           vsix="packages/vscode/tsp-vscode-${{ matrix.target }}.vsix"
-          unzip -l "$vsix" | grep -q "server/native/node_modules/${{ matrix.native_package }}/"
-          unzip -l "$vsix" | grep -q "server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasm32-wasi.wasm"
-          unzip -l "$vsix" | grep -q "server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasm32-wasip1.wasm"
+          unzip -l "$vsix" | grep -Fq "server/native/node_modules/${{ matrix.native_package }}/${{ matrix.native_binary }}"
+          unzip -p "$vsix" extension.vsixmanifest | grep -Fq 'TargetPlatform="${{ matrix.target }}"'
+          unzip -l "$vsix" | grep -Fq "server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasm32-wasi.wasm"
+          unzip -l "$vsix" | grep -Fq "server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasm32-wasip1.wasm"
+          native_count="$(unzip -l "$vsix" | grep -Ec 'server/native/node_modules/tsp-native-[^/]+/[^/]+\.node$')"
+          test "$native_count" -eq 1
 
       - name: Upload VSIX
         uses: actions/upload-artifact@v7
@@ -676,3 +952,31 @@ jobs:
           name: vsix-${{ matrix.target }}
           path: packages/vscode/tsp-vscode-${{ matrix.target }}.vsix
           if-no-files-found: error
+
+  validate-artifacts:
+    name: Validate release artifacts
+    needs:
+      - build-cli
+      - build-cli-universal
+      - build-native
+      - build-native-universal
+      - package-vscode
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install artifact inspection tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y binutils file llvm
+
+      - name: Download all CI artifacts
+        uses: actions/download-artifact@v8
+        with:
+          path: ci-artifacts
+
+      - name: Validate complete artifact set
+        run: >-
+          python3 packages/vscode/scripts/verify-release-artifacts.py
+          downloaded --root ci-artifacts

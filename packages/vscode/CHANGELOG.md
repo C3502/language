@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.57
+
+- Follow the v0.1.57 standard-library layout: `std`, `std/collections`,
+  `std/async`, `std/binary`, `std/utils`, and `std/ast`.
+- Validate standard-module imports and retain imported type arity.
+- Add standard-library enum member validation, completion, hover, and semantic
+  highlighting.
+- Add full semantic tokens with a stable legend, decorator classification, and
+  UTF-16 coordinates.
+
 ## 0.1.56
 
 - Updated the language frontend to the v0.1.56 semantics.

@@ -1,5 +1,5 @@
 use tsp::ast::*;
-use tsp::parse;
+use tsp::{parse, resolve_source};
 
 fn parse_ok(source: &str) -> SourceFile {
     parse(source).unwrap_or_else(|diagnostics| {
@@ -163,4 +163,90 @@ function calculate(): Number {
         panic!("expected a function");
     };
     assert_eq!(function.annotations.len(), 2);
+}
+
+fn resolve_ok(source: &str) {
+    if let Err(diagnostics) = resolve_source(source) {
+        panic!(
+            "expected name resolution to pass, diagnostics: {}",
+            diagnostics
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+    }
+}
+
+fn resolve_messages(source: &str) -> Vec<String> {
+    resolve_source(source)
+        .expect_err("expected name resolution to fail")
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect()
+}
+
+#[test]
+fn resolves_qualified_namespace_values_and_visibility() {
+    resolve_ok(
+        r#"
+namespace Models {
+  export class User {}
+  export const version = 1
+  export namespace Admin {
+    export class Role {}
+  }
+}
+
+namespace Models {
+  export const extra = 2
+}
+
+new Models.User()
+const version = Models.version
+const extra = Models.extra
+const role = new Models.Admin.Role()
+
+namespace Local {
+  class Hidden {}
+  export const value = new Hidden()
+}
+"#,
+    );
+
+    let messages = resolve_messages(
+        r#"
+namespace Models {
+  class Hidden {}
+}
+
+new Models.Hidden()
+"#,
+    );
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("namespace member `Models.Hidden` is not exported")));
+
+    let messages = resolve_messages(
+        r#"
+namespace Models {}
+const value = Models.Missing
+"#,
+    );
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("namespace `Models` has no member `Missing`")));
+
+    let messages = resolve_messages(
+        r#"
+namespace Models {
+  class Hidden {}
+}
+
+type Hidden = Models.Hidden
+"#,
+    );
+    assert!(messages
+        .iter()
+        .any(|message| message.contains("namespace member `Models.Hidden` is not exported")));
 }

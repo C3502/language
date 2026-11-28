@@ -162,6 +162,35 @@ const constructed: new <T>(value: T) => Box<T> = Box
 }
 
 #[test]
+fn rejects_invalid_tuple_rest_placement() {
+    for source in [
+        "type Bad = [Number, ...String[], Boolean]",
+        "type Bad = [...Number[], ...String[]]",
+    ] {
+        assert!(
+            parse(source).is_err(),
+            "expected tuple rest placement to fail: {source}"
+        );
+    }
+
+    for source in [
+        "type Good = [Number, ...String[]]",
+        "type Good = [first: Number, ...rest: String[]]",
+    ] {
+        parse(source).unwrap_or_else(|diagnostics| {
+            panic!(
+                "expected tuple type to parse:\n{source}\ndiagnostics: {}",
+                diagnostics
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        });
+    }
+}
+
+#[test]
 fn rejects_removed_type_operators() {
     let keyof_error = parse_error_message("const value: keyof Type = input");
     assert!(keyof_error.contains("`keyof` type operator is removed"));

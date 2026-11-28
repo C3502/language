@@ -1,10 +1,10 @@
 {
   "name": "tsp-workspace",
-  "version": "0.1.56",
+  "version": "0.1.57",
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "engines": {
-    "node": ">=22"
+    "node": "^22.18.0 || ^24.11.0 || >=26.0.0"
   },
   "devDependencies": {
     "@antfu/eslint-config": "^9.5.1",

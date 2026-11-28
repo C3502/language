@@ -1,7 +1,7 @@
 {
   "name": "tsp-language-server",
   "type": "commonjs",
-  "version": "0.1.56",
+  "version": "0.1.57",
   "private": true,
   "description": "TypeScript language server for TSP, backed by the Rust parser.",
   "main": "./dist/index.cjs",
@@ -12,6 +12,9 @@
   "files": [
     "dist"
   ],
+  "engines": {
+    "node": ">=22.13.0"
+  },
   "dependencies": {
     "tsp-native": "workspace:*",
     "vscode-languageserver": "11.0.2",

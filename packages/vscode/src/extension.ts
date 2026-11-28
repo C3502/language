@@ -13,10 +13,23 @@ let activeClient: LanguageClient | undefined
 let outputChannel: vscode.LogOutputChannel | undefined
 let statusBarItem: vscode.StatusBarItem | undefined
 let restarting = false
+let languageServerState: LanguageServerState = 'stopped'
+let languageServerError: string | undefined
+
+export type LanguageServerState = 'stopped' | 'starting' | 'running' | 'failed'
+
+export interface TspExtensionApi {
+  getLanguageServerStatus(): LanguageServerStatus
+}
+
+export interface LanguageServerStatus {
+  state: LanguageServerState
+  error?: string
+}
 
 export async function activate(
   context: vscode.ExtensionContext,
-): Promise<void> {
+): Promise<TspExtensionApi> {
   outputChannel = vscode.window.createOutputChannel('TSP Language Server', {
     log: true,
   })
@@ -45,9 +58,18 @@ export async function activate(
   )
 
   await startServer(context)
+
+  return {
+    getLanguageServerStatus: () => ({
+      state: languageServerState,
+      ...(languageServerError ? { error: languageServerError } : {}),
+    }),
+  }
 }
 
 export async function deactivate(): Promise<void> {
+  languageServerState = 'stopped'
+  languageServerError = undefined
   const client = activeClient
   activeClient = undefined
   if (client) {
@@ -58,10 +80,14 @@ export async function deactivate(): Promise<void> {
 async function startServer(context: vscode.ExtensionContext): Promise<void> {
   const server = resolveServer(context)
   if (!server) {
+    languageServerState = 'failed'
+    languageServerError = 'The bundled TSP language server was not found.'
     showServerNotFound()
     return
   }
 
+  languageServerState = 'starting'
+  languageServerError = undefined
   setStatus('$(sync~spin) TSP', `Starting ${server.command}`)
   log(`Starting TSP language server: ${server.command} ${server.args.join(' ')}`)
 
@@ -84,6 +110,7 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
       { scheme: 'file', language: 'tsp' },
       { scheme: 'untitled', language: 'tsp' },
     ],
+    initializationOptions: readCompilationTarget(),
     outputChannel,
     synchronize: {
       configurationSection: 'tsp',
@@ -99,6 +126,7 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
 
   try {
     await client.start()
+    languageServerState = 'running'
     setStatus('$(check) TSP', 'TSP language server is running')
     log('TSP language server started')
   }
@@ -107,6 +135,8 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
       activeClient = undefined
     }
     const message = formatError(error)
+    languageServerState = 'failed'
+    languageServerError = message
     setStatus('$(error) TSP', 'TSP language server failed to start')
     log(`Failed to start TSP language server: ${message}`)
     void vscode.window
@@ -157,6 +187,22 @@ interface ResolvedServer {
   command: string
   args: string[]
   cwd: string
+}
+
+function readCompilationTarget(): {
+  platform?: string
+  architecture?: string
+  evaluation?: string
+} {
+  const configuration = vscode.workspace.getConfiguration('tsp')
+  const platform = (configuration.get<string>('platform') ?? '').trim()
+  const architecture = (configuration.get<string>('architecture') ?? '').trim()
+  const evaluation = (configuration.get<string>('evaluation') ?? '').trim()
+  return {
+    platform: platform || undefined,
+    architecture: architecture || undefined,
+    evaluation: evaluation || undefined,
+  }
 }
 
 function resolveServer(

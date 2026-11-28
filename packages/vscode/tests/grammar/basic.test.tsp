@@ -67,7 +67,7 @@
 
   const type: TypeNode = quote {
 //      ^^^^ variable.other.declaration.tsp
-//            ^^^^^^^^ entity.name.type.tsp
+//            ^^^^^^^^ support.type.primitive.tsp
 //                       ^^^^^ keyword.other.tsp
 
     Array<String>
@@ -76,7 +76,7 @@
 
   const declaration: ClassDeclaration = quote {
 //      ^^^^^^^^^^^ variable.other.declaration.tsp
-//                   ^^^^^^^^^^^^^^^^ entity.name.type.tsp
+//                   ^^^^^^^^^^^^^^^^ support.type.primitive.tsp
 //                                      ^^^^^ keyword.other.tsp
 
     class ${name} {}

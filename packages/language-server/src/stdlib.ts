@@ -1,0 +1,1215 @@
+export type StdExportKind = 'type' | 'value' | 'type-and-value'
+
+export type StdEnumMemberKind = 'constant' | 'transparent' | 'tagged'
+
+export interface StdEnumField {
+  name: string
+  typeName: string
+}
+
+export interface StdEnumMember {
+  name: string
+  kind: StdEnumMemberKind
+  value?: number | string
+  typeName?: string
+  fields?: readonly StdEnumField[]
+}
+
+export type StdMemberKind = 'method' | 'property' | 'constructor'
+
+export type StdMemberVisibility = 'public' | 'protected' | 'private'
+
+export interface StdMember {
+  name: string
+  kind: StdMemberKind
+  isStatic: boolean
+  visibility: StdMemberVisibility
+  signature: string
+  parameters: readonly string[]
+  returnType?: string
+  readonly: boolean
+}
+
+export interface StdTypeContract {
+  specifier: string
+  name: string
+  typeParameters: readonly string[]
+  indexRead?: string
+  bases: readonly string[]
+  members: readonly StdMember[]
+}
+
+export interface StdExport {
+  name: string
+  kind: StdExportKind
+  constructible?: boolean
+  typeParameters?: readonly [required: number, total: number]
+  enumMembers?: readonly StdEnumMember[]
+}
+
+export interface StdModule {
+  specifier: string
+  exports: readonly StdExport[]
+}
+
+export interface StdCompletion {
+  label: string
+  kind: number
+  detail: string
+}
+
+const ORDERING_MEMBERS: readonly StdEnumMember[] = [
+  constantNumberMember('Less', 0),
+  constantNumberMember('Equal', 1),
+  constantNumberMember('Greater', 2),
+  constantNumberMember('Unordered', 3),
+]
+
+const AWAITABLE_MEMBERS: readonly StdEnumMember[] = [
+  transparentMember('T', 'T'),
+  transparentMember('Promise', 'Promise<T, E>'),
+]
+
+const UNION_MEMBERS: readonly StdEnumMember[] = [
+  transparentMember('A', 'A'),
+  transparentMember('B', 'B'),
+]
+
+const ITERATOR_RESULT_MEMBERS: readonly StdEnumMember[] = [
+  taggedMember('Yield', [{ name: 'value', typeName: 'T' }]),
+  taggedMember('Done', [{ name: 'value', typeName: 'R' }]),
+]
+
+const EVALUATION_TARGET_MEMBERS: readonly StdEnumMember[] = [
+  constantStringMember('CompileTime', 'compile-time'),
+  constantStringMember('Runtime', 'runtime'),
+]
+
+const PLATFORM_TARGET_MEMBERS: readonly StdEnumMember[] = [
+  constantStringMember('Windows', 'windows'),
+  constantStringMember('MacOS', 'macos'),
+  constantStringMember('Linux', 'linux'),
+  constantStringMember('Android', 'android'),
+  constantStringMember('IOS', 'ios'),
+  constantStringMember('HarmonyOS', 'harmonyos'),
+  constantStringMember('OpenHarmony', 'openharmony'),
+  constantStringMember('FreeBSD', 'freebsd'),
+]
+
+const ARCHITECTURE_TARGET_MEMBERS: readonly StdEnumMember[] = [
+  constantStringMember('X64', 'x64'),
+  constantStringMember('ARM64', 'arm64'),
+  constantStringMember('X86', 'x86'),
+  constantStringMember('ARM', 'arm'),
+  constantStringMember('RISCV64', 'riscv64'),
+  constantStringMember('WASM32', 'wasm32'),
+  constantStringMember('WASM64', 'wasm64'),
+]
+
+const ANNOTATION_TARGET_MEMBERS: readonly StdEnumMember[] = [
+  constantNumberMember('ClassDeclaration', 0),
+  constantNumberMember('ClassMethodDeclaration', 1),
+  constantNumberMember('ClassMethodParameterDeclaration', 2),
+  constantNumberMember('ClassGetterDeclaration', 3),
+  constantNumberMember('ClassSetterDeclaration', 4),
+  constantNumberMember('ClassFieldDeclaration', 5),
+  constantNumberMember('InterfaceDeclaration', 6),
+  constantNumberMember('InterfaceMethodDeclaration', 7),
+  constantNumberMember('InterfaceMethodParameterDeclaration', 8),
+  constantNumberMember('InterfaceGetterDeclaration', 9),
+  constantNumberMember('InterfaceSetterDeclaration', 10),
+  constantNumberMember('InterfaceFieldDeclaration', 11),
+  constantNumberMember('EnumDeclaration', 12),
+  constantNumberMember('FunctionDeclaration', 13),
+  constantNumberMember('FunctionParameterDeclaration', 14),
+]
+
+const PROMISE_SETTLED_RESULT_MEMBERS: readonly StdEnumMember[] = [
+  taggedMember('Fulfilled', [{ name: 'value', typeName: 'T' }]),
+  taggedMember('Rejected', [{ name: 'reason', typeName: 'E' }]),
+]
+
+const ARRAY_CONTRACT: StdTypeContract = {
+  specifier: 'std/collections',
+  name: 'Array',
+  typeParameters: ['T'],
+  indexRead: 'T',
+  bases: [],
+  members: [
+    method(
+      'at',
+      'at(index: Number): Optional<T>',
+      ['index: Number'],
+      'Optional<T>',
+    ),
+    property('length', 'length: Number', 'Number'),
+    method(
+      'iterator',
+      'iterator(): Iterator<T>',
+      [],
+      'Iterator<T>',
+    ),
+  ],
+}
+
+const STRING_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'String',
+  typeParameters: [],
+  indexRead: 'String',
+  bases: [],
+  members: [
+    readonlyProperty('length', 'readonly length: Number', 'Number'),
+    method(
+      'codeUnits',
+      'codeUnits(): Iterable<Number>',
+      [],
+      'Iterable<Number>',
+    ),
+    method(
+      'codePoints',
+      'codePoints(): Iterable<String>',
+      [],
+      'Iterable<String>',
+    ),
+    method(
+      'graphemes',
+      'graphemes(): Iterable<String>',
+      [],
+      'Iterable<String>',
+    ),
+    method(
+      'iterator',
+      'iterator(): Iterator<String>',
+      [],
+      'Iterator<String>',
+    ),
+  ],
+}
+
+const OBJECT_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'Object',
+  typeParameters: [],
+  bases: [],
+  members: [
+    staticMethod(
+      'is',
+      'is(a: unknown, b: unknown): Boolean',
+      ['a: unknown', 'b: unknown'],
+      'Boolean',
+    ),
+  ],
+}
+
+const WEAK_REF_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'WeakRef',
+  typeParameters: ['T extends Object'],
+  bases: [],
+  members: [
+    constructorMember('constructor(target: T)', ['target: T']),
+    method('deref', 'deref(): Optional<T>', [], 'Optional<T>'),
+  ],
+}
+
+const SUPPRESSED_ERROR_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'SuppressedError',
+  typeParameters: [
+    'E extends Error = Error',
+    'S extends Error = Error',
+  ],
+  bases: ['Error'],
+  members: [
+    readonlyProperty('error', 'readonly error: E', 'E'),
+    readonlyProperty('suppressed', 'readonly suppressed: S', 'S'),
+    constructorMember(
+      'constructor(error: E, suppressed: S)',
+      ['error: E', 'suppressed: S'],
+    ),
+  ],
+}
+
+const ABORT_SIGNAL_CONTRACT: StdTypeContract = {
+  specifier: 'std/async',
+  name: 'AbortSignal',
+  typeParameters: [],
+  bases: [],
+  members: [
+    readonlyProperty('aborted', 'readonly aborted: Boolean', 'Boolean'),
+    readonlyProperty(
+      'reason',
+      'readonly reason: Optional<Error>',
+      'Optional<Error>',
+    ),
+  ],
+}
+
+const PROMISE_CONTRACT: StdTypeContract = {
+  specifier: 'std/async',
+  name: 'Promise',
+  typeParameters: ['T', 'E extends Error = never'],
+  bases: [],
+  members: [
+    staticMethod(
+      'resolve',
+      'resolve<T, E extends Error = never>(value: Awaitable<T, E>): Promise<T, E>',
+      ['value: Awaitable<T, E>'],
+      'Promise<T, E>',
+    ),
+    staticMethod(
+      'reject',
+      'reject<T = never, E extends Error = never>(reason: E): Promise<T, E>',
+      ['reason: E'],
+      'Promise<T, E>',
+    ),
+    staticMethod(
+      'all',
+      'all<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<Array<T>, E>',
+      ['values: Array<Promise<T, E>>'],
+      'Promise<Array<T>, E>',
+    ),
+    staticMethod(
+      'allSettled',
+      'allSettled<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<Array<PromiseSettledResult<T, E>>, never>',
+      ['values: Array<Promise<T, E>>'],
+      'Promise<Array<PromiseSettledResult<T, E>>, never>',
+    ),
+    staticMethod(
+      'any',
+      'any<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<T, E>',
+      ['values: Array<Promise<T, E>>'],
+      'Promise<T, E>',
+    ),
+    staticMethod(
+      'race',
+      'race<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<T, E>',
+      ['values: Array<Promise<T, E>>'],
+      'Promise<T, E>',
+    ),
+    method(
+      'then',
+      'then<U = T>(onFulfilled?: (value: T) => Awaitable<U, E>, onRejected?: (reason: E) => Awaitable<U, E>): Promise<U, E>',
+      [
+        'onFulfilled?: (value: T) => Awaitable<U, E>',
+        'onRejected?: (reason: E) => Awaitable<U, E>',
+      ],
+      'Promise<U, E>',
+    ),
+    method(
+      'catch',
+      'catch<U = T>(onRejected: (reason: E) => Awaitable<U, E>): Promise<U, E>',
+      ['onRejected: (reason: E) => Awaitable<U, E>'],
+      'Promise<U, E>',
+    ),
+    method(
+      'finally',
+      'finally(onFinally?: () => Awaitable<void, E>): Promise<T, E>',
+      ['onFinally?: () => Awaitable<void, E>'],
+      'Promise<T, E>',
+    ),
+  ],
+}
+
+const ITERATOR_CONTRACT: StdTypeContract = {
+  specifier: 'std/collections',
+  name: 'Iterator',
+  typeParameters: [
+    'T',
+    'R = void',
+    'Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>',
+  ],
+  bases: [],
+  members: [method('next', 'next(): Output', [], 'Output')],
+}
+
+const ITERABLE_CONTRACT: StdTypeContract = {
+  specifier: 'std/collections',
+  name: 'Iterable',
+  typeParameters: [
+    'T',
+    'R = void',
+    'Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>',
+  ],
+  bases: [],
+  members: [
+    method(
+      'iterator',
+      'iterator(): Iterator<T, R, Output>',
+      [],
+      'Iterator<T, R, Output>',
+    ),
+  ],
+}
+
+const GENERATOR_CONTRACT: StdTypeContract = {
+  specifier: 'std/collections',
+  name: 'Generator',
+  typeParameters: [],
+  bases: ['Iterator', 'Iterable', 'Disposable'],
+  members: [method('dispose', 'dispose(): void', [], 'void')],
+}
+
+const DISPOSABLE_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'Disposable',
+  typeParameters: [
+    'R extends Awaitable<void, Error> = Awaitable<void, Error>',
+  ],
+  bases: [],
+  members: [method('dispose', 'dispose(): R', [], 'R')],
+}
+
+const HASHABLE_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'Hashable',
+  typeParameters: [],
+  bases: ['Equatable'],
+  members: [method('hashCode', 'hashCode(): Number', [], 'Number')],
+}
+
+const CLONEABLE_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'Cloneable',
+  typeParameters: ['Output = this'],
+  bases: [],
+  members: [method('clone', 'clone(): Output', [], 'Output')],
+}
+
+const ADDITION_CONTRACT: StdTypeContract = operatorContract(
+  'Addition',
+  'add',
+  ['Operand = this', 'Output = this'],
+)
+const SUBTRACTION_CONTRACT: StdTypeContract = operatorContract(
+  'Subtraction',
+  'subtract',
+  ['Operand = this', 'Output = this'],
+)
+const MULTIPLICATION_CONTRACT: StdTypeContract = operatorContract(
+  'Multiplication',
+  'multiply',
+  ['Operand = this', 'Output = this'],
+)
+const DIVISION_CONTRACT: StdTypeContract = operatorContract(
+  'Division',
+  'divide',
+  ['Operand = this', 'Output = this'],
+)
+const REMAINDER_CONTRACT: StdTypeContract = operatorContract(
+  'Remainder',
+  'remainder',
+  ['Operand = this', 'Output = this'],
+)
+const EXPONENTIATION_CONTRACT: StdTypeContract = operatorContract(
+  'Exponentiation',
+  'exponentiate',
+  ['Operand = this', 'Output = this'],
+)
+const BITWISE_AND_CONTRACT: StdTypeContract = operatorContract(
+  'BitwiseAnd',
+  'bitwiseAnd',
+  ['Operand = this', 'Output = this'],
+)
+const BITWISE_OR_CONTRACT: StdTypeContract = operatorContract(
+  'BitwiseOr',
+  'bitwiseOr',
+  ['Operand = this', 'Output = this'],
+)
+const BITWISE_XOR_CONTRACT: StdTypeContract = operatorContract(
+  'BitwiseXor',
+  'bitwiseXor',
+  ['Operand = this', 'Output = this'],
+)
+const LEFT_SHIFT_CONTRACT: StdTypeContract = operatorContract(
+  'LeftShift',
+  'leftShift',
+  ['Operand = Number', 'Output = this'],
+)
+const RIGHT_SHIFT_CONTRACT: StdTypeContract = operatorContract(
+  'RightShift',
+  'rightShift',
+  ['Operand = Number', 'Output = this'],
+)
+const UNSIGNED_RIGHT_SHIFT_CONTRACT: StdTypeContract = operatorContract(
+  'UnsignedRightShift',
+  'unsignedRightShift',
+  ['Operand = Number', 'Output = this'],
+)
+const POSITIVE_CONTRACT: StdTypeContract = unaryOperatorContract(
+  'Positive',
+  'positive',
+  'Output = this',
+)
+const NEGATION_CONTRACT: StdTypeContract = unaryOperatorContract(
+  'Negation',
+  'negate',
+  'Output = this',
+)
+const LOGICAL_NOT_CONTRACT: StdTypeContract = unaryOperatorContract(
+  'LogicalNot',
+  'not',
+)
+const BITWISE_NOT_CONTRACT: StdTypeContract = unaryOperatorContract(
+  'BitwiseNot',
+  'bitwiseNot',
+  'Output = this',
+)
+const EQUATABLE_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'Equatable',
+  typeParameters: ['Operand = this'],
+  bases: [],
+  members: [
+    method(
+      'equals',
+      'equals(operand: Operand): Boolean',
+      ['operand: Operand'],
+      'Boolean',
+    ),
+  ],
+}
+const COMPARABLE_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'Comparable',
+  typeParameters: ['Operand = this'],
+  bases: [],
+  members: [
+    method(
+      'compareTo',
+      'compareTo(operand: Operand): Ordering',
+      ['operand: Operand'],
+      'Ordering',
+    ),
+  ],
+}
+const INDEX_READABLE_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'IndexReadable',
+  typeParameters: ['Index', 'Output'],
+  bases: [],
+  members: [
+    method(
+      'get',
+      'get(index: Index): Output',
+      ['index: Index'],
+      'Output',
+    ),
+  ],
+}
+const INDEX_WRITABLE_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'IndexWritable',
+  typeParameters: ['Index', 'Value'],
+  bases: [],
+  members: [
+    method(
+      'set',
+      'set(index: Index, value: Value): void',
+      ['index: Index', 'value: Value'],
+      'void',
+    ),
+  ],
+}
+
+export const STD_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
+  ARRAY_CONTRACT,
+  STRING_CONTRACT,
+  OBJECT_CONTRACT,
+  WEAK_REF_CONTRACT,
+  SUPPRESSED_ERROR_CONTRACT,
+  ABORT_SIGNAL_CONTRACT,
+  PROMISE_CONTRACT,
+  ITERATOR_CONTRACT,
+  ITERABLE_CONTRACT,
+  GENERATOR_CONTRACT,
+  DISPOSABLE_CONTRACT,
+  HASHABLE_CONTRACT,
+  CLONEABLE_CONTRACT,
+  ADDITION_CONTRACT,
+  SUBTRACTION_CONTRACT,
+  MULTIPLICATION_CONTRACT,
+  DIVISION_CONTRACT,
+  REMAINDER_CONTRACT,
+  EXPONENTIATION_CONTRACT,
+  BITWISE_AND_CONTRACT,
+  BITWISE_OR_CONTRACT,
+  BITWISE_XOR_CONTRACT,
+  LEFT_SHIFT_CONTRACT,
+  RIGHT_SHIFT_CONTRACT,
+  UNSIGNED_RIGHT_SHIFT_CONTRACT,
+  POSITIVE_CONTRACT,
+  NEGATION_CONTRACT,
+  LOGICAL_NOT_CONTRACT,
+  BITWISE_NOT_CONTRACT,
+  EQUATABLE_CONTRACT,
+  COMPARABLE_CONTRACT,
+  INDEX_READABLE_CONTRACT,
+  INDEX_WRITABLE_CONTRACT,
+]
+
+const STD_EXPORTS: readonly StdExport[] = [
+  typeAndValue('Number'),
+  typeAndValue('String'),
+  typeAndValue('Boolean'),
+  typeAndValue('BigInt'),
+  typeAndValue('Symbol'),
+  typeAndValue('Object'),
+  classExport('Error'),
+  classExport('EvalError', 0, 0),
+  classExport('RangeError', 0, 0),
+  classExport('ReferenceError', 0, 0),
+  classExport('SyntaxError', 0, 0),
+  classExport('TypeError', 0, 0),
+  classExport('URIError', 0, 0),
+  classExport('ModuleLoadError', 0, 0),
+  classExport('SuppressedError', 0, 2),
+  classExport('AggregateError'),
+  classExport('RegExp'),
+  classExport('WeakRef', 1, 1),
+  enumExport('Union', 2, 2, UNION_MEMBERS),
+  typeExport('Intersection', 2, 2),
+  typeExport('Optional', 1, 1),
+  typeExport('Nullable', 1, 1),
+  typeExport('Nullish', 1, 1),
+  typeExport('Constructor', 1, 2),
+  typeExport('InstanceType', 1, 1),
+  typeExport('ConstructorParameters', 1, 1),
+  typeExport('Disposable', 0, 1),
+  typeExport('Cloneable', 0, 1),
+  typeExport('Hashable'),
+  typeExport('Addition'),
+  typeExport('Subtraction'),
+  typeExport('Multiplication'),
+  typeExport('Division'),
+  typeExport('Remainder'),
+  typeExport('Exponentiation'),
+  typeExport('BitwiseAnd'),
+  typeExport('BitwiseOr'),
+  typeExport('BitwiseXor'),
+  typeExport('LeftShift'),
+  typeExport('RightShift'),
+  typeExport('UnsignedRightShift'),
+  typeExport('Positive'),
+  typeExport('Negation'),
+  typeExport('LogicalNot'),
+  typeExport('BitwiseNot'),
+  typeExport('IndexReadable'),
+  typeExport('IndexWritable'),
+  typeExport('Equatable'),
+  typeExport('Comparable'),
+  enumExport('AnnotationTarget', 0, 0, ANNOTATION_TARGET_MEMBERS),
+  enumExport('EvaluationTarget', 0, 0, EVALUATION_TARGET_MEMBERS),
+  enumExport('PlatformTarget', 0, 0, PLATFORM_TARGET_MEMBERS),
+  enumExport('ArchitectureTarget', 0, 0, ARCHITECTURE_TARGET_MEMBERS),
+  enumExport('Ordering', 0, 0, ORDERING_MEMBERS),
+]
+
+const COLLECTION_EXPORTS: readonly StdExport[] = [
+  classExport('Array', 1, 1),
+  typeExport('ReadonlyArray', 1, 1),
+  classExport('Map', 2, 2),
+  typeExport('ReadonlyMap', 2, 2),
+  classExport('Set', 1, 1),
+  typeExport('ReadonlySet', 1, 1),
+  typeExport('Iterator', 1, 3),
+  typeExport('Iterable', 1, 3),
+  typeExport('Generator', 1, 3),
+  enumExport('IteratorResult', 1, 2, ITERATOR_RESULT_MEMBERS),
+]
+
+const ASYNC_EXPORTS: readonly StdExport[] = [
+  classExport('Promise', 1, 2),
+  enumExport('Awaitable', 1, 2, AWAITABLE_MEMBERS),
+  enumExport(
+    'PromiseSettledResult',
+    1,
+    2,
+    PROMISE_SETTLED_RESULT_MEMBERS,
+  ),
+  typeExport('Awaited', 1, 1),
+  typeExport('AwaitedError', 1, 1),
+  classExport('AbortController'),
+  classExport('AbortSignal'),
+  valueExport('setTimeout'),
+  valueExport('clearTimeout'),
+  valueExport('setInterval'),
+  valueExport('clearInterval'),
+]
+
+const BINARY_EXPORTS: readonly StdExport[] = [
+  classExport('ArrayBuffer'),
+  classExport('SharedArrayBuffer'),
+  classExport('DataView'),
+  typeExport('TypedArray'),
+  classExport('Int8Array'),
+  classExport('Uint8Array'),
+  classExport('Uint8ClampedArray'),
+  classExport('Int16Array'),
+  classExport('Uint16Array'),
+  classExport('Int32Array'),
+  classExport('Uint32Array'),
+  classExport('Float16Array'),
+  classExport('Float32Array'),
+  classExport('Float64Array'),
+  classExport('BigInt64Array'),
+  classExport('BigUint64Array'),
+  valueExport('Atomics'),
+  classExport('TextEncoder'),
+  classExport('TextDecoder'),
+  valueExport('Base64'),
+]
+
+const UTILS_EXPORTS: readonly StdExport[] = [
+  valueExport('Math'),
+  classExport('Date'),
+  valueExport('JSON'),
+  valueExport('console'),
+]
+
+const AST_EXPORTS: readonly StdExport[] = [
+  typeExport('Node'),
+  typeExport('Declaration'),
+  typeExport('Expression'),
+  typeExport('Statement'),
+  typeExport('TypeNode'),
+  typeExport('Pattern'),
+  typeExport('SourceFile'),
+  typeExport('Diagnostic'),
+  typeExport('Identifier'),
+  typeExport('Literal'),
+  typeExport('Annotation'),
+  typeExport('ClassDeclaration'),
+  typeExport('FunctionDeclaration'),
+  typeExport('MethodDeclaration'),
+  typeExport('InterfaceDeclaration'),
+  typeExport('EnumDeclaration'),
+  typeExport('TypeAliasDeclaration'),
+  typeExport('NamespaceDeclaration'),
+  typeExport('AnnotationDeclaration'),
+  typeExport('MacroDeclaration'),
+  typeExport('ImportDeclaration'),
+  typeExport('ExportDeclaration'),
+  typeExport('TypeReference'),
+  typeExport('CallExpression'),
+  typeExport('ArrowFunctionExpression'),
+  typeExport('ReturnStatement'),
+  typeExport('BlockStatement'),
+  typeExport('TypeChecker'),
+  typeExport('MacroContext'),
+  valueExport('createIdentifier'),
+  valueExport('createClassDeclaration'),
+  valueExport('createFunctionDeclaration'),
+  valueExport('useMacroContext'),
+  valueExport('Transparent'),
+  valueExport('Evaluation'),
+  valueExport('Platform'),
+  valueExport('Architecture'),
+]
+
+export const STD_MODULES: readonly StdModule[] = [
+  { specifier: 'std', exports: STD_EXPORTS },
+  { specifier: 'std/collections', exports: COLLECTION_EXPORTS },
+  { specifier: 'std/async', exports: ASYNC_EXPORTS },
+  { specifier: 'std/binary', exports: BINARY_EXPORTS },
+  { specifier: 'std/utils', exports: UTILS_EXPORTS },
+  { specifier: 'std/ast', exports: AST_EXPORTS },
+]
+
+const MODULES_BY_SPECIFIER = new Map(
+  STD_MODULES.map(module => [module.specifier, module]),
+)
+
+export function isStdSpecifier(specifier: string): boolean {
+  return specifier === 'std' || specifier.startsWith('std/')
+}
+
+export function stdModule(specifier: string): StdModule | undefined {
+  return MODULES_BY_SPECIFIER.get(specifier)
+}
+
+export function stdExport(
+  specifier: string,
+  name: string,
+): StdExport | undefined {
+  return stdModule(specifier)?.exports.find(exportInfo => exportInfo.name === name)
+}
+
+export function stdExportKindHasValue(kind: StdExportKind): boolean {
+  return kind === 'value' || kind === 'type-and-value'
+}
+
+export function stdExportKindHasType(kind: StdExportKind): boolean {
+  return kind === 'type' || kind === 'type-and-value'
+}
+
+export function stdExportHasValue(
+  exportInfoOrSpecifier: StdExport | string,
+  name?: string,
+): boolean | undefined {
+  const exportInfo = typeof exportInfoOrSpecifier === 'string'
+    ? stdExport(exportInfoOrSpecifier, name ?? '')
+    : exportInfoOrSpecifier
+  return exportInfo
+    ? stdExportKindHasValue(exportInfo.kind)
+    : undefined
+}
+
+export function stdExportHasType(
+  exportInfoOrSpecifier: StdExport | string,
+  name?: string,
+): boolean | undefined {
+  const exportInfo = typeof exportInfoOrSpecifier === 'string'
+    ? stdExport(exportInfoOrSpecifier, name ?? '')
+    : exportInfoOrSpecifier
+  return exportInfo
+    ? stdExportKindHasType(exportInfo.kind)
+    : undefined
+}
+
+export function stdEnumMembers(
+  specifier: string,
+  name: string,
+): readonly StdEnumMember[] | undefined {
+  return stdExport(specifier, name)?.enumMembers
+}
+
+export function stdEnumMember(
+  specifier: string,
+  name: string,
+  memberName: string,
+): StdEnumMember | undefined {
+  return stdEnumMembers(specifier, name)
+    ?.find(member => member.name === memberName)
+}
+
+export function stdHasEnumMember(
+  specifier: string,
+  name: string,
+  memberName: string,
+): boolean {
+  return stdEnumMember(specifier, name, memberName) !== undefined
+}
+
+export function stdEnumMemberCompletions(
+  specifier: string,
+  name: string,
+  prefix: string,
+): StdCompletion[] | undefined {
+  const members = stdEnumMembers(specifier, name)
+  if (!members) {
+    return undefined
+  }
+  return members
+    .filter(member => member.name.startsWith(prefix))
+    .map(member => ({
+      label: member.name,
+      kind: 20,
+      detail: `enum member ${name}.${member.name}`,
+    }))
+    .sort((left, right) => compareText(left.label, right.label))
+}
+
+export function stdEnumMemberHoverMarkdown(
+  specifier: string,
+  name: string,
+  memberName: string,
+): string {
+  const member = stdEnumMember(specifier, name, memberName)
+  if (!member) {
+    return ''
+  }
+  const detail = member.kind === 'constant'
+    ? ` = ${JSON.stringify(member.value)}`
+    : member.kind === 'tagged'
+      ? `(${member.fields?.map(field => `${field.name}: ${field.typeName}`).join(', ') ?? ''})`
+      : ` = ${member.typeName ?? 'unknown'}`
+  return `standard enum member \`${name}.${member.name}${detail}\`\n\nModule: \`${specifier}\``
+}
+
+export function stdModuleCompletions(prefix: string): StdCompletion[] {
+  return STD_MODULES
+    .filter(module => module.specifier.startsWith(prefix))
+    .map(module => ({
+      label: module.specifier,
+      kind: 9,
+      detail: 'standard library module',
+    }))
+    .sort((left, right) => compareText(left.label, right.label))
+}
+
+export function stdExportCompletions(
+  specifier: string,
+  prefix: string,
+): StdCompletion[] | undefined {
+  const module = stdModule(specifier)
+  if (!module) {
+    return undefined
+  }
+  return module.exports
+    .filter(exportInfo => exportInfo.name.startsWith(prefix))
+    .map(exportInfo => ({
+      label: exportInfo.name,
+      kind: stdExportCompletionKind(exportInfo),
+      detail: stdExportDetail(specifier, exportInfo),
+    }))
+    .sort((left, right) => compareText(left.label, right.label))
+}
+
+export function stdExportHoverMarkdown(
+  specifier: string,
+  exportInfo: StdExport,
+): string {
+  const classification = stdExportClassification(exportInfo.kind)
+  const parameters = exportInfo.typeParameters
+    ? `\n\nType parameters: ${exportInfo.typeParameters[0]} required, ${exportInfo.typeParameters[1]} total`
+    : ''
+  return `standard ${classification} export \`${exportInfo.name}\`\n\nModule: \`${specifier}\`${parameters}`
+}
+
+export function stdModuleHoverMarkdown(specifier: string): string {
+  const module = stdModule(specifier)
+  if (!module) {
+    return ''
+  }
+  const exports = module.exports
+    .map(
+      exportInfo =>
+        `- \`${exportInfo.name}\` (${stdExportClassification(exportInfo.kind)})`,
+    )
+    .join('\n')
+  return `standard library module \`${specifier}\`\n\n${exports}`
+}
+
+function stdExportCompletionKind(exportInfo: StdExport): number {
+  if (exportInfo.kind === 'type') {
+    return 8
+  }
+  if (exportInfo.kind === 'value') {
+    return 6
+  }
+  return 7
+}
+
+function stdExportDetail(
+  specifier: string,
+  exportInfo: StdExport,
+): string {
+  return `${stdExportClassification(exportInfo.kind)} export from "${specifier}"`
+}
+
+function stdExportClassification(kind: StdExportKind): string {
+  return kind === 'type-and-value' ? 'type and value' : kind
+}
+
+export function stdTypeContract(
+  name: string,
+): StdTypeContract | undefined {
+  return STD_MEMBER_CONTRACTS.find(contract => contract.name === name)
+}
+
+export function stdTypeContractForExport(
+  specifier: string,
+  name: string,
+): StdTypeContract | undefined {
+  return STD_MEMBER_CONTRACTS.find(
+    contract =>
+      contract.name === name && contract.specifier === specifier,
+  )
+}
+
+export function stdContractAncestors(
+  contract: StdTypeContract,
+): StdTypeContract[] {
+  const output: StdTypeContract[] = []
+  const visit = (current: StdTypeContract): void => {
+    if (output.includes(current)) {
+      return
+    }
+    output.push(current)
+    for (const base of current.bases) {
+      const resolved = stdTypeContract(base)
+      if (resolved) {
+        visit(resolved)
+      }
+    }
+  }
+  visit(contract)
+  return output
+}
+
+export function stdContractMember(
+  contract: StdTypeContract,
+  name: string,
+  isStatic: boolean,
+): { contract: StdTypeContract, member: StdMember } | undefined {
+  for (const current of stdContractAncestors(contract)) {
+    const member = current.members.find(
+      candidate =>
+        candidate.name === name && candidate.isStatic === isStatic,
+    )
+    if (member) {
+      return { contract: current, member }
+    }
+  }
+  return undefined
+}
+
+export function stdContractMemberCompletionKind(
+  member: StdMember,
+): number {
+  if (member.kind === 'method') {
+    return 2
+  }
+  if (member.kind === 'property') {
+    return 5
+  }
+  return 4
+}
+
+export function stdContractMemberDetail(
+  contract: StdTypeContract,
+  member: StdMember,
+  isStatic: boolean,
+): string {
+  if (member.kind === 'method') {
+    return `${isStatic ? 'static ' : ''}method ${contract.name}.${member.signature}`
+  }
+  if (member.kind === 'property') {
+    return `${member.readonly ? 'readonly ' : ''}property ${contract.name}.${member.signature}`
+  }
+  return `constructor ${contract.name}.${member.signature}`
+}
+
+export function stdContractMemberCompletions(
+  contract: StdTypeContract,
+  isStatic: boolean,
+  prefix: string,
+): StdCompletion[] {
+  const completions: StdCompletion[] = []
+  const seen = new Set<string>()
+  for (const owner of stdContractAncestors(contract)) {
+    for (const member of owner.members) {
+      if (
+        member.isStatic !== isStatic
+        || member.visibility !== 'public'
+        || member.kind === 'constructor'
+        || !member.name.startsWith(prefix)
+        || seen.has(member.name)
+      ) {
+        continue
+      }
+      seen.add(member.name)
+      completions.push({
+        label: member.name,
+        kind: stdContractMemberCompletionKind(member),
+        detail: stdContractMemberDetail(owner, member, isStatic),
+      })
+    }
+  }
+  return completions.sort((left, right) =>
+    compareText(left.label, right.label),
+  )
+}
+
+export function stdContractMemberHoverMarkdown(
+  contract: StdTypeContract,
+  member: StdMember,
+  isStatic: boolean,
+): string {
+  const classification = member.kind === 'method'
+    ? `${isStatic ? 'static ' : ''}method`
+    : member.kind
+  return `standard ${classification} \`${contract.name}.${member.signature}\`\n\nModule: \`${contract.specifier}\`\n\nVisibility: \`${member.visibility}\``
+}
+
+function typeExport(
+  name: string,
+  required?: number,
+  total?: number,
+): StdExport {
+  return {
+    name,
+    kind: 'type',
+    typeParameters: typeParameters(required, total),
+  }
+}
+
+function valueExport(name: string): StdExport {
+  return { name, kind: 'value' }
+}
+
+function typeAndValue(name: string): StdExport {
+  return { name, kind: 'type-and-value' }
+}
+
+function enumExport(
+  name: string,
+  required: number,
+  total: number,
+  enumMembers: readonly StdEnumMember[],
+): StdExport {
+  return {
+    name,
+    kind: 'type-and-value',
+    typeParameters: typeParameters(required, total),
+    enumMembers,
+  }
+}
+
+function classExport(
+  name: string,
+  required?: number,
+  total?: number,
+): StdExport {
+  return {
+    name,
+    kind: 'type-and-value',
+    constructible: true,
+    typeParameters: typeParameters(required, total),
+  }
+}
+
+function typeParameters(
+  required?: number,
+  total?: number,
+): readonly [number, number] {
+  return [required ?? 0, total ?? 0]
+}
+
+function constantNumberMember(name: string, value: number): StdEnumMember {
+  return { name, kind: 'constant', value }
+}
+
+function constantStringMember(name: string, value: string): StdEnumMember {
+  return { name, kind: 'constant', value }
+}
+
+function transparentMember(
+  name: string,
+  typeName: string,
+): StdEnumMember {
+  return { name, kind: 'transparent', typeName }
+}
+
+function taggedMember(
+  name: string,
+  fields: readonly StdEnumField[],
+): StdEnumMember {
+  return { name, kind: 'tagged', fields }
+}
+
+function method(
+  name: string,
+  signature: string,
+  parameters: readonly string[],
+  returnType: string,
+): StdMember {
+  return member(name, 'method', false, signature, parameters, returnType)
+}
+
+function staticMethod(
+  name: string,
+  signature: string,
+  parameters: readonly string[],
+  returnType: string,
+): StdMember {
+  return member(name, 'method', true, signature, parameters, returnType)
+}
+
+function property(
+  name: string,
+  signature: string,
+  returnType: string,
+): StdMember {
+  return member(name, 'property', false, signature, [], returnType)
+}
+
+function readonlyProperty(
+  name: string,
+  signature: string,
+  returnType: string,
+): StdMember {
+  return {
+    ...member(name, 'property', false, signature, [], returnType),
+    readonly: true,
+  }
+}
+
+function constructorMember(
+  signature: string,
+  parameters: readonly string[],
+): StdMember {
+  return {
+    ...member('constructor', 'constructor', false, signature, parameters),
+    kind: 'constructor',
+    returnType: undefined,
+  }
+}
+
+function member(
+  name: string,
+  kind: StdMemberKind,
+  isStatic: boolean,
+  signature: string,
+  parameters: readonly string[],
+  returnType?: string,
+): StdMember {
+  return {
+    name,
+    kind,
+    isStatic,
+    visibility: 'public',
+    signature,
+    parameters,
+    returnType,
+    readonly: false,
+  }
+}
+
+function operatorContract(
+  name: string,
+  methodName: string,
+  typeParameters: readonly string[],
+): StdTypeContract {
+  return {
+    specifier: 'std',
+    name,
+    typeParameters,
+    bases: [],
+    members: [
+      method(
+        methodName,
+        `${methodName}(operand: Operand): Output`,
+        ['operand: Operand'],
+        'Output',
+      ),
+    ],
+  }
+}
+
+function unaryOperatorContract(
+  name: string,
+  methodName: string,
+  typeParameter?: string,
+): StdTypeContract {
+  return {
+    specifier: 'std',
+    name,
+    typeParameters: typeParameter ? [typeParameter] : [],
+    bases: [],
+    members: [
+      method(
+        methodName,
+        `${methodName}(): ${methodName === 'not' ? 'Boolean' : 'Output'}`,
+        [],
+        methodName === 'not' ? 'Boolean' : 'Output',
+      ),
+    ],
+  }
+}
+
+function compareText(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
+}

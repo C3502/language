@@ -896,19 +896,57 @@ impl Parser {
             }
         }
 
-        self.expect_punct(Punctuation::LeftBrace, "expected `{` before interface body")?;
+        let body_start = self
+            .expect_punct(Punctuation::LeftBrace, "expected `{` before interface body")?
+            .span
+            .start;
         let mut members = Vec::new();
+        let mut type_computation_statements = Vec::new();
+        let mut has_type_computation = false;
         while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
             if self.eat_punct(Punctuation::Semicolon) {
                 continue;
             }
-            members.push(self.parse_interface_member()?);
+            if self.looks_like_type_computation_if() {
+                has_type_computation = true;
+                type_computation_statements.push(TypeComputationStatement::If(
+                    self.parse_type_computation_if_statement()?,
+                ));
+                continue;
+            }
+            if self.check_punct(Punctuation::LeftBrace) {
+                has_type_computation = true;
+                type_computation_statements.push(TypeComputationStatement::Block(
+                    self.parse_type_computation_block()?,
+                ));
+                continue;
+            }
+
+            let member = self.parse_interface_member()?;
+            match &member.kind {
+                InterfaceMemberKind::Return(return_type) => {
+                    has_type_computation = true;
+                    type_computation_statements
+                        .push(TypeComputationStatement::Return(return_type.clone()));
+                }
+                InterfaceMemberKind::TypeAlias(type_alias) => {
+                    has_type_computation = true;
+                    type_computation_statements
+                        .push(TypeComputationStatement::TypeAlias(type_alias.clone()));
+                }
+                _ => {}
+            }
+            members.push(member);
         }
         let end = self
             .expect_punct(Punctuation::RightBrace, "expected `}` after interface body")?
             .span
             .end;
         let span = Span::new(start, end);
+        let type_computation = has_type_computation.then(|| TypeComputationBlock {
+            span: Span::new(body_start, end),
+            statements: type_computation_statements,
+        });
 
         Ok(Statement {
             span,
@@ -919,6 +957,7 @@ impl Parser {
                 type_parameters,
                 extends,
                 members,
+                type_computation,
             }),
         })
     }
@@ -1246,6 +1285,122 @@ impl Parser {
             type_parameters,
             type_node,
         })
+    }
+
+    fn parse_type_computation_if_statement(&mut self) -> ParseResult<TypeComputationIfStatement> {
+        let start = self
+            .expect_keyword(Keyword::If, "expected `if`")?
+            .span
+            .start;
+        self.expect_punct(
+            Punctuation::LeftParen,
+            "expected `(` after `if` in the type computation interface",
+        )?;
+        let condition = self.parse_type_node()?;
+        self.expect_punct(
+            Punctuation::RightParen,
+            "expected `)` after the type-level condition",
+        )?;
+        let then_branch = self.parse_type_computation_block()?;
+        let else_branch = if self.eat_keyword(Keyword::Else) {
+            if self.check_punct(Punctuation::LeftBrace) {
+                Some(Box::new(TypeComputationStatement::Block(
+                    self.parse_type_computation_block()?,
+                )))
+            } else if self.looks_like_type_computation_if() {
+                Some(Box::new(TypeComputationStatement::If(
+                    self.parse_type_computation_if_statement()?,
+                )))
+            } else {
+                return Err(self.error_current(
+                    "expected `{` or `if` after `else` in the type computation interface",
+                ));
+            }
+        } else {
+            None
+        };
+        let end = else_branch
+            .as_ref()
+            .map_or(then_branch.span.end, |branch| branch.span().end);
+        Ok(TypeComputationIfStatement {
+            span: Span::new(start, end),
+            condition,
+            then_branch,
+            else_branch,
+        })
+    }
+
+    fn parse_type_computation_block(&mut self) -> ParseResult<TypeComputationBlock> {
+        let start = self
+            .expect_punct(
+                Punctuation::LeftBrace,
+                "expected `{` in the type computation block",
+            )?
+            .span
+            .start;
+        let mut statements = Vec::new();
+
+        while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
+            if self.eat_punct(Punctuation::Semicolon) {
+                continue;
+            }
+            statements.push(self.parse_type_computation_statement()?);
+        }
+
+        let end = self
+            .expect_punct(
+                Punctuation::RightBrace,
+                "expected `}` after the type computation block",
+            )?
+            .span
+            .end;
+        Ok(TypeComputationBlock {
+            span: Span::new(start, end),
+            statements,
+        })
+    }
+
+    fn parse_type_computation_statement(&mut self) -> ParseResult<TypeComputationStatement> {
+        if matches!(
+            self.current().kind,
+            TokenKind::Keyword(Keyword::Let | Keyword::Const)
+        ) {
+            return Err(Diagnostic::error_with_code(
+                self.current().span,
+                "type-level-variable",
+                "type computation interfaces cannot declare `const` or `let`; use an immutable `type` alias",
+            ));
+        }
+        if self.looks_like_type_computation_if() {
+            return Ok(TypeComputationStatement::If(
+                self.parse_type_computation_if_statement()?,
+            ));
+        }
+        if self.check_punct(Punctuation::LeftBrace) {
+            return Ok(TypeComputationStatement::Block(
+                self.parse_type_computation_block()?,
+            ));
+        }
+        if self.check_keyword(Keyword::Return) {
+            let start = self.bump().span.start;
+            let type_node = self.parse_member_type()?;
+            self.finish_member()?;
+            let span = Span::new(start, self.previous().span.end);
+            return Ok(TypeComputationStatement::Return(TypeReturnDeclaration {
+                span,
+                type_node,
+            }));
+        }
+        if self.looks_like_type_alias_declaration() {
+            let start = self.current().span.start;
+            return Ok(TypeComputationStatement::TypeAlias(
+                self.parse_type_alias_declaration(start)?,
+            ));
+        }
+
+        Err(self.error_current(
+            "expected `type`, `return`, `if`, or a block in the type computation block",
+        ))
     }
 
     fn parse_enum_statement(&mut self) -> ParseResult<Statement> {
@@ -2182,6 +2337,16 @@ impl Parser {
         }
 
         let binding = self.parse_for_binding()?;
+        if self.check_keyword(Keyword::In) || self.check_keyword(Keyword::Of) {
+            if let ForEachBinding::Variable(variable) = &binding {
+                if variable.declarations.len() > 1 {
+                    return Err(Diagnostic::error(
+                        variable.span,
+                        "for...in and for...of declarations require exactly one binding declarator",
+                    ));
+                }
+            }
+        }
         if self.eat_keyword(Keyword::In) {
             let expression = self.parse_expression()?;
             self.expect_punct(
@@ -5529,10 +5694,20 @@ impl Parser {
             .start;
         let mut elements = Vec::new();
         let mut saw_optional = false;
+        let mut saw_rest = false;
 
         while !self.check_punct(Punctuation::RightBracket) && !self.at_eof() {
             let element_start = self.current().span.start;
             let is_rest = self.eat_punct(Punctuation::Ellipsis);
+            if is_rest && saw_rest {
+                return Err(Diagnostic::error(
+                    Span::new(element_start, self.current().span.end),
+                    "a tuple type can contain at most one rest element",
+                ));
+            }
+            if is_rest {
+                saw_rest = true;
+            }
             let named_element = matches!(
                 self.current().kind,
                 TokenKind::Identifier | TokenKind::Keyword(_)
@@ -5596,6 +5771,12 @@ impl Parser {
             elements.push(element);
             if !self.eat_punct(Punctuation::Comma) {
                 break;
+            }
+            if saw_rest && !self.check_punct(Punctuation::RightBracket) {
+                return Err(Diagnostic::error(
+                    self.current().span,
+                    "a tuple rest element must be the final element",
+                ));
             }
         }
 
@@ -5742,6 +5923,62 @@ impl Parser {
             }
             _ => true,
         }
+    }
+
+    fn looks_like_type_computation_if(&self) -> bool {
+        if !self.check_keyword(Keyword::If)
+            || self.peek(1).kind != TokenKind::Punctuation(Punctuation::LeftParen)
+        {
+            return false;
+        }
+
+        let mut index = self.index + 1;
+        let mut paren_depth = 0usize;
+        let mut brace_depth = 0usize;
+        let mut bracket_depth = 0usize;
+        let mut has_comparison = false;
+        loop {
+            match self.token_at(index).kind {
+                TokenKind::Punctuation(Punctuation::LeftParen) => {
+                    paren_depth += 1;
+                }
+                TokenKind::Punctuation(Punctuation::RightParen) => {
+                    paren_depth = paren_depth.saturating_sub(1);
+                    if paren_depth == 0 {
+                        break;
+                    }
+                }
+                TokenKind::Punctuation(Punctuation::LeftBrace) => {
+                    brace_depth += 1;
+                }
+                TokenKind::Punctuation(Punctuation::RightBrace) => {
+                    brace_depth = brace_depth.saturating_sub(1);
+                }
+                TokenKind::Punctuation(Punctuation::LeftBracket) => {
+                    bracket_depth += 1;
+                }
+                TokenKind::Punctuation(Punctuation::RightBracket) => {
+                    bracket_depth = bracket_depth.saturating_sub(1);
+                }
+                TokenKind::Keyword(Keyword::InstanceOf)
+                | TokenKind::Punctuation(Punctuation::Equal)
+                    if brace_depth == 0 && bracket_depth == 0 =>
+                {
+                    has_comparison = true;
+                }
+                TokenKind::Punctuation(Punctuation::Colon | Punctuation::Assign)
+                    if paren_depth == 1 && brace_depth == 0 && bracket_depth == 0 =>
+                {
+                    return false;
+                }
+                TokenKind::Eof => return false,
+                _ => {}
+            }
+            index += 1;
+        }
+
+        has_comparison
+            && self.token_at(index + 1).kind == TokenKind::Punctuation(Punctuation::LeftBrace)
     }
 
     fn looks_like_interface_member_signature_at(&self, start: usize) -> bool {
@@ -6585,105 +6822,11 @@ fn is_contextual_identifier_keyword(keyword: Keyword) -> bool {
 }
 
 fn is_forbidden_binding_keyword(keyword: Keyword) -> bool {
-    matches!(
-        keyword,
-        Keyword::Await
-            | Keyword::Break
-            | Keyword::Case
-            | Keyword::Catch
-            | Keyword::Class
-            | Keyword::Const
-            | Keyword::Continue
-            | Keyword::Debugger
-            | Keyword::Default
-            | Keyword::Delete
-            | Keyword::Do
-            | Keyword::Else
-            | Keyword::Enum
-            | Keyword::Export
-            | Keyword::Extends
-            | Keyword::False
-            | Keyword::Finally
-            | Keyword::For
-            | Keyword::Function
-            | Keyword::If
-            | Keyword::Implements
-            | Keyword::Import
-            | Keyword::In
-            | Keyword::InstanceOf
-            | Keyword::Interface
-            | Keyword::Let
-            | Keyword::New
-            | Keyword::Null
-            | Keyword::Private
-            | Keyword::Protected
-            | Keyword::Public
-            | Keyword::Return
-            | Keyword::Static
-            | Keyword::Super
-            | Keyword::Switch
-            | Keyword::This
-            | Keyword::Throw
-            | Keyword::True
-            | Keyword::Try
-            | Keyword::Typeof
-            | Keyword::Var
-            | Keyword::Void
-            | Keyword::While
-            | Keyword::With
-            | Keyword::Yield
-    )
+    keyword.is_reserved_word()
 }
 
 fn is_forbidden_binding_name(name: &str) -> bool {
-    matches!(
-        name,
-        "await"
-            | "break"
-            | "case"
-            | "catch"
-            | "class"
-            | "const"
-            | "continue"
-            | "debugger"
-            | "default"
-            | "delete"
-            | "do"
-            | "else"
-            | "enum"
-            | "export"
-            | "extends"
-            | "false"
-            | "finally"
-            | "for"
-            | "function"
-            | "if"
-            | "implements"
-            | "import"
-            | "in"
-            | "instanceof"
-            | "interface"
-            | "let"
-            | "new"
-            | "null"
-            | "private"
-            | "protected"
-            | "public"
-            | "return"
-            | "static"
-            | "super"
-            | "switch"
-            | "this"
-            | "throw"
-            | "true"
-            | "try"
-            | "typeof"
-            | "var"
-            | "void"
-            | "while"
-            | "with"
-            | "yield"
-    )
+    lexer::is_reserved_word(name)
 }
 
 fn variable_kind(kind: &TokenKind) -> VariableKind {
@@ -6787,6 +6930,32 @@ fn find_template_expression_end(source: &str, start: usize) -> Option<usize> {
             }
             b'`' => {
                 index = skip_template_quoted(source, index, b'`')?;
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'/') => {
+                index += 2;
+                while index < bytes.len() {
+                    if bytes[index] == b'\n'
+                        || bytes[index] == b'\r'
+                        || bytes[index..].starts_with(&[0xE2, 0x80, 0xA8])
+                        || bytes[index..].starts_with(&[0xE2, 0x80, 0xA9])
+                    {
+                        break;
+                    }
+                    index += 1;
+                }
+            }
+            b'/' if bytes.get(index + 1) == Some(&b'*') => {
+                index += 2;
+                loop {
+                    if index + 1 >= bytes.len() {
+                        return None;
+                    }
+                    if bytes[index] == b'*' && bytes[index + 1] == b'/' {
+                        index += 2;
+                        break;
+                    }
+                    index += 1;
+                }
             }
             b'{' => {
                 depth += 1;

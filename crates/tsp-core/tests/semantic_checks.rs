@@ -28,6 +28,8 @@ fn assert_resolve_code(source: &str, expected: &str) {
 fn checks_explicit_return_paths() {
     resolve_ok(
         r#"
+import { Promise } from "std/async"
+
 function choose(flag: Boolean): Number {
   if (flag) {
     return 1
@@ -57,7 +59,7 @@ function guarded(value: Number): Number {
         "missing-return",
     );
     assert_resolve_code(
-        "async function missing(): Promise<Number> {\n  await Promise.resolve(1)\n}",
+        "import { Promise } from \"std/async\"\nasync function missing(): Promise<Number> {\n  await Promise.resolve(1)\n}",
         "missing-return",
     );
     assert_resolve_code("const missing = (): Number => {\n  1;\n}", "missing-return");

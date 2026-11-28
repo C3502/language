@@ -5,12 +5,56 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import url from 'node:url'
+import {
+  semanticTokens as nativeSemanticTokens,
+  semanticTokenTypes as nativeSemanticTokenTypes,
+} from 'tsp-native'
 import { describe, expect, it } from 'vite-plus/test'
+import {
+  stdContractMember,
+  stdEnumMember,
+  stdEnumMembers,
+  stdExport,
+  stdExportHasType,
+  stdExportHasValue,
+  stdHasEnumMember,
+  stdModule,
+  stdTypeContract,
+} from '../src/stdlib'
 
 const SERVER_PATH = path.resolve(__dirname, '../dist/bin.cjs')
 const URI = 'file:///language-server-test.tsp'
 
 describe('tsp language server', () => {
+  it('advertises spec-aligned Promise static signatures', () => {
+    const promise = stdTypeContract('Promise')
+    expect(promise).toBeDefined()
+    if (!promise) {
+      throw new Error('missing Promise contract')
+    }
+    const methods = promise.members.filter(member => member.isStatic)
+    const byName = (name: string) =>
+      stdContractMember(promise, name, true)?.member
+
+    for (const method of methods) {
+      expect(method.signature).not.toContain(' | ')
+      expect(method.signature).toContain('E extends Error = never')
+    }
+
+    const resolve = byName('resolve')
+    expect(resolve?.signature).toContain('value: Awaitable<T, E>')
+    expect(resolve?.signature).not.toContain('T |')
+
+    const reject = byName('reject')
+    expect(reject?.signature).toContain('E extends Error = never')
+    expect(reject?.signature).not.toContain('unknown')
+
+    const allSettled = byName('allSettled')
+    expect(allSettled?.signature).toContain('PromiseSettledResult<T, E>')
+    expect(allSettled?.signature).not.toContain('Awaitable<T, E>')
+    expect(allSettled?.returnType).toContain(', never>')
+  })
+
   it('serves diagnostics and queries over stdio', async () => {
     const output = await runSession([
       request(1, 'initialize', {
@@ -119,6 +163,154 @@ describe('tsp language server', () => {
     expect(diagnostics?.params?.diagnostics?.[0]?.data?.phase).toBe(
       'parse',
     )
+  }, 15_000)
+
+  it('does not serve stale symbols after a parse failure', async () => {
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text: 'const value = 1;\n',
+        },
+      }),
+      notification('textDocument/didChange', {
+        textDocument: {
+          uri: URI,
+          version: 2,
+        },
+        contentChanges: [
+          {
+            text: 'const value = "',
+          },
+        ],
+      }),
+      request(2, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: { line: 0, character: 7 },
+      }),
+      request(3, 'textDocument/definition', {
+        textDocument: { uri: URI },
+        position: { line: 0, character: 7 },
+      }),
+      request(4, 'textDocument/documentSymbol', {
+        textDocument: { uri: URI },
+      }),
+      request(5, 'textDocument/rename', {
+        textDocument: { uri: URI },
+        position: { line: 0, character: 7 },
+        newName: 'renamed',
+      }),
+      request(6, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    expect(output.find(message => message.id === 2)?.result).toBeNull()
+    expect(output.find(message => message.id === 3)?.result).toBeNull()
+    expect(output.find(message => message.id === 4)?.result).toEqual([])
+    expect(output.find(message => message.id === 5)?.result).toBeNull()
+  }, 15_000)
+
+  it('clears every symbol query after recoverable parse failures', async () => {
+    const validText = [
+      'const marker = 1;',
+      'class Box {',
+      '  value: Number = marker;',
+      '}',
+      '',
+    ].join('\n')
+    const failures = [
+      'const marker = 1;\nclass Broken {\n',
+      'const marker = 1;\nconst tuple = (\n',
+      'const marker = 1;\nconst list = [\n',
+      'const marker = 1;\nconst text = `\n',
+    ]
+    const position = positionOf(validText, 'marker')
+    const requestGroups: number[][] = []
+    const messages: JsonRpcMessage[] = [
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text: validText,
+        },
+      }),
+    ]
+
+    for (const [index, failure] of failures.entries()) {
+      const firstId = 10 + index * 10
+      const ids = Array.from(
+        { length: 7 },
+        (_, offset) => firstId + offset,
+      )
+      requestGroups.push(ids)
+      messages.push(
+        notification('textDocument/didChange', {
+          textDocument: {
+            uri: URI,
+            version: index + 2,
+          },
+          contentChanges: [{ text: failure }],
+        }),
+        request(ids[0]!, 'textDocument/hover', {
+          textDocument: { uri: URI },
+          position,
+        }),
+        request(ids[1]!, 'textDocument/definition', {
+          textDocument: { uri: URI },
+          position,
+        }),
+        request(ids[2]!, 'textDocument/references', {
+          textDocument: { uri: URI },
+          position,
+          context: { includeDeclaration: true },
+        }),
+        request(ids[3]!, 'textDocument/documentHighlight', {
+          textDocument: { uri: URI },
+          position,
+        }),
+        request(ids[4]!, 'textDocument/documentSymbol', {
+          textDocument: { uri: URI },
+        }),
+        request(ids[5]!, 'textDocument/rename', {
+          textDocument: { uri: URI },
+          position,
+          newName: 'renamed',
+        }),
+        request(ids[6]!, 'workspace/symbol', {
+          query: '',
+        }),
+      )
+    }
+
+    messages.push(request(999, 'shutdown'), notification('exit', {}))
+    const output = await runSession(messages)
+
+    for (const [firstId, ...remaining] of requestGroups) {
+      expect(output.find(message => message.id === firstId)?.result).toBeNull()
+      expect(output.find(message => message.id === remaining[0])?.result).toBeNull()
+      expect(output.find(message => message.id === remaining[1])?.result).toBeNull()
+      expect(output.find(message => message.id === remaining[2])?.result).toBeNull()
+      expect(output.find(message => message.id === remaining[3])?.result).toEqual([])
+      expect(output.find(message => message.id === remaining[4])?.result).toBeNull()
+      expect(output.find(message => message.id === remaining[5])?.result).toEqual([])
+    }
   }, 15_000)
 
   it('keeps analysis available for validation errors', async () => {
@@ -241,6 +433,88 @@ describe('tsp language server', () => {
     expect(symbols?.result?.[0]?.kind).toBe(11)
   }, 15_000)
 
+  it('serves type definitions for values, members, parameters, and annotations', async () => {
+    const text = [
+      'interface Named { name: String; }',
+      'class Model { value: Number = 1; }',
+      'enum Mode { On, Off }',
+      'type Alias = Number;',
+      'class Holder {',
+      '  field: Model = new Model();',
+      '  method(value: Named, alias: Alias, mode: Mode): void {',
+      '    const copy = value;',
+      '  }',
+      '}',
+      'const item: Model = new Model();',
+      'const plain = 1;',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/typeDefinition', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'item'),
+      }),
+      request(3, 'textDocument/typeDefinition', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'field'),
+      }),
+      request(4, 'textDocument/typeDefinition', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'value', 1),
+      }),
+      request(5, 'textDocument/typeDefinition', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'Alias', 1),
+      }),
+      request(6, 'textDocument/typeDefinition', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'Mode', 1),
+      }),
+      request(7, 'textDocument/typeDefinition', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'plain'),
+      }),
+      request(8, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const initialize = output.find(message => message.id === 1)
+    expect(
+      initialize?.result?.capabilities?.typeDefinitionProvider,
+    ).toBe(true)
+    expect(
+      output.find(message => message.id === 2)?.result?.range?.start,
+    ).toEqual({ line: 1, character: 6 })
+    expect(
+      output.find(message => message.id === 3)?.result?.range?.start,
+    ).toEqual({ line: 1, character: 6 })
+    expect(
+      output.find(message => message.id === 4)?.result?.range?.start,
+    ).toEqual({ line: 0, character: 10 })
+    expect(
+      output.find(message => message.id === 5)?.result?.range?.start,
+    ).toEqual({ line: 3, character: 5 })
+    expect(
+      output.find(message => message.id === 6)?.result?.range?.start,
+    ).toEqual({ line: 2, character: 5 })
+    expect(output.find(message => message.id === 7)?.result).toBeNull()
+  }, 15_000)
+
   it('resolves definitions across imported files', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-'))
     const modelsPath = path.join(directory, 'models.tsp')
@@ -338,6 +612,400 @@ describe('tsp language server', () => {
 
       const hover = output.find(message => message.id === 3)
       expect(hover?.result?.contents?.value).toContain('type alias `Value`')
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('completes and navigates imported type members across files', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-members-'))
+    const modelsPath = path.join(directory, 'models.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const consumerPath = path.join(directory, 'consumer.tsp')
+    const modelsUri = url.pathToFileURL(modelsPath).href
+    const mainUri = url.pathToFileURL(mainPath).href
+    const consumerUri = url.pathToFileURL(consumerPath).href
+    const modelsText = [
+      'export interface Entity {',
+      '  readonly id: Number;',
+      '  describe(prefix: String): String;',
+      '}',
+      'export interface Named extends Entity {',
+      '  name: String;',
+      '  rename(next: String): void;',
+      '}',
+      'export class User implements Named {',
+      '  id: Number = 0;',
+      '  constructor(id: Number) { this.id = id; }',
+      '  name: String = "Zero";',
+      '  describe(prefix: String): String { return prefix; }',
+      '  rename(next: String): void { this.name = next; }',
+      '  static create(id: Number): User { return new User(id); }',
+      '}',
+      'export enum Role { Admin, Member }',
+      'export namespace Space {',
+      '  export class Widget {',
+      '    title: String = "widget";',
+      '    static build(title: String): Widget { return new Widget(); }',
+      '  }',
+      '  export function open(id: Number): Boolean { return id > 0; }',
+      '}',
+      '',
+    ].join('\n')
+    const mainText = [
+      'import { Role, User, User as Person } from "./models";',
+      'import type { Named } from "./models";',
+      'import * as Models from "./models";',
+      '',
+      'const person = new Person(1);',
+      'const created = Person.create(3);',
+      'const named: Named = person;',
+      'const namedDescription = named.describe("named");',
+      'const displayName = person.name;',
+      'const role = Role.Admin;',
+      'const widget = Models.Space.Widget.build("main");',
+      '',
+    ].join('\n')
+    const consumerText = [
+      'import { User as LocalUser } from "./models";',
+      'const second = new LocalUser(2);',
+      'const secondName = second.name;',
+      '',
+    ].join('\n')
+    fs.writeFileSync(modelsPath, modelsText)
+    fs.writeFileSync(mainPath, mainText)
+    fs.writeFileSync(consumerPath, consumerText)
+    const personFieldPosition = positionOf(mainText, 'person.name')
+    const personField = {
+      line: personFieldPosition.line,
+      character: personFieldPosition.character + 'person.'.length,
+    }
+    const classPosition = positionOf(modelsText, 'class User')
+    const classMemberPosition = {
+      line: classPosition.line,
+      character: classPosition.character + 'class '.length,
+    }
+    const fieldPosition = positionOf(modelsText, 'name: String = "Zero"')
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([
+          [modelsUri, modelsText],
+          [mainUri, mainText],
+          [consumerUri, consumerText],
+        ]),
+        request(2, 'textDocument/completion', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'person.'),
+        }),
+        request(3, 'textDocument/completion', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'named.'),
+        }),
+        request(4, 'textDocument/completion', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'Person.'),
+        }),
+        request(5, 'textDocument/completion', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'Role.'),
+        }),
+        request(6, 'textDocument/completion', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'Models.'),
+        }),
+        request(7, 'textDocument/completion', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'Models.Space.'),
+        }),
+        request(8, 'textDocument/completion', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'Models.Space.Widget.'),
+        }),
+        request(9, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'new '),
+        }),
+        request(10, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: personField,
+        }),
+        request(11, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'build'),
+        }),
+        request(12, 'textDocument/definition', {
+          textDocument: { uri: consumerUri },
+          position: afterText(consumerText, 'new '),
+        }),
+        request(13, 'textDocument/references', {
+          textDocument: { uri: mainUri },
+          position: personField,
+          context: { includeDeclaration: true },
+        }),
+        request(14, 'textDocument/references', {
+          textDocument: { uri: modelsUri },
+          position: classMemberPosition,
+          context: { includeDeclaration: true },
+        }),
+        request(15, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const personMembers = completionItems(output, 2)
+        .map(item => item.label)
+      expect(personMembers).toEqual(expect.arrayContaining([
+        'id',
+        'name',
+        'describe',
+        'rename',
+      ]))
+      expect(personMembers).not.toContain('create')
+
+      const namedMembers = completionItems(output, 3)
+        .map(item => item.label)
+      expect(namedMembers).toEqual(expect.arrayContaining([
+        'id',
+        'describe',
+        'name',
+        'rename',
+      ]))
+
+      const staticMembers = completionItems(output, 4)
+        .map(item => item.label)
+      expect(staticMembers).toContain('create')
+      expect(staticMembers).not.toContain('name')
+      expect(staticMembers).not.toContain('id')
+
+      expect(
+        completionItems(output, 5).map(item => item.label),
+      ).toEqual(expect.arrayContaining(['Admin', 'Member']))
+
+      const moduleMembers = completionItems(output, 6)
+        .map(item => item.label)
+      expect(moduleMembers).toEqual(expect.arrayContaining([
+        'Entity',
+        'Named',
+        'User',
+        'Role',
+        'Space',
+      ]))
+
+      expect(
+        completionItems(output, 7).map(item => item.label),
+      ).toEqual(expect.arrayContaining(['Widget', 'open']))
+
+      const widgetStatics = completionItems(output, 8)
+        .map(item => item.label)
+      expect(widgetStatics).toContain('build')
+      expect(widgetStatics).not.toContain('title')
+
+      expect(output.find(message => message.id === 9)?.result).toEqual({
+        uri: modelsUri,
+        range: {
+          start: classMemberPosition,
+          end: {
+            line: classMemberPosition.line,
+            character: classMemberPosition.character + 'User'.length,
+          },
+        },
+      })
+      expect(output.find(message => message.id === 10)?.result).toEqual({
+        uri: modelsUri,
+        range: {
+          start: fieldPosition,
+          end: {
+            line: fieldPosition.line,
+            character: fieldPosition.character + 'name'.length,
+          },
+        },
+      })
+      expect(output.find(message => message.id === 11)?.result).toEqual({
+        uri: modelsUri,
+        range: rangeOf(modelsText, 'build'),
+      })
+      expect(output.find(message => message.id === 12)?.result).toEqual({
+        uri: modelsUri,
+        range: {
+          start: classMemberPosition,
+          end: {
+            line: classMemberPosition.line,
+            character: classMemberPosition.character + 'User'.length,
+          },
+        },
+      })
+
+      const fieldReferences = referencesResult(output, 13)
+      expect(fieldReferences).toEqual(expect.arrayContaining([
+        {
+          uri: modelsUri,
+          range: {
+            start: fieldPosition,
+            end: {
+              line: fieldPosition.line,
+              character: fieldPosition.character + 'name'.length,
+            },
+          },
+        },
+        {
+          uri: mainUri,
+          range: {
+            start: personField,
+            end: {
+              line: personField.line,
+              character: personField.character + 'name'.length,
+            },
+          },
+        },
+        {
+          uri: consumerUri,
+          range: rangeOf(consumerText, 'name'),
+        },
+      ]))
+
+      const typeReferences = referencesResult(output, 14)
+      expect(typeReferences).toEqual(expect.arrayContaining([
+        {
+          uri: modelsUri,
+          range: {
+            start: classMemberPosition,
+            end: {
+              line: classMemberPosition.line,
+              character: classMemberPosition.character + 'User'.length,
+            },
+          },
+        },
+        {
+          uri: mainUri,
+          range: rangeOf(mainText, 'User'),
+        },
+        {
+          uri: mainUri,
+          range: rangeOf(mainText, 'User', 1),
+        },
+        {
+          uri: mainUri,
+          range: rangeOf(mainText, 'Person'),
+        },
+        {
+          uri: consumerUri,
+          range: rangeOf(consumerText, 'User'),
+        },
+        {
+          uri: consumerUri,
+          range: rangeOf(consumerText, 'LocalUser'),
+        },
+      ]))
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('provides signature help for imported functions, constructors, and methods', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-signature-'))
+    const modelsPath = path.join(directory, 'models.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const mainUri = url.pathToFileURL(mainPath).href
+    const modelsText = [
+      'export function format(value: String): String { return value }',
+      'export function format(value: String, width: Number): String { return value }',
+      'export class User {',
+      '  constructor(public id: Number) {}',
+      '  rename(next: String, enabled?: Boolean): void {}',
+      '  static create(id: Number): User { return new User(id); }',
+      '}',
+      'export namespace Tools {',
+      '  export function parse(text: String, strict: Boolean): Number { return 1; }',
+      '}',
+      '',
+    ].join('\n')
+    const mainText = [
+      'import { Tools, User, format } from "./models";',
+      '',
+      'format("x", 10);',
+      'const user = new User(1);',
+      'user.rename("next", true);',
+      'User.create(2);',
+      'Tools.parse("text", true);',
+      '',
+    ].join('\n')
+    fs.writeFileSync(modelsPath, modelsText)
+    fs.writeFileSync(mainPath, mainText)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([[mainUri, mainText]]),
+        request(2, 'textDocument/signatureHelp', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'format("x", '),
+        }),
+        request(3, 'textDocument/signatureHelp', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'new User('),
+        }),
+        request(4, 'textDocument/signatureHelp', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'user.rename("next", '),
+        }),
+        request(5, 'textDocument/signatureHelp', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'User.create('),
+        }),
+        request(6, 'textDocument/signatureHelp', {
+          textDocument: { uri: mainUri },
+          position: afterText(mainText, 'Tools.parse("text", '),
+        }),
+        request(7, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const overloads = output.find(message => message.id === 2)?.result
+      expect(overloads?.signatures).toHaveLength(2)
+      expect(overloads?.activeSignature).toBe(1)
+      expect(overloads?.activeParameter).toBe(1)
+      expect(overloads?.signatures?.[1]?.label).toContain(
+        'format(value: String, width: Number)',
+      )
+
+      const constructor = output.find(message => message.id === 3)?.result
+      expect(constructor?.activeParameter).toBe(0)
+      expect(constructor?.signatures?.[0]?.label).toContain(
+        'new User(public id: Number)',
+      )
+
+      const method = output.find(message => message.id === 4)?.result
+      expect(method?.activeParameter).toBe(1)
+      expect(method?.signatures?.[0]?.label).toContain(
+        'rename(next: String, enabled?: Boolean)',
+      )
+
+      const staticMethod = output.find(message => message.id === 5)?.result
+      expect(staticMethod?.activeParameter).toBe(0)
+      expect(staticMethod?.signatures?.[0]?.label).toContain(
+        'static create(id: Number)',
+      )
+
+      const namespaceFunction = output.find(message => message.id === 6)?.result
+      expect(namespaceFunction?.activeParameter).toBe(1)
+      expect(namespaceFunction?.signatures?.[0]?.label).toContain(
+        'parse(text: String, strict: Boolean)',
+      )
     }
     finally {
       fs.rmSync(directory, { recursive: true, force: true })
@@ -501,6 +1169,892 @@ describe('tsp language server', () => {
       const resolved = output.find(message => message.id === 4)
       expect(resolved?.result?.uri).toBe(firstUri)
       expect(resolved?.result?.range?.start?.line).toBe(0)
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('finds references across every relative import form', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-refs-'))
+    const basePath = path.join(directory, 'base.tsp')
+    const barrelPath = path.join(directory, 'barrel.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const consumerPath = path.join(directory, 'consumer.tsp')
+    const baseUri = url.pathToFileURL(basePath).href
+    const barrelUri = url.pathToFileURL(barrelPath).href
+    const mainUri = url.pathToFileURL(mainPath).href
+    const consumerUri = url.pathToFileURL(consumerPath).href
+    const baseText = [
+      'const banner = "😀"; export const answer = 42;',
+      'export default function create(): Number { return answer; }',
+      '',
+    ].join('\n')
+    const barrelText = [
+      'export { answer as renamed } from "./base";',
+      'export { default as make } from "./base";',
+      '',
+    ].join('\n')
+    const mainText = [
+      'import { answer } from "./base";',
+      'import make from "./base";',
+      'import { renamed } from "./barrel";',
+      'import * as models from "./barrel";',
+      'const values = [answer, make, renamed, models.renamed];',
+      '',
+    ].join('\n')
+    const consumerText = [
+      'import { answer as local } from "./base";',
+      'const second = local;',
+      '',
+    ].join('\n')
+    fs.writeFileSync(basePath, baseText)
+    fs.writeFileSync(barrelPath, barrelText)
+    fs.writeFileSync(mainPath, mainText)
+    fs.writeFileSync(consumerPath, consumerText)
+    const memberStart = positionOf(mainText, 'models.renamed')
+    const memberPosition = {
+      line: memberStart.line,
+      character: memberStart.character + 'models.'.length,
+    }
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([
+          [mainUri, mainText],
+          [consumerUri, consumerText],
+        ]),
+        request(2, 'textDocument/references', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'answer'),
+          context: { includeDeclaration: true },
+        }),
+        request(3, 'textDocument/references', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'make'),
+          context: { includeDeclaration: true },
+        }),
+        request(4, 'textDocument/references', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'renamed'),
+          context: { includeDeclaration: true },
+        }),
+        request(5, 'textDocument/references', {
+          textDocument: { uri: mainUri },
+          position: memberPosition,
+          context: { includeDeclaration: true },
+        }),
+        request(6, 'textDocument/references', {
+          textDocument: { uri: consumerUri },
+          position: positionOf(consumerText, 'local', 1),
+          context: { includeDeclaration: true },
+        }),
+        request(7, 'textDocument/references', {
+          textDocument: { uri: mainUri },
+          position: memberPosition,
+          context: { includeDeclaration: false },
+        }),
+        request(8, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const named = referencesResult(output, 2)
+      expect(named).toHaveLength(12)
+      expect(named).toContainEqual({
+        uri: baseUri,
+        range: rangeOf(baseText, 'answer'),
+      })
+      expect(named).toContainEqual({
+        uri: barrelUri,
+        range: rangeOf(barrelText, 'answer'),
+      })
+      expect(named).toContainEqual({
+        uri: barrelUri,
+        range: rangeOf(barrelText, 'renamed'),
+      })
+      expect(named).toContainEqual({
+        uri: mainUri,
+        range: rangeOf(mainText, 'answer'),
+      })
+      expect(named).toContainEqual({
+        uri: mainUri,
+        range: rangeOf(mainText, 'renamed'),
+      })
+      expect(named).toContainEqual({
+        uri: consumerUri,
+        range: rangeOf(consumerText, 'local', 1),
+      })
+
+      const defaultImport = referencesResult(output, 3)
+      expect(defaultImport).toHaveLength(5)
+      expect(defaultImport).toContainEqual({
+        uri: baseUri,
+        range: rangeOf(baseText, 'create'),
+      })
+      expect(defaultImport).toContainEqual({
+        uri: barrelUri,
+        range: rangeOf(barrelText, 'default'),
+      })
+      expect(defaultImport).toContainEqual({
+        uri: barrelUri,
+        range: rangeOf(barrelText, 'make'),
+      })
+      expect(defaultImport).toContainEqual({
+        uri: mainUri,
+        range: rangeOf(mainText, 'make'),
+      })
+      expect(defaultImport).toContainEqual({
+        uri: mainUri,
+        range: rangeOf(mainText, 'make', 1),
+      })
+
+      expect(referencesResult(output, 4)).toEqual(named)
+
+      const namespaceMember = referencesResult(output, 5)
+      expect(namespaceMember).toEqual(named)
+      expect(namespaceMember).toContainEqual({
+        uri: mainUri,
+        range: {
+          start: memberPosition,
+          end: {
+            line: memberPosition.line,
+            character: memberPosition.character + 'renamed'.length,
+          },
+        },
+      })
+
+      expect(referencesResult(output, 6)).toEqual(named)
+      expect(referencesResult(output, 7)).toEqual(
+        named.filter(
+          location =>
+            location.uri !== baseUri
+            || location.range.start.character
+            !== positionOf(baseText, 'answer').character
+            || location.range.start.line !== 0,
+        ),
+      )
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('renames source exports, aliases, and re-exports across files', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-rename-'))
+    const basePath = path.join(directory, 'base.tsp')
+    const barrelPath = path.join(directory, 'barrel.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const consumerPath = path.join(directory, 'consumer.tsp')
+    const baseUri = url.pathToFileURL(basePath).href
+    const barrelUri = url.pathToFileURL(barrelPath).href
+    const mainUri = url.pathToFileURL(mainPath).href
+    const consumerUri = url.pathToFileURL(consumerPath).href
+    const baseText = [
+      'const banner = "😀"; export const answer = 42;',
+      'export default function create(): Number { return answer; }',
+      '',
+    ].join('\n')
+    const barrelText = [
+      'export { answer as renamed } from "./base";',
+      'export { default as make } from "./base";',
+      '',
+    ].join('\n')
+    const mainText = [
+      'import { answer } from "./base";',
+      'import make from "./base";',
+      'import { renamed } from "./barrel";',
+      'import * as models from "./barrel";',
+      'const values = [answer, make, renamed, models.renamed];',
+      '',
+    ].join('\n')
+    const consumerText = [
+      'import { answer as local } from "./base";',
+      'const second = local;',
+      '',
+    ].join('\n')
+    fs.writeFileSync(basePath, baseText)
+    fs.writeFileSync(barrelPath, barrelText)
+    fs.writeFileSync(mainPath, mainText)
+    fs.writeFileSync(consumerPath, consumerText)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([
+          [baseUri, baseText],
+          [barrelUri, barrelText],
+          [mainUri, mainText],
+          [consumerUri, consumerText],
+        ]),
+        request(2, 'textDocument/rename', {
+          textDocument: { uri: baseUri },
+          position: positionOf(baseText, 'answer'),
+          newName: 'total',
+        }),
+        request(3, 'textDocument/rename', {
+          textDocument: { uri: baseUri },
+          position: positionOf(baseText, 'answer'),
+          newName: 'create',
+        }),
+        request(4, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const rename = output.find(message => message.id === 2)
+      const changes = rename?.result?.changes
+      expect(Object.keys(changes).sort()).toEqual(
+        [baseUri, barrelUri, mainUri, consumerUri].sort(),
+      )
+      expect(changes[baseUri]).toHaveLength(2)
+      expect(changes[baseUri]?.[0]?.range).toEqual(
+        rangeOf(baseText, 'answer'),
+      )
+      expect(
+        changes[baseUri]?.every(
+          (edit: { newText: string }) => edit.newText === 'total',
+        ),
+      ).toBe(true)
+      expect(changes[barrelUri]).toHaveLength(2)
+      expect(changes[barrelUri]?.[0]?.range).toEqual(
+        rangeOf(barrelText, 'answer'),
+      )
+      expect(changes[barrelUri]?.[1]?.range).toEqual(
+        rangeOf(barrelText, 'renamed'),
+      )
+      expect(changes[mainUri]).toHaveLength(5)
+      expect(changes[consumerUri]).toHaveLength(3)
+      expect(
+        changes[consumerUri]?.map((edit: { range: unknown }) => edit.range),
+      ).toEqual([
+        rangeOf(consumerText, 'answer'),
+        rangeOf(consumerText, 'local'),
+        rangeOf(consumerText, 'local', 1),
+      ])
+
+      const conflict = output.find(message => message.id === 3)
+      expect(conflict?.result).toBeUndefined()
+      expect(conflict?.error?.message).toContain('conflicts')
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('renames namespace members and keeps imported aliases file-scoped', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-ns-rename-'))
+    const basePath = path.join(directory, 'base.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const otherPath = path.join(directory, 'other.tsp')
+    const baseUri = url.pathToFileURL(basePath).href
+    const mainUri = url.pathToFileURL(mainPath).href
+    const otherUri = url.pathToFileURL(otherPath).href
+    const baseText = [
+      'export const answer = 42;',
+      'export default function create(): Number { return 1; }',
+      '',
+    ].join('\n')
+    const mainText = [
+      'import * as models from "./base";',
+      'import make from "./base";',
+      'const first = models.answer;',
+      'const made = make;',
+      '',
+    ].join('\n')
+    const otherText = [
+      'import { answer as local } from "./base";',
+      'const second = local;',
+      '',
+    ].join('\n')
+    fs.writeFileSync(basePath, baseText)
+    fs.writeFileSync(mainPath, mainText)
+    fs.writeFileSync(otherPath, otherText)
+    const memberStart = positionOf(mainText, 'models.answer')
+    const memberPosition = {
+      line: memberStart.line,
+      character: memberStart.character + 'models.'.length,
+    }
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([
+          [baseUri, baseText],
+          [mainUri, mainText],
+          [otherUri, otherText],
+        ]),
+        request(2, 'textDocument/rename', {
+          textDocument: { uri: mainUri },
+          position: memberPosition,
+          newName: 'amount',
+        }),
+        request(3, 'textDocument/rename', {
+          textDocument: { uri: otherUri },
+          position: positionOf(otherText, 'local', 1),
+          newName: 'renamedLocal',
+        }),
+        request(4, 'textDocument/prepareRename', {
+          textDocument: { uri: mainUri },
+          position: memberPosition,
+        }),
+        request(5, 'textDocument/rename', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'make', 1),
+          newName: 'createLocal',
+        }),
+        request(6, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const memberRename = output.find(message => message.id === 2)
+      expect(memberRename?.result?.changes).toEqual({
+        [baseUri]: [
+          {
+            range: rangeOf(baseText, 'answer'),
+            newText: 'amount',
+          },
+        ],
+        [mainUri]: [
+          {
+            range: {
+              start: memberPosition,
+              end: {
+                line: memberPosition.line,
+                character: memberPosition.character + 'answer'.length,
+              },
+            },
+            newText: 'amount',
+          },
+        ],
+        [otherUri]: [
+          {
+            range: rangeOf(otherText, 'answer'),
+            newText: 'amount',
+          },
+          {
+            range: rangeOf(otherText, 'local'),
+            newText: 'amount',
+          },
+          {
+            range: rangeOf(otherText, 'local', 1),
+            newText: 'amount',
+          },
+        ],
+      })
+
+      const aliasRename = output.find(message => message.id === 3)
+      expect(aliasRename?.result?.changes).toEqual({
+        [otherUri]: [
+          {
+            range: rangeOf(otherText, 'local'),
+            newText: 'renamedLocal',
+          },
+          {
+            range: rangeOf(otherText, 'local', 1),
+            newText: 'renamedLocal',
+          },
+        ],
+      })
+
+      const prepared = output.find(message => message.id === 4)
+      expect(prepared?.result).toEqual({
+        range: {
+          start: memberPosition,
+          end: {
+            line: memberPosition.line,
+            character: memberPosition.character + 'answer'.length,
+          },
+        },
+        placeholder: 'answer',
+      })
+
+      const defaultAliasRename = output.find(message => message.id === 5)
+      expect(defaultAliasRename?.result?.changes).toEqual({
+        [mainUri]: [
+          {
+            range: rangeOf(mainText, 'make'),
+            newText: 'createLocal',
+          },
+          {
+            range: rangeOf(mainText, 'make', 1),
+            newText: 'createLocal',
+          },
+        ],
+      })
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('resolves namespace member navigation to the source identity', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-ns-nav-'))
+    const basePath = path.join(directory, 'base.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const baseUri = url.pathToFileURL(basePath).href
+    const mainUri = url.pathToFileURL(mainPath).href
+    const baseText = 'export const answer = 42;\n'
+    const mainText = [
+      'import * as models from "./base";',
+      'import { answer as named } from "./base";',
+      'const first = models.answer;',
+      'const second = models.answer;',
+      'const third = named;',
+      '',
+    ].join('\n')
+    const memberStart = positionOf(mainText, 'models.answer')
+    const memberPosition = {
+      line: memberStart.line,
+      character: memberStart.character + 'models.'.length,
+    }
+    fs.writeFileSync(basePath, baseText)
+    fs.writeFileSync(mainPath, mainText)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([[mainUri, mainText]]),
+        request(2, 'textDocument/hover', {
+          textDocument: { uri: mainUri },
+          position: memberPosition,
+        }),
+        request(3, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: memberPosition,
+        }),
+        request(4, 'textDocument/documentHighlight', {
+          textDocument: { uri: mainUri },
+          position: memberPosition,
+        }),
+        request(5, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const hover = hoverValue(output, 2)
+      expect(hover).toContain('constant `answer`')
+      expect(hover).toContain('const answer')
+
+      const definition = output.find(message => message.id === 3)
+      expect(definition?.result).toEqual({
+        uri: baseUri,
+        range: rangeOf(baseText, 'answer'),
+      })
+
+      const highlights = output.find(message => message.id === 4)?.result
+      expect(highlights).toHaveLength(5)
+      expect(highlights).toContainEqual({
+        range: rangeOf(mainText, 'answer'),
+        kind: 1,
+      })
+      expect(highlights).toContainEqual({
+        range: rangeOf(mainText, 'named'),
+        kind: 1,
+      })
+      expect(highlights).toContainEqual({
+        range: rangeOf(mainText, 'answer', 1),
+        kind: 1,
+      })
+      expect(highlights).toContainEqual({
+        range: rangeOf(mainText, 'answer', 2),
+        kind: 1,
+      })
+      expect(highlights).toContainEqual({
+        range: rangeOf(mainText, 'named', 1),
+        kind: 1,
+      })
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('rejects rename conflicts with members, locals, and exports', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-conflicts-'))
+    const basePath = path.join(directory, 'base.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const baseUri = url.pathToFileURL(basePath).href
+    const mainUri = url.pathToFileURL(mainPath).href
+    const baseText = [
+      'export const answer = 42;',
+      'export const amount = 1;',
+      'export class User {',
+      '  name: String;',
+      '  age: Number;',
+      '}',
+      'function read(user: User): String {',
+      '  return user.name;',
+      '}',
+      'const secret = 1;',
+      'export { secret as publicSecret };',
+      '',
+    ].join('\n')
+    const mainText = [
+      'import * as models from "./base";',
+      'import { User } from "./base";',
+      'const user = new User();',
+      'const value = models.answer;',
+      'function compute(limit: Number) {',
+      '  const total = 1;',
+      '}',
+      '',
+    ].join('\n')
+    const memberStart = positionOf(mainText, 'models.answer')
+    const memberPosition = {
+      line: memberStart.line,
+      character: memberStart.character + 'models.'.length,
+    }
+    const fieldStart = positionOf(baseText, 'user.name')
+    const fieldPosition = {
+      line: fieldStart.line,
+      character: fieldStart.character + 'user.'.length,
+    }
+    fs.writeFileSync(basePath, baseText)
+    fs.writeFileSync(mainPath, mainText)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([
+          [baseUri, baseText],
+          [mainUri, mainText],
+        ]),
+        request(2, 'textDocument/rename', {
+          textDocument: { uri: mainUri },
+          position: memberPosition,
+          newName: 'amount',
+        }),
+        request(3, 'textDocument/rename', {
+          textDocument: { uri: baseUri },
+          position: fieldPosition,
+          newName: 'age',
+        }),
+        request(4, 'textDocument/rename', {
+          textDocument: { uri: mainUri },
+          position: positionOf(mainText, 'limit'),
+          newName: 'total',
+        }),
+        request(5, 'textDocument/rename', {
+          textDocument: { uri: baseUri },
+          position: positionOf(baseText, 'publicSecret'),
+          newName: 'amount',
+        }),
+        request(6, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      for (const id of [2, 3, 4, 5]) {
+        const conflict = output.find(message => message.id === id)
+        expect(conflict?.result).toBeUndefined()
+        expect(conflict?.error?.message).toContain('conflicts')
+      }
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('refreshes external files and clears open-document overrides', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-cache-'))
+    const basePath = path.join(directory, 'base.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const baseUri = url.pathToFileURL(basePath).href
+    const mainUri = url.pathToFileURL(mainPath).href
+    const mainText = [
+      'import * as models from "./base";',
+      'const first = models.answer;',
+      '',
+    ].join('\n')
+    const initialBase = 'export const answer = 42;\n'
+    const changedOnDisk = [
+      '// disk-v2',
+      'export let answer = "changed";',
+      '',
+    ].join('\n')
+    const unsavedBase = [
+      '// unsaved',
+      'export let answer = "unsaved";',
+      '',
+    ].join('\n')
+    const diskAfterClose = [
+      '// disk-v3',
+      'export const answer = "closed";',
+      '',
+    ].join('\n')
+    const latestDisk = [
+      '// disk-v4',
+      'export let answer = "latest";',
+      '',
+    ].join('\n')
+    const memberStart = positionOf(mainText, 'models.answer')
+    const memberPosition = {
+      line: memberStart.line,
+      character: memberStart.character + 'models.'.length,
+    }
+    fs.writeFileSync(basePath, initialBase)
+    fs.writeFileSync(mainPath, mainText)
+
+    try {
+      const output = await runSessionPhases([
+        {
+          messages: [
+            request(1, 'initialize', {
+              processId: null,
+              rootUri: null,
+              capabilities: {},
+              workspaceFolders: null,
+            }),
+            notification('initialized', {}),
+            ...openDocuments([[mainUri, mainText]]),
+            request(2, 'textDocument/hover', {
+              textDocument: { uri: mainUri },
+              position: memberPosition,
+            }),
+          ],
+          after: () => fs.writeFileSync(basePath, changedOnDisk),
+        },
+        {
+          messages: [
+            ...openDocuments([[baseUri, unsavedBase]]),
+            request(3, 'textDocument/hover', {
+              textDocument: { uri: mainUri },
+              position: memberPosition,
+            }),
+          ],
+          after: () => fs.writeFileSync(basePath, diskAfterClose),
+        },
+        {
+          messages: [
+            notification('textDocument/didClose', {
+              textDocument: { uri: baseUri },
+            }),
+            request(4, 'textDocument/definition', {
+              textDocument: { uri: mainUri },
+              position: memberPosition,
+            }),
+            request(5, 'textDocument/hover', {
+              textDocument: { uri: mainUri },
+              position: memberPosition,
+            }),
+          ],
+          after: () => fs.writeFileSync(basePath, latestDisk),
+        },
+        {
+          messages: [
+            request(6, 'textDocument/hover', {
+              textDocument: { uri: mainUri },
+              position: memberPosition,
+            }),
+            request(7, 'shutdown'),
+            notification('exit', {}),
+          ],
+        },
+      ])
+
+      expect(hoverValue(output, 2)).toContain('const answer')
+      expect(hoverValue(output, 3)).toContain('let answer')
+      expect(output.find(message => message.id === 4)?.result).toEqual({
+        uri: baseUri,
+        range: rangeOf(diskAfterClose, 'answer'),
+      })
+      expect(hoverValue(output, 5)).toContain('const answer')
+      expect(hoverValue(output, 6)).toContain('let answer')
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('prefers unsaved modules for cross-file language services', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-unsaved-'))
+    const modelsPath = path.join(directory, 'models.tsp')
+    const scratchPath = path.join(directory, 'scratch.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const modelsUri = url.pathToFileURL(modelsPath).href
+    const scratchUri = url.pathToFileURL(scratchPath).href
+    const mainUri = url.pathToFileURL(mainPath).href
+    const diskModelsText = 'export const answer = "stale";\n'
+    const unsavedModelsText = [
+      'export const unrelated = 0;',
+      'export function answer(): Number { return 42; }',
+      '',
+    ].join('\n')
+    const unsavedScratchText = 'export const scratch = "memory";\n'
+    const mainText = [
+      'import { answer } from "./models";',
+      'import { scratch } from "./scratch";',
+      'const first = answer;',
+      'const second = scratch;',
+      'const alias = first;',
+      '',
+    ].join('\n')
+    const answerUse = positionOf(mainText, 'answer', 1)
+    const scratchUse = positionOf(mainText, 'scratch', 2)
+    const answerDeclaration = positionOf(unsavedModelsText, 'answer')
+    fs.writeFileSync(modelsPath, diskModelsText)
+
+    try {
+      expect(fs.existsSync(scratchPath)).toBe(false)
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([
+          [mainUri, mainText],
+          [modelsUri, unsavedModelsText],
+          [scratchUri, unsavedScratchText],
+        ]),
+        request(2, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: answerUse,
+        }),
+        request(3, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: scratchUse,
+        }),
+        request(4, 'textDocument/references', {
+          textDocument: { uri: modelsUri },
+          position: answerDeclaration,
+          context: { includeDeclaration: true },
+        }),
+        request(5, 'textDocument/rename', {
+          textDocument: { uri: modelsUri },
+          position: answerDeclaration,
+          newName: 'result',
+        }),
+        request(6, 'textDocument/hover', {
+          textDocument: { uri: mainUri },
+          position: answerUse,
+        }),
+        request(7, 'textDocument/documentLink', {
+          textDocument: { uri: mainUri },
+        }),
+        request(8, 'textDocument/references', {
+          textDocument: { uri: scratchUri },
+          position: positionOf(unsavedScratchText, 'scratch'),
+          context: { includeDeclaration: true },
+        }),
+        request(9, 'textDocument/rename', {
+          textDocument: { uri: scratchUri },
+          position: positionOf(unsavedScratchText, 'scratch'),
+          newName: 'memoryValue',
+        }),
+        request(10, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      expect(output.find(message => message.id === 2)?.result).toEqual({
+        uri: modelsUri,
+        range: rangeOf(unsavedModelsText, 'answer'),
+      })
+      expect(output.find(message => message.id === 3)?.result).toEqual({
+        uri: scratchUri,
+        range: rangeOf(unsavedScratchText, 'scratch'),
+      })
+
+      const references = referencesResult(output, 4)
+      expect(references).toHaveLength(3)
+      expect(references).toContainEqual({
+        uri: modelsUri,
+        range: rangeOf(unsavedModelsText, 'answer'),
+      })
+      expect(references).toContainEqual({
+        uri: mainUri,
+        range: rangeOf(mainText, 'answer'),
+      })
+      expect(references).toContainEqual({
+        uri: mainUri,
+        range: rangeOf(mainText, 'answer', 1),
+      })
+
+      const changes = output.find(message => message.id === 5)?.result?.changes
+      expect(Object.keys(changes).sort()).toEqual(
+        [mainUri, modelsUri].sort(),
+      )
+      expect(changes[modelsUri]).toHaveLength(1)
+      expect(changes[modelsUri]?.[0]?.range).toEqual(
+        rangeOf(unsavedModelsText, 'answer'),
+      )
+      expect(changes[mainUri]).toHaveLength(2)
+      expect(changes[mainUri]?.map((edit: any) => edit.range)).toEqual([
+        rangeOf(mainText, 'answer'),
+        rangeOf(mainText, 'answer', 1),
+      ])
+
+      expect(hoverValue(output, 6)).toContain('function answer')
+
+      const links = output.find(message => message.id === 7)?.result
+      expect(links).toContainEqual(
+        expect.objectContaining({ target: modelsUri }),
+      )
+      expect(links).toContainEqual(
+        expect.objectContaining({ target: scratchUri }),
+      )
+
+      expect(referencesResult(output, 8)).toEqual(
+        expect.arrayContaining([
+          {
+            uri: scratchUri,
+            range: rangeOf(unsavedScratchText, 'scratch'),
+          },
+          {
+            uri: mainUri,
+            range: rangeOf(mainText, 'scratch'),
+          },
+          {
+            uri: mainUri,
+            range: rangeOf(mainText, 'scratch', 2),
+          },
+        ]),
+      )
+      expect(referencesResult(output, 8)).toHaveLength(3)
+
+      const scratchChanges
+        = output.find(message => message.id === 9)?.result?.changes
+      expect(Object.keys(scratchChanges).sort()).toEqual(
+        [mainUri, scratchUri].sort(),
+      )
+      expect(scratchChanges[scratchUri]).toHaveLength(1)
+      expect(scratchChanges[scratchUri]?.[0]?.range).toEqual(
+        rangeOf(unsavedScratchText, 'scratch'),
+      )
+      expect(scratchChanges[mainUri]?.map((edit: any) => edit.range)).toEqual([
+        rangeOf(mainText, 'scratch'),
+        rangeOf(mainText, 'scratch', 2),
+      ])
     }
     finally {
       fs.rmSync(directory, { recursive: true, force: true })
@@ -752,7 +2306,2189 @@ describe('tsp language server', () => {
     expect(codes).toContain('private-member-access')
     expect(codes).toContain('non-exhaustive-match')
   }, 15_000)
+
+  it('resolves qualified namespace members with export visibility', async () => {
+    const text = [
+      'namespace Models {',
+      '  export class User {',
+      '    name: String;',
+      '  }',
+      '  class Hidden {}',
+      '}',
+      'namespace Models {',
+      '  export const version = 1;',
+      '  export namespace Nested {',
+      '    export class Setting {}',
+      '  }',
+      '}',
+      'namespace Models.Admin {',
+      '  export class Role {}',
+      '}',
+      'const user: Models.User = new Models.User();',
+      'const role: Models.Admin.Role = new Models.Admin.Role();',
+      'type Missing = Models.Hidden;',
+      'type NestedConfiguration = Models.Nested.Setting;',
+      '',
+    ].join('\n')
+    const userStart = positionOf(text, 'Models.User')
+    const userPosition = {
+      line: userStart.line,
+      character: userStart.character + 'Models.'.length,
+    }
+    const hiddenStart = positionOf(text, 'Models.Hidden')
+    const hiddenPosition = {
+      line: hiddenStart.line,
+      character: hiddenStart.character + 'Models.'.length,
+    }
+    const roleStart = positionOf(text, 'Models.Admin.Role')
+    const rolePosition = {
+      line: roleStart.line,
+      character: roleStart.character + 'Models.Admin.'.length,
+    }
+    const nestedStart = positionOf(text, 'Models.Nested.Setting')
+    const nestedPosition = {
+      line: nestedStart.line,
+      character: nestedStart.character + 'Models.Nested.'.length,
+    }
+
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: userPosition,
+      }),
+      request(3, 'textDocument/definition', {
+        textDocument: { uri: URI },
+        position: userPosition,
+      }),
+      request(4, 'textDocument/definition', {
+        textDocument: { uri: URI },
+        position: hiddenPosition,
+      }),
+      request(5, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: rolePosition,
+      }),
+      request(6, 'textDocument/definition', {
+        textDocument: { uri: URI },
+        position: nestedPosition,
+      }),
+      request(7, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const labels = output
+      .find(message => message.id === 2)
+      ?.result
+      ?.items
+      ?.map((item: { label: string }) => item.label)
+    expect(labels).toContain('User')
+    expect(labels).toContain('version')
+    expect(labels).toContain('Admin')
+    expect(labels).toContain('Nested')
+    expect(labels).not.toContain('Hidden')
+
+    const definition = output.find(message => message.id === 3)
+    expect(definition?.result?.range?.start).toEqual({
+      line: 1,
+      character: 15,
+    })
+
+    expect(output.find(message => message.id === 4)?.result).toBeNull()
+
+    const roleLabels = output
+      .find(message => message.id === 5)
+      ?.result
+      ?.items
+      ?.map((item: { label: string }) => item.label)
+    expect(roleLabels).toContain('Role')
+
+    const nested = output.find(message => message.id === 6)
+    expect(nested?.result?.range?.start).toEqual({
+      line: 9,
+      character: 17,
+    })
+  }, 15_000)
+
+  it('defines precise standard enum members and export identities', () => {
+    const enumExports = [
+      ['std', 'Ordering', [0, 0]],
+      ['std', 'Union', [2, 2]],
+      ['std', 'AnnotationTarget', [0, 0]],
+      ['std', 'EvaluationTarget', [0, 0]],
+      ['std', 'PlatformTarget', [0, 0]],
+      ['std', 'ArchitectureTarget', [0, 0]],
+      ['std/async', 'Awaitable', [1, 2]],
+      ['std/collections', 'IteratorResult', [1, 2]],
+    ] as const
+
+    for (const [specifier, name, typeParameters] of enumExports) {
+      const exportInfo = stdExport(specifier, name)
+      expect(exportInfo).toBeDefined()
+      expect(exportInfo?.kind).toBe('type-and-value')
+      expect(exportInfo?.typeParameters).toEqual(typeParameters)
+      expect(exportInfo?.enumMembers?.length).toBeGreaterThan(0)
+      expect(stdExportHasValue(exportInfo!)).toBe(true)
+      expect(stdExportHasType(exportInfo!)).toBe(true)
+      expect(stdExportHasValue(specifier, name)).toBe(true)
+      expect(stdExportHasType(specifier, name)).toBe(true)
+    }
+
+    expect(stdExport('std', 'Awaitable')).toBeUndefined()
+    expect(stdExport('std/async', 'Union')).toBeUndefined()
+    expect(stdExport('std/async', 'IteratorResult')).toBeUndefined()
+
+    expect(stdEnumMembers('std', 'Ordering')).toEqual([
+      { name: 'Less', kind: 'constant', value: 0 },
+      { name: 'Equal', kind: 'constant', value: 1 },
+      { name: 'Greater', kind: 'constant', value: 2 },
+      { name: 'Unordered', kind: 'constant', value: 3 },
+    ])
+    expect(stdEnumMembers('std', 'AnnotationTarget')).toEqual([
+      { name: 'ClassDeclaration', kind: 'constant', value: 0 },
+      { name: 'ClassMethodDeclaration', kind: 'constant', value: 1 },
+      { name: 'ClassMethodParameterDeclaration', kind: 'constant', value: 2 },
+      { name: 'ClassGetterDeclaration', kind: 'constant', value: 3 },
+      { name: 'ClassSetterDeclaration', kind: 'constant', value: 4 },
+      { name: 'ClassFieldDeclaration', kind: 'constant', value: 5 },
+      { name: 'InterfaceDeclaration', kind: 'constant', value: 6 },
+      { name: 'InterfaceMethodDeclaration', kind: 'constant', value: 7 },
+      { name: 'InterfaceMethodParameterDeclaration', kind: 'constant', value: 8 },
+      { name: 'InterfaceGetterDeclaration', kind: 'constant', value: 9 },
+      { name: 'InterfaceSetterDeclaration', kind: 'constant', value: 10 },
+      { name: 'InterfaceFieldDeclaration', kind: 'constant', value: 11 },
+      { name: 'EnumDeclaration', kind: 'constant', value: 12 },
+      { name: 'FunctionDeclaration', kind: 'constant', value: 13 },
+      { name: 'FunctionParameterDeclaration', kind: 'constant', value: 14 },
+    ])
+    expect(stdEnumMembers('std', 'EvaluationTarget')).toEqual([
+      { name: 'CompileTime', kind: 'constant', value: 'compile-time' },
+      { name: 'Runtime', kind: 'constant', value: 'runtime' },
+    ])
+    expect(stdEnumMembers('std', 'PlatformTarget')).toEqual([
+      { name: 'Windows', kind: 'constant', value: 'windows' },
+      { name: 'MacOS', kind: 'constant', value: 'macos' },
+      { name: 'Linux', kind: 'constant', value: 'linux' },
+      { name: 'Android', kind: 'constant', value: 'android' },
+      { name: 'IOS', kind: 'constant', value: 'ios' },
+      { name: 'HarmonyOS', kind: 'constant', value: 'harmonyos' },
+      { name: 'OpenHarmony', kind: 'constant', value: 'openharmony' },
+      { name: 'FreeBSD', kind: 'constant', value: 'freebsd' },
+    ])
+    expect(stdEnumMembers('std', 'ArchitectureTarget')).toEqual([
+      { name: 'X64', kind: 'constant', value: 'x64' },
+      { name: 'ARM64', kind: 'constant', value: 'arm64' },
+      { name: 'X86', kind: 'constant', value: 'x86' },
+      { name: 'ARM', kind: 'constant', value: 'arm' },
+      { name: 'RISCV64', kind: 'constant', value: 'riscv64' },
+      { name: 'WASM32', kind: 'constant', value: 'wasm32' },
+      { name: 'WASM64', kind: 'constant', value: 'wasm64' },
+    ])
+    expect(stdEnumMembers('std/async', 'Awaitable')).toEqual([
+      { name: 'T', kind: 'transparent', typeName: 'T' },
+      {
+        name: 'Promise',
+        kind: 'transparent',
+        typeName: 'Promise<T, E>',
+      },
+    ])
+    expect(stdEnumMembers('std', 'Union')).toEqual([
+      { name: 'A', kind: 'transparent', typeName: 'A' },
+      { name: 'B', kind: 'transparent', typeName: 'B' },
+    ])
+    expect(stdEnumMembers('std/collections', 'IteratorResult')).toEqual([
+      {
+        name: 'Yield',
+        kind: 'tagged',
+        fields: [{ name: 'value', typeName: 'T' }],
+      },
+      {
+        name: 'Done',
+        kind: 'tagged',
+        fields: [{ name: 'value', typeName: 'R' }],
+      },
+    ])
+
+    expect(stdHasEnumMember('std', 'Ordering', 'Less')).toBe(true)
+    expect(stdHasEnumMember('std', 'Ordering', 'Ascending')).toBe(false)
+    expect(stdEnumMember('std', 'Ordering', 'Ascending')).toBeUndefined()
+    expect(stdEnumMembers('std', 'Optional')).toBeUndefined()
+
+    expect(stdExportHasValue('std', 'Optional')).toBe(false)
+    expect(stdExportHasType('std', 'Optional')).toBe(true)
+    expect(stdExportHasValue('std/async', 'setTimeout')).toBe(true)
+    expect(stdExportHasType('std/async', 'setTimeout')).toBe(false)
+    expect(stdExportHasValue('std', 'Missing')).toBeUndefined()
+    expect(stdExportHasType('std', 'Missing')).toBeUndefined()
+  })
+
+  it('mirrors the Rust std/ast table and std/async arity', () => {
+    const rustSource = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../crates/tsp-core/src/stdlib.rs',
+      ),
+      'utf8',
+    )
+    const astModule = stdModule('std/ast')
+    expect(astModule).toBeDefined()
+    expect(
+      astModule?.exports.map(exportInfo => ({
+        name: exportInfo.name,
+        kind: exportInfo.kind,
+      })),
+    ).toEqual(rustAstExports(rustSource))
+
+    expect(stdExport('std/ast', 'Transparent')).toMatchObject({
+      kind: 'value',
+    })
+    expect(stdExportHasValue('std/ast', 'Transparent')).toBe(true)
+    expect(stdExportHasType('std/ast', 'Transparent')).toBe(false)
+
+    for (const name of ['Awaited', 'AwaitedError'] as const) {
+      expect(stdExport('std/async', name)).toMatchObject({
+        name,
+        kind: 'type',
+        typeParameters: [1, 1],
+      })
+      expect(stdExportHasType('std/async', name)).toBe(true)
+      expect(stdExportHasValue('std/async', name)).toBe(false)
+    }
+  })
+
+  it('keeps enum member metadata aligned with the Rust table', () => {
+    const rustSource = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../crates/tsp-core/src/stdlib.rs',
+      ),
+      'utf8',
+    )
+    const enumTables = [
+      ['std', 'Ordering', 'ORDERING_MEMBERS'],
+      ['std', 'Union', 'UNION_MEMBERS'],
+      ['std', 'AnnotationTarget', 'ANNOTATION_TARGET_MEMBERS'],
+      ['std', 'EvaluationTarget', 'EVALUATION_TARGET_MEMBERS'],
+      ['std', 'PlatformTarget', 'PLATFORM_TARGET_MEMBERS'],
+      ['std', 'ArchitectureTarget', 'ARCHITECTURE_TARGET_MEMBERS'],
+      ['std/async', 'Awaitable', 'AWAITABLE_MEMBERS'],
+      [
+        'std/async',
+        'PromiseSettledResult',
+        'PROMISE_SETTLED_RESULT_MEMBERS',
+      ],
+      ['std/collections', 'IteratorResult', 'ITERATOR_RESULT_MEMBERS'],
+    ] as const
+
+    for (const [specifier, name, tableName] of enumTables) {
+      expect(nodeEnumMembers(specifier, name)).toEqual(
+        rustEnumMembers(rustSource, tableName),
+      )
+    }
+  })
+
+  it('completes standard library exports, modules, and boundaries', async () => {
+    const moduleCases = [
+      {
+        specifier: 'std',
+        expected: {
+          label: 'Number',
+          kind: 7,
+          detail: 'type and value export from "std"',
+        },
+        absent: ['Array', 'Promise'],
+      },
+      {
+        specifier: 'std/collections',
+        expected: {
+          label: 'Array',
+          kind: 7,
+          detail: 'type and value export from "std/collections"',
+        },
+        absent: ['Error', 'Promise'],
+      },
+      {
+        specifier: 'std/async',
+        expected: {
+          label: 'Promise',
+          kind: 7,
+          detail: 'type and value export from "std/async"',
+        },
+        absent: ['Array', 'Math'],
+      },
+      {
+        specifier: 'std/binary',
+        expected: {
+          label: 'Uint8Array',
+          kind: 7,
+          detail: 'type and value export from "std/binary"',
+        },
+        absent: ['Math', 'TypeNode'],
+      },
+      {
+        specifier: 'std/utils',
+        expected: {
+          label: 'Math',
+          kind: 6,
+          detail: 'value export from "std/utils"',
+        },
+        absent: ['Promise', 'Array'],
+      },
+      {
+        specifier: 'std/ast',
+        typeOnly: true,
+        expected: {
+          label: 'TypeNode',
+          kind: 8,
+          detail: 'type export from "std/ast"',
+        },
+        absent: ['Array', 'Promise'],
+      },
+    ]
+    const messages: JsonRpcMessage[] = [
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+    ]
+
+    for (const [index, testCase] of moduleCases.entries()) {
+      const text = `import ${'typeOnly' in testCase ? 'type ' : ''}{  } from "${testCase.specifier}";\n`
+      messages.push(
+        notification('textDocument/didOpen', {
+          textDocument: {
+            uri: `file:///std-module-${index}.tsp`,
+            version: 1,
+            languageId: 'tsp',
+            text,
+          },
+        }),
+        request(100 + index, 'textDocument/completion', {
+          textDocument: { uri: `file:///std-module-${index}.tsp` },
+          position: { line: 0, character: text.indexOf('{') + 2 },
+        }),
+      )
+    }
+
+    const namespaceText = [
+      'import * as Std from "std/collections";',
+      'Std.',
+      '',
+    ].join('\n')
+    const namespaceUri = 'file:///std-namespace.tsp'
+    messages.push(
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: namespaceUri,
+          version: 1,
+          languageId: 'tsp',
+          text: namespaceText,
+        },
+      }),
+      request(200, 'textDocument/completion', {
+        textDocument: { uri: namespaceUri },
+        position: { line: 1, character: 'Std.'.length },
+      }),
+    )
+
+    const unknownText = 'import {  } from "std/unknown";\n'
+    const unknownUri = 'file:///std-unknown.tsp'
+    messages.push(
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: unknownUri,
+          version: 1,
+          languageId: 'tsp',
+          text: unknownText,
+        },
+      }),
+      request(201, 'textDocument/completion', {
+        textDocument: { uri: unknownUri },
+        position: { line: 0, character: 'import { '.length },
+      }),
+    )
+
+    const moduleText = 'import {  } from "std";\n'
+    const moduleUri = 'file:///std-module-specifier.tsp'
+    const moduleString = positionOf(moduleText, '"std"')
+    messages.push(
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: moduleUri,
+          version: 1,
+          languageId: 'tsp',
+          text: moduleText,
+        },
+      }),
+      request(202, 'textDocument/completion', {
+        textDocument: { uri: moduleUri },
+        position: {
+          line: moduleString.line,
+          character: moduleString.character + '"std'.length,
+        },
+      }),
+    )
+
+    const preludeUri = 'file:///std-prelude.tsp'
+    messages.push(
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: preludeUri,
+          version: 1,
+          languageId: 'tsp',
+          text: '',
+        },
+      }),
+      request(203, 'textDocument/completion', {
+        textDocument: { uri: preludeUri },
+        position: { line: 0, character: 0 },
+      }),
+      request(999, 'shutdown'),
+      notification('exit', {}),
+    )
+
+    const output = await runSession(messages)
+
+    for (const [index, testCase] of moduleCases.entries()) {
+      const items = completionItems(output, 100 + index)
+      const labels = items.map((item: { label: string }) => item.label)
+      const expected = items.find(
+        (item: { label: string }) => item.label === testCase.expected.label,
+      )
+      expect(expected).toBeDefined()
+      expect(expected.kind).toBe(testCase.expected.kind)
+      expect(expected.detail).toContain(testCase.expected.detail)
+      for (const absent of testCase.absent) {
+        expect(labels).not.toContain(absent)
+      }
+    }
+
+    const namespaceItems = completionItems(output, 200)
+    const namespaceArray = namespaceItems.find(
+      (item: { label: string }) => item.label === 'Array',
+    )
+    const namespaceReadonlyArray = namespaceItems.find(
+      (item: { label: string }) => item.label === 'ReadonlyArray',
+    )
+    expect(namespaceArray?.kind).toBe(7)
+    expect(namespaceReadonlyArray?.kind).toBe(8)
+    expect(
+      namespaceItems.map((item: { label: string }) => item.label),
+    ).not.toContain('Promise')
+
+    expect(completionItems(output, 201)).toEqual([])
+
+    const moduleItems = completionItems(output, 202)
+    expect(
+      moduleItems.map((item: { label: string }) => item.label),
+    ).toEqual([
+      'std',
+      'std/ast',
+      'std/async',
+      'std/binary',
+      'std/collections',
+      'std/utils',
+    ])
+    const collectionsModule = moduleItems.find(
+      (item: { label: string }) => item.label === 'std/collections',
+    )
+    expect(collectionsModule?.kind).toBe(9)
+    expect(collectionsModule?.detail).toContain('standard library module')
+    expect(collectionsModule?.textEdit?.newText).toBe('std/collections')
+
+    const preludeItems = completionItems(output, 203)
+    expect(
+      preludeItems.map((item: { label: string }) => item.label),
+    ).toEqual([
+      'BigInt',
+      'Boolean',
+      'Number',
+      'Object',
+      'String',
+      'Symbol',
+    ])
+  }, 15_000)
+
+  it('filters standard library completions by inline type modifiers', async () => {
+    const cases = [
+      {
+        text: 'import { type  } from "std/async";\n',
+        position: afterText('import { type  } from "std/async";\n', 'type '),
+        present: ['Awaited', 'Promise'],
+        absent: ['setTimeout'],
+      },
+      {
+        text: 'import { type Promise,  } from "std/async";\n',
+        position: afterText('import { type Promise,  } from "std/async";\n', ','),
+        present: ['Promise', 'setTimeout'],
+        absent: ['Awaited'],
+      },
+      {
+        text: 'import { setTimeout, type  } from "std/async";\n',
+        position: afterText('import { setTimeout, type  } from "std/async";\n', 'type '),
+        present: ['Awaited', 'Promise'],
+        absent: ['setTimeout'],
+      },
+      {
+        text: 'export { type  } from "std/ast";\n',
+        position: afterText('export { type  } from "std/ast";\n', 'type '),
+        present: ['TypeNode'],
+        absent: ['createIdentifier'],
+      },
+      {
+        text: 'import {  } from "std/ast";\n',
+        position: afterText('import {  } from "std/ast";\n', '{ '),
+        present: ['createIdentifier'],
+        absent: ['TypeNode'],
+      },
+    ]
+    const messages: JsonRpcMessage[] = [
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+    ]
+    for (const [index, testCase] of cases.entries()) {
+      const uri = `file:///std-inline-type-${index}.tsp`
+      messages.push(
+        notification('textDocument/didOpen', {
+          textDocument: {
+            uri,
+            version: 1,
+            languageId: 'tsp',
+            text: testCase.text,
+          },
+        }),
+        request(100 + index, 'textDocument/completion', {
+          textDocument: { uri },
+          position: testCase.position,
+        }),
+      )
+    }
+    messages.push(request(999, 'shutdown'), notification('exit', {}))
+
+    const output = await runSession(messages)
+    for (const [index, testCase] of cases.entries()) {
+      const labels = completionItems(output, 100 + index).map(
+        item => item.label,
+      )
+      for (const label of testCase.present) {
+        expect(labels).toContain(label)
+      }
+      for (const label of testCase.absent) {
+        expect(labels).not.toContain(label)
+      }
+    }
+  }, 15_000)
+
+  it('completes dynamic imports and export-from specifiers', async () => {
+    const dynamicText = 'const loaded = import("std/a");\n'
+    const exportText = 'export type {  } from "std/ast";\n'
+    const dynamicUri = 'file:///dynamic-import-completion.tsp'
+    const exportUri = 'file:///export-from-completion.tsp'
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      ...openDocuments([
+        [dynamicUri, dynamicText],
+        [exportUri, exportText],
+      ]),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri: dynamicUri },
+        position: {
+          line: 0,
+          character: dynamicText.indexOf('std/a') + 'std/a'.length,
+        },
+      }),
+      request(3, 'textDocument/completion', {
+        textDocument: { uri: exportUri },
+        position: {
+          line: 0,
+          character: 'export type { '.length,
+        },
+      }),
+      request(4, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const modules = completionItems(output, 2)
+    expect(modules.map(item => item.label)).toEqual([
+      'std/ast',
+      'std/async',
+    ])
+    expect(
+      modules.every(item => item.kind === 9),
+    ).toBe(true)
+    expect(
+      modules.find(item => item.label === 'std/ast')?.textEdit?.newText,
+    ).toBe('std/ast')
+
+    const exports = completionItems(output, 3)
+    const typeNode = exports.find(item => item.label === 'TypeNode')
+    expect(typeNode).toMatchObject({
+      kind: 8,
+    })
+    expect(typeNode?.detail).toContain('type export from "std/ast"')
+    expect(exports.map(item => item.label)).not.toContain('Array')
+  }, 15_000)
+
+  it('hovers standard library imports and namespace members', async () => {
+    const text = [
+      'import { Array } from "std/collections";',
+      'import * as Std from "std/ast";',
+      'Std.TypeNode;',
+      '',
+    ].join('\n')
+    const moduleString = positionOf(text, '"std/ast"')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'Array'),
+      }),
+      request(3, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'Std'),
+      }),
+      request(4, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'TypeNode'),
+      }),
+      request(5, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: {
+          line: moduleString.line,
+          character: moduleString.character + 2,
+        },
+      }),
+      request(6, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const imported = hoverValue(output, 2)
+    expect(imported).toContain('standard type and value export `Array`')
+    expect(imported).toContain('Module: `std/collections`')
+
+    const namespace = hoverValue(output, 3)
+    expect(namespace).toContain('standard library module `std/ast`')
+    expect(namespace).toContain('`TypeNode` (type)')
+    expect(namespace).toContain('`useMacroContext` (value)')
+
+    const member = hoverValue(output, 4)
+    expect(member).toContain('standard type export `TypeNode`')
+    expect(member).toContain('Module: `std/ast`')
+
+    const specifier = hoverValue(output, 5)
+    expect(specifier).toContain('standard library module `std/ast`')
+    expect(specifier).toContain('`useMacroContext` (value)')
+  }, 15_000)
+
+  it('completes and hovers standard enum members', async () => {
+    const text = [
+      'import { Ordering } from "std";',
+      'import * as Std from "std";',
+      'const direct = Ordering.Le',
+      'const qualified = Std.Ordering.Le',
+      'const value = Ordering.Less;',
+      '',
+    ].join('\n')
+    const directPosition = {
+      line: 2,
+      character: 'const direct = Ordering.Le'.length,
+    }
+    const qualifiedPosition = {
+      line: 3,
+      character: 'const qualified = Std.Ordering.Le'.length,
+    }
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: directPosition,
+      }),
+      request(3, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: qualifiedPosition,
+      }),
+      request(4, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'Less'),
+      }),
+      request(5, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    expect(completionItems(output, 2).map(item => item.label)).toEqual([
+      'Less',
+    ])
+    expect(completionItems(output, 3).map(item => item.label)).toEqual([
+      'Less',
+    ])
+
+    const hover = hoverValue(output, 4)
+    expect(hover).toContain('standard enum member `Ordering.Less = 0`')
+    expect(hover).toContain('Module: `std`')
+  }, 15_000)
+
+  it('rejects reserved words in rename', async () => {
+    const text = 'const value = 1;\nclass User {}\n'
+    const valuePosition = positionOf(text, 'value')
+    const classPosition = positionOf(text, 'class')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/prepareRename', {
+        textDocument: { uri: URI },
+        position: valuePosition,
+      }),
+      request(3, 'textDocument/prepareRename', {
+        textDocument: { uri: URI },
+        position: {
+          line: classPosition.line,
+          character: classPosition.character + 1,
+        },
+      }),
+      request(4, 'textDocument/rename', {
+        textDocument: { uri: URI },
+        position: valuePosition,
+        newName: 'class',
+      }),
+      request(5, 'textDocument/rename', {
+        textDocument: { uri: URI },
+        position: valuePosition,
+        newName: 'type',
+      }),
+      request(6, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    expect(output.find(message => message.id === 2)?.result?.range?.start).toEqual(
+      valuePosition,
+    )
+    expect(output.find(message => message.id === 3)?.result).toBeNull()
+
+    const rejected = output.find(message => message.id === 4)
+    expect(rejected?.error?.message).toContain('reserved')
+
+    const contextual = output.find(message => message.id === 5)
+    expect(contextual?.result?.changes?.[URI]).toHaveLength(1)
+  }, 15_000)
+
+  it('serves semantic tokens for declarations and references', async () => {
+    const text = [
+      'namespace Models {',
+      '  export enum Kind { User, Admin }',
+      '  export type Id = Number',
+      '  export interface Person<T> {',
+      '    id: T',
+      '    name: String',
+      '  }',
+      '  export class User implements Person<Id> {',
+      '    id: Id = 1',
+      '    name: String = "Zero"',
+      '    rename(next: String): void {',
+      '      this.name = next',
+      '    }',
+      '  }',
+      '}',
+      'function makeUser(id: Models.Id): Models.User {',
+      '  return new Models.User()',
+      '}',
+      'const user = makeUser(1)',
+      'const displayName = user.name',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/semanticTokens/full', {
+        textDocument: { uri: URI },
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const provider = output.find(
+      message => message.id === 1,
+    )?.result?.capabilities?.semanticTokensProvider
+    expect(provider?.full).toBe(true)
+    expect(provider?.range).toBe(false)
+    expect(provider?.legend?.tokenTypes).toEqual(
+      nativeSemanticTokenTypes(),
+    )
+
+    const tokens = decodedSemanticTokens(
+      output,
+      2,
+      provider?.legend?.tokenTypes ?? [],
+    )
+    const tokenAt = (needle: string, occurrence = 0) => {
+      const position = positionOf(text, needle, occurrence)
+      return tokens.find(
+        token =>
+          token.line === position.line
+          && token.character === position.character,
+      )
+    }
+
+    expect(tokenAt('Models')).toMatchObject({
+      line: 0,
+      character: 10,
+      length: 6,
+      tokenType: 'namespace',
+    })
+    expect(tokenAt('Kind')).toMatchObject({
+      line: 1,
+      character: 14,
+      length: 4,
+      tokenType: 'enum',
+    })
+    expect(tokenAt('User')).toMatchObject({
+      line: 1,
+      character: 21,
+      length: 4,
+      tokenType: 'enumMember',
+    })
+    expect(tokenAt('Id')).toMatchObject({
+      line: 2,
+      character: 14,
+      length: 2,
+      tokenType: 'type',
+    })
+    expect(tokenAt('Person')).toMatchObject({
+      line: 3,
+      character: 19,
+      length: 6,
+      tokenType: 'interface',
+    })
+    expect(tokenAt('Person', 1)).toMatchObject({
+      tokenType: 'interface',
+    })
+    expect(tokenAt('T')).toMatchObject({
+      tokenType: 'typeParameter',
+    })
+    expect(tokenAt('T', 1)).toMatchObject({
+      tokenType: 'typeParameter',
+    })
+    expect(tokenAt('name', 1)).toMatchObject({
+      tokenType: 'property',
+    })
+    expect(tokenAt('User', 1)).toMatchObject({
+      tokenType: 'class',
+    })
+    expect(tokenAt('rename')).toMatchObject({
+      tokenType: 'method',
+    })
+    expect(tokenAt('next')).toMatchObject({
+      tokenType: 'parameter',
+    })
+    expect(tokenAt('name', 4)).toMatchObject({
+      tokenType: 'property',
+    })
+    expect(tokenAt('makeUser')).toMatchObject({
+      tokenType: 'function',
+    })
+    expect(tokenAt('user')).toMatchObject({
+      tokenType: 'variable',
+    })
+    expect(tokenAt('displayName')).toMatchObject({
+      tokenType: 'variable',
+    })
+    expect(tokenAt('namespace')).toMatchObject({
+      tokenType: 'keyword',
+    })
+
+    for (let index = 1; index < tokens.length; index += 1) {
+      const previous = tokens[index - 1]!
+      const current = tokens[index]!
+      expect(
+        current.line > previous.line
+        || (
+          current.line === previous.line
+          && current.character >= previous.character + previous.length
+        ),
+      ).toBe(true)
+    }
+
+    const expectedTokens = nativeSemanticTokens(
+      text,
+      'linux',
+      'x64',
+    ).map((token) => {
+      const start = positionAtOffset(text, token.span.start)
+      const end = positionAtOffset(text, token.span.end)
+      return {
+        line: start.line,
+        character: start.character,
+        length: end.character - start.character,
+        tokenType: token.tokenType,
+      }
+    })
+    expect(
+      tokens.map(({ line, character, length, tokenType }) => ({
+        line,
+        character,
+        length,
+        tokenType,
+      })),
+    ).toEqual(expectedTokens)
+  }, 15_000)
+
+  it('encodes semantic token columns in UTF-16 after emoji', async () => {
+    const text = 'const note = "😀"; const value = 1;\nconst copy = value;\n'
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/semanticTokens/full', {
+        textDocument: { uri: URI },
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const tokenTypes = output.find(
+      message => message.id === 1,
+    )?.result?.capabilities?.semanticTokensProvider?.legend?.tokenTypes ?? []
+    const tokens = decodedSemanticTokens(output, 2, tokenTypes)
+    const valuePosition = positionOf(text, 'value')
+
+    expect(valuePosition).toEqual({ line: 0, character: 25 })
+    expect(tokens).toContainEqual({
+      ...valuePosition,
+      length: 5,
+      tokenType: 'variable',
+      tokenModifiers: 0,
+    })
+    expect(
+      tokens.some(
+        token => token.line === 0 && token.character === 24,
+      ),
+    ).toBe(false)
+    expect(tokens).toContainEqual({
+      line: 1,
+      character: 13,
+      length: 5,
+      tokenType: 'variable',
+      tokenModifiers: 0,
+    })
+  }, 15_000)
+
+  it('does not classify removed words as semantic keywords', async () => {
+    const text = [
+      'const value: switch = 1;',
+      'class Box {',
+      '  switch: Number = 1;',
+      '  delete(): Number { return this.switch }',
+      '}',
+      'const box = new Box();',
+      'const selected = box.switch;',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/semanticTokens/full', {
+        textDocument: { uri: URI },
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const tokenTypes = output.find(
+      message => message.id === 1,
+    )?.result?.capabilities?.semanticTokensProvider?.legend?.tokenTypes ?? []
+    const tokens = decodedSemanticTokens(output, 2, tokenTypes)
+    const tokenAt = (needle: string, occurrence = 0) => {
+      const position = positionOf(text, needle, occurrence)
+      return tokens.find(
+        token =>
+          token.line === position.line
+          && token.character === position.character,
+      )
+    }
+
+    expect(tokenAt('switch', 0)).toBeUndefined()
+    expect(tokenAt('switch', 1)).toMatchObject({
+      tokenType: 'property',
+    })
+    expect(tokenAt('delete')).toMatchObject({
+      tokenType: 'method',
+    })
+    expect(tokenAt('switch', 2)).toMatchObject({
+      tokenType: 'property',
+    })
+    expect(tokenAt('switch', 3)).toMatchObject({
+      tokenType: 'property',
+    })
+  }, 15_000)
+
+  it('returns no semantic tokens when parsing fails', async () => {
+    const output = await runSessionPhases([
+      {
+        messages: [
+          request(1, 'initialize', {
+            processId: null,
+            rootUri: null,
+            capabilities: {},
+            workspaceFolders: null,
+          }),
+          notification('initialized', {}),
+          notification('textDocument/didOpen', {
+            textDocument: {
+              uri: URI,
+              version: 1,
+              languageId: 'tsp',
+              text: 'const value = 1;\n',
+            },
+          }),
+          request(2, 'textDocument/semanticTokens/full', {
+            textDocument: { uri: URI },
+          }),
+        ],
+      },
+      {
+        messages: [
+          notification('textDocument/didChange', {
+            textDocument: {
+              uri: URI,
+              version: 2,
+            },
+            contentChanges: [
+              {
+                text: 'class Broken {\n',
+              },
+            ],
+          }),
+          request(3, 'textDocument/semanticTokens/full', {
+            textDocument: { uri: URI },
+          }),
+          request(4, 'shutdown'),
+          notification('exit', {}),
+        ],
+      },
+    ])
+
+    expect(
+      output.find(message => message.id === 2)?.result?.data?.length,
+    ).toBeGreaterThan(0)
+    expect(output.find(message => message.id === 3)?.result).toEqual({
+      data: [],
+    })
+  }, 15_000)
+
+  it('serves type-aware bindings and std signature help', async () => {
+    const text = [
+      'import type {  } from "std/async";',
+      'import {  } from "std/async";',
+      'import { Promise } from "std/async";',
+      'import { IteratorResult } from "std/collections";',
+      'interface Named {',
+      '  name: String;',
+      '}',
+      'interface Aged {',
+      '  age: Number;',
+      '}',
+      'interface Payload {',
+      '  label: String;',
+      '}',
+      'interface User {',
+      '  name: String;',
+      '}',
+      'interface Resource {',
+      '  label: String;',
+      '  dispose(): void;',
+      '}',
+      '@Transparent',
+      'interface Both<A, B> extends A, B {}',
+      'enum Result<T, E> {',
+      '  Ok(value: T),',
+      '  Err(error: E),',
+      '}',
+      'function inspectTypes(both: Intersection<Named, Aged>, generic: Both<Named, Aged>): String {',
+      '  both.__both',
+      '  generic.__generic',
+      '  return both.name',
+      '}',
+      'const result: Result<Payload, String> = Result.Ok(new Payload())',
+      'match (result) {',
+      '  Result.Ok(value) => {',
+      '    value.__payload',
+      '    const label = value.label',
+      '  }',
+      '  Result.Err(error) => {',
+      '    const message = error',
+      '  }',
+      '}',
+      'const numeric: Result<Number, String> = Result.Ok(1)',
+      'match (numeric) {',
+      '  Result.Ok(numberValue) => {',
+      '    const amount = numberValue',
+      '  }',
+      '  Result.Err(error) => {}',
+      '}',
+      'const users: Array<User> = []',
+      'for (const user of users) {',
+      '  user.__user',
+      '  const name = user.name',
+      '}',
+      'async function run(pending: Array<Promise<User>>, pendingUser: Promise<User>): Promise<void> {',
+      '  for await (const user of pending) {',
+      '    user.__forAwait',
+      '    const name = user.name',
+      '  }',
+      '  const resolved = await pendingUser',
+      '  resolved.__await',
+      '  const name = resolved.name',
+      '  await using resource = new Resource()',
+      '  resource.__resource',
+      '  const label = resource.label',
+      '}',
+      'Promise.__static',
+      'const resolvedPromise = Promise.resolve(1)',
+      'const yielded = IteratorResult.Yield(1)',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri: URI,
+          version: 1,
+          languageId: 'tsp',
+          text,
+        },
+      }),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: positionOf(text, '__both'),
+      }),
+      request(3, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: positionOf(text, '__generic'),
+      }),
+      request(4, 'textDocument/definition', {
+        textDocument: { uri: URI },
+        position: afterText(text, 'both.', 1),
+      }),
+      request(5, 'textDocument/rename', {
+        textDocument: { uri: URI },
+        position: afterText(text, 'both.', 1),
+        newName: 'fullName',
+      }),
+      request(6, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: positionOf(text, '__payload'),
+      }),
+      request(7, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'value.label'),
+      }),
+      request(8, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'numberValue'),
+      }),
+      request(9, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: positionOf(text, '__user'),
+      }),
+      request(10, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'user.name'),
+      }),
+      request(11, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: positionOf(text, '__forAwait'),
+      }),
+      request(12, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'user.name', 1),
+      }),
+      request(13, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'resolved.name'),
+      }),
+      request(14, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: positionOf(text, '__resource'),
+      }),
+      request(15, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: positionOf(text, 'resource.label'),
+      }),
+      request(16, 'textDocument/documentSymbol', {
+        textDocument: { uri: URI },
+      }),
+      request(17, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: afterText(text, 'import type {'),
+      }),
+      request(18, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: afterText(text, 'import {'),
+      }),
+      request(19, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: positionOf(text, '__static'),
+      }),
+      request(20, 'textDocument/signatureHelp', {
+        textDocument: { uri: URI },
+        position: afterText(text, 'Promise.resolve('),
+      }),
+      request(21, 'textDocument/signatureHelp', {
+        textDocument: { uri: URI },
+        position: afterText(text, 'IteratorResult.Yield('),
+      }),
+      request(22, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    for (const id of [2, 3]) {
+      const labels = completionItems(output, id).map(item => item.label)
+      expect(labels).toContain('name')
+      expect(labels).toContain('age')
+    }
+
+    const expectedName = positionOf(text, 'name: String')
+    expect(
+      output.find(message => message.id === 4)?.result?.range?.start,
+    ).toEqual(expectedName)
+    const renameEdits = output
+      .find(message => message.id === 5)
+      ?.result
+      ?.changes?.[URI] ?? []
+    expect(renameEdits).toHaveLength(2)
+    expect(
+      renameEdits.map(
+        (edit: { range?: { start?: unknown } }) => edit.range?.start,
+      ),
+    ).toEqual(
+      expect.arrayContaining([
+        expectedName,
+        afterText(text, 'both.', 1),
+      ]),
+    )
+    expect(
+      renameEdits.every(
+        (edit: { newText?: string }) => edit.newText === 'fullName',
+      ),
+    ).toBe(true)
+
+    expect(
+      completionItems(output, 6).map(item => item.label),
+    ).toContain('label')
+    expect(hoverValue(output, 7)).toContain('Payload')
+    expect(hoverValue(output, 8)).toContain('Number')
+
+    expect(
+      completionItems(output, 9).map(item => item.label),
+    ).toContain('name')
+    expect(hoverValue(output, 10)).toContain('User')
+    expect(
+      completionItems(output, 11).map(item => item.label),
+    ).toContain('name')
+    expect(hoverValue(output, 12)).toContain('User')
+    expect(hoverValue(output, 13)).toContain('User')
+
+    const resourceLabels = completionItems(output, 14).map(
+      item => item.label,
+    )
+    expect(resourceLabels).toContain('label')
+    expect(resourceLabels).toContain('dispose')
+    const resourceHover = hoverValue(output, 15)
+    expect(resourceHover).toContain('await using')
+    expect(resourceHover).toContain('Resource')
+
+    const runSymbol = output
+      .find(message => message.id === 16)
+      ?.result
+      ?.find((symbol: { name?: string }) => symbol.name === 'run')
+    const resourceSymbol = runSymbol?.children?.find(
+      (symbol: { name?: string }) => symbol.name === 'resource',
+    )
+    expect(resourceSymbol?.detail).toContain('await using')
+
+    const typeImportLabels = completionItems(output, 17).map(
+      item => item.label,
+    )
+    expect(typeImportLabels).toContain('Promise')
+    expect(typeImportLabels).toContain('Awaited')
+    expect(typeImportLabels).not.toContain('setTimeout')
+    const valueImportLabels = completionItems(output, 18).map(
+      item => item.label,
+    )
+    expect(valueImportLabels).toContain('Promise')
+    expect(valueImportLabels).not.toContain('Awaited')
+    expect(valueImportLabels).toContain('setTimeout')
+
+    const staticLabels = completionItems(output, 19).map(
+      item => item.label,
+    )
+    expect(staticLabels).toContain('resolve')
+    expect(staticLabels).toContain('reject')
+    expect(staticLabels).toContain('all')
+    expect(
+      output
+        .find(message => message.id === 20)
+        ?.result
+        ?.signatures?.[0]
+        ?.label,
+    ).toMatch(/^Promise\.resolve/)
+    expect(
+      output
+        .find(message => message.id === 21)
+        ?.result
+        ?.signatures?.[0]
+        ?.label,
+    ).toBe('IteratorResult.Yield(value: T)')
+  }, 15_000)
+
+  it('publishes project diagnostics on the importing document and clears them on close', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-project-'))
+    const modelsPath = path.join(directory, 'models.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const modelsUri = url.pathToFileURL(modelsPath).href
+    const mainUri = url.pathToFileURL(mainPath).href
+    const modelsText = 'export const answer = 42;\n'
+    const mainText = 'import { missing } from "./models";\nconst value = missing;\n'
+    fs.writeFileSync(modelsPath, modelsText)
+    fs.writeFileSync(mainPath, mainText)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([
+          [modelsUri, modelsText],
+          [mainUri, mainText],
+        ]),
+        notification('textDocument/didSave', {
+          textDocument: { uri: mainUri },
+          text: mainText,
+        }),
+        notification('textDocument/didClose', {
+          textDocument: { uri: mainUri },
+        }),
+        request(2, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const mainDiagnostics = output.filter(
+        message =>
+          message.method === 'textDocument/publishDiagnostics'
+          && message.params?.uri === mainUri,
+      )
+      const missing = mainDiagnostics
+        .flatMap(message => message.params?.diagnostics ?? [])
+        .find(
+          (diagnostic: { code?: string }) =>
+            diagnostic.code === 'module-export-missing',
+        )
+      expect(missing).toBeDefined()
+      expect(missing.data?.phase).toBe('project')
+      expect(missing.range?.start?.line).toBe(0)
+
+      expect(mainDiagnostics.at(-1)?.params?.diagnostics).toEqual([])
+      expect(
+        output
+          .filter(
+            message =>
+              message.method === 'textDocument/publishDiagnostics'
+              && message.params?.uri === modelsUri,
+          )
+          .flatMap(message => message.params?.diagnostics ?? []),
+      ).toEqual([])
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('loads unopened disk dependencies for project diagnostics', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-project-disk-'))
+    const modelsPath = path.join(directory, 'models.tsp')
+    const mainPath = path.join(directory, 'main.tsp')
+    const mainUri = url.pathToFileURL(mainPath).href
+    const mainText = 'import { missing } from "./models";\nconst value = missing;\n'
+    fs.writeFileSync(modelsPath, 'export const answer = 42;\n')
+    fs.writeFileSync(mainPath, mainText)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([[mainUri, mainText]]),
+        request(2, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      const diagnostics = output
+        .filter(
+          message =>
+            message.method === 'textDocument/publishDiagnostics'
+            && message.params?.uri === mainUri,
+        )
+        .flatMap(message => message.params?.diagnostics ?? [])
+      expect(
+        diagnostics.some(
+          (diagnostic: { code?: string }) =>
+            diagnostic.code === 'module-export-missing',
+        ),
+      ).toBe(true)
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('applies compilation targets and refreshes diagnostics after configuration changes', async () => {
+    const uri = 'file:///language-server-target.tsp'
+    const source = [
+      '@Platform(PlatformTarget.Windows)',
+      'import { missing } from "./missing"',
+      '',
+      '@Platform(PlatformTarget.Windows)',
+      'function platformName(): Number {',
+      '  return "windows"',
+      '}',
+      '',
+      '@Platform(PlatformTarget.Linux)',
+      'function platformName(): Number {',
+      '  return 1',
+      '}',
+      '',
+      'platformName()',
+      '',
+    ].join('\n')
+    const output = await runSessionPhases([
+      {
+        messages: [
+          request(1, 'initialize', {
+            processId: null,
+            rootUri: null,
+            capabilities: {},
+            workspaceFolders: null,
+            initializationOptions: {
+              platform: 'linux',
+              architecture: 'x64',
+            },
+          }),
+          notification('initialized', {}),
+          notification('textDocument/didOpen', {
+            textDocument: {
+              uri,
+              version: 1,
+              languageId: 'tsp',
+              text: source,
+            },
+          }),
+          request(2, 'textDocument/documentSymbol', {
+            textDocument: { uri },
+          }),
+        ],
+      },
+      {
+        messages: [
+          notification('workspace/didChangeConfiguration', {
+            settings: {
+              tsp: {
+                platform: 'windows',
+                architecture: 'x64',
+              },
+            },
+          }),
+          request(3, 'textDocument/documentSymbol', {
+            textDocument: { uri },
+          }),
+        ],
+      },
+      {
+        messages: [
+          request(4, 'shutdown'),
+          notification('exit', {}),
+        ],
+      },
+    ])
+
+    const reports = output.filter(
+      message =>
+        message.method === 'textDocument/publishDiagnostics'
+        && message.params?.uri === uri,
+    )
+    expect(reports.length).toBeGreaterThanOrEqual(2)
+    expect(reports[0]?.params?.diagnostics).toEqual([])
+    const diagnostics = reports.at(-1)?.params?.diagnostics ?? []
+    expect(
+      diagnostics.some(
+        (diagnostic: { code?: string }) =>
+          diagnostic.code === 'return-type-mismatch',
+      ),
+    ).toBe(true)
+    expect(
+      diagnostics.some(
+        (diagnostic: { code?: string }) =>
+          diagnostic.code === 'module-not-found',
+      ),
+    ).toBe(true)
+  }, 15_000)
+
+  it('filters inactive target declarations from symbols and completions', async () => {
+    const uri = 'file:///language-server-target-symbols.tsp'
+    const source = [
+      '@Platform(PlatformTarget.Windows)',
+      'import { missing } from "./missing"',
+      '',
+      '@Platform(PlatformTarget.Windows)',
+      'function windowsOnly(): Number { return 1 }',
+      '',
+      '@Platform(PlatformTarget.Linux)',
+      'function linuxOnly(): Number { return 2 }',
+      '',
+      '// win',
+      '// lin',
+      '',
+    ].join('\n')
+    const output = await runSessionPhases([
+      {
+        messages: [
+          request(1, 'initialize', {
+            processId: null,
+            rootUri: null,
+            capabilities: {},
+            workspaceFolders: null,
+            initializationOptions: {
+              platform: 'linux',
+              architecture: 'x64',
+            },
+          }),
+          notification('initialized', {}),
+          notification('textDocument/didOpen', {
+            textDocument: {
+              uri,
+              version: 1,
+              languageId: 'tsp',
+              text: source,
+            },
+          }),
+          request(2, 'textDocument/documentSymbol', {
+            textDocument: { uri },
+          }),
+          request(3, 'textDocument/completion', {
+            textDocument: { uri },
+            position: afterText(source, '// win'),
+          }),
+        ],
+      },
+      {
+        messages: [
+          notification('workspace/didChangeConfiguration', {
+            settings: {
+              tsp: {
+                platform: 'windows',
+                architecture: 'x64',
+              },
+            },
+          }),
+          request(4, 'textDocument/documentSymbol', {
+            textDocument: { uri },
+          }),
+          request(5, 'textDocument/completion', {
+            textDocument: { uri },
+            position: afterText(source, '// lin'),
+          }),
+        ],
+      },
+      {
+        messages: [
+          notification('workspace/didChangeConfiguration', {
+            settings: {
+              tsp: {
+                platform: 'linux',
+                architecture: 'x64',
+              },
+            },
+          }),
+          request(6, 'shutdown'),
+          notification('exit', {}),
+        ],
+      },
+    ])
+
+    const symbolNames = (id: number) =>
+      (output.find(message => message.id === id)?.result ?? [])
+        .map((symbol: { name: string }) => symbol.name)
+    expect(symbolNames(2)).toContain('linuxOnly')
+    expect(symbolNames(2)).not.toContain('windowsOnly')
+    expect(symbolNames(2)).not.toContain('missing')
+    expect(symbolNames(4)).toContain('windowsOnly')
+    expect(symbolNames(4)).not.toContain('linuxOnly')
+
+    expect(
+      completionItems(output, 3).map(item => item.label),
+    ).not.toContain('windowsOnly')
+    expect(
+      completionItems(output, 5).map(item => item.label),
+    ).not.toContain('linuxOnly')
+
+    const reports = output.filter(
+      message =>
+        message.method === 'textDocument/publishDiagnostics'
+        && message.params?.uri === uri,
+    )
+    expect(reports[0]?.params?.diagnostics).toEqual([])
+    expect(
+      reports.some(
+        report =>
+          report.params?.diagnostics?.some(
+            (diagnostic: { code?: string }) =>
+              diagnostic.code === 'module-not-found',
+          ),
+      ),
+    ).toBe(true)
+    expect(reports.at(-1)?.params?.diagnostics).toEqual([])
+  }, 15_000)
+
+  it('applies platform and evaluation targets to every analysis surface', async () => {
+    const uri = 'file:///language-server-target-surfaces.tsp'
+    const source = [
+      '@Platform(PlatformTarget.Windows)',
+      'import { missing } from "./missing"',
+      '',
+      '@Evaluation(EvaluationTarget.CompileTime)',
+      'import { compileOnly } from "./compile-only"',
+      '',
+      '@Platform(PlatformTarget.Windows)',
+      'function native(): Number {',
+      '  const windowsOnly = 1',
+      '  return windowsOnly',
+      '}',
+      '',
+      '@Platform(PlatformTarget.Linux)',
+      'function native(): Number {',
+      '  const linuxOnly = 2',
+      '  return linuxOnly',
+      '}',
+      '',
+      'native()',
+      'const selected = native',
+      '',
+    ].join('\n')
+    const output = await runSessionPhases([
+      {
+        messages: [
+          request(1, 'initialize', {
+            processId: null,
+            rootUri: null,
+            capabilities: {},
+            workspaceFolders: null,
+            initializationOptions: {
+              platform: 'linux',
+              architecture: 'x64',
+              evaluation: 'runtime',
+            },
+          }),
+          notification('initialized', {}),
+          notification('textDocument/didOpen', {
+            textDocument: {
+              uri,
+              version: 1,
+              languageId: 'tsp',
+              text: source,
+            },
+          }),
+          request(2, 'textDocument/documentSymbol', {
+            textDocument: { uri },
+          }),
+          request(3, 'textDocument/completion', {
+            textDocument: { uri },
+            position: afterText(source, 'native', 3),
+          }),
+          request(4, 'textDocument/semanticTokens/full', {
+            textDocument: { uri },
+          }),
+          request(5, 'textDocument/rename', {
+            textDocument: { uri },
+            position: positionOf(source, 'native()', 2),
+            newName: 'renamedNative',
+          }),
+          request(6, 'workspace/symbol', {
+            query: 'windowsOnly',
+          }),
+          request(7, 'textDocument/documentHighlight', {
+            textDocument: { uri },
+            position: positionOf(source, 'windowsOnly'),
+          }),
+          request(8, 'textDocument/references', {
+            textDocument: { uri },
+            position: positionOf(source, 'native()', 2),
+            context: { includeDeclaration: true },
+          }),
+        ],
+      },
+      {
+        messages: [
+          notification('workspace/didChangeConfiguration', {
+            settings: {
+              tsp: {
+                platform: 'linux',
+                architecture: 'x64',
+                evaluation: 'compile-time',
+              },
+            },
+          }),
+          request(9, 'shutdown'),
+          notification('exit', {}),
+        ],
+      },
+    ])
+
+    const symbolNames = (
+      output.find(message => message.id === 2)?.result ?? []
+    ).map((symbol: { name: string }) => symbol.name)
+    expect(
+      symbolNames.filter((name: string) => name === 'native'),
+    ).toHaveLength(1)
+    expect(symbolNames).not.toContain('windowsOnly')
+
+    const labels = completionItems(output, 3)
+      .map(item => item.label)
+    expect(labels).toContain('native')
+    expect(labels).not.toContain('windowsOnly')
+
+    const tokenTypes = output.find(
+      message => message.id === 1,
+    )?.result?.capabilities?.semanticTokensProvider?.legend?.tokenTypes ?? []
+    const tokens = decodedSemanticTokens(output, 4, tokenTypes)
+    const tokenTextAt = (needle: string, occurrence = 0) => {
+      const position = positionOf(source, needle, occurrence)
+      return tokens.find(
+        token =>
+          token.line === position.line
+          && token.character === position.character,
+      )
+    }
+    expect(tokenTextAt('linuxOnly')).toBeDefined()
+    expect(tokenTextAt('windowsOnly')).toBeUndefined()
+    expect(
+      tokens.filter(
+        token =>
+          token.length === 'native'.length
+          && token.tokenType === 'function',
+      ),
+    ).toHaveLength(3)
+
+    const rename = output.find(message => message.id === 5)?.result
+    expect(rename?.changes?.[uri]).toHaveLength(3)
+    expect(output.find(message => message.id === 6)?.result).toEqual([])
+    expect(output.find(message => message.id === 7)?.result).toBeNull()
+    expect(output.find(message => message.id === 8)?.result).toHaveLength(3)
+
+    const reports = output.filter(
+      message =>
+        message.method === 'textDocument/publishDiagnostics'
+        && message.params?.uri === uri,
+    )
+    const runtimeCodes = (reports[0]?.params?.diagnostics ?? [])
+      .map((diagnostic: { code?: string }) => diagnostic.code)
+    expect(runtimeCodes).not.toContain('module-not-found')
+
+    const compileTimeReports = reports.slice(1)
+    expect(
+      compileTimeReports.some(
+        report =>
+          report.params?.diagnostics?.some(
+            (diagnostic: { code?: string }) =>
+              diagnostic.code === 'module-not-found',
+          ),
+      ),
+    ).toBe(true)
+  }, 15_000)
+
+  it('does not treat shadowed user annotations as target builtins', async () => {
+    const uri = 'file:///language-server-shadowed-target-annotation.tsp'
+    const source = [
+      'annotation Platform {',
+      '  constructor() {}',
+      '}',
+      '',
+      '@Platform',
+      'function customAnnotated(): Number {',
+      '  return 1',
+      '}',
+      '',
+      'customAnnotated()',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+        initializationOptions: {
+          platform: 'linux',
+          architecture: 'x64',
+          evaluation: 'runtime',
+        },
+      }),
+      notification('initialized', {}),
+      notification('textDocument/didOpen', {
+        textDocument: {
+          uri,
+          version: 1,
+          languageId: 'tsp',
+          text: source,
+        },
+      }),
+      request(2, 'textDocument/documentSymbol', {
+        textDocument: { uri },
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const reports = output.filter(
+      message =>
+        message.method === 'textDocument/publishDiagnostics'
+        && message.params?.uri === uri,
+    )
+    expect(
+      reports.flatMap(report => report.params?.diagnostics ?? []),
+    ).toEqual([])
+    expect(
+      (output.find(message => message.id === 2)?.result ?? [])
+        .map((symbol: { name: string }) => symbol.name),
+    ).toContain('customAnnotated')
+  }, 15_000)
 })
+
+interface StdEnumMemberSnapshot {
+  name: string
+  kind: 'constant' | 'transparent' | 'tagged'
+  value?: number | string
+  typeName?: string
+  fields?: Array<[string, string]>
+}
+
+function nodeEnumMembers(
+  specifier: string,
+  name: string,
+): StdEnumMemberSnapshot[] {
+  const members = stdEnumMembers(specifier, name)
+  if (!members) {
+    throw new Error(`missing enum ${specifier}.${name}`)
+  }
+  return members.map((member) => {
+    switch (member.kind) {
+      case 'constant':
+        if (member.value === undefined) {
+          throw new Error(`missing value for ${specifier}.${name}.${member.name}`)
+        }
+        return {
+          name: member.name,
+          kind: member.kind,
+          value: member.value,
+        }
+      case 'transparent':
+        if (member.typeName === undefined) {
+          throw new Error(`missing type for ${specifier}.${name}.${member.name}`)
+        }
+        return {
+          name: member.name,
+          kind: member.kind,
+          typeName: member.typeName,
+        }
+      case 'tagged':
+        if (!member.fields) {
+          throw new Error(`missing fields for ${specifier}.${name}.${member.name}`)
+        }
+        return {
+          name: member.name,
+          kind: member.kind,
+          fields: member.fields.map(
+            (field): [string, string] => [field.name, field.typeName],
+          ),
+        }
+      default:
+        throw new Error(`unknown enum member kind for ${specifier}.${name}`)
+    }
+  })
+}
+
+function rustEnumMembers(
+  source: string,
+  constantName: string,
+): StdEnumMemberSnapshot[] {
+  const body = new RegExp(
+    `const ${constantName}: &\\[StdEnumMember\\] = &\\[([\\s\\S]*?)\\n\\];`,
+  ).exec(source)?.[1]
+  if (body === undefined) {
+    throw new Error(`missing Rust enum table ${constantName}`)
+  }
+
+  const members: StdEnumMemberSnapshot[] = []
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) {
+      continue
+    }
+
+    const number = /^StdEnumMember::number\("([^"]+)",\s*(-?\d+)\),?$/.exec(line)
+    if (number) {
+      members.push({
+        name: number[1]!,
+        kind: 'constant',
+        value: Number(number[2]),
+      })
+      continue
+    }
+
+    const string = /^StdEnumMember::string\("([^"]+)",\s*"([^"]+)"\),?$/.exec(line)
+    if (string) {
+      members.push({
+        name: string[1]!,
+        kind: 'constant',
+        value: string[2]!,
+      })
+      continue
+    }
+
+    const transparent = /^StdEnumMember::transparent\("([^"]+)",\s*"([^"]+)"\),?$/.exec(line)
+    if (transparent) {
+      members.push({
+        name: transparent[1]!,
+        kind: 'transparent',
+        typeName: transparent[2]!,
+      })
+      continue
+    }
+
+    const tagged = /^StdEnumMember::tagged\("([^"]+)",\s*&\[(.*)\]\),?$/.exec(line)
+    if (tagged) {
+      members.push({
+        name: tagged[1]!,
+        kind: 'tagged',
+        fields: [...(tagged[2] ?? '').matchAll(
+          /StdEnumField::new\("([^"]+)",\s*"([^"]+)"\)/g,
+        )].map((field): [string, string] => [field[1]!, field[2]!]),
+      })
+      continue
+    }
+
+    throw new Error(`unrecognized Rust enum member in ${constantName}: ${line}`)
+  }
+  return members
+}
+
+function rustAstExports(
+  source: string,
+): Array<{ name: string, kind: 'type' | 'value' }> {
+  const body = /const AST_EXPORTS: &\[StdExport\] = &\[([\s\S]*?)\n\];/.exec(source)?.[1]
+  if (body === undefined) {
+    throw new Error('missing Rust AST export table')
+  }
+
+  const exports: Array<{ name: string, kind: 'type' | 'value' }> = []
+  for (const rawLine of body.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) {
+      continue
+    }
+
+    const type = /^StdExport::type_only\("([^"]+)"\),?$/.exec(line)
+    if (type) {
+      exports.push({ name: type[1]!, kind: 'type' })
+      continue
+    }
+
+    const value = /^StdExport::value\("([^"]+)"\),?$/.exec(line)
+    if (value) {
+      exports.push({ name: value[1]!, kind: 'value' })
+      continue
+    }
+
+    throw new Error(`unrecognized Rust AST export: ${line}`)
+  }
+  return exports
+}
+
+function completionItems(
+  output: JsonRpcMessage[],
+  id: number,
+): any[] {
+  const message = output.find(candidate => candidate.id === id)
+  const result = message?.result
+  return result?.items ?? []
+}
+
+function hoverValue(
+  output: JsonRpcMessage[],
+  id: number,
+): string | undefined {
+  const message = output.find(candidate => candidate.id === id)
+  const result = message?.result
+  const contents = result?.contents
+  return contents?.value
+}
+
+interface DecodedSemanticToken {
+  line: number
+  character: number
+  length: number
+  tokenType: string
+  tokenModifiers: number
+}
+
+function decodedSemanticTokens(
+  output: JsonRpcMessage[],
+  id: number,
+  tokenTypes: string[],
+): DecodedSemanticToken[] {
+  const data = output.find(message => message.id === id)?.result?.data
+  if (!Array.isArray(data)) {
+    return []
+  }
+
+  const tokens: DecodedSemanticToken[] = []
+  let line = 0
+  let character = 0
+  for (let index = 0; index + 4 < data.length; index += 5) {
+    const deltaLine = data[index] as number
+    const deltaStart = data[index + 1] as number
+    line += deltaLine
+    character = deltaLine === 0
+      ? character + deltaStart
+      : deltaStart
+    tokens.push({
+      line,
+      character,
+      length: data[index + 2] as number,
+      tokenType: tokenTypes[data[index + 3] as number] ?? 'unknown',
+      tokenModifiers: data[index + 4] as number,
+    })
+  }
+  return tokens
+}
 
 function positionOf(source: string, text: string, occurrence = 0): {
   line: number
@@ -769,11 +4505,79 @@ function positionOf(source: string, text: string, occurrence = 0): {
   }
 }
 
+function positionAtOffset(source: string, offset: number): {
+  line: number
+  character: number
+} {
+  const prefix = source.slice(0, offset)
+  const lines = prefix.split('\n')
+  return {
+    line: lines.length - 1,
+    character: lines.at(-1)?.length ?? 0,
+  }
+}
+
+function afterText(
+  source: string,
+  text: string,
+  occurrence = 0,
+): {
+  line: number
+  character: number
+} {
+  const position = positionOf(source, text, occurrence)
+  return {
+    line: position.line,
+    character: position.character + text.length,
+  }
+}
+
+function rangeOf(
+  source: string,
+  text: string,
+  occurrence = 0,
+): {
+  start: { line: number, character: number }
+  end: { line: number, character: number }
+} {
+  const start = positionOf(source, text, occurrence)
+  return {
+    start,
+    end: {
+      line: start.line,
+      character: start.character + text.length,
+    },
+  }
+}
+
+function referencesResult(
+  output: JsonRpcMessage[],
+  id: number,
+): any[] {
+  return output.find(message => message.id === id)?.result ?? []
+}
+
+function openDocuments(
+  documents: Array<[uri: string, text: string]>,
+): JsonRpcMessage[] {
+  return documents.map(([uri, text]) =>
+    notification('textDocument/didOpen', {
+      textDocument: {
+        uri,
+        version: 1,
+        languageId: 'tsp',
+        text,
+      },
+    }),
+  )
+}
+
 interface JsonRpcMessage {
   jsonrpc?: string
   id?: number
   method?: string
   result?: any
+  error?: any
   params?: any
 }
 
@@ -804,38 +4608,113 @@ function notification(
 async function runSession(
   messages: JsonRpcMessage[],
 ): Promise<JsonRpcMessage[]> {
+  return runSessionPhases([{ messages }])
+}
+
+interface SessionPhase {
+  messages: JsonRpcMessage[]
+  after?(): void
+}
+
+async function runSessionPhases(
+  phases: SessionPhase[],
+): Promise<JsonRpcMessage[]> {
   const child = child_process.spawn(process.execPath, [SERVER_PATH], {
     stdio: ['pipe', 'pipe', 'pipe'],
   })
-  const output = collectMessages(child)
+  const output: JsonRpcMessage[] = []
   const stderr: bufferModule.Buffer[] = []
-  child.stderr.on('data', (chunk: bufferModule.Buffer) => stderr.push(chunk))
+  const waiters = new Map<
+    number,
+    (_message: JsonRpcMessage) => void
+  >()
+  let buffer = bufferModule.Buffer.alloc(0)
+  let parseError: Error | undefined
 
-  for (const message of messages) {
-    child.stdin.write(encodeMessage(message))
+  child.stderr.on('data', (chunk: bufferModule.Buffer) => stderr.push(chunk))
+  child.stdout.on('data', (chunk: bufferModule.Buffer) => {
+    buffer = bufferModule.Buffer.concat([buffer, chunk])
+    try {
+      while (true) {
+        const headerEnd = buffer.indexOf('\r\n\r\n')
+        if (headerEnd === -1) {
+          break
+        }
+        const header = buffer.subarray(0, headerEnd).toString()
+        const length = Number(
+          /Content-Length:\s*(\d+)/i.exec(header)?.[1],
+        )
+        if (!Number.isFinite(length)) {
+          throw new TypeError(`missing Content-Length in ${header}`)
+        }
+        const bodyStart = headerEnd + 4
+        const bodyEnd = bodyStart + length
+        if (buffer.length < bodyEnd) {
+          break
+        }
+        const message = JSON.parse(
+          buffer.subarray(bodyStart, bodyEnd).toString(),
+        ) as JsonRpcMessage
+        buffer = buffer.subarray(bodyEnd)
+        output.push(message)
+        if (message.id !== undefined) {
+          const resolve = waiters.get(message.id)
+          if (resolve) {
+            waiters.delete(message.id)
+            resolve(message)
+          }
+        }
+      }
+    }
+    catch (error) {
+      parseError = error instanceof Error
+        ? error
+        : new Error(String(error))
+      child.kill()
+    }
+  })
+
+  for (const phase of phases) {
+    for (const message of phase.messages) {
+      child.stdin.write(encodeMessage(message))
+    }
+    await Promise.all(
+      phase.messages.flatMap(message =>
+        message.id === undefined || message.method === 'shutdown'
+          ? []
+          : [waitForResponse(message.id)],
+      ),
+    )
+    phase.after?.()
   }
 
   const exit = await waitForExit(child)
   expect(exit.code, bufferModule.Buffer.concat(stderr).toString()).toBe(0)
+  if (parseError) {
+    throw parseError
+  }
   return output
-}
 
-function collectMessages(
-  child: child_process.ChildProcessWithoutNullStreams,
-): Promise<JsonRpcMessage[]> {
-  return new Promise((resolve, reject) => {
-    const chunks: bufferModule.Buffer[] = []
-    child.stdout.on('data', (chunk: bufferModule.Buffer) => chunks.push(chunk))
-    child.on('error', reject)
-    child.on('close', () => {
-      try {
-        resolve(parseMessages(bufferModule.Buffer.concat(chunks)))
-      }
-      catch (error) {
-        reject(error)
-      }
+  function waitForResponse(id: number): Promise<JsonRpcMessage> {
+    const existing = output.find(message => message.id === id)
+    if (existing) {
+      return Promise.resolve(existing)
+    }
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        waiters.delete(id)
+        reject(new Error(
+          `language server did not respond to request ${id}\n${
+            bufferModule.Buffer.concat(stderr).toString()
+          }`,
+        ))
+      }, 10_000)
+      waiters.set(id, (_message) => {
+        clearTimeout(timeout)
+        resolve(_message)
+      })
     })
-  })
+  }
 }
 
 function waitForExit(
@@ -862,29 +4741,4 @@ function encodeMessage(message: JsonRpcMessage): bufferModule.Buffer {
   return bufferModule.Buffer.from(
     `Content-Length: ${bufferModule.Buffer.byteLength(body)}\r\n\r\n${body}`,
   )
-}
-
-function parseMessages(buffer: bufferModule.Buffer): JsonRpcMessage[] {
-  const messages: JsonRpcMessage[] = []
-  let offset = 0
-  while (offset < buffer.length) {
-    const headerEnd = buffer.indexOf('\r\n\r\n', offset)
-    if (headerEnd === -1) {
-      throw new Error('missing LSP header terminator')
-    }
-    const header = buffer.subarray(offset, headerEnd).toString()
-    const length = Number(
-      /Content-Length:\s*(\d+)/i.exec(header)?.[1],
-    )
-    if (!Number.isFinite(length)) {
-      throw new TypeError(`missing Content-Length in ${header}`)
-    }
-    const bodyStart = headerEnd + 4
-    const bodyEnd = bodyStart + length
-    messages.push(
-      JSON.parse(buffer.subarray(bodyStart, bodyEnd).toString()),
-    )
-    offset = bodyEnd
-  }
-  return messages
 }

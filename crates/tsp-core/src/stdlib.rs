@@ -1,0 +1,1326 @@
+//! Canonical module layout for the v0.1.57 standard library.
+//!
+//! The frontend uses these tables for import validation and for assigning
+//! type-argument arity to imported standard-library symbols. Runtime
+//! implementations live outside the compiler.
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdExportKind {
+    Type,
+    Value,
+    TypeAndValue,
+}
+
+impl StdExportKind {
+    pub const fn has_type(self) -> bool {
+        matches!(self, Self::Type | Self::TypeAndValue)
+    }
+
+    pub const fn has_value(self) -> bool {
+        matches!(self, Self::Value | Self::TypeAndValue)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdEnumMemberKind {
+    Constant,
+    Transparent,
+    Tagged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdEnumMemberValue {
+    Number(i64),
+    String(&'static str),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdEnumField {
+    pub name: &'static str,
+    pub type_name: &'static str,
+}
+
+impl StdEnumField {
+    const fn new(name: &'static str, type_name: &'static str) -> Self {
+        Self { name, type_name }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdEnumMember {
+    pub name: &'static str,
+    pub kind: StdEnumMemberKind,
+    pub value: Option<StdEnumMemberValue>,
+    pub type_name: Option<&'static str>,
+    pub fields: &'static [StdEnumField],
+}
+
+impl StdEnumMember {
+    const fn number(name: &'static str, value: i64) -> Self {
+        Self {
+            name,
+            kind: StdEnumMemberKind::Constant,
+            value: Some(StdEnumMemberValue::Number(value)),
+            type_name: None,
+            fields: &[],
+        }
+    }
+
+    const fn string(name: &'static str, value: &'static str) -> Self {
+        Self {
+            name,
+            kind: StdEnumMemberKind::Constant,
+            value: Some(StdEnumMemberValue::String(value)),
+            type_name: None,
+            fields: &[],
+        }
+    }
+
+    const fn transparent(name: &'static str, type_name: &'static str) -> Self {
+        Self {
+            name,
+            kind: StdEnumMemberKind::Transparent,
+            value: None,
+            type_name: Some(type_name),
+            fields: &[],
+        }
+    }
+
+    const fn tagged(name: &'static str, fields: &'static [StdEnumField]) -> Self {
+        Self {
+            name,
+            kind: StdEnumMemberKind::Tagged,
+            value: None,
+            type_name: None,
+            fields,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdMemberKind {
+    Method,
+    Property,
+    Constructor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdMemberVisibility {
+    Public,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdMember {
+    pub name: &'static str,
+    pub kind: StdMemberKind,
+    pub is_static: bool,
+    pub visibility: StdMemberVisibility,
+    pub signature: &'static str,
+    pub parameters: &'static [&'static str],
+    pub return_type: Option<&'static str>,
+    pub readonly: bool,
+}
+
+impl StdMember {
+    const fn method(
+        name: &'static str,
+        signature: &'static str,
+        parameters: &'static [&'static str],
+        return_type: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            kind: StdMemberKind::Method,
+            is_static: false,
+            visibility: StdMemberVisibility::Public,
+            signature,
+            parameters,
+            return_type: Some(return_type),
+            readonly: false,
+        }
+    }
+
+    const fn static_method(
+        name: &'static str,
+        signature: &'static str,
+        parameters: &'static [&'static str],
+        return_type: &'static str,
+    ) -> Self {
+        Self {
+            name,
+            kind: StdMemberKind::Method,
+            is_static: true,
+            visibility: StdMemberVisibility::Public,
+            signature,
+            parameters,
+            return_type: Some(return_type),
+            readonly: false,
+        }
+    }
+
+    const fn property(
+        name: &'static str,
+        signature: &'static str,
+        return_type: &'static str,
+        readonly: bool,
+    ) -> Self {
+        Self {
+            name,
+            kind: StdMemberKind::Property,
+            is_static: false,
+            visibility: StdMemberVisibility::Public,
+            signature,
+            parameters: &[],
+            return_type: Some(return_type),
+            readonly,
+        }
+    }
+
+    const fn constructor(signature: &'static str, parameters: &'static [&'static str]) -> Self {
+        Self {
+            name: "constructor",
+            kind: StdMemberKind::Constructor,
+            is_static: false,
+            visibility: StdMemberVisibility::Public,
+            signature,
+            parameters,
+            return_type: None,
+            readonly: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdTypeContract {
+    pub specifier: &'static str,
+    pub name: &'static str,
+    pub type_parameters: &'static [&'static str],
+    pub index_read: Option<&'static str>,
+    pub bases: &'static [&'static str],
+    pub members: &'static [StdMember],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdExport {
+    pub name: &'static str,
+    pub kind: StdExportKind,
+    pub type_arguments: Option<(usize, usize)>,
+    pub type_parameter_names: &'static [&'static str],
+    pub constructible: bool,
+    pub enum_members: Option<&'static [StdEnumMember]>,
+}
+
+impl StdExport {
+    pub const fn has_type(&self) -> bool {
+        self.kind.has_type()
+    }
+
+    pub const fn has_value(&self) -> bool {
+        self.kind.has_value()
+    }
+
+    const fn type_only(name: &'static str) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::Type,
+            type_arguments: Some((0, 0)),
+            type_parameter_names: &[],
+            constructible: false,
+            enum_members: None,
+        }
+    }
+
+    const fn type_only_with_arity(name: &'static str, required: usize, total: usize) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::Type,
+            type_arguments: Some((required, total)),
+            type_parameter_names: &[],
+            constructible: false,
+            enum_members: None,
+        }
+    }
+
+    const fn value(name: &'static str) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::Value,
+            type_arguments: Some((0, 0)),
+            type_parameter_names: &[],
+            constructible: false,
+            enum_members: None,
+        }
+    }
+
+    const fn type_and_value(name: &'static str) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::TypeAndValue,
+            type_arguments: Some((0, 0)),
+            type_parameter_names: &[],
+            constructible: false,
+            enum_members: None,
+        }
+    }
+
+    const fn class(name: &'static str) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::TypeAndValue,
+            type_arguments: Some((0, 0)),
+            type_parameter_names: &[],
+            constructible: true,
+            enum_members: None,
+        }
+    }
+
+    const fn generic_class(name: &'static str, required: usize, total: usize) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::TypeAndValue,
+            type_arguments: Some((required, total)),
+            type_parameter_names: &[],
+            constructible: true,
+            enum_members: None,
+        }
+    }
+
+    const fn enumeration(
+        name: &'static str,
+        required: usize,
+        total: usize,
+        members: &'static [StdEnumMember],
+    ) -> Self {
+        Self::enumeration_with_parameters(name, required, total, members, &[])
+    }
+
+    const fn enumeration_with_parameters(
+        name: &'static str,
+        required: usize,
+        total: usize,
+        members: &'static [StdEnumMember],
+        type_parameter_names: &'static [&'static str],
+    ) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::TypeAndValue,
+            type_arguments: Some((required, total)),
+            type_parameter_names,
+            constructible: false,
+            enum_members: Some(members),
+        }
+    }
+}
+
+pub const PRELUDE_VALUES: &[&str] = &["Number", "String", "Boolean", "BigInt", "Symbol", "Object"];
+pub const PRELUDE_TYPES: &[&str] = PRELUDE_VALUES;
+pub const LANGUAGE_TYPES: &[&str] = &["unknown", "never", "void", "null", "undefined"];
+
+const OPERATOR_PROTOCOLS: &[&str] = &[
+    "Addition",
+    "Subtraction",
+    "Multiplication",
+    "Division",
+    "Remainder",
+    "Exponentiation",
+    "BitwiseAnd",
+    "BitwiseOr",
+    "BitwiseXor",
+    "LeftShift",
+    "RightShift",
+    "UnsignedRightShift",
+    "Positive",
+    "Negation",
+    "LogicalNot",
+    "BitwiseNot",
+    "IndexReadable",
+    "IndexWritable",
+    "Equatable",
+    "Comparable",
+];
+
+const INTERFACE_NAMES: &[&str] = &[
+    "Disposable",
+    "Cloneable",
+    "Hashable",
+    "Iterator",
+    "Iterable",
+    "Generator",
+];
+
+pub fn is_interface_name(name: &str) -> bool {
+    OPERATOR_PROTOCOLS.contains(&name) || INTERFACE_NAMES.contains(&name)
+}
+
+const ORDERING_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::number("Less", 0),
+    StdEnumMember::number("Equal", 1),
+    StdEnumMember::number("Greater", 2),
+    StdEnumMember::number("Unordered", 3),
+];
+
+const AWAITABLE_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::transparent("T", "T"),
+    StdEnumMember::transparent("Promise", "Promise<T, E>"),
+];
+
+const PROMISE_SETTLED_RESULT_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::tagged("Fulfilled", &[StdEnumField::new("value", "T")]),
+    StdEnumMember::tagged("Rejected", &[StdEnumField::new("reason", "E")]),
+];
+
+const UNION_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::transparent("A", "A"),
+    StdEnumMember::transparent("B", "B"),
+];
+
+const ITERATOR_RESULT_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::tagged("Yield", &[StdEnumField::new("value", "T")]),
+    StdEnumMember::tagged("Done", &[StdEnumField::new("value", "R")]),
+];
+
+const EVALUATION_TARGET_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::string("CompileTime", "compile-time"),
+    StdEnumMember::string("Runtime", "runtime"),
+];
+
+const PLATFORM_TARGET_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::string("Windows", "windows"),
+    StdEnumMember::string("MacOS", "macos"),
+    StdEnumMember::string("Linux", "linux"),
+    StdEnumMember::string("Android", "android"),
+    StdEnumMember::string("IOS", "ios"),
+    StdEnumMember::string("HarmonyOS", "harmonyos"),
+    StdEnumMember::string("OpenHarmony", "openharmony"),
+    StdEnumMember::string("FreeBSD", "freebsd"),
+];
+
+const ARCHITECTURE_TARGET_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::string("X64", "x64"),
+    StdEnumMember::string("ARM64", "arm64"),
+    StdEnumMember::string("X86", "x86"),
+    StdEnumMember::string("ARM", "arm"),
+    StdEnumMember::string("RISCV64", "riscv64"),
+    StdEnumMember::string("WASM32", "wasm32"),
+    StdEnumMember::string("WASM64", "wasm64"),
+];
+
+const ANNOTATION_TARGET_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::number("ClassDeclaration", 0),
+    StdEnumMember::number("ClassMethodDeclaration", 1),
+    StdEnumMember::number("ClassMethodParameterDeclaration", 2),
+    StdEnumMember::number("ClassGetterDeclaration", 3),
+    StdEnumMember::number("ClassSetterDeclaration", 4),
+    StdEnumMember::number("ClassFieldDeclaration", 5),
+    StdEnumMember::number("InterfaceDeclaration", 6),
+    StdEnumMember::number("InterfaceMethodDeclaration", 7),
+    StdEnumMember::number("InterfaceMethodParameterDeclaration", 8),
+    StdEnumMember::number("InterfaceGetterDeclaration", 9),
+    StdEnumMember::number("InterfaceSetterDeclaration", 10),
+    StdEnumMember::number("InterfaceFieldDeclaration", 11),
+    StdEnumMember::number("EnumDeclaration", 12),
+    StdEnumMember::number("FunctionDeclaration", 13),
+    StdEnumMember::number("FunctionParameterDeclaration", 14),
+];
+
+const ARRAY_MEMBERS: &[StdMember] = &[
+    StdMember::method(
+        "at",
+        "at(index: Number): Optional<T>",
+        &["index: Number"],
+        "Optional<T>",
+    ),
+    StdMember::property("length", "length: Number", "Number", false),
+    StdMember::method("iterator", "iterator(): Iterator<T>", &[], "Iterator<T>"),
+];
+
+const ARRAY_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "Array",
+    type_parameters: &["T"],
+    index_read: Some("T"),
+    bases: &[],
+    members: ARRAY_MEMBERS,
+};
+
+const STRING_MEMBERS: &[StdMember] = &[
+    StdMember::property("length", "readonly length: Number", "Number", true),
+    StdMember::method(
+        "codeUnits",
+        "codeUnits(): Iterable<Number>",
+        &[],
+        "Iterable<Number>",
+    ),
+    StdMember::method(
+        "codePoints",
+        "codePoints(): Iterable<String>",
+        &[],
+        "Iterable<String>",
+    ),
+    StdMember::method(
+        "graphemes",
+        "graphemes(): Iterable<String>",
+        &[],
+        "Iterable<String>",
+    ),
+    StdMember::method(
+        "iterator",
+        "iterator(): Iterator<String>",
+        &[],
+        "Iterator<String>",
+    ),
+];
+
+const STRING_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "String",
+    type_parameters: &[],
+    index_read: Some("String"),
+    bases: &[],
+    members: STRING_MEMBERS,
+};
+
+const OBJECT_MEMBERS: &[StdMember] = &[StdMember::static_method(
+    "is",
+    "is(a: unknown, b: unknown): Boolean",
+    &["a: unknown", "b: unknown"],
+    "Boolean",
+)];
+
+const OBJECT_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Object",
+    type_parameters: &[],
+    index_read: None,
+    bases: &[],
+    members: OBJECT_MEMBERS,
+};
+
+const WEAK_REF_MEMBERS: &[StdMember] = &[
+    StdMember::constructor("constructor(target: T)", &["target: T"]),
+    StdMember::method("deref", "deref(): Optional<T>", &[], "Optional<T>"),
+];
+
+const WEAK_REF_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "WeakRef",
+    type_parameters: &["T extends Object"],
+    index_read: None,
+    bases: &[],
+    members: WEAK_REF_MEMBERS,
+};
+
+const SUPPRESSED_ERROR_MEMBERS: &[StdMember] = &[
+    StdMember::property("error", "readonly error: E", "E", true),
+    StdMember::property("suppressed", "readonly suppressed: S", "S", true),
+    StdMember::constructor(
+        "constructor(error: E, suppressed: S)",
+        &["error: E", "suppressed: S"],
+    ),
+];
+
+const SUPPRESSED_ERROR_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "SuppressedError",
+    type_parameters: &["E extends Error = Error", "S extends Error = Error"],
+    index_read: None,
+    bases: &["Error"],
+    members: SUPPRESSED_ERROR_MEMBERS,
+};
+
+const ABORT_SIGNAL_MEMBERS: &[StdMember] = &[
+    StdMember::property("aborted", "readonly aborted: Boolean", "Boolean", true),
+    StdMember::property(
+        "reason",
+        "readonly reason: Optional<Error>",
+        "Optional<Error>",
+        true,
+    ),
+];
+
+const ABORT_SIGNAL_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/async",
+    name: "AbortSignal",
+    type_parameters: &[],
+    index_read: None,
+    bases: &[],
+    members: ABORT_SIGNAL_MEMBERS,
+};
+
+const PROMISE_MEMBERS: &[StdMember] = &[
+    StdMember::static_method(
+        "resolve",
+        "resolve<T, E extends Error = never>(value: Awaitable<T, E>): Promise<T, E>",
+        &["value: Awaitable<T, E>"],
+        "Promise<T, E>",
+    ),
+    StdMember::static_method(
+        "reject",
+        "reject<T = never, E extends Error = never>(reason: E): Promise<T, E>",
+        &["reason: E"],
+        "Promise<T, E>",
+    ),
+    StdMember::static_method(
+        "all",
+        "all<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<Array<T>, E>",
+        &["values: Array<Promise<T, E>>"],
+        "Promise<Array<T>, E>",
+    ),
+    StdMember::static_method(
+        "allSettled",
+        "allSettled<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<Array<PromiseSettledResult<T, E>>, never>",
+        &["values: Array<Promise<T, E>>"],
+        "Promise<Array<PromiseSettledResult<T, E>>, never>",
+    ),
+    StdMember::static_method(
+        "any",
+        "any<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<T, E>",
+        &["values: Array<Promise<T, E>>"],
+        "Promise<T, E>",
+    ),
+    StdMember::static_method(
+        "race",
+        "race<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<T, E>",
+        &["values: Array<Promise<T, E>>"],
+        "Promise<T, E>",
+    ),
+    StdMember::method(
+        "then",
+        "then<U = T>(onFulfilled?: (value: T) => Awaitable<U, E>, onRejected?: (reason: E) => Awaitable<U, E>): Promise<U, E>",
+        &[
+            "onFulfilled?: (value: T) => Awaitable<U, E>",
+            "onRejected?: (reason: E) => Awaitable<U, E>",
+        ],
+        "Promise<U, E>",
+    ),
+    StdMember::method(
+        "catch",
+        "catch<U = T>(onRejected: (reason: E) => Awaitable<U, E>): Promise<U, E>",
+        &["onRejected: (reason: E) => Awaitable<U, E>"],
+        "Promise<U, E>",
+    ),
+    StdMember::method(
+        "finally",
+        "finally(onFinally?: () => Awaitable<void, E>): Promise<T, E>",
+        &["onFinally?: () => Awaitable<void, E>"],
+        "Promise<T, E>",
+    ),
+];
+
+const PROMISE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/async",
+    name: "Promise",
+    type_parameters: &["T", "E extends Error = never"],
+    index_read: None,
+    bases: &[],
+    members: PROMISE_MEMBERS,
+};
+
+const ITERATOR_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "Iterator",
+    type_parameters: &[
+        "T",
+        "R = void",
+        "Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>",
+    ],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method("next", "next(): Output", &[], "Output")],
+};
+
+const ITERABLE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "Iterable",
+    type_parameters: &[
+        "T",
+        "R = void",
+        "Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>",
+    ],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "iterator",
+        "iterator(): Iterator<T, R, Output>",
+        &[],
+        "Iterator<T, R, Output>",
+    )],
+};
+
+const GENERATOR_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "Generator",
+    type_parameters: &[],
+    index_read: None,
+    bases: &["Iterator", "Iterable", "Disposable"],
+    members: &[StdMember::method("dispose", "dispose(): void", &[], "void")],
+};
+
+const DISPOSABLE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Disposable",
+    type_parameters: &["R extends Awaitable<void, Error> = Awaitable<void, Error>"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method("dispose", "dispose(): R", &[], "R")],
+};
+
+const HASHABLE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Hashable",
+    type_parameters: &[],
+    index_read: None,
+    bases: &["Equatable"],
+    members: &[StdMember::method(
+        "hashCode",
+        "hashCode(): Number",
+        &[],
+        "Number",
+    )],
+};
+
+const CLONEABLE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Cloneable",
+    type_parameters: &["Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method("clone", "clone(): Output", &[], "Output")],
+};
+
+const ADDITION_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Addition",
+    type_parameters: &["Operand = this", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "add",
+        "add(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const SUBTRACTION_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Subtraction",
+    type_parameters: &["Operand = this", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "subtract",
+        "subtract(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const MULTIPLICATION_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Multiplication",
+    type_parameters: &["Operand = this", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "multiply",
+        "multiply(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const DIVISION_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Division",
+    type_parameters: &["Operand = this", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "divide",
+        "divide(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const REMAINDER_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Remainder",
+    type_parameters: &["Operand = this", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "remainder",
+        "remainder(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const EXPONENTIATION_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Exponentiation",
+    type_parameters: &["Operand = this", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "exponentiate",
+        "exponentiate(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const BITWISE_AND_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "BitwiseAnd",
+    type_parameters: &["Operand = this", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "bitwiseAnd",
+        "bitwiseAnd(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const BITWISE_OR_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "BitwiseOr",
+    type_parameters: &["Operand = this", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "bitwiseOr",
+        "bitwiseOr(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const BITWISE_XOR_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "BitwiseXor",
+    type_parameters: &["Operand = this", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "bitwiseXor",
+        "bitwiseXor(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const LEFT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "LeftShift",
+    type_parameters: &["Operand = Number", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "leftShift",
+        "leftShift(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const RIGHT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "RightShift",
+    type_parameters: &["Operand = Number", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "rightShift",
+        "rightShift(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const UNSIGNED_RIGHT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "UnsignedRightShift",
+    type_parameters: &["Operand = Number", "Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "unsignedRightShift",
+        "unsignedRightShift(operand: Operand): Output",
+        &["operand: Operand"],
+        "Output",
+    )],
+};
+
+const POSITIVE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Positive",
+    type_parameters: &["Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "positive",
+        "positive(): Output",
+        &[],
+        "Output",
+    )],
+};
+
+const NEGATION_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Negation",
+    type_parameters: &["Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "negate",
+        "negate(): Output",
+        &[],
+        "Output",
+    )],
+};
+
+const LOGICAL_NOT_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "LogicalNot",
+    type_parameters: &[],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method("not", "not(): Boolean", &[], "Boolean")],
+};
+
+const BITWISE_NOT_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "BitwiseNot",
+    type_parameters: &["Output = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "bitwiseNot",
+        "bitwiseNot(): Output",
+        &[],
+        "Output",
+    )],
+};
+
+const EQUATABLE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Equatable",
+    type_parameters: &["Operand = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "equals",
+        "equals(operand: Operand): Boolean",
+        &["operand: Operand"],
+        "Boolean",
+    )],
+};
+
+const COMPARABLE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Comparable",
+    type_parameters: &["Operand = this"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "compareTo",
+        "compareTo(operand: Operand): Ordering",
+        &["operand: Operand"],
+        "Ordering",
+    )],
+};
+
+const INDEX_READABLE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "IndexReadable",
+    type_parameters: &["Index", "Output"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "get",
+        "get(index: Index): Output",
+        &["index: Index"],
+        "Output",
+    )],
+};
+
+const INDEX_WRITABLE_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "IndexWritable",
+    type_parameters: &["Index", "Value"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember::method(
+        "set",
+        "set(index: Index, value: Value): void",
+        &["index: Index", "value: Value"],
+        "void",
+    )],
+};
+
+pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
+    ARRAY_CONTRACT,
+    STRING_CONTRACT,
+    OBJECT_CONTRACT,
+    WEAK_REF_CONTRACT,
+    SUPPRESSED_ERROR_CONTRACT,
+    ABORT_SIGNAL_CONTRACT,
+    PROMISE_CONTRACT,
+    ITERATOR_CONTRACT,
+    ITERABLE_CONTRACT,
+    GENERATOR_CONTRACT,
+    DISPOSABLE_CONTRACT,
+    HASHABLE_CONTRACT,
+    CLONEABLE_CONTRACT,
+    ADDITION_CONTRACT,
+    SUBTRACTION_CONTRACT,
+    MULTIPLICATION_CONTRACT,
+    DIVISION_CONTRACT,
+    REMAINDER_CONTRACT,
+    EXPONENTIATION_CONTRACT,
+    BITWISE_AND_CONTRACT,
+    BITWISE_OR_CONTRACT,
+    BITWISE_XOR_CONTRACT,
+    LEFT_SHIFT_CONTRACT,
+    RIGHT_SHIFT_CONTRACT,
+    UNSIGNED_RIGHT_SHIFT_CONTRACT,
+    POSITIVE_CONTRACT,
+    NEGATION_CONTRACT,
+    LOGICAL_NOT_CONTRACT,
+    BITWISE_NOT_CONTRACT,
+    EQUATABLE_CONTRACT,
+    COMPARABLE_CONTRACT,
+    INDEX_READABLE_CONTRACT,
+    INDEX_WRITABLE_CONTRACT,
+];
+
+const STD_EXPORTS: &[StdExport] = &[
+    StdExport::type_and_value("Number"),
+    StdExport::type_and_value("String"),
+    StdExport::type_and_value("Boolean"),
+    StdExport::type_and_value("BigInt"),
+    StdExport::type_and_value("Symbol"),
+    StdExport::type_and_value("Object"),
+    StdExport::class("Error"),
+    StdExport::generic_class("EvalError", 0, 0),
+    StdExport::generic_class("RangeError", 0, 0),
+    StdExport::generic_class("ReferenceError", 0, 0),
+    StdExport::generic_class("SyntaxError", 0, 0),
+    StdExport::generic_class("TypeError", 0, 0),
+    StdExport::generic_class("URIError", 0, 0),
+    StdExport::generic_class("ModuleLoadError", 0, 0),
+    StdExport::generic_class("SuppressedError", 0, 2),
+    StdExport::class("AggregateError"),
+    StdExport::class("RegExp"),
+    StdExport::generic_class("WeakRef", 1, 1),
+    StdExport::enumeration_with_parameters("Union", 2, 2, UNION_MEMBERS, &["A", "B"]),
+    StdExport::type_only_with_arity("Intersection", 2, 2),
+    StdExport::type_only_with_arity("Optional", 1, 1),
+    StdExport::type_only_with_arity("Nullable", 1, 1),
+    StdExport::type_only_with_arity("Nullish", 1, 1),
+    StdExport::type_only_with_arity("Constructor", 1, 2),
+    StdExport::type_only_with_arity("InstanceType", 1, 1),
+    StdExport::type_only_with_arity("ConstructorParameters", 1, 1),
+    StdExport::type_only_with_arity("Disposable", 0, 1),
+    StdExport::type_only_with_arity("Cloneable", 0, 1),
+    StdExport::type_only("Hashable"),
+    StdExport::type_only_with_arity("Addition", 0, 2),
+    StdExport::type_only_with_arity("Subtraction", 0, 2),
+    StdExport::type_only_with_arity("Multiplication", 0, 2),
+    StdExport::type_only_with_arity("Division", 0, 2),
+    StdExport::type_only_with_arity("Remainder", 0, 2),
+    StdExport::type_only_with_arity("Exponentiation", 0, 2),
+    StdExport::type_only_with_arity("BitwiseAnd", 0, 2),
+    StdExport::type_only_with_arity("BitwiseOr", 0, 2),
+    StdExport::type_only_with_arity("BitwiseXor", 0, 2),
+    StdExport::type_only_with_arity("LeftShift", 0, 2),
+    StdExport::type_only_with_arity("RightShift", 0, 2),
+    StdExport::type_only_with_arity("UnsignedRightShift", 0, 2),
+    StdExport::type_only_with_arity("Positive", 0, 1),
+    StdExport::type_only_with_arity("Negation", 0, 1),
+    StdExport::type_only("LogicalNot"),
+    StdExport::type_only_with_arity("BitwiseNot", 0, 1),
+    StdExport::type_only_with_arity("IndexReadable", 2, 2),
+    StdExport::type_only_with_arity("IndexWritable", 2, 2),
+    StdExport::type_only_with_arity("Equatable", 0, 1),
+    StdExport::type_only_with_arity("Comparable", 0, 1),
+    StdExport::enumeration("AnnotationTarget", 0, 0, ANNOTATION_TARGET_MEMBERS),
+    StdExport::enumeration("EvaluationTarget", 0, 0, EVALUATION_TARGET_MEMBERS),
+    StdExport::enumeration("PlatformTarget", 0, 0, PLATFORM_TARGET_MEMBERS),
+    StdExport::enumeration("ArchitectureTarget", 0, 0, ARCHITECTURE_TARGET_MEMBERS),
+    StdExport::enumeration("Ordering", 0, 0, ORDERING_MEMBERS),
+];
+
+const COLLECTION_EXPORTS: &[StdExport] = &[
+    StdExport::generic_class("Array", 1, 1),
+    StdExport::type_only_with_arity("ReadonlyArray", 1, 1),
+    StdExport::generic_class("Map", 2, 2),
+    StdExport::type_only_with_arity("ReadonlyMap", 2, 2),
+    StdExport::generic_class("Set", 1, 1),
+    StdExport::type_only_with_arity("ReadonlySet", 1, 1),
+    StdExport::type_only_with_arity("Iterator", 1, 3),
+    StdExport::type_only_with_arity("Iterable", 1, 3),
+    StdExport::type_only_with_arity("Generator", 1, 3),
+    StdExport::enumeration_with_parameters(
+        "IteratorResult",
+        1,
+        2,
+        ITERATOR_RESULT_MEMBERS,
+        &["T", "R"],
+    ),
+];
+
+const ASYNC_EXPORTS: &[StdExport] = &[
+    StdExport::generic_class("Promise", 1, 2),
+    StdExport::enumeration_with_parameters("Awaitable", 1, 2, AWAITABLE_MEMBERS, &["T", "E"]),
+    StdExport::enumeration_with_parameters(
+        "PromiseSettledResult",
+        1,
+        2,
+        PROMISE_SETTLED_RESULT_MEMBERS,
+        &["T", "E extends Error = never"],
+    ),
+    StdExport::type_only_with_arity("Awaited", 1, 1),
+    StdExport::type_only_with_arity("AwaitedError", 1, 1),
+    StdExport::class("AbortController"),
+    StdExport::class("AbortSignal"),
+    StdExport::value("setTimeout"),
+    StdExport::value("clearTimeout"),
+    StdExport::value("setInterval"),
+    StdExport::value("clearInterval"),
+];
+
+const BINARY_EXPORTS: &[StdExport] = &[
+    StdExport::class("ArrayBuffer"),
+    StdExport::class("SharedArrayBuffer"),
+    StdExport::class("DataView"),
+    StdExport::type_only("TypedArray"),
+    StdExport::class("Int8Array"),
+    StdExport::class("Uint8Array"),
+    StdExport::class("Uint8ClampedArray"),
+    StdExport::class("Int16Array"),
+    StdExport::class("Uint16Array"),
+    StdExport::class("Int32Array"),
+    StdExport::class("Uint32Array"),
+    StdExport::class("Float16Array"),
+    StdExport::class("Float32Array"),
+    StdExport::class("Float64Array"),
+    StdExport::class("BigInt64Array"),
+    StdExport::class("BigUint64Array"),
+    StdExport::value("Atomics"),
+    StdExport::class("TextEncoder"),
+    StdExport::class("TextDecoder"),
+    StdExport::value("Base64"),
+];
+
+const UTILS_EXPORTS: &[StdExport] = &[
+    StdExport::value("Math"),
+    StdExport::class("Date"),
+    StdExport::value("JSON"),
+    StdExport::value("console"),
+];
+
+const AST_NODE_TYPE_NAMES: &[&str] = &[
+    "Node",
+    "Declaration",
+    "Expression",
+    "Statement",
+    "TypeNode",
+    "Pattern",
+    "SourceFile",
+    "Diagnostic",
+    "Identifier",
+    "Literal",
+    "Annotation",
+    "ClassDeclaration",
+    "FunctionDeclaration",
+    "MethodDeclaration",
+    "InterfaceDeclaration",
+    "EnumDeclaration",
+    "TypeAliasDeclaration",
+    "NamespaceDeclaration",
+    "AnnotationDeclaration",
+    "MacroDeclaration",
+    "ImportDeclaration",
+    "ExportDeclaration",
+    "TypeReference",
+    "CallExpression",
+    "ArrowFunctionExpression",
+    "ReturnStatement",
+    "BlockStatement",
+];
+
+const AST_EXPORTS: &[StdExport] = &[
+    StdExport::type_only("Node"),
+    StdExport::type_only("Declaration"),
+    StdExport::type_only("Expression"),
+    StdExport::type_only("Statement"),
+    StdExport::type_only("TypeNode"),
+    StdExport::type_only("Pattern"),
+    StdExport::type_only("SourceFile"),
+    StdExport::type_only("Diagnostic"),
+    StdExport::type_only("Identifier"),
+    StdExport::type_only("Literal"),
+    StdExport::type_only("Annotation"),
+    StdExport::type_only("ClassDeclaration"),
+    StdExport::type_only("FunctionDeclaration"),
+    StdExport::type_only("MethodDeclaration"),
+    StdExport::type_only("InterfaceDeclaration"),
+    StdExport::type_only("EnumDeclaration"),
+    StdExport::type_only("TypeAliasDeclaration"),
+    StdExport::type_only("NamespaceDeclaration"),
+    StdExport::type_only("AnnotationDeclaration"),
+    StdExport::type_only("MacroDeclaration"),
+    StdExport::type_only("ImportDeclaration"),
+    StdExport::type_only("ExportDeclaration"),
+    StdExport::type_only("TypeReference"),
+    StdExport::type_only("CallExpression"),
+    StdExport::type_only("ArrowFunctionExpression"),
+    StdExport::type_only("ReturnStatement"),
+    StdExport::type_only("BlockStatement"),
+    StdExport::type_only("TypeChecker"),
+    StdExport::type_only("MacroContext"),
+    StdExport::value("createIdentifier"),
+    StdExport::value("createClassDeclaration"),
+    StdExport::value("createFunctionDeclaration"),
+    StdExport::value("useMacroContext"),
+    StdExport::value("Transparent"),
+    StdExport::value("Evaluation"),
+    StdExport::value("Platform"),
+    StdExport::value("Architecture"),
+];
+
+pub fn is_ast_node_type_name(name: &str) -> bool {
+    AST_NODE_TYPE_NAMES.contains(&name)
+}
+
+pub fn module_exports(specifier: &str) -> Option<&'static [StdExport]> {
+    match specifier {
+        "std" => Some(STD_EXPORTS),
+        "std/collections" => Some(COLLECTION_EXPORTS),
+        "std/async" => Some(ASYNC_EXPORTS),
+        "std/binary" => Some(BINARY_EXPORTS),
+        "std/utils" => Some(UTILS_EXPORTS),
+        "std/ast" => Some(AST_EXPORTS),
+        _ => None,
+    }
+}
+
+pub fn is_std_specifier(specifier: &str) -> bool {
+    specifier == "std" || specifier.starts_with("std/")
+}
+
+pub fn export(specifier: &str, name: &str) -> Option<StdExport> {
+    module_exports(specifier)?
+        .iter()
+        .copied()
+        .find(|export| export.name == name)
+}
+
+pub fn export_by_name(name: &str) -> Option<StdExport> {
+    [
+        STD_EXPORTS,
+        COLLECTION_EXPORTS,
+        ASYNC_EXPORTS,
+        BINARY_EXPORTS,
+        UTILS_EXPORTS,
+        AST_EXPORTS,
+    ]
+    .into_iter()
+    .flatten()
+    .copied()
+    .find(|export| export.name == name)
+}
+
+pub fn export_has_value(specifier: &str, name: &str) -> Option<bool> {
+    export(specifier, name).map(|export| export.has_value())
+}
+
+pub fn export_has_type(specifier: &str, name: &str) -> Option<bool> {
+    export(specifier, name).map(|export| export.has_type())
+}
+
+pub fn enum_members(specifier: &str, name: &str) -> Option<&'static [StdEnumMember]> {
+    export(specifier, name)?.enum_members
+}
+
+pub fn enum_member(specifier: &str, name: &str, member: &str) -> Option<StdEnumMember> {
+    enum_members(specifier, name)?
+        .iter()
+        .copied()
+        .find(|candidate| candidate.name == member)
+}
+
+pub fn has_enum_member(specifier: &str, name: &str, member: &str) -> bool {
+    enum_member(specifier, name, member).is_some()
+}
+
+pub fn is_constructor(name: &str) -> bool {
+    [
+        STD_EXPORTS,
+        COLLECTION_EXPORTS,
+        ASYNC_EXPORTS,
+        BINARY_EXPORTS,
+        UTILS_EXPORTS,
+        AST_EXPORTS,
+    ]
+    .into_iter()
+    .flatten()
+    .any(|export| export.name == name && export.constructible)
+}
+
+pub fn operator_protocols() -> &'static [&'static str] {
+    OPERATOR_PROTOCOLS
+}
+
+pub fn type_contract(name: &str) -> Option<StdTypeContract> {
+    STD_MEMBER_CONTRACTS
+        .iter()
+        .copied()
+        .find(|contract| contract.name == name)
+}
+
+pub fn type_contract_for_export(specifier: &str, name: &str) -> Option<StdTypeContract> {
+    type_contract(name).filter(|contract| contract.specifier == specifier)
+}
+
+pub fn contract_ancestors(contract: StdTypeContract) -> Vec<StdTypeContract> {
+    fn visit(contract: StdTypeContract, output: &mut Vec<StdTypeContract>) {
+        if output.contains(&contract) {
+            return;
+        }
+        output.push(contract);
+        for base in contract.bases {
+            if let Some(base) = type_contract(base) {
+                visit(base, output);
+            }
+        }
+    }
+
+    let mut output = Vec::new();
+    visit(contract, &mut output);
+    output
+}
+
+pub fn contract_member(
+    contract: StdTypeContract,
+    name: &str,
+    is_static: bool,
+) -> Option<(StdTypeContract, StdMember)> {
+    for current in contract_ancestors(contract) {
+        if let Some(member) = current
+            .members
+            .iter()
+            .copied()
+            .find(|member| member.name == name && member.is_static == is_static)
+        {
+            return Some((current, member));
+        }
+    }
+    None
+}

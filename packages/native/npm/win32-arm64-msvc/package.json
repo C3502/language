@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-win32-arm64-msvc",
-  "version": "0.1.56",
+  "version": "0.1.57",
   "cpu": [
     "arm64"
   ],
@@ -10,7 +10,7 @@
   ],
   "description": "napi-rs bindings for the TSP parser and analysis engine.",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13.0"
   },
   "os": [
     "win32"

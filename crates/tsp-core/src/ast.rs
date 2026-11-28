@@ -406,6 +406,7 @@ pub struct InterfaceDeclaration {
     pub type_parameters: Vec<TypeParameter>,
     pub extends: Vec<TypeNode>,
     pub members: Vec<InterfaceMember>,
+    pub type_computation: Option<TypeComputationBlock>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,6 +472,39 @@ pub struct InterfaceCallSignature {
 pub struct TypeReturnDeclaration {
     pub span: Span,
     pub type_node: TypeNode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeComputationBlock {
+    pub span: Span,
+    pub statements: Vec<TypeComputationStatement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TypeComputationStatement {
+    TypeAlias(TypeAliasDeclaration),
+    Return(TypeReturnDeclaration),
+    If(TypeComputationIfStatement),
+    Block(TypeComputationBlock),
+}
+
+impl TypeComputationStatement {
+    pub fn span(&self) -> Span {
+        match self {
+            Self::TypeAlias(type_alias) => type_alias.span,
+            Self::Return(return_type) => return_type.span,
+            Self::If(if_statement) => if_statement.span,
+            Self::Block(block) => block.span,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeComputationIfStatement {
+    pub span: Span,
+    pub condition: TypeNode,
+    pub then_branch: TypeComputationBlock,
+    pub else_branch: Option<Box<TypeComputationStatement>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

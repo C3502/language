@@ -1,6 +1,7 @@
 use crate::annotations::AnnotationValidation;
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
+use crate::resolve::type_key;
 use crate::span::Span;
 use std::collections::{HashMap, HashSet};
 
@@ -250,11 +251,15 @@ fn collect_pattern_coverage(
             name,
             member,
             payload,
-        } if payload.as_ref().is_none_or(Vec::is_empty) => {
-            keys.push((
-                format!("enum:{}.{}", entity_name_key(name), member.name),
-                pattern.span,
-            ));
+        } => {
+            let prefix = format!("enum:{}.{}", entity_name_key(name), member.name);
+            if let Some(payload) = payload.as_ref().filter(|payload| !payload.is_empty()) {
+                for signature in pattern_payload_signatures(payload) {
+                    keys.push((format!("{prefix}({signature})"), pattern.span));
+                }
+            } else {
+                keys.push((prefix, pattern.span));
+            }
         }
         PatternKind::Or(alternatives) => {
             for alternative in alternatives {
@@ -262,10 +267,63 @@ fn collect_pattern_coverage(
             }
         }
         PatternKind::Rest(inner) => collect_pattern_coverage(inner, keys, catch_all),
-        PatternKind::Hole
-        | PatternKind::Type { .. }
-        | PatternKind::Enum { .. }
-        | PatternKind::Array(_) => {}
+        PatternKind::Hole | PatternKind::Type { .. } | PatternKind::Array(_) => {}
+    }
+}
+
+fn pattern_payload_signatures(patterns: &[Pattern]) -> Vec<String> {
+    let mut signatures = vec![Vec::new()];
+    for pattern in patterns {
+        let options = pattern_payload_keys(pattern);
+        let mut next = Vec::new();
+        for signature in &signatures {
+            for option in &options {
+                let mut signature = signature.clone();
+                signature.push(option.clone());
+                next.push(signature);
+            }
+        }
+        signatures = next;
+    }
+    signatures
+        .into_iter()
+        .map(|signature| signature.join(","))
+        .collect()
+}
+
+fn pattern_payload_keys(pattern: &Pattern) -> Vec<String> {
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Hole | PatternKind::Binding(_) => {
+            vec!["*".to_owned()]
+        }
+        PatternKind::Literal(literal) => vec![pattern_literal_key(literal)],
+        PatternKind::SpecialConstant(identifier) => {
+            vec![format!("special:{}", identifier.name)]
+        }
+        PatternKind::Enum {
+            name,
+            member,
+            payload,
+        } => {
+            let prefix = format!("enum:{}.{}", entity_name_key(name), member.name);
+            if let Some(payload) = payload.as_ref().filter(|payload| !payload.is_empty()) {
+                pattern_payload_signatures(payload)
+                    .into_iter()
+                    .map(|signature| format!("{prefix}({signature})"))
+                    .collect()
+            } else {
+                vec![prefix]
+            }
+        }
+        PatternKind::Or(alternatives) => {
+            alternatives.iter().flat_map(pattern_payload_keys).collect()
+        }
+        PatternKind::Rest(inner) => pattern_payload_keys(inner),
+        PatternKind::Type { type_node, .. } => match &type_node.kind {
+            TypeNodeKind::Wildcard => vec!["*".to_owned()],
+            _ => vec![format!("type:{}", type_key(type_node))],
+        },
+        PatternKind::Array(_) => vec![format!("array:{}", pattern.span.start)],
     }
 }
 
@@ -339,8 +397,16 @@ fn entity_name_key(name: &EntityName) -> String {
 #[derive(Debug)]
 struct HeritageDeclaration {
     name: String,
+    kind: HeritageDeclarationKind,
+    extends: Vec<(String, Span)>,
     parents: Vec<(String, Span)>,
     type_parameters: HashSet<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeritageDeclarationKind {
+    Class,
+    Interface,
 }
 
 fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Vec<Diagnostic>) {
@@ -355,15 +421,19 @@ fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Ve
         };
         match &statement.kind {
             StatementKind::Class(class) => {
+                let mut extends = Vec::new();
                 let mut parents = Vec::new();
-                if let Some(extends) = &class.extends {
-                    if let Some((name, span)) = class_heritage_name(extends) {
+                if let Some(heritage) = &class.extends {
+                    if let Some((name, span)) = class_heritage_name(heritage) {
+                        extends.push((name.clone(), span));
                         parents.push((name, span));
                     }
                 }
                 parents.extend(class.implements.iter().filter_map(type_heritage_name));
                 declarations.push(HeritageDeclaration {
                     name: class.name.name.clone(),
+                    kind: HeritageDeclarationKind::Class,
+                    extends,
                     parents,
                     type_parameters: class
                         .type_parameters
@@ -373,13 +443,16 @@ fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Ve
                 });
             }
             StatementKind::Interface(interface) => {
+                let extends = interface
+                    .extends
+                    .iter()
+                    .filter_map(type_heritage_name)
+                    .collect::<Vec<_>>();
                 declarations.push(HeritageDeclaration {
                     name: interface.name.name.clone(),
-                    parents: interface
-                        .extends
-                        .iter()
-                        .filter_map(type_heritage_name)
-                        .collect(),
+                    kind: HeritageDeclarationKind::Interface,
+                    extends: extends.clone(),
+                    parents: extends,
                     type_parameters: interface
                         .type_parameters
                         .iter()
@@ -417,6 +490,41 @@ fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Ve
         .enumerate()
         .map(|(index, declaration)| (declaration.name.as_str(), index))
         .collect::<HashMap<_, _>>();
+    for declaration in &declarations {
+        let mut seen = HashSet::new();
+        for (parent, span) in &declaration.extends {
+            if declaration.type_parameters.contains(parent) || !seen.insert(parent.as_str()) {
+                continue;
+            }
+            let Some(parent_index) = declaration_indices.get(parent.as_str()).copied() else {
+                continue;
+            };
+            let parent_kind = declarations[parent_index].kind;
+            match (declaration.kind, parent_kind) {
+                (HeritageDeclarationKind::Interface, HeritageDeclarationKind::Class) => {
+                    diagnostics.push(Diagnostic::error_with_code(
+                        *span,
+                        "interface-extends-class",
+                        format!(
+                            "interface `{}` cannot extend class `{parent}`",
+                            declaration.name
+                        ),
+                    ));
+                }
+                (HeritageDeclarationKind::Class, HeritageDeclarationKind::Interface) => {
+                    diagnostics.push(Diagnostic::error_with_code(
+                        *span,
+                        "class-extends-interface",
+                        format!(
+                            "class `{}` cannot extend interface `{parent}`",
+                            declaration.name
+                        ),
+                    ));
+                }
+                _ => {}
+            }
+        }
+    }
     let mut states = vec![0_u8; declarations.len()];
     for index in 0..declarations.len() {
         if states[index] == 0 {
@@ -498,6 +606,12 @@ struct YieldContext {
     generator_finally: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeComputationFlow {
+    Returns,
+    FallsThrough,
+}
+
 #[derive(Default)]
 struct Validator {
     diagnostics: Vec<Diagnostic>,
@@ -511,6 +625,11 @@ struct Validator {
 impl Validator {
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(span, message));
+    }
+
+    fn error_with_code(&mut self, span: Span, code: impl Into<String>, message: impl Into<String>) {
+        self.diagnostics
+            .push(Diagnostic::error_with_code(span, code, message));
     }
 
     fn check_match_reachability(&mut self, match_expression: &MatchExpression) {
@@ -1225,13 +1344,14 @@ impl Validator {
         }
 
         let transparent = self.annotations_contain_transparent(&interface.annotations);
-        if transparent && !interface.members.is_empty() {
+        if transparent && (!interface.members.is_empty() || interface.type_computation.is_some()) {
             self.error(
                 interface.span,
                 "a `@Transparent` interface must have an empty body",
             );
         }
 
+        let has_type_computation = interface.type_computation.is_some();
         let has_call = interface
             .members
             .iter()
@@ -1243,13 +1363,34 @@ impl Validator {
         let has_return = interface
             .members
             .iter()
-            .any(|member| matches!(member.kind, InterfaceMemberKind::Return(_)));
+            .any(|member| matches!(member.kind, InterfaceMemberKind::Return(_)))
+            || interface
+                .type_computation
+                .as_ref()
+                .is_some_and(type_computation_contains_return);
         let has_type_alias = interface
             .members
             .iter()
-            .any(|member| matches!(member.kind, InterfaceMemberKind::TypeAlias(_)));
+            .any(|member| matches!(member.kind, InterfaceMemberKind::TypeAlias(_)))
+            || interface
+                .type_computation
+                .as_ref()
+                .is_some_and(type_computation_contains_type_alias);
 
-        if has_return
+        if has_type_computation && !interface.extends.is_empty() {
+            self.error(
+                interface.span,
+                "type calculation interfaces cannot extend other interfaces",
+            );
+        }
+
+        if has_type_alias && !has_return {
+            self.error_with_code(
+                interface.span,
+                "type-computation-return",
+                "local `type` aliases are only allowed in type calculation interfaces with a `return` member",
+            );
+        } else if has_type_computation
             && interface.members.iter().any(|member| {
                 !matches!(
                     member.kind,
@@ -1260,11 +1401,6 @@ impl Validator {
             self.error(
                 interface.span,
                 "type calculation interfaces may only contain local `type` aliases and `return <Type>` members",
-            );
-        } else if has_type_alias && !has_return {
-            self.error(
-                interface.span,
-                "local `type` aliases are only allowed in type calculation interfaces with a `return` member",
             );
         } else if has_call && has_construct {
             self.error(
@@ -1300,6 +1436,17 @@ impl Validator {
                         );
                     }
                 }
+            }
+        }
+
+        if let Some(type_computation) = &interface.type_computation {
+            let flow = self.validate_type_computation_block(type_computation);
+            if flow == TypeComputationFlow::FallsThrough && (has_return || !has_type_alias) {
+                self.error_with_code(
+                    interface.span,
+                    "type-computation-return",
+                    "type calculation interface must return a type on all normal paths",
+                );
             }
         }
 
@@ -1378,11 +1525,15 @@ impl Validator {
                     self.type_node(&signature.return_type);
                 }
                 InterfaceMemberKind::Return(return_type) => {
-                    self.type_node(&return_type.type_node);
+                    if !has_type_computation {
+                        self.type_node(&return_type.type_node);
+                    }
                 }
                 InterfaceMemberKind::TypeAlias(type_alias) => {
-                    self.type_parameters(&type_alias.type_parameters);
-                    self.type_node(&type_alias.type_node);
+                    if !has_type_computation {
+                        self.type_parameters(&type_alias.type_parameters);
+                        self.type_node(&type_alias.type_node);
+                    }
                 }
                 InterfaceMemberKind::IndexSignature(signature) => {
                     self.type_node(&signature.parameter_type);
@@ -1393,6 +1544,78 @@ impl Validator {
 
         let _ = (context, in_trailing_closure);
         self.interface_depth -= 1;
+    }
+
+    fn validate_type_computation_block(
+        &mut self,
+        block: &TypeComputationBlock,
+    ) -> TypeComputationFlow {
+        let mut returns = false;
+        let mut saw_return_never = false;
+        let mut reported_unreachable = false;
+
+        for statement in &block.statements {
+            if saw_return_never && !reported_unreachable {
+                self.error_with_code(
+                    statement.span(),
+                    "unreachable-type-computation",
+                    "unreachable statement after `return never` in a type computation block",
+                );
+                reported_unreachable = true;
+            }
+
+            if self.validate_type_computation_statement(statement) == TypeComputationFlow::Returns {
+                returns = true;
+            }
+            if matches!(
+                statement,
+                TypeComputationStatement::Return(return_type)
+                    if type_node_is_never(&return_type.type_node)
+            ) {
+                saw_return_never = true;
+            }
+        }
+
+        if returns {
+            TypeComputationFlow::Returns
+        } else {
+            TypeComputationFlow::FallsThrough
+        }
+    }
+
+    fn validate_type_computation_statement(
+        &mut self,
+        statement: &TypeComputationStatement,
+    ) -> TypeComputationFlow {
+        match statement {
+            TypeComputationStatement::TypeAlias(type_alias) => {
+                self.type_parameters(&type_alias.type_parameters);
+                self.type_node(&type_alias.type_node);
+                TypeComputationFlow::FallsThrough
+            }
+            TypeComputationStatement::Return(return_type) => {
+                self.type_node(&return_type.type_node);
+                TypeComputationFlow::Returns
+            }
+            TypeComputationStatement::If(if_statement) => {
+                self.type_node(&if_statement.condition);
+                let then_flow = self.validate_type_computation_block(&if_statement.then_branch);
+                let else_flow = if_statement
+                    .else_branch
+                    .as_ref()
+                    .map_or(TypeComputationFlow::FallsThrough, |else_branch| {
+                        self.validate_type_computation_statement(else_branch)
+                    });
+                if then_flow == TypeComputationFlow::Returns
+                    && else_flow == TypeComputationFlow::Returns
+                {
+                    TypeComputationFlow::Returns
+                } else {
+                    TypeComputationFlow::FallsThrough
+                }
+            }
+            TypeComputationStatement::Block(block) => self.validate_type_computation_block(block),
+        }
     }
 
     fn type_parameters(&mut self, parameters: &[TypeParameter]) {
@@ -2602,5 +2825,61 @@ fn is_readonly_type_operand(type_node: &TypeNode) -> bool {
         TypeNodeKind::Array(_) | TypeNodeKind::Tuple(_) => true,
         TypeNodeKind::Parenthesized(inner) => is_readonly_type_operand(inner),
         _ => false,
+    }
+}
+
+fn type_node_is_never(type_node: &TypeNode) -> bool {
+    match &type_node.kind {
+        TypeNodeKind::Named { name, arguments } => name.name == "never" && arguments.is_empty(),
+        TypeNodeKind::Parenthesized(inner) => type_node_is_never(inner),
+        _ => false,
+    }
+}
+
+fn type_computation_contains_return(block: &TypeComputationBlock) -> bool {
+    block
+        .statements
+        .iter()
+        .any(type_computation_statement_contains_return)
+}
+
+fn type_computation_statement_contains_return(statement: &TypeComputationStatement) -> bool {
+    match statement {
+        TypeComputationStatement::Return(_) => true,
+        TypeComputationStatement::If(if_statement) => {
+            type_computation_contains_return(&if_statement.then_branch)
+                || if_statement
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|else_branch| {
+                        type_computation_statement_contains_return(else_branch)
+                    })
+        }
+        TypeComputationStatement::Block(block) => type_computation_contains_return(block),
+        TypeComputationStatement::TypeAlias(_) => false,
+    }
+}
+
+fn type_computation_contains_type_alias(block: &TypeComputationBlock) -> bool {
+    block
+        .statements
+        .iter()
+        .any(type_computation_statement_contains_type_alias)
+}
+
+fn type_computation_statement_contains_type_alias(statement: &TypeComputationStatement) -> bool {
+    match statement {
+        TypeComputationStatement::TypeAlias(_) => true,
+        TypeComputationStatement::If(if_statement) => {
+            type_computation_contains_type_alias(&if_statement.then_branch)
+                || if_statement
+                    .else_branch
+                    .as_ref()
+                    .is_some_and(|else_branch| {
+                        type_computation_statement_contains_type_alias(else_branch)
+                    })
+        }
+        TypeComputationStatement::Block(block) => type_computation_contains_type_alias(block),
+        TypeComputationStatement::Return(_) => false,
     }
 }

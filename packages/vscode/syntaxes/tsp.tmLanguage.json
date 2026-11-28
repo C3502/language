@@ -8,10 +8,15 @@
     { "include": "#numbers" },
     { "include": "#annotations" },
     { "include": "#declarations" },
+    { "include": "#return-type" },
+    { "include": "#heritage" },
+    { "include": "#quote" },
+    { "include": "#new-expressions" },
     { "include": "#keywords" },
+    { "include": "#type-nullish" },
     { "include": "#constants" },
     { "include": "#interpolation" },
-    { "include": "#new-expressions" },
+    { "include": "#enum-members" },
     { "include": "#function-calls" },
     { "include": "#member-access" },
     { "include": "#types" },
@@ -154,8 +159,223 @@
         }
       ]
     },
+    "heritage": {
+      "patterns": [
+        {
+          "name": "meta.heritage.tsp",
+          "begin": "\\b(extends|implements)\\b",
+          "beginCaptures": {
+            "1": {
+              "name": "storage.modifier.tsp"
+            }
+          },
+          "end": "(?=\\{|$)",
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
+            { "include": "#numbers" },
+            { "include": "#keywords" },
+            { "include": "#type-nullish" },
+            { "include": "#constants" },
+            { "include": "#types" },
+            { "include": "#member-access" },
+            { "include": "#operators" },
+            { "include": "#punctuation" },
+            { "include": "#variables" }
+          ]
+        }
+      ]
+    },
+    "return-type": {
+      "patterns": [
+        {
+          "name": "meta.return.type.tsp",
+          "begin": "(\\))(\\s*)(:)",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.section.tsp"
+            },
+            "3": {
+              "name": "punctuation.separator.type.tsp"
+            }
+          },
+          "end": "(?=\\s*(?:\\{|=>|;|,|$))",
+          "patterns": [
+            { "include": "#comments" },
+            { "include": "#strings" },
+            { "include": "#numbers" },
+            { "include": "#keywords" },
+            { "include": "#type-nullish" },
+            { "include": "#constants" },
+            { "include": "#types" },
+            { "include": "#member-access" },
+            { "include": "#operators" },
+            { "include": "#punctuation" },
+            { "include": "#variables" }
+          ]
+        }
+      ]
+    },
+    "quote": {
+      "patterns": [
+        {
+          "name": "meta.quote.tsp",
+          "begin": "\\b(quote)\\s*(\\{)",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.other.tsp"
+            },
+            "2": {
+              "name": "punctuation.section.tsp"
+            }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.tsp"
+            }
+          },
+          "patterns": [
+            { "include": "#quote-body" }
+          ]
+        }
+      ]
+    },
+    "quote-body": {
+      "patterns": [
+        { "include": "#comments" },
+        { "include": "#strings" },
+        { "include": "#numbers" },
+        { "include": "#annotations" },
+        { "include": "#declarations" },
+        { "include": "#return-type" },
+        { "include": "#heritage" },
+        { "include": "#quote" },
+        { "include": "#new-expressions" },
+        { "include": "#keywords" },
+        { "include": "#type-nullish" },
+        { "include": "#constants" },
+        { "include": "#quote-interpolation" },
+        { "include": "#enum-members" },
+        { "include": "#function-calls" },
+        { "include": "#member-access" },
+        { "include": "#types" },
+        { "include": "#quote-braces" },
+        { "include": "#operators" },
+        { "include": "#punctuation" },
+        { "include": "#variables" }
+      ]
+    },
+    "quote-braces": {
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.tsp"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.tsp"
+        }
+      },
+      "patterns": [
+        { "include": "#quote-body" }
+      ]
+    },
+    "quote-interpolation": {
+      "patterns": [
+        {
+          "name": "meta.interpolation.spread.tsp",
+          "begin": "(\\$\\{)(\\s*)(\\.\\.\\.)",
+          "beginCaptures": {
+            "1": {
+              "name": "punctuation.section.interpolation.begin.tsp"
+            },
+            "3": {
+              "name": "keyword.operator.spread.tsp"
+            }
+          },
+          "end": "\\}",
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.interpolation.end.tsp"
+            }
+          },
+          "patterns": [
+            { "include": "#interpolation-body" }
+          ]
+        },
+        { "include": "#interpolation" }
+      ]
+    },
+    "type-nullish": {
+      "patterns": [
+        {
+          "name": "meta.type.annotation.tsp",
+          "match": "(?<=:)\\s*(null|undefined)\\b",
+          "captures": {
+            "1": {
+              "name": "support.type.primitive.tsp"
+            }
+          }
+        }
+      ]
+    },
+    "enum-members": {
+      "patterns": [
+        {
+          "name": "meta.enum.member.tsp",
+          "match": "(\\.)\\s*([\\p{Lu}][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$])(?=\\s*\\(\\s*[\\p{L}_$][\\p{L}\\p{N}_$]*\\s*:)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.tsp"
+            },
+            "2": {
+              "name": "entity.name.type.tsp"
+            }
+          }
+        },
+        {
+          "name": "meta.enum.member.tsp",
+          "match": "(?<![\\p{L}\\p{N}_$])([\\p{Lu}][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$])(?=\\s*\\(\\s*[\\p{L}_$][\\p{L}\\p{N}_$]*\\s*:)",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.tsp"
+            }
+          }
+        }
+      ]
+    },
     "declarations": {
       "patterns": [
+        {
+          "name": "meta.await.using.declaration.tsp",
+          "match": "\\b(await)(\\s+)(using)\\s+((?!\\$\\{)[\\p{L}_$][\\p{L}\\p{N}_$]*)",
+          "captures": {
+            "1": {
+              "name": "keyword.control.tsp"
+            },
+            "3": {
+              "name": "storage.type.variable.tsp"
+            },
+            "4": {
+              "name": "variable.other.declaration.tsp"
+            }
+          }
+        },
+        {
+          "name": "meta.declare.global.tsp",
+          "match": "\\b(declare)(\\s+)(global)\\b",
+          "captures": {
+            "1": {
+              "name": "storage.modifier.tsp"
+            },
+            "3": {
+              "name": "keyword.other.tsp"
+            }
+          }
+        },
         {
           "name": "meta.function.declaration.tsp",
           "match": "\\b(function|macro)(?:\\s*\\*)?\\s+((?!\\$\\{)[\\p{L}_$][\\p{L}\\p{N}_$]*)",
@@ -223,7 +443,7 @@
       "patterns": [
         {
           "name": "keyword.control.tsp",
-          "match": "\\b(?:if|else|while|do|for|in|of|break|continue|return|throw|try|catch|finally|yield|await|match|case)\\b"
+          "match": "\\b(?:if|else|while|do|for|in|of|break|continue|return|try|catch|finally|yield|await|match)\\b"
         },
         {
           "name": "storage.type.function.tsp",
@@ -264,14 +484,6 @@
         {
           "name": "variable.language.tsp",
           "match": "\\b(?:this|super)\\b"
-        },
-        {
-          "name": "invalid.deprecated.tsp",
-          "match": "\\b(?:var|switch|with|delete|debugger)\\b"
-        },
-        {
-          "name": "invalid.deprecated.tsp",
-          "match": "\\b(?:any|keyof|number|string|boolean)\\b"
         }
       ]
     },
@@ -298,20 +510,49 @@
         }
       },
       "patterns": [
+        { "include": "#interpolation-body" }
+      ]
+    },
+    "interpolation-body": {
+      "patterns": [
         { "include": "#comments" },
         { "include": "#strings" },
         { "include": "#numbers" },
         { "include": "#annotations" },
+        { "include": "#declarations" },
+        { "include": "#return-type" },
+        { "include": "#heritage" },
+        { "include": "#quote" },
+        { "include": "#new-expressions" },
         { "include": "#keywords" },
+        { "include": "#type-nullish" },
         { "include": "#constants" },
         { "include": "#interpolation" },
-        { "include": "#new-expressions" },
+        { "include": "#enum-members" },
         { "include": "#function-calls" },
         { "include": "#member-access" },
         { "include": "#types" },
+        { "include": "#interpolation-braces" },
         { "include": "#operators" },
         { "include": "#punctuation" },
         { "include": "#variables" }
+      ]
+    },
+    "interpolation-braces": {
+      "begin": "\\{",
+      "beginCaptures": {
+        "0": {
+          "name": "punctuation.section.tsp"
+        }
+      },
+      "end": "\\}",
+      "endCaptures": {
+        "0": {
+          "name": "punctuation.section.tsp"
+        }
+      },
+      "patterns": [
+        { "include": "#interpolation-body" }
       ]
     },
     "new-expressions": {
@@ -332,7 +573,40 @@
     "function-calls": {
       "patterns": [
         {
-          "match": "(\\?\\.|\\.)\\s*([\\p{L}_$][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$])(?=\\s*(?:<[^\\n<>]*>\\s*)?\\()",
+          "match": "(\\?\\.)\\s*([\\p{L}_$][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$])(?=\\s*(?:<[^\\n<>]*>\\s*)?\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.optional.tsp"
+            },
+            "2": {
+              "name": "entity.name.function.tsp"
+            }
+          }
+        },
+        {
+          "match": "(\\.)\\s*([\\p{L}_$][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$])(?=\\s*(?:<[^\\n<>]*>\\s*)?\\()",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.tsp"
+            },
+            "2": {
+              "name": "entity.name.function.tsp"
+            }
+          }
+        },
+        {
+          "match": "(\\?\\.)\\s*([\\p{L}_$][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$])(?=\\s*(?:<[^\\n<>]*>\\s*)?\\{)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.optional.tsp"
+            },
+            "2": {
+              "name": "entity.name.function.tsp"
+            }
+          }
+        },
+        {
+          "match": "(\\.)\\s*([\\p{L}_$][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$])(?=\\s*(?:<[^\\n<>]*>\\s*)?\\{)",
           "captures": {
             "1": {
               "name": "punctuation.accessor.tsp"
@@ -349,13 +623,40 @@
               "name": "entity.name.function.tsp"
             }
           }
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}_$])([\\p{L}_$][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$])(?=\\s*<[^\\n<>]*>\\s*\\{)",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.tsp"
+            }
+          }
+        },
+        {
+          "match": "(?<![\\p{L}\\p{N}_$])([\\p{L}_$][\\p{L}\\p{N}_$]*)(?![\\p{L}\\p{N}_$])(?=\\s*\\{)",
+          "captures": {
+            "1": {
+              "name": "entity.name.function.tsp"
+            }
+          }
         }
       ]
     },
     "member-access": {
       "patterns": [
         {
-          "match": "(\\?\\.|\\.)\\s*([\\p{L}_$][\\p{L}\\p{N}_$]*)",
+          "match": "(\\?\\.)\\s*([\\p{L}_$][\\p{L}\\p{N}_$]*)",
+          "captures": {
+            "1": {
+              "name": "punctuation.accessor.optional.tsp"
+            },
+            "2": {
+              "name": "variable.other.property.tsp"
+            }
+          }
+        },
+        {
+          "match": "(\\.)\\s*([\\p{L}_$][\\p{L}\\p{N}_$]*)",
           "captures": {
             "1": {
               "name": "punctuation.accessor.tsp"
@@ -371,7 +672,23 @@
       "patterns": [
         {
           "name": "support.type.primitive.tsp",
-          "match": "\\b(?:void|never|unknown|Number|String|Boolean|BigInt|Object|Function|Array|Map|Set|WeakMap|WeakSet|WeakRef|Promise|Error|SuppressedError|RegExp|Symbol|Date|AbortController|AbortSignal|Awaitable|Disposable|Iterator|Iterable|Generator|Hashable|Cloneable|Equatable)\\b"
+          "match": "\\b(?:Number|String|Boolean|BigInt|Symbol|Object|unknown|never|void|null|undefined)\\b"
+        },
+        {
+          "name": "support.type.primitive.tsp",
+          "match": "\\b(?:Error|EvalError|RangeError|ReferenceError|SyntaxError|TypeError|URIError|ModuleLoadError|SuppressedError|AggregateError|RegExp|WeakRef|Union|Intersection|Optional|Nullable|Nullish|Constructor|InstanceType|ConstructorParameters|Disposable|Cloneable|Hashable|Addition|Subtraction|Multiplication|Division|Remainder|Exponentiation|BitwiseAnd|BitwiseOr|BitwiseXor|LeftShift|RightShift|UnsignedRightShift|Positive|Negation|LogicalNot|BitwiseNot|IndexReadable|IndexWritable|Equatable|Comparable|AnnotationTarget|EvaluationTarget|PlatformTarget|ArchitectureTarget|Ordering)\\b"
+        },
+        {
+          "name": "support.type.primitive.tsp",
+          "match": "\\b(?:Array|ReadonlyArray|Map|ReadonlyMap|Set|ReadonlySet|WeakMap|WeakSet|Iterator|Iterable|Generator|IteratorResult|Promise|Awaitable|Awaited|AwaitedError|AbortController|AbortSignal)\\b"
+        },
+        {
+          "name": "support.type.primitive.tsp",
+          "match": "\\b(?:ArrayBuffer|SharedArrayBuffer|DataView|TypedArray|Int8Array|Uint8Array|Uint8ClampedArray|Int16Array|Uint16Array|Int32Array|Uint32Array|Float16Array|Float32Array|Float64Array|BigInt64Array|BigUint64Array|TextEncoder|TextDecoder|Date)\\b"
+        },
+        {
+          "name": "support.type.primitive.tsp",
+          "match": "\\b(?:Node|Declaration|Expression|Statement|TypeNode|Pattern|SourceFile|Diagnostic|Identifier|Literal|Annotation|ClassDeclaration|FunctionDeclaration|MethodDeclaration|InterfaceDeclaration|EnumDeclaration|TypeAliasDeclaration|NamespaceDeclaration|AnnotationDeclaration|MacroDeclaration|ImportDeclaration|ExportDeclaration|TypeReference|CallExpression|ArrowFunctionExpression|ReturnStatement|BlockStatement|TypeChecker|MacroContext)\\b"
         },
         {
           "name": "entity.name.type.tsp",

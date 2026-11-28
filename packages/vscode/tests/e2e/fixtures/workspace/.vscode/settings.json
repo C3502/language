@@ -1,0 +1,6 @@
+{
+  "files.autoSave": "off",
+  "telemetry.telemetryLevel": "off",
+  "tsp.trace.server": "verbose",
+  "workbench.startupEditor": "none"
+}

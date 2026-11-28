@@ -4,6 +4,7 @@ export {
   declarationIndexAt,
   flattenOutline,
   isIdentifier,
+  isReservedWord,
   references,
   resolveName,
   resolveWord,

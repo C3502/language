@@ -1,0 +1,300 @@
+use tsp::project::{check_modules_with_target, ProjectSource};
+use tsp::{
+    check_with_target, filter_source_file, parse_syntax, Architecture, CompilationTarget,
+    EvaluationPhase, Platform,
+};
+
+fn target(platform: Platform, architecture: Architecture) -> CompilationTarget {
+    CompilationTarget {
+        platform,
+        architecture,
+        evaluation: EvaluationPhase::Runtime,
+    }
+}
+
+fn diagnostic_codes(source: &str, target: CompilationTarget) -> Vec<String> {
+    check_with_target(source, target)
+        .diagnostics
+        .into_iter()
+        .map(|diagnostic| diagnostic.code().to_owned())
+        .collect()
+}
+
+#[test]
+fn conditional_imports_only_enter_matching_module_graphs() {
+    let sources = [ProjectSource::new(
+        "src/main.tsp",
+        r#"
+@Platform(PlatformTarget.Windows)
+import { open } from "./missing"
+"#,
+    )];
+    let windows = check_modules_with_target(&sources, target(Platform::Windows, Architecture::X64));
+    assert!(windows
+        .iter()
+        .any(|diagnostic| diagnostic.diagnostic.code.as_deref() == Some("module-not-found")));
+
+    let linux = check_modules_with_target(&sources, target(Platform::Linux, Architecture::X64));
+    assert!(linux.is_empty(), "{linux:?}");
+}
+
+#[test]
+fn inactive_imports_are_still_parsed() {
+    let codes = diagnostic_codes(
+        r#"
+@Platform(PlatformTarget.Windows)
+import { open } from
+"#,
+        target(Platform::Linux, Architecture::X64),
+    );
+    assert_eq!(codes, ["parse-error"]);
+}
+
+#[test]
+fn conditional_functions_select_the_matching_body() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+function platformName(): Number {
+  return "windows"
+}
+
+@Platform(PlatformTarget.Linux)
+function platformName(): Number {
+  return 2
+}
+
+platformName()
+"#;
+
+    let linux = diagnostic_codes(source, target(Platform::Linux, Architecture::X64));
+    assert!(linux.is_empty(), "{linux:?}");
+
+    let windows = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
+    assert_eq!(windows, ["return-type-mismatch"]);
+}
+
+#[test]
+fn unconditional_function_is_the_fallback() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+function value(): Number {
+  return "windows"
+}
+
+function value(): Number {
+  return 3
+}
+
+value()
+"#;
+
+    let windows = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
+    assert_eq!(windows, ["return-type-mismatch"]);
+
+    let linux = diagnostic_codes(source, target(Platform::Linux, Architecture::X64));
+    assert!(linux.is_empty(), "{linux:?}");
+}
+
+#[test]
+fn strict_containment_selects_the_most_specific_implementation() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+function native(): Number {
+  return 1
+}
+
+@Platform(PlatformTarget.Windows)
+@Architecture(ArchitectureTarget.X64)
+function native(): Number {
+  return "x64"
+}
+
+native()
+"#;
+
+    let x64 = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
+    assert_eq!(x64, ["return-type-mismatch"]);
+
+    let arm64 = diagnostic_codes(source, target(Platform::Windows, Architecture::ARM64));
+    assert!(arm64.is_empty(), "{arm64:?}");
+}
+
+#[test]
+fn equivalent_or_incomparable_matches_report_ambiguity() {
+    let equivalent = r#"
+@Platform(PlatformTarget.Windows)
+@Architecture(ArchitectureTarget.X64)
+function value(): Number {
+  return 1
+}
+
+@Architecture(ArchitectureTarget.X64)
+@Platform(PlatformTarget.Windows)
+function value(): Number {
+  return 2
+}
+
+value()
+"#;
+    let codes = diagnostic_codes(equivalent, target(Platform::Windows, Architecture::X64));
+    assert!(
+        codes
+            .iter()
+            .any(|code| code == "conditional-implementation-ambiguous"),
+        "{codes:?}"
+    );
+
+    let incomparable = r#"
+@Platform(PlatformTarget.Windows)
+function value(): Number {
+  return 1
+}
+
+@Architecture(ArchitectureTarget.X64)
+function value(): Number {
+  return 2
+}
+
+value()
+"#;
+    let codes = diagnostic_codes(incomparable, target(Platform::Windows, Architecture::X64));
+    assert!(
+        codes
+            .iter()
+            .any(|code| code == "conditional-implementation-ambiguous"),
+        "{codes:?}"
+    );
+}
+
+#[test]
+fn conditional_groups_allow_at_most_one_default_implementation() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+function value(): Number {
+  return 1
+}
+
+function value(): Number {
+  return 2
+}
+
+function value(): Number {
+  return 3
+}
+
+value()
+"#;
+    let codes = diagnostic_codes(source, target(Platform::Linux, Architecture::X64));
+    assert!(
+        codes
+            .iter()
+            .any(|code| code == "conditional-implementation-ambiguous"),
+        "{codes:?}"
+    );
+}
+
+#[test]
+fn calls_without_a_matching_implementation_report_a_specific_error() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+function onlyWindows(): Number {
+  return 1
+}
+
+onlyWindows()
+"#;
+    let codes = diagnostic_codes(source, target(Platform::Linux, Architecture::X64));
+    assert_eq!(codes, ["conditional-implementation-unavailable"]);
+}
+
+#[test]
+fn namespace_functions_use_the_same_selection_rules() {
+    let selected = r#"
+namespace Native {
+  @Platform(PlatformTarget.Windows)
+  export function openFile(): Number {
+    return "windows"
+  }
+
+  @Platform(PlatformTarget.Linux)
+  export function openFile(): Number {
+    return 1
+  }
+}
+
+Native.openFile()
+"#;
+    let linux = diagnostic_codes(selected, target(Platform::Linux, Architecture::X64));
+    assert!(linux.is_empty(), "{linux:?}");
+
+    let unavailable = r#"
+namespace Native {
+  @Platform(PlatformTarget.Windows)
+  export function openFile(): void {}
+}
+
+Native.openFile()
+"#;
+    let codes = diagnostic_codes(unavailable, target(Platform::Linux, Architecture::X64));
+    assert_eq!(codes, ["conditional-implementation-unavailable"]);
+}
+
+#[test]
+fn unspecified_evaluation_is_runtime_only() {
+    let source = r#"
+@Evaluation(EvaluationTarget.CompileTime)
+function compileOnly(): Number {
+  return 1
+}
+
+compileOnly()
+"#;
+    let codes = diagnostic_codes(source, target(Platform::Linux, Architecture::X64));
+    assert_eq!(codes, ["conditional-implementation-unavailable"]);
+}
+
+#[test]
+fn local_annotations_shadow_conditional_builtin_names() {
+    let source = r#"
+annotation Platform {
+  constructor() {}
+}
+
+@Platform
+function customAnnotated(): Number {
+  return 1
+}
+
+customAnnotated()
+"#;
+    let codes = diagnostic_codes(source, target(Platform::Linux, Architecture::X64));
+    assert!(codes.is_empty(), "{codes:?}");
+}
+
+#[test]
+fn filtered_source_masks_inactive_code_without_moving_spans() {
+    let source = r#"@Platform(PlatformTarget.Windows)
+function native(): Number {
+  const windowsOnly = 1
+  return windowsOnly
+}
+
+@Platform(PlatformTarget.Linux)
+function native(): Number {
+  const linuxOnly = 2
+  return linuxOnly
+}
+
+native()
+"#;
+    let source_file = parse_syntax(source).expect("parse source");
+    let filtered = filter_source_file(&source_file, target(Platform::Linux, Architecture::X64));
+    let masked = filtered.masked_source(source);
+
+    assert_eq!(masked.len(), source.len());
+    assert_eq!(masked.lines().count(), source.lines().count());
+    assert!(!masked.contains("windowsOnly"));
+    assert!(!masked.contains("PlatformTarget.Windows"));
+    assert!(masked.contains("linuxOnly"));
+    assert!(masked.contains("PlatformTarget.Linux"));
+}

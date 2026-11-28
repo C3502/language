@@ -1,5 +1,7 @@
-import naily from 'naily-eslint-config'
+// TypeScript 6 must be installed before naily-eslint-config loads.
 import './typescript6.cjs'
+// eslint-disable-next-line perfectionist/sort-imports
+import naily from 'naily-eslint-config'
 
 export default naily({
   ignores: [

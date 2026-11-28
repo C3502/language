@@ -10,6 +10,9 @@ target
 /packages/vscode/server
 /packages/native/binding.cjs
 /packages/native/.napi-native
+/packages/native/.libnode
+/packages/native/.napi-universal
+/dist
 /packages/native/npm/*/*.node
 /packages/native/npm/*/*.wasm
 /packages/native/npm/*/*.cjs
@@ -18,3 +21,5 @@ target
 /packages/native/npm/*/*.d.cts
 /packages/native/npm/*/*.d.ts
 *.tsbuildinfo
+*.swp
+**/.napi-rs-filesystem-*

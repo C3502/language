@@ -10,6 +10,19 @@ export interface Diagnostic {
   phase: "parse" | "validate" | "resolve";
 }
 
+export interface ProjectDiagnostic {
+  path: string;
+  message: string;
+  span: SourceSpan;
+  code: string;
+  phase: "project";
+}
+
+export interface ProjectSource {
+  path: string;
+  source: string;
+}
+
 export interface ParseStatement {
   kind: string;
   name?: string;
@@ -50,6 +63,13 @@ export interface ExportBinding {
   isTypeOnly: boolean;
 }
 
+export interface NamespaceMember {
+  namespace: string;
+  name: string;
+  declarationIndex: number;
+  exported: boolean;
+}
+
 export interface OutlineSymbol {
   name: string;
   detail: string;
@@ -64,6 +84,11 @@ export interface Word {
   span: SourceSpan;
   member: boolean;
   receiver: string | null;
+}
+
+export interface SemanticToken {
+  span: SourceSpan;
+  tokenType: string;
 }
 
 export interface FoldingRange {
@@ -81,6 +106,7 @@ export interface AnalyzeResult {
   diagnostics: Diagnostic[];
   declarations: Declaration[];
   exports: ExportBinding[];
+  namespaceMembers: NamespaceMember[];
   outline: OutlineSymbol[];
   foldingRanges: FoldingRange[];
   moduleReferences: ModuleReference[];
@@ -109,7 +135,25 @@ export interface SignatureHelp {
 export type NativeBackend = "native" | "wasi";
 
 export declare function parse(source: string): ParseResult;
-export declare function analyze(source: string): AnalyzeResult;
+export declare function analyze(
+  source: string,
+  platform?: string | null,
+  architecture?: string | null,
+  evaluation?: string | null,
+): AnalyzeResult;
+export declare function semanticTokens(
+  source: string,
+  platform?: string | null,
+  architecture?: string | null,
+  evaluation?: string | null,
+): SemanticToken[];
+export declare function semanticTokenTypes(): string[];
+export declare function checkProject(
+  sourcesJson: string,
+  platform?: string | null,
+  architecture?: string | null,
+  evaluation?: string | null,
+): ProjectDiagnostic[];
 export declare function signatureHelp(
   source: string,
   utf16Offset: number,

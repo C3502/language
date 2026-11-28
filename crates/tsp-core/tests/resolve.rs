@@ -158,10 +158,18 @@ const selected = value > 0 ? value : -value
 
 #[test]
 fn enforces_await_context_inside_arrow_functions() {
-    resolve_ok("const load = async () => await Promise.resolve(1)");
+    resolve_ok(
+        r#"
+import { Promise } from "std/async"
+const load = async () => await Promise.resolve(1)
+"#,
+    );
 
     assert_resolve_error_contains(
-        "const load = () => await Promise.resolve(1)",
+        r#"
+import { Promise } from "std/async"
+const load = () => await Promise.resolve(1)
+"#,
         "`await` is only allowed",
     );
 }
@@ -231,6 +239,8 @@ fn resolves_anonymous_default_declarations_without_binding_empty_names() {
 fn enforces_await_context() {
     resolve_ok(
         r#"
+import { Promise } from "std/async"
+
 await Promise.resolve(1)
 
 async function load(): Promise<Number> {
@@ -240,7 +250,10 @@ async function load(): Promise<Number> {
     );
 
     assert_resolve_error_contains(
-        "function load(): Number { return await Promise.resolve(1) }",
+        r#"
+import { Promise } from "std/async"
+function load(): Number { return await Promise.resolve(1) }
+"#,
         "`await` is only allowed",
     );
 }

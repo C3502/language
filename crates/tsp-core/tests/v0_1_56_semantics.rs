@@ -50,6 +50,9 @@ fn removes_synchronous_exception_and_operator_syntax() {
 
     resolve_ok(
         r#"
+import { Error } from "std"
+import { Promise } from "std/async"
+
 async function run(): Promise<Number, Error> {
   try {
     return await Promise.resolve(1)

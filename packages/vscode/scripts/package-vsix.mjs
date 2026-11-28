@@ -23,6 +23,11 @@ if (!platform) {
 
 const target
   = readOption('--target') ?? vscodeTargetFromPlatform(platform)
+if (!target) {
+  throw new Error(
+    `No VS Code target is available for ${platform}. Pass a supported --target explicitly.`,
+  )
+}
 const requestedOutput = readOption('--out')
 const output = requestedOutput
   ? path.resolve(packageRoot, requestedOutput)

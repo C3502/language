@@ -18,4 +18,78 @@ assert.ok(declaration)
 assert.deepEqual(declaration.span, { start: 6, end: 11 })
 assert.equal(typeof tsp.version(), 'string')
 
+const semanticTokens = tsp.semanticTokens(source, 'linux', 'x64')
+assert.equal(semanticTokens[0].tokenType, 'keyword')
+const copyStart = source.indexOf('copy')
+assert.ok(
+  semanticTokens.some(
+    token =>
+      token.tokenType === 'variable'
+      && token.span.start === copyStart
+      && token.span.end === copyStart + 'copy'.length,
+  ),
+)
+assert.deepEqual(tsp.semanticTokens('const value = ;'), [])
+assert.deepEqual(tsp.semanticTokenTypes(), [
+  'namespace',
+  'class',
+  'interface',
+  'enum',
+  'type',
+  'typeParameter',
+  'function',
+  'method',
+  'variable',
+  'parameter',
+  'property',
+  'enumMember',
+  'decorator',
+  'keyword',
+])
+
+const projectDiagnostics = tsp.checkProject(
+  JSON.stringify([
+    {
+      path: 'project/main.tsp',
+      source: [
+        'import { missing } from "./nowhere"',
+        'import { absent } from "./types"',
+        'import { Plain } from "./types"',
+        'import type { runtimeValue } from "./values"',
+        'import { conflict } from "./barrel"',
+        'export * as MissingNamespace from "./nowhere"',
+      ].join('\n'),
+    },
+    {
+      path: 'project/types.tsp',
+      source: 'export interface Plain {}',
+    },
+    {
+      path: 'project/values.tsp',
+      source: 'export const runtimeValue = 1',
+    },
+    {
+      path: 'project/barrel.tsp',
+      source: 'export * from "./left"\nexport * from "./right"',
+    },
+    {
+      path: 'project/left.tsp',
+      source: 'export const conflict = 1',
+    },
+    {
+      path: 'project/right.tsp',
+      source: 'export const conflict = 2',
+    },
+  ]),
+)
+const projectCodes = new Set(projectDiagnostics.map(diagnostic => diagnostic.code))
+assert.equal(projectCodes.has('module-not-found'), true)
+assert.equal(projectCodes.has('module-export-kind'), true)
+assert.equal(projectCodes.has('ambiguous-export'), true)
+assert.equal(projectCodes.has('module-export-missing'), true)
+assert.equal(
+  projectDiagnostics.filter(diagnostic => diagnostic.code === 'module-not-found').length,
+  2,
+)
+
 console.warn(`TSP napi ${tsp.version()} loaded through ${tsp.getBackend()}`)

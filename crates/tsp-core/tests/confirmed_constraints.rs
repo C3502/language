@@ -302,10 +302,10 @@ fn enforces_annotation_declaration_shape_and_parses_spread_arguments() {
     let source_file = parse_ok(
         r#"
 annotation Version {
-  constructor(public value: BigInt) {}
+  constructor(public value: BigInt, ...rest: BigInt[]) {}
 }
 
-@Version(1n, ...versions)
+@Version(1n, ...[2n, 3n])
 function versioned(): void {}
 "#,
     );

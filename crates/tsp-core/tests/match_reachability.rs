@@ -9,6 +9,15 @@ fn error_codes(source: &str) -> Vec<String> {
         .collect()
 }
 
+fn resolve_codes(source: &str) -> Vec<String> {
+    tsp::check(source)
+        .diagnostics
+        .into_iter()
+        .filter(|diagnostic| diagnostic.phase == CheckPhase::Resolve)
+        .filter_map(|diagnostic| diagnostic.diagnostic.code)
+        .collect()
+}
+
 fn check_ok(source: &str) {
     let diagnostics = tsp::check(source)
         .diagnostics
@@ -68,4 +77,39 @@ fn rejects_duplicate_and_unreachable_type_match_arms() {
     check_ok(
         "interface Result<T> { return match (T) { _ if (T instanceof Number) => T, Number => never, _ => T } }",
     );
+}
+
+#[test]
+fn rejects_unknown_enum_members_in_runtime_and_type_matches() {
+    let codes = resolve_codes(
+        r#"
+enum Direction {
+  Up = 0,
+  Down = 1,
+}
+
+const value = match (direction) {
+  Direction.Missing => 0,
+  _ => 1,
+}
+"#,
+    );
+    assert!(codes.iter().any(|code| code == "unknown-enum-member"));
+
+    let codes = resolve_codes(
+        r#"
+enum Direction {
+  Up = 0,
+  Down = 1,
+}
+
+interface Result {
+  return match (Direction) {
+    Direction.Missing => Number,
+    _ => String,
+  }
+}
+"#,
+    );
+    assert!(codes.iter().any(|code| code == "unknown-enum-member"));
 }

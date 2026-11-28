@@ -21,7 +21,16 @@ export default defineConfig({
       'build': 'vp pack',
       'watch': 'vp pack --watch',
       'check': 'tsc --noEmit',
-      'test': 'node tests/grammar/run.mjs',
+      'test': [
+        'node tests/grammar/run.mjs',
+        'vp test run tests/platform.test.mjs',
+      ],
+      'test:e2e': {
+        command: 'node tests/e2e/run.mjs',
+        dependsOn: ['build', 'bundle'],
+        cache: false,
+      },
+      'test:platform': 'vp test run tests/platform.test.mjs',
       'bundle': {
         command: 'node scripts/bundle-server.mjs',
         dependsOn: ['tsp-native#build', 'tsp-language-server#build'],

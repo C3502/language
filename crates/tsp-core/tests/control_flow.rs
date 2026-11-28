@@ -251,13 +251,20 @@ for (let index in values) {
         "function run(): void { for await (const value of [1]) {} }",
         "`for await` is only allowed",
     );
-    resolve_ok("async function run(): Promise<void> { for await (const value of [1]) {} }");
+    resolve_ok(
+        r#"
+import { Promise } from "std/async"
+async function run(): Promise<void> { for await (const value of [1]) {} }
+"#,
+    );
 }
 
 #[test]
 fn resolves_try_scopes_and_requires_a_trailing_catch_all() {
     resolve_ok(
         r#"
+import { Error } from "std"
+
 try {
   Number("1")
 } catch (error: Error) {
@@ -296,8 +303,20 @@ try {
 fn resolves_resource_bindings_and_await_using_context() {
     resolve_ok(
         r#"
-using resource = Number("1")
-await using asyncResource = Promise.resolve(1)
+import { Promise } from "std/async"
+
+class SyncResource {
+  dispose(): void {}
+}
+
+class AsyncResource {
+  dispose(): Promise<void> {
+    return Promise.resolve()
+  }
+}
+
+using resource = new SyncResource()
+await using asyncResource = new AsyncResource()
 "#,
     );
 
@@ -306,7 +325,11 @@ await using asyncResource = Promise.resolve(1)
         "cannot assign to `resource`",
     );
     assert_resolve_error_contains(
-        "function run(): void { await using resource = Promise.resolve(1) }",
+        "class Resource { dispose(): void {} }\nfunction run(): void { await using resource = new Resource() }",
         "`await using` is only allowed",
+    );
+    assert_resolve_error_contains(
+        "using resource = Number(\"1\")",
+        "using resource type `Number`",
     );
 }

@@ -15,6 +15,10 @@
 
 ## 开发
 
+扩展运行时最低要求 VS Code 1.101（扩展宿主 Node.js 22.15.1），WASI 回退要求
+Node.js 22.13+。仓库构建工具 Vite+ 支持 Node `^22.18.0`、`^24.11.0` 或
+`>=26.0.0`；CI 使用 Node 24。
+
 从仓库根目录运行：
 
 ```bash
@@ -28,13 +32,34 @@ pnpm exec vp run vscode:prepare
 语言服务器可执行文件可用 `TSP_LANGUAGE_SERVER_PATH` 或 `tsp.server.path`
 覆盖；不设置时使用扩展内的 `server/language-server/bin.cjs`。
 
-语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供。运行下面的任务会用
-`vscode-textmate` 和 Oniguruma 校验所有正则，并检查
-`tests/grammar/basic.test.tsp` 中的 scope 断言：
+语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供，覆盖 v0.1.57 的关键字、
+标准类型与协议、注解/宏调用、`quote` 插值和展开、尾随闭包、可选链、空值
+合并、match 箭头与标签枚举。`language-configuration.json` 提供括号、注释、
+自动闭合和缩进规则。运行下面的任务会用 `vscode-textmate` 和 Oniguruma
+校验所有正则，检查 `tests/grammar/*.test.tsp` 中的 scope 断言，并验证语言
+配置结构：
 
 ```bash
 pnpm exec vp run tsp-vscode#test
 ```
+
+### Extension Host E2E
+
+`tests/e2e` 使用 `@vscode/test-electron` 启动真实的 Extension Development
+Host，并验证扩展激活、内置语言服务器启动、`.tsp` 文档诊断和补全。夹具位于
+`tests/e2e/fixtures/workspace`，只使用本地文件，不依赖网络或远程服务。
+
+一个任务会完成扩展/语言服务器构建并启动真实 Extension Host：
+
+```bash
+pnpm exec vp run tsp-vscode#test:e2e
+```
+
+默认下载并缓存 VS Code stable；可用 `TSP_VSCODE_EXECUTABLE` 指向本机 VS
+Code 可执行文件，或用 `TSP_VSCODE_VERSION`/`TSP_VSCODE_CACHE` 固定版本和缓存
+目录。Linux 在未设置 `DISPLAY`/`WAYLAND_DISPLAY` 时会自动通过 `xvfb-run`
+重入；运行环境需预先安装 Xvfb。CI 的 `vscode-e2e` 任务在 Ubuntu 上安装
+Xvfb 后执行同一任务。
 
 ## 打包
 
@@ -57,8 +82,9 @@ pnpm exec vp run tsp-vscode#package:platform \
 ```
 
 目前覆盖 `darwin-arm64`、`darwin-x64`、`linux-x64`、`linux-arm64`、
-`win32-x64` 和 `win32-arm64`。输出文件名为
+`linux-armhf`、`alpine-x64`、`alpine-arm64`、`win32-x64` 和 `win32-arm64`。
+输出文件名为
 `tsp-vscode-<target>.vsix`，每个包只携带对应原生绑定和两种 WASI 回退。
 
 GitHub Actions 的 `.github/workflows/CI.yml` 会并行构建 napi 支持的原生/WASI
-目标，测试绑定，再为上述六个平台分别打包并上传 VSIX artifact。
+目标，测试绑定，再为上述九个平台分别打包并上传 VSIX artifact。

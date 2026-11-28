@@ -1,10 +1,10 @@
 # TSP bootstrap frontend
 
-这是 TSP 语言在 Rust 中的第一个可运行实现切片，对应语言规范 v0.1.56 的
-`Confirmed` 部分。Rust 侧是唯一的词法、语法和名称解析实现；Node 语言服务器
-通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。当前实现止于
-“源码 -> AST”、最小名称解析和语言服务，不实现类型检查、宏执行、代码生成或
-运行时。
+这是 TSP 语言在 Rust 中的第一个可运行实现切片，对应语言规范 v0.1.57 的
+`Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析和静态检查实现；Node
+语言服务器通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。
+当前实现覆盖前端、保守但可用的类型检查、标准库身份表、LSP 和跨平台 CLI，
+尚不实现宏执行、代码生成或运行时。
 
 ## 当前范围
 
@@ -66,7 +66,8 @@
   `const`/`let`，且必须包含 `return`。
 - 同一继承列表不得重复父类型，类与接口的继承关系不得形成循环。
 - match 分支会检查重复字面量、重复类型模式，以及无守卫兜底分支之后的不可达
-  分支；带守卫的分支不参与覆盖。完整穷尽性仍待类型系统补全。
+  分支；带守卫的分支不参与覆盖。静态类型明确为 `Boolean`、本地 enum 或
+  `std` enum 的 match 会检查顶层穷尽性。
 
 ## 名称解析范围
 
@@ -77,8 +78,18 @@
   `using` 等不可变绑定赋值或执行 `++`/`--`。
 - 登记类、interface、enum 与 `type` 别名的类型名称并检测同一作用域的重名。
 - 解析命名、限定、泛型与类型参数引用，校验未知类型、类型实参数量和约束；
-  模块级、namespace 与类型计算接口局部 `type` 别名均参与解析，仍不检查完整
-  类型兼容。
+  模块级、namespace 与类型计算接口局部 `type` 别名均参与解析。
+- 对基础类型、类、interface、enum、元组、数组、Promise 和泛型实例做保守静态
+  类型推导，检查赋值、返回、构造、`implements` 成员、`as` 转换、严格空值和
+  `Disposable` 资源协议。
+- 按标准库名义接口检查一元/二元运算符协议，推导协议返回类型，并检查逻辑
+  运算符、异构数组内部联合、`for...of`/`for await...of` 元素类型及 Promise
+  成功/拒绝双轨契约。
+- 目录级 `check` 会建立项目模块图，解析相对模块、默认/命名/星号导出及
+  重导出，报告缺失模块、缺失导出、歧义导出和值/类型导入类别不匹配。
+- 校验 `std`、`std/collections`、`std/async`、`std/binary`、`std/utils`、
+  `std/ast` 的导出、类型实参、标准 enum 成员与带标签成员载荷数量；命名导入、
+  命名空间导入和重新导出共享同一套规范身份表。
 - `readonly` 字段和构造参数属性只能在字段初始化器或构造器中赋值；继承链上的
   `readonly` 字段同样受检查。静态长度元组的数字索引会在编译期检测越界。
 - 检查显式返回类型的所有正常路径；`void`、`undefined`、`never` 与
@@ -88,8 +99,9 @@
   不要求实现，参数属性计入实例成员，未知外部接口与索引/调用签名接口会跳过。
 - 检查类成员及构造器的 `private`/`protected` 可见性、静态与实例位置，以及抽象
   类实例化；`super()` 仅允许在派生类构造器中调用可访问的基类构造器。
-- 对静态类型明确为 `Boolean` 或本地 enum 的运行时/类型级 match 检查顶层成员
-  穷尽性；带 guard 的分支不参与覆盖，无法可靠映射的复杂模式保持保守跳过。
+- 对静态类型明确为 `Boolean`、本地 enum 或 `std` enum 的运行时/类型级 match
+  检查顶层成员穷尽性；带 guard 的分支不参与覆盖，无法可靠映射的复杂模式保持
+  保守跳过。
 - 检查 interface 方法中参数类型等价的重复重载。
 - `const` 初始化要求，可选参数/剩余参数顺序，以及剩余参数必须位于末尾。
 - `return`、`this`、`super`、`await`、`break`、`continue` 的允许上下文。
@@ -99,8 +111,9 @@
 - 类 `static {}` 初始化块允许 `this`/`super`，但禁止 `return`、`await`、
   `yield`、`break` 和 `continue`；其局部声明使用独立块作用域。
 
-名称解析不检查完整类型兼容、索引签名键类型、映射键重映射结果、模式绑定类型、
-完整 match 穷尽性、重载决议或模块解析。
+当前静态检查仍是保守子集：重载决议和 Promise 拒绝类型推导覆盖常见路径，
+但不实现完整控制流敏感效果、运行时链接、索引签名/映射类型求值、完整嵌套
+模式穷尽性、透明接口求值和 RTTI。
 
 ## 语言服务
 
@@ -112,18 +125,21 @@ Rust 参考实现和 CLI 入口。当前支持：
 - 增量文本同步：`didOpen`、`didChange`（range 编辑）、`didSave`、`didClose`。
 - 发布解析期和名称解析期诊断，诊断包含稳定错误码和阶段元数据，错误范围转换为
   LSP UTF-16 坐标。
-- 悬停、定义跳转、引用查找、文档高亮、补全、重载签名帮助、选择范围、重命名和
-  `prepareRename`。
+- 悬停、定义跳转、类型定义跳转、引用查找、文档高亮、补全、重载签名帮助、
+  选择范围、重命名和 `prepareRename`。
   Node 语言服务器会解析相对模块路径，在导入、命名导出、默认导出、
   `export *` 和重命名再导出之间跨文件追踪定义。
 - 折叠范围、相对模块文档链接，以及未闭合调用/括号下的容错分析与签名帮助。
 - 文档符号大纲和跨已打开文档的 `workspace/symbol` 搜索。
 - 单文件内的词法作用域、类/interface/enum 成员、`type` 别名和类型参数索引，
   以及跨文件 import/export 绑定元数据。
+- 全量 semantic tokens（UTF-16 编码，包含声明、引用、关键字、注解和标准库
+  enum 成员）及失败时清空旧 token 的恢复策略。
+- 标准库模块、导出、enum 成员和 `std/ast` 内建宏的补全与悬停。
 
-第一版仍不实现类型感知成员补全、代码操作、格式化或 semantic tokens。模块定义
-跳转只处理相对 `.tsp` 路径，不解析 `@std/*`、node_modules、路径映射或远程模块。
-成员解析基于标识符和轻量容器索引，不等同于类型检查。
+第一版仍不实现完整的类型感知成员补全、代码操作或格式化。模块定义跳转只处理
+相对 `.tsp` 路径，不解析 `std/*` 运行时实现、node_modules、路径映射或远程模块。
+成员解析结合轻量容器索引和静态检查结果，但不宣称等同完整类型服务。
 
 ## 明确不实现
 
@@ -131,11 +147,11 @@ Rust 参考实现和 CLI 入口。当前支持：
 
 - `Proposals` 和 `Open Questions` 中尚未确认的规则。解析器不会为未定语法自行
   选择语义。
-- 完整类型检查、类型推导、异常效果、RTTI、按实参类型进行的重载解析、完整
-  match 穷尽性、隐式尾表达式返回判定和编译期求值。当前 match 穷尽性仅覆盖
-  静态类型明确的 `Boolean` 与本地 enum 的直接成员模式；其余情况保守跳过。
-- 宏展开、宏卫生、`useMacroContext()` 运行时/编译期实现，以及 `@std/compiler`
-  标准库。
+- 完整重载决议、Promise 成功/错误双轨效果推导、RTTI、完整模块图与实时绑定、
+  运算符协议分派和编译期求值。当前 match 穷尽性仅覆盖静态类型明确的
+  `Boolean`、本地 enum 与 `std` enum 的直接成员模式。
+- 宏展开、宏卫生和 `useMacroContext()` 的编译期执行。`std/ast` 当前提供规范
+  导出表和内建宏身份，尚不提供可执行的完整 AST 工厂。
 - 规范最终定稿的 AST 公开 interface 字段、独立 `createXxx()` 工厂、访问器/
   遍历器和节点更新 API。当前 `crates/tsp-core/src/ast.rs` 仍是编译器内部的具体
   AST 表示；`quote` 已生成与语法类别对应的结构化 `QuoteNode`，但插值仍是待宏
@@ -191,9 +207,20 @@ pnpm exec vp run tsp-vscode#package:platform \
 
 在 VS Code 中按 `F5` 会执行 `TSP: Prepare Extension` 任务并启动扩展开发宿主。
 本地包位于 `packages/vscode/tsp-vscode-<target>.vsix`。GitHub Actions 会构建
-并测试 napi 支持的原生/WASI 目标，为 CLI 构建 18 个 macOS、Windows、Linux
-和 FreeBSD target（另含 macOS universal 二进制），然后生成六个平台的 VSIX
-artifact。
+并测试 25 个 napi 原生/WASI 目标，为 Rust CLI 构建 19 个 macOS、Windows、
+Linux 和 FreeBSD artifact（含 macOS universal 二进制），然后生成九个平台的
+VSIX artifact。独立的 `vscode-e2e` 任务在 Ubuntu/Xvfb 中启动真实 VS Code
+Extension Host，验证扩展激活、语言服务器启动、诊断和补全。
+
+扩展运行时最低要求 VS Code 1.101（扩展宿主 Node.js 22.15.1），WASI 回退要求
+Node.js 22.13+。仓库构建工具 Vite+ 支持 Node `^22.18.0`、`^24.11.0` 或
+`>=26.0.0`；CI 使用 Node 24。
+
+Linux GNU CLI 使用固定 Zig 0.15.2 和 glibc 基线构建：x86_64、aarch64、
+armv7 和 s390x 为 2.17，ppc64le 为 2.19，riscv64 为 2.29，loongarch64 为
+2.36。CI 会检查 ELF 架构、端序、动态依赖和 glibc 版本上限；Windows MSVC
+检查静态 CRT，Windows GNU 检查 MinGW 运行库泄漏（msvcrt.dll 是 GNU 目标
+使用的系统 CRT）；macOS universal 产物使用 `lipo` 验证 arm64 与 x86_64。
 
 Rust CLI 的跨平台构建通过 Vite+ task 执行：
 
@@ -202,8 +229,26 @@ pnpm exec vp run rust:cli:build --target aarch64-apple-darwin
 pnpm exec vp run rust:cli:build:zig --target x86_64-unknown-linux-musl
 ```
 
+真实 VS Code Extension Host E2E 也通过 Vite+ task 启动：
+
+```bash
+pnpm exec vp run tsp-vscode#test:e2e
+```
+
 CI artifact 命名为 `tsp-cli-<target>`，macOS 额外提供
-`tsp-cli-universal-apple-darwin`。
+`tsp-cli-universal-apple-darwin`。CLI 当前面向桌面与服务器宿主；Android、
+OpenHarmony 和 WASI 只发布 napi 绑定。发布工作流复用 CI 产物，先校验
+`.github/release-artifacts.json` 中固定的 19 个 CLI、25 个 NAPI、9 个 VSIX
+和 native loader 的完整集合与格式，再生成 `SHA256SUMS` 并创建 GitHub Release；
+任何缺失、架构不符或依赖不合规的产物都会阻止发布。
+
+CI 只对当前 runner 能直接执行的 CLI 目标运行 `--version`、`parse`、`resolve`
+和 `check`，并额外验证 Unix 绝对路径（含空格）及 Windows 盘符路径、相对模块
+解析；交叉编译的 ARM、PowerPC、s390x、RISC-V、LoongArch 与 FreeBSD 目标会
+输出明确的跳过原因。每个 `tsp-cli-<target>` artifact 都要求唯一的 `tsp`
+（Windows 为 `tsp.exe`，macOS universal 为 `tsp-universal-apple-darwin`）
+文件名；发布阶段会重新校验归档中的文件名、可执行权限、架构、动态运行库和
+glibc 基线。
 
 Rust 侧的原有 LSP 入口仍可用于对照：
 
@@ -237,7 +282,11 @@ cargo run -p tsp-cli -- lsp
 - `src/ast.rs`：公开 AST 数据结构。
 - `src/parser.rs`：解析器和公开的 `parse(source: &str)`。
 - `src/validation.rs`：解析后的本地语法校验。
-- `src/resolve.rs`：最小名称解析，公开 `resolve` 与 `resolve_source`。
+- `src/operator.rs`：固定运算符协议到标准库方法与返回类型的映射。
+- `src/project.rs`：目录级模块解析、导入导出图和跨模块诊断。
+- `src/resolve.rs`：名称解析、保守静态检查与规范类型身份，公开 `resolve` 与
+  `resolve_source`。
+- `src/stdlib.rs`：v0.1.57 标准库模块、导出、enum 成员和内建宏身份表。
 
 测试按词法、声明、类型、结构语法、模式、控制流、模块、元编程和名称解析拆分；
 `crates/tsp-core/tests/fixtures/spec_confirmed.tsp` 汇总规范 Confirmed 区的
@@ -249,11 +298,15 @@ cargo run -p tsp-cli -- lsp
 `crates/tsp-core/tests/match_reachability.rs` 覆盖 match 重复与不可达分支；
 `crates/tsp-core/tests/match_exhaustiveness.rs` 覆盖已知 Boolean/enum 的运行时
 与类型级穷尽性；
+`crates/tsp-core/tests/type_checks.rs` 覆盖赋值、构造、`implements`、泛型推导、
+空安全和资源协议；`crates/tsp-core/tests/stdlib_semantics.rs` 覆盖标准库模块、
+enum 成员、命名空间访问和导入身份；
 `crates/tsp-core/tests/v0_1_56_semantics.rs` 覆盖移除语法、`readonly` 和元组
 越界检查。`crates/tsp-lsp/tests/stdio.rs` 验证 Rust LSP 的增量编辑与未闭合调用
 签名帮助，`packages/language-server/tests/server.test.ts` 会启动真实 Node 语言
 服务器并验证初始化、增量诊断、悬停、类型别名、文档高亮、跨文件定义、引用、
-折叠、文档链接、签名帮助、关闭和退出流程。
+折叠、文档链接、签名帮助、semantic tokens、标准库 enum 补全/悬停、关闭和退出
+流程。
 
 ## 解析约定
 

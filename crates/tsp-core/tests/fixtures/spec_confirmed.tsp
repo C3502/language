@@ -237,7 +237,7 @@ annotation Route {
 annotation Inject {}
 
 // spec-block: 022 (1.13.4)
-import { ClassDeclaration } from "@std/compiler"
+import { ClassDeclaration } from "std/ast"
 
 export macro Serializable(declaration: ClassDeclaration): ClassDeclaration {
   return declaration

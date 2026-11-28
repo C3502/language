@@ -425,7 +425,6 @@ fn validates_type_parameter_tuple_and_parenthesized_parameter_order() {
         r#"
 interface Box<T = Number, U = String> {}
 const tuple: [first: Number, second?: String, ...rest: Boolean[]] = value
-const tupleRestMiddle: [...items: Number[], last: String] = value
 const callable: (first: Number, second?: String, ...rest: Boolean[]) => void = value
 "#,
     );
@@ -434,7 +433,9 @@ const callable: (first: Number, second?: String, ...rest: Boolean[]) => void = v
         "interface Box<T = Number, U> {}",
         "function run<T = Number, U>(): void {}",
         "const value: [first?: Number, second: String] = input",
+        "const value: [...items: Number[], last: String] = input",
         "const value: [...items?: Number[]] = input",
+        "const value: [...first: Number[], ...second: String[]] = input",
         "const value: (first?: Number, second: String) => void = input",
         "const value: (...first: Number[], second: String) => void = input",
         "const value = match (input) { [...rest,] => rest, _ => [] }",

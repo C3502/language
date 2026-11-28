@@ -1,5 +1,5 @@
 use tsp::ast::*;
-use tsp::parse;
+use tsp::{check, parse};
 
 fn parse_ok(source: &str) -> SourceFile {
     parse(source).unwrap_or_else(|diagnostics| {
@@ -12,6 +12,29 @@ fn parse_ok(source: &str) -> SourceFile {
                 .join("; ")
         )
     })
+}
+
+fn assert_diagnostic_code(source: &str, expected: &str) {
+    let diagnostics = check(source).diagnostics;
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| { diagnostic.diagnostic.code.as_deref() == Some(expected) }),
+        "expected diagnostic code `{expected}` for:\n{source}\ngot {diagnostics:?}"
+    );
+}
+
+fn parse_error_contains(source: &str, expected: &str) {
+    let messages = parse(source)
+        .expect_err("expected source to fail parsing")
+        .into_iter()
+        .map(|diagnostic| diagnostic.message)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        messages.contains(expected),
+        "expected an error containing {expected:?} for:\n{source}\ngot {messages}"
+    );
 }
 
 #[test]
@@ -223,4 +246,468 @@ const nested = factory<Namespace.Type<Number>>()
             ..
         }) if type_arguments.len() == 1
     ));
+}
+
+#[test]
+fn accepts_compile_time_annotation_parameter_types() {
+    parse_ok(
+        r#"
+@Transparent
+interface Identifier extends String {}
+
+type Label = String
+enum Mode { Fast, Safe }
+enum Code { Ok = 0 }
+
+annotation Nested {
+  constructor(value: Number) {}
+}
+
+annotation Config {
+  constructor(
+    public readonly count: Number,
+    name: String,
+    enabled: Boolean,
+    size: BigInt,
+    absent: null,
+    missing: undefined,
+    literal: "ready",
+    mode: Mode,
+    code: Code,
+    id: Identifier,
+    label: Label,
+    values: Number[],
+    array: Array<Number>,
+    pair: [String, Number],
+    nested: Nested,
+    ...rest: Boolean[]
+  ) {}
+}
+"#,
+    );
+}
+
+#[test]
+fn accepts_compile_time_annotation_arguments() {
+    parse_ok(
+        r#"
+enum Mode { Fast, Safe }
+
+annotation Nested {
+  constructor(value: Number) {}
+}
+
+annotation Args {
+  constructor(
+    count: Number,
+    name: String,
+    enabled: Boolean,
+    size: BigInt,
+    absent: null,
+    missing: undefined,
+    mode: Mode,
+    values: Number[],
+    pair: [String, Number],
+    nested: Nested,
+    negative: Number
+  ) {}
+}
+
+@Args(1, "name", true, 1n, null, undefined, Mode.Fast, [1, 2], ["x", 3], @Nested(1), -1)
+class Configured {}
+"#,
+    );
+}
+
+#[test]
+fn rejects_disallowed_annotation_parameter_types() {
+    for source in [
+        "annotation Bad { constructor(value: Symbol) {} }",
+        "annotation Bad { constructor(value: unknown) {} }",
+        "annotation Bad { constructor(value: void) {} }",
+        "annotation Bad { constructor(value: never) {} }",
+        "class User {}\nannotation Bad { constructor(value: User) {} }",
+        "interface User { name: String }\nannotation Bad { constructor(value: User) {} }",
+        "annotation Bad { constructor(value: () => void) {} }",
+        "annotation Bad { constructor(value: Promise<Number>) {} }",
+        "annotation Bad { constructor(value: { name: String }) {} }",
+        "annotation Bad { constructor(value: Array<Symbol>) {} }",
+        "annotation Bad { constructor(value: [Number, Symbol]) {} }",
+        "enum Result<T> { Ok(value: T) }\nannotation Bad { constructor(value: Result<Number>) {} }",
+        "type BadType = Symbol\nannotation Bad { constructor(value: BadType) {} }",
+        "@Transparent\ninterface BadType extends Symbol {}\nannotation Bad { constructor(value: BadType) {} }",
+        "annotation Bad { constructor(value) {} }",
+        "annotation Bad { constructor(value: Number = getDefault()) {} }",
+        "annotation Bad { constructor(value: TypeNode) {} }",
+    ] {
+        assert_diagnostic_code(source, "annotation-parameter-type");
+    }
+}
+
+#[test]
+fn rejects_runtime_and_complex_annotation_arguments() {
+    for source in [
+        r#"
+const runtime = 1
+annotation A { constructor(value: Number) {} }
+@A(runtime)
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number) {} }
+@A(getValue())
+class C {}
+"#,
+        r#"
+class User {}
+annotation A { constructor(value: Number) {} }
+@A(new User())
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number) {} }
+@A(Promise.resolve(1))
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number) {} }
+@A(() => 1)
+class C {}
+"#,
+        r#"
+const runtime = createValue()
+annotation A { constructor(value: Number) {} }
+@A(runtime.value)
+class C {}
+"#,
+        r#"
+const runtime = 1
+annotation A { constructor(value: Number[]) {} }
+@A([1, runtime])
+class C {}
+"#,
+        r#"
+const runtime = 1
+annotation Nested { constructor(value: Number) {} }
+annotation A { constructor(value: Nested) {} }
+@A(@Nested(runtime))
+class C {}
+"#,
+        r#"
+const runtime = 1
+annotation A { constructor(value: String) {} }
+@A(`value ${runtime}`)
+class C {}
+"#,
+    ] {
+        assert_diagnostic_code(source, "annotation-parameter-type");
+    }
+}
+
+#[test]
+fn accepts_compile_time_annotation_constant_expressions() {
+    parse_ok(
+        r#"
+annotation Nested {
+  constructor(value: Number) {}
+}
+
+annotation Calculated {
+  constructor(
+    arithmetic: Number,
+    comparison: Boolean,
+    logical: Boolean,
+    bitwise: Number,
+    concatenated: String,
+    templated: String,
+    conditional: Number,
+    indexed: String,
+    convertedNumber: Number,
+    convertedString: String,
+    convertedBoolean: Boolean,
+    convertedBigInt: BigInt,
+    nested: Nested
+  ) {}
+}
+
+@Calculated(
+  1 + 2 * 3,
+  4 >= 3 && 2 != 1,
+  true || false,
+  (5 & 3) | (1 << 3),
+  "hello" + " " + "world",
+  `value=${1 + 2}`,
+  true ? 10 : 20,
+  ["first", "second"][1],
+  Number("42"),
+  String(42),
+  Boolean(0),
+  BigInt("123"),
+  @Nested(1 + 1)
+)
+class Configured {}
+"#,
+    );
+}
+
+#[test]
+fn checks_annotation_argument_categories_after_evaluation() {
+    for source in [
+        r#"
+annotation A { constructor(value: String) {} }
+@A(1 + 2)
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number) {} }
+@A("a" + "b")
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Boolean) {} }
+@A(1 < 2 ? "yes" : 0)
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: "ready") {} }
+@A("other")
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number[]) {} }
+@A([1, "two"])
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: [String, Number]) {} }
+@A(["one", 2, 3])
+class C {}
+"#,
+        r#"
+annotation Nested { constructor(value: String) {} }
+annotation A { constructor(value: Nested) {} }
+@A(@Nested(1))
+class C {}
+"#,
+    ] {
+        assert_diagnostic_code(source, "annotation-parameter-type");
+    }
+}
+
+#[test]
+fn rejects_out_of_bounds_zero_division_and_unresolvable_annotation_expressions() {
+    for source in [
+        r#"
+annotation A { constructor(value: Number) {} }
+@A([1, 2][2])
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: String) {} }
+@A("abc"[3])
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number) {} }
+@A(1 / 0)
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number) {} }
+@A(1 % 0)
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number) {} }
+@A(1 + missingValue)
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number) {} }
+@A(Number("not a number"))
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: BigInt) {} }
+@A(BigInt(1.5))
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: Number) {} }
+@A(1e308 * 1e308)
+class C {}
+"#,
+        r#"
+annotation A { constructor(value: BigInt) {} }
+@A(170141183460469231731687303715884105727n + 1n)
+class C {}
+"#,
+    ] {
+        assert_diagnostic_code(source, "annotation-parameter-type");
+    }
+}
+
+#[test]
+fn accepts_ast_node_macro_targets_and_returns() {
+    parse_ok(
+        r#"
+import type {
+  ClassDeclaration as ClassNode,
+  ImportDeclaration,
+  Statement as AstStatement,
+  TypeNode,
+} from "std/ast"
+import type * as Ast from "std/ast"
+
+macro Identity(target: ClassDeclaration): ClassDeclaration {
+  return target
+}
+
+macro Constrained<T extends Declaration>(target: T): T {
+  return target
+}
+
+macro AliasTarget(target: ClassNode): void {}
+macro ImportTarget(target: ImportDeclaration): void {}
+
+macro TypeTarget(target: TypeNode): TypeNode[] {
+  return []
+}
+
+macro NamespaceTarget(target: Ast.TypeNode): AstStatement[] {
+  return []
+}
+
+macro QualifiedTarget(target: Compiler.ImportDeclaration): ImportDeclaration[] {
+  return []
+}
+
+macro Sequence(target: ClassDeclaration): ClassDeclaration[] {
+  return [target]
+}
+"#,
+    );
+}
+
+#[test]
+fn accepts_explicit_std_ast_node_macro_targets() {
+    let source = r#"
+import type {
+  Declaration,
+  Expression,
+  Statement,
+  TypeNode,
+  ClassDeclaration,
+  FunctionDeclaration,
+  InterfaceDeclaration,
+  EnumDeclaration,
+  TypeAliasDeclaration,
+  NamespaceDeclaration,
+  AnnotationDeclaration,
+  MacroDeclaration,
+  ImportDeclaration,
+  ExportDeclaration,
+} from "std/ast"
+import type * as Ast from "std/ast"
+
+macro ClassTarget(target: ClassDeclaration): void {}
+macro FunctionTarget(target: FunctionDeclaration): void {}
+macro InterfaceTarget(target: InterfaceDeclaration): void {}
+macro EnumTarget(target: EnumDeclaration): void {}
+macro TypeAliasTarget(target: TypeAliasDeclaration): void {}
+macro NamespaceTarget(target: NamespaceDeclaration): void {}
+macro AnnotationTarget(target: AnnotationDeclaration): void {}
+macro MacroTarget(target: MacroDeclaration): void {}
+macro ImportTarget(target: ImportDeclaration): void {}
+macro ExportTarget(target: ExportDeclaration): void {}
+macro BaseTarget(target: Declaration): Declaration { return target }
+macro ExpressionTarget(target: Expression): Expression { return target }
+macro StatementTarget(target: Statement): Statement { return target }
+macro TypeTarget(target: TypeNode): TypeNode { return target }
+macro NamespaceQualifiedTarget(target: Ast.ImportDeclaration): Ast.ImportDeclaration {
+  return target
+}
+"#;
+    let result = check(source);
+    assert!(
+        result.is_empty(),
+        "expected std/ast macro types to check successfully, got {result:?}"
+    );
+}
+
+#[test]
+fn rejects_locally_shadowed_ast_node_macro_types() {
+    for source in [
+        "interface FakeDeclaration {}\nmacro M(target: FakeDeclaration): void {}",
+        "class FakeDeclaration {}\nmacro M(target: FakeDeclaration): void {}",
+        "interface ClassDeclaration {}\nmacro M(target: ClassDeclaration): void {}",
+        "type ClassDeclaration = Number\nmacro M(target: ClassDeclaration): void {}",
+        "enum ClassDeclaration { Value }\nmacro M(target: ClassDeclaration): void {}",
+        "import type { ClassDeclaration } from \"./fake\"\nmacro M(target: ClassDeclaration): void {}",
+        "namespace FakeAst { export interface ClassDeclaration {} }\nmacro M(target: FakeAst.ClassDeclaration): void {}",
+    ] {
+        assert_diagnostic_code(source, "macro-target-type");
+    }
+
+    for source in [
+        "interface FakeDeclaration {}\nmacro M(target: ClassDeclaration): FakeDeclaration { return target }",
+        "interface ClassDeclaration {}\nmacro M(target: ClassDeclaration): ClassDeclaration { return target }",
+        "import type { Declaration } from \"./fake\"\nmacro M(target: ClassDeclaration): Declaration { return target }",
+        "namespace FakeAst { export interface Declaration {} }\nmacro M(target: ClassDeclaration): FakeAst.Declaration { return target }",
+    ] {
+        assert_diagnostic_code(source, "macro-return-type");
+    }
+}
+
+#[test]
+fn rejects_invalid_macro_target_parameters() {
+    for source in [
+        "macro NoTarget(): void {}",
+        "macro Wrong(target: Number): void {}",
+        "macro Wrong(target: String): void {}",
+        "macro Wrong(target: unknown): void {}",
+        "class User {}\nmacro Wrong(target: User): void {}",
+        "interface User { name: String }\nmacro Wrong(target: User): void {}",
+        "macro Wrong(target: ClassDeclaration[]): void {}",
+        "macro Wrong<T>(target: T): void {}",
+        "macro Wrong(target): void {}",
+        "macro Wrong(target: Promise<ClassDeclaration>): void {}",
+    ] {
+        assert_diagnostic_code(source, "macro-target-type");
+    }
+}
+
+#[test]
+fn rejects_invalid_macro_return_types() {
+    for source in [
+        "macro Wrong(target: ClassDeclaration): Number { return 1 }",
+        "macro Wrong(target: ClassDeclaration): String { return \"value\" }",
+        "macro Wrong(target: ClassDeclaration): Promise<ClassDeclaration> { return target }",
+        "macro Wrong(target: ClassDeclaration): unknown { return target }",
+        "macro Wrong(target: ClassDeclaration): never { return target }",
+        "macro Wrong(target: ClassDeclaration): Array<Number> { return [] }",
+        "macro Wrong(target: ClassDeclaration) { return target }",
+        "class User {}\nmacro Wrong(target: ClassDeclaration): User { return target }",
+        "macro Wrong<T extends Number>(target: ClassDeclaration): T { return target }",
+    ] {
+        assert_diagnostic_code(source, "macro-return-type");
+    }
+}
+
+#[test]
+fn enforces_annotation_constructor_shape_and_parameter_modifiers() {
+    parse_error_contains(
+        "annotation Broken { constructor() {} constructor() {} }",
+        "at most one constructor",
+    );
+    parse_error_contains(
+        "annotation Broken { constructor() { run() } }",
+        "must have an empty body",
+    );
+    parse_ok("annotation Fine { constructor(public readonly value: Number) {} }");
+    parse_ok("annotation Fine { constructor(readonly value: Number) {} }");
+    assert!(
+        parse("annotation Broken { constructor(public static value: Number) {} }").is_err(),
+        "static parameter modifiers must be rejected"
+    );
 }

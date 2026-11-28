@@ -1,0 +1,374 @@
+use tsp::stdlib::{
+    contract_member, enum_member, export, type_contract, StdMember, StdMemberKind,
+    StdMemberVisibility, StdTypeContract,
+};
+
+fn contract(name: &str) -> StdTypeContract {
+    type_contract(name).unwrap_or_else(|| panic!("missing {name} contract"))
+}
+
+fn member(owner: &str, name: &str, is_static: bool) -> StdMember {
+    let contract = contract(owner);
+    contract_member(contract, name, is_static)
+        .unwrap_or_else(|| panic!("missing {owner}.{name}"))
+        .1
+}
+
+fn member_names(owner: &str, is_static: bool) -> Vec<&'static str> {
+    contract(owner)
+        .members
+        .iter()
+        .filter(|member| member.is_static == is_static)
+        .map(|member| member.name)
+        .collect()
+}
+
+#[test]
+fn exposes_required_collection_and_string_members() {
+    let array = contract("Array");
+    assert_eq!(array.specifier, "std/collections");
+    assert_eq!(array.index_read, Some("T"));
+    assert_eq!(
+        member_names("Array", false),
+        vec!["at", "length", "iterator"]
+    );
+    assert!(member_names("Array", true).is_empty());
+    assert_eq!(
+        member("Array", "at", false).signature,
+        "at(index: Number): Optional<T>"
+    );
+    assert_eq!(member("Array", "length", false).return_type, Some("Number"));
+    assert_eq!(
+        member("Array", "iterator", false).return_type,
+        Some("Iterator<T>")
+    );
+
+    let string = contract("String");
+    assert_eq!(string.specifier, "std");
+    assert_eq!(string.index_read, Some("String"));
+    for name in ["length", "codeUnits", "codePoints", "graphemes", "iterator"] {
+        assert!(
+            string.members.iter().any(|member| member.name == name),
+            "missing String.{name}"
+        );
+    }
+    assert_eq!(
+        member("String", "length", false).signature,
+        "readonly length: Number"
+    );
+    assert_eq!(
+        member("String", "codeUnits", false).return_type,
+        Some("Iterable<Number>")
+    );
+    assert_eq!(
+        member("String", "codePoints", false).return_type,
+        Some("Iterable<String>")
+    );
+    assert_eq!(
+        member("String", "graphemes", false).return_type,
+        Some("Iterable<String>")
+    );
+}
+
+#[test]
+fn exposes_object_weakref_and_error_members() {
+    let is = member("Object", "is", true);
+    assert_eq!(is.signature, "is(a: unknown, b: unknown): Boolean");
+    assert_eq!(contract("Object").specifier, "std");
+
+    let weak_ref = contract("WeakRef");
+    assert_eq!(weak_ref.specifier, "std");
+    assert_eq!(weak_ref.type_parameters, &["T extends Object"]);
+    assert_eq!(
+        member("WeakRef", "constructor", false).parameters,
+        &["target: T"]
+    );
+    assert_eq!(
+        member("WeakRef", "deref", false).signature,
+        "deref(): Optional<T>"
+    );
+
+    let suppressed = contract("SuppressedError");
+    assert_eq!(suppressed.specifier, "std");
+    assert_eq!(
+        suppressed.type_parameters,
+        &["E extends Error = Error", "S extends Error = Error"]
+    );
+    assert_eq!(
+        member("SuppressedError", "error", false).signature,
+        "readonly error: E"
+    );
+    assert!(member("SuppressedError", "error", false).readonly);
+    assert_eq!(
+        member("SuppressedError", "suppressed", false).signature,
+        "readonly suppressed: S"
+    );
+    assert!(member("SuppressedError", "suppressed", false).readonly);
+    assert_eq!(
+        member("SuppressedError", "constructor", false).parameters,
+        &["error: E", "suppressed: S"]
+    );
+}
+
+#[test]
+fn exposes_abort_signal_without_removed_throw_helper() {
+    let signal = contract("AbortSignal");
+    assert_eq!(signal.specifier, "std/async");
+    assert_eq!(
+        member("AbortSignal", "aborted", false).signature,
+        "readonly aborted: Boolean"
+    );
+    assert_eq!(
+        member("AbortSignal", "reason", false).signature,
+        "readonly reason: Optional<Error>"
+    );
+    assert!(
+        contract_member(signal, "throwIfAborted", false).is_none(),
+        "AbortSignal.throwIfAborted was removed from the specification"
+    );
+}
+
+#[test]
+fn exposes_promise_static_and_instance_contracts() {
+    let promise = contract("Promise");
+    assert_eq!(promise.specifier, "std/async");
+    assert!(promise.type_parameters.contains(&"E extends Error = never"));
+    assert_eq!(
+        member_names("Promise", true),
+        vec!["resolve", "reject", "all", "allSettled", "any", "race"]
+    );
+    assert_eq!(
+        member_names("Promise", false),
+        vec!["then", "catch", "finally"]
+    );
+
+    for name in ["resolve", "reject", "all", "allSettled", "any", "race"] {
+        let signature = member("Promise", name, true).signature;
+        assert!(
+            signature.contains("E extends Error = never"),
+            "Promise.{name} must retain the rejection constraint: {signature}"
+        );
+    }
+    let all_settled = member("Promise", "allSettled", true);
+    assert!(all_settled.signature.contains("PromiseSettledResult<T, E>"));
+    assert_eq!(
+        all_settled.return_type,
+        Some("Promise<Array<PromiseSettledResult<T, E>>, never>")
+    );
+    assert_eq!(
+        member("Promise", "then", false).return_type,
+        Some("Promise<U, E>")
+    );
+    assert_eq!(
+        member("Promise", "catch", false).return_type,
+        Some("Promise<U, E>")
+    );
+    assert_eq!(
+        member("Promise", "finally", false).return_type,
+        Some("Promise<T, E>")
+    );
+
+    let settled = export("std/async", "PromiseSettledResult").expect("PromiseSettledResult export");
+    assert!(settled.has_type() && settled.has_value());
+    assert_eq!(
+        settled.type_parameter_names,
+        &["T", "E extends Error = never"]
+    );
+    assert_eq!(
+        enum_member("std/async", "PromiseSettledResult", "Fulfilled")
+            .expect("Fulfilled member")
+            .fields[0]
+            .name,
+        "value"
+    );
+    assert_eq!(
+        enum_member("std/async", "PromiseSettledResult", "Rejected")
+            .expect("Rejected member")
+            .fields[0]
+            .name,
+        "reason"
+    );
+}
+
+#[test]
+fn exposes_iterator_resource_and_copy_protocols() {
+    assert_eq!(contract("Iterator").specifier, "std/collections");
+    assert_eq!(
+        member("Iterator", "next", false).signature,
+        "next(): Output"
+    );
+    assert_eq!(contract("Iterable").specifier, "std/collections");
+    assert_eq!(
+        member("Iterable", "iterator", false).signature,
+        "iterator(): Iterator<T, R, Output>"
+    );
+    assert_eq!(contract("Generator").specifier, "std/collections");
+    assert!(contract("Generator").type_parameters.is_empty());
+    assert_eq!(
+        contract("Generator").bases,
+        &["Iterator", "Iterable", "Disposable"]
+    );
+    assert_eq!(
+        member_names("Generator", false),
+        vec!["dispose"],
+        "the pending Generator signature must not duplicate Iterator/Iterable methods"
+    );
+    assert_eq!(
+        contract_member(contract("Generator"), "next", false)
+            .expect("Generator inherits Iterator.next")
+            .0
+            .name,
+        "Iterator"
+    );
+    assert_eq!(
+        contract_member(contract("Generator"), "iterator", false)
+            .expect("Generator inherits Iterable.iterator")
+            .0
+            .name,
+        "Iterable"
+    );
+    assert_eq!(
+        contract_member(contract("Generator"), "dispose", false)
+            .expect("Generator declares Disposable<void>.dispose")
+            .1
+            .signature,
+        "dispose(): void"
+    );
+
+    assert_eq!(contract("Disposable").specifier, "std");
+    assert_eq!(
+        contract("Disposable").type_parameters,
+        &["R extends Awaitable<void, Error> = Awaitable<void, Error>"]
+    );
+    assert_eq!(
+        member("Disposable", "dispose", false).signature,
+        "dispose(): R"
+    );
+    assert_eq!(contract("Hashable").bases, &["Equatable"]);
+    assert_eq!(
+        member("Hashable", "hashCode", false).signature,
+        "hashCode(): Number"
+    );
+    let (owner, equals) = contract_member(contract("Hashable"), "equals", false)
+        .expect("Hashable inherits Equatable.equals");
+    assert_eq!(owner.name, "Equatable");
+    assert_eq!(equals.signature, "equals(operand: Operand): Boolean");
+    assert_eq!(
+        member("Cloneable", "clone", false).signature,
+        "clone(): Output"
+    );
+}
+
+#[test]
+fn assigns_required_contracts_to_their_standard_modules() {
+    for (name, specifier) in [
+        ("Array", "std/collections"),
+        ("String", "std"),
+        ("Object", "std"),
+        ("WeakRef", "std"),
+        ("SuppressedError", "std"),
+        ("AbortSignal", "std/async"),
+        ("Promise", "std/async"),
+        ("Iterator", "std/collections"),
+        ("Iterable", "std/collections"),
+        ("Generator", "std/collections"),
+        ("Disposable", "std"),
+        ("Hashable", "std"),
+        ("Cloneable", "std"),
+    ] {
+        let contract = contract(name);
+        assert_eq!(contract.specifier, specifier, "{name} module ownership");
+        assert!(
+            export(specifier, name).is_some(),
+            "{name} must be exported from {specifier}"
+        );
+        for base in contract.bases {
+            assert!(
+                !base.contains(" | "),
+                "{name} base uses removed union syntax: {base}"
+            );
+        }
+    }
+    assert!(export("std/async", "PromiseSettledResult").is_some());
+}
+
+#[test]
+fn keeps_member_contracts_public_and_spec_syntax_clean() {
+    for contract in tsp::stdlib::STD_MEMBER_CONTRACTS {
+        assert!(!contract.specifier.is_empty());
+        assert!(!contract.name.is_empty());
+        for type_parameter in contract.type_parameters {
+            assert!(
+                !type_parameter.contains(" | "),
+                "{}.<{}> uses removed union syntax",
+                contract.name,
+                type_parameter
+            );
+        }
+        if let Some(index_read) = contract.index_read {
+            assert!(
+                !index_read.contains(" | "),
+                "{} index read uses removed union syntax: {index_read}",
+                contract.name
+            );
+        }
+        for member in contract.members {
+            assert_eq!(member.visibility, StdMemberVisibility::Public);
+            assert!(
+                !member.signature.contains(" | "),
+                "{}.{} uses removed union syntax: {}",
+                contract.name,
+                member.name,
+                member.signature
+            );
+            for parameter in member.parameters {
+                assert!(
+                    !parameter.contains(" | "),
+                    "{}.{} parameter uses removed union syntax: {parameter}",
+                    contract.name,
+                    member.name
+                );
+            }
+            if let Some(return_type) = member.return_type {
+                assert!(
+                    !return_type.contains(" | "),
+                    "{}.{} return type uses removed union syntax: {return_type}",
+                    contract.name,
+                    member.name
+                );
+            }
+            if member.kind == StdMemberKind::Method {
+                assert!(member.signature.contains('('));
+            }
+        }
+    }
+
+    let operator_methods = [
+        ("Addition", "add"),
+        ("Subtraction", "subtract"),
+        ("Multiplication", "multiply"),
+        ("Division", "divide"),
+        ("Remainder", "remainder"),
+        ("Exponentiation", "exponentiate"),
+        ("BitwiseAnd", "bitwiseAnd"),
+        ("BitwiseOr", "bitwiseOr"),
+        ("BitwiseXor", "bitwiseXor"),
+        ("LeftShift", "leftShift"),
+        ("RightShift", "rightShift"),
+        ("UnsignedRightShift", "unsignedRightShift"),
+        ("Positive", "positive"),
+        ("Negation", "negate"),
+        ("LogicalNot", "not"),
+        ("BitwiseNot", "bitwiseNot"),
+        ("Equatable", "equals"),
+        ("Comparable", "compareTo"),
+        ("IndexReadable", "get"),
+        ("IndexWritable", "set"),
+    ];
+    for (owner, method) in operator_methods {
+        assert!(
+            contract_member(contract(owner), method, false).is_some(),
+            "missing operator member {owner}.{method}"
+        );
+    }
+}

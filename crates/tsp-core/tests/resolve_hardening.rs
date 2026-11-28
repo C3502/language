@@ -76,6 +76,8 @@ new ordinary
 
     resolve_ok(
         r#"
+import { Error } from "std"
+
 function ordinary(): Number {
   return 1
 }
@@ -85,15 +87,20 @@ class Box {}
 new Box()
 new Box
 
-interface Factory {
-  new (): Number
-}
-new Factory()
-
 import { External } from "./external"
 new External()
 new Error("boom")
 "#,
+    );
+
+    assert_resolve_error_contains(
+        r#"
+interface Factory {
+  new (): Number
+}
+new Factory()
+"#,
+        "cannot find name `Factory`",
     );
 }
 
@@ -107,7 +114,14 @@ fn rejects_type_parameters_as_value_calls_and_constructors() {
         "class Box { make<T>(): T { return new T() } }",
         "class Box { constructor<T>() { new T() } }",
         "const make = <T>() => new T()",
-        "macro build<T>(): T { return new T() }",
+        r#"
+import type { ClassDeclaration } from "std/ast"
+
+macro build<T>(declaration: ClassDeclaration): ClassDeclaration {
+  new T()
+  return declaration
+}
+"#,
         "interface Factory<T> { make(): T { return new T() } }",
     ] {
         assert_resolve_error_contains(source, "type parameter `T`");
@@ -137,6 +151,8 @@ identity<Number>(1)
 fn resolves_catch_or_pattern_bindings_and_guards() {
     resolve_ok(
         r#"
+import { Error, RangeError, SyntaxError, TypeError } from "std"
+
 try {
   Number("1")
 } catch ((error: Error) || (error: TypeError)) if (error) {

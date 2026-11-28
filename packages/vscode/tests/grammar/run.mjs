@@ -6,9 +6,12 @@ import oniguruma from 'vscode-oniguruma'
 import vsctm from 'vscode-textmate'
 
 const require = module.createRequire(import.meta.url)
-const fixturePath = url.fileURLToPath(new URL('./basic.test.tsp', import.meta.url))
+const fixturesDirectory = url.fileURLToPath(new URL('.', import.meta.url))
 const grammarPath = url.fileURLToPath(
   new URL('../../syntaxes/tsp.tmLanguage.json', import.meta.url),
+)
+const languageConfigPath = url.fileURLToPath(
+  new URL('../../language-configuration.json', import.meta.url),
 )
 
 main().catch((error) => {
@@ -27,6 +30,8 @@ async function main() {
   const grammarText = await fs.readFile(grammarPath, 'utf8')
   const grammar = JSON.parse(grammarText)
   validatePatterns(grammar)
+  const languageConfig = JSON.parse(await fs.readFile(languageConfigPath, 'utf8'))
+  validateLanguageConfiguration(languageConfig)
 
   const registry = new vsctm.Registry({
     onigLib: Promise.resolve({
@@ -44,6 +49,28 @@ async function main() {
     throw new Error(`Unable to load ${grammar.scopeName}`)
   }
 
+  const fixtureNames = (await fs.readdir(fixturesDirectory))
+    .filter(name => name.endsWith('.test.tsp'))
+    .sort()
+  if (fixtureNames.length === 0) {
+    throw new Error(`${fixturesDirectory}: no .test.tsp grammar fixtures found`)
+  }
+
+  let assertions = 0
+  for (const fixtureName of fixtureNames) {
+    assertions += await runFixture(
+      url.fileURLToPath(new URL(fixtureName, import.meta.url)),
+      loaded,
+      grammar.scopeName,
+    )
+  }
+
+  process.stdout.write(
+    `TSP grammar assertions passed (${assertions} assertions, ${fixtureNames.length} fixtures)\n`,
+  )
+}
+
+async function runFixture(fixturePath, loaded, scopeName) {
   const fixture = await fs.readFile(fixturePath, 'utf8')
   const lines = fixture.split(/\r?\n/)
   const entries = []
@@ -78,7 +105,7 @@ async function main() {
   for (const assertion of entries) {
     const line = lines[assertion.line]
     const tokens = tokenizedLines.get(assertion.line)
-    const actual = Array.from({ length: line.length }, () => [grammar.scopeName])
+    const actual = Array.from({ length: line.length }, () => [scopeName])
 
     for (const token of tokens) {
       for (let index = token.startIndex; index < token.endIndex; index++) {
@@ -87,7 +114,7 @@ async function main() {
     }
 
     for (let index = assertion.start; index < assertion.end; index++) {
-      const scopes = actual[index] ?? [grammar.scopeName]
+      const scopes = actual[index] ?? [scopeName]
       for (const expected of assertion.expected) {
         const wanted = !expected.startsWith('-')
         const scope = wanted ? expected : expected.slice(1)
@@ -106,6 +133,7 @@ async function main() {
     throw new Error(`${failures} grammar assertion(s) failed`)
   }
   process.stdout.write(`TSP grammar assertions passed (${fixturePath})\n`)
+  return entries.length
 }
 
 function validatePatterns(value, path = '$') {
@@ -130,6 +158,88 @@ function validatePatterns(value, path = '$') {
     else {
       validatePatterns(entry, nextPath)
     }
+  }
+}
+
+function validateLanguageConfiguration(config) {
+  const fail = (message) => {
+    throw new Error(`${languageConfigPath}: ${message}`)
+  }
+
+  if (
+    !config.comments
+    || typeof config.comments.lineComment !== 'string'
+    || !Array.isArray(config.comments.blockComment)
+    || config.comments.blockComment.length !== 2
+    || config.comments.blockComment.some(entry => typeof entry !== 'string')
+  ) {
+    fail('comments must define lineComment and a two-element blockComment')
+  }
+
+  if (
+    !Array.isArray(config.brackets)
+    || config.brackets.length === 0
+    || config.brackets.some(
+      pair => !Array.isArray(pair)
+        || pair.length !== 2
+        || pair.some(entry => typeof entry !== 'string'),
+    )
+  ) {
+    fail('brackets must be a non-empty array of string pairs')
+  }
+
+  if (
+    !Array.isArray(config.autoClosingPairs)
+    || config.autoClosingPairs.length === 0
+    || config.autoClosingPairs.some(
+      pair => !pair
+        || typeof pair !== 'object'
+        || Array.isArray(pair)
+        || typeof pair.open !== 'string'
+        || typeof pair.close !== 'string',
+    )
+  ) {
+    fail('autoClosingPairs must be a non-empty array of objects')
+  }
+
+  if (
+    !config.indentationRules
+    || typeof config.indentationRules.increaseIndentPattern !== 'string'
+    || typeof config.indentationRules.decreaseIndentPattern !== 'string'
+  ) {
+    fail('indentationRules must define increase and decrease patterns')
+  }
+  validateRegex(config.indentationRules.increaseIndentPattern, 'indentationRules.increaseIndentPattern')
+  validateRegex(config.indentationRules.decreaseIndentPattern, 'indentationRules.decreaseIndentPattern')
+
+  if (!Array.isArray(config.onEnterRules) || config.onEnterRules.length === 0) {
+    fail('onEnterRules must be a non-empty array')
+  }
+  for (const [index, rule] of config.onEnterRules.entries()) {
+    if (
+      !rule
+      || typeof rule.beforeText !== 'string'
+      || !rule.action
+      || !['none', 'indent', 'outdent'].includes(rule.action.indent)
+    ) {
+      fail(`onEnterRules[${index}] must define beforeText and a valid indent action`)
+    }
+    validateRegex(rule.beforeText, `onEnterRules[${index}].beforeText`)
+    if (rule.previousLineText !== undefined) {
+      if (typeof rule.previousLineText !== 'string') {
+        fail(`onEnterRules[${index}].previousLineText must be a string`)
+      }
+      validateRegex(rule.previousLineText, `onEnterRules[${index}].previousLineText`)
+    }
+  }
+}
+
+function validateRegex(pattern, path) {
+  try {
+    new RegExp(pattern).test('')
+  }
+  catch (error) {
+    throw new Error(`${languageConfigPath}: ${path}: ${error.message}`)
   }
 }
 

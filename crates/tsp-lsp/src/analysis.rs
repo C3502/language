@@ -1,6 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use tsp::ast::*;
 use tsp::lexer::{self, Punctuation, TokenKind};
+use tsp::stdlib as tsp_stdlib;
 use tsp::Span;
 
 pub fn parse_recovering(source: &str, offset: usize) -> Option<(String, SourceFile)> {
@@ -147,6 +148,80 @@ impl SymbolKind {
     }
 }
 
+pub fn is_type_declaration_kind(kind: SymbolKind) -> bool {
+    matches!(
+        kind,
+        SymbolKind::Class | SymbolKind::Interface | SymbolKind::Enum | SymbolKind::TypeAlias
+    )
+}
+
+fn has_declared_type(kind: SymbolKind) -> bool {
+    matches!(
+        kind,
+        SymbolKind::Variable
+            | SymbolKind::Constant
+            | SymbolKind::Field
+            | SymbolKind::Property
+            | SymbolKind::Parameter
+    )
+}
+
+pub const SEMANTIC_TOKEN_TYPES: [&str; 14] = [
+    "namespace",
+    "class",
+    "interface",
+    "enum",
+    "type",
+    "typeParameter",
+    "function",
+    "method",
+    "variable",
+    "parameter",
+    "property",
+    "enumMember",
+    "decorator",
+    "keyword",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SemanticTokenType {
+    Namespace,
+    Class,
+    Interface,
+    Enum,
+    Type,
+    TypeParameter,
+    Function,
+    Method,
+    Variable,
+    Parameter,
+    Property,
+    EnumMember,
+    Decorator,
+    Keyword,
+}
+
+impl SemanticTokenType {
+    pub const fn index(self) -> u8 {
+        match self {
+            Self::Namespace => 0,
+            Self::Class => 1,
+            Self::Interface => 2,
+            Self::Enum => 3,
+            Self::Type => 4,
+            Self::TypeParameter => 5,
+            Self::Function => 6,
+            Self::Method => 7,
+            Self::Variable => 8,
+            Self::Parameter => 9,
+            Self::Property => 10,
+            Self::EnumMember => 11,
+            Self::Decorator => 12,
+            Self::Keyword => 13,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Declaration {
     pub name: String,
@@ -163,6 +238,16 @@ pub struct Declaration {
     pub import_source: Option<String>,
     pub imported_name: Option<String>,
     pub import_kind: Option<ImportKind>,
+    pub access: Option<AccessModifier>,
+    pub is_static: bool,
+    pub base_type: Option<String>,
+    pub alias_target: Option<String>,
+}
+
+impl Declaration {
+    pub fn visibility(&self) -> AccessModifier {
+        self.access.unwrap_or(AccessModifier::Public)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,6 +278,14 @@ pub struct ExportBinding {
 }
 
 #[derive(Debug, Clone)]
+pub struct NamespaceMember {
+    pub namespace: String,
+    pub name: String,
+    pub declaration_index: usize,
+    pub exported: bool,
+}
+
+#[derive(Debug, Clone)]
 pub struct OutlineSymbol {
     pub name: String,
     pub detail: String,
@@ -210,11 +303,162 @@ pub struct Word {
     pub receiver: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SemanticToken {
+    pub span: Span,
+    pub token_type: SemanticTokenType,
+}
+
 #[derive(Debug, Clone)]
 pub struct Completion {
     pub label: String,
     pub kind: u8,
     pub detail: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeReference {
+    pub name: String,
+    pub arguments: Vec<TypeReference>,
+}
+
+impl TypeReference {
+    pub fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text.is_empty() {
+            return None;
+        }
+
+        let Some(open) = top_level_angle_open(text) else {
+            return Some(Self {
+                name: text.to_owned(),
+                arguments: Vec::new(),
+            });
+        };
+        if !text.ends_with('>') {
+            return None;
+        }
+        let name = text.get(..open)?.trim();
+        if name.is_empty() {
+            return None;
+        }
+        let arguments = split_top_level_types(text.get(open + 1..text.len() - 1)?, ',')
+            .into_iter()
+            .map(|argument| Self::parse(&argument))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            name: name.to_owned(),
+            arguments,
+        })
+    }
+
+    pub fn render(&self) -> String {
+        if self.arguments.is_empty() {
+            return self.name.clone();
+        }
+        format!(
+            "{}<{}>",
+            self.name,
+            self.arguments
+                .iter()
+                .map(Self::render)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    }
+}
+
+pub fn split_top_level_types(text: &str, separator: char) -> Vec<String> {
+    let mut values = Vec::new();
+    let mut start = 0usize;
+    let mut angle = 0usize;
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut brace = 0usize;
+    for (index, character) in text.char_indices() {
+        match character {
+            '<' => angle += 1,
+            '>' => angle = angle.saturating_sub(1),
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '[' => bracket += 1,
+            ']' => bracket = bracket.saturating_sub(1),
+            '{' => brace += 1,
+            '}' => brace = brace.saturating_sub(1),
+            _ => {}
+        }
+        if character == separator && angle == 0 && paren == 0 && bracket == 0 && brace == 0 {
+            values.push(text[start..index].trim().to_owned());
+            start = index + character.len_utf8();
+        }
+    }
+    values.push(text[start..].trim().to_owned());
+    values
+        .into_iter()
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+pub fn substitute_type_parameters(text: &str, substitutions: &HashMap<String, String>) -> String {
+    if substitutions.is_empty() {
+        return text.to_owned();
+    }
+    let mut output = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while cursor < text.len() {
+        let rest = &text[cursor..];
+        let Some(character) = rest.chars().next() else {
+            break;
+        };
+        if is_type_identifier_start(character) {
+            let start = cursor;
+            cursor += character.len_utf8();
+            while cursor < text.len() {
+                let next = text[cursor..].chars().next().expect("character");
+                if !is_type_identifier_continue(next) {
+                    break;
+                }
+                cursor += next.len_utf8();
+            }
+            let identifier = &text[start..cursor];
+            if let Some(substitution) = substitutions.get(identifier) {
+                output.push_str(substitution);
+            } else {
+                output.push_str(identifier);
+            }
+        } else {
+            output.push(character);
+            cursor += character.len_utf8();
+        }
+    }
+    output
+}
+
+fn top_level_angle_open(text: &str) -> Option<usize> {
+    let mut paren = 0usize;
+    let mut bracket = 0usize;
+    let mut brace = 0usize;
+    for (index, character) in text.char_indices() {
+        match character {
+            '(' => paren += 1,
+            ')' => paren = paren.saturating_sub(1),
+            '[' => bracket += 1,
+            ']' => bracket = bracket.saturating_sub(1),
+            '{' => brace += 1,
+            '}' => brace = brace.saturating_sub(1),
+            '<' if paren == 0 && bracket == 0 && brace == 0 => return Some(index),
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_type_identifier_start(character: char) -> bool {
+    character.is_alphabetic() || matches!(character, '_' | '$')
+}
+
+fn is_type_identifier_continue(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '_' | '$')
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -229,11 +473,35 @@ pub struct ModuleReference {
     pub is_type_only: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct StdWordInfo {
+    pub module: String,
+    pub export: Option<tsp_stdlib::StdExport>,
+    pub enum_name: Option<String>,
+    pub enum_member: Option<tsp_stdlib::StdEnumMember>,
+    pub contract: Option<tsp_stdlib::StdTypeContract>,
+    pub member: Option<tsp_stdlib::StdMember>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModuleSpecifierAt {
+    pub value: String,
+    pub prefix: String,
+    pub span: Span,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignatureParameter {
     pub label: String,
+    pub type_name: Option<String>,
     pub optional: bool,
     pub is_rest: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemberContext {
+    pub class_name: String,
+    pub is_static: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,9 +528,16 @@ pub struct Analysis {
     pub declarations: Vec<Declaration>,
     pub signatures: Vec<Signature>,
     pub exports: Vec<ExportBinding>,
+    pub namespace_members: Vec<NamespaceMember>,
     pub outline: Vec<OutlineSymbol>,
     pub folding_ranges: Vec<FoldingRange>,
     pub module_references: Vec<ModuleReference>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ResolvedPath {
+    Namespace(String),
+    Declaration(usize),
 }
 
 impl Analysis {
@@ -274,12 +549,15 @@ impl Analysis {
         };
         builder.visit_statements(&source_file.statements, source_file.span, None);
         let exports = build_exports(&source_file.statements, &builder.declarations);
+        let namespace_members =
+            build_namespace_members(&source_file.statements, &builder.declarations);
         let mut module_references = Vec::new();
         collect_module_references(&source_file.statements, &mut module_references);
         Self {
             declarations: builder.declarations,
             signatures: builder.signatures,
             exports,
+            namespace_members,
             outline: build_outline(source, &source_file.statements),
             folding_ranges: build_folding_ranges(source),
             module_references,
@@ -297,6 +575,27 @@ impl Analysis {
             .map(|(index, _)| index)
     }
 
+    pub fn declared_type_index(&self, declaration_index: usize) -> Option<usize> {
+        let declaration = self.declarations.get(declaration_index)?;
+        if is_type_declaration_kind(declaration.kind) {
+            return Some(declaration_index);
+        }
+        if !has_declared_type(declaration.kind) {
+            return None;
+        }
+        let type_name = declaration.type_name.as_deref()?;
+        self.resolve_type_declaration(type_name, declaration.span.start)
+    }
+
+    pub fn type_definition(&self, word: &Word) -> Option<usize> {
+        let declaration_index = self.resolve_word(word)?;
+        let type_index = self.declared_type_index(declaration_index)?;
+        self.declarations
+            .get(type_index)
+            .is_some_and(|declaration| is_type_declaration_kind(declaration.kind))
+            .then_some(type_index)
+    }
+
     pub fn resolve_word(&self, word: &Word) -> Option<usize> {
         if let Some(index) = self.declaration_index_at(word.span.start) {
             if self.declarations[index].name == word.text {
@@ -305,17 +604,38 @@ impl Analysis {
         }
 
         if word.member {
-            let container = word
-                .receiver
-                .as_deref()
-                .and_then(|receiver| self.resolve_name(receiver, word.span.start, false, None))
+            let Some(receiver) = word.receiver.as_deref() else {
+                return self.resolve_name(&word.text, word.span.start, true, None);
+            };
+            if let Some(resolved) = self.resolve_path(receiver, word.span.start) {
+                return match resolved {
+                    ResolvedPath::Namespace(namespace) => {
+                        self.resolve_namespace_member(&namespace, &word.text, word.span.start)
+                    }
+                    ResolvedPath::Declaration(index) => {
+                        let declaration = &self.declarations[index];
+                        let container = declaration
+                            .type_name
+                            .clone()
+                            .unwrap_or_else(|| declaration.name.clone());
+                        self.resolve_member(&word.text, word.span.start, Some(container.as_str()))
+                    }
+                };
+            }
+            if self.receiver_starts_with_namespace(receiver, word.span.start) {
+                return None;
+            }
+            let receiver = receiver.rsplit('.').next().unwrap_or(receiver);
+            let container = self
+                .resolve_lexical(receiver, word.span.start)
                 .map(|index| {
                     let declaration = &self.declarations[index];
                     declaration
                         .type_name
                         .clone()
                         .unwrap_or_else(|| declaration.name.clone())
-                });
+                })
+                .or_else(|| Some(receiver.to_owned()));
             self.resolve_name(&word.text, word.span.start, true, container.as_deref())
         } else {
             self.resolve_name(&word.text, word.span.start, false, None)
@@ -334,6 +654,52 @@ impl Analysis {
         } else {
             self.resolve_lexical(name, offset)
         }
+    }
+
+    pub fn semantic_tokens(&self, source: &str) -> Vec<SemanticToken> {
+        let decorators = decorator_spans(source);
+        let mut tokens = words(source)
+            .into_iter()
+            .filter_map(|word| {
+                let token_type = if decorators.contains(&word.span) {
+                    SemanticTokenType::Decorator
+                } else if let Some(declaration_index) = self
+                    .declaration_index_at(word.span.start)
+                    .filter(|index| {
+                        self.declarations
+                            .get(*index)
+                            .is_some_and(|declaration| declaration.name == word.text)
+                    })
+                    .or_else(|| self.resolve_word(&word))
+                {
+                    semantic_token_type(&self.declarations[declaration_index])?
+                } else if self.std_enum_member_for_word(&word).is_some() {
+                    SemanticTokenType::EnumMember
+                } else if !word.member && lexer::Keyword::from_word(&word.text).is_some() {
+                    SemanticTokenType::Keyword
+                } else {
+                    return None;
+                };
+                Some(SemanticToken {
+                    span: word.span,
+                    token_type,
+                })
+            })
+            .collect::<Vec<_>>();
+
+        tokens.sort_by_key(|token| (token.span.start, token.span.end));
+        tokens.dedup_by(|token, previous| token.span == previous.span);
+
+        let mut non_overlapping = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            if non_overlapping
+                .last()
+                .is_none_or(|previous: &SemanticToken| previous.span.end <= token.span.start)
+            {
+                non_overlapping.push(token);
+            }
+        }
+        non_overlapping
     }
 
     pub fn references(&self, source: &str, target: usize, include_declaration: bool) -> Vec<Span> {
@@ -358,6 +724,10 @@ impl Analysis {
     }
 
     pub fn completions(&self, source: &str, offset: usize) -> Vec<Completion> {
+        if let Some(completions) = std_context_completions(source, offset) {
+            return completions;
+        }
+
         let prefix_start = word_prefix_start(source, offset);
         let prefix = &source[prefix_start..offset];
         let (member, receiver) = completion_receiver(source, prefix_start);
@@ -366,34 +736,116 @@ impl Analysis {
         let mut seen = HashSet::new();
 
         if member {
-            let container = receiver.and_then(|receiver| {
-                if receiver == "this" || receiver == "super" {
-                    self.enclosing_container(offset)
-                } else {
-                    self.resolve_name(&receiver, offset, false, None)
-                        .map(|index| {
-                            let declaration = &self.declarations[index];
-                            declaration
-                                .type_name
-                                .clone()
-                                .unwrap_or_else(|| declaration.name.clone())
-                        })
-                        .or(Some(receiver))
+            match receiver.as_deref() {
+                Some("this" | "super") => {
+                    let container = self.enclosing_container(offset);
+                    self.push_member_completions(
+                        prefix,
+                        offset,
+                        container.as_deref(),
+                        &mut seen,
+                        &mut completions,
+                    );
                 }
-            });
-            for declaration in &self.declarations {
-                if !declaration.member
-                    || !declaration.name.starts_with(prefix)
-                    || !member_matches(declaration, offset, container.as_deref())
-                {
-                    continue;
+                Some(receiver) => {
+                    if let Some((module, enum_name)) = self.std_enum_at_receiver(receiver, offset) {
+                        push_std_enum_member_completions(
+                            &module,
+                            &enum_name,
+                            prefix,
+                            &mut seen,
+                            &mut completions,
+                        );
+                    } else if let Some(contract) =
+                        self.std_static_contract_at_receiver(receiver, offset)
+                    {
+                        push_std_contract_member_completions(
+                            contract,
+                            true,
+                            prefix,
+                            &mut seen,
+                            &mut completions,
+                        );
+                    } else if let Some(resolved) = self.resolve_path(receiver, offset) {
+                        match resolved {
+                            ResolvedPath::Namespace(namespace) => self.push_namespace_completions(
+                                &namespace,
+                                prefix,
+                                offset,
+                                &mut seen,
+                                &mut completions,
+                            ),
+                            ResolvedPath::Declaration(index) => {
+                                let declaration = &self.declarations[index];
+                                if let Some(module) = std_namespace_import(declaration) {
+                                    push_std_export_completions(
+                                        module,
+                                        prefix,
+                                        false,
+                                        &mut seen,
+                                        &mut completions,
+                                    );
+                                } else {
+                                    let container = declaration
+                                        .type_name
+                                        .clone()
+                                        .unwrap_or_else(|| declaration.name.clone());
+                                    if let Some(contract) = self
+                                        .std_instance_contract_for_declaration(declaration, offset)
+                                    {
+                                        push_std_contract_member_completions(
+                                            contract,
+                                            false,
+                                            prefix,
+                                            &mut seen,
+                                            &mut completions,
+                                        );
+                                    }
+                                    self.push_member_completions(
+                                        prefix,
+                                        offset,
+                                        Some(container.as_str()),
+                                        &mut seen,
+                                        &mut completions,
+                                    );
+                                }
+                            }
+                        }
+                    } else if !self.receiver_starts_with_namespace(receiver, offset) {
+                        let receiver = receiver.rsplit('.').next().unwrap_or(receiver);
+                        let declaration = self
+                            .resolve_lexical(receiver, offset)
+                            .map(|index| &self.declarations[index]);
+                        if let Some(contract) = declaration.and_then(|declaration| {
+                            self.std_instance_contract_for_declaration(declaration, offset)
+                        }) {
+                            push_std_contract_member_completions(
+                                contract,
+                                false,
+                                prefix,
+                                &mut seen,
+                                &mut completions,
+                            );
+                        }
+                        let container = declaration
+                            .map(|declaration| {
+                                declaration
+                                    .type_name
+                                    .clone()
+                                    .unwrap_or_else(|| declaration.name.clone())
+                            })
+                            .or_else(|| Some(receiver.to_owned()));
+                        self.push_member_completions(
+                            prefix,
+                            offset,
+                            container.as_deref(),
+                            &mut seen,
+                            &mut completions,
+                        );
+                    }
                 }
-                if seen.insert(declaration.name.clone()) {
-                    completions.push(Completion {
-                        label: declaration.name.clone(),
-                        kind: declaration.kind.completion_kind(),
-                        detail: declaration.detail.clone(),
-                    });
+                None => {
+                    self.push_member_completions(prefix, offset, None, &mut seen, &mut completions)
                 }
             }
         } else {
@@ -427,22 +879,265 @@ impl Analysis {
         completions
     }
 
+    pub fn std_word_info(&self, word: &Word) -> Option<StdWordInfo> {
+        if word.member {
+            if let Some(receiver) = word.receiver.as_deref() {
+                if let Some((module, enum_name)) =
+                    self.std_enum_at_receiver(receiver, word.span.start)
+                {
+                    if let Some(enum_member) =
+                        tsp_stdlib::enum_member(&module, &enum_name, &word.text)
+                    {
+                        return Some(StdWordInfo {
+                            module,
+                            export: None,
+                            enum_name: Some(enum_name),
+                            enum_member: Some(enum_member),
+                            contract: None,
+                            member: None,
+                        });
+                    }
+                }
+                if let Some((contract, member, _)) =
+                    self.std_contract_member_at_receiver(receiver, &word.text, word.span.start)
+                {
+                    return Some(StdWordInfo {
+                        module: contract.specifier.to_owned(),
+                        export: None,
+                        enum_name: None,
+                        enum_member: None,
+                        contract: Some(contract),
+                        member: Some(member),
+                    });
+                }
+                if let Some(ResolvedPath::Declaration(index)) =
+                    self.resolve_path(receiver, word.span.start)
+                {
+                    let declaration = &self.declarations[index];
+                    if let Some(module) = std_namespace_import(declaration) {
+                        return Some(StdWordInfo {
+                            module: module.to_owned(),
+                            export: tsp_stdlib::export(module, &word.text),
+                            enum_name: None,
+                            enum_member: None,
+                            contract: None,
+                            member: None,
+                        });
+                    }
+                }
+            }
+        }
+
+        let index = self.resolve_word(word)?;
+        let declaration = &self.declarations[index];
+        let module = declaration.import_source.as_deref()?;
+        if !tsp_stdlib::is_std_specifier(module) {
+            return None;
+        }
+        let export = match declaration.import_kind {
+            Some(ImportKind::Named) => declaration
+                .imported_name
+                .as_deref()
+                .and_then(|name| tsp_stdlib::export(module, name)),
+            Some(ImportKind::Namespace | ImportKind::Default) | None => None,
+        };
+        Some(StdWordInfo {
+            module: module.to_owned(),
+            export,
+            enum_name: None,
+            enum_member: None,
+            contract: None,
+            member: None,
+        })
+    }
+
+    fn std_enum_member_for_word(&self, word: &Word) -> Option<tsp_stdlib::StdEnumMember> {
+        let receiver = word.receiver.as_deref()?;
+        let (module, enum_name) = self.std_enum_at_receiver(receiver, word.span.start)?;
+        tsp_stdlib::enum_member(&module, &enum_name, &word.text)
+    }
+
+    fn std_enum_at_receiver(&self, receiver: &str, offset: usize) -> Option<(String, String)> {
+        let segments = receiver.split('.').collect::<Vec<_>>();
+        let (module, enum_name) = if segments.len() == 1 {
+            let index = self.resolve_lexical(receiver, offset)?;
+            let declaration = self.declarations.get(index)?;
+            if declaration.import_kind == Some(ImportKind::Namespace) {
+                return None;
+            }
+            let module = declaration
+                .import_source
+                .as_deref()
+                .filter(|source| tsp_stdlib::is_std_specifier(source))?;
+            let enum_name = declaration.imported_name.as_deref()?;
+            (module, enum_name)
+        } else {
+            let namespace = segments.first()?;
+            let enum_name = segments.last()?;
+            let index = self.resolve_lexical(namespace, offset)?;
+            let declaration = self.declarations.get(index)?;
+            let module = std_namespace_import(declaration)?;
+            (module, *enum_name)
+        };
+        tsp_stdlib::enum_members(module, enum_name)?;
+        Some((module.to_owned(), enum_name.to_owned()))
+    }
+
+    fn std_value_at_receiver(&self, receiver: &str, offset: usize) -> Option<(String, String)> {
+        let segments = receiver.split('.').collect::<Vec<_>>();
+        let (module, export_name) = if segments.len() == 1 {
+            let index = self.resolve_lexical(receiver, offset)?;
+            let declaration = self.declarations.get(index)?;
+            if declaration.import_kind == Some(ImportKind::Namespace) {
+                return None;
+            }
+            let module = declaration
+                .import_source
+                .as_deref()
+                .filter(|source| tsp_stdlib::is_std_specifier(source))?;
+            (module, declaration.imported_name.as_deref()?)
+        } else {
+            let namespace = segments.first()?;
+            let export_name = segments.last()?;
+            let index = self.resolve_lexical(namespace, offset)?;
+            let declaration = self.declarations.get(index)?;
+            let module = std_namespace_import(declaration)?;
+            (module, *export_name)
+        };
+        let export = tsp_stdlib::export(module, export_name)?;
+        export
+            .has_value()
+            .then(|| (module.to_owned(), export_name.to_owned()))
+    }
+
+    fn std_static_contract_at_receiver(
+        &self,
+        receiver: &str,
+        offset: usize,
+    ) -> Option<tsp_stdlib::StdTypeContract> {
+        if let Some((module, export_name)) = self.std_value_at_receiver(receiver, offset) {
+            return tsp_stdlib::type_contract_for_export(&module, &export_name);
+        }
+        (!receiver.contains('.')
+            && self.resolve_lexical(receiver, offset).is_none()
+            && tsp_stdlib::PRELUDE_VALUES.contains(&receiver))
+        .then(|| tsp_stdlib::type_contract(receiver))
+        .flatten()
+    }
+
+    fn std_instance_contract_for_declaration(
+        &self,
+        declaration: &Declaration,
+        offset: usize,
+    ) -> Option<tsp_stdlib::StdTypeContract> {
+        let type_name = declaration.type_name.as_deref()?;
+        let type_name = self.expand_type_alias_name(type_name, offset);
+        std_contract_for_type_name(&type_name, offset, self)
+    }
+
+    fn std_contract_member_at_receiver(
+        &self,
+        receiver: &str,
+        member_name: &str,
+        offset: usize,
+    ) -> Option<(tsp_stdlib::StdTypeContract, tsp_stdlib::StdMember, bool)> {
+        if let Some(contract) = self.std_static_contract_at_receiver(receiver, offset) {
+            if let Some((owner, member)) = tsp_stdlib::contract_member(contract, member_name, true)
+            {
+                return Some((owner, member, true));
+            }
+        }
+        let ResolvedPath::Declaration(index) = self.resolve_path(receiver, offset)? else {
+            return None;
+        };
+        let declaration = self.declarations.get(index)?;
+        let contract = self.std_instance_contract_for_declaration(declaration, offset)?;
+        tsp_stdlib::contract_member(contract, member_name, false)
+            .map(|(owner, member)| (owner, member, false))
+    }
+
+    fn push_member_completions(
+        &self,
+        prefix: &str,
+        offset: usize,
+        container: Option<&str>,
+        seen: &mut HashSet<String>,
+        completions: &mut Vec<Completion>,
+    ) {
+        for declaration in &self.declarations {
+            if !declaration.member
+                || !declaration.name.starts_with(prefix)
+                || !member_matches(declaration, offset, container)
+            {
+                continue;
+            }
+            if seen.insert(declaration.name.clone()) {
+                completions.push(Completion {
+                    label: declaration.name.clone(),
+                    kind: declaration.kind.completion_kind(),
+                    detail: declaration.detail.clone(),
+                });
+            }
+        }
+    }
+
+    fn push_namespace_completions(
+        &self,
+        namespace: &str,
+        prefix: &str,
+        offset: usize,
+        seen: &mut HashSet<String>,
+        completions: &mut Vec<Completion>,
+    ) {
+        let inside_namespace = self.offset_inside_namespace(namespace, offset);
+        for member in &self.namespace_members {
+            if member.namespace != namespace
+                || !member.name.starts_with(prefix)
+                || (!member.exported && !inside_namespace)
+            {
+                continue;
+            }
+            let Some(declaration) = self.declarations.get(member.declaration_index) else {
+                continue;
+            };
+            if seen.insert(member.name.clone()) {
+                completions.push(Completion {
+                    label: member.name.clone(),
+                    kind: declaration.kind.completion_kind(),
+                    detail: declaration.detail.clone(),
+                });
+            }
+        }
+    }
+
     pub fn signature_help(&self, source: &str, offset: usize) -> Option<SignatureHelp> {
         let tokens = lexer::tokenize(source).ok()?;
         let call = call_context(&tokens, offset)?;
+        if call.member {
+            if let Some(receiver) = call.receiver.as_deref() {
+                let signature = self
+                    .std_enum_at_receiver(receiver, offset)
+                    .and_then(|(module, enum_name)| {
+                        std_enum_signature(&module, &enum_name, &call.name)
+                    })
+                    .or_else(|| {
+                        self.std_contract_member_at_receiver(receiver, &call.name, offset)
+                            .map(|(contract, member, _)| std_contract_signature(contract, member))
+                    });
+                if let Some(signature) = signature {
+                    return Some(SignatureHelp {
+                        signatures: vec![signature],
+                        active_signature: 0,
+                        active_parameter: call.active_parameter,
+                    });
+                }
+            }
+        }
         let declaration_index = if call.member {
-            let container = match call.receiver.as_deref() {
-                Some("this" | "super") | None => self.enclosing_container(offset),
-                Some(receiver) => self
-                    .resolve_name(receiver, offset, false, None)
-                    .map(|index| {
-                        let declaration = &self.declarations[index];
-                        declaration
-                            .type_name
-                            .clone()
-                            .unwrap_or_else(|| declaration.name.clone())
-                    }),
-            };
+            let container = call
+                .receiver
+                .as_deref()
+                .and_then(|receiver| self.signature_receiver_container(receiver, offset));
             self.resolve_name(&call.name, offset, true, container.as_deref())?
         } else {
             self.resolve_name(&call.name, offset, false, None)?
@@ -507,10 +1202,15 @@ impl Analysis {
             return None;
         }
 
-        let active_signature = signatures
-            .iter()
-            .position(|signature| signature_accepts(signature, call.active_parameter))
-            .unwrap_or(0);
+        let mut active_signature = 0usize;
+        let mut best_score = i32::MIN;
+        for (index, signature) in signatures.iter().enumerate() {
+            let score = signature_score(signature, &call);
+            if score > best_score {
+                active_signature = index;
+                best_score = score;
+            }
+        }
         Some(SignatureHelp {
             active_signature,
             active_parameter: call.active_parameter,
@@ -518,7 +1218,7 @@ impl Analysis {
         })
     }
 
-    fn resolve_lexical(&self, name: &str, offset: usize) -> Option<usize> {
+    fn lexical_candidates(&self, name: &str, offset: usize) -> Vec<usize> {
         let mut candidates = self
             .declarations
             .iter()
@@ -540,7 +1240,166 @@ impl Analysis {
                 usize::MAX - declaration.span.start.min(usize::MAX - 1),
             )
         });
-        candidates.first().map(|(index, _)| *index)
+        candidates.into_iter().map(|(index, _)| index).collect()
+    }
+
+    fn resolve_lexical(&self, name: &str, offset: usize) -> Option<usize> {
+        self.lexical_candidates(name, offset).into_iter().next()
+    }
+
+    fn resolve_namespace_member(
+        &self,
+        namespace: &str,
+        name: &str,
+        offset: usize,
+    ) -> Option<usize> {
+        let inside_namespace = self.offset_inside_namespace(namespace, offset);
+        self.namespace_members
+            .iter()
+            .filter(|member| {
+                member.namespace == namespace
+                    && member.name == name
+                    && (member.exported || inside_namespace)
+            })
+            .filter_map(|member| {
+                self.declarations
+                    .get(member.declaration_index)
+                    .map(|declaration| (declaration.span.start, member.declaration_index))
+            })
+            .min_by_key(|(start, _)| *start)
+            .map(|(_, index)| index)
+    }
+
+    fn namespace_path_for_declaration(&self, index: usize) -> Option<String> {
+        let declaration = self.declarations.get(index)?;
+        if declaration.kind != SymbolKind::Namespace {
+            return None;
+        }
+        Some(match declaration.container.as_deref() {
+            Some(parent) => format!("{parent}.{}", declaration.name),
+            None => declaration.name.clone(),
+        })
+    }
+
+    fn offset_inside_namespace(&self, namespace: &str, offset: usize) -> bool {
+        self.declarations
+            .iter()
+            .enumerate()
+            .any(|(index, declaration)| {
+                declaration.kind == SymbolKind::Namespace
+                    && declaration.full_span.contains(offset)
+                    && self.namespace_path_for_declaration(index).as_deref() == Some(namespace)
+            })
+    }
+
+    fn enclosing_namespace_paths(&self, offset: usize) -> Vec<String> {
+        let mut paths = self
+            .declarations
+            .iter()
+            .enumerate()
+            .filter(|(_, declaration)| {
+                declaration.kind == SymbolKind::Namespace && declaration.full_span.contains(offset)
+            })
+            .filter_map(|(index, declaration)| {
+                self.namespace_path_for_declaration(index)
+                    .map(|path| (declaration.full_span.len(), path))
+            })
+            .collect::<Vec<_>>();
+        paths.sort_by_key(|right| std::cmp::Reverse(right.0));
+        paths.dedup_by(|left, right| left.1 == right.1);
+        paths.into_iter().map(|(_, path)| path).collect()
+    }
+
+    fn path_candidates(&self, name: &str, offset: usize) -> Vec<usize> {
+        let mut candidates = self.lexical_candidates(name, offset);
+        for namespace in self.enclosing_namespace_paths(offset) {
+            if let Some(index) = self.resolve_namespace_member(&namespace, name, offset) {
+                if !candidates.contains(&index) {
+                    candidates.push(index);
+                }
+            }
+        }
+        candidates
+    }
+
+    fn resolve_path(&self, path: &str, offset: usize) -> Option<ResolvedPath> {
+        let segments = path
+            .split('.')
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>();
+        let first = *segments.first()?;
+        let mut fallback = None;
+        for index in self.path_candidates(first, offset) {
+            let Some(declaration) = self.declarations.get(index) else {
+                continue;
+            };
+            if declaration.kind == SymbolKind::Namespace {
+                let Some(namespace) = self.namespace_path_for_declaration(index) else {
+                    continue;
+                };
+                if let Some(resolved) =
+                    self.resolve_namespace_segments(&namespace, &segments[1..], offset)
+                {
+                    if matches!(resolved, ResolvedPath::Namespace(_)) {
+                        return Some(resolved);
+                    }
+                    fallback.get_or_insert(resolved);
+                }
+            } else if segments.len() == 1 {
+                fallback.get_or_insert(ResolvedPath::Declaration(index));
+            } else if let Some(resolved) =
+                self.resolve_declaration_segments(index, &segments[1..], offset)
+            {
+                fallback.get_or_insert(resolved);
+            }
+        }
+        fallback
+    }
+
+    fn resolve_namespace_segments(
+        &self,
+        namespace: &str,
+        segments: &[&str],
+        offset: usize,
+    ) -> Option<ResolvedPath> {
+        let mut namespace = namespace.to_owned();
+        for (position, segment) in segments.iter().enumerate() {
+            let index = self.resolve_namespace_member(&namespace, segment, offset)?;
+            let declaration = self.declarations.get(index)?;
+            if declaration.kind == SymbolKind::Namespace {
+                namespace = self.namespace_path_for_declaration(index)?;
+            } else {
+                return self.resolve_declaration_segments(index, &segments[position + 1..], offset);
+            }
+        }
+        Some(ResolvedPath::Namespace(namespace))
+    }
+
+    fn resolve_declaration_segments(
+        &self,
+        start: usize,
+        segments: &[&str],
+        offset: usize,
+    ) -> Option<ResolvedPath> {
+        let mut current = start;
+        for segment in segments {
+            let declaration = self.declarations.get(current)?;
+            let container = declaration
+                .type_name
+                .clone()
+                .unwrap_or_else(|| declaration.name.clone());
+            current = self.resolve_member(segment, offset, Some(container.as_str()))?;
+        }
+        Some(ResolvedPath::Declaration(current))
+    }
+
+    fn receiver_starts_with_namespace(&self, receiver: &str, offset: usize) -> bool {
+        let Some(first) = receiver.split('.').next() else {
+            return false;
+        };
+        self.path_candidates(first, offset)
+            .into_iter()
+            .any(|index| self.declarations[index].kind == SymbolKind::Namespace)
     }
 
     fn resolve_member(&self, name: &str, offset: usize, container: Option<&str>) -> Option<usize> {
@@ -597,6 +1456,130 @@ impl Analysis {
             })
             .min_by_key(|declaration| declaration.full_span.len())
             .map(|declaration| declaration.name.clone())
+    }
+
+    fn signature_receiver_container(&self, receiver: &str, offset: usize) -> Option<String> {
+        if matches!(receiver, "this" | "super") {
+            let context = self.member_context_at(offset)?;
+            if receiver == "this" {
+                return Some(context.class_name);
+            }
+            let class_index = self
+                .class_declaration_named(&context.class_name, offset)
+                .or_else(|| self.enclosing_class_declaration(offset))?;
+            let base_type = self.declarations.get(class_index)?.base_type.as_deref()?;
+            return Some(self.expand_type_alias_name(base_type, offset));
+        }
+        let ResolvedPath::Declaration(index) = self.resolve_path(receiver, offset)? else {
+            return None;
+        };
+        let declaration = self.declarations.get(index)?;
+        let name = if matches!(
+            declaration.kind,
+            SymbolKind::Class | SymbolKind::Enum | SymbolKind::Interface
+        ) {
+            declaration.name.as_str()
+        } else {
+            declaration.type_name.as_deref()?
+        };
+        Some(self.expand_type_alias_name(name, offset))
+    }
+
+    fn expand_type_alias_name(&self, name: &str, offset: usize) -> String {
+        let mut current = name.to_owned();
+        let mut seen = HashSet::new();
+        loop {
+            if !seen.insert(current.clone()) {
+                break;
+            }
+            let Some(ResolvedPath::Declaration(index)) = self.resolve_path(&current, offset) else {
+                break;
+            };
+            let Some(declaration) = self.declarations.get(index) else {
+                break;
+            };
+            if declaration.kind != SymbolKind::TypeAlias {
+                break;
+            }
+            let Some(target) = declaration.alias_target.as_deref() else {
+                break;
+            };
+            current = target.to_owned();
+        }
+        current
+    }
+
+    pub fn member_context_at(&self, offset: usize) -> Option<MemberContext> {
+        self.declarations
+            .iter()
+            .filter(|declaration| {
+                declaration.member
+                    && declaration.full_span.contains(offset)
+                    && matches!(
+                        declaration.kind,
+                        SymbolKind::Method
+                            | SymbolKind::Field
+                            | SymbolKind::Property
+                            | SymbolKind::Constructor
+                    )
+            })
+            .min_by_key(|declaration| declaration.full_span.len())
+            .and_then(|declaration| {
+                declaration
+                    .container
+                    .as_ref()
+                    .map(|class_name| MemberContext {
+                        class_name: class_name.clone(),
+                        is_static: declaration.is_static,
+                    })
+            })
+    }
+
+    pub fn enclosing_class_declaration(&self, offset: usize) -> Option<usize> {
+        self.declarations
+            .iter()
+            .enumerate()
+            .filter(|(_, declaration)| {
+                declaration.kind == SymbolKind::Class && declaration.full_span.contains(offset)
+            })
+            .min_by_key(|(_, declaration)| declaration.full_span.len())
+            .map(|(index, _)| index)
+    }
+
+    pub fn class_declaration_named(&self, name: &str, offset: usize) -> Option<usize> {
+        self.lexical_candidates(name, offset)
+            .into_iter()
+            .find(|index| {
+                self.declarations
+                    .get(*index)
+                    .is_some_and(|declaration| declaration.kind == SymbolKind::Class)
+            })
+    }
+
+    pub fn resolve_type_declaration(&self, name: &str, offset: usize) -> Option<usize> {
+        match self.resolve_path(name, offset)? {
+            ResolvedPath::Declaration(index) => Some(index),
+            ResolvedPath::Namespace(_) => None,
+        }
+    }
+
+    pub fn type_parameter_names(&self, declaration_index: usize) -> Vec<String> {
+        let Some(declaration) = self.declarations.get(declaration_index) else {
+            return Vec::new();
+        };
+        let mut parameters = self
+            .declarations
+            .iter()
+            .filter(|candidate| {
+                candidate.kind == SymbolKind::TypeParameter
+                    && candidate.scope == declaration.full_span
+            })
+            .collect::<Vec<_>>();
+        parameters.sort_by_key(|parameter| parameter.span.start);
+        parameters
+            .into_iter()
+            .map(|parameter| parameter.name.clone())
+            .collect()
     }
 }
 
@@ -671,22 +1654,457 @@ fn collect_module_references(statements: &[Statement], references: &mut Vec<Modu
     }
 }
 
-const BUILTINS: &[&str] = &[
-    "Number",
-    "String",
-    "Boolean",
-    "Error",
-    "Promise",
-    "Array",
-    "Map",
-    "Set",
-    "Object",
-    "Function",
-    "AbortController",
-    "AbortSignal",
-    "NaN",
-    "Infinity",
+const BUILTINS: &[&str] = tsp_stdlib::PRELUDE_VALUES;
+
+const STD_MODULES: &[&str] = &[
+    "std",
+    "std/collections",
+    "std/async",
+    "std/binary",
+    "std/utils",
+    "std/ast",
 ];
+
+pub fn std_export_completion_kind(export: &tsp_stdlib::StdExport) -> u8 {
+    match export.kind {
+        tsp_stdlib::StdExportKind::Type => 8,
+        tsp_stdlib::StdExportKind::Value => 6,
+        tsp_stdlib::StdExportKind::TypeAndValue => 7,
+    }
+}
+
+pub fn std_export_kind_label(export: &tsp_stdlib::StdExport) -> &'static str {
+    match export.kind {
+        tsp_stdlib::StdExportKind::Type => "type",
+        tsp_stdlib::StdExportKind::Value => "value",
+        tsp_stdlib::StdExportKind::TypeAndValue => "type and value",
+    }
+}
+
+pub fn std_export_detail(specifier: &str, export: &tsp_stdlib::StdExport) -> String {
+    format!(
+        "standard library {} export from `{specifier}`",
+        std_export_kind_label(export)
+    )
+}
+
+fn std_namespace_import(declaration: &Declaration) -> Option<&str> {
+    if declaration.import_kind != Some(ImportKind::Namespace) {
+        return None;
+    }
+    let source = declaration.import_source.as_deref()?;
+    tsp_stdlib::is_std_specifier(source).then_some(source)
+}
+
+fn push_std_export_completions(
+    specifier: &str,
+    prefix: &str,
+    is_type_only: bool,
+    seen: &mut HashSet<String>,
+    completions: &mut Vec<Completion>,
+) {
+    let Some(exports) = tsp_stdlib::module_exports(specifier) else {
+        return;
+    };
+    for export in exports {
+        if !export.name.starts_with(prefix)
+            || (is_type_only && !export.has_type())
+            || !seen.insert(export.name.to_owned())
+        {
+            continue;
+        }
+        completions.push(Completion {
+            label: export.name.to_owned(),
+            kind: std_export_completion_kind(export),
+            detail: std_export_detail(specifier, export),
+        });
+    }
+}
+
+fn push_std_enum_member_completions(
+    specifier: &str,
+    enum_name: &str,
+    prefix: &str,
+    seen: &mut HashSet<String>,
+    completions: &mut Vec<Completion>,
+) {
+    let Some(members) = tsp_stdlib::enum_members(specifier, enum_name) else {
+        return;
+    };
+    for member in members {
+        if !member.name.starts_with(prefix) || !seen.insert(member.name.to_owned()) {
+            continue;
+        }
+        completions.push(Completion {
+            label: member.name.to_owned(),
+            kind: 20,
+            detail: format!("enum member {enum_name}.{}", member.name),
+        });
+    }
+}
+
+fn std_contract_for_type_name(
+    type_name: &str,
+    offset: usize,
+    analysis: &Analysis,
+) -> Option<tsp_stdlib::StdTypeContract> {
+    let reference = TypeReference::parse(type_name)?;
+    let name = reference.name.rsplit('.').next()?;
+    if let Some((namespace, exported_name)) = reference.name.rsplit_once('.') {
+        if let Some(index) = analysis.resolve_lexical(namespace, offset) {
+            let declaration = analysis.declarations.get(index)?;
+            if declaration.import_kind == Some(ImportKind::Namespace) {
+                let specifier = declaration.import_source.as_deref()?;
+                let contract = tsp_stdlib::type_contract(exported_name)?;
+                return (tsp_stdlib::is_std_specifier(specifier)
+                    && contract.specifier == specifier)
+                    .then_some(contract);
+            }
+        }
+    }
+    let Some(index) = analysis.resolve_type_declaration(name, offset) else {
+        return tsp_stdlib::PRELUDE_VALUES
+            .contains(&name)
+            .then(|| tsp_stdlib::type_contract(name))
+            .flatten();
+    };
+    let declaration = analysis.declarations.get(index)?;
+    let specifier = declaration.import_source.as_deref()?;
+    if !tsp_stdlib::is_std_specifier(specifier) {
+        return None;
+    }
+    let exported_name = declaration.imported_name.as_deref().unwrap_or(name);
+    let contract = tsp_stdlib::type_contract(exported_name)?;
+    (contract.specifier == specifier).then_some(contract)
+}
+
+fn std_contract_member_completion_kind(member: tsp_stdlib::StdMember) -> u8 {
+    match member.kind {
+        tsp_stdlib::StdMemberKind::Method => 2,
+        tsp_stdlib::StdMemberKind::Property => 5,
+        tsp_stdlib::StdMemberKind::Constructor => 4,
+    }
+}
+
+fn std_contract_member_detail(
+    contract: tsp_stdlib::StdTypeContract,
+    member: tsp_stdlib::StdMember,
+    is_static: bool,
+) -> String {
+    match member.kind {
+        tsp_stdlib::StdMemberKind::Method => format!(
+            "{}method {}.{}",
+            if is_static { "static " } else { "" },
+            contract.name,
+            member.signature
+        ),
+        tsp_stdlib::StdMemberKind::Property => format!(
+            "{}property {}.{}",
+            if member.readonly { "readonly " } else { "" },
+            contract.name,
+            member.signature
+        ),
+        tsp_stdlib::StdMemberKind::Constructor => {
+            format!("constructor {}.{}", contract.name, member.signature)
+        }
+    }
+}
+
+fn push_std_contract_member_completions(
+    contract: tsp_stdlib::StdTypeContract,
+    is_static: bool,
+    prefix: &str,
+    seen: &mut HashSet<String>,
+    completions: &mut Vec<Completion>,
+) {
+    for owner in tsp_stdlib::contract_ancestors(contract) {
+        for member in owner.members.iter().copied().filter(|member| {
+            member.is_static == is_static
+                && member.visibility == tsp_stdlib::StdMemberVisibility::Public
+        }) {
+            if member.kind == tsp_stdlib::StdMemberKind::Constructor
+                || !member.name.starts_with(prefix)
+                || !seen.insert(member.name.to_owned())
+            {
+                continue;
+            }
+            completions.push(Completion {
+                label: member.name.to_owned(),
+                kind: std_contract_member_completion_kind(member),
+                detail: std_contract_member_detail(owner, member, is_static),
+            });
+        }
+    }
+}
+
+fn std_contract_signature(
+    contract: tsp_stdlib::StdTypeContract,
+    member: tsp_stdlib::StdMember,
+) -> Signature {
+    Signature {
+        declaration_index: 0,
+        name: member.name.to_owned(),
+        container: Some(contract.name.to_owned()),
+        member: true,
+        is_constructor: member.kind == tsp_stdlib::StdMemberKind::Constructor,
+        label: format!("{}.{}", contract.name, member.signature),
+        return_type: member.return_type.map(str::to_owned),
+        parameters: member
+            .parameters
+            .iter()
+            .map(|parameter| SignatureParameter {
+                label: (*parameter).to_owned(),
+                type_name: parameter
+                    .split_once(':')
+                    .map(|(_, type_name)| type_name.trim().to_owned()),
+                optional: parameter
+                    .split_once(':')
+                    .is_some_and(|(name, _)| name.trim_end().ends_with('?')),
+                is_rest: parameter.starts_with("..."),
+            })
+            .collect(),
+    }
+}
+
+fn std_enum_signature(module: &str, enum_name: &str, member_name: &str) -> Option<Signature> {
+    let member = tsp_stdlib::enum_member(module, enum_name, member_name)?;
+    let parameters = member
+        .fields
+        .iter()
+        .map(|field| SignatureParameter {
+            label: format!("{}: {}", field.name, field.type_name),
+            type_name: Some(field.type_name.to_owned()),
+            optional: false,
+            is_rest: false,
+        })
+        .collect::<Vec<_>>();
+    Some(Signature {
+        declaration_index: 0,
+        name: member.name.to_owned(),
+        container: Some(enum_name.to_owned()),
+        member: true,
+        is_constructor: false,
+        label: format!(
+            "{}.{}({})",
+            enum_name,
+            member.name,
+            parameters
+                .iter()
+                .map(|parameter| parameter.label.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        return_type: Some(format!("{enum_name}<T, R>")),
+        parameters,
+    })
+}
+
+fn std_module_completions(prefix: &str) -> Vec<Completion> {
+    let mut completions = STD_MODULES
+        .iter()
+        .filter(|module| module.starts_with(prefix))
+        .map(|module| Completion {
+            label: (*module).to_owned(),
+            kind: 9,
+            detail: format!("standard library module `{module}`"),
+        })
+        .collect::<Vec<_>>();
+    completions.sort_by(|left, right| left.label.cmp(&right.label));
+    completions
+}
+
+pub fn std_context_completions(source: &str, offset: usize) -> Option<Vec<Completion>> {
+    if let Some(specifier) = module_specifier_at(source, offset) {
+        if is_std_module_prefix(&specifier.prefix) || specifier.value.starts_with("std") {
+            return Some(std_module_completions(&specifier.prefix));
+        }
+    }
+
+    if let Some(import) = named_module_import_at(source, offset) {
+        if tsp_stdlib::is_std_specifier(&import.specifier) {
+            let prefix_start = word_prefix_start(source, offset);
+            let prefix = &source[prefix_start..offset];
+            let mut seen = HashSet::new();
+            let mut completions = Vec::new();
+            push_std_export_completions(
+                &import.specifier,
+                prefix,
+                import.is_type_only,
+                &mut seen,
+                &mut completions,
+            );
+            completions.sort_by(|left, right| left.label.cmp(&right.label));
+            return Some(completions);
+        }
+    }
+
+    None
+}
+
+pub fn module_specifier_at(source: &str, offset: usize) -> Option<ModuleSpecifierAt> {
+    let target = offset.min(source.len());
+    if !source.is_char_boundary(target) {
+        return None;
+    }
+
+    let mut quote = None;
+    let mut quote_start = 0usize;
+    let mut escaped = false;
+    for (index, character) in source[..target].char_indices() {
+        if let Some(active_quote) = quote {
+            if escaped {
+                escaped = false;
+            } else if character == '\\' {
+                escaped = true;
+            } else if character == active_quote {
+                quote = None;
+            }
+        } else if matches!(character, '"' | '\'') {
+            quote = Some(character);
+            quote_start = index;
+        }
+    }
+    let quote = quote?;
+    if !matches!(
+        module_reference_keyword(&source[..quote_start]),
+        Some("from" | "import")
+    ) {
+        return None;
+    }
+
+    let content_start = quote_start + quote.len_utf8();
+    let mut content_end = target;
+    let mut closed = false;
+    let mut escaped = false;
+    for (relative, character) in source[target..].char_indices() {
+        if escaped {
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if character == quote {
+            closed = true;
+            break;
+        } else if matches!(character, '\r' | '\n') {
+            break;
+        }
+        content_end = target + relative + character.len_utf8();
+    }
+    if target < content_start || target > content_end {
+        return None;
+    }
+
+    let prefix = source.get(content_start..target)?.to_owned();
+    let value = if closed {
+        content_end = content_end.max(target);
+        source.get(content_start..content_end)?.to_owned()
+    } else {
+        content_end = target;
+        prefix.clone()
+    };
+    Some(ModuleSpecifierAt {
+        value,
+        prefix,
+        span: Span::new(content_start, content_end),
+    })
+}
+
+fn module_reference_keyword(before_quote: &str) -> Option<&str> {
+    let mut text = before_quote.trim_end();
+    if let Some(without_open_paren) = text.strip_suffix('(') {
+        text = without_open_paren.trim_end();
+    }
+    let mut start = text.len();
+    for (index, character) in text.char_indices().rev() {
+        if character.is_alphanumeric() || matches!(character, '_' | '$') {
+            start = index;
+        } else {
+            break;
+        }
+    }
+    text.get(start..)
+}
+
+fn is_std_module_prefix(prefix: &str) -> bool {
+    STD_MODULES.iter().any(|module| module.starts_with(prefix))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NamedModuleImportAt {
+    specifier: String,
+    is_type_only: bool,
+}
+
+fn named_module_import_at(source: &str, offset: usize) -> Option<NamedModuleImportAt> {
+    let tokens = lexer::tokenize(source).ok()?;
+    for (index, token) in tokens.iter().enumerate() {
+        if !matches!(
+            token.kind,
+            TokenKind::Keyword(lexer::Keyword::Import | lexer::Keyword::Export)
+        ) {
+            continue;
+        }
+        let mut cursor = index + 1;
+        let mut is_type_only = false;
+        if matches!(
+            tokens.get(cursor).map(|token| &token.kind),
+            Some(TokenKind::Keyword(lexer::Keyword::Type))
+        ) {
+            is_type_only = true;
+            cursor += 1;
+        }
+        if !matches!(
+            tokens.get(cursor).map(|token| &token.kind),
+            Some(TokenKind::Punctuation(Punctuation::LeftBrace))
+        ) {
+            continue;
+        }
+        let open = cursor;
+        let mut depth = 0usize;
+        let mut close = None;
+        for (position, candidate) in tokens.iter().enumerate().skip(open) {
+            match candidate.kind {
+                TokenKind::Punctuation(Punctuation::LeftBrace) => depth += 1,
+                TokenKind::Punctuation(Punctuation::RightBrace) => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        close = Some(position);
+                        break;
+                    }
+                }
+                TokenKind::Eof => break,
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            continue;
+        };
+        if offset < tokens[open].span.end || offset > tokens[close].span.start {
+            continue;
+        }
+        let from_index = close + 1;
+        if !matches!(
+            tokens.get(from_index).map(|token| &token.kind),
+            Some(TokenKind::Keyword(lexer::Keyword::From))
+        ) {
+            continue;
+        }
+        let Some(string) = tokens.get(from_index + 1) else {
+            continue;
+        };
+        if string.kind != TokenKind::String {
+            continue;
+        }
+        return Some(NamedModuleImportAt {
+            specifier: string.text.clone(),
+            is_type_only,
+        });
+    }
+    None
+}
+
+pub fn is_reserved_word(value: &str) -> bool {
+    lexer::is_reserved_word(value)
+}
 
 pub fn words(source: &str) -> Vec<Word> {
     let Ok(tokens) = lexer::tokenize(source) else {
@@ -726,35 +2144,116 @@ pub fn word_at(source: &str, offset: usize) -> Option<Word> {
 }
 
 fn receiver_before_token(tokens: &[lexer::Token], dot_index: usize) -> Option<String> {
-    let index = dot_index.checked_sub(1)?;
-    let token = &tokens[index];
-    if !matches!(token.kind, TokenKind::Identifier | TokenKind::Keyword(_)) {
-        return None;
+    let mut end = dot_index;
+    let mut segments = Vec::new();
+    loop {
+        let index = end.checked_sub(1)?;
+        let token = &tokens[index];
+        if !matches!(token.kind, TokenKind::Identifier | TokenKind::Keyword(_)) {
+            break;
+        }
+        segments.push(token.text.clone());
+        let Some(before) = index.checked_sub(1) else {
+            break;
+        };
+        if !matches!(
+            tokens[before].kind,
+            TokenKind::Punctuation(Punctuation::Dot | Punctuation::QuestionDot)
+        ) {
+            break;
+        }
+        end = before;
     }
-    if matches!(token.text.as_str(), "this" | "super") {
-        return None;
+    segments.reverse();
+    if segments.is_empty()
+        || (segments.len() == 1 && matches!(segments[0].as_str(), "this" | "super"))
+    {
+        None
+    } else {
+        Some(segments.join("."))
     }
-    Some(token.text.clone())
 }
 
-fn completion_receiver(source: &str, prefix_start: usize) -> (bool, Option<String>) {
-    let before_prefix = source[..prefix_start].trim_end();
-    let Some(before_dot) = before_prefix.strip_suffix('.') else {
-        return (false, None);
+fn decorator_spans(source: &str) -> HashSet<Span> {
+    let Ok(tokens) = lexer::tokenize(source) else {
+        return HashSet::new();
     };
-    let before_dot = before_dot.trim_end();
+
+    let mut spans = HashSet::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if !matches!(token.kind, TokenKind::Punctuation(Punctuation::At)) {
+            continue;
+        }
+        let Some(name) = tokens.get(index + 1) else {
+            continue;
+        };
+        if matches!(name.kind, TokenKind::Identifier | TokenKind::Keyword(_)) {
+            spans.insert(name.span);
+        }
+        let mut cursor = index + 2;
+        while matches!(
+            tokens.get(cursor).map(|token| &token.kind),
+            Some(TokenKind::Punctuation(Punctuation::Dot))
+        ) {
+            let Some(segment) = tokens.get(cursor + 1) else {
+                break;
+            };
+            if matches!(segment.kind, TokenKind::Identifier | TokenKind::Keyword(_)) {
+                spans.insert(segment.span);
+            }
+            cursor += 2;
+        }
+    }
+    spans
+}
+
+fn semantic_token_type(declaration: &Declaration) -> Option<SemanticTokenType> {
+    Some(match declaration.kind {
+        SymbolKind::Module if declaration.import_kind == Some(ImportKind::Namespace) => {
+            SemanticTokenType::Namespace
+        }
+        SymbolKind::Module => SemanticTokenType::Variable,
+        SymbolKind::Namespace => SemanticTokenType::Namespace,
+        SymbolKind::Class => SemanticTokenType::Class,
+        SymbolKind::Interface => SemanticTokenType::Interface,
+        SymbolKind::Enum => SemanticTokenType::Enum,
+        SymbolKind::TypeAlias => SemanticTokenType::Type,
+        SymbolKind::TypeParameter => SemanticTokenType::TypeParameter,
+        SymbolKind::Function => SemanticTokenType::Function,
+        SymbolKind::Method | SymbolKind::Constructor => SemanticTokenType::Method,
+        SymbolKind::Variable | SymbolKind::Constant => SemanticTokenType::Variable,
+        SymbolKind::Parameter => SemanticTokenType::Parameter,
+        SymbolKind::Property | SymbolKind::Field => SemanticTokenType::Property,
+        SymbolKind::EnumMember => SemanticTokenType::EnumMember,
+        SymbolKind::Operator => return None,
+    })
+}
+
+pub(crate) fn completion_receiver(source: &str, prefix_start: usize) -> (bool, Option<String>) {
+    let before_prefix = source[..prefix_start].trim_end();
+    if !before_prefix.ends_with('.') {
+        return (false, None);
+    }
+    if let Some(receiver) = receiver_before_offset(source, prefix_start) {
+        return (true, Some(receiver));
+    }
+    let before_dot = before_prefix
+        .strip_suffix('.')
+        .unwrap_or(before_prefix)
+        .trim_end();
     let before_dot = before_dot
         .strip_suffix('?')
         .unwrap_or(before_dot)
         .trim_end();
     let start = word_prefix_start(source, before_dot.len());
     if start == before_dot.len() {
-        return (true, None);
+        (true, None)
+    } else {
+        (true, Some(source[start..before_dot.len()].to_owned()))
     }
-    (true, Some(source[start..before_dot.len()].to_owned()))
 }
 
-fn word_prefix_start(source: &str, offset: usize) -> usize {
+pub(crate) fn word_prefix_start(source: &str, offset: usize) -> usize {
     let offset = offset.min(source.len());
     let mut start = offset;
     for (index, character) in source[..offset].char_indices().rev() {
@@ -801,18 +2300,32 @@ fn fallback_words(source: &str) -> Vec<Word> {
 }
 
 fn receiver_before_offset(source: &str, word_start: usize) -> Option<String> {
-    let before = source[..word_start].trim_end();
-    let before_dot = before.strip_suffix('.')?.trim_end();
-    let before_dot = before_dot
-        .strip_suffix('?')
-        .unwrap_or(before_dot)
-        .trim_end();
-    let start = word_prefix_start(source, before_dot.len());
-    let receiver = &source[start..before_dot.len()];
-    if receiver.is_empty() || matches!(receiver, "this" | "super") {
+    let mut end = word_start;
+    let mut segments = Vec::new();
+    loop {
+        let before = source[..end].trim_end();
+        let Some(before_dot) = before.strip_suffix('.') else {
+            break;
+        };
+        let before_dot = before_dot.trim_end();
+        let before_dot = before_dot
+            .strip_suffix('?')
+            .unwrap_or(before_dot)
+            .trim_end();
+        let start = word_prefix_start(source, before_dot.len());
+        if start == before_dot.len() {
+            break;
+        }
+        segments.push(source[start..before_dot.len()].to_owned());
+        end = start;
+    }
+    segments.reverse();
+    if segments.is_empty()
+        || (segments.len() == 1 && matches!(segments[0].as_str(), "this" | "super"))
+    {
         None
     } else {
-        Some(receiver.to_owned())
+        Some(segments.join("."))
     }
 }
 
@@ -824,9 +2337,21 @@ struct CallContext {
     receiver: Option<String>,
     is_new: bool,
     active_parameter: usize,
+    argument_hints: Vec<ArgumentTypeHint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ArgumentTypeHint {
+    Known(String),
+    Callable,
+    Unknown,
 }
 
 fn call_context(tokens: &[lexer::Token], offset: usize) -> Option<CallContext> {
+    paren_call_context(tokens, offset).or_else(|| trailing_closure_call_context(tokens, offset))
+}
+
+fn paren_call_context(tokens: &[lexer::Token], offset: usize) -> Option<CallContext> {
     let mut parens = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
         if token.span.start >= offset {
@@ -862,6 +2387,109 @@ fn call_context(tokens: &[lexer::Token], offset: usize) -> Option<CallContext> {
         return None;
     }
 
+    let (is_new, member, receiver) = call_receiver(tokens, callee_index);
+    let argument_hints = argument_hints(tokens, open_index, offset);
+    let active_parameter = argument_hints.len().saturating_sub(1);
+
+    Some(CallContext {
+        name: callee.text.clone(),
+        name_span: callee.span,
+        member,
+        receiver,
+        is_new,
+        active_parameter,
+        argument_hints,
+    })
+}
+
+fn trailing_closure_call_context(tokens: &[lexer::Token], offset: usize) -> Option<CallContext> {
+    let mut braces = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if token.span.start >= offset {
+            break;
+        }
+        match token.kind {
+            TokenKind::Punctuation(Punctuation::LeftBrace) => braces.push(index),
+            TokenKind::Punctuation(Punctuation::RightBrace) => {
+                braces.pop();
+            }
+            _ => {}
+        }
+    }
+    let open_index = braces.last().copied()?;
+    let open = &tokens[open_index];
+    if open.line_break_before {
+        return None;
+    }
+    let previous = open_index.checked_sub(1)?;
+    let (callee_index, open_paren, close_paren) = if matches!(
+        tokens[previous].kind,
+        TokenKind::Punctuation(Punctuation::RightParen)
+    ) {
+        let open_paren = matching_left_paren(tokens, previous)?;
+        let mut callee_index = open_paren.checked_sub(1)?;
+        if matches!(
+            tokens[callee_index].kind,
+            TokenKind::Punctuation(Punctuation::QuestionDot)
+        ) {
+            callee_index = callee_index.checked_sub(1)?;
+        }
+        if token_ends_with_angle_close(&tokens[callee_index]) {
+            callee_index = skip_type_arguments(tokens, callee_index)?;
+        }
+        (callee_index, Some(open_paren), Some(previous))
+    } else if matches!(tokens[previous].kind, TokenKind::Identifier) {
+        (previous, None, None)
+    } else {
+        return None;
+    };
+    let callee = tokens.get(callee_index)?;
+    if !matches!(callee.kind, TokenKind::Identifier) {
+        return None;
+    }
+    if callee_index > 0
+        && matches!(
+            tokens[callee_index - 1].kind,
+            TokenKind::Keyword(
+                lexer::Keyword::Function
+                    | lexer::Keyword::Class
+                    | lexer::Keyword::Interface
+                    | lexer::Keyword::Namespace
+                    | lexer::Keyword::Constructor
+            )
+        )
+    {
+        return None;
+    }
+
+    let (is_new, member, receiver) = call_receiver(tokens, callee_index);
+    let mut argument_hints = match (open_paren, close_paren) {
+        (Some(open_paren), Some(close_paren)) => {
+            argument_hints(tokens, open_paren, tokens[close_paren].span.start)
+        }
+        _ => Vec::new(),
+    };
+    if argument_hints
+        .last()
+        .is_some_and(|hint| hint == &ArgumentTypeHint::Unknown)
+    {
+        argument_hints.pop();
+    }
+    argument_hints.push(ArgumentTypeHint::Callable);
+    let active_parameter = argument_hints.len().saturating_sub(1);
+
+    Some(CallContext {
+        name: callee.text.clone(),
+        name_span: callee.span,
+        member,
+        receiver,
+        is_new,
+        active_parameter,
+        argument_hints,
+    })
+}
+
+fn call_receiver(tokens: &[lexer::Token], callee_index: usize) -> (bool, bool, Option<String>) {
     let mut before_name = callee_index.checked_sub(1);
     let is_new = before_name
         .is_some_and(|index| matches!(tokens[index].kind, TokenKind::Keyword(lexer::Keyword::New)));
@@ -874,22 +2502,144 @@ fn call_context(tokens: &[lexer::Token], offset: usize) -> Option<CallContext> {
             TokenKind::Punctuation(Punctuation::Dot | Punctuation::QuestionDot)
         )
     });
-    let receiver = if member {
-        before_name
-            .and_then(|index| index.checked_sub(1))
-            .and_then(|index| receiver_token_text(&tokens[index]))
-    } else {
-        None
-    };
+    let receiver = before_name.and_then(|index| receiver_chain_before(tokens, index));
+    (is_new, member, receiver)
+}
 
-    Some(CallContext {
-        name: callee.text.clone(),
-        name_span: callee.span,
-        member,
-        receiver,
-        is_new,
-        active_parameter: active_parameter(tokens, open_index, offset),
-    })
+fn receiver_chain_before(tokens: &[lexer::Token], dot_index: usize) -> Option<String> {
+    let mut end = dot_index;
+    let mut segments = Vec::new();
+    loop {
+        let index = end.checked_sub(1)?;
+        let token = tokens.get(index)?;
+        if !matches!(
+            token.kind,
+            TokenKind::Identifier
+                | TokenKind::Keyword(lexer::Keyword::This | lexer::Keyword::Super)
+        ) {
+            break;
+        }
+        segments.push(token.text.clone());
+        let Some(before) = index.checked_sub(1) else {
+            break;
+        };
+        if !matches!(
+            tokens[before].kind,
+            TokenKind::Punctuation(Punctuation::Dot | Punctuation::QuestionDot)
+        ) {
+            break;
+        }
+        end = before;
+    }
+    segments.reverse();
+    (!segments.is_empty()).then(|| segments.join("."))
+}
+
+fn matching_left_paren(tokens: &[lexer::Token], right_index: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    for index in (0..=right_index).rev() {
+        match tokens[index].kind {
+            TokenKind::Punctuation(Punctuation::RightParen) => depth += 1,
+            TokenKind::Punctuation(Punctuation::LeftParen) => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(index);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn argument_hints(tokens: &[lexer::Token], open_index: usize, end: usize) -> Vec<ArgumentTypeHint> {
+    let mut hints = Vec::new();
+    let mut current = Vec::new();
+    let mut parenthesis_depth = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut brace_depth = 0usize;
+    let mut angle_depth = 0usize;
+    for token in tokens.iter().skip(open_index + 1) {
+        if token.span.start >= end || matches!(token.kind, TokenKind::Eof) {
+            break;
+        }
+        match token.kind {
+            TokenKind::Punctuation(Punctuation::Comma)
+                if parenthesis_depth == 0
+                    && bracket_depth == 0
+                    && brace_depth == 0
+                    && angle_depth == 0 =>
+            {
+                hints.push(argument_type_hint(&current));
+                current.clear();
+            }
+            TokenKind::Punctuation(Punctuation::LeftParen) => {
+                parenthesis_depth += 1;
+                current.push(token);
+            }
+            TokenKind::Punctuation(Punctuation::RightParen) => {
+                if parenthesis_depth == 0 {
+                    break;
+                }
+                parenthesis_depth -= 1;
+                current.push(token);
+            }
+            TokenKind::Punctuation(Punctuation::LeftBracket) => {
+                bracket_depth += 1;
+                current.push(token);
+            }
+            TokenKind::Punctuation(Punctuation::RightBracket) => {
+                bracket_depth = bracket_depth.saturating_sub(1);
+                current.push(token);
+            }
+            TokenKind::Punctuation(Punctuation::LeftBrace) => {
+                brace_depth += 1;
+                current.push(token);
+            }
+            TokenKind::Punctuation(Punctuation::RightBrace) => {
+                brace_depth = brace_depth.saturating_sub(1);
+                current.push(token);
+            }
+            TokenKind::Punctuation(Punctuation::Less) => {
+                angle_depth += 1;
+                current.push(token);
+            }
+            TokenKind::Punctuation(Punctuation::Greater) if angle_depth > 0 => {
+                angle_depth -= 1;
+                current.push(token);
+            }
+            _ => current.push(token),
+        }
+    }
+    hints.push(argument_type_hint(&current));
+    hints
+}
+
+fn argument_type_hint(tokens: &[&lexer::Token]) -> ArgumentTypeHint {
+    let Some(first) = tokens.first() else {
+        return ArgumentTypeHint::Unknown;
+    };
+    match first.kind {
+        TokenKind::String | TokenKind::Template => ArgumentTypeHint::Known("String".to_owned()),
+        TokenKind::Number => ArgumentTypeHint::Known("Number".to_owned()),
+        TokenKind::BigInt => ArgumentTypeHint::Known("BigInt".to_owned()),
+        TokenKind::Keyword(lexer::Keyword::True | lexer::Keyword::False) => {
+            ArgumentTypeHint::Known("Boolean".to_owned())
+        }
+        TokenKind::Keyword(lexer::Keyword::Null) => ArgumentTypeHint::Known("null".to_owned()),
+        TokenKind::Keyword(lexer::Keyword::Undefined) => {
+            ArgumentTypeHint::Known("undefined".to_owned())
+        }
+        TokenKind::Keyword(lexer::Keyword::New) => {
+            tokens.get(1).map_or(ArgumentTypeHint::Unknown, |token| {
+                matches!(token.kind, TokenKind::Identifier)
+                    .then(|| ArgumentTypeHint::Known(token.text.clone()))
+                    .unwrap_or(ArgumentTypeHint::Unknown)
+            })
+        }
+        TokenKind::Punctuation(Punctuation::LeftBrace) => ArgumentTypeHint::Callable,
+        _ => ArgumentTypeHint::Unknown,
+    }
 }
 
 fn token_ends_with_angle_close(token: &lexer::Token) -> bool {
@@ -916,63 +2666,74 @@ fn skip_type_arguments(tokens: &[lexer::Token], mut index: usize) -> Option<usiz
     }
 }
 
-fn receiver_token_text(token: &lexer::Token) -> Option<String> {
-    match token.kind {
-        TokenKind::Identifier
-        | TokenKind::Keyword(lexer::Keyword::This | lexer::Keyword::Super) => {
-            Some(token.text.clone())
-        }
-        _ => None,
-    }
-}
-
-fn active_parameter(tokens: &[lexer::Token], open_index: usize, offset: usize) -> usize {
-    let mut active = 0usize;
-    let mut parenthesis_depth = 0usize;
-    let mut bracket_depth = 0usize;
-    let mut brace_depth = 0usize;
-    let mut angle_depth = 0usize;
-    for token in tokens.iter().skip(open_index + 1) {
-        if token.span.start >= offset {
-            break;
-        }
-        match token.kind {
-            TokenKind::Punctuation(Punctuation::LeftParen) => parenthesis_depth += 1,
-            TokenKind::Punctuation(Punctuation::RightParen) => {
-                parenthesis_depth = parenthesis_depth.saturating_sub(1);
-            }
-            TokenKind::Punctuation(Punctuation::LeftBracket) => bracket_depth += 1,
-            TokenKind::Punctuation(Punctuation::RightBracket) => {
-                bracket_depth = bracket_depth.saturating_sub(1);
-            }
-            TokenKind::Punctuation(Punctuation::LeftBrace) => brace_depth += 1,
-            TokenKind::Punctuation(Punctuation::RightBrace) => {
-                brace_depth = brace_depth.saturating_sub(1);
-            }
-            TokenKind::Punctuation(Punctuation::Comma)
-                if parenthesis_depth == 0
-                    && bracket_depth == 0
-                    && brace_depth == 0
-                    && angle_depth == 0 =>
-            {
-                active += 1;
-            }
-            TokenKind::Punctuation(Punctuation::Less) => angle_depth += 1,
-            TokenKind::Punctuation(Punctuation::Greater) if angle_depth > 0 => {
-                angle_depth -= 1;
-            }
-            _ => {}
-        }
-    }
-    active
-}
-
 fn signature_accepts(signature: &Signature, parameter: usize) -> bool {
     signature.parameters.get(parameter).is_some()
         || signature
             .parameters
             .last()
             .is_some_and(|parameter| parameter.is_rest)
+}
+
+fn signature_score(signature: &Signature, call: &CallContext) -> i32 {
+    let mut score = if signature_accepts(signature, call.active_parameter) {
+        0
+    } else {
+        -1_000
+    };
+    for (index, hint) in call.argument_hints.iter().enumerate() {
+        let parameter = signature.parameters.get(index).or_else(|| {
+            signature
+                .parameters
+                .last()
+                .filter(|parameter| parameter.is_rest)
+        });
+        match hint {
+            ArgumentTypeHint::Unknown => {}
+            ArgumentTypeHint::Callable => {
+                score += if parameter.is_some_and(signature_parameter_is_callable) {
+                    20
+                } else {
+                    -10
+                };
+            }
+            ArgumentTypeHint::Known(actual) => {
+                let Some(parameter) = parameter else {
+                    score -= 20;
+                    continue;
+                };
+                match parameter.type_name.as_deref() {
+                    Some(expected) if same_type_name(expected, actual) => score += 20,
+                    Some("unknown" | "Object") => {}
+                    Some(_) => score -= 10,
+                    None if signature_parameter_is_callable(parameter)
+                        && (actual == "Function" || actual.ends_with("=>")) =>
+                    {
+                        score += 10;
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+    score
+}
+
+fn same_type_name(expected: &str, actual: &str) -> bool {
+    expected == actual
+        || expected
+            .rsplit('.')
+            .next()
+            .is_some_and(|name| name == actual)
+}
+
+fn signature_parameter_is_callable(parameter: &SignatureParameter) -> bool {
+    parameter
+        .label
+        .split_once(':')
+        .map(|(_, type_label)| type_label.trim())
+        .is_some_and(|type_label| {
+            type_label.contains("=>") || (type_label.starts_with('(') && type_label.contains(')'))
+        })
 }
 
 fn member_matches(declaration: &Declaration, offset: usize, container: Option<&str>) -> bool {
@@ -1061,6 +2822,8 @@ impl<'source> IndexBuilder<'source> {
                     None,
                     None,
                 ) {
+                    self.declarations[index].base_type =
+                        class_heritage_type_name(class.extends.as_ref(), self.source);
                     self.add_constructor_signatures(
                         index,
                         &class.name.name,
@@ -1075,18 +2838,28 @@ impl<'source> IndexBuilder<'source> {
                 }
             }
             StatementKind::Interface(interface) => {
-                self.push(
+                let detail = self.declaration_header(interface.span);
+                if let Some(index) = self.push(
                     &interface.name,
                     interface.span,
                     SymbolKind::Interface,
-                    format!("interface {}", interface.name.name),
+                    detail,
                     scope,
                     true,
                     false,
                     namespace.map(str::to_owned),
                     None,
                     None,
-                );
+                ) {
+                    let bases = interface
+                        .extends
+                        .iter()
+                        .filter_map(|type_node| type_name(Some(type_node)))
+                        .collect::<Vec<_>>();
+                    if !bases.is_empty() {
+                        self.declarations[index].base_type = Some(bases.join(" & "));
+                    }
+                }
                 self.visit_type_parameters(&interface.type_parameters, interface.span);
                 self.visit_interface_members(
                     &interface.name.name,
@@ -1095,7 +2868,7 @@ impl<'source> IndexBuilder<'source> {
                 );
             }
             StatementKind::TypeAlias(type_alias) => {
-                self.push(
+                if let Some(index) = self.push(
                     &type_alias.name,
                     type_alias.span,
                     SymbolKind::TypeAlias,
@@ -1106,7 +2879,9 @@ impl<'source> IndexBuilder<'source> {
                     namespace.map(str::to_owned),
                     None,
                     None,
-                );
+                ) {
+                    self.declarations[index].alias_target = type_name(Some(&type_alias.type_node));
+                }
                 self.visit_type_parameters(&type_alias.type_parameters, type_alias.span);
                 self.visit_type(&type_alias.type_node, type_alias.span);
             }
@@ -1128,11 +2903,12 @@ impl<'source> IndexBuilder<'source> {
                     enum_declaration.span,
                 );
                 for member in &enum_declaration.members {
-                    self.push(
+                    let detail = enum_member_detail(enum_declaration, member);
+                    let declaration_index = self.push(
                         &member.name,
                         member.span,
                         SymbolKind::EnumMember,
-                        format!("{}.{}", enum_declaration.name.name, member.name.name),
+                        detail,
                         enum_declaration.span,
                         false,
                         true,
@@ -1140,6 +2916,43 @@ impl<'source> IndexBuilder<'source> {
                         Some(enum_declaration.span),
                         None,
                     );
+                    if let (Some(declaration_index), Some(fields)) =
+                        (declaration_index, &member.fields)
+                    {
+                        let parameters = fields
+                            .iter()
+                            .map(|field| SignatureParameter {
+                                label: format!(
+                                    "{}: {}",
+                                    field.name.name,
+                                    type_name(Some(&field.type_node))
+                                        .unwrap_or_else(|| self.slice(field.type_node.span))
+                                ),
+                                type_name: type_name(Some(&field.type_node)),
+                                optional: false,
+                                is_rest: false,
+                            })
+                            .collect::<Vec<_>>();
+                        self.signatures.push(Signature {
+                            declaration_index,
+                            name: member.name.name.clone(),
+                            container: Some(enum_declaration.name.name.clone()),
+                            member: true,
+                            is_constructor: false,
+                            label: format!(
+                                "{}.{}({})",
+                                enum_declaration.name.name,
+                                member.name.name,
+                                parameters
+                                    .iter()
+                                    .map(|parameter| parameter.label.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            ),
+                            return_type: enum_return_type(enum_declaration),
+                            parameters,
+                        });
+                    }
                     if let Some(initializer) = &member.initializer {
                         self.visit_expression(initializer, scope);
                     }
@@ -1215,21 +3028,33 @@ impl<'source> IndexBuilder<'source> {
             StatementKind::Variable(variable) => self.visit_variable(variable, scope, namespace),
             StatementKind::Using(using) => {
                 for declaration in &using.declarations {
+                    let keyword = if using.is_await {
+                        "await using"
+                    } else {
+                        "using"
+                    };
+                    let resource_type = declaration
+                        .type_node
+                        .as_ref()
+                        .and_then(|type_node| type_name(Some(type_node)))
+                        .or_else(|| self.inferred_expression_type(&declaration.initializer));
+                    let detail = match resource_type.as_deref() {
+                        Some(type_name) => {
+                            format!("{keyword} {}: {type_name}", declaration.name.name)
+                        }
+                        None => format!("{keyword} {}", declaration.name.name),
+                    };
                     self.push(
                         &declaration.name,
                         declaration.span,
                         SymbolKind::Constant,
-                        self.variable_detail(
-                            "using",
-                            &declaration.name,
-                            declaration.type_node.as_ref(),
-                        ),
+                        detail,
                         scope,
                         true,
                         false,
                         namespace.map(str::to_owned),
                         None,
-                        type_name(declaration.type_node.as_ref()),
+                        resource_type,
                     );
                     self.visit_expression(&declaration.initializer, scope);
                 }
@@ -1277,20 +3102,39 @@ impl<'source> IndexBuilder<'source> {
                 self.visit_statement(&for_statement.body, scope, namespace);
             }
             StatementKind::ForIn(for_in_statement) => {
+                let binding_type = self
+                    .inferred_expression_type(&for_in_statement.expression)
+                    .map(|_| "String".to_owned());
                 self.visit_for_each_binding(
                     &for_in_statement.binding,
                     for_in_statement.span,
                     namespace,
                 );
+                if let Some(binding_type) = binding_type {
+                    self.set_for_each_binding_type(&for_in_statement.binding, &binding_type);
+                }
                 self.visit_expression(&for_in_statement.expression, scope);
                 self.visit_statement(&for_in_statement.body, scope, namespace);
             }
             StatementKind::ForOf(for_of_statement) => {
+                let binding_type = self
+                    .inferred_expression_type(&for_of_statement.expression)
+                    .and_then(|type_name| iterable_element_type(&type_name))
+                    .and_then(|element| {
+                        if for_of_statement.is_await {
+                            awaited_value_type(&element)
+                        } else {
+                            Some(element)
+                        }
+                    });
                 self.visit_for_each_binding(
                     &for_of_statement.binding,
                     for_of_statement.span,
                     namespace,
                 );
+                if let Some(binding_type) = binding_type {
+                    self.set_for_each_binding_type(&for_of_statement.binding, &binding_type);
+                }
                 self.visit_expression(&for_of_statement.expression, scope);
                 self.visit_statement(&for_of_statement.body, scope, namespace);
             }
@@ -1315,7 +3159,13 @@ impl<'source> IndexBuilder<'source> {
                             type_name(parameter.type_node.as_ref()),
                         );
                         if let Some(pattern) = &parameter.pattern {
-                            self.bind_pattern(pattern, clause.body.span, namespace);
+                            let catch_type = type_name(parameter.type_node.as_ref());
+                            self.bind_pattern(
+                                pattern,
+                                clause.body.span,
+                                namespace,
+                                catch_type.as_deref(),
+                            );
                         }
                         if let Some(guard) = &parameter.guard {
                             self.visit_expression(guard, clause.body.span);
@@ -1494,6 +3344,16 @@ impl<'source> IndexBuilder<'source> {
             VariableKind::Const => "const",
         };
         for declaration in &variable.declarations {
+            let inferred_type = declaration
+                .type_node
+                .as_ref()
+                .and_then(|type_node| type_name(Some(type_node)))
+                .or_else(|| {
+                    declaration
+                        .initializer
+                        .as_ref()
+                        .and_then(|initializer| self.inferred_expression_type(initializer))
+                });
             self.bind_binding_pattern(
                 &declaration.pattern,
                 scope,
@@ -1509,12 +3369,113 @@ impl<'source> IndexBuilder<'source> {
             if let Some(initializer) = &declaration.initializer {
                 self.visit_expression(initializer, scope);
             }
-            if let Some(identifier) = declaration.pattern.as_identifier() {
-                if let Some(declaration_index) = self.declarations.iter().rposition(|candidate| {
-                    candidate.span == identifier.span && candidate.name == identifier.name
+            if let Some(type_name) = inferred_type {
+                self.set_binding_type(&declaration.pattern, &type_name, keyword);
+            }
+        }
+    }
+
+    fn inferred_expression_type(&self, expression: &Expression) -> Option<String> {
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier) => self
+                .declarations
+                .iter()
+                .rev()
+                .find(|declaration| {
+                    declaration.lexical
+                        && declaration.name == identifier.name
+                        && declaration.scope.contains(expression.span.start)
+                })
+                .and_then(|declaration| declaration.type_name.clone()),
+            ExpressionKind::Await(inner) => self
+                .inferred_expression_type(inner)
+                .and_then(|type_name| awaited_value_type(&type_name)),
+            ExpressionKind::Parenthesized(inner) => self.inferred_expression_type(inner),
+            ExpressionKind::As { type_node, .. } => type_name(Some(type_node)),
+            ExpressionKind::New {
+                callee,
+                type_arguments,
+                ..
+            } => {
+                let name = expression_path_name(callee, self.source)?;
+                let arguments = type_arguments
+                    .iter()
+                    .map(|argument| type_name(Some(argument)))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(render_type_path(&name, &arguments))
+            }
+            ExpressionKind::Call { callee, .. } => {
+                let name = expression_path_name(callee, self.source)?;
+                let name = name.rsplit('.').next().unwrap_or(&name);
+                self.signatures
+                    .iter()
+                    .rev()
+                    .find(|signature| signature.name == name)
+                    .and_then(|signature| signature.return_type.clone())
+            }
+            ExpressionKind::StringLiteral(_) | ExpressionKind::Template(_) => {
+                Some("String".to_owned())
+            }
+            ExpressionKind::NumberLiteral(_)
+            | ExpressionKind::Unary {
+                operator:
+                    UnaryOperator::Positive | UnaryOperator::Negate | UnaryOperator::BitwiseNot,
+                ..
+            }
+            | ExpressionKind::Binary {
+                operator:
+                    BinaryOperator::Add
+                    | BinaryOperator::Subtract
+                    | BinaryOperator::Multiply
+                    | BinaryOperator::Divide
+                    | BinaryOperator::Remainder
+                    | BinaryOperator::Exponent,
+                ..
+            } => Some("Number".to_owned()),
+            ExpressionKind::BigIntLiteral(_) => Some("BigInt".to_owned()),
+            ExpressionKind::BooleanLiteral(_) => Some("Boolean".to_owned()),
+            ExpressionKind::NullLiteral => Some("null".to_owned()),
+            ExpressionKind::UndefinedLiteral => Some("undefined".to_owned()),
+            ExpressionKind::ArrayLiteral(elements) => {
+                let element = elements.iter().find_map(|element| match element {
+                    ArrayElement::Expression(expression) => {
+                        self.inferred_expression_type(expression)
+                    }
+                    ArrayElement::Spread(SpreadElement { argument, .. }) => {
+                        self.inferred_expression_type(argument)
+                    }
+                    ArrayElement::Hole => None,
+                });
+                element.map(|element| format!("Array<{element}>"))
+            }
+            _ => None,
+        }
+    }
+
+    fn set_binding_type(&mut self, pattern: &BindingPattern, type_name: &str, keyword: &str) {
+        match pattern {
+            BindingPattern::Identifier(identifier) => {
+                if let Some(index) = self.declarations.iter().rposition(|candidate| {
+                    candidate.span == identifier.span
+                        && candidate.name == identifier.name
+                        && candidate.lexical
                 }) {
-                    self.declarations[declaration_index].detail =
-                        self.variable_detail(keyword, identifier, declaration.type_node.as_ref());
+                    self.declarations[index].type_name = Some(type_name.to_owned());
+                    self.declarations[index].detail =
+                        format!("{keyword} {}: {type_name}", identifier.name);
+                }
+            }
+            BindingPattern::Array(array) => {
+                for element in &array.elements {
+                    match element {
+                        ArrayBindingElement::Binding { pattern, .. } => {
+                            self.set_binding_type(pattern, type_name, keyword);
+                        }
+                        ArrayBindingElement::Rest(rest) => {
+                            self.set_binding_type(&rest.pattern, type_name, keyword);
+                        }
+                        ArrayBindingElement::Hole(_) => {}
+                    }
                 }
             }
         }
@@ -1597,6 +3558,7 @@ impl<'source> IndexBuilder<'source> {
     fn signature_parameter(&self, parameter: &Parameter) -> SignatureParameter {
         SignatureParameter {
             label: self.parameter_label(parameter),
+            type_name: type_name(parameter.type_node.as_ref()),
             optional: parameter.optional,
             is_rest: parameter.is_rest,
         }
@@ -1677,6 +3639,19 @@ impl<'source> IndexBuilder<'source> {
         }
     }
 
+    fn set_for_each_binding_type(&mut self, binding: &ForEachBinding, type_name: &str) {
+        let ForEachBinding::Variable(variable) = binding else {
+            return;
+        };
+        let keyword = match variable.kind {
+            VariableKind::Let => "let",
+            VariableKind::Const => "const",
+        };
+        for declaration in &variable.declarations {
+            self.set_binding_type(&declaration.pattern, type_name, keyword);
+        }
+    }
+
     fn visit_class_members(
         &mut self,
         class_name: &str,
@@ -1694,7 +3669,13 @@ impl<'source> IndexBuilder<'source> {
                         format!("field {}", member_name_text(&field.name, self.source)),
                         class_name,
                         class_span,
-                        type_name(field.type_node.as_ref()),
+                        type_name(field.type_node.as_ref()).or_else(|| {
+                            field.initializer.as_ref().and_then(|initializer| {
+                                expression_type_name(initializer, self.source)
+                            })
+                        }),
+                        field.modifiers.access,
+                        field.modifiers.is_static,
                     );
                     self.visit_member_name(&field.name, class_span);
                     if let Some(initializer) = &field.initializer {
@@ -1710,7 +3691,9 @@ impl<'source> IndexBuilder<'source> {
                         detail.clone(),
                         class_name,
                         class_span,
-                        None,
+                        type_name(method.return_type.as_ref()),
+                        method.modifiers.access,
+                        method.modifiers.is_static,
                     ) {
                         self.add_signature(
                             index,
@@ -1750,6 +3733,8 @@ impl<'source> IndexBuilder<'source> {
                         class_name,
                         class_span,
                         type_name(accessor.return_type.as_ref()),
+                        accessor.modifiers.access,
+                        accessor.modifiers.is_static,
                     );
                     self.visit_member_name(&accessor.name, class_span);
                     let body_span = accessor
@@ -1793,6 +3778,10 @@ impl<'source> IndexBuilder<'source> {
                         import_source: None,
                         imported_name: None,
                         import_kind: None,
+                        access: constructor.modifiers.access,
+                        is_static: false,
+                        base_type: None,
+                        alias_target: None,
                     });
                     self.visit_type_parameters(&constructor.type_parameters, constructor.span);
                     self.visit_parameters(
@@ -1827,6 +3816,10 @@ impl<'source> IndexBuilder<'source> {
                         import_source: None,
                         imported_name: None,
                         import_kind: None,
+                        access: None,
+                        is_static: false,
+                        base_type: None,
+                        alias_target: None,
                     });
                 }
                 ClassMemberKind::StaticBlock(block) => {
@@ -1853,6 +3846,8 @@ impl<'source> IndexBuilder<'source> {
                         interface_name,
                         interface_span,
                         type_name(Some(&field.type_node)),
+                        field.modifiers.access,
+                        field.modifiers.is_static,
                     );
                     self.visit_member_name(&field.name, interface_span);
                 }
@@ -1872,6 +3867,8 @@ impl<'source> IndexBuilder<'source> {
                         interface_name,
                         interface_span,
                         type_name(method.return_type.as_ref()),
+                        None,
+                        false,
                     ) {
                         self.add_signature(
                             index,
@@ -1916,6 +3913,10 @@ impl<'source> IndexBuilder<'source> {
                         import_source: None,
                         imported_name: None,
                         import_kind: None,
+                        access: None,
+                        is_static: false,
+                        base_type: None,
+                        alias_target: None,
                     });
                 }
                 InterfaceMemberKind::CallSignature(signature)
@@ -1939,6 +3940,10 @@ impl<'source> IndexBuilder<'source> {
                         import_source: None,
                         imported_name: None,
                         import_kind: None,
+                        access: None,
+                        is_static: is_construction,
+                        base_type: None,
+                        alias_target: None,
                     });
                     let index = self.declarations.len() - 1;
                     self.add_signature(
@@ -2323,6 +4328,8 @@ impl<'source> IndexBuilder<'source> {
                 };
                 if let Some(index) = class_index {
                     if let Some(name) = &class.name {
+                        self.declarations[index].base_type =
+                            class_heritage_type_name(class.extends.as_ref(), self.source);
                         self.add_constructor_signatures(
                             index,
                             &name.name,
@@ -2352,8 +4359,9 @@ impl<'source> IndexBuilder<'source> {
             }
             ExpressionKind::Match(match_expression) => {
                 self.visit_expression(&match_expression.subject, scope);
+                let subject_type = self.inferred_expression_type(&match_expression.subject);
                 for arm in &match_expression.arms {
-                    self.bind_pattern(&arm.pattern, arm.span, None);
+                    self.bind_pattern(&arm.pattern, arm.span, None, subject_type.as_deref());
                     if let Some(guard) = &arm.guard {
                         self.visit_expression(guard, arm.span);
                     }
@@ -2410,20 +4418,30 @@ impl<'source> IndexBuilder<'source> {
         let _ = scope;
     }
 
-    fn bind_pattern(&mut self, pattern: &Pattern, scope: Span, namespace: Option<&str>) {
+    fn bind_pattern(
+        &mut self,
+        pattern: &Pattern,
+        scope: Span,
+        namespace: Option<&str>,
+        context_type: Option<&str>,
+    ) {
         match &pattern.kind {
             PatternKind::Binding(identifier) => {
+                let detail = match context_type {
+                    Some(type_name) => format!("binding {}: {type_name}", identifier.name),
+                    None => format!("binding {}", identifier.name),
+                };
                 self.push(
                     identifier,
                     pattern.span,
                     SymbolKind::Variable,
-                    format!("binding {}", identifier.name),
+                    detail,
                     scope,
                     true,
                     false,
                     namespace.map(str::to_owned),
                     None,
-                    None,
+                    context_type.map(str::to_owned),
                 );
             }
             PatternKind::Type {
@@ -2446,28 +4464,107 @@ impl<'source> IndexBuilder<'source> {
             }
             PatternKind::Or(patterns) => {
                 for pattern in patterns {
-                    self.bind_pattern(pattern, scope, namespace);
+                    self.bind_pattern(pattern, scope, namespace, context_type);
                 }
             }
             PatternKind::Array(array) => {
+                let element_type = context_type.and_then(iterable_element_type);
                 for pattern in &array.elements {
-                    self.bind_pattern(pattern, scope, namespace);
+                    self.bind_pattern(pattern, scope, namespace, element_type.as_deref());
                 }
             }
-            PatternKind::Enum { payload, .. } => {
+            PatternKind::Enum {
+                name,
+                member,
+                payload,
+                ..
+            } => {
                 if let Some(payload) = payload {
-                    for pattern in payload {
-                        self.bind_pattern(pattern, scope, namespace);
+                    let enum_name = name
+                        .segments
+                        .last()
+                        .map(|segment| segment.name.as_str())
+                        .unwrap_or_default();
+                    let payload_types =
+                        self.enum_payload_types(enum_name, &member.name, context_type);
+                    for (index, pattern) in payload.iter().enumerate() {
+                        self.bind_pattern(
+                            pattern,
+                            scope,
+                            namespace,
+                            payload_types.get(index).map(String::as_str),
+                        );
                     }
                 }
             }
-            PatternKind::Rest(inner) => self.bind_pattern(inner, scope, namespace),
+            PatternKind::Rest(inner) => self.bind_pattern(inner, scope, namespace, context_type),
             PatternKind::Wildcard
             | PatternKind::Hole
             | PatternKind::Literal(_)
             | PatternKind::SpecialConstant(_)
             | PatternKind::Type { binding: None, .. } => {}
         }
+    }
+
+    fn enum_payload_types(
+        &self,
+        enum_name: &str,
+        member_name: &str,
+        subject_type: Option<&str>,
+    ) -> Vec<String> {
+        let Some(enum_declaration) = self
+            .declarations
+            .iter()
+            .filter(|declaration| {
+                declaration.kind == SymbolKind::Enum && declaration.name == enum_name
+            })
+            .min_by_key(|declaration| declaration.scope.len())
+        else {
+            return Vec::new();
+        };
+        let parameters = {
+            let mut parameters = self
+                .declarations
+                .iter()
+                .filter(|declaration| {
+                    declaration.kind == SymbolKind::TypeParameter
+                        && declaration.scope == enum_declaration.full_span
+                })
+                .collect::<Vec<_>>();
+            parameters.sort_by_key(|parameter| parameter.span.start);
+            parameters
+                .into_iter()
+                .map(|parameter| parameter.name.clone())
+                .collect::<Vec<_>>()
+        };
+        let arguments = subject_type
+            .and_then(TypeReference::parse)
+            .filter(|reference| reference.name.rsplit('.').next() == Some(enum_name))
+            .map(|reference| reference.arguments)
+            .unwrap_or_default();
+        let substitutions = parameters
+            .iter()
+            .cloned()
+            .zip(arguments.iter().map(TypeReference::render))
+            .collect::<HashMap<_, _>>();
+        let Some(signature) = self.signatures.iter().find(|signature| {
+            signature.container.as_deref() == Some(enum_name)
+                && signature.name == member_name
+                && signature.member
+        }) else {
+            return Vec::new();
+        };
+        signature
+            .parameters
+            .iter()
+            .map(|parameter| {
+                parameter
+                    .type_name
+                    .as_deref()
+                    .map(|type_name| substitute_type_parameters(type_name, &substitutions))
+                    .unwrap_or_else(|| "unknown".to_owned())
+            })
+            .collect()
     }
 
     fn visit_member_name(&mut self, name: &MemberName, scope: Span) {
@@ -2486,6 +4583,8 @@ impl<'source> IndexBuilder<'source> {
         container: &str,
         container_span: Span,
         type_name: Option<String>,
+        access: Option<AccessModifier>,
+        is_static: bool,
     ) -> Option<usize> {
         let name_text = member_name_text_opt(name)?;
         let index = self.declarations.len();
@@ -2504,6 +4603,10 @@ impl<'source> IndexBuilder<'source> {
             import_source: None,
             imported_name: None,
             import_kind: None,
+            access,
+            is_static,
+            base_type: None,
+            alias_target: None,
         });
         Some(index)
     }
@@ -2535,6 +4638,10 @@ impl<'source> IndexBuilder<'source> {
             import_source: None,
             imported_name: None,
             import_kind: None,
+            access: None,
+            is_static: false,
+            base_type: None,
+            alias_target: None,
         });
     }
 
@@ -2571,24 +4678,12 @@ impl<'source> IndexBuilder<'source> {
             import_source: None,
             imported_name: None,
             import_kind: None,
+            access: None,
+            is_static: false,
+            base_type: None,
+            alias_target: None,
         });
         Some(index)
-    }
-
-    fn variable_detail(
-        &self,
-        keyword: &str,
-        identifier: &Identifier,
-        type_node: Option<&TypeNode>,
-    ) -> String {
-        match type_node {
-            Some(type_node) => format!(
-                "{keyword} {}: {}",
-                identifier.name,
-                self.slice(type_node.span)
-            ),
-            None => format!("{keyword} {}", identifier.name),
-        }
     }
 
     fn type_alias_detail(&self, type_alias: &TypeAliasDeclaration) -> String {
@@ -2623,6 +4718,13 @@ impl<'source> IndexBuilder<'source> {
                 .trim_end_matches(['{', ';', ' ', '\r', '\n'])
                 .to_owned()
         }
+    }
+
+    fn declaration_header(&self, span: Span) -> String {
+        let text = self.slice(span);
+        text.split_once('{')
+            .map(|(header, _)| header.trim_end().to_owned())
+            .unwrap_or(text)
     }
 
     fn slice(&self, span: Span) -> String {
@@ -2678,20 +4780,138 @@ fn import_bindings(import: &ImportDeclaration) -> Vec<&Identifier> {
 }
 
 fn type_name(type_node: Option<&TypeNode>) -> Option<String> {
-    match &type_node?.kind {
-        TypeNodeKind::Named { name, .. } => Some(name.name.clone()),
-        TypeNodeKind::Qualified { name, .. } => Some(
-            name.segments
+    let type_node = type_node?;
+    let arguments = |arguments: &[TypeNode]| {
+        arguments
+            .iter()
+            .map(|argument| type_name(Some(argument)))
+            .collect::<Option<Vec<_>>>()
+    };
+    match &type_node.kind {
+        TypeNodeKind::Named {
+            name,
+            arguments: args,
+        } => Some(render_type_path(&name.name, &arguments(args)?)),
+        TypeNodeKind::Qualified {
+            name,
+            arguments: args,
+        } => Some(render_type_path(
+            &name
+                .segments
                 .iter()
                 .map(|segment| segment.name.as_str())
                 .collect::<Vec<_>>()
                 .join("."),
-        ),
-        TypeNodeKind::Parenthesized(inner) => type_name(Some(inner)),
-        TypeNodeKind::Readonly(inner) => type_name(Some(inner)),
-        TypeNodeKind::Array(_) => Some("Array".to_owned()),
+            &arguments(args)?,
+        )),
+        TypeNodeKind::Parenthesized(inner)
+        | TypeNodeKind::Readonly(inner)
+        | TypeNodeKind::Optional(inner)
+        | TypeNodeKind::Rest(inner) => type_name(Some(inner)),
+        TypeNodeKind::Array(inner) => Some(render_type_path("Array", &[type_name(Some(inner))?])),
         TypeNodeKind::Tuple(_) => Some("Array".to_owned()),
         _ => None,
+    }
+}
+
+fn render_type_path(name: &str, arguments: &[String]) -> String {
+    if arguments.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{name}<{}>", arguments.join(", "))
+    }
+}
+
+fn enum_member_detail(enum_declaration: &EnumDeclaration, member: &EnumMember) -> String {
+    match &member.fields {
+        Some(fields) => format!(
+            "{}.{}({})",
+            enum_declaration.name.name,
+            member.name.name,
+            fields
+                .iter()
+                .map(|field| {
+                    format!(
+                        "{}: {}",
+                        field.name.name,
+                        type_name(Some(&field.type_node)).unwrap_or_else(|| "unknown".to_owned())
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        None => format!("{}.{}", enum_declaration.name.name, member.name.name),
+    }
+}
+
+fn enum_return_type(enum_declaration: &EnumDeclaration) -> Option<String> {
+    let name = &enum_declaration.name.name;
+    if enum_declaration.type_parameters.is_empty() {
+        Some(name.clone())
+    } else {
+        Some(format!(
+            "{}<{}>",
+            name,
+            enum_declaration
+                .type_parameters
+                .iter()
+                .map(|parameter| parameter.name.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+}
+
+fn class_heritage_type_name(heritage: Option<&ClassHeritage>, source: &str) -> Option<String> {
+    match heritage? {
+        ClassHeritage::Type(type_node) => type_name(Some(type_node)),
+        ClassHeritage::Expression(expression) => expression_path_name(expression, source),
+    }
+}
+
+fn expression_type_name(expression: &Expression, source: &str) -> Option<String> {
+    match &expression.kind {
+        ExpressionKind::New { callee, .. } => expression_path_name(callee, source),
+        ExpressionKind::Parenthesized(inner) => expression_type_name(inner, source),
+        ExpressionKind::As { type_node, .. } => type_name(Some(type_node)),
+        _ => None,
+    }
+}
+
+fn iterable_element_type(type_name: &str) -> Option<String> {
+    let reference = TypeReference::parse(type_name)?;
+    if !matches!(
+        reference.name.as_str(),
+        "Array" | "ReadonlyArray" | "Iterable" | "ReadonlyIterable" | "Iterator" | "Generator"
+    ) {
+        return None;
+    }
+    reference.arguments.first().map(TypeReference::render)
+}
+
+fn awaited_value_type(type_name: &str) -> Option<String> {
+    let reference = TypeReference::parse(type_name)?;
+    if !matches!(reference.name.as_str(), "Promise" | "Awaitable") {
+        return None;
+    }
+    reference.arguments.first().map(TypeReference::render)
+}
+
+fn expression_path_name(expression: &Expression, source: &str) -> Option<String> {
+    match &expression.kind {
+        ExpressionKind::Identifier(identifier) => Some(identifier.name.clone()),
+        ExpressionKind::Member {
+            object, property, ..
+        } => Some(format!(
+            "{}.{}",
+            expression_path_name(object, source)?,
+            property.name
+        )),
+        _ => source
+            .get(expression.span.start.min(source.len())..expression.span.end.min(source.len()))
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+            .map(str::to_owned),
     }
 }
 
@@ -2714,6 +4934,195 @@ fn member_name_text_opt(name: &MemberName) -> Option<String> {
         MemberName::Number { text, .. } => Some(text.clone()),
         MemberName::Computed(_) => None,
     }
+}
+
+fn build_namespace_members(
+    statements: &[Statement],
+    declarations: &[Declaration],
+) -> Vec<NamespaceMember> {
+    let mut members = Vec::new();
+    collect_namespace_members(statements, None, None, declarations, &mut members);
+    members
+}
+
+fn collect_namespace_members(
+    statements: &[Statement],
+    parent_namespace: Option<&str>,
+    namespace_scope: Option<Span>,
+    declarations: &[Declaration],
+    members: &mut Vec<NamespaceMember>,
+) {
+    for statement in statements {
+        let (inner, exported) = match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    (inner.as_ref(), true)
+                }
+                ExportKind::Named {
+                    source: None,
+                    specifiers,
+                    ..
+                } => {
+                    let (Some(namespace), Some(scope)) = (parent_namespace, namespace_scope) else {
+                        continue;
+                    };
+                    for specifier in specifiers {
+                        let local = module_export_name_text(&specifier.local);
+                        let exported_name = specifier
+                            .exported
+                            .as_ref()
+                            .map(module_export_name_text)
+                            .unwrap_or_else(|| local.clone());
+                        let Some(declaration_index) =
+                            find_declaration_in_scope(&local, scope, declarations)
+                        else {
+                            continue;
+                        };
+                        push_namespace_member(
+                            members,
+                            namespace,
+                            exported_name,
+                            declaration_index,
+                            true,
+                        );
+                    }
+                    continue;
+                }
+                ExportKind::DefaultExpression(_)
+                | ExportKind::Named {
+                    source: Some(_), ..
+                }
+                | ExportKind::All { .. } => continue,
+            },
+            _ => (statement, false),
+        };
+
+        match &inner.kind {
+            StatementKind::Namespace(namespace) => {
+                let mut path = parent_namespace.unwrap_or_default().to_owned();
+                for (position, segment) in namespace.name.segments.iter().enumerate() {
+                    if !path.is_empty() {
+                        if let Some(declaration_index) =
+                            find_declaration_by_span(segment, declarations)
+                        {
+                            push_namespace_member(
+                                members,
+                                &path,
+                                segment.name.clone(),
+                                declaration_index,
+                                position > 0 || exported,
+                            );
+                        }
+                    }
+                    if path.is_empty() {
+                        path.push_str(&segment.name);
+                    } else {
+                        path.push('.');
+                        path.push_str(&segment.name);
+                    }
+                }
+                collect_namespace_members(
+                    &namespace.body,
+                    Some(&path),
+                    Some(namespace.span),
+                    declarations,
+                    members,
+                );
+            }
+            _ => {
+                let Some(namespace) = parent_namespace else {
+                    continue;
+                };
+                for identifier in declaration_bindings(inner) {
+                    let Some(declaration_index) =
+                        find_declaration_by_span(identifier, declarations)
+                    else {
+                        continue;
+                    };
+                    push_namespace_member(
+                        members,
+                        namespace,
+                        identifier.name.clone(),
+                        declaration_index,
+                        exported,
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn push_namespace_member(
+    members: &mut Vec<NamespaceMember>,
+    namespace: &str,
+    name: String,
+    declaration_index: usize,
+    exported: bool,
+) {
+    if members.iter().any(|member| {
+        member.namespace == namespace
+            && member.name == name
+            && member.declaration_index == declaration_index
+            && member.exported == exported
+    }) {
+        return;
+    }
+    members.push(NamespaceMember {
+        namespace: namespace.to_owned(),
+        name,
+        declaration_index,
+        exported,
+    });
+}
+
+fn find_declaration_by_span(
+    identifier: &Identifier,
+    declarations: &[Declaration],
+) -> Option<usize> {
+    declarations
+        .iter()
+        .position(|declaration| {
+            declaration.span == identifier.span && declaration.name == identifier.name
+        })
+        .or_else(|| {
+            declarations.iter().position(|declaration| {
+                declaration.lexical
+                    && declaration.name == identifier.name
+                    && declaration.span.contains(identifier.span.start)
+            })
+        })
+}
+
+fn find_declaration_in_scope(
+    name: &str,
+    scope: Span,
+    declarations: &[Declaration],
+) -> Option<usize> {
+    declarations.iter().position(|declaration| {
+        declaration.lexical && declaration.name == name && declaration.scope == scope
+    })
+}
+
+fn find_visible_declaration(
+    identifier: &Identifier,
+    declarations: &[Declaration],
+) -> Option<usize> {
+    declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, declaration)| {
+            declaration.lexical
+                && !declaration.member
+                && declaration.name == identifier.name
+                && declaration.scope.contains(identifier.span.start)
+        })
+        .min_by_key(|(_, declaration)| {
+            declaration
+                .scope
+                .end
+                .saturating_sub(declaration.scope.start)
+        })
+        .map(|(index, _)| index)
 }
 
 fn build_exports(statements: &[Statement], declarations: &[Declaration]) -> Vec<ExportBinding> {
@@ -2765,7 +5174,7 @@ fn build_exports(statements: &[Statement], declarations: &[Declaration]) -> Vec<
                     let declaration_index = specifier
                         .local
                         .as_identifier()
-                        .and_then(|identifier| find_declaration(identifier, declarations));
+                        .and_then(|identifier| find_visible_declaration(identifier, declarations));
                     exports.push(ExportBinding {
                         name: exported,
                         span: specifier
@@ -2925,7 +5334,7 @@ fn outline_statement(source: &str, statement: &Statement, output: &mut Vec<Outli
             kind: SymbolKind::Function,
             span: function.span,
             selection_span: function.name.span,
-            children: Vec::new(),
+            children: block_using_outline(&function.body),
         }),
         StatementKind::Class(class) => output.push(OutlineSymbol {
             name: class.name.name.clone(),
@@ -3014,7 +5423,7 @@ fn outline_statement(source: &str, statement: &Statement, output: &mut Vec<Outli
             kind: SymbolKind::Function,
             span: macro_declaration.span,
             selection_span: macro_declaration.name.span,
-            children: Vec::new(),
+            children: block_using_outline(&macro_declaration.body),
         }),
         StatementKind::DeclareGlobal(declare_global) => {
             let mut children = Vec::new();
@@ -3047,7 +5456,15 @@ fn outline_statement(source: &str, statement: &Statement, output: &mut Vec<Outli
             for declaration in &using.declarations {
                 output.push(OutlineSymbol {
                     name: declaration.name.name.clone(),
-                    detail: format!("using {}", declaration.name.name),
+                    detail: format!(
+                        "{} {}",
+                        if using.is_await {
+                            "await using"
+                        } else {
+                            "using"
+                        },
+                        declaration.name.name
+                    ),
                     kind: SymbolKind::Constant,
                     span: declaration.span,
                     selection_span: declaration.name.span,
@@ -3070,6 +5487,86 @@ fn outline_statement(source: &str, statement: &Statement, output: &mut Vec<Outli
         | StatementKind::Try(_)
         | StatementKind::Expression(_)
         | StatementKind::Empty => {}
+    }
+}
+
+fn block_using_outline(block: &BlockStatement) -> Vec<OutlineSymbol> {
+    let mut output = Vec::new();
+    collect_using_outline(&block.statements, &mut output);
+    output
+}
+
+fn collect_using_outline(statements: &[Statement], output: &mut Vec<OutlineSymbol>) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Using(using) => {
+                for declaration in &using.declarations {
+                    output.push(OutlineSymbol {
+                        name: declaration.name.name.clone(),
+                        detail: format!(
+                            "{} {}",
+                            if using.is_await {
+                                "await using"
+                            } else {
+                                "using"
+                            },
+                            declaration.name.name
+                        ),
+                        kind: SymbolKind::Constant,
+                        span: declaration.span,
+                        selection_span: declaration.name.span,
+                        children: Vec::new(),
+                    });
+                }
+            }
+            StatementKind::Block(block) => {
+                collect_using_outline(&block.statements, output);
+            }
+            StatementKind::If(if_statement) => {
+                collect_using_outline(
+                    std::slice::from_ref(if_statement.then_branch.as_ref()),
+                    output,
+                );
+                if let Some(else_branch) = &if_statement.else_branch {
+                    collect_using_outline(std::slice::from_ref(else_branch.as_ref()), output);
+                }
+            }
+            StatementKind::While(while_statement) => {
+                collect_using_outline(std::slice::from_ref(while_statement.body.as_ref()), output);
+            }
+            StatementKind::DoWhile(do_while_statement) => {
+                collect_using_outline(
+                    std::slice::from_ref(do_while_statement.body.as_ref()),
+                    output,
+                );
+            }
+            StatementKind::For(for_statement) => {
+                collect_using_outline(std::slice::from_ref(for_statement.body.as_ref()), output);
+            }
+            StatementKind::ForIn(for_in_statement) => {
+                collect_using_outline(std::slice::from_ref(for_in_statement.body.as_ref()), output);
+            }
+            StatementKind::ForOf(for_of_statement) => {
+                collect_using_outline(std::slice::from_ref(for_of_statement.body.as_ref()), output);
+            }
+            StatementKind::Try(try_statement) => {
+                collect_using_outline(&try_statement.body.statements, output);
+                for clause in &try_statement.catch_clauses {
+                    collect_using_outline(&clause.body.statements, output);
+                }
+                if let Some(finally_body) = &try_statement.finally_body {
+                    collect_using_outline(&finally_body.statements, output);
+                }
+            }
+            StatementKind::Export(export) => {
+                if let ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) = &export.kind
+                {
+                    collect_using_outline(std::slice::from_ref(declaration.as_ref()), output);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -3140,7 +5637,7 @@ fn class_member_outline(source: &str, members: &[ClassMember]) -> Vec<OutlineSym
                 kind: SymbolKind::Method,
                 span: member.span,
                 selection_span: method.name.span(),
-                children: Vec::new(),
+                children: block_using_outline(&method.body),
             },
             ClassMemberKind::Getter(accessor) => OutlineSymbol {
                 name: member_name_text(&accessor.name, source),
@@ -3148,7 +5645,11 @@ fn class_member_outline(source: &str, members: &[ClassMember]) -> Vec<OutlineSym
                 kind: SymbolKind::Property,
                 span: member.span,
                 selection_span: accessor.name.span(),
-                children: Vec::new(),
+                children: accessor
+                    .body
+                    .as_ref()
+                    .map(block_using_outline)
+                    .unwrap_or_default(),
             },
             ClassMemberKind::Setter(accessor) => OutlineSymbol {
                 name: member_name_text(&accessor.name, source),
@@ -3156,7 +5657,11 @@ fn class_member_outline(source: &str, members: &[ClassMember]) -> Vec<OutlineSym
                 kind: SymbolKind::Property,
                 span: member.span,
                 selection_span: accessor.name.span(),
-                children: Vec::new(),
+                children: accessor
+                    .body
+                    .as_ref()
+                    .map(block_using_outline)
+                    .unwrap_or_default(),
             },
             ClassMemberKind::Constructor(constructor) => OutlineSymbol {
                 name: "constructor".to_owned(),
@@ -3164,7 +5669,7 @@ fn class_member_outline(source: &str, members: &[ClassMember]) -> Vec<OutlineSym
                 kind: SymbolKind::Constructor,
                 span: member.span,
                 selection_span: constructor.span,
-                children: Vec::new(),
+                children: block_using_outline(&constructor.body),
             },
             ClassMemberKind::IndexSignature(signature) => OutlineSymbol {
                 name: format!("[{}]", signature.parameter_name.name),
@@ -3180,7 +5685,7 @@ fn class_member_outline(source: &str, members: &[ClassMember]) -> Vec<OutlineSym
                 kind: SymbolKind::Function,
                 span: member.span,
                 selection_span: block.span,
-                children: Vec::new(),
+                children: block_using_outline(&block.body),
             },
         })
         .collect()
@@ -3278,7 +5783,10 @@ fn signature_until(source: &str, start: Span, body: Span) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_recovering, Analysis, ImportKind};
+    use super::{
+        is_reserved_word, module_specifier_at, parse_recovering, std_context_completions, word_at,
+        Analysis, ImportKind,
+    };
     use tsp::parse;
 
     #[test]
@@ -3410,6 +5918,432 @@ const next = new Box(1)
     }
 
     #[test]
+    fn provides_tagged_enum_member_details_completion_and_signature_help() {
+        let source = r#"
+enum Result<T, E> {
+  Ok(value: T),
+  Err(error: E),
+  Empty(),
+}
+
+const value = Result.Ok(1)
+"#;
+        let source_file = parse(source).expect("source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        let ok_offset = source.find("Ok(1)").expect("tagged enum member") + 1;
+        let ok_word = word_at(source, ok_offset).expect("enum member word");
+        let ok_index = analysis
+            .resolve_word(&ok_word)
+            .expect("resolved enum member");
+        assert_eq!(
+            analysis.declarations[ok_index].kind,
+            super::SymbolKind::EnumMember
+        );
+        assert_eq!(
+            analysis.declarations[ok_index].detail,
+            "Result.Ok(value: T)"
+        );
+
+        let completion_offset = source.find("Result.").expect("enum receiver") + "Result.".len();
+        let labels = analysis
+            .completions(source, completion_offset)
+            .into_iter()
+            .map(|completion| completion.label)
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Ok".to_owned()));
+        assert!(labels.contains(&"Err".to_owned()));
+        assert!(labels.contains(&"Empty".to_owned()));
+
+        let help_offset = source.find("Result.Ok(").expect("tagged enum call") + "Result.Ok(".len();
+        let help = analysis
+            .signature_help(source, help_offset)
+            .expect("tagged enum signature help");
+        assert_eq!(
+            help.signatures[help.active_signature].label,
+            "Result.Ok(value: T)"
+        );
+        assert_eq!(help.active_parameter, 0);
+    }
+
+    #[test]
+    fn infers_tagged_enum_and_iteration_binding_types() {
+        let source = r#"
+enum Result<T, E> {
+  Ok(value: T),
+  Err(error: E),
+}
+
+interface User {
+  name: String;
+}
+
+interface Resource {
+  dispose(): void;
+}
+
+const result: Result<Number, String> = Result.Ok(1)
+match (result) {
+  Result.Ok(value) => value.__complete,
+  Result.Err(error) => error.__complete,
+}
+
+const users: Array<User> = []
+for (const user of users) {
+  user.__complete
+}
+
+const pending: Array<Promise<User>> = []
+for await (const user of pending) {
+  user.__complete
+}
+
+async function run(): Promise<void> {
+  await using resource = new Resource()
+  resource.__complete
+}
+"#;
+        let source_file = parse(source).expect("source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        let value = analysis
+            .declarations
+            .iter()
+            .find(|declaration| {
+                declaration.name == "value" && declaration.detail.contains("Number")
+            })
+            .expect("tagged enum payload binding");
+        assert_eq!(value.type_name.as_deref(), Some("Number"));
+        assert_eq!(value.detail, "binding value: Number");
+
+        let error = analysis
+            .declarations
+            .iter()
+            .find(|declaration| {
+                declaration.name == "error" && declaration.detail.contains("String")
+            })
+            .expect("tagged enum error binding");
+        assert_eq!(error.type_name.as_deref(), Some("String"));
+
+        let user_bindings = analysis
+            .declarations
+            .iter()
+            .filter(|declaration| declaration.name == "user" && declaration.type_name.is_some())
+            .collect::<Vec<_>>();
+        assert_eq!(user_bindings.len(), 2);
+        assert!(user_bindings
+            .iter()
+            .all(|declaration| declaration.type_name.as_deref() == Some("User")));
+
+        let resource = analysis
+            .declarations
+            .iter()
+            .find(|declaration| declaration.name == "resource")
+            .expect("await using binding");
+        assert_eq!(resource.type_name.as_deref(), Some("Resource"));
+        assert_eq!(resource.detail, "await using resource: Resource");
+        assert!(analysis
+            .outline
+            .iter()
+            .flat_map(|symbol| &symbol.children)
+            .any(|symbol| symbol.name == "resource" && symbol.detail == "await using resource"));
+    }
+
+    #[test]
+    fn filters_std_imports_by_type_context_and_offers_static_signatures() {
+        let type_only = "import type {  } from \"std/async\";\n";
+        let offset = type_only.find('{').unwrap() + 2;
+        let completions = std_context_completions(type_only, offset).expect("type completions");
+        let labels = completions
+            .iter()
+            .map(|completion| completion.label.as_str())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Promise"));
+        assert!(labels.contains(&"Awaited"));
+        assert!(!labels.contains(&"setTimeout"));
+
+        let value_import = "import {  } from \"std/async\";\n";
+        let offset = value_import.find('{').unwrap() + 2;
+        let completions = std_context_completions(value_import, offset).expect("value completions");
+        assert!(completions
+            .iter()
+            .any(|completion| completion.label == "setTimeout"));
+
+        let source = concat!(
+            "import { Promise } from \"std/async\";\n",
+            "import { IteratorResult } from \"std/collections\";\n",
+            "const selected = Promise.__complete\n",
+            "const resolved = Promise.resolve(1)\n",
+            "const yielded = IteratorResult.Yield(1)\n",
+        );
+        let source_file = parse(source).expect("source should parse");
+        let analysis = Analysis::new(source, &source_file);
+        let promise_offset = source.find("Promise.__complete").unwrap() + "Promise.".len();
+        let labels = analysis
+            .completions(source, promise_offset)
+            .into_iter()
+            .map(|completion| completion.label)
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"resolve".to_owned()));
+        assert!(labels.contains(&"reject".to_owned()));
+        assert!(labels.contains(&"all".to_owned()));
+
+        let resolve_offset = source.find("Promise.resolve(1)").unwrap() + "Promise.resolve(".len();
+        let help = analysis
+            .signature_help(source, resolve_offset)
+            .expect("Promise.resolve signature help");
+        assert!(help.signatures[0].label.starts_with("Promise.resolve"));
+
+        let yield_offset =
+            source.find("IteratorResult.Yield(").unwrap() + "IteratorResult.Yield(".len();
+        let help = analysis
+            .signature_help(source, yield_offset)
+            .expect("IteratorResult.Yield signature help");
+        assert_eq!(help.signatures[0].label, "IteratorResult.Yield(value: T)");
+    }
+
+    #[test]
+    fn advertises_spec_aligned_promise_static_signatures() {
+        let promise = tsp::stdlib::type_contract("Promise").expect("Promise contract");
+        for method in promise.members.iter().filter(|member| member.is_static) {
+            assert!(
+                !method.signature.contains(" | "),
+                "Promise.{} must not use the removed union type syntax: {}",
+                method.name,
+                method.signature
+            );
+            assert!(
+                method.signature.contains("E extends Error = never"),
+                "Promise.{} must constrain its rejection type: {}",
+                method.name,
+                method.signature
+            );
+        }
+
+        let resolve = promise
+            .members
+            .iter()
+            .find(|method| method.name == "resolve" && method.is_static)
+            .expect("Promise.resolve signature");
+        assert!(resolve.signature.contains("value: Awaitable<T, E>"));
+        assert!(!resolve.signature.contains("T |"));
+
+        let reject = promise
+            .members
+            .iter()
+            .find(|method| method.name == "reject" && method.is_static)
+            .expect("Promise.reject signature");
+        assert!(!reject.signature.contains("unknown"));
+
+        let all_settled = promise
+            .members
+            .iter()
+            .find(|method| method.name == "allSettled" && method.is_static)
+            .expect("Promise.allSettled signature");
+        assert!(all_settled.signature.contains("PromiseSettledResult<T, E>"));
+        assert!(!all_settled.signature.contains("Awaitable<T, E>"));
+        assert!(all_settled
+            .return_type
+            .is_some_and(|return_type| return_type.ends_with(", never>")));
+    }
+
+    #[test]
+    fn completes_and_hovers_standard_member_contracts() {
+        let source = concat!(
+            "import { Array } from \"std/collections\";\n",
+            "import { Generator } from \"std/collections\";\n",
+            "import { Promise, AbortSignal } from \"std/async\";\n",
+            "import { WeakRef, SuppressedError, Disposable, Hashable, Cloneable } from \"std\";\n",
+            "const values: Array<Number> = [];\n",
+            "const text: String = \"\";\n",
+            "const pending: Promise<Number> = Promise.resolve(1);\n",
+            "const weak: WeakRef<Resource> = new WeakRef(resource);\n",
+            "const signal: AbortSignal = controller.signal;\n",
+            "const generator: Generator<Number> = createGenerator();\n",
+            "const resource: Disposable = acquire();\n",
+            "const hashable: Hashable = key;\n",
+            "const cloneable: Cloneable = value;\n",
+            "const valuesAt = values.at;\n",
+            "const textUnits = text.codeUnits;\n",
+            "const pendingThen = pending.then;\n",
+            "const weakDeref = weak.deref;\n",
+            "const signalAborted = signal.aborted;\n",
+            "const generatorNext = generator.next;\n",
+            "const generatorIterator = generator.iterator;\n",
+            "const generatorDispose = generator.dispose;\n",
+            "const resourceDispose = resource.dispose;\n",
+            "const hash = hashable.hashCode;\n",
+            "const clone = cloneable.clone;\n",
+            "const objectIs = Object.is;\n",
+            "const allSettled = Promise.allSettled;\n",
+            "const called = pending.then(value => value);\n",
+            "const picked = values.at(0);\n",
+        );
+        let source_file = parse(source).expect("standard member source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        let cases = [
+            ("values.at", &["at", "length", "iterator"][..]),
+            (
+                "text.codeUnits",
+                &["codeUnits", "codePoints", "graphemes"][..],
+            ),
+            ("pending.then", &["then", "catch", "finally"][..]),
+            ("weak.deref", &["deref"][..]),
+            ("signal.aborted", &["aborted", "reason"][..]),
+            ("generator.next", &["next", "iterator", "dispose"][..]),
+            ("resource.dispose", &["dispose"][..]),
+            ("hashable.hashCode", &["hashCode", "equals"][..]),
+            ("cloneable.clone", &["clone"][..]),
+            ("Object.is", &["is"][..]),
+            (
+                "Promise.allSettled",
+                &["all", "allSettled", "any", "race"][..],
+            ),
+        ];
+        for (needle, expected) in cases {
+            let offset = source.find(needle).expect("member marker")
+                + needle.rfind('.').expect("member separator")
+                + 1;
+            let labels = analysis
+                .completions(source, offset)
+                .into_iter()
+                .map(|completion| completion.label)
+                .collect::<Vec<_>>();
+            for label in expected {
+                assert!(
+                    labels.contains(&(*label).to_owned()),
+                    "{needle} completion should contain {label}: {labels:?}"
+                );
+            }
+        }
+
+        for (needle, owner, signature) in [
+            (
+                "values.at",
+                "Array",
+                "at(index: Number): Optional<T>",
+            ),
+            (
+                "text.codeUnits",
+                "String",
+                "codeUnits(): Iterable<Number>",
+            ),
+            (
+                "pending.then",
+                "Promise",
+                "then<U = T>(onFulfilled?: (value: T) => Awaitable<U, E>, onRejected?: (reason: E) => Awaitable<U, E>): Promise<U, E>",
+            ),
+            ("weak.deref", "WeakRef", "deref(): Optional<T>"),
+            (
+                "signal.aborted",
+                "AbortSignal",
+                "readonly aborted: Boolean",
+            ),
+            ("generator.next", "Iterator", "next(): Output"),
+            (
+                "generator.iterator",
+                "Iterable",
+                "iterator(): Iterator<T, R, Output>",
+            ),
+            ("generator.dispose", "Generator", "dispose(): void"),
+            ("resource.dispose", "Disposable", "dispose(): R"),
+            (
+                "hashable.hashCode",
+                "Hashable",
+                "hashCode(): Number",
+            ),
+            ("cloneable.clone", "Cloneable", "clone(): Output"),
+            (
+                "Object.is",
+                "Object",
+                "is(a: unknown, b: unknown): Boolean",
+            ),
+            (
+                "Promise.allSettled",
+                "Promise",
+                "allSettled<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<Array<PromiseSettledResult<T, E>>, never>",
+            ),
+        ] {
+            let offset = source.find(needle).expect("member marker")
+                + needle.rfind('.').expect("member separator")
+                + 1;
+            let word = word_at(source, offset).expect("member word");
+            let info = analysis.std_word_info(&word).expect("standard member info");
+            assert_eq!(info.contract.expect("contract").name, owner);
+            assert_eq!(info.member.expect("member").signature, signature);
+        }
+
+        let unresolved = source.find("SuppressedError").unwrap();
+        let word = word_at(source, unresolved).expect("imported standard export");
+        let info = analysis.std_word_info(&word).expect("standard export info");
+        assert_eq!(info.export.expect("export").name, "SuppressedError");
+
+        let then_call = source.find("pending.then(").unwrap() + "pending.then(".len();
+        let help = analysis
+            .signature_help(source, then_call)
+            .expect("Promise.then signature help");
+        assert!(help.signatures[0].label.starts_with("Promise.then<U = T>"));
+        let at_call = source.find("values.at(").unwrap() + "values.at(".len();
+        let help = analysis
+            .signature_help(source, at_call)
+            .expect("Array.at signature help");
+        assert_eq!(
+            help.signatures[0].label,
+            "Array.at(index: Number): Optional<T>"
+        );
+    }
+
+    #[test]
+    fn scopes_standard_member_contracts_by_imported_identity() {
+        let labels_at_member = |source: &str, receiver: &str| {
+            let source_file = parse(source).expect("standard member source should parse");
+            let analysis = Analysis::new(source, &source_file);
+            let marker = format!("{receiver}.");
+            let offset = source.rfind(&marker).expect("receiver marker") + marker.len();
+            analysis
+                .completions(source, offset)
+                .into_iter()
+                .map(|completion| completion.label)
+                .collect::<Vec<_>>()
+        };
+
+        let aliased = concat!(
+            "import { Array as List } from \"std/collections\";\n",
+            "const values: List<Number> = [];\n",
+            "values.at\n",
+        );
+        assert!(labels_at_member(aliased, "values").contains(&"at".to_owned()));
+
+        let qualified = concat!(
+            "import * as std from \"std/collections\";\n",
+            "const values: std.Array<Number> = [];\n",
+            "values.at\n",
+        );
+        assert!(labels_at_member(qualified, "values").contains(&"at".to_owned()));
+
+        let wrong_module = concat!(
+            "import { Array } from \"std\";\n",
+            "const values: Array<Number> = [];\n",
+            "values.at\n",
+        );
+        assert!(!labels_at_member(wrong_module, "values").contains(&"at".to_owned()));
+
+        let unimported = concat!(
+            "const pending: Promise<Number> = null as Promise<Number>;\n",
+            "pending.then\n",
+        );
+        assert!(!labels_at_member(unimported, "pending").contains(&"then".to_owned()));
+
+        let local_shadow = concat!(
+            "class Array<T> { value: T; }\n",
+            "const values: Array<Number> = new Array();\n",
+            "values.at\n",
+        );
+        assert!(!labels_at_member(local_shadow, "values").contains(&"at".to_owned()));
+    }
+
+    #[test]
     fn recovers_unclosed_calls_for_signature_help() {
         let source = "function greet(name: String, times?: Number): void {}\ngreet(";
         let offset = source.len();
@@ -3424,5 +6358,280 @@ const next = new Box(1)
             "function greet(name: String, times?: Number): void"
         );
         assert_eq!(help.active_parameter, 0);
+    }
+
+    #[test]
+    fn distinguishes_reserved_and_contextual_words() {
+        assert!(is_reserved_word("class"));
+        assert!(is_reserved_word("static"));
+        assert!(!is_reserved_word("type"));
+        assert!(!is_reserved_word("namespace"));
+        assert!(!is_reserved_word("value"));
+    }
+
+    #[test]
+    fn resolves_qualified_namespace_members_and_exports() {
+        let source = r#"
+namespace Models {
+  export class User {
+    name: String;
+  }
+  class Hidden {}
+}
+namespace Models {
+  export const version = 1;
+  export namespace Nested {
+    export class Setting {}
+  }
+}
+namespace Models.Admin {
+  export class Role {}
+}
+namespace Service {
+  export class Config {}
+}
+class Service {}
+const user: Models.User = new Models.User();
+const role: Models.Admin.Role = new Models.Admin.Role();
+type Configuration = Service.Config;
+type NestedConfiguration = Models.Nested.Setting;
+type Missing = Models.Hidden;
+"#;
+        let source_file = parse(source).expect("source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        let user_offset = source.find("Models.User").unwrap() + "Models.".len();
+        let user_word = word_at(source, user_offset).expect("user word");
+        let user = analysis.resolve_word(&user_word).expect("qualified user");
+        assert_eq!(analysis.declarations[user].name, "User");
+
+        let role_offset = source.find("Models.Admin.Role").unwrap() + "Models.Admin.".len();
+        let role_word = word_at(source, role_offset).expect("role word");
+        let role = analysis.resolve_word(&role_word).expect("qualified role");
+        assert_eq!(analysis.declarations[role].name, "Role");
+
+        let hidden_offset = source.find("Models.Hidden").unwrap() + "Models.".len();
+        let hidden_word = word_at(source, hidden_offset).expect("hidden word");
+        assert!(analysis.resolve_word(&hidden_word).is_none());
+
+        let completions = analysis.completions(source, user_offset);
+        let labels = completions
+            .iter()
+            .map(|completion| completion.label.as_str())
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"User"));
+        assert!(labels.contains(&"version"));
+        assert!(labels.contains(&"Admin"));
+        assert!(labels.contains(&"Nested"));
+        assert!(!labels.contains(&"Hidden"));
+
+        let admin_offset = source.find("Models.Admin.Role").unwrap() + "Models.Admin.".len();
+        let completions = analysis.completions(source, admin_offset);
+        assert!(completions
+            .iter()
+            .any(|completion| completion.label == "Role"));
+
+        let nested_offset = source.find("Models.Nested.Setting").unwrap() + "Models.Nested.".len();
+        let nested_word = word_at(source, nested_offset).expect("nested word");
+        let setting = analysis
+            .resolve_word(&nested_word)
+            .expect("nested namespace member");
+        assert_eq!(analysis.declarations[setting].name, "Setting");
+        let completions = analysis.completions(source, nested_offset);
+        assert!(completions
+            .iter()
+            .any(|completion| completion.label == "Setting"));
+
+        let config_offset = source.find("Service.Config").unwrap() + "Service.".len();
+        let config_word = word_at(source, config_offset).expect("config word");
+        let config = analysis
+            .resolve_word(&config_word)
+            .expect("merged namespace member");
+        assert_eq!(analysis.declarations[config].name, "Config");
+
+        let references = analysis.references(source, user, true);
+        assert_eq!(references.len(), 3);
+    }
+
+    #[test]
+    fn completes_std_imports_namespaces_and_prelude_boundary() {
+        for (specifier, expected, expected_kind) in [
+            ("std", "Number", 7),
+            ("std", "Union", 7),
+            ("std/collections", "Array", 7),
+            ("std/async", "Promise", 7),
+            ("std/async", "setTimeout", 6),
+            ("std/binary", "Uint8Array", 7),
+            ("std/utils", "Math", 6),
+            ("std/ast", "TypeNode", 8),
+            ("std/ast", "createIdentifier", 6),
+        ] {
+            let source = format!("import {{  }} from \"{specifier}\";\n");
+            let source_file = parse(&source).expect("std import should parse");
+            let analysis = Analysis::new(&source, &source_file);
+            let offset = source.find('{').unwrap() + 1;
+            let completion = analysis
+                .completions(&source, offset)
+                .into_iter()
+                .find(|completion| completion.label == expected)
+                .unwrap_or_else(|| panic!("missing `{expected}` for `{specifier}`"));
+            assert_eq!(completion.kind, expected_kind, "{specifier}::{expected}");
+            assert!(completion.detail.contains(specifier));
+        }
+
+        let source = "import {  } from \"std\";\n";
+        let source_file = parse(source).expect("std import should parse");
+        let analysis = Analysis::new(source, &source_file);
+        let labels = analysis
+            .completions(source, source.find('{').unwrap() + 1)
+            .into_iter()
+            .map(|completion| completion.label)
+            .collect::<Vec<_>>();
+        assert!(labels.contains(&"Error".to_owned()));
+        assert!(!labels.contains(&"Array".to_owned()));
+
+        let source = "import * as Std from \"std/collections\";\nStd.Arr";
+        let source_file = parse(source).expect("namespace import should parse");
+        let analysis = Analysis::new(source, &source_file);
+        let offset = source.find("Std.Arr").unwrap() + "Std.".len();
+        let completion = analysis
+            .completions(source, offset)
+            .into_iter()
+            .find(|completion| completion.label == "Array")
+            .expect("std namespace member completion");
+        assert_eq!(completion.kind, 7);
+        assert!(completion.detail.contains("std/collections"));
+
+        let source = "import * as Std from \"std/unknown\";\nStd.Arr";
+        let source_file = parse(source).expect("unknown std import should parse");
+        let analysis = Analysis::new(source, &source_file);
+        let offset = source.find("Std.Arr").unwrap() + "Std.".len();
+        assert!(analysis.completions(source, offset).is_empty());
+    }
+
+    #[test]
+    fn completes_hovers_and_classifies_std_enum_members() {
+        let source = concat!(
+            "import { Ordering } from \"std\";\n",
+            "import * as Std from \"std\";\n",
+            "const direct = Ordering.Le\n",
+            "const qualified = Std.Ordering.Le\n",
+            "const value = Ordering.Less;\n",
+        );
+        let source_file = parse(source).expect("std enum source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        for needle in ["Ordering.Le", "Std.Ordering.Le"] {
+            let offset = source.find(needle).unwrap() + needle.len();
+            let labels = analysis
+                .completions(source, offset)
+                .into_iter()
+                .map(|completion| completion.label)
+                .collect::<Vec<_>>();
+            assert_eq!(labels, vec!["Less"]);
+        }
+
+        let offset = source.rfind("Less").unwrap();
+        let word = word_at(source, offset).expect("enum member word");
+        let info = analysis.std_word_info(&word).expect("std enum member info");
+        assert_eq!(info.module, "std");
+        assert_eq!(info.enum_name.as_deref(), Some("Ordering"));
+        assert_eq!(info.enum_member.map(|member| member.name), Some("Less"));
+
+        let token = analysis
+            .semantic_tokens(source)
+            .into_iter()
+            .find(|token| token.span.start == offset)
+            .expect("enum member semantic token");
+        assert_eq!(
+            token.token_type,
+            crate::analysis::SemanticTokenType::EnumMember
+        );
+    }
+
+    #[test]
+    fn completes_std_module_specifiers_and_keeps_prelude_small() {
+        let source = "import { Value } from \"std\";\n";
+        let source_file = parse(source).expect("std import should parse");
+        let analysis = Analysis::new(source, &source_file);
+        let offset = source.find("\"std\"").unwrap() + 1 + "std".len();
+        let completions = analysis.completions(source, offset);
+        assert!(completions
+            .iter()
+            .any(|completion| { completion.label == "std/collections" && completion.kind == 9 }));
+        assert!(completions
+            .iter()
+            .any(|completion| completion.label == "std/ast"));
+
+        let source = "export { Value } from \"std/async\";\n";
+        let source_file = parse(source).expect("std export should parse");
+        let analysis = Analysis::new(source, &source_file);
+        let offset = source.find("\"std/async\"").unwrap() + 1 + "std/a".len();
+        let completions = analysis.completions(source, offset);
+        assert!(completions
+            .iter()
+            .any(|completion| completion.label == "std/async"));
+
+        let source = "import {  } from \"std/unknown\";\n";
+        let source_file = parse(source).expect("unknown std import should parse");
+        let analysis = Analysis::new(source, &source_file);
+        assert!(analysis
+            .completions(source, source.find('{').unwrap() + 1)
+            .is_empty());
+
+        let source = "const value = 1;\n";
+        let source_file = parse(source).expect("source should parse");
+        let analysis = Analysis::new(source, &source_file);
+        let labels = analysis
+            .completions(source, source.len())
+            .into_iter()
+            .map(|completion| completion.label)
+            .collect::<Vec<_>>();
+        for prelude in ["Number", "String", "Boolean", "BigInt", "Symbol", "Object"] {
+            assert!(labels.contains(&prelude.to_owned()));
+        }
+        for excluded in ["NaN", "Infinity", "Array", "Error"] {
+            assert!(!labels.contains(&excluded.to_owned()));
+        }
+    }
+
+    #[test]
+    fn completes_std_module_prefixes_for_static_side_effect_dynamic_and_export_forms() {
+        for (source, marker, expected) in [
+            (
+                "import { Value } from \"s\";\n",
+                "from \"s",
+                "std/collections",
+            ),
+            ("import { Value } from \"st\";\n", "from \"st", "std"),
+            ("import \"std/c\";\n", "\"std/c", "std/collections"),
+            (
+                "const loaded = import(\"std/a\");\n",
+                "\"std/a",
+                "std/async",
+            ),
+            ("export { } from \"s\";\n", "from \"s", "std"),
+        ] {
+            let source_file = parse(source).expect("std module context should parse");
+            let analysis = Analysis::new(source, &source_file);
+            let offset = source.find(marker).expect("marker") + marker.len();
+            let completions = analysis.completions(source, offset);
+            assert!(
+                completions
+                    .iter()
+                    .any(|completion| completion.label == expected),
+                "missing `{expected}` in `{source}`"
+            );
+        }
+
+        for (source, expected) in [
+            ("import \"std/collections\";\n", "std/collections"),
+            ("const loaded = import(\"std/ast\");\n", "std/ast"),
+            ("export { } from \"std/async\";\n", "std/async"),
+        ] {
+            let offset = source.find("\"std").expect("specifier") + 2;
+            let specifier = module_specifier_at(source, offset).expect("module context");
+            assert_eq!(specifier.value, expected);
+        }
     }
 }

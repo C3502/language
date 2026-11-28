@@ -76,3 +76,75 @@ interface ShadowsParameter<A> extends A {}
     )
     .expect("acyclic inheritance should parse");
 }
+
+#[test]
+fn rejects_kind_mismatched_extends() {
+    let diagnostics = parse(
+        r#"
+class Base {}
+interface Bad extends Base {}
+"#,
+    )
+    .expect_err("an interface must not extend a class");
+    let diagnostic = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("interface-extends-class"))
+        .expect("expected interface-extends-class");
+    assert!(
+        diagnostic
+            .message
+            .contains("interface `Bad` cannot extend class `Base`"),
+        "{diagnostic:?}"
+    );
+
+    let diagnostics = parse(
+        r#"
+interface Shape {}
+class Bad extends Shape {}
+"#,
+    )
+    .expect_err("a class must not extend an interface");
+    let diagnostic = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.code.as_deref() == Some("class-extends-interface"))
+        .expect("expected class-extends-interface");
+    assert!(
+        diagnostic
+            .message
+            .contains("class `Bad` cannot extend interface `Shape`"),
+        "{diagnostic:?}"
+    );
+}
+
+#[test]
+fn checks_kind_mismatched_extends_in_namespaces() {
+    let diagnostics = parse(
+        r#"
+namespace Models {
+  class Base {}
+  interface Bad extends Base {}
+}
+"#,
+    )
+    .expect_err("nested interfaces must not extend classes");
+
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_deref() == Some("interface-extends-class")),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn skips_unknown_or_parameterized_extends_targets() {
+    parse(
+        r#"
+interface Local extends ExternalInterface {}
+class LocalClass extends ExternalClass {}
+interface ShadowsParameter<Parent> extends Parent {}
+class AlsoSkipsParameter<Parent> extends Parent {}
+"#,
+    )
+    .expect("unknown and type-parameter heritage must be accepted");
+}

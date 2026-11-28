@@ -73,6 +73,61 @@ pub enum Keyword {
 }
 
 impl Keyword {
+    /// Whether this keyword cannot be used as a binding identifier.
+    ///
+    /// Contextual keywords such as `type` and `namespace` are intentionally
+    /// excluded because the parser accepts them in identifier positions.
+    pub const fn is_reserved_word(self) -> bool {
+        matches!(
+            self,
+            Self::Await
+                | Self::Break
+                | Self::Case
+                | Self::Catch
+                | Self::Class
+                | Self::Const
+                | Self::Continue
+                | Self::Debugger
+                | Self::Default
+                | Self::Delete
+                | Self::Do
+                | Self::Else
+                | Self::Enum
+                | Self::Export
+                | Self::Extends
+                | Self::False
+                | Self::Finally
+                | Self::For
+                | Self::Function
+                | Self::If
+                | Self::Implements
+                | Self::Import
+                | Self::In
+                | Self::InstanceOf
+                | Self::Interface
+                | Self::Let
+                | Self::New
+                | Self::Null
+                | Self::Private
+                | Self::Protected
+                | Self::Public
+                | Self::Return
+                | Self::Static
+                | Self::Super
+                | Self::Switch
+                | Self::This
+                | Self::Throw
+                | Self::True
+                | Self::Try
+                | Self::Typeof
+                | Self::Var
+                | Self::Void
+                | Self::While
+                | Self::With
+                | Self::Yield
+        )
+    }
+
     pub fn from_word(text: &str) -> Option<Self> {
         Some(match text {
             "abstract" => Self::Abstract,
@@ -215,6 +270,12 @@ impl Keyword {
             Self::Yield => "yield",
         }
     }
+}
+
+/// Returns true when `text` is a keyword that cannot be used as a binding
+/// identifier.
+pub fn is_reserved_word(text: &str) -> bool {
+    Keyword::from_word(text).is_some_and(Keyword::is_reserved_word)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -644,18 +705,10 @@ impl<'source> Lexer<'source> {
                 .peek_char()
                 .is_some_and(|character| character.is_ascii_digit())
             {
-                while self
-                    .peek_char()
-                    .is_some_and(|character| character.is_ascii_digit())
-                {
-                    self.advance_char();
-                }
-                if self.peek_char() == Some('_') {
-                    return Err(vec![Diagnostic::error(
-                        Span::new(self.position, self.position + 1),
-                        "a numeric separator is not allowed in a decimal integer with a leading zero",
-                    )]);
-                }
+                return Err(vec![Diagnostic::error(
+                    Span::new(self.position - 1, self.position + 1),
+                    "a decimal integer with more than one digit cannot have a leading zero",
+                )]);
             }
             return Ok(());
         }

@@ -27,6 +27,8 @@ JSON 字符串，加载器再解析为对象。
 
 ## 构建与测试
 
+`tsp-native` 根包和 WASI 回退包的 Node.js 运行时最低版本均为 22.13.0。
+
 ```bash
 pnpm exec vp run tsp-native#packages
 pnpm exec vp run tsp-native#build
