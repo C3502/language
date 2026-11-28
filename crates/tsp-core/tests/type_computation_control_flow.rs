@@ -324,8 +324,8 @@ interface ContractDefaultMethod {
 "#,
     );
 
-    for index in 0..3 {
-        let StatementKind::Interface(interface) = &source_file.statements[index].kind else {
+    for statement in source_file.statements.iter().take(3) {
+        let StatementKind::Interface(interface) = &statement.kind else {
             panic!("expected an interface");
         };
         assert!(interface.type_computation.is_none());

@@ -629,9 +629,11 @@ jobs:
       - name: Create release checksums
         run: |
           cd release
+          checksums="$(mktemp)"
           find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 \
             | sort -z \
-            | xargs -0 sha256sum > SHA256SUMS
+            | xargs -0 sha256sum > "$checksums"
+          mv "$checksums" SHA256SUMS
           sha256sum -c SHA256SUMS
           echo "Staged $(find . -maxdepth 1 -type f | wc -l) release files."
 
