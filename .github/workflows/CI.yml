@@ -243,9 +243,20 @@ jobs:
         run: |
           $msys2 = '${{ steps.msys2.outputs.msys2-location }}'
           $libnodeDir = Join-Path $env:GITHUB_WORKSPACE 'packages\native\.libnode'
-          New-Item -ItemType Directory -Force $libnodeDir | Out-Null
-          Copy-Item "$msys2\ucrt64\bin\libnode.dll" $libnodeDir
-          Copy-Item "$msys2\ucrt64\lib\libnode.dll.a" $libnodeDir
+          New-Item -ItemType Directory -Force -Path $libnodeDir | Out-Null
+          Copy-Item "$msys2\ucrt64\bin\libnode.dll" $libnodeDir -Force -ErrorAction Stop
+          Copy-Item "$msys2\ucrt64\lib\libnode.dll.a" $libnodeDir -Force -ErrorAction Stop
+          if (-not (Test-Path (Join-Path $libnodeDir 'libnode.dll'))) {
+            throw 'libnode.dll was not staged'
+          }
+          if (-not (Test-Path (Join-Path $libnodeDir 'libnode.dll.a'))) {
+            throw 'libnode.dll.a was not staged'
+          }
+          Write-Host "LIBNODE_PATH=$libnodeDir"
+          Get-ChildItem $libnodeDir
+          "LIBNODE_PATH=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "LIBPATH=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "RUSTFLAGS=-Lnative=$libnodeDir" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       - name: Setup OpenHarmony SDK
         if: matrix.ohos
@@ -271,9 +282,6 @@ jobs:
 
       - name: Build native binding
         if: ${{ !matrix.wasm }}
-        env:
-          LIBNODE_PATH: ${{ matrix.target == 'x86_64-pc-windows-gnu' && format('{0}/packages/native/.libnode', github.workspace) || '' }}
-          RUSTFLAGS: ${{ matrix.target == 'x86_64-pc-windows-gnu' && format('-Lnative={0}/packages/native/.libnode', github.workspace) || '' }}
         run: >-
           pnpm exec vp run tsp-native#build:native
           --target ${{ matrix.target }}

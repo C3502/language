@@ -15,8 +15,11 @@ export default defineConfig({
         cache: {
           untrackedEnv: [
             'ANDROID_NDK_LATEST_HOME',
+            'LIBNODE_PATH',
+            'LIBPATH',
             'OHOS_SDK_PATH',
             'OHOS_SDK_NATIVE',
+            'RUSTFLAGS',
           ],
         },
       },
