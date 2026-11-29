@@ -14,6 +14,7 @@ export default defineConfig({
     dts: true,
     deps: {
       alwaysBundle: [
+        /^@tsp\/stdlib$/,
         /^vscode-languageserver(?:-|\/|$)/,
       ],
       onlyBundle: false,

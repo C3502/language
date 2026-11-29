@@ -21,15 +21,24 @@ export default defineConfig({
       'build': 'vp pack',
       'watch': 'vp pack --watch',
       'check': 'tsc --noEmit',
-      'test': [
-        'node tests/grammar/run.mjs',
-        'python3 tests/release_verifier_test.py',
-        'vp test run tests/platform.test.mjs',
-        'vp test run tests/config.test.ts',
-      ],
+      'test': {
+        command: [
+          'node tests/grammar/run.mjs',
+          'python3 tests/release_verifier_test.py',
+          'vp test run tests/platform.test.mjs',
+          'vp test run tests/config.test.ts',
+          'node tests/server-smoke.mjs',
+        ],
+        dependsOn: ['bundle'],
+      },
+      'test:server': {
+        command: 'node tests/server-smoke.mjs',
+        dependsOn: ['bundle'],
+        cache: false,
+      },
       'test:e2e': {
         command: 'node tests/e2e/run.mjs',
-        dependsOn: ['build', 'bundle'],
+        dependsOn: ['build', 'test:server'],
         cache: false,
       },
       'test:platform': 'vp test run tests/platform.test.mjs',

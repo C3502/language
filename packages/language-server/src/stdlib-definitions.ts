@@ -58,6 +58,10 @@ export function stdlibDirectory(): string {
       ? directory
       : path.resolve(process.cwd(), directory)
   }
+  const bundledDirectory = path.resolve(__dirname, 'stdlib')
+  if (fs.existsSync(path.join(bundledDirectory, 'std', 'index.tsp'))) {
+    return bundledDirectory
+  }
   const packageDirectory = resolveStdlibPath('std')
   if (!packageDirectory) {
     throw new Error('@tsp/stdlib does not expose std/index.tsp')
