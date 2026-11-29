@@ -35,6 +35,9 @@ importers:
 
   packages/language-server:
     dependencies:
+      '@tsp/stdlib':
+        specifier: workspace:*
+        version: link:../stdlib
       tsp-native:
         specifier: workspace:*
         version: link:../native
@@ -203,6 +206,8 @@ importers:
   packages/native/npm/win32-x64-gnu: {}
 
   packages/native/npm/win32-x64-msvc: {}
+
+  packages/stdlib: {}
 
   packages/vscode:
     dependencies:

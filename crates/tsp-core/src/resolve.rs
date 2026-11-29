@@ -958,9 +958,7 @@ impl Resolver {
     }
 
     fn install_builtins(&mut self) {
-        for name in [
-            "Number", "String", "Boolean", "BigInt", "Symbol", "Object", "NaN", "Infinity",
-        ] {
+        for name in ["Number", "String", "Boolean", "BigInt", "Symbol", "Object"] {
             let scope = self.scopes.last_mut().expect("scope exists");
             let scope_id = scope.id;
             scope.values.insert(

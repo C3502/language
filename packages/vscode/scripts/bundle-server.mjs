@@ -38,6 +38,20 @@ fs.mkdirSync(serverRoot, { recursive: true })
 const targetLanguageServer = path.join(serverRoot, 'language-server')
 fs.cpSync(languageServerRoot, targetLanguageServer, { recursive: true })
 
+const bundledStdlib = path.join(targetLanguageServer, 'stdlib')
+fs.mkdirSync(bundledStdlib, { recursive: true })
+const repositoryStdlib = path.join(repositoryRoot, 'stdlib')
+if (isFile(path.join(repositoryStdlib, 'std', 'index.tsp'))) {
+  fs.cpSync(repositoryStdlib, bundledStdlib, { recursive: true })
+}
+else {
+  const packageStdlib = path.join(packageRoot, 'node_modules', '@tsp', 'stdlib')
+  if (!isFile(path.join(packageStdlib, 'std', 'index.tsp'))) {
+    throw new Error('Missing @tsp/stdlib std files. Run `pnpm install` first.')
+  }
+  fs.cpSync(packageStdlib, bundledStdlib, { recursive: true })
+}
+
 const targetNative = path.join(serverRoot, 'native')
 fs.mkdirSync(targetNative, { recursive: true })
 const nativeRuntimeFiles = [
@@ -203,6 +217,15 @@ function resolvePackageDirectory(from, name) {
 
 function formatError(error) {
   return error instanceof Error ? error.message : String(error)
+}
+
+function isFile(candidate) {
+  try {
+    return fs.statSync(candidate).isFile()
+  }
+  catch {
+    return false
+  }
 }
 
 function isWasiPackage(name) {

@@ -250,6 +250,27 @@ interface ResolvedServer {
   cwd: string
 }
 
+function stdlibArgs(context: vscode.ExtensionContext): string[] {
+  const bundled = path.join(
+    context.extensionPath,
+    'server',
+    'language-server',
+    'stdlib',
+  )
+  if (isFile(path.join(bundled, 'std', 'index.tsp'))) {
+    return ['--stdlib-dir', bundled]
+  }
+  const development = path.resolve(
+    context.extensionPath,
+    '..',
+    '..',
+    'stdlib',
+  )
+  return isFile(path.join(development, 'std', 'index.tsp'))
+    ? ['--stdlib-dir', development]
+    : []
+}
+
 function readCompilationTarget(): ResolvedCompilationTarget {
   const configuration = vscode.workspace.getConfiguration('tsp')
   const configured = {
@@ -325,7 +346,7 @@ function resolveServer(
       configuredPath,
       cwd,
       context.extensionPath,
-      extraArgs,
+      [...extraArgs, ...stdlibArgs(context)],
     )
     if (configured) {
       return configured
@@ -339,7 +360,7 @@ function resolveServer(
       environmentPath,
       cwd,
       context.extensionPath,
-      extraArgs,
+      [...extraArgs, ...stdlibArgs(context)],
     )
     if (configured) {
       return configured
@@ -354,7 +375,7 @@ function resolveServer(
     'bin.cjs',
   )
   if (isFile(bundled)) {
-    return nodeServer(bundled, extraArgs, cwd)
+    return nodeServer(bundled, [...extraArgs, ...stdlibArgs(context)], cwd)
   }
 
   const development = path.resolve(
@@ -365,7 +386,7 @@ function resolveServer(
     'bin.cjs',
   )
   if (isFile(development)) {
-    return nodeServer(development, extraArgs, cwd)
+    return nodeServer(development, [...extraArgs, ...stdlibArgs(context)], cwd)
   }
 
   return undefined

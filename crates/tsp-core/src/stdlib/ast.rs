@@ -75,6 +75,7 @@ pub const AST_EXPORTS: &[StdExport] = &[
     StdExport::value("createArrowFunctionExpression"),
     StdExport::value("createReturnStatement"),
     StdExport::value("createBlockStatement"),
+    StdExport::value("parseAst"),
     StdExport::value("useMacroContext"),
     StdExport::value("Transparent"),
     StdExport::value("Evaluation"),

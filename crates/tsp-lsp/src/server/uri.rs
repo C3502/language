@@ -186,7 +186,7 @@ fn hex_digit(byte: u8) -> Option<u8> {
     }
 }
 
-pub(super) fn path_to_file_uri(path: &Path) -> String {
+pub(crate) fn path_to_file_uri(path: &Path) -> String {
     path_to_file_uri_with_style(path, PathUriStyle::native())
 }
 

@@ -2,8 +2,11 @@
 
 import process from 'node:process'
 import { startServer } from './server'
+import { stdlibDirectory } from './stdlib-definitions'
 
 try {
+  const directory = stdlibDirectory()
+  process.stderr.write(`[tsp-language-server] stdlib: ${directory}\n`)
   startServer()
 }
 catch (error) {

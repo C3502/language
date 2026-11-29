@@ -1,0 +1,231 @@
+import type { SourceSpan } from 'tsp-native'
+import fs from 'node:fs'
+import path from 'node:path'
+import process from 'node:process'
+import url from 'node:url'
+import {
+  resolveStdlibPath,
+  resolveStdlibSpecifier,
+} from '@tsp/stdlib'
+import { TextDocument } from 'vscode-languageserver-textdocument'
+
+export interface StdDefinitionTarget {
+  uri: string
+  span: SourceSpan
+}
+
+interface StdDefinitionModule {
+  uri: string
+  document: TextDocument
+  source: string
+  declarations: Map<string, SourceSpan>
+  members: Map<string, SourceSpan>
+}
+
+const DECLARATION_PATTERN
+  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(?:class|interface|enum|function|macro|annotation|type)\s+([A-Za-z_$][\w$]*)/gm
+const DECLARATION_START_PATTERN
+  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(?:class|interface|enum|function|macro|annotation|type)\b/gm
+const ENUM_MEMBER_PATTERN
+  = /^([ \t]*)([A-Z_$][\w$]*)(?:\s*\([^)]*\))?\s*(?:[=,:]|$)/i
+const RE_EXPORT_PATTERN = /^export\s+\{\s*([A-Za-z_$][\w$]*)\s*\}\s*(?:;\s*)?$/gm
+const CONSTANT_PATTERN = /^[ \t]*(?:export\s+)?declare\s+const\s+([A-Za-z_$][\w$]*)\b/gm
+
+interface DeclarationRegion {
+  name: string
+  start: number
+}
+
+interface MemberMatch {
+  indent: string
+  name: string
+  index: number
+}
+
+export function stdlibDirectory(): string {
+  const optionIndex = process.argv.indexOf('--stdlib-dir')
+  const inlineOption = process.argv.find(argument =>
+    argument.startsWith('--stdlib-dir='),
+  )
+  const configured = inlineOption
+    ? inlineOption.slice('--stdlib-dir='.length)
+    : optionIndex === -1
+      ? undefined
+      : process.argv[optionIndex + 1]
+  const directory = configured?.trim() || process.env.TSP_STDLIB_DIR?.trim()
+  if (directory) {
+    return path.isAbsolute(directory)
+      ? directory
+      : path.resolve(process.cwd(), directory)
+  }
+  const packageDirectory = resolveStdlibPath('std')
+  if (!packageDirectory) {
+    throw new Error('@tsp/stdlib does not expose std/index.tsp')
+  }
+  return path.dirname(packageDirectory)
+}
+
+export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
+  const modules = new Map<string, StdDefinitionModule | null>()
+
+  return {
+    rootDirectory,
+    resolveModuleUri(specifier: string): string | undefined {
+      return loadModule(specifier)?.uri
+    },
+    resolve(specifier: string, name: string, member?: string): StdDefinitionTarget | undefined {
+      const module = loadModule(specifier)
+      if (!module) {
+        return undefined
+      }
+      const span = member
+        ? module.members.get(`${name}.${member}`)
+        ?? module.declarations.get(`${name}.${member}`)
+        ?? module.declarations.get(member) ?? module.declarations.get(name)
+        : module.declarations.get(name) ?? module.members.get(name)
+      return span ? { uri: module.uri, span } : undefined
+    },
+  }
+
+  function loadModule(specifier: string): StdDefinitionModule | undefined {
+    if (modules.has(specifier)) {
+      return modules.get(specifier) ?? undefined
+    }
+    const relativeFile = resolveStdlibSpecifier(specifier)
+    if (!relativeFile) {
+      modules.set(specifier, null)
+      return undefined
+    }
+    const filePath = path.resolve(rootDirectory, relativeFile)
+    let source: string
+    try {
+      source = fs.readFileSync(filePath, 'utf8')
+    }
+    catch {
+      modules.set(specifier, null)
+      return undefined
+    }
+    const uri = url.pathToFileURL(filePath).href
+    const document = TextDocument.create(uri, 'tsp', 0, source)
+    const declarations = indexDeclarations(source)
+    const members = indexMembers(source, declarations)
+    const module: StdDefinitionModule = {
+      uri,
+      document,
+      source,
+      declarations,
+      members,
+    }
+    modules.set(specifier, module)
+    return module
+  }
+}
+
+export type StdDefinitionResolver = ReturnType<typeof createStdDefinitionResolver>
+
+function indexDeclarations(source: string): Map<string, SourceSpan> {
+  const result = new Map<string, SourceSpan>()
+  for (const match of source.matchAll(DECLARATION_PATTERN)) {
+    const name = match[1]
+    if (!name) {
+      continue
+    }
+    const start = match.index + match[0].lastIndexOf(name)
+    result.set(name, { start, end: start + name.length })
+  }
+  for (const match of source.matchAll(RE_EXPORT_PATTERN)) {
+    const name = match[1]
+    if (!name || result.has(name)) {
+      continue
+    }
+    const lineStart = match.index
+    const start = lineStart + match[0].indexOf(name)
+    result.set(name, { start, end: start + name.length })
+  }
+  for (const match of source.matchAll(CONSTANT_PATTERN)) {
+    const name = match[1]
+    if (!name || result.has(name)) {
+      continue
+    }
+    const start = match.index + match[0].indexOf(name)
+    result.set(name, { start, end: start + name.length })
+  }
+  return result
+}
+
+function indexMembers(
+  source: string,
+  declarations: ReadonlyMap<string, SourceSpan>,
+): Map<string, SourceSpan> {
+  const result = new Map<string, SourceSpan>()
+  const regions = declarationRegions(source, declarations)
+  for (let index = 0; index < regions.length; index += 1) {
+    const region = regions[index]!
+    const next = regions[index + 1]?.start ?? source.length
+    const body = source.slice(region.start, next)
+    const isEnum = /^export\s+(?:declare\s+)?enum\b/.test(body)
+    const braceStart = body.indexOf('{')
+    const braceEnd = body.lastIndexOf('}')
+    const memberBody = braceStart >= 0 && braceEnd > braceStart
+      ? body.slice(braceStart + 1, braceEnd)
+      : ''
+    let lineOffset = 0
+    for (const line of memberBody.split('\n')) {
+      const trimmed = line.trim()
+      if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+        lineOffset += line.length + 1
+        continue
+      }
+      const match = isEnum
+        ? enumMemberMatch(line)
+        : typeMemberMatch(line)
+      const member = match?.name
+      if (!member || member === 'constructor') {
+        lineOffset += line.length + 1
+        continue
+      }
+      const start = region.start + braceStart + 1 + lineOffset + match.index
+      result.set(`${region.name}.${member}`, {
+        start,
+        end: start + member.length,
+      })
+      lineOffset += line.length + 1
+    }
+  }
+  return result
+}
+
+function enumMemberMatch(line: string): MemberMatch | null {
+  const match = ENUM_MEMBER_PATTERN.exec(line)
+  if (!match?.[2]) {
+    return null
+  }
+  return { indent: match[1] ?? '', name: match[2], index: match.index + (match[1]?.length ?? 0) }
+}
+
+function typeMemberMatch(line: string): MemberMatch | null {
+  const match = /^([ \t]*)(?:(?:public|private|protected|static|abstract|readonly|get|set)\s+)*([A-Za-z_$][\w$]*)\??\s*(?:[(:<=]|$)/.exec(line)
+  const indent = match?.[1]
+  const name = match?.[2]
+  if (!indent || !name) {
+    return null
+  }
+  const prefixEnd = indent.length + line.slice(indent.length).indexOf(name)
+  return { indent, name, index: prefixEnd }
+}
+
+function declarationRegions(
+  source: string,
+  declarations: ReadonlyMap<string, SourceSpan>,
+): DeclarationRegion[] {
+  const regions: DeclarationRegion[] = []
+  for (const match of source.matchAll(DECLARATION_START_PATTERN)) {
+    const tail = source.slice(match.index + match[0].length)
+    const name = /^\s+([A-Z_$][\w$]*)/i.exec(tail)?.[1]
+    if (!name || !declarations.has(name)) {
+      continue
+    }
+    regions.push({ name, start: match.index })
+  }
+  return regions.sort((left, right) => left.start - right.start)
+}

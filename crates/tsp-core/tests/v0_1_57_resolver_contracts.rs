@@ -39,7 +39,8 @@ fn object_is_uses_samevalue_without_equatable() {
 import { Object } from "std"
 import type { Equatable } from "std"
 
-const nan: Boolean = Object.is(NaN, NaN)
+const value: Number = 1
+const nan: Boolean = Object.is(value, value)
 const positiveZero: Boolean = Object.is(0, -0)
 
 class Token implements Equatable<Token> {

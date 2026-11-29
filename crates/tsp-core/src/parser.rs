@@ -260,6 +260,7 @@ struct Parser {
     macro_type_parameters: HashMap<String, Vec<bool>>,
     quote_types: QuoteTypeEnvironment,
     defer_quote_validation: bool,
+    in_ambient_declaration: bool,
 }
 
 impl Parser {
@@ -282,6 +283,7 @@ impl Parser {
             macro_type_parameters,
             quote_types,
             defer_quote_validation,
+            in_ambient_declaration: false,
         }
     }
 
@@ -534,7 +536,45 @@ impl Parser {
             });
         }
 
-        Err(self.error_current("only `declare global` is supported by this parser"))
+        let starts_declaration = matches!(
+            self.current().kind,
+            TokenKind::Keyword(
+                Keyword::Function
+                    | Keyword::Class
+                    | Keyword::Enum
+                    | Keyword::Interface
+                    | Keyword::Namespace
+                    | Keyword::Annotation
+                    | Keyword::Macro
+                    | Keyword::Abstract
+                    | Keyword::Let
+                    | Keyword::Const
+            )
+        ) || (self.check_keyword(Keyword::Async)
+            && self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
+            && !self.peek(1).line_break_before);
+        if starts_declaration {
+            let previous_ambient = self.in_ambient_declaration;
+            self.in_ambient_declaration = true;
+            let parsed = self.parse_statement();
+            self.in_ambient_declaration = previous_ambient;
+            let mut statement = parsed?;
+            statement.span.start = start;
+            match &mut statement.kind {
+                StatementKind::Function(function) => function.span.start = start,
+                StatementKind::Class(class) => class.span.start = start,
+                StatementKind::Enum(declaration) => declaration.span.start = start,
+                StatementKind::Interface(declaration) => declaration.span.start = start,
+                StatementKind::Namespace(declaration) => declaration.span.start = start,
+                StatementKind::Annotation(declaration) => declaration.span.start = start,
+                StatementKind::Macro(declaration) => declaration.span.start = start,
+                StatementKind::Variable(declaration) => declaration.span.start = start,
+                _ => unreachable!("declare dispatch only accepts declaration statements"),
+            }
+            return Ok(statement);
+        }
+
+        Err(self.error_current("expected a declaration after `declare`"))
     }
 
     fn parse_namespace_statement(&mut self) -> ParseResult<Statement> {
@@ -641,8 +681,19 @@ impl Parser {
         } else {
             None
         };
-        let body = self.parse_block()?;
-        let span = Span::new(start, body.span.end);
+        let body = if self.check_punct(Punctuation::LeftBrace) {
+            self.parse_block()?
+        } else if self.in_ambient_declaration {
+            let empty = BlockStatement {
+                span: Span::empty(self.current().span.start),
+                statements: Vec::new(),
+            };
+            self.finish_statement()?;
+            empty
+        } else {
+            self.parse_block()?
+        };
+        let span = Span::new(start, self.previous().span.end);
 
         Ok(Statement {
             span,
@@ -851,6 +902,18 @@ impl Parser {
             false
         };
 
+        if self.check_keyword(Keyword::Declare) {
+            let statement = self.parse_statement()?;
+            let span = Span::new(start, statement.span.end);
+            return Ok(Statement {
+                span,
+                kind: StatementKind::Export(ExportDeclaration {
+                    span,
+                    kind: ExportKind::Declaration(Box::new(statement)),
+                }),
+            });
+        }
+
         if self.eat_punct(Punctuation::Star) {
             let namespace = if self.eat_keyword(Keyword::As) {
                 Some(self.parse_module_export_name(true)?)
@@ -1013,8 +1076,19 @@ impl Parser {
         } else {
             None
         };
-        let body = self.parse_block()?;
-        let span = Span::new(start, body.span.end);
+        let body = if self.check_punct(Punctuation::LeftBrace) {
+            self.parse_block()?
+        } else if self.in_ambient_declaration {
+            let empty = BlockStatement {
+                span: Span::empty(self.current().span.start),
+                statements: Vec::new(),
+            };
+            self.finish_statement()?;
+            empty
+        } else {
+            self.parse_block()?
+        };
+        let span = Span::new(start, self.previous().span.end);
 
         Ok(FunctionDeclaration {
             span,
@@ -1828,8 +1902,19 @@ impl Parser {
             }
             let type_parameters = self.parse_type_parameters()?;
             let parameters = self.parse_parameter_list_allow_properties(true)?;
-            let body = self.parse_block()?;
-            let span = Span::new(start, body.span.end);
+            let body = if self.check_punct(Punctuation::LeftBrace) {
+                self.parse_block()?
+            } else if self.in_ambient_declaration {
+                let empty = BlockStatement {
+                    span: Span::empty(self.current().span.start),
+                    statements: Vec::new(),
+                };
+                self.finish_statement()?;
+                empty
+            } else {
+                self.parse_block()?
+            };
+            let span = Span::new(start, self.previous().span.end);
             return Ok(ClassMember {
                 span,
                 annotations,
@@ -1860,12 +1945,11 @@ impl Parser {
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
                 Some(self.parse_block()?)
-            } else {
-                if !modifiers.is_abstract {
-                    return Err(self.error_current("expected an accessor body"));
-                }
+            } else if self.in_ambient_declaration || modifiers.is_abstract {
                 self.finish_statement()?;
                 None
+            } else {
+                return Err(self.error_current("expected an accessor body"));
             };
             let end = body
                 .as_ref()
@@ -1906,18 +1990,17 @@ impl Parser {
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
                 self.parse_block()?
-            } else {
-                if !modifiers.is_abstract {
-                    return Err(self.error_current("expected a method body"));
-                }
+            } else if self.in_ambient_declaration || modifiers.is_abstract {
                 let empty = BlockStatement {
                     span: Span::empty(self.current().span.start),
                     statements: Vec::new(),
                 };
                 self.finish_statement()?;
                 empty
+            } else {
+                return Err(self.error_current("expected a method body"));
             };
-            let span = Span::new(start, body.span.end);
+            let span = Span::new(start, self.previous().span.end);
             return Ok(ClassMember {
                 span,
                 annotations,
@@ -2427,6 +2510,12 @@ impl Parser {
                 None
             };
             let initializer = if self.eat_punct(Punctuation::Assign) {
+                if self.in_ambient_declaration {
+                    return Err(Diagnostic::error(
+                        Span::new(declaration_start, self.current().span.start),
+                        "ambient declarations cannot have initializers",
+                    ));
+                }
                 let mut initializer = self.parse_expression()?;
                 if !self.defer_quote_validation {
                     if let Some(type_node) = &type_node {
@@ -6817,7 +6906,7 @@ fn is_quote_interpolatable(expression: &Expression) -> bool {
     )
 }
 
-fn quote_category_for_name(name: &str) -> QuoteCategory {
+pub(crate) fn quote_category_for_name(name: &str) -> QuoteCategory {
     match name {
         "TypeNode"
         | "TypeReference"
@@ -6864,6 +6953,10 @@ fn type_node_matches_name(type_node: &TypeNode, expected: Option<&str>) -> bool 
         return true;
     };
 
+    if expected == "SourceFile" || expected == "SourceFileNode" {
+        return false;
+    }
+
     match expected {
         "TypeNode" | "Type" => true,
         "TypeReference" | "NamedType" => matches!(
@@ -6893,6 +6986,10 @@ fn expression_matches_name(kind: &ExpressionKind, expected: Option<&str>) -> boo
     let Some(expected) = expected else {
         return true;
     };
+
+    if expected == "SourceFile" || expected == "SourceFileNode" {
+        return false;
+    }
 
     match expected {
         "Expression" | "ExpressionNode" => true,
@@ -6961,6 +7058,10 @@ fn statement_matches_name(kind: &StatementKind, expected: Option<&str>) -> bool 
         return true;
     };
 
+    if expected == "SourceFile" || expected == "SourceFileNode" {
+        return false;
+    }
+
     match expected {
         "Statement" | "StatementNode" | "Declaration" | "DeclarationNode" => true,
         "ImportDeclaration" => matches!(kind, StatementKind::Import(_)),
@@ -6999,6 +7100,10 @@ fn pattern_matches_name(kind: &PatternKind, expected: Option<&str>) -> bool {
     let Some(expected) = expected else {
         return true;
     };
+
+    if expected == "SourceFile" || expected == "SourceFileNode" {
+        return false;
+    }
 
     match expected {
         "Pattern" | "PatternNode" => true,

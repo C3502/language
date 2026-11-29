@@ -18,7 +18,7 @@ use tsp::{
 };
 use unicode_ident::{is_xid_continue, is_xid_start};
 
-mod uri;
+pub(crate) mod uri;
 
 fn target_analysis(source: &str, target: CompilationTarget) -> Option<(String, Analysis)> {
     let source_file = parse_syntax(source).ok()?;
@@ -2040,7 +2040,6 @@ impl SemanticTarget {
             Self::Declaration(_) | Self::Module { .. } => None,
         }
     }
-
 }
 
 #[derive(Debug, Clone, Default)]
@@ -4337,6 +4336,14 @@ fn module_target(uri: &str) -> SemanticTarget {
 }
 
 fn std_range_json(span: Span) -> Value {
+    let file = crate::stdlib_files::files()
+        .find(|file| file.declaration_span_is_valid(span) || file.member_span_is_valid(span))
+        .or_else(|| crate::stdlib_files::files().next());
+    if let Some(file) = file {
+        if let Some(range) = crate::stdlib_files::range_json(file.specifier, span) {
+            return range;
+        }
+    }
     json!({
         "start": { "line": 0, "character": span.start },
         "end": { "line": 0, "character": span.end },
@@ -10774,6 +10781,56 @@ class Admin extends User {}
         let path = std::env::temp_dir().join(format!("{label}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&path).expect("create temporary directory");
         path
+    }
+
+    #[test]
+    fn std_definitions_point_into_embedded_source_files() {
+        let mut server = Server::new();
+        let source = r#"import { Array } from "std/collections"
+import { Ordering } from "std"
+import { Array as List } from "std/collections"
+
+const value = Array<Number>()
+const order = Ordering.Less
+const other = List<Number>()
+"#;
+        open_document(&mut server, "file:///stdlib-definition.tsp", source);
+
+        let array_offset = source.find("const value").unwrap() + "const value = ".len();
+        let (line, character) = position_of(source, array_offset);
+        let definition = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": "file:///stdlib-definition.tsp"},
+                "position": {"line": line, "character": character}
+            }
+        }));
+        let uri = definition[0]
+            .pointer("/result/uri")
+            .and_then(Value::as_str)
+            .expect("definition URI");
+        assert!(uri.starts_with("file:"), "unexpected URI: {uri}");
+        assert!(uri.ends_with("/collections.tsp"), "unexpected URI: {uri}");
+
+        let ordering_offset = source.find("Ordering.Less").unwrap() + "Ordering.".len();
+        let (line, character) = position_of(source, ordering_offset);
+        let definition = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": "file:///stdlib-definition.tsp"},
+                "position": {"line": line, "character": character}
+            }
+        }));
+        let uri = definition[0]
+            .pointer("/result/uri")
+            .and_then(Value::as_str)
+            .expect("definition URI");
+        assert!(uri.starts_with("file:"), "unexpected URI: {uri}");
+        assert!(uri.ends_with("/index.tsp"), "unexpected URI: {uri}");
     }
 
     fn position_of(source: &str, offset: usize) -> (usize, usize) {

@@ -756,6 +756,7 @@ const AST_EXPORTS: readonly StdExport[] = [
   valueExport('createArrowFunctionExpression'),
   valueExport('createReturnStatement'),
   valueExport('createBlockStatement'),
+  valueExport('parseAst'),
   valueExport('useMacroContext'),
   valueExport('Transparent'),
   valueExport('Evaluation'),
@@ -853,6 +854,7 @@ const AST_FUNCTIONS = new Set([
   'createArrowFunctionExpression',
   'createReturnStatement',
   'createBlockStatement',
+  'parseAst',
   'useMacroContext',
 ])
 

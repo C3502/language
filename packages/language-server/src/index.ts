@@ -13,3 +13,4 @@ export {
 } from './analysis'
 export { loadBinding } from './binding'
 export { startServer } from './server'
+export { createStdDefinitionResolver, stdlibDirectory } from './stdlib-definitions'

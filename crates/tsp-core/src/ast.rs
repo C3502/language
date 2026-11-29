@@ -952,6 +952,7 @@ pub struct QuoteInterpolation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QuoteNode {
+    SourceFile(Box<SourceFile>),
     Type(TypeNode),
     Statement(Box<Statement>),
     Expression(Box<Expression>),

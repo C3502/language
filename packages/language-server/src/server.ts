@@ -33,6 +33,7 @@ import type {
   WorkspaceEdit,
 } from 'vscode-languageserver/node'
 import type { Completion, ParsedTypeReference } from './analysis'
+import type { StdDefinitionResolver } from './stdlib-definitions'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -87,6 +88,10 @@ import {
   stdModule,
   stdModuleHoverMarkdown,
 } from './stdlib'
+import {
+  createStdDefinitionResolver,
+
+} from './stdlib-definitions'
 
 interface CompilationTargetOptions {
   platform?: string
@@ -159,6 +164,7 @@ export function startServer(): void {
   const workspaceRoots = new Set<string>()
   let supportsFolderChanges = false
   let compilationTarget: CompilationTargetOptions = {}
+  const stdDefinitions: StdDefinitionResolver = createStdDefinitionResolver()
   const symbols = createCrossFileSymbols(
     documents,
     analyses,
@@ -166,6 +172,7 @@ export function startServer(): void {
     workspaceRoots,
     analyzeSource,
     binding.signatureHelp,
+    stdDefinitions,
   )
 
   process.stderr.write(
@@ -237,6 +244,7 @@ export function startServer(): void {
           name: 'tsp-language-server',
           version: binding.version(),
         },
+        stdlibDirectory: stdDefinitions.rootDirectory,
       }
     },
   )
@@ -472,6 +480,15 @@ export function startServer(): void {
       offset,
     )
     if (moduleContext) {
+      if (isStdSpecifier(moduleContext.specifier)) {
+        const target = stdDefinitions.resolveModuleUri(moduleContext.specifier)
+        return target
+          ? {
+              uri: target,
+              range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+            }
+          : null
+      }
       const target = symbols.resolveModuleUri(
         document.uri,
         moduleContext.specifier,
@@ -492,6 +509,10 @@ export function startServer(): void {
     )
     if (crossFile) {
       return crossFile
+    }
+    const stdTarget = symbols.stdDefinitionAt(analysis, wordAt(analysis, offset), offset, document)
+    if (stdTarget) {
+      return stdTarget
     }
     const namespaceMember = symbols.namespaceMemberAt(
       { document, analysis },
@@ -546,6 +567,10 @@ export function startServer(): void {
     )
     if (crossFile) {
       return crossFile
+    }
+    const stdTarget = symbols.stdDefinitionAt(analysis, wordAt(analysis, offset), offset, document)
+    if (stdTarget) {
+      return stdTarget
     }
     const word = wordAt(analysis, offset)
     const declaration = word
@@ -1580,6 +1605,7 @@ function createCrossFileSymbols(
   workspaceRoots: ReadonlySet<string>,
   analyzeSource: (text: string) => AnalyzeResult,
   nativeSignatureHelp: (source: string, offset: number) => NativeSignatureHelp | null,
+  stdDefinitions: StdDefinitionResolver,
 ) {
   const importInfoCache = new WeakMap<AnalyzeResult, ImportSpecifierInfo[]>()
   const exportInfoCache = new WeakMap<AnalyzeResult, ExportSpecifierInfo[]>()
@@ -1634,11 +1660,174 @@ function createCrossFileSymbols(
     fromUri: string,
     specifier: string,
   ): string | undefined {
+    if (isStdSpecifier(specifier)) {
+      return stdDefinitions.resolveModuleUri(specifier)
+    }
     return resolveModuleUri(
       fromUri,
       specifier,
       uri => documents.get(uri) !== undefined,
     )
+  }
+
+  function stdDefinitionAt(
+    analysis: AnalyzeResult,
+    word: Word | undefined,
+    offset: number,
+    document: TextDocument,
+  ): Location | null {
+    if (!word) {
+      return null
+    }
+    const standardMember = stdMemberReferenceAtWord(analysis, word)
+    if (standardMember) {
+      const target = stdDefinitions.resolve(
+        standardMember.specifier,
+        standardMember.exportName,
+      )
+      if (target) {
+        return locationFromStdTarget(target)
+      }
+    }
+    const standardEnumMember = stdEnumMemberReferenceAtWord(analysis, word)
+    if (standardEnumMember) {
+      const target = stdDefinitions.resolve(
+        standardEnumMember.specifier,
+        standardEnumMember.enumName,
+        standardEnumMember.memberName,
+      )
+      if (target) {
+        return locationFromStdTarget(target)
+      }
+    }
+    const contractMember = stdContractMemberReferenceAtWord(analysis, word)
+    if (contractMember) {
+      const target = stdDefinitions.resolve(
+        contractMember.contract.specifier,
+        contractMember.contract.name,
+        contractMember.member.name,
+      )
+      if (target) {
+        return locationFromStdTarget(target)
+      }
+    }
+    const localImport = importSpecifiersForStdDefinition(analysis, word)
+    if (localImport) {
+      const target = stdDefinitions.resolve(
+        localImport.specifier,
+        localImport.name,
+      )
+      if (target) {
+        return locationFromStdTarget(target)
+      }
+    }
+    const namespaceMember = stdNamespaceMemberReferenceAt(analysis, word, offset, document)
+    if (namespaceMember) {
+      const target = stdDefinitions.resolve(
+        namespaceMember.specifier,
+        namespaceMember.name,
+        namespaceMember.member,
+      )
+      if (target) {
+        return locationFromStdTarget(target)
+      }
+    }
+    const declaration = word
+      ? declarationForWord(analysis, word)
+      : undefined
+    if (declaration?.importSource && isStdSpecifier(declaration.importSource)) {
+      const target = stdDefinitions.resolve(
+        declaration.importSource,
+        declaration.importedName ?? declaration.name,
+      )
+      if (target) {
+        return locationFromStdTarget(target)
+      }
+    }
+    return null
+  }
+
+  function importSpecifiersForStdDefinition(
+    analysis: AnalyzeResult,
+    word: Word,
+  ): { specifier: string, name: string } | undefined {
+    const index = resolveWord(analysis, word)
+    if (index === undefined) {
+      return undefined
+    }
+    const declaration = analysis.declarations[index]
+    if (
+      !declaration?.importSource
+      || !isStdSpecifier(declaration.importSource)
+      || declaration.importKind === 'namespace'
+    ) {
+      return undefined
+    }
+    return {
+      specifier: declaration.importSource,
+      name: declaration.importedName ?? declaration.name,
+    }
+  }
+
+  function stdNamespaceMemberReferenceAt(
+    analysis: AnalyzeResult,
+    word: Word,
+    offset: number,
+    document: TextDocument,
+  ): { specifier: string, name: string, member: string } | undefined {
+    if (!word.member || !word.receiver) {
+      return undefined
+    }
+    const namespace = resolveNamespaceReceiver(
+      { document, analysis },
+      offset,
+      word.receiver,
+    )
+    if (!namespace) {
+      return undefined
+    }
+    const specifier = stdSpecifierForUri(namespace.uri)
+    if (!specifier) {
+      return undefined
+    }
+    const segments = word.receiver.split('.').filter(Boolean)
+    if (segments.length > 1) {
+      return {
+        specifier,
+        name: segments.at(-1)!,
+        member: word.text,
+      }
+    }
+    return namespace.path
+      ? undefined
+      : { specifier, name: word.text, member: word.text }
+  }
+
+  function stdSpecifierForUri(uri: string): string | undefined {
+    for (const specifier of ['std', 'std/collections', 'std/async', 'std/binary', 'std/utils', 'std/ast']) {
+      if (stdDefinitions.resolveModuleUri(specifier) === uri) {
+        return specifier
+      }
+    }
+    return undefined
+  }
+
+  function locationFromStdTarget(target: { uri: string, span: SourceSpan }): Location {
+    let range: Range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }
+    try {
+      const text = fs.readFileSync(url.fileURLToPath(target.uri), 'utf8')
+      range = spanRange(TextDocument.create(target.uri, 'tsp', 0, text), target.span)
+    }
+    catch {
+      const snapshot = documentForUri(target.uri)
+      if (snapshot) {
+        range = spanRange(snapshot.document, target.span)
+      }
+    }
+    return {
+      uri: target.uri,
+      range,
+    }
   }
 
   function allKnownSnapshots(): OpenDocument[] {
@@ -4977,6 +5166,7 @@ function createCrossFileSymbols(
     relatedCalls,
     relatedTypes,
     documentForUri,
+    stdDefinitionAt,
     resolveModuleUri: resolveDocumentUri,
     moduleImportCodeActions,
     referencesAt,

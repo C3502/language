@@ -1,0 +1,25 @@
+{
+  "name": "@tsp/stdlib",
+  "type": "commonjs",
+  "version": "0.1.57",
+  "private": true,
+  "description": "v0.1.57 standard library source files for the TSP compiler and editors.",
+  "exports": {
+    ".": {
+      "types": "./index.d.cts",
+      "default": "./index.cjs"
+    },
+    "./std/*": "./std/*"
+  },
+  "main": "./index.cjs",
+  "types": "./index.d.cts",
+  "files": [
+    "README.md",
+    "index.cjs",
+    "index.d.cts",
+    "std"
+  ],
+  "engines": {
+    "node": ">=22.13.0"
+  }
+}

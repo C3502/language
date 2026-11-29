@@ -21,6 +21,7 @@ const AST_TYPE_NAMES: &[&str] = &[
     "MacroContext",
     "TypeChecker",
     "SourceFile",
+    "SourceFileNode",
     "Diagnostic",
     "ClassMember",
     "Parameter",
@@ -139,6 +140,7 @@ enum ImportBinding {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltinFunction {
+    ParseAst,
     CreateAnnotation,
     CreateIdentifier,
     CreateInterfaceDeclaration,
@@ -164,6 +166,7 @@ enum BuiltinFunction {
 impl BuiltinFunction {
     fn from_name(name: &str) -> Option<Self> {
         Some(match name {
+            "parseAst" => Self::ParseAst,
             "createAnnotation" => Self::CreateAnnotation,
             "createIdentifier" => Self::CreateIdentifier,
             "createInterfaceDeclaration" => Self::CreateInterfaceDeclaration,
@@ -224,6 +227,8 @@ struct World {
 
 #[derive(Debug, Clone)]
 enum MacroNode {
+    #[allow(dead_code)]
+    SourceFile(Box<SourceFile>),
     Statement(Box<Statement>),
     Type(Box<TypeNode>),
     Expression(Box<Expression>),
@@ -244,6 +249,7 @@ struct MacroDiagnostic {
 impl MacroNode {
     fn kind_name(&self) -> &'static str {
         match self {
+            Self::SourceFile(_) => "SourceFile",
             Self::Statement(statement) => statement_kind_name(&statement.kind),
             Self::Type(type_node) => type_kind_name(&type_node.kind),
             Self::Expression(expression) => expression_kind_name(&expression.kind),
@@ -2393,6 +2399,7 @@ fn macro_value_matches_named_type(
         };
     }
     match value {
+        MacroValue::Node(MacroNode::SourceFile(_)) => type_name == "SourceFile",
         MacroValue::Node(node) => node_matches_type_name(node, type_name),
         MacroValue::String(_) => type_name == "String",
         MacroValue::Number(_) => type_name == "Number",
@@ -2409,11 +2416,16 @@ fn macro_value_matches_named_type(
 }
 
 fn node_matches_type_name(node: &MacroNode, expected: &str) -> bool {
+    if let MacroNode::SourceFile(_) = node {
+        return expected == "SourceFile";
+    }
     let actual = node.kind_name();
     actual == expected
         || matches!(
             (expected, actual),
             ("Node", _)
+                | ("SourceFile", "SourceFile")
+                | ("SourceFileNode", "SourceFile")
                 | (
                     "Declaration",
                     "ImportDeclaration"
@@ -3399,6 +3411,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         arguments: Vec<MacroValue>,
     ) -> MacroResult<MacroValue> {
         match builtin {
+            BuiltinFunction::ParseAst => self.call_parse_ast(span, arguments),
             BuiltinFunction::CreateIdentifier => {
                 let Some(value) = arguments.first() else {
                     return Err(MacroError::new(
@@ -3516,6 +3529,38 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
             }
         }
+    }
+
+    fn call_parse_ast(
+        &mut self,
+        span: Span,
+        arguments: Vec<MacroValue>,
+    ) -> MacroResult<MacroValue> {
+        if arguments.len() != 2 {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                "`parseAst` requires a source String and an AST category String",
+            ));
+        }
+        let mut arguments = arguments.into_iter();
+        let (Some(MacroValue::String(source)), Some(MacroValue::String(category))) =
+            (arguments.next(), arguments.next())
+        else {
+            return Err(MacroError::new(
+                span,
+                "macro-argument-type",
+                "`parseAst` expects two String arguments",
+            ));
+        };
+        let node = crate::ast_parse_api::parse_ast_node(&source, &category, span, |diagnostic| {
+            if !self.state.diagnostics.contains(&diagnostic) {
+                self.state.diagnostics.push(diagnostic);
+            }
+        });
+        Ok(node
+            .map(quote_node_to_macro_value)
+            .unwrap_or(MacroValue::Undefined))
     }
 
     fn call_context_method(
@@ -3787,6 +3832,24 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 .clone()
                 .map(|type_node| MacroValue::Node(MacroNode::Type(Box::new(type_node))))
                 .unwrap_or(MacroValue::Undefined)),
+            MacroValue::Node(MacroNode::SourceFile(parsed)) => match name {
+                "statementCount" => Ok(MacroValue::Number(parsed.statements.len() as f64)),
+                "statements" => Ok(MacroValue::Array(
+                    parsed
+                        .statements
+                        .iter()
+                        .cloned()
+                        .map(|statement| {
+                            MacroValue::Node(MacroNode::Statement(Box::new(statement)))
+                        })
+                        .collect(),
+                )),
+                _ => Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    format!("parsed SourceFile does not expose macro field `{name}`"),
+                )),
+            },
             MacroValue::SourceFile(module) => {
                 let source_file = self.world.modules.get(module).ok_or_else(|| {
                     MacroError::new(span, "macro-execution", "unknown SourceFile")
@@ -3984,6 +4047,7 @@ fn hygienize_quote_node(node: QuoteNode, hygiene_id: usize) -> QuoteNode {
     let mut hygienizer = Hygienizer::new(hygiene_id);
     let mut node = node;
     match &mut node {
+        QuoteNode::SourceFile(_) => {}
         QuoteNode::Type(_) => {}
         QuoteNode::Statement(statement) => hygienizer.statement(statement),
         QuoteNode::Expression(expression) => hygienizer.expression(expression),
@@ -4509,6 +4573,7 @@ fn type_name_for_macro_value(value: &MacroValue) -> String {
         MacroValue::String(_) => "String".to_owned(),
         MacroValue::BigInt(_) => "BigInt".to_owned(),
         MacroValue::Array(_) => "Array".to_owned(),
+        MacroValue::Node(MacroNode::SourceFile(_)) => "SourceFile".to_owned(),
         MacroValue::Node(node) => type_name_for_macro_node(node),
         MacroValue::Context => "MacroContext".to_owned(),
         MacroValue::SourceFile(_) => "SourceFile".to_owned(),
@@ -4520,6 +4585,7 @@ fn type_name_for_macro_value(value: &MacroValue) -> String {
 
 fn type_name_for_macro_node(node: &MacroNode) -> String {
     match node {
+        MacroNode::SourceFile(_) => return "SourceFile".to_owned(),
         MacroNode::Expression(expression) => {
             return match &expression.kind {
                 ExpressionKind::NumberLiteral(_) => "Number",
@@ -5745,6 +5811,9 @@ fn substitute_quote_node(
     interpolations: &mut [QuoteInterpolation],
 ) -> MacroResult<MacroNode> {
     let result = match node {
+        QuoteNode::SourceFile(source_file) => {
+            return Ok(MacroNode::SourceFile(source_file));
+        }
         QuoteNode::Type(type_node) => {
             MacroNode::Type(Box::new(substitute_type_node(type_node, interpolations)?))
         }
@@ -5766,6 +5835,18 @@ fn substitute_quote_node(
     };
     ensure_interpolations_consumed(interpolations)?;
     Ok(result)
+}
+
+fn quote_node_to_macro_value(node: QuoteNode) -> MacroValue {
+    match node {
+        QuoteNode::SourceFile(source_file) => MacroValue::Node(MacroNode::SourceFile(source_file)),
+        QuoteNode::Type(type_node) => MacroValue::Node(MacroNode::Type(Box::new(type_node))),
+        QuoteNode::Statement(statement) => MacroValue::Node(MacroNode::Statement(statement)),
+        QuoteNode::Expression(expression) => MacroValue::Node(MacroNode::Expression(expression)),
+        QuoteNode::Pattern(pattern) => MacroValue::Node(MacroNode::Pattern(pattern)),
+        QuoteNode::Identifier(identifier) => MacroValue::Node(MacroNode::Identifier(identifier)),
+        QuoteNode::Annotation(annotation) => MacroValue::Node(MacroNode::Annotation(annotation)),
+    }
 }
 
 fn substitute_statement_list(

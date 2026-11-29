@@ -525,18 +525,16 @@ impl StdDefinition {
         container: impl Into<String>,
         name: impl Into<String>,
         detail: String,
-        path: &[&str],
+        span: Span,
     ) -> Self {
         let container = container.into();
         let name = name.into();
-        let offset = std_definition_offset(&container, &name);
-        let span = Span::new(offset, offset + name.len().max(1));
         Self {
             key: format!(
                 "std-definition:{module}:{container}:{name}:{}",
                 detail.as_str()
             ),
-            uri: std_definition_uri(module, path),
+            uri: crate::stdlib_files::std_definition_uri(module, &[]),
             module: module.to_owned(),
             kind,
             container,
@@ -548,29 +546,20 @@ impl StdDefinition {
 }
 
 pub fn std_definition_uri(module: &str, path: &[&str]) -> String {
-    let mut uri = String::from("tsp-std:///");
-    let module = module.strip_prefix("std/").unwrap_or(module);
-    if !module.is_empty() && module != "std" {
-        uri.push_str(module);
-        uri.push('/');
-    }
-    uri.push_str(&path.join("/"));
-    uri
-}
-
-fn std_definition_offset(container: &str, name: &str) -> usize {
-    format!("{container}.{name}").find(name).unwrap_or(0)
+    crate::stdlib_files::std_definition_uri(module, path)
 }
 
 pub fn std_export_definition(module: &str, export: &tsp_stdlib::StdExport) -> StdDefinition {
-    let file = module.strip_prefix("std/").unwrap_or("std");
+    let span = crate::stdlib_files::file(module)
+        .and_then(|file| file.declaration_span(export.name))
+        .unwrap_or_else(|| Span::empty(0));
     StdDefinition::new(
         module,
         StdDefinitionKind::Export,
         module,
         export.name,
         std_export_detail(module, export),
-        &[file, "exports.d.ts"],
+        span,
     )
 }
 
@@ -579,14 +568,16 @@ pub fn std_enum_member_definition(
     enum_name: &str,
     member: &tsp_stdlib::StdEnumMember,
 ) -> StdDefinition {
-    let file = module.strip_prefix("std/").unwrap_or("std");
+    let span = crate::stdlib_files::file(module)
+        .and_then(|file| file.enum_member_span(enum_name, member.name))
+        .unwrap_or_else(|| Span::empty(0));
     StdDefinition::new(
         module,
         StdDefinitionKind::EnumMember,
         enum_name,
         member.name,
         format!("enum member {enum_name}.{}", member.name),
-        &[file, "enums.d.ts"],
+        span,
     )
 }
 
@@ -594,14 +585,16 @@ pub fn std_contract_member_definition(
     contract: tsp_stdlib::StdTypeContract,
     member: &tsp_stdlib::StdMember,
 ) -> StdDefinition {
-    let file = contract.specifier.strip_prefix("std/").unwrap_or("std");
+    let span = crate::stdlib_files::file(contract.specifier)
+        .and_then(|file| file.member_span(contract.name, member.name))
+        .unwrap_or_else(|| Span::empty(0));
     StdDefinition::new(
         contract.specifier,
         StdDefinitionKind::ContractMember,
         contract.name,
         member.name,
         std_contract_member_detail(contract, *member, member.is_static),
-        &[file, "contracts.d.ts"],
+        span,
     )
 }
 

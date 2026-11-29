@@ -2,6 +2,7 @@
 
 mod annotations;
 pub mod ast;
+mod ast_parse_api;
 pub mod check;
 mod compile_time;
 pub mod diagnostic;
@@ -13,6 +14,7 @@ pub mod project;
 pub mod resolve;
 pub mod span;
 pub mod stdlib;
+pub mod stdlib_sources;
 pub mod target;
 mod validation;
 

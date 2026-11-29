@@ -4007,6 +4007,11 @@ impl ModuleResolver<'_> {
                 }
                 if let Some(node) = &quote.body.node {
                     match node.as_ref() {
+                        QuoteNode::SourceFile(source_file) => {
+                            for statement in &source_file.statements {
+                                self.visit_statement(module, statement, bindings);
+                            }
+                        }
                         QuoteNode::Type(type_node) => {
                             self.visit_type_node(module, type_node, bindings);
                         }

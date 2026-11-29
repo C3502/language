@@ -47,6 +47,8 @@ let missing: undefined
         ("let regexp: RegExp", "RegExp"),
         ("let map: Map<String, Number>", "Map"),
         ("const value = setTimeout(() => 1, 0)", "setTimeout"),
+        ("const value = NaN", "NaN"),
+        ("const value = Infinity", "Infinity"),
     ] {
         let messages = diagnostics(source);
         assert!(
@@ -56,6 +58,21 @@ let missing: undefined
             "expected `{name}` to require an explicit import for:\n{source}\ngot {messages:?}"
         );
     }
+}
+
+#[test]
+fn match_pattern_special_constants_do_not_enter_the_value_namespace() {
+    resolve_ok(
+        r#"
+let value: Number
+const result = match (value) {
+  NaN => 0,
+  Infinity => 1,
+  -Infinity => 2,
+  _ => 3,
+}
+"#,
+    );
 }
 
 #[test]
