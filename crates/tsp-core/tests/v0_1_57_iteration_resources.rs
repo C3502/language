@@ -312,3 +312,43 @@ await using awaitedGenerator = values()
 "#,
     );
 }
+
+#[test]
+fn derives_elements_from_iterator_result_payloads() {
+    resolve_ok(
+        r#"
+import type { Iterator, Iterable } from "std/collections"
+import { IteratorResult } from "std/collections"
+import { Promise } from "std/async"
+
+interface ResultIterator {
+  next(): IteratorResult<Number, String>
+}
+
+interface ResultSource {
+  iterator(): ResultIterator
+}
+
+function read(source: ResultSource): Number {
+  for (const value of source) {
+    return value
+  }
+  return 0
+}
+
+async function readStandard(source: Iterable<Number, String, IteratorResult<Number, String>>): Promise<Number> {
+  for await (const value of source) {
+    return value
+  }
+  return 0
+}
+
+async function readIterator(iterator: Iterator<Number, String, IteratorResult<Number, String>>): Promise<Number> {
+  for await (const value of iterator) {
+    return value
+  }
+  return 0
+}
+"#,
+    );
+}

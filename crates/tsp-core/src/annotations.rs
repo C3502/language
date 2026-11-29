@@ -1323,7 +1323,7 @@ struct AnnotationValidator<'a> {
     environment: &'a TypeEnvironment,
     diagnostics: Vec<Diagnostic>,
     constant_scopes: Vec<ConstantScope<'a>>,
-    evaluating_initializers: Vec<&'a Expression>,
+    evaluating_initializers: Vec<Span>,
     compile_time: Option<crate::compile_time::Context<'a>>,
 }
 
@@ -3077,39 +3077,7 @@ impl<'a> AnnotationValidator<'a> {
         match self.constant_binding(&identifier.name) {
             Some((_, ConstantBinding::Value(value))) => Ok(value.clone()),
             Some((scope_index, &ConstantBinding::Initializer(initializer))) => {
-                if self
-                    .evaluating_initializers
-                    .iter()
-                    .any(|active| std::ptr::eq(*active, initializer))
-                {
-                    return Err(ConstantEvaluationError::new(
-                        span,
-                        format!(
-                            "cyclic annotation constant dependency through `{}`",
-                            identifier.name
-                        ),
-                    ));
-                }
-                if self.evaluating_initializers.len() >= 64 {
-                    return Err(ConstantEvaluationError::new(
-                        span,
-                        "annotation constant initializer recursion limit exceeded",
-                    ));
-                }
-
-                // An initializer can see its declaration scope and its ancestors.
-                let inner_scopes = self.constant_scopes.split_off(scope_index + 1);
-                self.evaluating_initializers.push(initializer);
-                let result = self.evaluate_constant(initializer);
-                self.evaluating_initializers.pop();
-                self.constant_scopes.extend(inner_scopes);
-                if let Ok(value) = &result {
-                    self.constant_scopes[scope_index].insert(
-                        identifier.name.clone(),
-                        ConstantBinding::Value(value.clone()),
-                    );
-                }
-                result
+                self.evaluate_constant_binding(identifier, span, scope_index, initializer)
             }
             _ => Err(ConstantEvaluationError::new(
                 span,
@@ -3120,6 +3088,48 @@ impl<'a> AnnotationValidator<'a> {
                 },
             )),
         }
+    }
+
+    fn evaluate_constant_binding(
+        &mut self,
+        identifier: &Identifier,
+        span: Span,
+        scope_index: usize,
+        initializer: &'a Expression,
+    ) -> Result<ConstantValue, ConstantEvaluationError> {
+        if self.evaluating_initializers.contains(&initializer.span) {
+            return Err(ConstantEvaluationError::new(
+                span,
+                format!(
+                    "cyclic annotation constant dependency through `{}`",
+                    identifier.name
+                ),
+            ));
+        }
+        if self.evaluating_initializers.len() >= 64 {
+            return Err(ConstantEvaluationError::new(
+                span,
+                "annotation constant initializer recursion limit exceeded",
+            ));
+        }
+
+        // An initializer can see its declaration scope and its ancestors.
+        let inner_scopes = if scope_index == 0 {
+            Vec::new()
+        } else {
+            self.constant_scopes.split_off(scope_index + 1)
+        };
+        self.evaluating_initializers.push(initializer.span);
+        let result = self.evaluate_constant(initializer);
+        self.evaluating_initializers.pop();
+        self.constant_scopes.extend(inner_scopes);
+        if let Ok(value) = &result {
+            self.constant_scopes[scope_index].insert(
+                identifier.name.clone(),
+                ConstantBinding::Value(value.clone()),
+            );
+        }
+        result
     }
 
     fn evaluate_constant(
@@ -3222,7 +3232,21 @@ impl<'a> AnnotationValidator<'a> {
             }
             ExpressionKind::Member {
                 object, property, ..
-            } => self.evaluate_constant_member(object, property, expression.span),
+            } => {
+                if let ExpressionKind::Identifier(namespace) = &object.kind {
+                    if let Some(initializer) = self.compile_time.as_ref().and_then(|context| {
+                        context.imported_constant(&namespace.name, &property.name)
+                    }) {
+                        return self.evaluate_constant_binding(
+                            property,
+                            expression.span,
+                            0,
+                            initializer,
+                        );
+                    }
+                }
+                self.evaluate_constant_member(object, property, expression.span)
+            }
             ExpressionKind::Index {
                 object,
                 index,

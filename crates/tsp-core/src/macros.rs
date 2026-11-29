@@ -139,7 +139,14 @@ enum ImportBinding {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltinFunction {
+    CreateAnnotation,
     CreateIdentifier,
+    CreateInterfaceDeclaration,
+    CreateEnumDeclaration,
+    CreateTypeAliasDeclaration,
+    CreateNamespaceDeclaration,
+    CreateImportDeclaration,
+    CreateExportDeclaration,
     CreateClassDeclaration,
     CreateFunctionDeclaration,
     CreateTypeReference,
@@ -157,7 +164,14 @@ enum BuiltinFunction {
 impl BuiltinFunction {
     fn from_name(name: &str) -> Option<Self> {
         Some(match name {
+            "createAnnotation" => Self::CreateAnnotation,
             "createIdentifier" => Self::CreateIdentifier,
+            "createInterfaceDeclaration" => Self::CreateInterfaceDeclaration,
+            "createEnumDeclaration" => Self::CreateEnumDeclaration,
+            "createTypeAliasDeclaration" => Self::CreateTypeAliasDeclaration,
+            "createNamespaceDeclaration" => Self::CreateNamespaceDeclaration,
+            "createImportDeclaration" => Self::CreateImportDeclaration,
+            "createExportDeclaration" => Self::CreateExportDeclaration,
             "createClassDeclaration" => Self::CreateClassDeclaration,
             "createFunctionDeclaration" => Self::CreateFunctionDeclaration,
             "createTypeReference" => Self::CreateTypeReference,
@@ -3397,6 +3411,19 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     identifier_from_value(value, span)?,
                 )))
             }
+            BuiltinFunction::CreateAnnotation => create_annotation_factory(&arguments, span),
+            BuiltinFunction::CreateInterfaceDeclaration => {
+                create_interface_declaration(&arguments, span)
+            }
+            BuiltinFunction::CreateEnumDeclaration => create_enum_declaration(&arguments, span),
+            BuiltinFunction::CreateTypeAliasDeclaration => {
+                create_type_alias_declaration(&arguments, span)
+            }
+            BuiltinFunction::CreateNamespaceDeclaration => {
+                create_namespace_declaration(&arguments, span)
+            }
+            BuiltinFunction::CreateImportDeclaration => create_import_declaration(&arguments, span),
+            BuiltinFunction::CreateExportDeclaration => create_export_declaration(&arguments, span),
             BuiltinFunction::CreateClassDeclaration => create_class_declaration(&arguments, span),
             BuiltinFunction::CreateFunctionDeclaration => {
                 create_function_declaration(&arguments, span)
@@ -4784,6 +4811,309 @@ fn identifier_from_value(value: &MacroValue, span: Span) -> MacroResult<Identifi
             ),
         )),
     }
+}
+
+fn factory_name(arguments: &[MacroValue], span: Span, factory: &str) -> MacroResult<Identifier> {
+    let Some(value) = arguments.first() else {
+        return Err(MacroError::new(
+            span,
+            "macro-execution",
+            format!("`{factory}` requires a name argument"),
+        ));
+    };
+    identifier_from_value(value, span)
+}
+
+fn statement_list(
+    arguments: &[MacroValue],
+    span: Span,
+    factory: &str,
+) -> MacroResult<Vec<Statement>> {
+    match arguments.get(1) {
+        Some(MacroValue::Array(values)) => values
+            .iter()
+            .map(|value| match value {
+                MacroValue::Node(MacroNode::Statement(statement)) => Ok((**statement).clone()),
+                other => Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    format!(
+                        "`{factory}` body arrays cannot contain {}",
+                        other.type_description()
+                    ),
+                )),
+            })
+            .collect(),
+        Some(MacroValue::Undefined) | None => Ok(Vec::new()),
+        Some(other) => Err(MacroError::new(
+            span,
+            "macro-execution",
+            format!(
+                "the second `{factory}` argument must be an array, got {}",
+                other.type_description()
+            ),
+        )),
+    }
+}
+
+fn create_annotation_factory(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let value = arguments.first().ok_or_else(|| {
+        MacroError::new(
+            span,
+            "macro-execution",
+            "`createAnnotation` requires an Annotation node",
+        )
+    })?;
+    let MacroValue::Node(MacroNode::Annotation(annotation)) = value else {
+        return Err(MacroError::new(
+            span,
+            "macro-execution",
+            format!(
+                "`createAnnotation` requires an Annotation, got {}",
+                value.type_description()
+            ),
+        ));
+    };
+    Ok(MacroValue::Node(MacroNode::Annotation(annotation.clone())))
+}
+
+fn create_interface_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let name = factory_name(arguments, span, "createInterfaceDeclaration")?;
+    let members = match arguments.get(1) {
+        Some(MacroValue::Array(values)) => values
+            .iter()
+            .map(|value| match value {
+                MacroValue::Node(MacroNode::InterfaceMember(member)) => Ok(member.clone()),
+                other => Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    format!(
+                        "interface member arrays cannot contain {}",
+                        other.type_description()
+                    ),
+                )),
+            })
+            .collect::<MacroResult<Vec<_>>>()?,
+        Some(MacroValue::Undefined) | None => Vec::new(),
+        Some(other) => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "the second `createInterfaceDeclaration` argument must be an array, got {}",
+                    other.type_description()
+                ),
+            ))
+        }
+    };
+    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
+        Statement {
+            span,
+            kind: StatementKind::Interface(InterfaceDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                type_parameters: Vec::new(),
+                extends: Vec::new(),
+                members,
+                type_computation: None,
+            }),
+        },
+    ))))
+}
+
+fn create_enum_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let name = factory_name(arguments, span, "createEnumDeclaration")?;
+    let members = match arguments.get(1) {
+        Some(MacroValue::Array(values)) => values
+            .iter()
+            .map(|value| match value {
+                MacroValue::Node(MacroNode::Identifier(identifier)) => Ok(EnumMember {
+                    span,
+                    name: identifier.clone(),
+                    type_arguments: Vec::new(),
+                    fields: None,
+                    initializer: None,
+                }),
+                other => Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    format!(
+                        "enum member arrays cannot contain {}",
+                        other.type_description()
+                    ),
+                )),
+            })
+            .collect::<MacroResult<Vec<_>>>()?,
+        Some(MacroValue::Undefined) | None => Vec::new(),
+        Some(other) => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "the second `createEnumDeclaration` argument must be an array, got {}",
+                    other.type_description()
+                ),
+            ))
+        }
+    };
+    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
+        Statement {
+            span,
+            kind: StatementKind::Enum(EnumDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                type_parameters: Vec::new(),
+                members,
+            }),
+        },
+    ))))
+}
+
+fn create_type_alias_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let name = factory_name(arguments, span, "createTypeAliasDeclaration")?;
+    let type_node = arguments
+        .get(1)
+        .cloned()
+        .map(|value| value_to_type_node(value, span))
+        .transpose()?
+        .unwrap_or(TypeNode {
+            span,
+            kind: TypeNodeKind::Named {
+                name: Identifier {
+                    span,
+                    name: "void".to_owned(),
+                },
+                arguments: Vec::new(),
+            },
+        });
+    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
+        Statement {
+            span,
+            kind: StatementKind::TypeAlias(TypeAliasDeclaration {
+                span,
+                annotations: Vec::new(),
+                name,
+                type_parameters: Vec::new(),
+                type_node,
+            }),
+        },
+    ))))
+}
+
+fn create_namespace_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let name = match arguments.first() {
+        Some(MacroValue::Node(MacroNode::Identifier(identifier))) => identifier.clone(),
+        Some(MacroValue::String(value)) => Identifier {
+            span,
+            name: value.clone(),
+        },
+        Some(value) => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "`createNamespaceDeclaration` requires a name, got {}",
+                    value.type_description()
+                ),
+            ))
+        }
+        None => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                "`createNamespaceDeclaration` requires a name",
+            ))
+        }
+    };
+    let body = statement_list(arguments, span, "createNamespaceDeclaration")?;
+    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
+        Statement {
+            span,
+            kind: StatementKind::Namespace(NamespaceDeclaration {
+                span,
+                annotations: Vec::new(),
+                name: EntityName {
+                    span,
+                    segments: vec![name],
+                },
+                body,
+            }),
+        },
+    ))))
+}
+
+fn create_import_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let source = match arguments.first() {
+        Some(MacroValue::String(value)) => StringLiteral {
+            span,
+            value: value.clone(),
+        },
+        Some(value) => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "`createImportDeclaration` requires a source string, got {}",
+                    value.type_description()
+                ),
+            ))
+        }
+        None => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                "`createImportDeclaration` requires a source string",
+            ))
+        }
+    };
+    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
+        Statement {
+            span,
+            kind: StatementKind::Import(ImportDeclaration {
+                span,
+                annotations: Vec::new(),
+                is_type_only: false,
+                default_import: None,
+                namespace_import: None,
+                named_imports: Vec::new(),
+                source,
+            }),
+        },
+    ))))
+}
+
+fn create_export_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let statement = match arguments.first() {
+        Some(MacroValue::Node(MacroNode::Statement(statement))) => (**statement).clone(),
+        Some(value) => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "`createExportDeclaration` requires a declaration statement, got {}",
+                    value.type_description()
+                ),
+            ))
+        }
+        None => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                "`createExportDeclaration` requires a declaration statement",
+            ))
+        }
+    };
+    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
+        Statement {
+            span,
+            kind: StatementKind::Export(ExportDeclaration {
+                span,
+                kind: ExportKind::Declaration(Box::new(statement)),
+            }),
+        },
+    ))))
 }
 
 fn create_class_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {

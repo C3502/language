@@ -21,6 +21,17 @@ fn resolve_ok(source: &str) {
     );
 }
 
+fn assert_code(source: &str, expected: &str) {
+    let diagnostics = resolve_diagnostics(source);
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.phase == CheckPhase::Resolve
+                && diagnostic.diagnostic.code.as_deref() == Some(expected)
+        }),
+        "expected resolve diagnostic code `{expected}` for:\n{source}\ngot {diagnostics:?}"
+    );
+}
+
 const PRELUDE: &str = r#"
 import { Error, SuppressedError } from "std"
 import type { Disposable } from "std"
@@ -89,6 +100,19 @@ async function useThree(): Promise<Number, SuppressedError<Error, Error>> {
 }
 "#,
     ));
+
+    assert_code(
+        &source(
+            r#"
+async function useTwo(): Promise<Number, FirstError> {
+  await using first: Disposable<Promise<void, FirstError>> = open()
+  await using second: Disposable<Promise<void, SecondError>> = open()
+  return 1
+}
+"#,
+        ),
+        "promise-error-mismatch",
+    );
 }
 
 #[test]

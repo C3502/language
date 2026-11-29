@@ -305,6 +305,23 @@ function value<U extends Number>(item: U): U {
 }
 
 #[test]
+fn conditional_groups_reject_inconsistent_generic_constraints() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+function value<T extends Number>(input: T): T {
+  return input
+}
+
+@Platform(PlatformTarget.Windows)
+function value<T extends String>(input: T): T {
+  return input
+}
+"#;
+    let codes = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
+    assert_eq!(codes, ["conditional-implementation-signature-mismatch"]);
+}
+
+#[test]
 fn calls_without_a_matching_implementation_report_a_specific_error() {
     let source = r#"
 @Platform(PlatformTarget.Windows)

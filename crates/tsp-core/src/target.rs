@@ -363,6 +363,7 @@ fn filter_statements(
     unavailable_functions: &mut HashSet<String>,
     removed_spans: &mut Vec<Span>,
 ) -> Vec<Statement> {
+    let mut removed = vec![false; statements.len()];
     let mut groups = Vec::<ConditionalGroup>::new();
     for (index, statement) in statements.iter().enumerate() {
         validate_conditional_annotations(statement, semantics, diagnostics);
@@ -370,12 +371,64 @@ fn filter_statements(
             continue;
         };
         let signature = conditional_signature(function);
-        if let Some(group) = groups
-            .iter_mut()
-            .find(|group| !signature.name.is_empty() && group.signature == signature)
-        {
+        if let Some(group) = groups.iter_mut().find(|group| {
+            !signature.name.is_empty()
+                && group.signature.name == signature.name
+                && group.signature.parameters.len() == signature.parameters.len()
+                && group.signature.type_parameters.len() == signature.type_parameters.len()
+                && group
+                    .signature
+                    .parameters
+                    .iter()
+                    .zip(&signature.parameters)
+                    .all(|(first, second)| {
+                        first.optional == second.optional && first.is_rest == second.is_rest
+                    })
+                && group
+                    .signature
+                    .type_parameters
+                    .iter()
+                    .zip(&signature.type_parameters)
+                    .all(|(first, second)| first == second)
+        }) {
             group.indices.push(index);
         } else {
+            if groups
+                .iter()
+                .any(|group| !signature.name.is_empty() && group.signature.name == signature.name)
+            {
+                let mismatch = format!(
+                    "conditional implementations of `{}` must use the same signature",
+                    qualified_name(namespace_path, &signature.name)
+                );
+                for group in &mut groups {
+                    if group.signature.name != signature.name {
+                        continue;
+                    }
+                    let has_conditional_implementation = group.indices.iter().any(|index| {
+                        function_declaration(&statements[*index]).is_some_and(|function| {
+                            conditional_set(&function.annotations, semantics).explicit
+                        })
+                    });
+                    let other_has_conditional =
+                        conditional_set(&function.annotations, semantics).explicit;
+                    if has_conditional_implementation || other_has_conditional {
+                        diagnostics.push(Diagnostic::error_with_code(
+                            function.span,
+                            "conditional-implementation-signature-mismatch",
+                            mismatch.clone(),
+                        ));
+                        removed[index] = true;
+                        push_statement_mask_spans(statement, &mut *removed_spans);
+                        continue;
+                    }
+                }
+                groups.push(ConditionalGroup {
+                    signature,
+                    indices: vec![index],
+                });
+                continue;
+            }
             groups.push(ConditionalGroup {
                 signature,
                 indices: vec![index],
@@ -383,7 +436,6 @@ fn filter_statements(
         }
     }
 
-    let mut removed = vec![false; statements.len()];
     for group in groups {
         let candidates = group
             .indices

@@ -1,4 +1,4 @@
-use tsp::check;
+use tsp::{check, check_project_sources, project::ProjectSource};
 
 fn messages(source: &str) -> Vec<String> {
     check(source)
@@ -22,6 +22,13 @@ fn assert_error_contains(source: &str, expected: &str) {
         found.iter().any(|message| message.contains(expected)),
         "expected an error containing {expected:?}:\n{source}\n{found:#?}"
     );
+}
+
+fn project_messages(sources: &[ProjectSource]) -> Vec<String> {
+    check_project_sources(sources)
+        .into_iter()
+        .map(|diagnostic| diagnostic.diagnostic.message)
+        .collect()
 }
 
 #[test]
@@ -251,6 +258,49 @@ const value = getValue()
 class Subject {}
 "#,
         "deterministic Number",
+    );
+}
+
+#[test]
+fn evaluates_imported_const_bindings_in_annotation_arguments() {
+    let sources = vec![
+        ProjectSource::new(
+            "constants.tsp",
+            r#"
+const base = 40
+export const answer = base + 2
+export let runtimeValue = 1
+"#,
+        ),
+        ProjectSource::new(
+            "main.tsp",
+            r#"
+import * as Constants from "./constants"
+
+annotation Marker {
+  constructor(public value: 42) {}
+}
+
+@Marker(Constants.answer)
+class Good {}
+
+@Marker(Constants.runtimeValue)
+class Bad {}
+"#,
+        ),
+    ];
+    let found = project_messages(&sources);
+    assert!(
+        found
+            .iter()
+            .any(|message| message.contains("runtime variables")),
+        "expected imported runtime variable diagnostic: {found:#?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|message| message.contains("@Marker(answer)")),
+        "imported `const` should be accepted: {found:#?}"
     );
 }
 

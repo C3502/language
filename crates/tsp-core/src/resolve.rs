@@ -763,6 +763,7 @@ struct Context {
     return_value_required: bool,
     return_type: Option<usize>,
     return_promise_type: Option<usize>,
+    generator_yield: Option<usize>,
     await_allowed: bool,
     this_allowed: bool,
     super_allowed: bool,
@@ -853,6 +854,7 @@ impl Resolver {
                 return_value_required: false,
                 return_type: None,
                 return_promise_type: None,
+                generator_yield: None,
                 await_allowed: true,
                 this_allowed: false,
                 super_allowed: false,
@@ -18176,6 +18178,13 @@ impl Resolver {
         };
         let element = self
             .iteration_source_element(source_type, &mut HashSet::new())
+            .or_else(|| {
+                if is_await {
+                    self.iteration_iterator_element(source_type, &mut HashSet::new())
+                } else {
+                    None
+                }
+            })
             .ok_or(ForOfFailure::NotIterable)?;
         if !is_await && element.semantics != IterationSemantics::Sync {
             return Err(ForOfFailure::Asynchronous);
@@ -18264,13 +18273,21 @@ impl Resolver {
             }
             StaticType::GenericInterface { name, arguments } => {
                 if let Some(protocol) = self.std_iteration_protocol_name(&name) {
-                    return self.std_iteration_element(protocol, &arguments);
+                    return match protocol {
+                        "Iterable" | "Generator" => {
+                            self.std_iteration_element(protocol, &arguments)
+                        }
+                        _ => None,
+                    };
                 }
                 self.interface_iteration_source(&name, &arguments, visited)
             }
             StaticType::Interface(name) => {
                 if let Some(protocol) = self.std_iteration_protocol_name(&name) {
-                    return self.std_iteration_element(protocol, &[]);
+                    return match protocol {
+                        "Iterable" | "Generator" => self.std_iteration_element(protocol, &[]),
+                        _ => None,
+                    };
                 }
                 self.interface_iteration_source(&name, &[], visited)
             }
@@ -18404,11 +18421,26 @@ impl Resolver {
             }
             StaticType::Enum(name) => {
                 let info = self.enums.get(&name)?;
-                (info.standard_name == Some("IteratorResult")).then(|| IterationElement {
-                    element_type: self.intern_type(StaticType::Unknown),
-                    semantics: IterationSemantics::Sync,
-                    error_type: None,
-                })
+                if info.standard_name == Some("IteratorResult") {
+                    let transparent_type = info.transparent_types.first().cloned();
+                    let element_type = transparent_type
+                        .as_ref()
+                        .and_then(|type_node| {
+                            self.static_type_for_annotation_inner(
+                                type_node,
+                                &HashMap::new(),
+                                &mut HashSet::new(),
+                            )
+                        })
+                        .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
+                    Some(IterationElement {
+                        element_type,
+                        semantics: IterationSemantics::Sync,
+                        error_type: None,
+                    })
+                } else {
+                    None
+                }
             }
             _ => None,
         }
@@ -19033,9 +19065,15 @@ impl Resolver {
             self.catch_scopes[index].seen_errors.push(error);
         }
         self.record_promise_errors(promise, true);
-        if let Some(frame) = self.promise_effects.last_mut() {
-            frame.pending_release_errors.clear();
-            frame.pending_release_errors.push(error);
+        let merged = {
+            let pending = self
+                .promise_effects
+                .last_mut()
+                .map(|frame| std::mem::take(&mut frame.pending_release_errors));
+            pending.map(|pending| self.merge_rejection_errors(pending, error))
+        };
+        if let (Some(merged), Some(frame)) = (merged, self.promise_effects.last_mut()) {
+            frame.pending_release_errors = merged;
         }
     }
 
@@ -19704,6 +19742,11 @@ impl Resolver {
             !is_generator && return_type_requires_value(return_type, await_allowed);
         let annotated_return_type =
             return_type.and_then(|type_node| self.static_type_for_annotation(type_node));
+        let generator_yield = if is_generator {
+            annotated_return_type.and_then(|return_type| self.generator_yield_type(return_type))
+        } else {
+            None
+        };
         let mut return_type_id = annotated_return_type;
         let mut return_promise_type = None;
         if await_allowed && !is_generator {
@@ -19728,6 +19771,7 @@ impl Resolver {
             return_value_required,
             return_type: return_type_id,
             return_promise_type,
+            generator_yield,
             await_allowed,
             this_allowed,
             super_allowed: this_allowed,
@@ -19761,7 +19805,7 @@ impl Resolver {
         self.pop_scope();
         self.pop_context();
         if is_generator {
-            self.infer_generator_return_type(body)
+            self.infer_generator_return_type(effect_span, body)
         } else {
             inferred_return
         }
@@ -19901,20 +19945,67 @@ impl Resolver {
         }
     }
 
-    fn infer_generator_return_type(&mut self, body: &[Statement]) -> Option<usize> {
+    fn infer_generator_return_type(&mut self, span: Span, body: &[Statement]) -> Option<usize> {
         let mut values = Vec::new();
         collect_yield_values(body, &mut values);
         let mut yielded = Vec::new();
         for expression in values {
-            if let Some(type_id) = self.static_type_for_expression(expression) {
-                yielded.push(self.widen_literal_type(type_id));
-            }
+            let Some(type_id) = self.static_type_for_expression(expression) else {
+                if self.reported_expression_errors.insert((
+                    span.start,
+                    span.end,
+                    "return-type-inference",
+                )) {
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        span,
+                        "return-type-inference",
+                        "cannot infer a unique generator yield type; add an explicit return type annotation",
+                    ));
+                }
+                return None;
+            };
+            yielded.push(type_id);
         }
-        let element = yielded
-            .first()
-            .copied()
-            .unwrap_or_else(|| self.intern_type(StaticType::Never));
+        let element = if yielded.is_empty() {
+            self.intern_type(StaticType::Never)
+        } else {
+            let Some(common) = self.common_type_for_values(&yielded) else {
+                let displayed = yielded
+                    .iter()
+                    .map(|value| self.display_static_type(*value))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if self.reported_expression_errors.insert((
+                    span.start,
+                    span.end,
+                    "return-type-inference",
+                )) {
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        span,
+                        "return-type-inference",
+                        format!(
+                            "yield values have no unique common type ({displayed}); add an explicit return type annotation"
+                        ),
+                    ));
+                }
+                return None;
+            };
+            common
+        };
         self.standard_generic_interface_type("Generator", [element])
+    }
+
+    fn generator_yield_type(&mut self, return_type: usize) -> Option<usize> {
+        let canonical = stdlib::export_by_name("Generator").map(|export| export.name)?;
+        match self.types.get(return_type).cloned()? {
+            StaticType::GenericInterface { name, arguments } if name == canonical => {
+                arguments.first().copied()
+            }
+            StaticType::GenericClass { name, arguments } if name == canonical => {
+                arguments.first().copied()
+            }
+            _ => None,
+        }
     }
 
     fn check_return_paths(
@@ -20072,6 +20163,7 @@ impl Resolver {
                         return_value_required: false,
                         return_type: None,
                         return_promise_type: None,
+                        generator_yield: None,
                         await_allowed: false,
                         this_allowed: true,
                         super_allowed: true,
@@ -20198,6 +20290,7 @@ impl Resolver {
                         return_value_required: false,
                         return_type: None,
                         return_promise_type: None,
+                        generator_yield: None,
                         await_allowed: false,
                         this_allowed: true,
                         super_allowed: true,
@@ -20306,6 +20399,7 @@ impl Resolver {
             ),
             return_type: return_type_id,
             return_promise_type,
+            generator_yield: None,
             await_allowed: arrow.is_async,
             this_allowed,
             super_allowed: self.context().super_allowed,
@@ -21419,6 +21513,15 @@ impl Resolver {
             ExpressionKind::Yield(yield_expression) => {
                 if let Some(argument) = &yield_expression.argument {
                     self.resolve_expression(argument);
+                    if let Some(expected) = self.context().generator_yield {
+                        self.check_expression_assignable(
+                            Some(expected),
+                            argument,
+                            argument.span,
+                            "yield-type-mismatch",
+                            "yield value",
+                        );
+                    }
                 }
             }
             ExpressionKind::Function(function) => {

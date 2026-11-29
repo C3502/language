@@ -80,6 +80,38 @@ const pending: Promise<Number, NetworkError> = forward()
 }
 
 #[test]
+fn propagates_rejections_from_async_closure_implicit_returns() {
+    assert_ok(&source(
+        r#"
+const forward = async () => request()
+
+const pending: Promise<Number, NetworkError> = forward()
+"#,
+    ));
+
+    assert_ok(&source(
+        r#"
+const forwardBlock = async () => {
+  request()
+}
+
+const pendingBlock: Promise<Number, NetworkError> = forwardBlock()
+"#,
+    ));
+
+    assert_code(
+        &source(
+            r#"
+const lost = async () => request()
+
+const pending: Promise<Number, never> = lost()
+"#,
+        ),
+        "initializer-type-mismatch",
+    );
+}
+
+#[test]
 fn infers_catch_bindings_from_awaited_rejections() {
     assert_ok(&source(
         r#"

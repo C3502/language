@@ -88,6 +88,7 @@ struct TypeParameterShape<T = String> {
 struct SignatureShape<T = String> {
     type_parameters: Vec<TypeParameterShape<T>>,
     parameters: Vec<ParameterShape<T>>,
+    return_type: Option<T>,
 }
 
 fn access_key(access: Option<AccessModifier>) -> u8 {
@@ -353,13 +354,19 @@ fn validate_function_overloads(
             continue;
         }
 
-        let signature = signature_shape(&function.type_parameters, &function.parameters);
+        let mut signature = signature_shape(&function.type_parameters, &function.parameters);
+        if function.type_parameters.is_empty() && !function.is_async {
+            signature.return_type = function
+                .return_type
+                .as_ref()
+                .map(|type_node| signature_type_key(type_node, &HashMap::new(), &mut 0));
+        }
         let is_conditional = has_conditional_implementation_annotation(function, semantics);
         let overloads = signatures.entry(function.name.name.clone()).or_default();
         let duplicate = overloads.iter().any(|(existing, existing_conditional)| {
             existing == &signature && !existing_conditional && !is_conditional
         });
-        if !signature.type_parameters.is_empty() && duplicate {
+        if duplicate {
             diagnostics.push(Diagnostic::error_with_code(
                 function.name.span,
                 "duplicate-overload",
@@ -428,6 +435,7 @@ fn parameter_signature<T>(
                 type_key: parameter.type_node.as_ref().map(&mut key),
             })
             .collect(),
+        return_type: None,
     }
 }
 

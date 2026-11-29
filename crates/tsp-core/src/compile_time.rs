@@ -15,6 +15,10 @@ const RESULT_SIZE_BUDGET: usize = 1_000;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum FunctionKey {
     Local(String),
+    Namespace {
+        namespace: String,
+        property: String,
+    },
     Module {
         path: PathBuf,
         local: String,
@@ -53,6 +57,7 @@ struct ModuleState<'a> {
     imports: LinkedImportEnvironment,
     semantics: crate::annotations::AnnotationSemantics,
     functions: HashMap<String, FunctionDeclaration>,
+    constants: HashMap<String, &'a Expression>,
     enums: HashMap<String, &'a EnumDeclaration>,
 }
 
@@ -93,6 +98,7 @@ impl<'a> Context<'a> {
                     imports,
                     semantics,
                     functions: HashMap::new(),
+                    constants: HashMap::new(),
                     enums: HashMap::new(),
                 };
                 index_statements(&source_file.statements, &mut state);
@@ -109,6 +115,16 @@ impl<'a> Context<'a> {
     pub(crate) fn with_current_module(mut self, path: &std::path::Path) -> Self {
         self.current_path = normalize_project_path(path);
         self
+    }
+
+    pub(crate) fn imported_constant(&self, namespace: &str, name: &str) -> Option<&'a Expression> {
+        let caller = self.modules.get(&self.current_path)?;
+        let import = caller.imports.namespaces.get(namespace)?;
+        if import.type_only {
+            return None;
+        }
+        let module = self.modules.get(&import.module.path)?;
+        module.constants.get(name).copied()
     }
 
     pub(crate) fn compile_time_callee_name(&self, callee: &Expression) -> Option<String> {
@@ -139,7 +155,7 @@ impl<'a> Context<'a> {
                 let import = caller.imports.namespaces.get(&namespace.name)?;
                 let export = import.module.exports.get(&property.name)?;
                 (self.export_callee_kind(export) == Some(CalleeKind::CompileTime))
-                    .then_some(property.name.clone())
+                    .then(|| format!("{}.{}", namespace.name, property.name))
             }
             _ => None,
         }
@@ -163,6 +179,49 @@ impl<'a> Context<'a> {
     ) -> Result<FunctionKey, EvalError> {
         if caller.functions.contains_key(name) {
             return Ok(FunctionKey::Local(name.to_owned()));
+        }
+        if let Some((namespace, property)) = name.split_once('.') {
+            let import = caller.imports.namespaces.get(namespace).ok_or_else(|| {
+                EvalError::new(
+                    Span::empty(0),
+                    format!("cannot resolve compile-time function `{name}`"),
+                )
+            })?;
+            if import.type_only {
+                return Err(EvalError::new(
+                    Span::empty(0),
+                    format!("compile-time function `{name}` was imported as a type-only binding"),
+                ));
+            }
+            let export = import.module.exports.get(property).ok_or_else(|| {
+                EvalError::new(
+                    Span::empty(0),
+                    format!("namespace does not export `{property}`"),
+                )
+            })?;
+            let crate::project::LinkedValue::Function(function) =
+                export.value.as_ref().ok_or_else(|| {
+                    EvalError::new(
+                        Span::empty(0),
+                        format!("namespace member `{property}` is not a function"),
+                    )
+                })?
+            else {
+                return Err(EvalError::new(
+                    Span::empty(0),
+                    format!("namespace member `{property}` is not a function"),
+                ));
+            };
+            if !self.function_is_compile_time(function) {
+                return Err(EvalError::new(
+                    Span::empty(0),
+                    format!("namespace function `{name}` is not marked @Evaluation(CompileTime)"),
+                ));
+            }
+            return Ok(FunctionKey::Namespace {
+                namespace: namespace.to_owned(),
+                property: property.to_owned(),
+            });
         }
         let Some(import) = caller.imports.named.get(name) else {
             return Err(EvalError::new(
@@ -218,6 +277,39 @@ impl<'a> Context<'a> {
                         format!("unknown compile-time function `{name}`"),
                     )
                 }),
+            FunctionKey::Namespace {
+                namespace,
+                property,
+            } => {
+                let import = caller.imports.namespaces.get(namespace).ok_or_else(|| {
+                    EvalError::new(
+                        Span::empty(0),
+                        format!("unknown compile-time namespace `{namespace}`"),
+                    )
+                })?;
+                let module = self.modules.get(&import.module.path).ok_or_else(|| {
+                    EvalError::new(
+                        Span::empty(0),
+                        format!(
+                            "compile-time implementation module `{}` is unavailable",
+                            import.module.path.display()
+                        ),
+                    )
+                })?;
+                module
+                    .functions
+                    .get(property.as_str())
+                    .map(|entry| (entry, module))
+                    .ok_or_else(|| {
+                        EvalError::new(
+                            Span::empty(0),
+                            format!(
+                                "compile-time function `{property}` is not exported by `{}`",
+                                import.module.path.display()
+                            ),
+                        )
+                    })
+            }
             FunctionKey::Module {
                 path,
                 local,
@@ -304,9 +396,17 @@ fn index_statements<'a>(statements: &'a [Statement], state: &mut ModuleState<'a>
             StatementKind::Function(function) => {
                 index_function(function, state);
             }
-            StatementKind::Variable(variable) => {
-                let _ = variable;
+            StatementKind::Variable(variable) if variable.kind == VariableKind::Const => {
+                for declaration in &variable.declarations {
+                    if let (Some(name), Some(initializer)) = (
+                        declaration.pattern.as_identifier(),
+                        &declaration.initializer,
+                    ) {
+                        state.constants.insert(name.name.clone(), initializer);
+                    }
+                }
             }
+            StatementKind::Variable(_) => {}
             StatementKind::Enum(enum_declaration) => {
                 state
                     .enums
@@ -1358,6 +1458,7 @@ fn value_fingerprint(value: &ConstantValue) -> String {
 fn function_key_name(key: &FunctionKey) -> &str {
     match key {
         FunctionKey::Local(name) => name,
+        FunctionKey::Namespace { property, .. } => property,
         FunctionKey::Module { local, .. } => local,
     }
 }

@@ -103,3 +103,17 @@ async function sum(values: Array<Promise<Number>>): Promise<Number> {
 "#,
     );
 }
+
+#[test]
+fn rejects_direct_iterators_without_iterable_contract() {
+    assert_message(
+        r#"
+import type { Iterator } from "std/collections"
+
+function read(iterator: Iterator<Number>): void {
+  for (const value of iterator) {}
+}
+"#,
+        "for...of requires a value implementing Iterable",
+    );
+}

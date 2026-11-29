@@ -155,18 +155,56 @@ method()
 }
 
 #[test]
-fn unannotated_generators_infer_iterator_iterable_and_disposable_identity() {
+fn unannotated_generators_infer_common_yield_type_and_disposable_identity() {
     resolve_ok(
         r#"
 import type { Generator } from "std/collections"
 
 function* values() {
   yield 1
-  yield "two"
+  yield 2
 }
 
 const generated = values()
 const sequence: Generator<Number> = generated
 "#,
+    );
+}
+
+#[test]
+fn unannotated_generators_require_common_yield_type() {
+    assert_code(
+        r#"
+function* values() {
+  yield 1
+  yield "two"
+}
+"#,
+        "return-type-inference",
+    );
+}
+
+#[test]
+fn annotated_generators_check_each_yield_value() {
+    resolve_ok(
+        r#"
+import type { Generator } from "std/collections"
+
+function* values(): Generator<Number> {
+  yield 1
+  yield 2
+}
+"#,
+    );
+    assert_code(
+        r#"
+import type { Generator } from "std/collections"
+
+function* values(): Generator<Number> {
+  yield 1
+  yield "two"
+}
+"#,
+        "yield-type-mismatch",
     );
 }
