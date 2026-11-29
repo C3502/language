@@ -13268,6 +13268,7 @@ impl Resolver {
                 arguments,
                 trailing_closure.is_some(),
                 &HashMap::new(),
+                contextual_return_type,
             );
         }
         if self.namespace_member_expression_type(callee).is_some() {
@@ -16895,6 +16896,7 @@ impl Resolver {
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
         is_new: bool,
+        contextual_return_type: Option<usize>,
     ) {
         if !is_new {
             if let Some((label, contracts)) = self.namespace_member_function_contracts(callee) {
@@ -16905,6 +16907,7 @@ impl Resolver {
                     type_arguments,
                     arguments,
                     trailing_closure,
+                    contextual_return_type,
                 );
                 return;
             }
@@ -23803,6 +23806,7 @@ impl Resolver {
                     arguments,
                     trailing_closure.as_deref(),
                     false,
+                    contextual_return_type,
                 );
                 self.check_implicit_generic_call(
                     callee,
@@ -23956,6 +23960,7 @@ impl Resolver {
                     arguments,
                     trailing_closure.as_deref(),
                     true,
+                    contextual_return_type,
                 );
                 self.check_implicit_generic_call(
                     callee,
