@@ -15,3 +15,6 @@ path = "src/lib.rs"
 
 [dependencies]
 unicode-ident = "1.0"
+
+[lints]
+workspace = true

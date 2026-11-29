@@ -380,6 +380,7 @@ describe('tsp language server', () => {
         rootUri: null,
         capabilities: {},
         workspaceFolders: null,
+        initializationOptions: { platform: 'macos' },
       }),
       notification('initialized', {}),
       notification('textDocument/didOpen', {
@@ -437,8 +438,8 @@ describe('tsp language server', () => {
       tokenAtOffset(text.indexOf('Array', text.indexOf('Array') + 1)),
     ).toMatchObject({ tokenType: 'class' })
     expect(
-      tokenAtOffset(text.indexOf('@Platform') + 1),
-    ).toMatchObject({ tokenType: 'macro' })
+      tokenAt('Platform(PlatformTarget.MacOS)'),
+    ).toMatchObject({ tokenType: 'macro', length: 'Platform'.length })
   }, 15_000)
 
   it('serves diagnostics and queries over stdio', async () => {

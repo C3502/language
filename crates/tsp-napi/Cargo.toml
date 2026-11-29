@@ -21,3 +21,6 @@ tsp-lsp = { path = "../tsp-lsp" }
 
 [build-dependencies]
 napi-build = "2.7.0"
+
+[lints]
+workspace = true
