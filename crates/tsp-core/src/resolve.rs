@@ -608,11 +608,45 @@ struct ClassContext {
 }
 
 #[derive(Debug, Clone)]
-struct KnownReceiver {
+struct KnownReceiverMember {
     class_name: String,
     class_arguments: Vec<usize>,
     is_static: bool,
     instance_class: Option<String>,
+    type_id: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+struct KnownReceiver {
+    members: Vec<KnownReceiverMember>,
+    is_intersection: bool,
+}
+
+impl KnownReceiver {
+    fn named(member: KnownReceiverMember) -> Self {
+        Self {
+            members: vec![member],
+            is_intersection: false,
+        }
+    }
+
+    fn intersection(members: Vec<KnownReceiverMember>) -> Option<Self> {
+        (!members.is_empty()).then_some(Self {
+            members,
+            is_intersection: true,
+        })
+    }
+
+    fn single(&self) -> Option<&KnownReceiverMember> {
+        (!self.is_intersection && self.members.len() == 1).then(|| &self.members[0])
+    }
+
+    fn display_name(&self) -> String {
+        self.single().map_or_else(
+            || "intersection".to_owned(),
+            |member| member.class_name.clone(),
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -635,6 +669,20 @@ struct CallableContract {
     optional: bool,
     is_async: bool,
     is_construct: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CallableContractInstance {
+    contract: CallableContract,
+    substitutions: HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone)]
+struct ReceiverMemberView {
+    owner: String,
+    is_static: bool,
+    contract: ClassMemberContract,
+    substitutions: HashMap<String, usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -5782,29 +5830,6 @@ impl Resolver {
         }
     }
 
-    fn is_readonly_field(&self, class_name: &str, field: &str, is_static: bool) -> bool {
-        let mut pending = vec![class_name];
-        let mut visited = HashSet::new();
-        while let Some(class_name) = pending.pop() {
-            if !visited.insert(class_name) {
-                continue;
-            }
-            let Some(info) = self.classes.get(class_name) else {
-                continue;
-            };
-            let readonly = if is_static {
-                &info.static_readonly_fields
-            } else {
-                &info.readonly_fields
-            };
-            if readonly.contains(field) {
-                return true;
-            }
-            pending.extend(info.bases.iter().map(String::as_str));
-        }
-        false
-    }
-
     fn find_member(
         &self,
         class_name: &str,
@@ -6134,24 +6159,26 @@ impl Resolver {
             ExpressionKind::Identifier(identifier) => {
                 let binding = self.lookup(&identifier.name)?;
                 if binding.kind == BindingKind::Class {
-                    Some(KnownReceiver {
+                    Some(KnownReceiver::named(KnownReceiverMember {
                         class_name: identifier.name.clone(),
                         class_arguments: Vec::new(),
                         is_static: true,
                         instance_class: None,
-                    })
+                        type_id: None,
+                    }))
                 } else {
                     self.receiver_from_static_type(binding.type_id?)
                 }
             }
             ExpressionKind::This | ExpressionKind::Super => {
                 let context = self.class_context()?;
-                Some(KnownReceiver {
+                Some(KnownReceiver::named(KnownReceiverMember {
                     class_name: context.name.clone(),
                     class_arguments: Vec::new(),
                     is_static: context.is_static,
                     instance_class: (!context.is_static).then(|| context.name.clone()),
-                })
+                    type_id: None,
+                }))
             }
             ExpressionKind::New { callee, .. } | ExpressionKind::Call { callee, .. } => {
                 let identifier = direct_identifier(callee)?;
@@ -6163,12 +6190,13 @@ impl Resolver {
                 self.static_type_for_expression(expression)
                     .and_then(|type_id| self.receiver_from_static_type(type_id))
                     .or_else(|| {
-                        Some(KnownReceiver {
+                        Some(KnownReceiver::named(KnownReceiverMember {
                             class_name: identifier.name.clone(),
                             class_arguments: Vec::new(),
                             is_static: false,
                             instance_class: Some(identifier.name.clone()),
-                        })
+                            type_id: None,
+                        }))
                     })
             }
             ExpressionKind::Parenthesized(inner) => self.known_receiver(inner),
@@ -6189,25 +6217,32 @@ impl Resolver {
             });
         }
         match self.types.get(type_id)? {
-            StaticType::Function { signatures } => Some(KnownReceiver {
-                class_name: signatures.first()?.constructor_owner.clone()?,
-                class_arguments: Vec::new(),
-                is_static: true,
-                instance_class: None,
-            }),
-            StaticType::Class(name) => Some(KnownReceiver {
+            StaticType::Function { signatures } => {
+                Some(KnownReceiver::named(KnownReceiverMember {
+                    class_name: signatures.first()?.constructor_owner.clone()?,
+                    class_arguments: Vec::new(),
+                    is_static: true,
+                    instance_class: None,
+                    type_id: Some(type_id),
+                }))
+            }
+            StaticType::Class(name) => Some(KnownReceiver::named(KnownReceiverMember {
                 class_name: name.clone(),
                 class_arguments: Vec::new(),
                 is_static: false,
                 instance_class: Some(name.clone()),
-            }),
-            StaticType::GenericClass { name, arguments } => Some(KnownReceiver {
-                class_name: name.clone(),
-                class_arguments: arguments.clone(),
-                is_static: false,
-                instance_class: Some(name.clone()),
-            }),
-            StaticType::Interface(name) => Some(KnownReceiver {
+                type_id: Some(type_id),
+            })),
+            StaticType::GenericClass { name, arguments } => {
+                Some(KnownReceiver::named(KnownReceiverMember {
+                    class_name: name.clone(),
+                    class_arguments: arguments.clone(),
+                    is_static: false,
+                    instance_class: Some(name.clone()),
+                    type_id: Some(type_id),
+                }))
+            }
+            StaticType::Interface(name) => Some(KnownReceiver::named(KnownReceiverMember {
                 class_name: name.clone(),
                 class_arguments: Vec::new(),
                 is_static: self
@@ -6215,17 +6250,506 @@ impl Resolver {
                     .get(name)
                     .is_some_and(|contract| !contract.construct_signatures.is_empty()),
                 instance_class: None,
-            }),
-            StaticType::GenericInterface { name, arguments } => Some(KnownReceiver {
-                class_name: name.clone(),
-                class_arguments: arguments.clone(),
-                is_static: self
-                    .interfaces
-                    .get(name)
-                    .is_some_and(|contract| !contract.construct_signatures.is_empty()),
-                instance_class: None,
-            }),
+                type_id: Some(type_id),
+            })),
+            StaticType::GenericInterface { name, arguments } => {
+                Some(KnownReceiver::named(KnownReceiverMember {
+                    class_name: name.clone(),
+                    class_arguments: arguments.clone(),
+                    is_static: self
+                        .interfaces
+                        .get(name)
+                        .is_some_and(|contract| !contract.construct_signatures.is_empty()),
+                    instance_class: None,
+                    type_id: Some(type_id),
+                }))
+            }
+            StaticType::Intersection(members) => KnownReceiver::intersection(
+                members
+                    .iter()
+                    .filter_map(|member| self.receiver_from_static_type(*member))
+                    .flat_map(|receiver| receiver.members)
+                    .collect(),
+            ),
             _ => None,
+        }
+    }
+
+    fn receiver_member_views(
+        &mut self,
+        receiver: &KnownReceiver,
+        member: &str,
+    ) -> Vec<ReceiverMemberView> {
+        let mut views = Vec::new();
+        for named in &receiver.members {
+            if let Some(type_id) = named.type_id {
+                views.extend(self.member_views_for_static_type(
+                    type_id,
+                    member,
+                    named.is_static,
+                    &mut HashSet::new(),
+                ));
+                continue;
+            }
+            let Some((owner, is_static, _)) = self
+                .find_member_with_position(&named.class_name, member, named.is_static)
+                .or_else(|| {
+                    self.find_member_with_position(&named.class_name, member, !named.is_static)
+                })
+            else {
+                continue;
+            };
+            let Some(contract) = self.class_member_contract_in_position(
+                &named.class_name,
+                member,
+                is_static,
+                &mut HashSet::new(),
+            ) else {
+                continue;
+            };
+            views.push(ReceiverMemberView {
+                owner,
+                is_static,
+                contract,
+                substitutions: self
+                    .class_type_substitutions(&named.class_name, &named.class_arguments),
+            });
+        }
+        views
+    }
+
+    fn member_views_for_static_type(
+        &mut self,
+        type_id: usize,
+        member: &str,
+        is_static: bool,
+        visited: &mut HashSet<String>,
+    ) -> Vec<ReceiverMemberView> {
+        let Some(static_type) = self.types.get(type_id).cloned() else {
+            return Vec::new();
+        };
+        let visit_key = format!(
+            "{}:{}:{is_static}",
+            self.static_type_key(&static_type),
+            member
+        );
+        if !visited.insert(visit_key) {
+            return Vec::new();
+        }
+        match static_type {
+            StaticType::Intersection(members) => members
+                .into_iter()
+                .flat_map(|member_type| {
+                    self.member_views_for_static_type(member_type, member, is_static, visited)
+                })
+                .collect(),
+            StaticType::Interface(name) => {
+                self.interface_member_views(&name, &[], member, is_static, visited)
+            }
+            StaticType::GenericInterface { name, arguments } => {
+                self.interface_member_views(&name, &arguments, member, is_static, visited)
+            }
+            StaticType::Class(name) => {
+                self.class_member_views(&name, &[], member, is_static, visited)
+            }
+            StaticType::GenericClass { name, arguments } => {
+                self.class_member_views(&name, &arguments, member, is_static, visited)
+            }
+            StaticType::Function { signatures } if is_static => {
+                let Some(owner) = signatures
+                    .first()
+                    .and_then(|signature| signature.constructor_owner.clone())
+                else {
+                    return Vec::new();
+                };
+                self.class_member_views(&owner, &[], member, true, visited)
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn interface_member_views(
+        &mut self,
+        name: &str,
+        arguments: &[usize],
+        member: &str,
+        is_static: bool,
+        visited: &mut HashSet<String>,
+    ) -> Vec<ReceiverMemberView> {
+        let Some(contract) = self.interfaces.get(name).cloned() else {
+            return Vec::new();
+        };
+        let substitutions = contract
+            .type_parameters
+            .iter()
+            .zip(arguments)
+            .map(|(parameter, argument)| (parameter.name.name.clone(), *argument))
+            .collect::<HashMap<_, _>>();
+        let properties = if is_static {
+            &contract.static_properties
+        } else {
+            &contract.properties
+        };
+        if let Some(property) = properties.get(member) {
+            return vec![ReceiverMemberView {
+                owner: name.to_owned(),
+                is_static,
+                contract: ClassMemberContract::Property(Box::new(property.clone())),
+                substitutions,
+            }];
+        }
+        let methods = if is_static {
+            &contract.static_methods
+        } else {
+            &contract.methods
+        };
+        if let Some(methods) = methods.get(member) {
+            return vec![ReceiverMemberView {
+                owner: name.to_owned(),
+                is_static,
+                contract: ClassMemberContract::Method(methods.clone()),
+                substitutions,
+            }];
+        }
+
+        let mut views = Vec::new();
+        for base in &contract.base_types {
+            let Some(base_id) =
+                self.static_type_for_annotation_inner(base, &substitutions, &mut HashSet::new())
+            else {
+                continue;
+            };
+            views.extend(self.member_views_for_static_type(base_id, member, is_static, visited));
+        }
+        views
+    }
+
+    fn class_member_views(
+        &mut self,
+        name: &str,
+        arguments: &[usize],
+        member: &str,
+        is_static: bool,
+        visited: &mut HashSet<String>,
+    ) -> Vec<ReceiverMemberView> {
+        let Some(info) = self.classes.get(name).cloned() else {
+            return Vec::new();
+        };
+        let substitutions = self.class_type_substitutions(name, arguments);
+        let (properties, methods) = if is_static {
+            (&info.static_properties, &info.static_methods)
+        } else {
+            (&info.instance_properties, &info.instance_methods)
+        };
+        if let Some(property) = properties.get(member) {
+            return vec![ReceiverMemberView {
+                owner: name.to_owned(),
+                is_static,
+                contract: ClassMemberContract::Property(Box::new(property.clone())),
+                substitutions,
+            }];
+        }
+        if let Some(methods) = methods.get(member) {
+            return vec![ReceiverMemberView {
+                owner: name.to_owned(),
+                is_static,
+                contract: ClassMemberContract::Method(methods.clone()),
+                substitutions,
+            }];
+        }
+
+        let mut views = Vec::new();
+        for base in &info.base_types {
+            let Some(base_id) =
+                self.static_type_for_annotation_inner(base, &substitutions, &mut HashSet::new())
+            else {
+                continue;
+            };
+            views.extend(self.member_views_for_static_type(base_id, member, is_static, visited));
+        }
+        views
+    }
+
+    fn resolved_property_view_type(&mut self, view: &ReceiverMemberView) -> Option<usize> {
+        let ClassMemberContract::Property(property) = &view.contract else {
+            return None;
+        };
+        property
+            .type_node
+            .as_ref()
+            .and_then(|type_node| {
+                self.static_type_for_annotation_inner(
+                    type_node,
+                    &view.substitutions,
+                    &mut HashSet::new(),
+                )
+            })
+            .or_else(|| {
+                property
+                    .initializer
+                    .as_ref()
+                    .and_then(|initializer| self.static_type_for_expression(initializer))
+            })
+    }
+
+    fn receiver_property_type(&mut self, receiver: &KnownReceiver, member: &str) -> Option<usize> {
+        let views = self
+            .receiver_member_views(receiver, member)
+            .into_iter()
+            .filter(|view| matches!(&view.contract, ClassMemberContract::Property(_)))
+            .collect::<Vec<_>>();
+        if views.is_empty() {
+            return None;
+        }
+        let mut types = Vec::new();
+        for view in &views {
+            types.push(self.resolved_property_view_type(view)?);
+        }
+        let mut property_type = if types.len() == 1 {
+            types[0]
+        } else {
+            self.intern_intersection(types)
+        };
+        if views.iter().all(|view| {
+            matches!(
+                &view.contract,
+                ClassMemberContract::Property(property) if property.optional
+            )
+        }) {
+            let undefined = self.intern_type(StaticType::Undefined);
+            property_type = self.intern_union([property_type, undefined]);
+        }
+        Some(property_type)
+    }
+
+    fn collect_static_type_property_names(
+        &self,
+        type_id: usize,
+        names: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) {
+        match self.types.get(type_id) {
+            Some(StaticType::Intersection(members)) => {
+                for member in members {
+                    self.collect_static_type_property_names(*member, names, visited);
+                }
+            }
+            Some(StaticType::Interface(name)) => {
+                self.collect_interface_property_names(name, names, visited);
+            }
+            Some(StaticType::GenericInterface { name, .. }) => {
+                self.collect_interface_property_names(name, names, visited);
+            }
+            Some(StaticType::Class(name)) => {
+                self.collect_class_property_names(name, names, visited);
+            }
+            Some(StaticType::GenericClass { name, .. }) => {
+                self.collect_class_property_names(name, names, visited);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_interface_property_names(
+        &self,
+        name: &str,
+        names: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) {
+        if !visited.insert(format!("interface:{name}")) {
+            return;
+        }
+        let Some(contract) = self.interfaces.get(name) else {
+            return;
+        };
+        names.extend(contract.properties.keys().cloned());
+        for base in &contract.base_types {
+            let Some(base_name) = self.canonical_type_node_name(base) else {
+                continue;
+            };
+            self.collect_interface_property_names(&base_name, names, visited);
+        }
+    }
+
+    fn collect_class_property_names(
+        &self,
+        name: &str,
+        names: &mut HashSet<String>,
+        visited: &mut HashSet<String>,
+    ) {
+        if !visited.insert(format!("class:{name}")) {
+            return;
+        }
+        let Some(info) = self.classes.get(name) else {
+            return;
+        };
+        names.extend(info.instance_properties.keys().cloned());
+        for base in &info.bases {
+            self.collect_class_property_names(base, names, visited);
+        }
+    }
+
+    fn report_intersection_member_conflicts(&mut self, type_id: usize, span: Span) {
+        if !matches!(self.types.get(type_id), Some(StaticType::Intersection(_))) {
+            return;
+        }
+        let report_key = (span.start, span.end, "intersection-member-conflict");
+        if self.reported_expression_errors.contains(&report_key) {
+            return;
+        }
+        let Some(receiver) = self.receiver_from_static_type(type_id) else {
+            return;
+        };
+        let mut names = HashSet::new();
+        self.collect_static_type_property_names(type_id, &mut names, &mut HashSet::new());
+        for name in names {
+            let views = self
+                .receiver_member_views(&receiver, &name)
+                .into_iter()
+                .filter(|view| matches!(&view.contract, ClassMemberContract::Property(_)))
+                .collect::<Vec<_>>();
+            if views.len() < 2
+                || views.iter().all(|view| {
+                    matches!(
+                        &view.contract,
+                        ClassMemberContract::Property(property) if property.readonly
+                    )
+                })
+            {
+                continue;
+            }
+            let mut resolved = Vec::new();
+            let mut unresolved = false;
+            for view in &views {
+                match self.resolved_property_view_type(view) {
+                    Some(type_id) => resolved.push((view, type_id)),
+                    None => unresolved = true,
+                }
+            }
+            if unresolved {
+                continue;
+            }
+            for left_index in 0..resolved.len() {
+                for right_index in (left_index + 1)..resolved.len() {
+                    let (left_view, left_type) = resolved[left_index];
+                    let (right_view, right_type) = resolved[right_index];
+                    if self.static_types_compatible(left_type, right_type)
+                        && self.static_types_compatible(right_type, left_type)
+                    {
+                        continue;
+                    }
+                    if !self.reported_expression_errors.insert(report_key) {
+                        return;
+                    }
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        span,
+                        "intersection-member-conflict",
+                        format!(
+                            "mutable property `{name}` must have equivalent types across intersection members (`{}.{name}` is `{}`, `{}.{name}` is `{}`)",
+                            left_view.owner,
+                            self.display_static_type(left_type),
+                            right_view.owner,
+                            self.display_static_type(right_type)
+                        ),
+                    ));
+                    return;
+                }
+            }
+        }
+    }
+
+    fn receiver_method_contract_groups(
+        &mut self,
+        receiver: &KnownReceiver,
+        member: &str,
+    ) -> Vec<Vec<CallableContractInstance>> {
+        let mut groups = Vec::new();
+        for named in &receiver.members {
+            let views = if let Some(type_id) = named.type_id {
+                self.member_views_for_static_type(
+                    type_id,
+                    member,
+                    named.is_static,
+                    &mut HashSet::new(),
+                )
+            } else {
+                self.receiver_member_views(&KnownReceiver::named(named.clone()), member)
+            };
+            let mut group = Vec::new();
+            for view in views {
+                let ClassMemberContract::Method(methods) = view.contract else {
+                    continue;
+                };
+                for contract in methods {
+                    group.push(CallableContractInstance {
+                        contract,
+                        substitutions: view.substitutions.clone(),
+                    });
+                }
+            }
+            if !group.is_empty() {
+                groups.push(group);
+            }
+        }
+        groups
+    }
+
+    fn receiver_method_contracts(
+        &mut self,
+        receiver: &KnownReceiver,
+        member: &str,
+    ) -> Vec<CallableContractInstance> {
+        self.receiver_method_contract_groups(receiver, member)
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    fn receiver_method_static_type(
+        &mut self,
+        receiver: &KnownReceiver,
+        member: &str,
+    ) -> Option<usize> {
+        let contracts = self.receiver_method_contracts(receiver, member);
+        if contracts.is_empty() {
+            return None;
+        }
+        let signatures = contracts
+            .into_iter()
+            .map(|instance| {
+                self.static_function_signature_for_contract_with_substitutions(
+                    &instance.contract,
+                    &instance.substitutions,
+                )
+            })
+            .collect();
+        Some(self.intern_type(StaticType::Function { signatures }))
+    }
+
+    fn receiver_method_call_return(
+        &mut self,
+        receiver: &KnownReceiver,
+        member: &str,
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        trailing_closure: bool,
+    ) -> Option<usize> {
+        let groups = self.receiver_method_contract_groups(receiver, member);
+        let mut returns = Vec::new();
+        for group in groups {
+            if let Some(return_type) = self.generic_call_return_instances(
+                &group,
+                type_arguments,
+                arguments,
+                trailing_closure,
+            ) {
+                returns.push(return_type);
+            }
+        }
+        match returns.as_slice() {
+            [] => None,
+            [only] => Some(*only),
+            _ => Some(self.intern_intersection(returns)),
         }
     }
 
@@ -6253,90 +6777,104 @@ impl Resolver {
             }
             return;
         }
-        let resolved = self.known_receiver(object).and_then(|receiver| {
-            self.find_member(&receiver.class_name, member, receiver.is_static)
-                .map(|entry| (receiver, entry))
-        });
-        let Some((receiver, (owner, member_is_static, access))) = resolved else {
+        let Some(receiver) = self.known_receiver(object) else {
             if let ExpressionKind::As { expression, .. } = &object.kind {
                 self.check_member_access(expression, member, span);
             }
             return;
         };
-
-        if receiver.is_static && !member_is_static {
-            self.diagnostics.push(Diagnostic::error_with_code(
-                span,
-                "instance-member-on-class",
-                format!(
-                    "instance member `{}` cannot be accessed on the class constructor `{}`",
-                    display_member_name(&owner, member),
-                    receiver.class_name
-                ),
-            ));
-            return;
-        }
-        if !receiver.is_static && member_is_static {
-            self.diagnostics.push(Diagnostic::error_with_code(
-                span,
-                "static-member-on-instance",
-                format!(
-                    "static member `{}` must be accessed on the class constructor `{}`",
-                    display_member_name(&owner, member),
-                    receiver.class_name
-                ),
-            ));
-            return;
-        }
-
-        let current = self.class_context().map(|context| context.name.clone());
-        match access {
-            MemberAccess::Public => {}
-            MemberAccess::Private => {
-                if current.as_deref() != Some(owner.as_str()) {
-                    self.diagnostics.push(Diagnostic::error_with_code(
-                        span,
-                        "private-member-access",
-                        format!(
-                            "private member `{}` is only accessible inside class `{owner}`",
-                            display_member_name(&owner, member)
-                        ),
-                    ));
-                }
+        let mut resolved = Vec::new();
+        for receiver_member in &receiver.members {
+            if let Some(entry) = self.find_member(
+                &receiver_member.class_name,
+                member,
+                receiver_member.is_static,
+            ) {
+                resolved.push((receiver_member.clone(), entry));
             }
-            MemberAccess::Protected => {
-                let Some(current) = current else {
-                    self.diagnostics.push(Diagnostic::error_with_code(
-                        span,
-                        "protected-member-access",
-                        format!(
-                            "protected member `{}` is only accessible inside class `{owner}` or its subclasses",
-                            display_member_name(&owner, member)
-                        ),
-                    ));
-                    return;
-                };
-                if !self.class_derives_from(&current, &owner) {
-                    self.diagnostics.push(Diagnostic::error_with_code(
-                        span,
-                        "protected-member-access",
-                        format!(
-                            "protected member `{}` is only accessible inside class `{owner}` or its subclasses",
-                            display_member_name(&owner, member)
-                        ),
-                    ));
-                    return;
+        }
+        if resolved.is_empty() {
+            if let ExpressionKind::As { expression, .. } = &object.kind {
+                self.check_member_access(expression, member, span);
+            }
+            return;
+        }
+
+        for (receiver_member, (owner, member_is_static, access)) in resolved {
+            if receiver_member.is_static && !member_is_static {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "instance-member-on-class",
+                    format!(
+                        "instance member `{}` cannot be accessed on the class constructor `{}`",
+                        display_member_name(&owner, member),
+                        receiver_member.class_name
+                    ),
+                ));
+                continue;
+            }
+            if !receiver_member.is_static && member_is_static {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "static-member-on-instance",
+                    format!(
+                        "static member `{}` must be accessed on the class constructor `{}`",
+                        display_member_name(&owner, member),
+                        receiver_member.class_name
+                    ),
+                ));
+                continue;
+            }
+
+            let current = self.class_context().map(|context| context.name.clone());
+            match access {
+                MemberAccess::Public => {}
+                MemberAccess::Private => {
+                    if current.as_deref() != Some(owner.as_str()) {
+                        self.diagnostics.push(Diagnostic::error_with_code(
+                            span,
+                            "private-member-access",
+                            format!(
+                                "private member `{}` is only accessible inside class `{owner}`",
+                                display_member_name(&owner, member)
+                            ),
+                        ));
+                    }
                 }
-                if let Some(instance_class) = &receiver.instance_class {
-                    if !self.class_derives_from(instance_class, &current) {
+                MemberAccess::Protected => {
+                    let Some(current) = current else {
                         self.diagnostics.push(Diagnostic::error_with_code(
                             span,
                             "protected-member-access",
                             format!(
-                                "protected member `{}` cannot be accessed through an instance of `{instance_class}` inside class `{current}`",
+                                "protected member `{}` is only accessible inside class `{owner}` or its subclasses",
                                 display_member_name(&owner, member)
                             ),
                         ));
+                        continue;
+                    };
+                    if !self.class_derives_from(&current, &owner) {
+                        self.diagnostics.push(Diagnostic::error_with_code(
+                            span,
+                            "protected-member-access",
+                            format!(
+                                "protected member `{}` is only accessible inside class `{owner}` or its subclasses",
+                                display_member_name(&owner, member)
+                            ),
+                        ));
+                        continue;
+                    }
+                    if let Some(instance_class) = &receiver_member.instance_class {
+                        if !self.class_derives_from(instance_class, &current) {
+                            self.diagnostics.push(Diagnostic::error_with_code(
+                                span,
+                                "protected-member-access",
+                                format!(
+                                    "protected member `{}` cannot be accessed through an instance of `{instance_class}` inside class `{current}`",
+                                    display_member_name(&owner, member)
+                                ),
+                            ));
+                        }
                     }
                 }
             }
@@ -7353,9 +7891,6 @@ impl Resolver {
         ) else {
             return false;
         };
-        if self.interface_property_conflicts(&left, &right) {
-            return true;
-        }
         let primitive = |static_type: &StaticType| {
             matches!(
                 static_type,
@@ -7385,53 +7920,6 @@ impl Resolver {
             }
             _ => false,
         }
-    }
-
-    fn interface_property_conflicts(&mut self, left: &StaticType, right: &StaticType) -> bool {
-        let Some((left_contract, left_substitutions)) = self.interface_contract_instance(left)
-        else {
-            return false;
-        };
-        let Some((right_contract, right_substitutions)) = self.interface_contract_instance(right)
-        else {
-            return false;
-        };
-        for (member, left_property) in &left_contract.properties {
-            let Some(right_property) = right_contract.properties.get(member) else {
-                continue;
-            };
-            let (Some(left_type), Some(right_type)) = (
-                left_property.type_node.as_ref(),
-                right_property.type_node.as_ref(),
-            ) else {
-                continue;
-            };
-            let Some(left_type) = self.static_type_for_annotation_inner(
-                left_type,
-                &left_substitutions,
-                &mut HashSet::new(),
-            ) else {
-                continue;
-            };
-            let Some(right_type) = self.static_type_for_annotation_inner(
-                right_type,
-                &right_substitutions,
-                &mut HashSet::new(),
-            ) else {
-                continue;
-            };
-            let left_accepts_right = self.static_types_compatible(left_type, right_type);
-            let right_accepts_left = self.static_types_compatible(right_type, left_type);
-            let conflict = if left_property.readonly && right_property.readonly {
-                !left_accepts_right && !right_accepts_left
-            } else {
-                !left_accepts_right || !right_accepts_left
-            };
-            if conflict {
-                return true;
-            }
-        }
-        false
     }
 
     fn interface_contract_instance(
@@ -7504,6 +7992,72 @@ impl Resolver {
             trailing_closure,
             &base_substitutions,
         )
+    }
+
+    fn direct_call_contract_groups(
+        &self,
+        type_id: usize,
+        is_new: bool,
+    ) -> Vec<Vec<CallableContractInstance>> {
+        let Some(static_type) = self.types.get(type_id).cloned() else {
+            return Vec::new();
+        };
+        match static_type {
+            StaticType::Interface(_) | StaticType::GenericInterface { .. } => {
+                let Some((contract, substitutions)) =
+                    self.interface_contract_instance(&static_type)
+                else {
+                    return Vec::new();
+                };
+                let contracts = if is_new || contract.call_signatures.is_empty() {
+                    &contract.construct_signatures
+                } else {
+                    &contract.call_signatures
+                };
+                if contracts.is_empty() {
+                    return Vec::new();
+                }
+                vec![contracts
+                    .iter()
+                    .cloned()
+                    .map(|contract| CallableContractInstance {
+                        contract,
+                        substitutions: substitutions.clone(),
+                    })
+                    .collect()]
+            }
+            StaticType::Intersection(members) => members
+                .into_iter()
+                .flat_map(|member| self.direct_call_contract_groups(member, is_new))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn intersection_call_return_type(
+        &mut self,
+        type_id: usize,
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        trailing_closure: bool,
+    ) -> Option<usize> {
+        let groups = self.direct_call_contract_groups(type_id, false);
+        let mut returns = Vec::new();
+        for group in groups {
+            if let Some(return_type) = self.generic_call_return_instances(
+                &group,
+                type_arguments,
+                arguments,
+                trailing_closure,
+            ) {
+                returns.push(return_type);
+            }
+        }
+        match returns.as_slice() {
+            [] => None,
+            [only] => Some(*only),
+            _ => Some(self.intern_intersection(returns)),
+        }
     }
 
     fn interface_construct_signatures(
@@ -8407,7 +8961,9 @@ impl Resolver {
                 while members.len() < 2 {
                     members.push(self.intern_type(StaticType::Unknown));
                 }
-                return Some(self.intern_intersection(members));
+                let type_id = self.intern_intersection(members);
+                self.report_intersection_member_conflicts(type_id, type_node.span);
+                return Some(type_id);
             }
             if let Some(transparent) = self.transparent_interfaces.get(&name.name).cloned() {
                 return self.expand_transparent_interface(
@@ -8415,6 +8971,7 @@ impl Resolver {
                     arguments,
                     substitutions,
                     expanding_aliases,
+                    type_node.span,
                 );
             }
             if let Some(interface) = self.type_computations.get(&name.name).cloned() {
@@ -8896,6 +9453,7 @@ impl Resolver {
         arguments: &[TypeNode],
         outer_substitutions: &HashMap<String, usize>,
         expanding_aliases: &mut HashSet<String>,
+        span: Span,
     ) -> Option<usize> {
         let mut substitutions = outer_substitutions.clone();
         for (index, parameter) in interface.type_parameters.iter().enumerate() {
@@ -8917,7 +9475,9 @@ impl Resolver {
                 expanding_aliases,
             )?);
         }
-        Some(self.intern_intersection(constraints))
+        let type_id = self.intern_intersection(constraints);
+        self.report_intersection_member_conflicts(type_id, span);
+        Some(type_id)
     }
 
     fn static_type_for_alias_annotation(
@@ -10027,19 +10587,41 @@ impl Resolver {
         trailing_closure: bool,
         base_substitutions: &HashMap<String, usize>,
     ) -> Option<usize> {
+        let contracts = contracts
+            .iter()
+            .cloned()
+            .map(|contract| CallableContractInstance {
+                contract,
+                substitutions: base_substitutions.clone(),
+            })
+            .collect::<Vec<_>>();
+        self.generic_call_return_instances(&contracts, type_arguments, arguments, trailing_closure)
+    }
+
+    fn generic_call_return_instances(
+        &mut self,
+        contracts: &[CallableContractInstance],
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        trailing_closure: bool,
+    ) -> Option<usize> {
         let expanded_arguments = self.expanded_argument_types(arguments);
         let argument_count = expanded_arguments
             .as_ref()
             .map_or(arguments.len(), Vec::len)
             + usize::from(trailing_closure);
         let mut candidates = Vec::new();
-        for (index, contract) in contracts.iter().enumerate() {
+        for (index, instance) in contracts.iter().enumerate() {
+            let contract = &instance.contract;
             if !Self::callable_accepts_argument_count(contract, argument_count) {
                 continue;
             }
-            let Ok(substitutions) =
-                self.call_substitutions(contract, type_arguments, arguments, base_substitutions)
-            else {
+            let Ok(substitutions) = self.call_substitutions(
+                contract,
+                type_arguments,
+                arguments,
+                &instance.substitutions,
+            ) else {
                 continue;
             };
             let Some(mut return_type) = contract.inferred_return_type.or_else(|| {
@@ -10085,9 +10667,9 @@ impl Resolver {
                     .any(|(other_index, other_substitutions, _)| {
                         other_index != candidate_index
                             && self.contract_more_specific(
-                                &contracts[*other_index],
+                                &contracts[*other_index].contract,
                                 other_substitutions,
-                                &contracts[*candidate_index],
+                                &contracts[*candidate_index].contract,
                                 candidate_substitutions,
                             )
                     })
@@ -12287,6 +12869,16 @@ impl Resolver {
                 );
             }
             if let Some(type_id) = self.static_type_for_expression(callee) {
+                if matches!(self.types.get(type_id), Some(StaticType::Intersection(_))) {
+                    if let Some(return_type) = self.intersection_call_return_type(
+                        type_id,
+                        type_arguments,
+                        arguments,
+                        trailing_closure.is_some(),
+                    ) {
+                        return Some(return_type);
+                    }
+                }
                 if matches!(
                     self.types.get(type_id),
                     Some(StaticType::Interface(_) | StaticType::GenericInterface { .. })
@@ -12381,28 +12973,12 @@ impl Resolver {
         }
 
         let receiver = self.known_receiver(object)?;
-        let class_parameter_count = self
-            .classes
-            .get(&receiver.class_name)
-            .map(|info| info.type_parameters.len())
-            .unwrap_or(0);
-        if class_parameter_count != 0 && receiver.class_arguments.len() != class_parameter_count {
-            return None;
-        }
-        let contracts = self.method_contracts(
-            &receiver.class_name,
+        self.receiver_method_call_return(
+            &receiver,
             &property.name,
-            receiver.is_static,
-            &mut HashSet::new(),
-        )?;
-        let base_substitutions =
-            self.class_type_substitutions(&receiver.class_name, &receiver.class_arguments);
-        self.generic_call_return(
-            &contracts,
             type_arguments,
             arguments,
             trailing_closure.is_some(),
-            &base_substitutions,
         )
     }
 
@@ -12617,49 +13193,13 @@ impl Resolver {
                     return Some(type_id);
                 }
                 if let Some(receiver) = self.known_receiver(object) {
-                    match self.class_member_contract_in_position(
-                        &receiver.class_name,
-                        &property.name,
-                        receiver.is_static,
-                        &mut HashSet::new(),
-                    ) {
-                        Some(ClassMemberContract::Property(property_contract)) => {
-                            let substitutions = self.class_type_substitutions(
-                                &receiver.class_name,
-                                &receiver.class_arguments,
-                            );
-                            if let Some(type_id) = property_contract
-                                .type_node
-                                .as_ref()
-                                .and_then(|type_node| {
-                                    self.static_type_for_annotation_inner(
-                                        type_node,
-                                        &substitutions,
-                                        &mut HashSet::new(),
-                                    )
-                                })
-                                .or_else(|| {
-                                    property_contract
-                                        .initializer
-                                        .as_ref()
-                                        .and_then(|initializer| {
-                                            self.static_type_for_expression(initializer)
-                                        })
-                                })
-                            {
-                                return Some(type_id);
-                            }
-                        }
-                        Some(ClassMemberContract::Method(methods)) if !methods.is_empty() => {
-                            let signatures = methods
-                                .iter()
-                                .map(|contract| {
-                                    self.static_function_signature_for_contract(contract)
-                                })
-                                .collect::<Vec<_>>();
-                            return Some(self.intern_type(StaticType::Function { signatures }));
-                        }
-                        _ => {}
+                    if let Some(type_id) = self.receiver_property_type(&receiver, &property.name) {
+                        return Some(type_id);
+                    }
+                    if let Some(type_id) =
+                        self.receiver_method_static_type(&receiver, &property.name)
+                    {
+                        return Some(type_id);
                     }
                 }
                 let identifier = direct_identifier(object)?;
@@ -13586,34 +14126,7 @@ impl Resolver {
                     }
                 }
                 let receiver = self.known_receiver(object)?;
-                let ClassMemberContract::Property(property_contract) = self
-                    .class_member_contract_in_position(
-                        &receiver.class_name,
-                        &property.name,
-                        receiver.is_static,
-                        &mut HashSet::new(),
-                    )?
-                else {
-                    return None;
-                };
-                let substitutions =
-                    self.class_type_substitutions(&receiver.class_name, &receiver.class_arguments);
-                property_contract
-                    .type_node
-                    .as_ref()
-                    .and_then(|type_node| {
-                        self.static_type_for_annotation_inner(
-                            type_node,
-                            &substitutions,
-                            &mut HashSet::new(),
-                        )
-                    })
-                    .or_else(|| {
-                        property_contract
-                            .initializer
-                            .as_ref()
-                            .and_then(|initializer| self.static_type_for_expression(initializer))
-                    })
+                self.receiver_property_type(&receiver, &property.name)
             }
             ExpressionKind::Index { object, index, .. } => {
                 let object_type = self.static_type_for_expression(object)?;
@@ -14095,6 +14608,11 @@ impl Resolver {
                     self.resolve_type_node(argument);
                 }
                 self.check_type_reference(name, arguments);
+                if self.expanded_transparent_constraints(type_node).is_some() {
+                    if let Some(type_id) = self.static_type_for_annotation(type_node) {
+                        self.report_intersection_member_conflicts(type_id, type_node.span);
+                    }
+                }
             }
             TypeNodeKind::Qualified { name, arguments } => {
                 for argument in arguments {
@@ -14753,17 +15271,36 @@ impl Resolver {
         &mut self,
         callee: &Expression,
         is_new: bool,
-    ) -> Option<Vec<CallableContract>> {
+    ) -> Option<Vec<CallableContractInstance>> {
         if let Some(identifier) = direct_identifier(callee) {
             if is_new || self.class_definitions.contains(&identifier.name) {
                 if let Some(info) = self.classes.get(&identifier.name) {
                     if !info.constructors.is_empty() {
-                        return Some(info.constructors.clone());
+                        return Some(
+                            info.constructors
+                                .iter()
+                                .cloned()
+                                .map(|contract| CallableContractInstance {
+                                    contract,
+                                    substitutions: HashMap::new(),
+                                })
+                                .collect(),
+                        );
                     }
                 }
             }
             if !is_new {
-                return self.lookup_function_contracts(&identifier.name);
+                return self
+                    .lookup_function_contracts(&identifier.name)
+                    .map(|contracts| {
+                        contracts
+                            .into_iter()
+                            .map(|contract| CallableContractInstance {
+                                contract,
+                                substitutions: HashMap::new(),
+                            })
+                            .collect()
+                    });
             }
             return None;
         }
@@ -14775,20 +15312,8 @@ impl Resolver {
             return None;
         };
         let receiver = self.known_receiver(object)?;
-        let class_parameter_count = self
-            .classes
-            .get(&receiver.class_name)
-            .map(|info| info.type_parameters.len())
-            .unwrap_or(0);
-        if class_parameter_count != 0 && receiver.class_arguments.len() != class_parameter_count {
-            return None;
-        }
-        self.method_contracts(
-            &receiver.class_name,
-            &property.name,
-            receiver.is_static,
-            &mut HashSet::new(),
-        )
+        let contracts = self.receiver_method_contracts(&receiver, &property.name);
+        (!contracts.is_empty()).then_some(contracts)
     }
 
     fn contextual_callback_function_type(
@@ -14831,8 +15356,9 @@ impl Resolver {
         }
         let contracts = self.callable_contracts_for_callee(callee, is_new)?;
         let mut candidates = Vec::new();
-        for contract in contracts {
-            let Some(type_node) = contract
+        for instance in contracts {
+            let Some(type_node) = instance
+                .contract
                 .parameters
                 .get(argument_index)
                 .and_then(|parameter| parameter.type_node.as_ref())
@@ -14844,7 +15370,8 @@ impl Resolver {
             }
             let substitutions = self.contextual_callback_substitutions(
                 callee,
-                &contract,
+                &instance.contract,
+                &instance.substitutions,
                 is_new,
                 argument_index,
                 arguments,
@@ -14868,6 +15395,7 @@ impl Resolver {
         &mut self,
         callee: &Expression,
         contract: &CallableContract,
+        base_substitutions: &HashMap<String, usize>,
         is_new: bool,
         argument_index: usize,
         arguments: &[CallArgument],
@@ -14878,7 +15406,7 @@ impl Resolver {
         } else {
             contract.type_parameters.clone()
         };
-        let mut base_substitutions = HashMap::new();
+        let base_substitutions = base_substitutions.clone();
         if is_new {
             if let Some(identifier) = direct_identifier(callee) {
                 if let Some(info) = self.classes.get(&identifier.name) {
@@ -14901,11 +15429,6 @@ impl Resolver {
                     continue;
                 }
                 parameters.push(parameter.clone());
-            }
-        } else if let ExpressionKind::Member { object, .. } = &callee.kind {
-            if let Some(receiver) = self.known_receiver(object) {
-                base_substitutions =
-                    self.class_type_substitutions(&receiver.class_name, &receiver.class_arguments);
             }
         }
 
@@ -16052,6 +16575,89 @@ impl Resolver {
         ));
     }
 
+    fn check_intersection_interface_call_contracts(
+        &mut self,
+        type_id: usize,
+        callee: &Expression,
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        trailing_closure: Option<&ArrowFunctionExpression>,
+        is_new: bool,
+    ) {
+        let groups = self.direct_call_contract_groups(type_id, is_new);
+        if groups.is_empty() || self.has_non_exact_spread(arguments) {
+            return;
+        }
+        if groups.iter().any(|group| {
+            self.callable_instances_accept_arguments(
+                group,
+                type_arguments,
+                arguments,
+                trailing_closure,
+            )
+        }) {
+            return;
+        }
+        let contracts = groups.into_iter().flatten().collect::<Vec<_>>();
+        let argument_count = self
+            .expanded_argument_types(arguments)
+            .as_ref()
+            .map_or(arguments.len(), Vec::len)
+            + usize::from(trailing_closure.is_some());
+        let label = self.display_static_type(type_id);
+        if !contracts.iter().any(|instance| {
+            Self::callable_accepts_argument_count(&instance.contract, argument_count)
+        }) {
+            let minimum = contracts
+                .iter()
+                .map(|instance| required_callable_parameter_count(&instance.contract))
+                .min()
+                .unwrap_or(0);
+            let maximum = contracts
+                .iter()
+                .map(|instance| maximum_callable_parameter_count(&instance.contract))
+                .reduce(|left, right| match (left, right) {
+                    (Some(left), Some(right)) => Some(left.max(right)),
+                    _ => None,
+                })
+                .flatten();
+            let expected = match maximum {
+                Some(maximum) if maximum == minimum => format!("{minimum}"),
+                Some(maximum) => format!("{minimum} to {maximum}"),
+                None => format!("at least {minimum}"),
+            };
+            self.diagnostics.push(Diagnostic::error_with_code(
+                callee.span,
+                "argument-count",
+                format!(
+                    "call to `{label}` expects {expected} argument(s), but {argument_count} were provided"
+                ),
+            ));
+            return;
+        }
+        if !type_arguments.is_empty()
+            && !contracts.iter().any(|instance| {
+                type_parameter_arity(&instance.contract.type_parameters)
+                    .accepts(type_arguments.len())
+            })
+        {
+            self.diagnostics.push(Diagnostic::error_with_code(
+                callee.span,
+                "type-argument-count",
+                format!(
+                    "no call signature of `{label}` accepts {} explicit type argument(s)",
+                    type_arguments.len()
+                ),
+            ));
+            return;
+        }
+        self.diagnostics.push(Diagnostic::error_with_code(
+            callee.span,
+            "argument-type",
+            format!("arguments do not match any call signature of `{label}`"),
+        ));
+    }
+
     fn check_interface_call_contracts(
         &mut self,
         callee: &Expression,
@@ -16066,6 +16672,17 @@ impl Resolver {
         let Some(static_type) = self.types.get(type_id).cloned() else {
             return;
         };
+        if matches!(static_type, StaticType::Intersection(_)) {
+            self.check_intersection_interface_call_contracts(
+                type_id,
+                callee,
+                type_arguments,
+                arguments,
+                trailing_closure,
+                is_new,
+            );
+            return;
+        }
         let Some((contract, base_substitutions)) = self.interface_contract_instance(&static_type)
         else {
             return;
@@ -16181,6 +16798,118 @@ impl Resolver {
         }
     }
 
+    fn callable_instances_accept_arguments(
+        &mut self,
+        contracts: &[CallableContractInstance],
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        trailing_closure: Option<&ArrowFunctionExpression>,
+    ) -> bool {
+        let argument_count = self
+            .expanded_argument_types(arguments)
+            .as_ref()
+            .map_or(arguments.len(), Vec::len)
+            + usize::from(trailing_closure.is_some());
+        contracts.iter().any(|instance| {
+            Self::callable_accepts_argument_count(&instance.contract, argument_count)
+                && (type_arguments.is_empty()
+                    || type_parameter_arity(&instance.contract.type_parameters)
+                        .accepts(type_arguments.len()))
+                && self
+                    .call_substitutions(
+                        &instance.contract,
+                        type_arguments,
+                        arguments,
+                        &instance.substitutions,
+                    )
+                    .is_ok()
+        })
+    }
+
+    fn check_intersection_method_call_contracts(
+        &mut self,
+        receiver: &KnownReceiver,
+        property: &Identifier,
+        groups: Vec<Vec<CallableContractInstance>>,
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        trailing_closure: Option<&ArrowFunctionExpression>,
+    ) {
+        if self.has_non_exact_spread(arguments) {
+            return;
+        }
+        if groups.iter().any(|group| {
+            self.callable_instances_accept_arguments(
+                group,
+                type_arguments,
+                arguments,
+                trailing_closure,
+            )
+        }) {
+            return;
+        }
+
+        let contracts = groups.into_iter().flatten().collect::<Vec<_>>();
+        let argument_count = self
+            .expanded_argument_types(arguments)
+            .as_ref()
+            .map_or(arguments.len(), Vec::len)
+            + usize::from(trailing_closure.is_some());
+        let count_matched = contracts.iter().any(|instance| {
+            Self::callable_accepts_argument_count(&instance.contract, argument_count)
+        });
+        let label = format!("{}.{}", receiver.display_name(), property.name);
+        if !count_matched {
+            let minimum = contracts
+                .iter()
+                .map(|instance| required_callable_parameter_count(&instance.contract))
+                .min()
+                .unwrap_or(0);
+            let maximum = contracts
+                .iter()
+                .map(|instance| maximum_callable_parameter_count(&instance.contract))
+                .reduce(|left, right| match (left, right) {
+                    (Some(left), Some(right)) => Some(left.max(right)),
+                    _ => None,
+                })
+                .flatten();
+            let expected = match maximum {
+                Some(maximum) if maximum == minimum => format!("{minimum}"),
+                Some(maximum) => format!("{minimum} to {maximum}"),
+                None => format!("at least {minimum}"),
+            };
+            self.diagnostics.push(Diagnostic::error_with_code(
+                property.span,
+                "argument-count",
+                format!(
+                    "call to `{label}` expects {expected} argument(s), but {argument_count} were provided"
+                ),
+            ));
+            return;
+        }
+        if !type_arguments.is_empty()
+            && !contracts.iter().any(|instance| {
+                type_parameter_arity(&instance.contract.type_parameters)
+                    .accepts(type_arguments.len())
+            })
+        {
+            self.diagnostics.push(Diagnostic::error_with_code(
+                property.span,
+                "type-argument-count",
+                format!(
+                    "no overload of `{label}` accepts {} explicit type argument(s)",
+                    type_arguments.len()
+                ),
+            ));
+            return;
+        }
+        self.diagnostics.push(Diagnostic::error_with_code(
+            property.span,
+            "argument-type",
+            format!("arguments do not match any overload of `{label}`"),
+        ));
+    }
+
     fn check_method_call_contracts(
         &mut self,
         callee: &Expression,
@@ -16200,29 +16929,32 @@ impl Resolver {
         let Some(receiver) = self.known_receiver(object) else {
             return;
         };
-        let class_parameter_count = self
-            .classes
-            .get(&receiver.class_name)
-            .map(|info| info.type_parameters.len())
-            .unwrap_or(0);
-        if class_parameter_count != 0 && receiver.class_arguments.len() != class_parameter_count {
+        let groups = self.receiver_method_contract_groups(&receiver, &property.name);
+        if groups.is_empty() {
             return;
         }
-        let Some(contracts) = self.method_contracts(
-            &receiver.class_name,
-            &property.name,
-            receiver.is_static,
-            &mut HashSet::new(),
-        ) else {
-            return;
-        };
-        if contracts.is_empty() {
+        if receiver.is_intersection {
+            self.check_intersection_method_call_contracts(
+                &receiver,
+                property,
+                groups,
+                type_arguments,
+                arguments,
+                trailing_closure,
+            );
             return;
         }
+        let group = &groups[0];
+        let contracts = group
+            .iter()
+            .map(|instance| instance.contract.clone())
+            .collect::<Vec<_>>();
+        let base_substitutions = group
+            .first()
+            .map(|instance| instance.substitutions.clone())
+            .unwrap_or_default();
 
-        let method_label = format!("{}.{}", receiver.class_name, property.name);
-        let base_substitutions =
-            self.class_type_substitutions(&receiver.class_name, &receiver.class_arguments);
+        let method_label = format!("{}.{}", receiver.display_name(), property.name);
         if self.has_non_exact_spread(arguments) {
             self.check_callable_sequence_spread_against_rest(
                 &method_label,
@@ -21914,12 +22646,20 @@ impl Resolver {
         let Some(receiver) = self.known_receiver(object) else {
             return;
         };
-        let Some((owner, is_static, _)) =
-            self.find_member(&receiver.class_name, property, receiver.is_static)
-        else {
+        let property_views = self
+            .receiver_member_views(&receiver, property)
+            .into_iter()
+            .filter_map(|view| {
+                let ClassMemberContract::Property(property_contract) = &view.contract else {
+                    return None;
+                };
+                Some((view.owner, view.is_static, property_contract.readonly))
+            })
+            .collect::<Vec<_>>();
+        let Some((owner, is_static, _)) = property_views.first().cloned() else {
             return;
         };
-        if !self.is_readonly_field(&owner, property, is_static) {
+        if property_views.iter().any(|(_, _, readonly)| !readonly) {
             return;
         }
 
