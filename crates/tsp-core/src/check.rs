@@ -2,10 +2,11 @@ use crate::ast;
 use crate::diagnostic::Diagnostic;
 use crate::project::{
     build_linked_project_from_asts, build_module_graph_with_target, normalize_project_path,
-    ProjectSource,
+    ProjectModuleGraph, ProjectSource,
 };
 use crate::target::CompilationTarget;
 use crate::{parse_syntax, resolve, validate_source, MacroModule, Span};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,6 +84,7 @@ pub fn check_project_sources_with_target(
     target: CompilationTarget,
 ) -> Vec<ProjectCheckDiagnostic> {
     let graph = build_module_graph_with_target(sources, target);
+    let resolution_order = project_resolution_order(&graph);
     let global_extensions = graph.global_extensions().to_vec();
     let mut diagnostics = graph
         .into_diagnostics()
@@ -214,6 +216,7 @@ pub fn check_project_sources_with_target(
             .map(|(path, filtered)| (path.clone(), filtered.source_file.clone()))
             .collect::<Vec<_>>(),
     );
+    prepared.sort_by_key(|(path, _)| resolution_order.get(path).copied().unwrap_or(usize::MAX));
     for (path, filtered) in &prepared {
         let environment = linked.import_environment(path, &filtered.source_file);
         let resolution = resolve::resolve_filtered_with_imports_and_globals(
@@ -231,6 +234,41 @@ pub fn check_project_sources_with_target(
         }));
     }
     diagnostics
+}
+
+fn project_resolution_order(graph: &ProjectModuleGraph) -> HashMap<PathBuf, usize> {
+    fn visit(
+        graph: &ProjectModuleGraph,
+        path: &Path,
+        visiting: &mut std::collections::HashSet<PathBuf>,
+        visited: &mut std::collections::HashSet<PathBuf>,
+        order: &mut Vec<PathBuf>,
+    ) {
+        if visited.contains(path) || !visiting.insert(path.to_path_buf()) {
+            return;
+        }
+        if let Some(module) = graph.module(path) {
+            for dependency in module.static_dependency_paths() {
+                visit(graph, dependency, visiting, visited, order);
+            }
+        }
+        visiting.remove(path);
+        if visited.insert(path.to_path_buf()) {
+            order.push(path.to_path_buf());
+        }
+    }
+
+    let mut visiting = std::collections::HashSet::new();
+    let mut visited = std::collections::HashSet::new();
+    let mut order = Vec::new();
+    for module in graph.modules() {
+        visit(graph, &module.path, &mut visiting, &mut visited, &mut order);
+    }
+    order
+        .into_iter()
+        .enumerate()
+        .map(|(index, path)| (path, index))
+        .collect()
 }
 
 pub fn check(source: &str) -> CheckResult {

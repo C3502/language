@@ -438,6 +438,148 @@ const badModel: Ns.Models.Model = 1
 }
 
 #[test]
+fn linked_export_expressions_keep_static_types() {
+    let diagnostics = check(&[
+        (
+            "src/main.tsp",
+            r#"
+import defaultBinary, {
+  namedBinary,
+  converted,
+  conditional,
+  increment,
+} from "./lib"
+const badDefaultBinary: String = defaultBinary
+const badNamedBinary: String = namedBinary
+const badConverted: String = converted
+const badConditional: String = conditional
+const badArrowResult: String = increment(1)
+increment("wrong")
+"#,
+        ),
+        (
+            "src/lib.tsp",
+            r#"
+export default 1 + 2
+export const namedBinary = 1 + 2
+export const converted = Number("1")
+export const conditional = true ? 1 : 2
+export const increment = (value: Number) => value + 1
+"#,
+        ),
+    ]);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.diagnostic.code.as_deref()
+                == Some("initializer-type-mismatch"))
+            .count(),
+        5,
+        "{diagnostics:#?}"
+    );
+    assert_code(&diagnostics, "argument-type");
+    assert!(
+        !codes(&diagnostics)
+            .iter()
+            .any(|code| code == "unknown-name" || code == "unknown-type"),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn linked_inferred_function_and_method_returns_keep_static_types() {
+    let diagnostics = check(&[
+        (
+            "src/main.tsp",
+            r#"
+import defaultText, { inferredNumber, Box } from "./lib"
+const okNumber: Number = inferredNumber()
+const okText: String = defaultText()
+const okMethod: Number = new Box().get()
+const badNumber: String = inferredNumber()
+const badText: Number = defaultText()
+const badMethod: String = new Box().get()
+"#,
+        ),
+        (
+            "src/lib.tsp",
+            r#"
+export function inferredNumber() {
+  return 1
+}
+export default function inferredText() {
+  return "text"
+}
+export class Box {
+  get() {
+    return 1
+  }
+}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.diagnostic.code.as_deref()
+                == Some("initializer-type-mismatch"))
+            .count(),
+        3,
+        "{diagnostics:#?}"
+    );
+    assert!(
+        !codes(&diagnostics).iter().any(|code| code == "unknown-name"
+            || code == "unknown-type"
+            || code == "return-type-inference"),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn linked_namespace_reads_keep_expression_and_inferred_return_types() {
+    let diagnostics = check(&[
+        (
+            "src/main.tsp",
+            r#"
+import * as lib from "./lib"
+const badExpression: String = lib.conditional
+const badFunction: String = lib.inferredNumber()
+const badMethod: String = new lib.Box().get()
+"#,
+        ),
+        (
+            "src/lib.tsp",
+            r#"
+export const conditional = true ? 1 : 2
+export function inferredNumber() {
+  return 1
+}
+export class Box {
+  get() {
+    return 1
+  }
+}
+"#,
+        ),
+    ]);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.diagnostic.code.as_deref()
+                == Some("initializer-type-mismatch"))
+            .count(),
+        3,
+        "{diagnostics:#?}"
+    );
+    assert!(
+        !codes(&diagnostics)
+            .iter()
+            .any(|code| code == "unknown-name" || code == "unknown-type"),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
 fn project_checks_do_not_duplicate_parse_or_export_errors() {
     let diagnostics = check(&[
         ("src/main.tsp", "import { missing } from \"./lib\""),

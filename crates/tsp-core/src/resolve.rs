@@ -2,8 +2,10 @@ use crate::annotations::{AnnotationSemantics, BuiltinMacro};
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::project::{
-    GlobalInterfaceExtension, LinkedExport, LinkedImport, LinkedImportEnvironment, LinkedModule,
-    LinkedNamespace, LinkedNamespaceImport, LinkedType, LinkedValue,
+    linked_origin, GlobalInterfaceExtension, LinkedExport, LinkedExportSemantic, LinkedImport,
+    LinkedImportEnvironment, LinkedModule, LinkedNamespace, LinkedNamespaceImport,
+    LinkedSemanticFunctionParameter, LinkedSemanticFunctionSignature, LinkedSemanticLiteral,
+    LinkedSemanticType, LinkedType, LinkedValue,
 };
 use crate::span::Span;
 use crate::stdlib;
@@ -1876,11 +1878,13 @@ impl Resolver {
             return;
         }
 
+        let origin = import.export.origin.clone();
         match import.export.value.clone() {
             Some(LinkedValue::Function(function)) => {
                 let mut function = self.rewrite_linked_function(&function, &import.module);
                 function.name = local.clone();
                 self.declare_function(&function);
+                self.apply_linked_function_returns(&local.name, origin.as_deref());
             }
             Some(LinkedValue::Class { canonical, .. }) => {
                 self.declare(local, BindingKind::Import, true);
@@ -1913,6 +1917,7 @@ impl Resolver {
                         initializer,
                     },
                     &import.module,
+                    origin.as_deref(),
                 );
                 self.set_binding_type(&local.name, type_id);
             }
@@ -1921,9 +1926,11 @@ impl Resolver {
             }
             Some(LinkedValue::Expression(expression)) => {
                 self.declare(local, BindingKind::Import, true);
-                let type_id = self
-                    .rewrite_linked_expression(&expression)
-                    .and_then(|expression| self.static_type_for_expression(&expression));
+                let type_id = self.linked_value_static_type(
+                    &LinkedValue::Expression(expression),
+                    &import.module,
+                    origin.as_deref(),
+                );
                 self.set_binding_type(&local.name, type_id);
             }
             None => {}
@@ -2053,6 +2060,7 @@ impl Resolver {
                 canonical,
             } => {
                 if self.classes.contains_key(canonical) {
+                    self.apply_linked_class_returns(canonical, Some(canonical));
                     return;
                 }
                 let mut declaration = self.rewrite_linked_class(declaration, module);
@@ -2065,6 +2073,7 @@ impl Resolver {
                     &declaration.implements,
                     &declaration.members,
                 );
+                self.apply_linked_class_returns(canonical, Some(canonical));
                 self.qualified_types.insert(
                     canonical.clone(),
                     TypeBinding {
@@ -2214,24 +2223,27 @@ impl Resolver {
                     let qualified = match value {
                         LinkedValue::Function(function) => {
                             let function = self.rewrite_linked_function(function, module);
+                            let mut contracts = vec![callable_contract(
+                                function.span,
+                                MemberAccess::Public,
+                                &function.type_parameters,
+                                &function.parameters,
+                                function.return_type.as_ref(),
+                                false,
+                                function.is_async,
+                                false,
+                            )];
+                            self.apply_linked_callable_returns(
+                                &mut contracts,
+                                export.origin.as_deref(),
+                            );
                             QualifiedValue {
                                 kind: BindingKind::Function,
                                 exported: true,
                                 constructible: false,
                                 span: function.name.span,
-                                declaration: Some(NamespaceValueDeclaration::Function(vec![
-                                    callable_contract(
-                                        function.span,
-                                        MemberAccess::Public,
-                                        &function.type_parameters,
-                                        &function.parameters,
-                                        function.return_type.as_ref(),
-                                        false,
-                                        function.is_async,
-                                        false,
-                                    ),
-                                ])),
-                                type_id: None,
+                                declaration: Some(NamespaceValueDeclaration::Function(contracts)),
+                                type_id: self.linked_semantic_value_type(export.origin.as_deref()),
                             }
                         }
                         LinkedValue::Class { canonical, .. } => QualifiedValue {
@@ -2288,7 +2300,7 @@ impl Resolver {
                                     .map(|node| self.rewrite_linked_type_node(node, module)),
                                 initializer: initializer.clone(),
                             }),
-                            type_id: None,
+                            type_id: self.linked_semantic_value_type(export.origin.as_deref()),
                         },
                         LinkedValue::Namespace => QualifiedValue {
                             kind: BindingKind::Namespace,
@@ -2306,7 +2318,7 @@ impl Resolver {
                             declaration: Some(NamespaceValueDeclaration::Expression(
                                 expression.clone(),
                             )),
-                            type_id: None,
+                            type_id: self.linked_semantic_value_type(export.origin.as_deref()),
                         },
                     };
                     self.insert_namespace_member(prefix, name.clone(), qualified);
@@ -2319,11 +2331,86 @@ impl Resolver {
         }
     }
 
+    fn linked_export_semantic(&self, origin: Option<&str>) -> Option<LinkedExportSemantic> {
+        let project = &self.linked_imports.as_ref()?.project;
+        project.export_semantic(origin?)
+    }
+
+    fn linked_semantic_value_type(&mut self, origin: Option<&str>) -> Option<usize> {
+        let linked = self.linked_export_semantic(origin)?.value_type?;
+        Some(self.intern_linked_semantic_type(&linked))
+    }
+
+    fn apply_linked_callable_returns(
+        &mut self,
+        contracts: &mut [CallableContract],
+        origin: Option<&str>,
+    ) {
+        let Some(semantic) = self.linked_export_semantic(origin) else {
+            return;
+        };
+        let inferred = semantic
+            .callable_returns
+            .into_iter()
+            .map(|(span, linked)| (span, self.intern_linked_semantic_type(&linked)))
+            .collect::<Vec<_>>();
+        for contract in contracts {
+            if let Some((_, inferred)) = inferred.iter().find(|(span, _)| *span == contract.span) {
+                contract.inferred_return_type = Some(*inferred);
+            }
+        }
+    }
+
+    fn apply_linked_function_returns(&mut self, name: &str, origin: Option<&str>) {
+        let Some(semantic) = self.linked_export_semantic(origin) else {
+            return;
+        };
+        let inferred = semantic
+            .callable_returns
+            .into_iter()
+            .map(|(span, linked)| (span, self.intern_linked_semantic_type(&linked)))
+            .collect::<Vec<_>>();
+        for (span, inferred) in inferred {
+            self.set_function_inferred_return(name, span, inferred);
+        }
+    }
+
+    fn apply_linked_class_returns(&mut self, class_name: &str, origin: Option<&str>) {
+        let Some(semantic) = self.linked_export_semantic(origin) else {
+            return;
+        };
+        let inferred = semantic
+            .callable_returns
+            .into_iter()
+            .map(|(span, linked)| (span, self.intern_linked_semantic_type(&linked)))
+            .collect::<Vec<_>>();
+        let Some(info) = self.classes.get_mut(class_name) else {
+            return;
+        };
+        for contracts in info
+            .instance_methods
+            .values_mut()
+            .chain(info.static_methods.values_mut())
+        {
+            for contract in contracts {
+                if let Some((_, inferred)) =
+                    inferred.iter().find(|(span, _)| *span == contract.span)
+                {
+                    contract.inferred_return_type = Some(*inferred);
+                }
+            }
+        }
+    }
+
     fn linked_value_static_type(
         &mut self,
         value: &LinkedValue,
         module: &LinkedModule,
+        origin: Option<&str>,
     ) -> Option<usize> {
+        if let Some(type_id) = self.linked_semantic_value_type(origin) {
+            return Some(type_id);
+        }
         match value {
             LinkedValue::Variable {
                 type_node,
@@ -2432,7 +2519,7 @@ impl Resolver {
             }
         }
         if let Some(value) = export.value.as_ref() {
-            return self.linked_value_static_type(value, module);
+            return self.linked_value_static_type(value, module, export.origin.as_deref());
         }
         export
             .namespace
@@ -2447,7 +2534,7 @@ impl Resolver {
     ) -> Option<usize> {
         let export = Self::linked_export_at_path(module, path)?;
         if let Some(value) = export.value.as_ref() {
-            return self.linked_value_static_type(value, module);
+            return self.linked_value_static_type(value, module, export.origin.as_deref());
         }
         export
             .namespace
@@ -6245,20 +6332,18 @@ impl Resolver {
                 }))
             }
             ExpressionKind::New { callee, .. } | ExpressionKind::Call { callee, .. } => {
-                let identifier = direct_identifier(callee)?;
-                if !self.classes.contains_key(&identifier.name) {
-                    return self
-                        .static_type_for_expression(expression)
-                        .and_then(|type_id| self.receiver_from_static_type(type_id));
-                }
+                let local_class = direct_identifier(callee)
+                    .map(|identifier| identifier.name.clone())
+                    .filter(|name| self.classes.contains_key(name));
                 self.static_type_for_expression(expression)
                     .and_then(|type_id| self.receiver_from_static_type(type_id))
                     .or_else(|| {
+                        let class_name = local_class?;
                         Some(KnownReceiver::named(KnownReceiverMember {
-                            class_name: identifier.name.clone(),
+                            class_name: class_name.clone(),
                             class_arguments: Vec::new(),
                             is_static: false,
-                            instance_class: Some(identifier.name.clone()),
+                            instance_class: Some(class_name),
                             type_id: None,
                         }))
                     })
@@ -7949,6 +8034,375 @@ impl Resolver {
                 self.intern_type(StaticType::Intersection(flattened))
             }
         }
+    }
+
+    fn linked_semantic_type(&self, type_id: usize) -> Option<LinkedSemanticType> {
+        self.linked_semantic_type_inner(type_id, &mut HashSet::new())
+    }
+
+    fn linked_semantic_type_inner(
+        &self,
+        type_id: usize,
+        visiting: &mut HashSet<usize>,
+    ) -> Option<LinkedSemanticType> {
+        if !visiting.insert(type_id) {
+            return Some(LinkedSemanticType::Unknown);
+        }
+        let static_type = self.types.get(type_id)?.clone();
+        let linked = match static_type {
+            StaticType::Unknown => LinkedSemanticType::Unknown,
+            StaticType::Never => LinkedSemanticType::Never,
+            StaticType::Void => LinkedSemanticType::Void,
+            StaticType::Object => LinkedSemanticType::Object,
+            StaticType::Namespace(name) => LinkedSemanticType::Namespace(name),
+            StaticType::Function { signatures } => {
+                let mut linked_signatures = Vec::with_capacity(signatures.len());
+                for signature in signatures {
+                    let mut parameters = Vec::with_capacity(signature.parameters.len());
+                    for parameter in signature.parameters {
+                        parameters.push(LinkedSemanticFunctionParameter {
+                            type_id: self
+                                .linked_semantic_type_inner(parameter.type_id, visiting)?,
+                            optional: parameter.optional,
+                            is_rest: parameter.is_rest,
+                        });
+                    }
+                    linked_signatures.push(LinkedSemanticFunctionSignature {
+                        parameters,
+                        return_type: self
+                            .linked_semantic_type_inner(signature.return_type, visiting)?,
+                        is_construct: signature.is_construct,
+                        constructor_owner: signature.constructor_owner,
+                    });
+                }
+                LinkedSemanticType::Function {
+                    signatures: linked_signatures,
+                }
+            }
+            StaticType::Tuple(elements) => LinkedSemanticType::Tuple(
+                elements
+                    .into_iter()
+                    .map(|element| self.linked_semantic_type_inner(element, visiting))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            StaticType::ReadonlyTuple(elements) => LinkedSemanticType::ReadonlyTuple(
+                elements
+                    .into_iter()
+                    .map(|element| self.linked_semantic_type_inner(element, visiting))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            StaticType::Array(element) => LinkedSemanticType::Array(Box::new(
+                self.linked_semantic_type_inner(element, visiting)?,
+            )),
+            StaticType::ReadonlyArray(element) => LinkedSemanticType::ReadonlyArray(Box::new(
+                self.linked_semantic_type_inner(element, visiting)?,
+            )),
+            StaticType::Promise { value, error } => LinkedSemanticType::Promise {
+                value: Box::new(self.linked_semantic_type_inner(value, visiting)?),
+                error: Box::new(self.linked_semantic_type_inner(error, visiting)?),
+            },
+            StaticType::Class(name) => LinkedSemanticType::Class(name),
+            StaticType::GenericClass { name, arguments } => LinkedSemanticType::GenericClass {
+                name,
+                arguments: arguments
+                    .into_iter()
+                    .map(|argument| self.linked_semantic_type_inner(argument, visiting))
+                    .collect::<Option<Vec<_>>>()?,
+            },
+            StaticType::Interface(name) => LinkedSemanticType::Interface(name),
+            StaticType::GenericInterface { name, arguments } => {
+                LinkedSemanticType::GenericInterface {
+                    name,
+                    arguments: arguments
+                        .into_iter()
+                        .map(|argument| self.linked_semantic_type_inner(argument, visiting))
+                        .collect::<Option<Vec<_>>>()?,
+                }
+            }
+            StaticType::Intersection(members) => LinkedSemanticType::Intersection(
+                members
+                    .into_iter()
+                    .map(|member| self.linked_semantic_type_inner(member, visiting))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            StaticType::Union(members) => LinkedSemanticType::Union(
+                members
+                    .into_iter()
+                    .map(|member| self.linked_semantic_type_inner(member, visiting))
+                    .collect::<Option<Vec<_>>>()?,
+            ),
+            StaticType::Boolean => LinkedSemanticType::Boolean,
+            StaticType::Number => LinkedSemanticType::Number,
+            StaticType::String => LinkedSemanticType::String,
+            StaticType::BigInt => LinkedSemanticType::BigInt,
+            StaticType::Symbol => LinkedSemanticType::Symbol,
+            StaticType::Null => LinkedSemanticType::Null,
+            StaticType::Undefined => LinkedSemanticType::Undefined,
+            StaticType::Literal(literal) => LinkedSemanticType::Literal(match literal {
+                StaticLiteral::Number(value) => LinkedSemanticLiteral::Number(value),
+                StaticLiteral::String(value) => LinkedSemanticLiteral::String(value),
+                StaticLiteral::Boolean(value) => LinkedSemanticLiteral::Boolean(value),
+                StaticLiteral::BigInt(value) => LinkedSemanticLiteral::BigInt(value),
+            }),
+            StaticType::Enum(name) => LinkedSemanticType::Enum(name),
+            StaticType::GenericEnum { name, arguments } => LinkedSemanticType::GenericEnum {
+                name,
+                arguments: arguments
+                    .into_iter()
+                    .map(|argument| self.linked_semantic_type_inner(argument, visiting))
+                    .collect::<Option<Vec<_>>>()?,
+            },
+        };
+        visiting.remove(&type_id);
+        Some(linked)
+    }
+
+    fn intern_linked_semantic_type(&mut self, linked: &LinkedSemanticType) -> usize {
+        match linked {
+            LinkedSemanticType::Unknown => self.intern_type(StaticType::Unknown),
+            LinkedSemanticType::Never => self.intern_type(StaticType::Never),
+            LinkedSemanticType::Void => self.intern_type(StaticType::Void),
+            LinkedSemanticType::Object => self.intern_type(StaticType::Object),
+            LinkedSemanticType::Namespace(name) => {
+                self.intern_type(StaticType::Namespace(name.clone()))
+            }
+            LinkedSemanticType::Function { signatures } => {
+                let signatures = signatures
+                    .iter()
+                    .map(|signature| StaticFunctionSignature {
+                        parameters: signature
+                            .parameters
+                            .iter()
+                            .map(|parameter| StaticFunctionParameter {
+                                type_id: self.intern_linked_semantic_type(&parameter.type_id),
+                                optional: parameter.optional,
+                                is_rest: parameter.is_rest,
+                            })
+                            .collect(),
+                        return_type: self.intern_linked_semantic_type(&signature.return_type),
+                        is_construct: signature.is_construct,
+                        constructor_owner: signature.constructor_owner.clone(),
+                    })
+                    .collect();
+                self.intern_type(StaticType::Function { signatures })
+            }
+            LinkedSemanticType::Tuple(elements) => {
+                let elements = elements
+                    .iter()
+                    .map(|element| self.intern_linked_semantic_type(element))
+                    .collect();
+                self.intern_type(StaticType::Tuple(elements))
+            }
+            LinkedSemanticType::ReadonlyTuple(elements) => {
+                let elements = elements
+                    .iter()
+                    .map(|element| self.intern_linked_semantic_type(element))
+                    .collect();
+                self.intern_type(StaticType::ReadonlyTuple(elements))
+            }
+            LinkedSemanticType::Array(element) => {
+                let element = self.intern_linked_semantic_type(element);
+                self.intern_type(StaticType::Array(element))
+            }
+            LinkedSemanticType::ReadonlyArray(element) => {
+                let element = self.intern_linked_semantic_type(element);
+                self.intern_type(StaticType::ReadonlyArray(element))
+            }
+            LinkedSemanticType::Promise { value, error } => {
+                let value = self.intern_linked_semantic_type(value);
+                let error = self.intern_linked_semantic_type(error);
+                self.intern_type(StaticType::Promise { value, error })
+            }
+            LinkedSemanticType::Class(name) => self.intern_type(StaticType::Class(name.clone())),
+            LinkedSemanticType::GenericClass { name, arguments } => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.intern_linked_semantic_type(argument))
+                    .collect();
+                self.intern_type(StaticType::GenericClass {
+                    name: name.clone(),
+                    arguments,
+                })
+            }
+            LinkedSemanticType::Interface(name) => {
+                self.intern_type(StaticType::Interface(name.clone()))
+            }
+            LinkedSemanticType::GenericInterface { name, arguments } => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.intern_linked_semantic_type(argument))
+                    .collect();
+                self.intern_type(StaticType::GenericInterface {
+                    name: name.clone(),
+                    arguments,
+                })
+            }
+            LinkedSemanticType::Intersection(members) => {
+                let members = members
+                    .iter()
+                    .map(|member| self.intern_linked_semantic_type(member))
+                    .collect::<Vec<_>>();
+                self.intern_intersection(members)
+            }
+            LinkedSemanticType::Union(members) => {
+                let members = members
+                    .iter()
+                    .map(|member| self.intern_linked_semantic_type(member))
+                    .collect::<Vec<_>>();
+                self.intern_union(members)
+            }
+            LinkedSemanticType::Boolean => self.intern_type(StaticType::Boolean),
+            LinkedSemanticType::Number => self.intern_type(StaticType::Number),
+            LinkedSemanticType::String => self.intern_type(StaticType::String),
+            LinkedSemanticType::BigInt => self.intern_type(StaticType::BigInt),
+            LinkedSemanticType::Symbol => self.intern_type(StaticType::Symbol),
+            LinkedSemanticType::Null => self.intern_type(StaticType::Null),
+            LinkedSemanticType::Undefined => self.intern_type(StaticType::Undefined),
+            LinkedSemanticType::Literal(literal) => {
+                let literal = match literal {
+                    LinkedSemanticLiteral::Number(value) => StaticLiteral::Number(value.clone()),
+                    LinkedSemanticLiteral::String(value) => StaticLiteral::String(value.clone()),
+                    LinkedSemanticLiteral::Boolean(value) => StaticLiteral::Boolean(*value),
+                    LinkedSemanticLiteral::BigInt(value) => StaticLiteral::BigInt(value.clone()),
+                };
+                self.intern_type(StaticType::Literal(literal))
+            }
+            LinkedSemanticType::Enum(name) => self.intern_type(StaticType::Enum(name.clone())),
+            LinkedSemanticType::GenericEnum { name, arguments } => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.intern_linked_semantic_type(argument))
+                    .collect();
+                self.intern_type(StaticType::GenericEnum {
+                    name: name.clone(),
+                    arguments,
+                })
+            }
+        }
+    }
+
+    fn current_qualified_name(&self, name: &str) -> String {
+        if self.namespace_path.is_empty() {
+            name.to_owned()
+        } else {
+            join_namespace_path(&self.namespace_path.join("."), name)
+        }
+    }
+
+    fn linked_origin_for_name(&self, qualified: &str) -> Option<String> {
+        self.linked_imports.as_ref()?;
+        Some(linked_origin(self.current_module.as_ref()?, qualified))
+    }
+
+    fn capture_linked_value_type(&self, qualified: &str, type_id: Option<usize>) {
+        let Some(type_id) = type_id else {
+            return;
+        };
+        let Some(origin) = self.linked_origin_for_name(qualified) else {
+            return;
+        };
+        let Some(linked) = self.linked_semantic_type(type_id) else {
+            return;
+        };
+        if let Some(project) = self
+            .linked_imports
+            .as_ref()
+            .map(|environment| &environment.project)
+        {
+            project.record_export_value_type(origin, linked);
+        }
+    }
+
+    fn capture_linked_callable_return(&self, qualified: &str, span: Span, inferred: Option<usize>) {
+        let Some(inferred) = inferred else {
+            return;
+        };
+        let Some(origin) = self.linked_origin_for_name(qualified) else {
+            return;
+        };
+        let Some(linked) = self.linked_semantic_type(inferred) else {
+            return;
+        };
+        if let Some(project) = self
+            .linked_imports
+            .as_ref()
+            .map(|environment| &environment.project)
+        {
+            project.record_export_callable_return(origin, span, linked);
+        }
+    }
+
+    fn capture_function_semantics(
+        &mut self,
+        function: &FunctionDeclaration,
+        inferred_return: Option<usize>,
+    ) {
+        let name = if function.name.name.is_empty() {
+            "default"
+        } else {
+            function.name.name.as_str()
+        };
+        let qualified = self.current_qualified_name(name);
+        self.capture_linked_callable_return(&qualified, function.span, inferred_return);
+        let value_type = if function.name.name.is_empty() {
+            let mut contract = callable_contract(
+                function.span,
+                MemberAccess::Public,
+                &function.type_parameters,
+                &function.parameters,
+                function.return_type.as_ref(),
+                false,
+                function.is_async,
+                false,
+            );
+            contract.inferred_return_type = inferred_return;
+            let signature = self.static_function_signature_for_contract(&contract);
+            Some(self.intern_type(StaticType::Function {
+                signatures: vec![signature],
+            }))
+        } else {
+            self.function_value_static_type(&function.name.name)
+        };
+        self.capture_linked_value_type(&qualified, value_type);
+    }
+
+    fn capture_variable_semantics(&self, variable: &VariableStatement) {
+        for declaration in &variable.declarations {
+            let Some(identifier) = declaration.pattern.as_identifier() else {
+                continue;
+            };
+            let type_id = self
+                .lookup(&identifier.name)
+                .and_then(|binding| binding.type_id);
+            let qualified = self.current_qualified_name(&identifier.name);
+            self.capture_linked_value_type(&qualified, type_id);
+        }
+    }
+
+    fn capture_class_semantics(&mut self, class: &ClassDeclaration) {
+        if class.name.name.is_empty() {
+            return;
+        }
+        let canonical = self.declaration_canonical_name(&class.name.name);
+        let mut inferred_returns = Vec::new();
+        if let Some(info) = self.classes.get(&canonical) {
+            for contracts in info
+                .instance_methods
+                .values()
+                .chain(info.static_methods.values())
+            {
+                for contract in contracts {
+                    if let Some(inferred) = contract.inferred_return_type {
+                        inferred_returns.push((contract.span, inferred));
+                    }
+                }
+            }
+        }
+        for (span, inferred) in inferred_returns {
+            self.capture_linked_callable_return(&canonical, span, Some(inferred));
+        }
+        let value_type = Some(self.constructor_static_type(&canonical));
+        self.capture_linked_value_type(&canonical, value_type);
     }
 
     fn intersection_conflicts(&mut self, left_id: usize, right_id: usize) -> bool {
@@ -20060,13 +20514,19 @@ impl Resolver {
                 {
                     self.declare_function(function);
                 }
-                self.resolve_function(function);
+                let inferred_return = self.resolve_function(function);
+                if is_module_scope {
+                    self.capture_function_semantics(function, inferred_return);
+                }
             }
             StatementKind::Class(class) => {
                 if !class.name.name.is_empty() {
                     self.ensure_declared_initialized(&class.name, BindingKind::Class);
                 }
                 self.resolve_class(class);
+                if is_module_scope {
+                    self.capture_class_semantics(class);
+                }
             }
             StatementKind::Enum(enum_declaration) => {
                 self.ensure_declared_initialized(&enum_declaration.name, BindingKind::Enum);
@@ -20211,7 +20671,12 @@ impl Resolver {
                 self.resolve_export_lists(&declare_global.body);
                 self.pop_scope();
             }
-            StatementKind::Variable(variable) => self.resolve_variable(variable),
+            StatementKind::Variable(variable) => {
+                self.resolve_variable(variable);
+                if is_module_scope {
+                    self.capture_variable_semantics(variable);
+                }
+            }
             StatementKind::Return(return_statement) => {
                 if !self.context().returns_allowed {
                     self.diagnostics.push(Diagnostic::error(
@@ -20372,6 +20837,15 @@ impl Resolver {
                         }
                     }
                 }
+                if is_module_scope {
+                    for declaration in &using_statement.declarations {
+                        let type_id = self
+                            .lookup(&declaration.name.name)
+                            .and_then(|binding| binding.type_id);
+                        let qualified = self.current_qualified_name(&declaration.name.name);
+                        self.capture_linked_value_type(&qualified, type_id);
+                    }
+                }
             }
             StatementKind::Block(block) => self.resolve_block(block),
             StatementKind::Expression(expression_statement) => {
@@ -20388,6 +20862,8 @@ impl Resolver {
             }
             ExportKind::DefaultExpression(expression) => {
                 self.resolve_expression(expression);
+                let type_id = self.static_type_for_expression(expression);
+                self.capture_linked_value_type("default", type_id);
             }
             ExportKind::Named { .. } | ExportKind::All { .. } => {}
         }
@@ -22099,7 +22575,7 @@ impl Resolver {
         info
     }
 
-    fn resolve_function(&mut self, function: &FunctionDeclaration) {
+    fn resolve_function(&mut self, function: &FunctionDeclaration) -> Option<usize> {
         let inferred_return = self.resolve_callable(
             &function.type_parameters,
             &function.parameters,
@@ -22129,6 +22605,7 @@ impl Resolver {
             function.is_generator,
             false,
         );
+        inferred_return
     }
 
     fn set_namespace_function_inferred_return(

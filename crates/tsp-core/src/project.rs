@@ -2,6 +2,7 @@ use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::target::CompilationTarget;
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -181,6 +182,85 @@ pub(crate) enum LinkedValue {
     Expression(Expression),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LinkedSemanticLiteral {
+    Number(String),
+    String(String),
+    Boolean(bool),
+    BigInt(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum LinkedSemanticType {
+    Unknown,
+    Never,
+    Void,
+    Object,
+    Namespace(String),
+    Function {
+        signatures: Vec<LinkedSemanticFunctionSignature>,
+    },
+    Tuple(Vec<LinkedSemanticType>),
+    ReadonlyTuple(Vec<LinkedSemanticType>),
+    Array(Box<LinkedSemanticType>),
+    ReadonlyArray(Box<LinkedSemanticType>),
+    Promise {
+        value: Box<LinkedSemanticType>,
+        error: Box<LinkedSemanticType>,
+    },
+    Class(String),
+    GenericClass {
+        name: String,
+        arguments: Vec<LinkedSemanticType>,
+    },
+    Interface(String),
+    GenericInterface {
+        name: String,
+        arguments: Vec<LinkedSemanticType>,
+    },
+    Intersection(Vec<LinkedSemanticType>),
+    Union(Vec<LinkedSemanticType>),
+    Boolean,
+    Number,
+    String,
+    BigInt,
+    Symbol,
+    Null,
+    Undefined,
+    Literal(LinkedSemanticLiteral),
+    Enum(String),
+    GenericEnum {
+        name: String,
+        arguments: Vec<LinkedSemanticType>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinkedSemanticFunctionSignature {
+    pub parameters: Vec<LinkedSemanticFunctionParameter>,
+    pub return_type: LinkedSemanticType,
+    pub is_construct: bool,
+    pub constructor_owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinkedSemanticFunctionParameter {
+    pub type_id: LinkedSemanticType,
+    pub optional: bool,
+    pub is_rest: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LinkedExportSemantic {
+    pub value_type: Option<LinkedSemanticType>,
+    pub callable_returns: Vec<(Span, LinkedSemanticType)>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct LinkedSemanticTable {
+    exports: HashMap<String, LinkedExportSemantic>,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum LinkedType {
     Class {
@@ -259,6 +339,7 @@ impl LinkedModule {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LinkedProject {
     modules: BTreeMap<PathBuf, Rc<LinkedModule>>,
+    semantics: Rc<RefCell<LinkedSemanticTable>>,
 }
 
 impl LinkedProject {
@@ -274,6 +355,38 @@ impl LinkedProject {
             return None;
         };
         Some(module.clone())
+    }
+
+    pub(crate) fn export_semantic(&self, origin: &str) -> Option<LinkedExportSemantic> {
+        self.semantics.borrow().exports.get(origin).cloned()
+    }
+
+    pub(crate) fn record_export_value_type(&self, origin: String, ty: LinkedSemanticType) {
+        self.semantics
+            .borrow_mut()
+            .exports
+            .entry(origin)
+            .or_default()
+            .value_type = Some(ty);
+    }
+
+    pub(crate) fn record_export_callable_return(
+        &self,
+        origin: String,
+        span: Span,
+        inferred: LinkedSemanticType,
+    ) {
+        let mut semantics = self.semantics.borrow_mut();
+        let export = semantics.exports.entry(origin).or_default();
+        if let Some((_, existing)) = export
+            .callable_returns
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == span)
+        {
+            *existing = inferred;
+        } else {
+            export.callable_returns.push((span, inferred));
+        }
     }
 
     pub(crate) fn import_environment(
@@ -628,7 +741,7 @@ fn linked_canonical(module_path: &Path, qualified: &str) -> String {
     format!("{}::{qualified}", normalize_path(module_path).display())
 }
 
-fn linked_origin(module_path: &Path, name: &str) -> String {
+pub(crate) fn linked_origin(module_path: &Path, name: &str) -> String {
     linked_canonical(module_path, name)
 }
 
@@ -1113,6 +1226,7 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
     }
     LinkedProject {
         modules: linked_modules,
+        semantics: Rc::new(RefCell::new(LinkedSemanticTable::default())),
     }
 }
 
