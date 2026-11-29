@@ -1188,22 +1188,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         let subject = self.evaluate_expression(&expression.subject)?;
         for arm in &expression.arms {
             let mut bindings = HashMap::new();
-            match &arm.pattern.kind {
-                PatternKind::Wildcard | PatternKind::Hole => {}
-                PatternKind::Binding(name) => {
-                    bindings.insert(name.name.clone(), subject.clone());
-                }
-                PatternKind::Literal(literal) => {
-                    if !crate::annotations::constant_matches_pattern_literal(&subject, literal) {
-                        continue;
-                    }
-                }
-                _ => {
-                    return Err(EvalError::new(
-                        arm.pattern.span,
-                        "compile-time match patterns support literals, bindings, and wildcards",
-                    ));
-                }
+            if !self.match_pattern(&arm.pattern.kind, &subject, &mut bindings)? {
+                continue;
             }
             if let Some(guard) = &arm.guard {
                 self.frames.push(Frame {
@@ -1234,6 +1220,123 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             expression.span,
             "compile-time match has no matching arm",
         ))
+    }
+
+    fn match_pattern(
+        &mut self,
+        pattern: &PatternKind,
+        subject: &ConstantValue,
+        bindings: &mut HashMap<String, ConstantValue>,
+    ) -> Result<bool, EvalError> {
+        match pattern {
+            PatternKind::Wildcard | PatternKind::Hole => Ok(true),
+            PatternKind::Binding(name) => {
+                bindings.insert(name.name.clone(), subject.clone());
+                Ok(true)
+            }
+            PatternKind::Literal(literal) => Ok(
+                crate::annotations::constant_matches_pattern_literal(subject, literal),
+            ),
+            PatternKind::Or(patterns) => {
+                for alternative in patterns {
+                    let mut alternative_bindings = HashMap::new();
+                    if self.match_pattern(&alternative.kind, subject, &mut alternative_bindings)? {
+                        bindings.extend(alternative_bindings);
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            PatternKind::Array(array_pattern) => {
+                let ConstantValue::Array(elements) = subject else {
+                    return Ok(false);
+                };
+                let rest_position = array_pattern
+                    .elements
+                    .iter()
+                    .position(|element| matches!(element.kind, PatternKind::Rest(_)));
+                if let Some(rest_index) = rest_position {
+                    if array_pattern
+                        .elements
+                        .iter()
+                        .enumerate()
+                        .any(|(index, element)| {
+                            index != rest_index && matches!(element.kind, PatternKind::Rest(_))
+                        })
+                        || rest_index + 1 != array_pattern.elements.len()
+                    {
+                        return Err(EvalError::new(
+                            array_pattern.span,
+                            "compile-time array patterns allow one trailing rest pattern",
+                        ));
+                    }
+                    if elements.len() < rest_index {
+                        return Ok(false);
+                    }
+                    for (index, element) in array_pattern.elements.iter().enumerate() {
+                        if index == rest_index {
+                            let PatternKind::Rest(inner) = &element.kind else {
+                                unreachable!("checked rest pattern position");
+                            };
+                            let rest = ConstantValue::Array(elements[rest_index..].to_vec().into());
+                            if !self.match_pattern(&inner.kind, &rest, bindings)? {
+                                return Ok(false);
+                            }
+                        } else if !self.match_pattern(&element.kind, &elements[index], bindings)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                } else {
+                    if elements.len() != array_pattern.elements.len() {
+                        return Ok(false);
+                    }
+                    for (index, element) in array_pattern.elements.iter().enumerate() {
+                        if !self.match_pattern(&element.kind, &elements[index], bindings)? {
+                            return Ok(false);
+                        }
+                    }
+                    Ok(true)
+                }
+            }
+            PatternKind::Rest(_) => Err(EvalError::new(
+                arm_pattern_span(pattern),
+                "a rest pattern is only valid inside an array pattern",
+            )),
+            PatternKind::Enum {
+                name,
+                member,
+                payload,
+            } => {
+                let ConstantValue::Enum {
+                    name: actual_name,
+                    member: actual_member,
+                } = subject
+                else {
+                    return Ok(false);
+                };
+                let expected_name = name
+                    .segments
+                    .iter()
+                    .map(|segment| segment.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                if *actual_name != expected_name || actual_member != &member.name {
+                    return Ok(false);
+                }
+                if let Some(_expected_payload) = payload {
+                    return Err(EvalError::new(
+                        name.span,
+                        "compile-time match does not support data-carrying enum variants",
+                    ));
+                }
+                Ok(true)
+            }
+            PatternKind::SpecialConstant(_) | PatternKind::Type { .. } => Err(EvalError::new(
+                arm_pattern_span(pattern),
+                "compile-time match does not support this pattern",
+            )),
+        }
     }
 
     fn evaluate_member(
@@ -1460,6 +1563,27 @@ fn function_key_name(key: &FunctionKey) -> &str {
         FunctionKey::Local(name) => name,
         FunctionKey::Namespace { property, .. } => property,
         FunctionKey::Module { local, .. } => local,
+    }
+}
+
+fn arm_pattern_span(pattern: &PatternKind) -> Span {
+    match pattern {
+        PatternKind::Binding(identifier) => identifier.span,
+        PatternKind::Literal(literal) => match literal {
+            PatternLiteral::String(literal) => literal.span,
+            _ => Span::empty(0),
+        },
+        PatternKind::SpecialConstant(identifier) => identifier.span,
+        PatternKind::Type { binding, .. } => binding
+            .as_ref()
+            .map_or(Span::empty(0), |identifier| identifier.span),
+        PatternKind::Or(patterns) => patterns
+            .first()
+            .map_or(Span::empty(0), |pattern| arm_pattern_span(&pattern.kind)),
+        PatternKind::Array(pattern) => pattern.span,
+        PatternKind::Enum { name, .. } => name.span,
+        PatternKind::Rest(pattern) => arm_pattern_span(&pattern.kind),
+        PatternKind::Wildcard | PatternKind::Hole => Span::empty(0),
     }
 }
 

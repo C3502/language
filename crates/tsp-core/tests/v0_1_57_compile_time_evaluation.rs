@@ -214,6 +214,37 @@ class Recursion {}
 }
 
 #[test]
+fn executes_recursive_array_and_enum_match_patterns() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function select(values: Array<Array<Number>>): Number {{
+  let result = match (values) {{
+    [[first, ...rest], [second]] if (first == 1) => 13,
+    [[1, 2], [3, 4]] => 24,
+    _ => 0,
+  }}
+  return result
+}}
+"#
+        ),
+        r#"
+import { select } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(select([[1, 2, 9], [3]]))
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
 fn executes_other_compile_time_functions_and_constant_enums() {
     let sources = project(
         &format!(
