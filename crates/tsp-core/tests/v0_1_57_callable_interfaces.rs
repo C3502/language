@@ -233,3 +233,274 @@ const count: Number = map(1)
 "#,
     );
 }
+
+#[test]
+fn checks_callable_interface_properties_as_function_values() {
+    resolve_ok(
+        r#"
+interface Callback {
+  (value: Number): String
+}
+
+interface Factory {
+  make: Callback
+}
+
+class FactoryImpl implements Factory {
+  make: Callback = (value: Number) => String(value)
+}
+
+const factory: Factory = new FactoryImpl()
+const factoryText: String = factory.make(1)
+const factoryIndexedText: String = factory["make"](1)
+
+const impl = new FactoryImpl()
+const implText: String = impl.make(1)
+const implIndexedText: String = impl["make"](1)
+"#,
+    );
+
+    assert_code(
+        r#"
+interface Callback {
+  (value: Number): String
+}
+
+interface Factory {
+  make: Callback
+}
+
+class FactoryImpl implements Factory {
+  make: Callback = (value: Number) => String(value)
+}
+
+const factory: Factory = new FactoryImpl()
+const invalid: Number = factory.make(1)
+"#,
+        "initializer-type-mismatch",
+    );
+    assert_code(
+        r#"
+interface Callback {
+  (value: Number): String
+}
+
+interface Factory {
+  make: Callback
+}
+
+class FactoryImpl implements Factory {
+  make: Callback = (value: Number) => String(value)
+}
+
+const factory: Factory = new FactoryImpl()
+factory.make("bad")
+"#,
+        "argument-type",
+    );
+    assert_code(
+        r#"
+interface Callback {
+  (value: Number): String
+}
+
+interface Factory {
+  make: Callback
+}
+
+class FactoryImpl implements Factory {
+  make: Callback = (value: Number) => String(value)
+}
+
+const factory: Factory = new FactoryImpl()
+factory.make()
+"#,
+        "argument-count",
+    );
+    assert_code(
+        r#"
+interface Callback {
+  (value: Number): String
+}
+
+interface Factory {
+  make: Callback
+}
+
+class FactoryImpl implements Factory {
+  make: Callback = (value: Number) => String(value)
+}
+
+const factory: Factory = new FactoryImpl()
+factory["make"]("bad")
+"#,
+        "argument-type",
+    );
+}
+
+#[test]
+fn checks_class_function_fields_as_function_values() {
+    resolve_ok(
+        r#"
+class Counter {
+  arrow = () => 1
+  format = (value: Number): String => String(value)
+}
+
+const counter = new Counter()
+const count: Number = counter.arrow()
+const text: String = counter.format(1)
+const indexedCount: Number = counter["arrow"]()
+const indexedText: String = counter["format"](1)
+"#,
+    );
+
+    assert_code(
+        r#"
+class Counter {
+  arrow = () => 1
+}
+
+const counter = new Counter()
+const invalid: String = counter.arrow()
+"#,
+        "initializer-type-mismatch",
+    );
+    assert_code(
+        r#"
+class Counter {
+  format = (value: Number): String => String(value)
+}
+
+const counter = new Counter()
+counter.format("bad")
+"#,
+        "argument-type",
+    );
+    assert_code(
+        r#"
+class Counter {
+  arrow = () => 1
+}
+
+const counter = new Counter()
+counter.arrow("bad")
+"#,
+        "argument-count",
+    );
+    assert_code(
+        r#"
+class Counter {
+  format = (value: Number): String => String(value)
+}
+
+const counter = new Counter()
+counter["format"]("bad")
+"#,
+        "argument-type",
+    );
+}
+
+#[test]
+fn preserves_sequence_index_reads_while_supporting_literal_property_calls() {
+    resolve_ok(
+        r#"
+const values = [1, 2]
+const first: Number = values[0]
+const second: Number = values[1]
+
+interface Callback {
+  (value: Number): String
+}
+
+interface Holder {
+  callback: Callback
+}
+
+class HolderImpl implements Holder {
+  callback: Callback = (value: Number) => String(value)
+}
+
+const holder: Holder = new HolderImpl()
+const direct: String = holder.callback(1)
+const indexed: String = holder["callback"](1)
+"#,
+    );
+
+    assert_code(
+        r#"
+interface Callback {
+  (value: Number): String
+}
+
+interface Holder {
+  callback: Callback
+}
+
+class HolderImpl implements Holder {
+  callback: Callback = (value: Number) => String(value)
+}
+
+const holder: Holder = new HolderImpl()
+const invalid: Number = holder["callback"](1)
+"#,
+        "initializer-type-mismatch",
+    );
+    assert_code(
+        r#"
+interface Callback {
+  (value: Number): String
+}
+
+interface Holder {
+  callback: Callback
+}
+
+class HolderImpl implements Holder {
+  callback: Callback = (value: Number) => String(value)
+}
+
+const holder: Holder = new HolderImpl()
+const invalid: Number = holder.callback(1)
+"#,
+        "initializer-type-mismatch",
+    );
+    assert_code(
+        r#"
+interface Callback {
+  (value: Number): String
+}
+
+interface Holder {
+  callback: Callback
+}
+
+class HolderImpl implements Holder {
+  callback: Callback = (value: Number) => String(value)
+}
+
+const holder: Holder = new HolderImpl()
+holder["callback"]("bad")
+"#,
+        "argument-type",
+    );
+}
+
+#[test]
+fn rejects_calls_to_non_callable_member_properties() {
+    assert_code(
+        r#"
+interface Counter {
+  value: Number
+}
+
+class CounterImpl implements Counter {
+  value: Number = 1
+}
+
+const counter: Counter = new CounterImpl()
+counter.value()
+"#,
+        "not-callable",
+    );
+}

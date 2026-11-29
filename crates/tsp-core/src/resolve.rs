@@ -6672,6 +6672,17 @@ impl Resolver {
         Some(property_type)
     }
 
+    fn property_callee_type(&mut self, callee: &Expression) -> Option<(String, usize, Span)> {
+        let (object, member, span) = member_access_callee(callee)?;
+        let receiver = self.known_receiver(object)?;
+        let type_id = self.receiver_property_type(&receiver, member)?;
+        Some((
+            format!("{}.{member}", receiver.display_name()),
+            type_id,
+            span,
+        ))
+    }
+
     fn collect_static_type_property_names(
         &self,
         type_id: usize,
@@ -11392,6 +11403,52 @@ impl Resolver {
         Some(candidate.return_type)
     }
 
+    fn callable_static_type_call_return(
+        &mut self,
+        type_id: usize,
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        trailing_closure: bool,
+        contextual_return_type: Option<usize>,
+    ) -> Option<usize> {
+        match self.types.get(type_id).cloned()? {
+            StaticType::Function { signatures } => {
+                if !type_arguments.is_empty() {
+                    return None;
+                }
+                let mut candidates = signatures.into_iter().filter(|signature| {
+                    self.static_signature_call_compatibility(
+                        signature,
+                        arguments,
+                        usize::from(trailing_closure),
+                    )
+                    .is_some()
+                });
+                let candidate = candidates.next()?;
+                if candidates.next().is_some() {
+                    return None;
+                }
+                Some(candidate.return_type)
+            }
+            StaticType::Interface(_) | StaticType::GenericInterface { .. } => self
+                .interface_call_return_type(
+                    type_id,
+                    type_arguments,
+                    arguments,
+                    trailing_closure,
+                    contextual_return_type,
+                ),
+            StaticType::Intersection(_) => self.intersection_call_return_type(
+                type_id,
+                type_arguments,
+                arguments,
+                trailing_closure,
+                contextual_return_type,
+            ),
+            _ => None,
+        }
+    }
+
     fn static_signature_call_compatibility(
         &mut self,
         signature: &StaticFunctionSignature,
@@ -13672,40 +13729,56 @@ impl Resolver {
             );
         }
 
-        let ExpressionKind::Member {
-            object, property, ..
-        } = &callee.kind
-        else {
-            return None;
-        };
-        if let Some(enum_name) = self.enum_key_for_expression(object) {
-            if self
-                .enums
-                .get(&enum_name)
-                .is_some_and(|info| info.members.contains(&property.name))
+        let (object, member, _) = member_access_callee(callee)?;
+        if matches!(callee.kind, ExpressionKind::Member { .. }) {
+            if let Some(enum_name) = self.enum_key_for_expression(object) {
+                if self
+                    .enums
+                    .get(&enum_name)
+                    .is_some_and(|info| info.members.contains(member))
+                {
+                    return self.enum_member_call_type(
+                        &enum_name,
+                        member,
+                        type_arguments,
+                        arguments,
+                    );
+                }
+            }
+            if let Some(module) = self
+                .static_type_for_expression(object)
+                .and_then(|object_type| self.module_namespace_types.get(&object_type).cloned())
             {
-                return self.enum_member_call_type(
-                    &enum_name,
-                    &property.name,
+                let member_path = [member.to_owned()];
+                let member_type = self.module_value_path_static_type(&module, &member_path);
+                if member_type.is_some_and(|member_type| {
+                    matches!(
+                        self.types.get(member_type),
+                        Some(StaticType::Function { .. })
+                            | Some(StaticType::Interface(_))
+                            | Some(StaticType::GenericInterface { .. })
+                    )
+                }) {
+                    return self.static_function_call_return(
+                        callee,
+                        type_arguments,
+                        arguments,
+                        trailing_closure.is_some(),
+                    );
+                }
+                return None;
+            }
+            if let Some((_, contracts)) = self.namespace_member_function_contracts(callee) {
+                return self.generic_call_return(
+                    &contracts,
                     type_arguments,
                     arguments,
+                    trailing_closure.is_some(),
+                    &HashMap::new(),
+                    contextual_return_type,
                 );
             }
-        }
-        if let Some(module) = self
-            .static_type_for_expression(object)
-            .and_then(|object_type| self.module_namespace_types.get(&object_type).cloned())
-        {
-            let member_type =
-                self.module_value_path_static_type(&module, std::slice::from_ref(&property.name));
-            if member_type.is_some_and(|member_type| {
-                matches!(
-                    self.types.get(member_type),
-                    Some(StaticType::Function { .. })
-                        | Some(StaticType::Interface(_))
-                        | Some(StaticType::GenericInterface { .. })
-                )
-            }) {
+            if self.namespace_member_expression_type(callee).is_some() {
                 return self.static_function_call_return(
                     callee,
                     type_arguments,
@@ -13713,43 +13786,36 @@ impl Resolver {
                     trailing_closure.is_some(),
                 );
             }
-            return None;
+            if self.is_promise_static_expression(object) {
+                return self.promise_static_call_type(member, arguments);
+            }
+            if let Some((value, error)) = self.promise_receiver(object) {
+                return self.promise_method_return_type(
+                    member,
+                    value,
+                    error,
+                    arguments,
+                    trailing_closure,
+                );
+            }
         }
-        if let Some((_, contracts)) = self.namespace_member_function_contracts(callee) {
-            return self.generic_call_return(
-                &contracts,
+
+        if let Some((_label, property_type, _)) = self.property_callee_type(callee) {
+            return self.callable_static_type_call_return(
+                property_type,
                 type_arguments,
                 arguments,
                 trailing_closure.is_some(),
-                &HashMap::new(),
                 contextual_return_type,
             );
         }
-        if self.namespace_member_expression_type(callee).is_some() {
-            return self.static_function_call_return(
-                callee,
-                type_arguments,
-                arguments,
-                trailing_closure.is_some(),
-            );
-        }
-        if self.is_promise_static_expression(object) {
-            return self.promise_static_call_type(&property.name, arguments);
-        }
-        if let Some((value, error)) = self.promise_receiver(object) {
-            return self.promise_method_return_type(
-                &property.name,
-                value,
-                error,
-                arguments,
-                trailing_closure,
-            );
-        }
-
+        let ExpressionKind::Member { .. } = &callee.kind else {
+            return None;
+        };
         let receiver = self.known_receiver(object)?;
         self.receiver_method_call_return(
             &receiver,
-            &property.name,
+            member,
             type_arguments,
             arguments,
             trailing_closure.is_some(),
@@ -14013,6 +14079,13 @@ impl Resolver {
                     if let Some(path) = self.namespace_path_key(expression) {
                         if self.is_local_namespace_path(&path) {
                             return Some(self.namespace_static_type(&path));
+                        }
+                    }
+                    if let Some(receiver) = self.known_receiver(object) {
+                        if let Some(type_id) =
+                            self.receiver_property_type(&receiver, &property.value)
+                        {
+                            return Some(type_id);
                         }
                     }
                 }
@@ -16848,6 +16921,17 @@ impl Resolver {
         contextual_return_type: Option<usize>,
     ) {
         let Some(identifier) = direct_identifier(callee) else {
+            if !is_new {
+                if let Some((label, type_id, span)) = self.property_callee_type(callee) {
+                    self.check_static_function_type_call(
+                        &label,
+                        span,
+                        type_id,
+                        arguments,
+                        trailing_closure,
+                    );
+                }
+            }
             return;
         };
         let Some(binding) = self.lookup(&identifier.name) else {
@@ -17152,6 +17236,23 @@ impl Resolver {
         else {
             return;
         };
+        self.check_static_function_type_call(
+            &identifier.name,
+            identifier.span,
+            type_id,
+            arguments,
+            trailing_closure,
+        );
+    }
+
+    fn check_static_function_type_call(
+        &mut self,
+        label: &str,
+        span: Span,
+        type_id: usize,
+        arguments: &[CallArgument],
+        trailing_closure: Option<&ArrowFunctionExpression>,
+    ) {
         let signatures = match self.types.get(type_id).cloned() {
             Some(StaticType::Function { signatures }) => signatures,
             _ => return,
@@ -17161,11 +17262,7 @@ impl Resolver {
         }
 
         if self.has_non_exact_spread(arguments) {
-            self.check_static_sequence_spread_against_rest(
-                &identifier.name,
-                &signatures,
-                arguments,
-            );
+            self.check_static_sequence_spread_against_rest(label, &signatures, arguments);
             return;
         }
         let expanded = self.expanded_argument_types(arguments);
@@ -17269,12 +17366,9 @@ impl Resolver {
         if count_matched && !unknown {
             if mismatch {
                 self.diagnostics.push(Diagnostic::error_with_code(
-                    identifier.span,
+                    span,
                     "argument-type",
-                    format!(
-                        "arguments do not match any overload of `{}`",
-                        identifier.name
-                    ),
+                    format!("arguments do not match any overload of `{label}`"),
                 ));
             }
             return;
@@ -17308,11 +17402,10 @@ impl Resolver {
             None => format!("at least {minimum}"),
         };
         self.diagnostics.push(Diagnostic::error_with_code(
-            identifier.span,
+            span,
             "argument-count",
             format!(
-                "call to `{}` expects {expected} argument(s), but {argument_count} were provided",
-                identifier.name
+                "call to `{label}` expects {expected} argument(s), but {argument_count} were provided"
             ),
         ));
     }
@@ -24695,13 +24788,20 @@ impl Resolver {
             ExpressionKind::Parenthesized(inner) => inner.as_ref(),
             _ => callee,
         };
-        if matches!(
-            callee.kind,
-            ExpressionKind::Member { .. } | ExpressionKind::Super
-        ) {
+        if matches!(callee.kind, ExpressionKind::Super) {
             return;
         }
-        let Some(type_id) = self.static_type_for_expression(callee) else {
+        let type_id = self
+            .property_callee_type(callee)
+            .map(|(_, type_id, _)| type_id)
+            .or_else(|| {
+                if matches!(callee.kind, ExpressionKind::Member { .. }) {
+                    None
+                } else {
+                    self.static_type_for_expression(callee)
+                }
+            });
+        let Some(type_id) = type_id else {
             return;
         };
         let Some(static_type) = self.types.get(type_id) else {
@@ -26989,6 +27089,22 @@ fn direct_identifier(expression: &Expression) -> Option<&Identifier> {
     match &expression.kind {
         ExpressionKind::Identifier(identifier) => Some(identifier),
         ExpressionKind::Parenthesized(inner) => direct_identifier(inner),
+        _ => None,
+    }
+}
+
+fn member_access_callee(expression: &Expression) -> Option<(&Expression, &str, Span)> {
+    match &expression.kind {
+        ExpressionKind::Member {
+            object, property, ..
+        } => Some((object, property.name.as_str(), property.span)),
+        ExpressionKind::Index { object, index, .. } => {
+            let ExpressionKind::StringLiteral(property) = &index.kind else {
+                return None;
+            };
+            Some((object, property.value.as_str(), property.span))
+        }
+        ExpressionKind::Parenthesized(inner) => member_access_callee(inner),
         _ => None,
     }
 }
