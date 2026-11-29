@@ -6214,7 +6214,7 @@ impl Resolver {
                 class_arguments: Vec::new(),
                 is_static: false,
                 instance_class: Some(class_name.to_owned()),
-                type_id: Some(type_id),
+                type_id: None,
             }));
         }
         match self.types.get(type_id)? {
