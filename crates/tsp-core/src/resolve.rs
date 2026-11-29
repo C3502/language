@@ -16050,7 +16050,7 @@ impl Resolver {
         }
     }
 
-    fn initialize_binding_pattern(&mut self, pattern: &BindingPattern) {
+    fn resolve_binding_pattern_defaults(&mut self, pattern: &BindingPattern) {
         match pattern {
             BindingPattern::Identifier(identifier) => {
                 self.initialize_binding(&identifier.name);
@@ -16058,38 +16058,21 @@ impl Resolver {
             BindingPattern::Array(array) => {
                 for element in &array.elements {
                     match element {
-                        ArrayBindingElement::Binding { pattern, .. } => {
-                            self.initialize_binding_pattern(pattern);
+                        ArrayBindingElement::Binding {
+                            pattern,
+                            default_value,
+                            ..
+                        } => {
+                            if let Some(default_value) = default_value {
+                                self.resolve_expression(default_value);
+                            }
+                            self.resolve_binding_pattern_defaults(pattern);
                         }
                         ArrayBindingElement::Hole(_) => {}
                         ArrayBindingElement::Rest(rest) => {
-                            self.initialize_binding_pattern(&rest.pattern);
+                            self.resolve_binding_pattern_defaults(&rest.pattern);
                         }
                     }
-                }
-            }
-        }
-    }
-
-    fn resolve_binding_pattern_defaults(&mut self, pattern: &BindingPattern) {
-        let BindingPattern::Array(array) = pattern else {
-            return;
-        };
-        for element in &array.elements {
-            match element {
-                ArrayBindingElement::Binding {
-                    pattern,
-                    default_value,
-                    ..
-                } => {
-                    self.resolve_binding_pattern_defaults(pattern);
-                    if let Some(default_value) = default_value {
-                        self.resolve_expression(default_value);
-                    }
-                }
-                ArrayBindingElement::Hole(_) => {}
-                ArrayBindingElement::Rest(rest) => {
-                    self.resolve_binding_pattern_defaults(&rest.pattern);
                 }
             }
         }
@@ -21849,7 +21832,6 @@ impl Resolver {
                 }
             }
 
-            self.initialize_binding_pattern(&declaration.pattern);
             if let Some(identifier) = declaration.pattern.as_identifier() {
                 let inferred_type = if declaration.type_node.is_none() {
                     declaration.initializer.as_ref().and_then(|initializer| {
@@ -21920,7 +21902,7 @@ impl Resolver {
                         ));
                         self.resolve_expression(initializer);
                     }
-                    self.initialize_binding_pattern(&declaration.pattern);
+                    self.resolve_binding_pattern_defaults(&declaration.pattern);
                 }
             }
             ForEachBinding::Expression(expression) => {
@@ -23885,6 +23867,20 @@ impl Resolver {
     ) {
         let mut optional_seen = false;
 
+        let parent_context = self.context();
+        self.push_context(Context {
+            returns_allowed: false,
+            return_value_required: false,
+            return_type: None,
+            return_promise_type: None,
+            generator_yield: None,
+            await_allowed: false,
+            this_allowed: parent_context.this_allowed,
+            super_allowed: parent_context.super_allowed,
+            break_allowed: false,
+            continue_allowed: false,
+            catch_depth: 0,
+        });
         for (index, parameter) in parameters.iter().enumerate() {
             if parameter.is_rest && index + 1 != parameters.len() {
                 self.diagnostics.push(Diagnostic::error(
@@ -23901,7 +23897,7 @@ impl Resolver {
             }
             optional_seen |= parameter.optional;
 
-            self.declare_binding_pattern(&parameter.pattern, BindingKind::Parameter, true);
+            self.declare_binding_pattern(&parameter.pattern, BindingKind::Parameter, false);
             if let Some(type_node) = &parameter.type_node {
                 self.resolve_type_node(type_node);
                 let type_id = self.static_type_for_annotation(type_node).map(|type_id| {
@@ -23931,11 +23927,15 @@ impl Resolver {
                     );
                 }
             }
+        }
+
+        for parameter in parameters {
             if let Some(default_value) = &parameter.default_value {
                 self.resolve_expression(default_value);
             }
             self.resolve_binding_pattern_defaults(&parameter.pattern);
         }
+        self.pop_context();
     }
 
     fn resolve_class(&mut self, class: &ClassDeclaration) {
@@ -23960,7 +23960,7 @@ impl Resolver {
     fn resolve_class_expression(&mut self, class: &ClassExpression) {
         self.push_scope();
         if let Some(name) = &class.name {
-            self.declare(name, BindingKind::Class, true);
+            self.declare(name, BindingKind::Class, false);
             self.declare_type_name(
                 name,
                 TypeBindingKind::Class,
@@ -23978,7 +23978,27 @@ impl Resolver {
             self.check_member_overrides(&name.name, &class.members);
         }
         self.resolve_type_parameters(&class.type_parameters);
+        if let (Some(name), Some(ClassHeritage::Type(heritage))) = (&class.name, &class.extends) {
+            if matches!(
+                &heritage.kind,
+                TypeNodeKind::Named {
+                    name: heritage_name,
+                    ..
+                } if heritage_name.name == name.name
+            ) {
+                self.diagnostics.push(Diagnostic::error(
+                    heritage.span,
+                    format!(
+                        "cannot access `{}` before its declaration (temporal dead zone)",
+                        name.name
+                    ),
+                ));
+            }
+        }
         self.resolve_class_heritage(class.extends.as_ref(), &class.implements);
+        if let Some(name) = &class.name {
+            self.initialize_binding(&name.name);
+        }
         let class_name = class
             .name
             .as_ref()
