@@ -857,7 +857,7 @@ impl Analysis {
 
         if member {
             if let Some(receiver) = receiver.as_deref() {
-                self.push_ast_contract_member_completions(
+                self.push_ast_macro_context_member_completions(
                     receiver,
                     prefix,
                     offset,
@@ -1261,11 +1261,13 @@ impl Analysis {
         member_name: &str,
         offset: usize,
     ) -> Option<AstMemberInfo> {
-        let contract = self.receiver_contract_type(receiver, offset)?;
-        ast_contract_member(&contract, member_name)
+        if self.receiver_contract_type(receiver, offset).as_deref() != Some("MacroContext") {
+            return None;
+        }
+        ast_contract_member("MacroContext", member_name)
     }
 
-    fn push_ast_contract_member_completions(
+    fn push_ast_macro_context_member_completions(
         &self,
         receiver: &str,
         prefix: &str,
@@ -1273,15 +1275,15 @@ impl Analysis {
         seen: &mut HashSet<String>,
         completions: &mut Vec<Completion>,
     ) {
-        let Some(contract) = self.receiver_contract_type(receiver, offset) else {
+        if self.receiver_contract_type(receiver, offset).as_deref() != Some("MacroContext") {
             return;
-        };
-        for (name, signature, _) in ast_contract_members(&contract) {
+        }
+        for (name, signature, _) in AST_MACRO_CONTEXT_MEMBERS {
             if name.starts_with(prefix) && seen.insert((*name).to_owned()) {
                 completions.push(Completion {
                     label: (*name).to_owned(),
                     kind: SymbolKind::Method.completion_kind(),
-                    detail: format!("method {contract}.{signature}"),
+                    detail: format!("method MacroContext.{signature}"),
                 });
             }
         }
@@ -1999,16 +2001,6 @@ fn ast_contract_member(contract_name: &str, member_name: &str) -> Option<AstMemb
             signature: (*signature).to_owned(),
             return_type: (*return_type).to_owned(),
         })
-}
-
-fn ast_contract_members(
-    contract_name: &str,
-) -> &'static [(&'static str, &'static str, &'static str)] {
-    if contract_name == "MacroContext" {
-        AST_MACRO_CONTEXT_MEMBERS
-    } else {
-        &[]
-    }
 }
 
 pub fn ast_contract_description(type_name: &str) -> Option<&'static str> {
@@ -7610,6 +7602,20 @@ type Missing = Models.Hidden;
                 "missing MacroContext member `{expected}` in {labels:?}"
             );
         }
+        assert_eq!(
+            labels
+                .iter()
+                .filter(|label| [
+                    "getTypeChecker",
+                    "getSourceFile",
+                    "report",
+                ]
+                    .iter()
+                    .any(|name| label == name))
+                .count(),
+            3,
+            "MacroContext must expose only its confirmed members: {labels:?}"
+        );
 
         let use_context_call = source.find("useMacroContext(").unwrap() + "useMacroContext(".len();
         let help = analysis
@@ -7640,6 +7646,16 @@ type Missing = Models.Hidden;
         assert_eq!(info.contract_name, "MacroContext");
         assert_eq!(info.signature, "getTypeChecker(): TypeChecker");
         assert_eq!(info.return_type, "TypeChecker");
+
+        let extra_member_offset = source.find("context.report").unwrap() + "context.".len();
+        let extra_member_completions = analysis
+            .completions(source, extra_member_offset)
+            .into_iter()
+            .any(|completion| completion.label == "getText");
+        assert!(
+            !extra_member_completions,
+            "members returned by confirmed MacroContext methods are not public MacroContext members"
+        );
     }
 
     #[test]

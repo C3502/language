@@ -312,7 +312,7 @@ const value = externalValue
 }
 
 #[test]
-fn macro_context_methods_return_stable_values_and_reports_use_the_call_span() {
+fn macro_context_exposes_only_the_confirmed_public_methods() {
     let project = TempProject::new();
     let main = r#"
 import { Inspect } from "./macros"
@@ -321,12 +321,6 @@ import { Inspect } from "./macros"
   @Diagnostic("missing path"),
   @Diagnostic("missing text"),
   @Diagnostic("missing statements"),
-  @Diagnostic("missing getText"),
-  @Diagnostic("missing summary"),
-  @Diagnostic("missing modules"),
-  @Diagnostic("missing module paths"),
-  @Diagnostic("bad type"),
-  @Diagnostic("bad declaration type"),
   @Diagnostic("inspect"),
 )
 class Original {}
@@ -343,12 +337,6 @@ export macro Inspect(
   missingPath: Diagnostic,
   missingText: Diagnostic,
   missingStatements: Diagnostic,
-  missingGetText: Diagnostic,
-  missingSummary: Diagnostic,
-  missingModules: Diagnostic,
-  missingModulePaths: Diagnostic,
-  badType: Diagnostic,
-  badDeclarationType: Diagnostic,
   inspect: Diagnostic,
 ): ClassDeclaration {
   const context = useMacroContext()
@@ -362,24 +350,6 @@ export macro Inspect(
   }
   if (source.statementCount < 1) {
     context.report(missingStatements)
-  }
-  if (source.getText().length == 0) {
-    context.report(missingGetText)
-  }
-  if (source.getAstSummary().length == 0) {
-    context.report(missingSummary)
-  }
-  if (checker.getProjectModuleCount() < 2) {
-    context.report(missingModules)
-  }
-  if (checker.getProjectModulePaths().length < 2) {
-    context.report(missingModulePaths)
-  }
-  if (checker.getTypeOf(1) != "Number") {
-    context.report(badType)
-  }
-  if (checker.getTypeOfName("Inspect") != "Macro") {
-    context.report(badDeclarationType)
   }
   context.report(inspect)
   return target
@@ -398,6 +368,41 @@ export macro Inspect(
     assert_eq!(diagnostics[0].code.as_deref(), Some("macro-reported"));
     assert_eq!(diagnostics[0].message, "inspect");
     assert_eq!(diagnostics[0].span, macro_invocation_span(main, "Inspect"));
+}
+
+#[test]
+fn macro_context_rejects_non_contract_methods() {
+    for method in [
+        "getPhase",
+        "getTargetPlatform",
+        "reportDiagnostic",
+        "getText",
+    ] {
+        let source = format!(
+            r#"
+import type {{ ClassDeclaration }} from "std/ast"
+import {{ useMacroContext }} from "std/ast"
+
+macro Reject(target: ClassDeclaration): ClassDeclaration {{
+  useMacroContext().{method}()
+  return target
+}}
+
+@Reject
+class Original {{}}
+"#
+        );
+        let diagnostics = expand(&source).expect_err("unknown macro context member must fail");
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic
+                    .message
+                    .contains(&format!("unknown MacroContext method `{method}`"))
+            }),
+            "{}",
+            diagnostic_messages(&diagnostics)
+        );
+    }
 }
 
 #[test]
