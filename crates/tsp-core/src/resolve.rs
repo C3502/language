@@ -705,6 +705,55 @@ enum TypeParameterVariance {
     Covariant,
     Contravariant,
     Invariant,
+    Absent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum VariancePolarity {
+    Covariant,
+    Contravariant,
+}
+
+impl VariancePolarity {
+    fn flip(self) -> Self {
+        match self {
+            Self::Covariant => Self::Contravariant,
+            Self::Contravariant => Self::Covariant,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct VarianceWalk {
+    covariant: bool,
+    contravariant: bool,
+}
+
+impl VarianceWalk {
+    fn observe(&mut self, polarity: VariancePolarity) {
+        match polarity {
+            VariancePolarity::Covariant => self.covariant = true,
+            VariancePolarity::Contravariant => self.contravariant = true,
+        }
+    }
+
+    fn observe_invariant(&mut self) {
+        self.covariant = true;
+        self.contravariant = true;
+    }
+
+    fn found(&self) -> bool {
+        self.covariant || self.contravariant
+    }
+
+    fn finish(self) -> TypeParameterVariance {
+        match (self.covariant, self.contravariant) {
+            (true, false) => TypeParameterVariance::Covariant,
+            (false, true) => TypeParameterVariance::Contravariant,
+            (true, true) => TypeParameterVariance::Invariant,
+            (false, false) => TypeParameterVariance::Absent,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -17086,7 +17135,9 @@ impl Resolver {
             let compatible = match variance {
                 TypeParameterVariance::Covariant => covariant,
                 TypeParameterVariance::Contravariant => contravariant,
-                TypeParameterVariance::Invariant => covariant && contravariant,
+                TypeParameterVariance::Invariant | TypeParameterVariance::Absent => {
+                    covariant && contravariant
+                }
             };
             if !compatible {
                 return false;
@@ -17096,58 +17147,464 @@ impl Resolver {
     }
 
     fn interface_parameter_variance(&self, name: &str, parameter: &str) -> TypeParameterVariance {
+        self.interface_parameter_variance_with_visited(name, parameter, &mut HashSet::new())
+    }
+
+    fn interface_parameter_variance_with_visited(
+        &self,
+        name: &str,
+        parameter: &str,
+        visited: &mut HashSet<(String, String)>,
+    ) -> TypeParameterVariance {
         let Some(contract) = self.interfaces.get(name) else {
             return TypeParameterVariance::Invariant;
         };
-        let expected_type = TypeNode {
-            span: Span::empty(0),
-            kind: TypeNodeKind::Named {
-                name: Identifier {
-                    span: Span::empty(0),
-                    name: parameter.to_owned(),
-                },
-                arguments: Vec::new(),
-            },
-        };
-        let expected_key = type_key(&expected_type);
-        let mut covariant = false;
-        let mut contravariant = false;
+        if !contract
+            .type_parameters
+            .iter()
+            .any(|candidate| candidate.name.name == parameter)
+        {
+            return TypeParameterVariance::Absent;
+        }
+        let key = (name.to_owned(), parameter.to_owned());
+        if !visited.insert(key.clone()) {
+            // Coinductively assume a recursive occurrence preserves the
+            // polarity of the surrounding position. Concrete writes or
+            // inputs still mark the parameter invariant/contravariant.
+            return TypeParameterVariance::Covariant;
+        }
+        let mut walk = VarianceWalk::default();
         for property in contract.properties.values() {
             let Some(type_node) = &property.type_node else {
                 continue;
             };
-            if type_key(type_node) != expected_key {
-                continue;
-            }
             if property.readonly {
-                covariant = true;
+                self.walk_type_variance(
+                    type_node,
+                    parameter,
+                    VariancePolarity::Covariant,
+                    &mut walk,
+                    visited,
+                );
             } else {
-                return TypeParameterVariance::Invariant;
+                self.walk_invariant_type_variance(type_node, parameter, &mut walk, visited);
             }
         }
-        for methods in contract.methods.values() {
+        for methods in contract
+            .methods
+            .values()
+            .chain(contract.default_methods.values())
+        {
             for method in methods {
-                if method.parameters.iter().any(|parameter| {
-                    parameter
-                        .type_node
-                        .as_ref()
-                        .is_some_and(|node| type_key(node) == expected_key)
-                }) {
-                    contravariant = true;
+                self.walk_callable_contract_variance(method, parameter, &mut walk, visited);
+            }
+        }
+        for signature in contract
+            .call_signatures
+            .iter()
+            .chain(&contract.construct_signatures)
+        {
+            self.walk_callable_contract_variance(signature, parameter, &mut walk, visited);
+        }
+        for base in &contract.base_types {
+            self.walk_type_variance(
+                base,
+                parameter,
+                VariancePolarity::Covariant,
+                &mut walk,
+                visited,
+            );
+        }
+        visited.remove(&key);
+        walk.finish()
+    }
+
+    fn walk_callable_contract_variance(
+        &self,
+        signature: &CallableContract,
+        parameter: &str,
+        walk: &mut VarianceWalk,
+        visited: &mut HashSet<(String, String)>,
+    ) {
+        if signature
+            .type_parameters
+            .iter()
+            .any(|type_parameter| type_parameter.name.name == parameter)
+        {
+            return;
+        }
+        for parameter_contract in &signature.parameters {
+            if let Some(type_node) = &parameter_contract.type_node {
+                self.walk_type_variance(
+                    type_node,
+                    parameter,
+                    VariancePolarity::Contravariant,
+                    walk,
+                    visited,
+                );
+            }
+        }
+        if let Some(return_type) = &signature.return_type {
+            self.walk_type_variance(
+                return_type,
+                parameter,
+                VariancePolarity::Covariant,
+                walk,
+                visited,
+            );
+        }
+    }
+
+    fn walk_type_function_variance(
+        &self,
+        function: &TypeFunction,
+        parameter: &str,
+        walk: &mut VarianceWalk,
+        visited: &mut HashSet<(String, String)>,
+    ) {
+        if function
+            .type_parameters
+            .iter()
+            .any(|type_parameter| type_parameter.name.name == parameter)
+        {
+            return;
+        }
+        for parameter_type in &function.parameters {
+            self.walk_type_variance(
+                &parameter_type.type_node,
+                parameter,
+                VariancePolarity::Contravariant,
+                walk,
+                visited,
+            );
+        }
+        self.walk_type_variance(
+            &function.type_node,
+            parameter,
+            VariancePolarity::Covariant,
+            walk,
+            visited,
+        );
+    }
+
+    fn walk_type_variance(
+        &self,
+        type_node: &TypeNode,
+        parameter: &str,
+        polarity: VariancePolarity,
+        walk: &mut VarianceWalk,
+        visited: &mut HashSet<(String, String)>,
+    ) {
+        match &type_node.kind {
+            TypeNodeKind::Named { name, arguments } => {
+                if arguments.is_empty() {
+                    if name.name == parameter {
+                        walk.observe(polarity);
+                    }
+                    return;
                 }
-                if method
-                    .return_type
-                    .as_ref()
-                    .is_some_and(|node| type_key(node) == expected_key)
-                {
-                    covariant = true;
+                self.walk_generic_arguments_variance(
+                    &name.name, arguments, parameter, polarity, walk, visited,
+                );
+            }
+            TypeNodeKind::Qualified { name, arguments } => {
+                if arguments.is_empty() {
+                    return;
+                }
+                let name = name
+                    .segments
+                    .iter()
+                    .map(|segment| segment.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                self.walk_generic_arguments_variance(
+                    &name, arguments, parameter, polarity, walk, visited,
+                );
+            }
+            TypeNodeKind::Infer { name, constraint } => {
+                if name.name != parameter {
+                    if let Some(constraint) = constraint {
+                        self.walk_invariant_type_variance(constraint, parameter, walk, visited);
+                    }
+                }
+            }
+            TypeNodeKind::Wildcard | TypeNodeKind::Literal(_) | TypeNodeKind::TypeQuery(_) => {}
+            TypeNodeKind::Array(element) => {
+                self.walk_invariant_type_variance(element, parameter, walk, visited);
+            }
+            TypeNodeKind::IndexedAccess {
+                object_type,
+                index_type,
+            } => {
+                self.walk_invariant_type_variance(object_type, parameter, walk, visited);
+                self.walk_invariant_type_variance(index_type, parameter, walk, visited);
+            }
+            TypeNodeKind::Readonly(inner) => {
+                self.walk_readonly_type_variance(inner, parameter, polarity, walk, visited);
+            }
+            TypeNodeKind::Tuple(elements) => {
+                for element in elements {
+                    self.walk_invariant_type_variance(element, parameter, walk, visited);
+                }
+            }
+            TypeNodeKind::Optional(inner)
+            | TypeNodeKind::Rest(inner)
+            | TypeNodeKind::Parenthesized(inner) => {
+                self.walk_type_variance(inner, parameter, polarity, walk, visited);
+            }
+            TypeNodeKind::NamedTupleElement { type_node, .. } => {
+                self.walk_type_variance(type_node, parameter, polarity, walk, visited);
+            }
+            TypeNodeKind::Function(function) => {
+                self.walk_type_function_variance(function, parameter, walk, visited);
+            }
+            TypeNodeKind::Conditional {
+                check_type,
+                extends_type,
+                true_type,
+                false_type,
+            } => {
+                for nested in [check_type, extends_type, true_type, false_type] {
+                    self.walk_invariant_type_variance(nested, parameter, walk, visited);
+                }
+            }
+            TypeNodeKind::Comparison { left, right, .. } => {
+                self.walk_invariant_type_variance(left, parameter, walk, visited);
+                self.walk_invariant_type_variance(right, parameter, walk, visited);
+            }
+            TypeNodeKind::Object(object) => {
+                self.walk_type_object_variance(object, parameter, walk, visited);
+            }
+            TypeNodeKind::Mapped(mapped) => {
+                self.walk_invariant_type_variance(&mapped.constraint, parameter, walk, visited);
+                if let Some(name_type) = &mapped.name_type {
+                    self.walk_invariant_type_variance(name_type, parameter, walk, visited);
+                }
+                self.walk_invariant_type_variance(&mapped.value_type, parameter, walk, visited);
+            }
+            TypeNodeKind::TemplateLiteral(template) => {
+                for type_node in &template.types {
+                    self.walk_invariant_type_variance(type_node, parameter, walk, visited);
+                }
+            }
+            TypeNodeKind::Match(match_expression) => {
+                self.walk_type_match_variance(match_expression, parameter, walk, visited);
+            }
+        }
+    }
+
+    fn walk_readonly_type_variance(
+        &self,
+        type_node: &TypeNode,
+        parameter: &str,
+        polarity: VariancePolarity,
+        walk: &mut VarianceWalk,
+        visited: &mut HashSet<(String, String)>,
+    ) {
+        match &type_node.kind {
+            TypeNodeKind::Array(element) => {
+                self.walk_type_variance(element, parameter, polarity, walk, visited);
+            }
+            TypeNodeKind::Tuple(elements) => {
+                for element in elements {
+                    self.walk_type_variance(element, parameter, polarity, walk, visited);
+                }
+            }
+            TypeNodeKind::Parenthesized(inner) => {
+                self.walk_readonly_type_variance(inner, parameter, polarity, walk, visited);
+            }
+            _ => {
+                self.walk_type_variance(type_node, parameter, polarity, walk, visited);
+            }
+        }
+    }
+
+    fn walk_invariant_type_variance(
+        &self,
+        type_node: &TypeNode,
+        parameter: &str,
+        walk: &mut VarianceWalk,
+        visited: &mut HashSet<(String, String)>,
+    ) {
+        let mut nested = VarianceWalk::default();
+        self.walk_type_variance(
+            type_node,
+            parameter,
+            VariancePolarity::Covariant,
+            &mut nested,
+            visited,
+        );
+        if nested.found() {
+            walk.observe_invariant();
+        }
+    }
+
+    fn walk_generic_arguments_variance(
+        &self,
+        name: &str,
+        arguments: &[TypeNode],
+        parameter: &str,
+        polarity: VariancePolarity,
+        walk: &mut VarianceWalk,
+        visited: &mut HashSet<(String, String)>,
+    ) {
+        for (index, argument) in arguments.iter().enumerate() {
+            match self.generic_parameter_variance(name, index, visited) {
+                TypeParameterVariance::Covariant => {
+                    self.walk_type_variance(argument, parameter, polarity, walk, visited);
+                }
+                TypeParameterVariance::Contravariant => {
+                    self.walk_type_variance(argument, parameter, polarity.flip(), walk, visited);
+                }
+                TypeParameterVariance::Invariant => {
+                    self.walk_invariant_type_variance(argument, parameter, walk, visited);
+                }
+                TypeParameterVariance::Absent => {}
+            }
+        }
+    }
+
+    fn generic_parameter_variance(
+        &self,
+        name: &str,
+        index: usize,
+        visited: &mut HashSet<(String, String)>,
+    ) -> TypeParameterVariance {
+        let canonical = self.canonical_type_name(name).unwrap_or(name);
+        let leaf = canonical.rsplit('.').next().unwrap_or(canonical);
+        match leaf {
+            "Promise" | "ReadonlyArray" | "Awaitable" | "Intersection" => {
+                return TypeParameterVariance::Covariant;
+            }
+            "Array" | "Map" | "Set" => return TypeParameterVariance::Invariant,
+            _ => {}
+        }
+        let Some(contract) = self.interfaces.get(canonical) else {
+            return TypeParameterVariance::Invariant;
+        };
+        let Some(parameter) = contract.type_parameters.get(index) else {
+            return TypeParameterVariance::Invariant;
+        };
+        self.interface_parameter_variance_with_visited(canonical, &parameter.name.name, visited)
+    }
+
+    fn walk_type_object_variance(
+        &self,
+        object: &TypeObject,
+        parameter: &str,
+        walk: &mut VarianceWalk,
+        visited: &mut HashSet<(String, String)>,
+    ) {
+        for member in &object.members {
+            match &member.kind {
+                TypeMemberKind::Property(property) => {
+                    if property.readonly {
+                        self.walk_type_variance(
+                            &property.type_node,
+                            parameter,
+                            VariancePolarity::Covariant,
+                            walk,
+                            visited,
+                        );
+                    } else {
+                        self.walk_invariant_type_variance(
+                            &property.type_node,
+                            parameter,
+                            walk,
+                            visited,
+                        );
+                    }
+                }
+                TypeMemberKind::Method(method)
+                | TypeMemberKind::Getter(method)
+                | TypeMemberKind::Setter(method) => {
+                    if method
+                        .type_parameters
+                        .iter()
+                        .any(|type_parameter| type_parameter.name.name == parameter)
+                    {
+                        continue;
+                    }
+                    for parameter_type in &method.parameters {
+                        self.walk_type_variance(
+                            &parameter_type.type_node,
+                            parameter,
+                            VariancePolarity::Contravariant,
+                            walk,
+                            visited,
+                        );
+                    }
+                    if let Some(return_type) = &method.return_type {
+                        self.walk_type_variance(
+                            return_type,
+                            parameter,
+                            VariancePolarity::Covariant,
+                            walk,
+                            visited,
+                        );
+                    }
+                }
+                TypeMemberKind::IndexSignature(signature) => {
+                    self.walk_type_variance(
+                        &signature.parameter_type,
+                        parameter,
+                        VariancePolarity::Contravariant,
+                        walk,
+                        visited,
+                    );
+                    if signature.readonly {
+                        self.walk_type_variance(
+                            &signature.type_node,
+                            parameter,
+                            VariancePolarity::Covariant,
+                            walk,
+                            visited,
+                        );
+                    } else {
+                        self.walk_invariant_type_variance(
+                            &signature.type_node,
+                            parameter,
+                            walk,
+                            visited,
+                        );
+                    }
+                }
+                TypeMemberKind::CallSignature(signature)
+                | TypeMemberKind::ConstructSignature(signature) => {
+                    self.walk_type_function_variance(signature, parameter, walk, visited);
                 }
             }
         }
-        match (covariant, contravariant) {
-            (true, false) => TypeParameterVariance::Covariant,
-            (false, true) => TypeParameterVariance::Contravariant,
-            _ => TypeParameterVariance::Invariant,
+    }
+
+    fn walk_type_match_variance(
+        &self,
+        match_expression: &TypeMatchExpression,
+        parameter: &str,
+        walk: &mut VarianceWalk,
+        visited: &mut HashSet<(String, String)>,
+    ) {
+        self.walk_invariant_type_variance(&match_expression.subject, parameter, walk, visited);
+        for arm in &match_expression.arms {
+            self.walk_invariant_type_variance(&arm.pattern, parameter, walk, visited);
+            if let Some(guard) = &arm.guard {
+                self.walk_invariant_type_variance(guard, parameter, walk, visited);
+            }
+            match &arm.body {
+                TypeMatchArmBody::Type(type_node) => {
+                    self.walk_invariant_type_variance(type_node, parameter, walk, visited);
+                }
+                TypeMatchArmBody::Block(block) => {
+                    for statement in &block.statements {
+                        let type_node = match statement {
+                            TypeMatchBlockStatement::Yield { type_node, .. }
+                            | TypeMatchBlockStatement::Return { type_node, .. }
+                            | TypeMatchBlockStatement::Expression { type_node, .. } => type_node,
+                        };
+                        self.walk_invariant_type_variance(type_node, parameter, walk, visited);
+                    }
+                }
+            }
         }
     }
 
