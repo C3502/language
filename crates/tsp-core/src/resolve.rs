@@ -670,6 +670,13 @@ enum SignatureCompatibility {
     Unknown,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypeParameterVariance {
+    Covariant,
+    Contravariant,
+    Invariant,
+}
+
 #[derive(Debug, Clone)]
 enum SpreadExpansion {
     Exact(Vec<usize>),
@@ -8118,6 +8125,25 @@ impl Resolver {
                     &mut HashSet::new(),
                 );
             }
+            if matches!(
+                canonical.as_deref(),
+                Some("Constructor" | "InstanceType" | "ConstructorParameters")
+            ) {
+                let constructor_type = arguments
+                    .first()
+                    .and_then(|argument| {
+                        self.static_type_for_annotation_inner(
+                            argument,
+                            substitutions,
+                            expanding_aliases,
+                        )
+                    })
+                    .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
+                return self.compute_constructor_utility_type(
+                    canonical.as_deref().unwrap_or_default(),
+                    constructor_type,
+                );
+            }
             if canonical.as_deref() == Some("Intersection") {
                 let mut members = Vec::new();
                 for argument in arguments.iter().take(2) {
@@ -11159,6 +11185,51 @@ impl Resolver {
                 .collect()
         };
         self.intern_type(StaticType::Function { signatures })
+    }
+
+    fn compute_constructor_utility_type(
+        &mut self,
+        utility: &str,
+        constructor_type: usize,
+    ) -> Option<usize> {
+        let StaticType::Function { signatures } = self.types.get(constructor_type)?.clone() else {
+            return Some(self.intern_type(StaticType::Unknown));
+        };
+        let construct_signatures = signatures
+            .into_iter()
+            .filter(|signature| signature.is_construct)
+            .collect::<Vec<_>>();
+        if construct_signatures.is_empty() {
+            return Some(self.intern_type(StaticType::Unknown));
+        }
+        match utility {
+            "InstanceType" => Some(
+                self.intern_union(
+                    construct_signatures
+                        .into_iter()
+                        .map(|signature| signature.return_type),
+                ),
+            ),
+            "ConstructorParameters" => {
+                let tuples = construct_signatures
+                    .into_iter()
+                    .map(|signature| {
+                        self.intern_type(StaticType::Tuple(
+                            signature
+                                .parameters
+                                .into_iter()
+                                .map(|parameter| parameter.type_id)
+                                .collect(),
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                Some(self.intern_union(tuples))
+            }
+            "Constructor" => Some(self.intern_type(StaticType::Function {
+                signatures: construct_signatures,
+            })),
+            _ => None,
+        }
     }
 
     fn common_type_for_values(&mut self, values: &[usize]) -> Option<usize> {
@@ -14707,7 +14778,10 @@ impl Resolver {
                 .filter(|candidate| {
                     !accepted.iter().any(|other| {
                         other != candidate
-                            && signature_more_specific(&signatures[*other], &signatures[*candidate])
+                            && self.signature_more_specific_for_arguments(
+                                &signatures[*other],
+                                &signatures[*candidate],
+                            )
                     })
                 })
                 .collect::<Vec<_>>();
@@ -15992,6 +16066,42 @@ impl Resolver {
         }
     }
 
+    fn signature_more_specific_for_arguments(
+        &mut self,
+        candidate: &FunctionSignature,
+        other: &FunctionSignature,
+    ) -> bool {
+        let structurally_more_specific = signature_more_specific(candidate, other);
+        let candidate_types = candidate
+            .parameters
+            .iter()
+            .filter_map(|parameter| parameter.type_node.as_ref())
+            .map(|type_node| self.static_type_for_annotation(type_node))
+            .collect::<Option<Vec<_>>>();
+        let other_types = other
+            .parameters
+            .iter()
+            .filter_map(|parameter| parameter.type_node.as_ref())
+            .map(|type_node| self.static_type_for_annotation(type_node))
+            .collect::<Option<Vec<_>>>();
+        let (Some(candidate_types), Some(other_types)) = (candidate_types, other_types) else {
+            return false;
+        };
+        if candidate_types.len() != other_types.len() || candidate_types.is_empty() {
+            return false;
+        }
+        let mut candidate_accepts_other = true;
+        let mut other_accepts_candidate = true;
+        for (candidate, other) in candidate_types.iter().zip(&other_types) {
+            candidate_accepts_other &= self.static_types_compatible(*candidate, *other);
+            other_accepts_candidate &= self.static_types_compatible(*other, *candidate);
+        }
+        if candidate_accepts_other != other_accepts_candidate {
+            return candidate_accepts_other;
+        }
+        structurally_more_specific
+    }
+
     fn signature_parameter_accepts_static_type(
         &mut self,
         parameter: &ParameterSignature,
@@ -16356,6 +16466,19 @@ impl Resolver {
                     arguments,
                 },
             ) => {
+                if let StaticType::GenericInterface {
+                    name: expected,
+                    arguments: expected_arguments,
+                } = expected
+                {
+                    if expected == actual && expected_arguments.len() == arguments.len() {
+                        return self.generic_arguments_compatible_by_variance(
+                            actual,
+                            expected_arguments,
+                            arguments,
+                        );
+                    }
+                }
                 let argument_shapes = arguments
                     .iter()
                     .map(|argument| self.static_type_shape_key(*argument))
@@ -16368,6 +16491,97 @@ impl Resolver {
                 )
             }
             _ => false,
+        }
+    }
+
+    fn generic_arguments_compatible_by_variance(
+        &self,
+        name: &str,
+        expected_arguments: &[usize],
+        actual_arguments: &[usize],
+    ) -> bool {
+        let Some(contract) = self.interfaces.get(name) else {
+            return false;
+        };
+        let parameters = contract
+            .type_parameters
+            .iter()
+            .map(|parameter| parameter.name.name.as_str())
+            .collect::<Vec<_>>();
+        for (index, (expected, actual)) in
+            expected_arguments.iter().zip(actual_arguments).enumerate()
+        {
+            let Some(parameter) = parameters.get(index) else {
+                return false;
+            };
+            let variance = self.interface_parameter_variance(name, parameter);
+            let covariant = self.static_types_compatible(*expected, *actual);
+            let contravariant = self.static_types_compatible(*actual, *expected);
+            let compatible = match variance {
+                TypeParameterVariance::Covariant => covariant,
+                TypeParameterVariance::Contravariant => contravariant,
+                TypeParameterVariance::Invariant => covariant && contravariant,
+            };
+            if !compatible {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn interface_parameter_variance(&self, name: &str, parameter: &str) -> TypeParameterVariance {
+        let Some(contract) = self.interfaces.get(name) else {
+            return TypeParameterVariance::Invariant;
+        };
+        let expected_type = TypeNode {
+            span: Span::empty(0),
+            kind: TypeNodeKind::Named {
+                name: Identifier {
+                    span: Span::empty(0),
+                    name: parameter.to_owned(),
+                },
+                arguments: Vec::new(),
+            },
+        };
+        let expected_key = type_key(&expected_type);
+        let mut covariant = false;
+        let mut contravariant = false;
+        for property in contract.properties.values() {
+            let Some(type_node) = &property.type_node else {
+                continue;
+            };
+            if type_key(type_node) != expected_key {
+                continue;
+            }
+            if property.readonly {
+                covariant = true;
+            } else {
+                return TypeParameterVariance::Invariant;
+            }
+        }
+        for methods in contract.methods.values() {
+            for method in methods {
+                if method.parameters.iter().any(|parameter| {
+                    parameter
+                        .type_node
+                        .as_ref()
+                        .is_some_and(|node| type_key(node) == expected_key)
+                }) {
+                    contravariant = true;
+                }
+                if method
+                    .return_type
+                    .as_ref()
+                    .is_some_and(|node| type_key(node) == expected_key)
+                {
+                    covariant = true;
+                }
+            }
+        }
+        match (covariant, contravariant) {
+            (true, false) => TypeParameterVariance::Covariant,
+            (false, true) => TypeParameterVariance::Contravariant,
+            _ => TypeParameterVariance::Invariant,
         }
     }
 

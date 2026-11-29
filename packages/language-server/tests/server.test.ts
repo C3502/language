@@ -3969,10 +3969,10 @@ describe('tsp language server', () => {
   })
 
   it('mirrors the Rust std/ast table and std/async arity', () => {
-    const rustSource = fs.readFileSync(
+    const rustAstSource = fs.readFileSync(
       path.resolve(
         __dirname,
-        '../../../crates/tsp-core/src/stdlib.rs',
+        '../../../crates/tsp-core/src/stdlib/ast.rs',
       ),
       'utf8',
     )
@@ -3983,7 +3983,7 @@ describe('tsp language server', () => {
         name: exportInfo.name,
         kind: exportInfo.kind,
       })),
-    ).toEqual(rustAstExports(rustSource))
+    ).toEqual(rustAstExports(rustAstSource))
 
     expect(stdExport('std/ast', 'Transparent')).toMatchObject({
       kind: 'value',

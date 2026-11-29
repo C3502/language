@@ -781,7 +781,16 @@ fn collect_type_pattern_coverage(
     catch_all: &mut bool,
 ) {
     match &type_node.kind {
-        TypeNodeKind::Wildcard | TypeNodeKind::Infer { .. } => *catch_all = true,
+        TypeNodeKind::Wildcard => *catch_all = true,
+        TypeNodeKind::Infer {
+            constraint: None, ..
+        } => *catch_all = true,
+        TypeNodeKind::Infer {
+            constraint: Some(constraint),
+            ..
+        } => {
+            keys.push((format!("infer:{}", type_key(constraint)), type_node.span));
+        }
         TypeNodeKind::Literal(literal) => {
             keys.push((type_literal_key(literal), type_node.span));
         }

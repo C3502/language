@@ -46,3 +46,24 @@ const called: Model = factory("value")
 "#,
     );
 }
+
+#[test]
+fn constructor_utility_types_extract_instance_and_parameters() {
+    resolve_ok(
+        r#"
+import type { Constructor, ConstructorParameters, InstanceType } from "std"
+
+class Model {
+  constructor(public name: String, public count: Number) {}
+}
+
+type ModelConstructor = Constructor<typeof Model>
+type ModelInstance = InstanceType<typeof Model>
+type ModelParameters = ConstructorParameters<typeof Model>
+
+const factory: ModelConstructor = Model
+const instance: ModelInstance = new factory("value", 1)
+const parameters: ModelParameters = ["value", 1]
+"#,
+    );
+}

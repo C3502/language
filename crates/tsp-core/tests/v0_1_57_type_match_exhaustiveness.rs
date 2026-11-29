@@ -218,3 +218,22 @@ interface NeverResult {
 "#,
     );
 }
+
+#[test]
+fn constrained_infer_is_not_a_catch_all_pattern() {
+    resolve_ok(
+        r#"
+import { Array } from "std/collections"
+
+interface ExtractNumber<T> {
+  return match (T) {
+    Array<infer Item extends Number> => Item,
+    _ => never,
+  }
+}
+
+type NumberArrayResult = ExtractNumber<Array<Number>>
+type StringArrayResult = ExtractNumber<Array<String>>
+"#,
+    );
+}

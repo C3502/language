@@ -142,6 +142,11 @@ enum BuiltinFunction {
     CreateIdentifier,
     CreateClassDeclaration,
     CreateFunctionDeclaration,
+    CreateTypeReference,
+    CreateCallExpression,
+    CreateArrowFunctionExpression,
+    CreateReturnStatement,
+    CreateBlockStatement,
     UseMacroContext,
     StringConstructor,
     NumberConstructor,
@@ -155,6 +160,11 @@ impl BuiltinFunction {
             "createIdentifier" => Self::CreateIdentifier,
             "createClassDeclaration" => Self::CreateClassDeclaration,
             "createFunctionDeclaration" => Self::CreateFunctionDeclaration,
+            "createTypeReference" => Self::CreateTypeReference,
+            "createCallExpression" => Self::CreateCallExpression,
+            "createArrowFunctionExpression" => Self::CreateArrowFunctionExpression,
+            "createReturnStatement" => Self::CreateReturnStatement,
+            "createBlockStatement" => Self::CreateBlockStatement,
             "useMacroContext" => Self::UseMacroContext,
             "String" => Self::StringConstructor,
             "Number" => Self::NumberConstructor,
@@ -3391,6 +3401,13 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             BuiltinFunction::CreateFunctionDeclaration => {
                 create_function_declaration(&arguments, span)
             }
+            BuiltinFunction::CreateTypeReference => create_type_reference(&arguments, span),
+            BuiltinFunction::CreateCallExpression => create_call_expression(&arguments, span),
+            BuiltinFunction::CreateArrowFunctionExpression => {
+                create_arrow_function_expression(&arguments, span)
+            }
+            BuiltinFunction::CreateReturnStatement => create_return_statement(&arguments, span),
+            BuiltinFunction::CreateBlockStatement => create_block_statement(&arguments, span),
             BuiltinFunction::UseMacroContext => {
                 if arguments.is_empty() {
                     Ok(MacroValue::Context)
@@ -4910,6 +4927,221 @@ fn create_function_declaration(arguments: &[MacroValue], span: Span) -> MacroRes
                 body,
                 is_async: false,
                 is_generator: false,
+            }),
+        },
+    ))))
+}
+
+fn create_type_reference(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    if arguments.len() == 1 {
+        if let MacroValue::Node(MacroNode::Type(type_node)) = &arguments[0] {
+            if matches!(type_node.kind, TypeNodeKind::Named { .. }) {
+                return Ok(arguments[0].clone());
+            }
+        }
+    }
+    let Some(first) = arguments.first() else {
+        return Err(MacroError::new(
+            span,
+            "macro-execution",
+            "`createTypeReference` requires a name or an existing named type node",
+        ));
+    };
+    let name = identifier_from_value(first, span)?;
+    let arguments = match arguments.get(1) {
+        Some(MacroValue::Array(values)) => values
+            .iter()
+            .cloned()
+            .map(|value| value_to_type_node(value, span))
+            .collect::<MacroResult<Vec<_>>>()?,
+        Some(MacroValue::Undefined) | None => Vec::new(),
+        Some(other) => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "the second `createTypeReference` argument must be an array, got {}",
+                    other.type_description()
+                ),
+            ));
+        }
+    };
+    let node_span = Span::new(
+        name.span.start,
+        arguments
+            .last()
+            .map_or(name.span.end, |argument| argument.span.end),
+    );
+    Ok(MacroValue::Node(MacroNode::Type(Box::new(TypeNode {
+        span: node_span,
+        kind: TypeNodeKind::Named { name, arguments },
+    }))))
+}
+
+fn create_call_expression(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let Some(callee) = arguments.first() else {
+        return Err(MacroError::new(
+            span,
+            "macro-execution",
+            "`createCallExpression` requires a callee argument",
+        ));
+    };
+    let callee = value_to_expression(callee.clone(), span)?;
+    let arguments = match arguments.get(1) {
+        Some(MacroValue::Array(values)) => values
+            .iter()
+            .cloned()
+            .map(|value| value_to_expression(value, span).map(CallArgument::Expression))
+            .collect::<MacroResult<Vec<_>>>()?,
+        Some(MacroValue::Undefined) | None => Vec::new(),
+        Some(other) => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "the second `createCallExpression` argument must be an array, got {}",
+                    other.type_description()
+                ),
+            ));
+        }
+    };
+    let end = arguments
+        .last()
+        .map_or(callee.span.end, |argument| match argument {
+            CallArgument::Expression(expression) => expression.span.end,
+            CallArgument::Spread(spread) => spread.span.end,
+        });
+    Ok(MacroValue::Node(MacroNode::Expression(Box::new(
+        Expression {
+            span: Span::new(callee.span.start, end),
+            kind: ExpressionKind::Call {
+                callee: Box::new(callee),
+                type_arguments: Vec::new(),
+                arguments,
+                trailing_closure: None,
+                optional: false,
+            },
+        },
+    ))))
+}
+
+fn create_arrow_function_expression(
+    arguments: &[MacroValue],
+    span: Span,
+) -> MacroResult<MacroValue> {
+    let parameters = match arguments.first() {
+        Some(MacroValue::Array(values)) => values
+            .iter()
+            .map(|value| match value {
+                MacroValue::Node(MacroNode::Parameter(parameter)) => Ok(parameter.clone()),
+                other => Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    format!(
+                        "arrow parameter arrays cannot contain {}",
+                        other.type_description()
+                    ),
+                )),
+            })
+            .collect::<MacroResult<Vec<_>>>()?,
+        Some(MacroValue::Undefined) | None => Vec::new(),
+        Some(other) => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "the first `createArrowFunctionExpression` argument must be an array, got {}",
+                    other.type_description()
+                ),
+            ));
+        }
+    };
+    let Some(body) = arguments.get(1) else {
+        return Err(MacroError::new(
+            span,
+            "macro-execution",
+            "`createArrowFunctionExpression` requires a body argument",
+        ));
+    };
+    let body = match body.clone() {
+        MacroValue::Node(MacroNode::Statement(statement)) => match statement.kind {
+            StatementKind::Block(block) => ArrowFunctionBody::Block(block),
+            _ => {
+                return Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    "an arrow body factory argument must be a BlockStatement or an expression",
+                ));
+            }
+        },
+        value => ArrowFunctionBody::Expression(Box::new(value_to_expression(value, span)?)),
+    };
+    let end = match &body {
+        ArrowFunctionBody::Block(block) => block.span.end,
+        ArrowFunctionBody::Expression(expression) => expression.span.end,
+    };
+    Ok(MacroValue::Node(MacroNode::Expression(Box::new(
+        Expression {
+            span: Span::new(span.start, end),
+            kind: ExpressionKind::Arrow(Box::new(ArrowFunctionExpression {
+                span: Span::new(span.start, end),
+                type_parameters: Vec::new(),
+                parameters,
+                return_type: None,
+                body,
+                is_async: false,
+            })),
+        },
+    ))))
+}
+
+fn create_return_statement(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let argument = match arguments.first() {
+        Some(MacroValue::Undefined) | None => None,
+        Some(value) => Some(value_to_expression(value.clone(), span)?),
+    };
+    let end = argument
+        .as_ref()
+        .map_or(span.end, |expression| expression.span.end);
+    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
+        Statement {
+            span: Span::new(span.start, end),
+            kind: StatementKind::Return(ReturnStatement {
+                span: Span::new(span.start, end),
+                argument,
+            }),
+        },
+    ))))
+}
+
+fn create_block_statement(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
+    let statements = match arguments.first() {
+        Some(MacroValue::Array(values)) => values
+            .iter()
+            .cloned()
+            .map(|value| value_to_statement(value, span))
+            .collect::<MacroResult<Vec<_>>>()?,
+        Some(MacroValue::Undefined) | None => Vec::new(),
+        Some(other) => {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "the first `createBlockStatement` argument must be an array, got {}",
+                    other.type_description()
+                ),
+            ));
+        }
+    };
+    let end = statements
+        .last()
+        .map_or(span.end, |statement| statement.span.end);
+    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
+        Statement {
+            span: Span::new(span.start, end),
+            kind: StatementKind::Block(BlockStatement {
+                span: Span::new(span.start, end),
+                statements,
             }),
         },
     ))))

@@ -744,6 +744,11 @@ const AST_EXPORTS: readonly StdExport[] = [
   valueExport('createIdentifier'),
   valueExport('createClassDeclaration'),
   valueExport('createFunctionDeclaration'),
+  valueExport('createTypeReference'),
+  valueExport('createCallExpression'),
+  valueExport('createArrowFunctionExpression'),
+  valueExport('createReturnStatement'),
+  valueExport('createBlockStatement'),
   valueExport('useMacroContext'),
   valueExport('Transparent'),
   valueExport('Evaluation'),
@@ -829,6 +834,11 @@ const AST_FUNCTIONS = new Set([
   'createClassDeclaration',
   'createFunctionDeclaration',
   'createIdentifier',
+  'createTypeReference',
+  'createCallExpression',
+  'createArrowFunctionExpression',
+  'createReturnStatement',
+  'createBlockStatement',
   'useMacroContext',
 ])
 

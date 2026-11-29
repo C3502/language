@@ -1,9 +1,6 @@
 use tsp::ast::*;
 use tsp::{expand, parse_syntax};
 
-const MISSING_FACTORY_DIAGNOSTIC: &str =
-    "macro V1 can only call std/ast factories, useMacroContext(), user functions, and MacroContext/TypeChecker/SourceFile methods";
-
 fn find_class<'a>(source_file: &'a SourceFile, name: &str) -> &'a ClassDeclaration {
     source_file
         .statements
@@ -13,18 +10,6 @@ fn find_class<'a>(source_file: &'a SourceFile, name: &str) -> &'a ClassDeclarati
             _ => None,
         })
         .unwrap_or_else(|| panic!("expected a generated class named `{name}`"))
-}
-
-fn assert_missing_factory(source: &str, factory: &str) {
-    let diagnostics = expand(source)
-        .err()
-        .unwrap_or_else(|| panic!("{factory} must currently fail with a macro diagnostic"));
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == MISSING_FACTORY_DIAGNOSTIC),
-        "expected {factory} to be reported as an unavailable std/ast factory, got {diagnostics:?}"
-    );
 }
 
 #[test]
@@ -143,96 +128,96 @@ class Original {}
 fn create_type_reference_factory_produces_typed_type_node() {
     let source = r#"
 import type { ClassDeclaration, TypeReference, TypeNode } from "std/ast"
-import { createTypeReference } from "std/ast"
+import { createClassDeclaration, createTypeReference } from "std/ast"
 
 macro Generate(_target: ClassDeclaration): ClassDeclaration {
   const type: TypeNode = createTypeReference("User")
   const typed: TypeReference = type
-  return quote { class Generated {} }
+  return createClassDeclaration("Generated", [])
 }
 
 @Generate
 class Original {}
 "#;
-    assert_missing_factory(source, "createTypeReference");
+    expand(source).unwrap_or_else(|diagnostics| panic!("factory must compile: {diagnostics:?}"));
 }
 
 #[test]
 fn create_call_expression_factory_produces_typed_expression() {
     let source = r#"
 import type { CallExpression, ClassDeclaration, Expression } from "std/ast"
-import { createCallExpression, createIdentifier } from "std/ast"
+import { createCallExpression, createClassDeclaration, createIdentifier } from "std/ast"
 
 macro Generate(_target: ClassDeclaration): ClassDeclaration {
   const callee = createIdentifier("invoke")
   const call: Expression = createCallExpression(callee, [])
   const typed: CallExpression = call
-  return quote { class Generated {} }
+  return createClassDeclaration("Generated", [])
 }
 
 @Generate
 class Original {}
 "#;
-    assert_missing_factory(source, "createCallExpression");
+    expand(source).unwrap_or_else(|diagnostics| panic!("factory must compile: {diagnostics:?}"));
 }
 
 #[test]
 fn create_arrow_function_expression_factory_produces_typed_expression() {
     let source = r#"
 import type { ArrowFunctionExpression, ClassDeclaration, Expression } from "std/ast"
-import { createArrowFunctionExpression } from "std/ast"
+import { createArrowFunctionExpression, createClassDeclaration, createIdentifier } from "std/ast"
 
 macro Generate(_target: ClassDeclaration): ClassDeclaration {
-  const arrow: Expression = createArrowFunctionExpression([], quote { 1 })
+  const arrow: Expression = createArrowFunctionExpression([], createIdentifier("one"))
   const typed: ArrowFunctionExpression = arrow
-  return quote { class Generated {} }
+  return createClassDeclaration("Generated", [])
 }
 
 @Generate
 class Original {}
 "#;
-    assert_missing_factory(source, "createArrowFunctionExpression");
+    expand(source).unwrap_or_else(|diagnostics| panic!("factory must compile: {diagnostics:?}"));
 }
 
 #[test]
 fn create_return_statement_factory_produces_typed_statement() {
     let source = r#"
 import type { ClassDeclaration, ReturnStatement, Statement } from "std/ast"
-import { createReturnStatement } from "std/ast"
+import { createClassDeclaration, createIdentifier, createReturnStatement } from "std/ast"
 
 macro Generate(_target: ClassDeclaration): ClassDeclaration {
-  const statement: Statement = createReturnStatement(quote { 1 })
+  const statement: Statement = createReturnStatement(createIdentifier("one"))
   const typed: ReturnStatement = statement
-  return quote { class Generated {} }
+  return createClassDeclaration("Generated", [])
 }
 
 @Generate
 class Original {}
 "#;
-    assert_missing_factory(source, "createReturnStatement");
+    expand(source).unwrap_or_else(|diagnostics| panic!("factory must compile: {diagnostics:?}"));
 }
 
 #[test]
 fn create_block_statement_factory_produces_typed_statement() {
     let source = r#"
 import type { BlockStatement, ClassDeclaration, Statement } from "std/ast"
-import { createBlockStatement } from "std/ast"
+import { createBlockStatement, createClassDeclaration } from "std/ast"
 
 macro Generate(_target: ClassDeclaration): ClassDeclaration {
   const statement: Statement = createBlockStatement([])
   const typed: BlockStatement = statement
-  return quote { class Generated {} }
+  return createClassDeclaration("Generated", [])
 }
 
 @Generate
 class Original {}
 "#;
-    assert_missing_factory(source, "createBlockStatement");
+    expand(source).unwrap_or_else(|diagnostics| panic!("factory must compile: {diagnostics:?}"));
 }
 
 #[test]
-fn factory_composition_is_blocked_until_all_confirmed_factories_exist() {
-    let diagnostics = expand(
+fn factory_composition_builds_typed_nodes() {
+    let expanded = expand(
         r#"
 import type {
   ArrowFunctionExpression,
@@ -246,30 +231,25 @@ import {
   createArrowFunctionExpression,
   createBlockStatement,
   createCallExpression,
+  createClassDeclaration,
   createIdentifier,
   createReturnStatement,
   createTypeReference,
 } from "std/ast"
 
 macro Generate(_target: ClassDeclaration): ClassDeclaration {
-  const returnStatement = createReturnStatement(quote { 1 })
+  const returnStatement = createReturnStatement(createIdentifier("one"))
   const body: BlockStatement = createBlockStatement([returnStatement])
   const arrow: ArrowFunctionExpression = createArrowFunctionExpression([], body)
   const call: CallExpression = createCallExpression(arrow, [])
   const typeNode: TypeReference = createTypeReference("Result")
-  return quote { class Generated {} }
+  return createClassDeclaration("Generated", [])
 }
 
 @Generate
 class Original {}
 "#,
     )
-    .err()
-    .expect("composed factories must currently fail with a macro diagnostic");
-    assert!(
-        diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.message == MISSING_FACTORY_DIAGNOSTIC),
-        "expected composed factories to be blocked by the missing factory diagnostic"
-    );
+    .unwrap_or_else(|diagnostics| panic!("composed factories must compile: {diagnostics:?}"));
+    assert_eq!(find_class(&expanded, "Generated").name.name, "Generated");
 }
