@@ -1,5 +1,5 @@
 use self::uri::{file_uri_path, normalize_path, path_to_file_uri};
-use crate::analysis::{self, Analysis, OutlineSymbol};
+use crate::analysis::{self, Analysis, OutlineSymbol, StdDefinition};
 use crate::protocol::{error_response, notification, read_message, response, write_message};
 use crate::text::LineIndex;
 use serde_json::{json, Map, Value};
@@ -2014,6 +2014,7 @@ struct DeclarationTarget {
 #[derive(Debug, Clone)]
 enum SemanticTarget {
     Declaration(DeclarationTarget),
+    Std(StdDefinition),
     Module { key: String, uri: String },
 }
 
@@ -2021,6 +2022,7 @@ impl SemanticTarget {
     fn key(&self) -> &str {
         match self {
             Self::Declaration(target) => &target.key,
+            Self::Std(target) => &target.key,
             Self::Module { key, .. } => key,
         }
     }
@@ -2028,9 +2030,17 @@ impl SemanticTarget {
     fn declaration(&self) -> Option<&DeclarationTarget> {
         match self {
             Self::Declaration(target) => Some(target),
-            Self::Module { .. } => None,
+            Self::Std(_) | Self::Module { .. } => None,
         }
     }
+
+    fn std(&self) -> Option<&StdDefinition> {
+        match self {
+            Self::Std(target) => Some(target),
+            Self::Declaration(_) | Self::Module { .. } => None,
+        }
+    }
+
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2137,8 +2147,14 @@ impl ReceiverTarget {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum NamespaceReceiver {
-    Module { uri: String },
-    Namespace { uri: String, path: String },
+    Module {
+        uri: String,
+        specifier: Option<String>,
+    },
+    Namespace {
+        uri: String,
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -2871,7 +2887,19 @@ impl SemanticWorkspace {
         let first = *segments.first()?;
         let declaration_index = snapshot.analysis.resolve_name(first, offset, false, None)?;
         let declaration = snapshot.analysis.declarations.get(declaration_index)?;
-        declaration.import_source.as_ref()?;
+        let module_source = declaration.import_source.as_deref()?;
+        if tsp::stdlib::is_std_specifier(module_source)
+            && declaration.import_kind == Some(analysis::ImportKind::Namespace)
+        {
+            let mut current = NamespaceReceiver::Module {
+                uri: analysis::std_definition_uri(module_source, &[]),
+                specifier: Some(module_source.to_owned()),
+            };
+            for segment in &segments[1..] {
+                current = self.namespace_receiver_child(&current, segment)?;
+            }
+            return Some(current);
+        }
         let resolution = self.resolve_import_target(snapshot, declaration);
         if resolution.ambiguous {
             return None;
@@ -2885,7 +2913,11 @@ impl SemanticWorkspace {
 
     fn namespace_receiver_for_target(&self, target: SemanticTarget) -> Option<NamespaceReceiver> {
         match target {
-            SemanticTarget::Module { uri, .. } => Some(NamespaceReceiver::Module { uri }),
+            SemanticTarget::Module { uri, .. } => Some(NamespaceReceiver::Module {
+                uri,
+                specifier: None,
+            }),
+            SemanticTarget::Std(_) => None,
             SemanticTarget::Declaration(target) => {
                 let snapshot = self.snapshot(&target.uri)?;
                 let declaration_index =
@@ -2928,7 +2960,19 @@ impl SemanticWorkspace {
         name: &str,
     ) -> Option<NamespaceReceiver> {
         match receiver {
-            NamespaceReceiver::Module { uri } => {
+            NamespaceReceiver::Module {
+                uri: _,
+                specifier: Some(module_source),
+            } => {
+                if tsp::stdlib::export(module_source, name).is_some() {
+                    return None;
+                }
+                None
+            }
+            NamespaceReceiver::Module {
+                uri,
+                specifier: None,
+            } => {
                 let resolution = self.lookup_export(uri, name);
                 if resolution.ambiguous {
                     return None;
@@ -3224,7 +3268,25 @@ impl SemanticWorkspace {
         let mut completions = Vec::new();
         let mut seen = HashSet::new();
         match receiver {
-            NamespaceReceiver::Module { uri } => {
+            NamespaceReceiver::Module {
+                uri: _,
+                specifier: Some(module_source),
+            } => {
+                for export in tsp::stdlib::module_exports(&module_source)? {
+                    if !export.name.starts_with(prefix) || !seen.insert(export.name.to_owned()) {
+                        continue;
+                    }
+                    completions.push(analysis::Completion {
+                        label: export.name.to_owned(),
+                        kind: analysis::std_export_completion_kind(export),
+                        detail: analysis::std_export_detail(&module_source, export),
+                    });
+                }
+            }
+            NamespaceReceiver::Module {
+                uri,
+                specifier: None,
+            } => {
                 for name in self.export_names(&uri, &mut HashSet::new()) {
                     if !name.starts_with(prefix) || !seen.insert(name.clone()) {
                         continue;
@@ -3241,6 +3303,13 @@ impl SemanticWorkspace {
                             completions.push(analysis::Completion {
                                 label: name,
                                 kind: target.kind.completion_kind(),
+                                detail: target.detail,
+                            });
+                        }
+                        SemanticTarget::Std(target) => {
+                            completions.push(analysis::Completion {
+                                label: name,
+                                kind: std_completion_kind(&target.kind),
                                 detail: target.detail,
                             });
                         }
@@ -3335,6 +3404,20 @@ impl SemanticWorkspace {
         if let Some(occurrence) = self.export_occurrence_for_word(snapshot, word) {
             return Some(occurrence);
         }
+        if let Some(target) = self.std_definition_target(snapshot, word) {
+            return Some(SemanticOccurrence {
+                uri: snapshot.uri.clone(),
+                span: word.span,
+                text: word.text.clone(),
+                logical: Some(target),
+                binding_key: None,
+                binding_name: None,
+                binding_span: None,
+                local_alias: false,
+                renamable: false,
+                role: OccurrenceRole::Source,
+            });
+        }
         if let Some(target) = self.namespace_member_target(snapshot, word) {
             return Some(SemanticOccurrence {
                 uri: snapshot.uri.clone(),
@@ -3384,6 +3467,26 @@ impl SemanticWorkspace {
         })
     }
 
+    fn std_definition_target(
+        &self,
+        snapshot: &SymbolSnapshot,
+        word: &analysis::Word,
+    ) -> Option<SemanticTarget> {
+        let info = snapshot.analysis.std_word_info(word)?;
+        let target = if let (Some(enum_name), Some(member)) =
+            (info.enum_name.as_deref(), info.enum_member)
+        {
+            analysis::std_enum_member_definition(&info.module, enum_name, &member)
+        } else if let (Some(contract), Some(member)) = (info.contract, info.member) {
+            analysis::std_contract_member_definition(contract, &member)
+        } else if let Some(export) = info.export {
+            analysis::std_export_definition(&info.module, &export)
+        } else {
+            return None;
+        };
+        Some(SemanticTarget::Std(target))
+    }
+
     fn import_occurrence_for_word(
         &self,
         snapshot: &SymbolSnapshot,
@@ -3430,9 +3533,15 @@ impl SemanticWorkspace {
         let declaration = snapshot.analysis.declarations.get(declaration_index)?;
         declaration.import_source.as_ref()?;
         let resolution = self.resolve_import_target(snapshot, declaration);
+        let std_target = match declaration.import_source.as_deref() {
+            Some(source) if tsp::stdlib::is_std_specifier(source) => {
+                self.std_import_target(snapshot, declaration, source)
+            }
+            _ => None,
+        };
         let namespace = declaration.import_kind == Some(analysis::ImportKind::Namespace);
         let imported_name = declaration.imported_name.as_deref();
-        let local_alias = namespace
+        let local_alias = (namespace && std_target.is_none())
             || declaration.import_kind == Some(analysis::ImportKind::Default)
             || imported_name != Some(declaration.name.as_str())
             || resolution.target.is_none()
@@ -3451,7 +3560,7 @@ impl SemanticWorkspace {
             logical: if resolution.ambiguous {
                 None
             } else {
-                resolution.target
+                std_target.or(resolution.target)
             },
             binding_key: Some(format!(
                 "import:{}:{}:{}",
@@ -3574,7 +3683,16 @@ impl SemanticWorkspace {
     ) -> Option<SemanticTarget> {
         let receiver = self.resolve_namespace_receiver(snapshot, offset, receiver)?;
         match receiver {
-            NamespaceReceiver::Module { uri } => {
+            NamespaceReceiver::Module {
+                uri: _,
+                specifier: Some(module_source),
+            } => tsp::stdlib::export(&module_source, name).map(|export| {
+                SemanticTarget::Std(analysis::std_export_definition(&module_source, &export))
+            }),
+            NamespaceReceiver::Module {
+                uri,
+                specifier: None,
+            } => {
                 let resolution = self.lookup_export(&uri, name);
                 if resolution.ambiguous {
                     return None;
@@ -3597,6 +3715,12 @@ impl SemanticWorkspace {
         let Some(module_source) = declaration.import_source.as_deref() else {
             return ExportResolution::default();
         };
+        if tsp::stdlib::is_std_specifier(module_source) {
+            return ExportResolution {
+                target: self.std_import_target(snapshot, declaration, module_source),
+                ambiguous: false,
+            };
+        }
         let Some(module_uri) = self.resolve_module_uri(&snapshot.uri, module_source) else {
             return ExportResolution::default();
         };
@@ -3608,6 +3732,23 @@ impl SemanticWorkspace {
         }
         let imported_name = declaration.imported_name.as_deref().unwrap_or("default");
         self.lookup_export(&module_uri, imported_name)
+    }
+
+    fn std_import_target(
+        &self,
+        _snapshot: &SymbolSnapshot,
+        declaration: &analysis::Declaration,
+        module_source: &str,
+    ) -> Option<SemanticTarget> {
+        if declaration.import_kind == Some(analysis::ImportKind::Namespace) {
+            return None;
+        }
+        let imported_name = declaration.imported_name.as_deref()?;
+        let export = tsp::stdlib::export(module_source, imported_name)?;
+        Some(SemanticTarget::Std(analysis::std_export_definition(
+            module_source,
+            &export,
+        )))
     }
 
     fn resolve_declaration_target_resolution(
@@ -3875,6 +4016,10 @@ impl SemanticWorkspace {
                     "range": snapshot.range_json(target.span)
                 }))
             }
+            SemanticTarget::Std(target) => Some(json!({
+                "uri": target.uri,
+                "range": std_range_json(target.span),
+            })),
             SemanticTarget::Module { uri, .. } => {
                 let snapshot = self.snapshot(uri)?;
                 Some(json!({
@@ -3886,6 +4031,12 @@ impl SemanticWorkspace {
     }
 
     fn type_definition_json(&self, occurrence: &SemanticOccurrence) -> Option<Value> {
+        if let Some(target) = occurrence.logical.as_ref()?.std() {
+            return Some(json!({
+                "uri": target.uri,
+                "range": std_range_json(target.span),
+            }));
+        }
         let declaration = occurrence.logical.as_ref()?.declaration()?;
         let target =
             self.type_definition_target(&declaration.uri, declaration.span, &mut HashSet::new())?;
@@ -4182,6 +4333,21 @@ fn module_target(uri: &str) -> SemanticTarget {
     SemanticTarget::Module {
         key: format!("module:{uri}"),
         uri: uri.to_owned(),
+    }
+}
+
+fn std_range_json(span: Span) -> Value {
+    json!({
+        "start": { "line": 0, "character": span.start },
+        "end": { "line": 0, "character": span.end },
+    })
+}
+
+fn std_completion_kind(kind: &analysis::StdDefinitionKind) -> u8 {
+    match kind {
+        analysis::StdDefinitionKind::Export => 7,
+        analysis::StdDefinitionKind::EnumMember => 20,
+        analysis::StdDefinitionKind::ContractMember => 2,
     }
 }
 

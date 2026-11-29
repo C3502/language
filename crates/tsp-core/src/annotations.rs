@@ -4,7 +4,7 @@ use crate::project::{LinkedImportEnvironment, LinkedNamespace, LinkedValue};
 use crate::span::Span;
 use crate::stdlib;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::Arc;
 
 const META_ANNOTATIONS: [&str; 4] = ["Target", "Retention", "Repeatable", "Inherited"];
 const ANNOTATION_PARAMETER_TYPE_CODE: &str = "annotation-parameter-type";
@@ -110,6 +110,8 @@ impl AnnotationRetention {
 #[derive(Debug, Clone)]
 pub(crate) struct AnnotationParameterRule {
     pub(crate) type_node: Option<TypeNode>,
+    pub(crate) default_value: Option<ConstantValue>,
+    pub(crate) is_optional: bool,
     pub(crate) is_rest: bool,
 }
 
@@ -223,6 +225,13 @@ pub(crate) struct AnnotationSemantics {
 }
 
 impl AnnotationSemantics {
+    pub(crate) fn is_annotation_name(&self, name: &str) -> bool {
+        self.rules.contains_key(name)
+            || self.macros.contains(name)
+            || self.builtin_macros.contains_key(name)
+            || matches!(name, "Target" | "Retention" | "Repeatable" | "Inherited")
+    }
+
     pub(crate) fn from_source(
         source_file: &SourceFile,
         imports: Option<&LinkedImportEnvironment>,
@@ -745,7 +754,7 @@ pub(crate) enum ConstantValue {
     Boolean(bool),
     Null,
     Undefined,
-    Array(Rc<[ConstantValue]>),
+    Array(Arc<[ConstantValue]>),
     Enum {
         name: String,
         member: String,
@@ -1129,6 +1138,7 @@ pub(crate) fn annotation_rule_from_declaration(
     let mut retention = AnnotationRetention::Source;
     let mut inherited = false;
     let mut repeatable = false;
+    let mut default_values = Vec::new();
     for meta in &annotation.annotations {
         let Some(name) = simple_annotation_name(meta) else {
             continue;
@@ -1174,6 +1184,28 @@ pub(crate) fn annotation_rule_from_declaration(
         }
     }
 
+    if let Some(constructor) = &annotation.constructor {
+        let environment = TypeEnvironment::collect(statements, &import_semantics);
+        let mut validator = AnnotationValidator {
+            semantics: &import_semantics,
+            environment: &environment,
+            diagnostics: Vec::new(),
+            constant_scopes: vec![AnnotationValidator::constant_scope_for_statements(
+                statements,
+            )],
+            evaluating_initializers: Vec::new(),
+            compile_time: None,
+        };
+        for parameter in &constructor.parameters {
+            default_values.push(
+                parameter
+                    .default_value
+                    .as_ref()
+                    .and_then(|expression| validator.evaluate_constant(expression).ok()),
+            );
+        }
+    }
+
     UserAnnotationRule {
         identity: format!("local:{}", annotation.name.name),
         targets,
@@ -1208,8 +1240,11 @@ pub(crate) fn annotation_rule_from_declaration(
                 constructor
                     .parameters
                     .iter()
-                    .map(|parameter| AnnotationParameterRule {
+                    .enumerate()
+                    .map(|(index, parameter)| AnnotationParameterRule {
                         type_node: parameter.type_node.clone(),
+                        default_value: default_values.get(index).cloned().flatten(),
+                        is_optional: parameter.optional,
                         is_rest: parameter.is_rest,
                     })
                     .collect()
@@ -1955,7 +1990,25 @@ impl<'a> AnnotationValidator<'a> {
                     "annotation constructors must have an empty body",
                 );
             }
-            for parameter in &constructor.parameters {
+            for (index, parameter) in constructor.parameters.iter().enumerate() {
+                if parameter.is_rest && index + 1 != constructor.parameters.len() {
+                    self.error_with_code(
+                        parameter.span,
+                        ANNOTATION_CONSTRUCTOR_CODE,
+                        "rest parameters must be the last annotation constructor parameter",
+                    );
+                }
+                let later_required = constructor.parameters[index + 1..]
+                    .iter()
+                    .take_while(|later| !later.is_rest)
+                    .any(|later| !later.optional && later.default_value.is_none());
+                if later_required && (parameter.optional || parameter.default_value.is_some()) {
+                    self.error_with_code(
+                        parameter.span,
+                        ANNOTATION_CONSTRUCTOR_CODE,
+                        "required annotation constructor parameters must precede optional and default parameters",
+                    );
+                }
                 if !parameter
                     .modifiers
                     .iter()
@@ -2944,8 +2997,22 @@ impl<'a> AnnotationValidator<'a> {
     ) -> Result<ConstantValue, ConstantEvaluationError> {
         let name = annotation_name(annotation);
         let arguments = self.evaluate_annotation_arguments(annotation)?;
-        if arguments.len() < rule.required_parameters
-            || rule
+        let rest_index = rule
+            .parameters
+            .iter()
+            .position(|parameter| parameter.is_rest);
+        let positional_parameters = rest_index.unwrap_or(rule.parameters.len());
+        if arguments.len() < rule.required_parameters {
+            return Err(ConstantEvaluationError::new(
+                annotation.span,
+                format!(
+                    "annotation `@{name}` received {} argument(s), which does not match its constructor parameters",
+                    arguments.len()
+                ),
+            ));
+        }
+        if rest_index.is_none()
+            && rule
                 .maximum_parameters
                 .is_some_and(|maximum| arguments.len() > maximum)
         {
@@ -2958,69 +3025,116 @@ impl<'a> AnnotationValidator<'a> {
             ));
         }
 
-        let mut argument_index = 0usize;
-        for parameter in &rule.parameters {
+        let mut bound_arguments = Vec::with_capacity(arguments.len());
+        for (index, parameter) in rule
+            .parameters
+            .iter()
+            .enumerate()
+            .take(positional_parameters)
+        {
             let type_node = parameter.type_node.as_ref().ok_or_else(|| {
                 ConstantEvaluationError::new(
                     annotation.span,
                     "annotation constructor parameters must declare a compile-time type",
                 )
             })?;
-            if parameter.is_rest {
-                let element_type = match &type_node.kind {
-                    TypeNodeKind::Array(inner)
-                    | TypeNodeKind::Readonly(inner)
-                    | TypeNodeKind::Rest(inner) => inner.as_ref(),
-                    _ => type_node,
-                };
-                for argument in &arguments[argument_index..] {
-                    if !self.constant_matches_type(
-                        &argument.value,
-                        element_type,
-                        &HashMap::new(),
-                        &mut HashSet::new(),
-                    ) {
-                        return Err(ConstantEvaluationError::new(
-                            argument.span,
-                            format!(
-                                "annotation argument type `{}` is not assignable to rest parameter type `{}`",
-                                argument.value.category(),
-                                annotation_type_display(element_type)
-                            ),
-                        ));
-                    }
+            let omitted = arguments.len() <= index
+                || (parameter.default_value.is_some()
+                    && arguments.get(index).is_some_and(|argument| {
+                        !self.constant_matches_type(
+                            &argument.value,
+                            type_node,
+                            &HashMap::new(),
+                            &mut HashSet::new(),
+                        )
+                    }));
+            let value = if omitted {
+                if let Some(default_value) = &parameter.default_value {
+                    default_value.clone()
+                } else if parameter.is_optional {
+                    ConstantValue::Undefined
+                } else {
+                    return Err(ConstantEvaluationError::new(
+                        annotation.span,
+                        format!(
+                            "annotation `@{name}` received {} argument(s), which does not match its constructor parameters",
+                            arguments.len()
+                        ),
+                    ));
                 }
-                argument_index = arguments.len();
-                continue;
-            }
-
-            let Some(argument) = arguments.get(argument_index) else {
-                break;
-            };
-            if !self.constant_matches_type(
-                &argument.value,
-                type_node,
-                &HashMap::new(),
-                &mut HashSet::new(),
-            ) {
+            } else if let Some(argument) = arguments.get(index) {
+                if !self.constant_matches_type(
+                    &argument.value,
+                    type_node,
+                    &HashMap::new(),
+                    &mut HashSet::new(),
+                ) {
+                    return Err(ConstantEvaluationError::new(
+                        argument.span,
+                        format!(
+                            "annotation argument type `{}` is not assignable to parameter type `{}`",
+                            argument.value.category(),
+                            annotation_type_display(type_node)
+                        ),
+                    ));
+                }
+                argument.value.clone()
+            } else {
                 return Err(ConstantEvaluationError::new(
-                    argument.span,
+                    annotation.span,
                     format!(
-                        "annotation argument type `{}` is not assignable to parameter type `{}`",
-                        argument.value.category(),
-                        annotation_type_display(type_node)
+                        "annotation `@{name}` received {} argument(s), which does not match its constructor parameters",
+                        arguments.len()
                     ),
                 ));
+            };
+            bound_arguments.push(value);
+        }
+        if let Some(rest_index) = rest_index {
+            let parameter = &rule.parameters[rest_index];
+            let type_node = parameter.type_node.as_ref().ok_or_else(|| {
+                ConstantEvaluationError::new(
+                    annotation.span,
+                    "annotation constructor parameters must declare a compile-time type",
+                )
+            })?;
+            let element_type = match &type_node.kind {
+                TypeNodeKind::Array(inner)
+                | TypeNodeKind::Readonly(inner)
+                | TypeNodeKind::Rest(inner) => inner.as_ref(),
+                _ => type_node,
+            };
+            for argument in arguments.get(rest_index..).unwrap_or_default() {
+                if !self.constant_matches_type(
+                    &argument.value,
+                    element_type,
+                    &HashMap::new(),
+                    &mut HashSet::new(),
+                ) {
+                    return Err(ConstantEvaluationError::new(
+                        argument.span,
+                        format!(
+                            "annotation argument type `{}` is not assignable to rest parameter type `{}`",
+                            argument.value.category(),
+                            annotation_type_display(element_type)
+                        ),
+                    ));
+                }
             }
-            argument_index += 1;
+            bound_arguments.push(ConstantValue::Array(
+                arguments
+                    .get(rest_index..)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|argument| argument.value.clone())
+                    .collect::<Vec<_>>()
+                    .into(),
+            ));
         }
 
         Ok(ConstantValue::Annotation {
             name,
-            arguments: arguments
-                .into_iter()
-                .map(|argument| argument.value)
-                .collect(),
+            arguments: bound_arguments,
         })
     }
 
@@ -4413,7 +4527,7 @@ fn numeric_operand_mismatch(
 
 fn constant_strict_equal(left: &ConstantValue, right: &ConstantValue) -> bool {
     match (left, right) {
-        (ConstantValue::Array(left), ConstantValue::Array(right)) => Rc::ptr_eq(left, right),
+        (ConstantValue::Array(left), ConstantValue::Array(right)) => Arc::ptr_eq(left, right),
         _ => left == right,
     }
 }

@@ -371,3 +371,222 @@ class Seventh {}
 "#,
     );
 }
+
+#[test]
+fn annotation_constructor_rest_parameters_must_be_last() {
+    assert_error_contains(
+        r#"
+annotation Marker {
+  constructor(...rest: String[], value: Number) {}
+}
+"#,
+        "rest parameters must be the last annotation constructor parameter",
+    );
+}
+
+#[test]
+fn annotation_constructor_required_parameters_must_precede_optional_and_default() {
+    assert_error_contains(
+        r#"
+annotation Marker {
+  constructor(value: Number = 1, required: String) {}
+}
+"#,
+        "required annotation constructor parameters must precede optional and default parameters",
+    );
+
+    assert_error_contains(
+        r#"
+annotation Marker {
+  constructor(value?: Number, required: String) {}
+}
+"#,
+        "required annotation constructor parameters must precede optional and default parameters",
+    );
+
+    assert_ok(
+        r#"
+annotation Marker {
+  constructor(required: String, optional: Number = 0, fallback: Number = 1, ...rest: Boolean[]) {}
+}
+"#,
+    );
+}
+
+#[test]
+fn annotation_arguments_bind_by_parameter_index() {
+    assert_ok(
+        r#"
+annotation Marker {
+  constructor(first: String, optional: Number = 2, fallback: Number = 3, last: String = "last") {}
+}
+
+@Marker("first", "last")
+class First {}
+
+@Marker("first", 2, "last")
+class Second {}
+
+@Marker("first", 2, 4, "last")
+class Third {}
+"#,
+    );
+}
+
+#[test]
+fn annotation_constructor_omitted_middle_parameters_require_omittable_tail() {
+    assert_error_contains(
+        r#"
+annotation Marker {
+  constructor(first: String, optional?: Number, fallback: Number = 3, last: String) {}
+}
+
+@Marker("first", 2, "last", "extra")
+class Subject {}
+"#,
+        "required annotation constructor parameters must precede optional and default parameters",
+    );
+}
+
+#[test]
+fn annotation_default_and_optional_values_follow_index_binding() {
+    assert_ok(
+        r#"
+annotation Marker {
+  constructor(first: String, fallback: Number = 42, tail: String = "tail") {}
+}
+const fallback = 7
+
+@Marker("value", "tail")
+class First {}
+
+@Marker("value", fallback, "tail")
+class Second {}
+"#,
+    );
+
+    assert_ok(
+        r#"
+annotation Marker {
+  constructor(first: String, optional: Number = 2, tail: String = "tail") {}
+}
+
+@Marker("value", 2, "tail")
+class Subject {}
+"#,
+    );
+}
+
+#[test]
+fn annotation_rest_parameter_absorbs_trailing_arguments_as_an_array() {
+    assert_ok(
+        r#"
+annotation Marker {
+  constructor(required: String, optional: Number = 1, fallback: Number = 1, ...rest: String[]) {}
+}
+
+@Marker("value", 2, "a", "b", "c")
+class First {}
+
+@Marker("value", 1, 0, "a", "b")
+class Second {}
+"#,
+    );
+
+    assert_error_contains(
+        r#"
+annotation Marker {
+  constructor(required: String, ...rest: Number[]) {}
+}
+
+@Marker("value", "bad")
+class Subject {}
+"#,
+        "not assignable to rest parameter type",
+    );
+}
+
+#[test]
+fn annotation_tuple_parameters_keep_exact_length() {
+    assert_ok(
+        r#"
+annotation Marker {
+  constructor(value: [Number, String]) {}
+}
+
+@Marker([1, "two"])
+class Subject {}
+"#,
+    );
+
+    assert_error_contains(
+        r#"
+annotation Marker {
+  constructor(value: [Number, String]) {}
+}
+
+@Marker([1, "two", 3])
+class Subject {}
+"#,
+        "not assignable to parameter type",
+    );
+
+    assert_error_contains(
+        r#"
+annotation Marker {
+  constructor(value: [Number, String]) {}
+}
+
+@Marker([1])
+class Subject {}
+"#,
+        "not assignable to parameter type",
+    );
+}
+
+#[test]
+fn annotation_negative_array_indices_remain_invalid() {
+    assert_error_contains(
+        r#"
+const values = [1, 2, 3]
+annotation Marker { constructor(value: Number) {} }
+
+@Marker(values[-1])
+class Subject {}
+"#,
+        "non-negative integer",
+    );
+}
+
+#[test]
+fn nested_annotation_values_resolve_as_annotation_parameter_types() {
+    assert_ok(
+        r#"
+annotation Header {
+  constructor(value: String) {}
+}
+
+annotation Route {
+  constructor(header: Header) {}
+}
+
+@Route(@Header("x"))
+class Subject {}
+"#,
+    );
+
+    assert_ok(
+        r#"
+annotation Header {
+  constructor(value: String) {}
+}
+
+annotation Route {
+  constructor(headers: Header[]) {}
+}
+
+@Route([@Header("x"), @Header("y")])
+class Subject {}
+"#,
+    );
+}

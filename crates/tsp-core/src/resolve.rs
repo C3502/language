@@ -80,6 +80,7 @@ enum BindingKind {
     Class,
     Enum,
     Namespace,
+    Annotation,
     Parameter,
     Import,
     Builtin,
@@ -107,6 +108,7 @@ enum TypeBindingKind {
     Enum,
     TypeAlias,
     Namespace,
+    Annotation,
     Import,
 }
 
@@ -211,6 +213,7 @@ fn type_declarations_merge(existing: TypeBindingKind, incoming: TypeBindingKind)
             | (TypeBindingKind::Namespace, TypeBindingKind::Namespace)
             | (TypeBindingKind::Namespace, TypeBindingKind::Class)
             | (TypeBindingKind::Class, TypeBindingKind::Namespace)
+            | (TypeBindingKind::Annotation, TypeBindingKind::Annotation)
             | (TypeBindingKind::Namespace, TypeBindingKind::Enum)
             | (TypeBindingKind::Enum, TypeBindingKind::Namespace)
     )
@@ -249,6 +252,7 @@ fn binding_kind_label(kind: BindingKind) -> &'static str {
         BindingKind::Class => "class",
         BindingKind::Enum => "enum",
         BindingKind::Namespace => "namespace",
+        BindingKind::Annotation => "annotation",
         BindingKind::Parameter => "parameter",
         BindingKind::Import => "import",
         BindingKind::Builtin => "built-in",
@@ -1006,6 +1010,20 @@ impl Resolver {
             };
 
             match &inner.kind {
+                StatementKind::Annotation(annotation) if !parent.is_empty() => {
+                    self.insert_namespace_member(
+                        parent,
+                        annotation.name.name.clone(),
+                        QualifiedValue {
+                            kind: BindingKind::Annotation,
+                            exported,
+                            constructible: false,
+                            span: annotation.name.span,
+                            declaration: None,
+                            type_id: None,
+                        },
+                    );
+                }
                 StatementKind::Namespace(namespace) => {
                     let mut path = parent.to_owned();
                     for (index, segment) in namespace.name.segments.iter().enumerate() {
@@ -1355,6 +1373,16 @@ impl Resolver {
                 }
                 _ => {}
             },
+            StatementKind::Annotation(annotation) => {
+                self.declare_type_name(
+                    &annotation.name,
+                    TypeBindingKind::Annotation,
+                    Some(TypeArity {
+                        required: 0,
+                        total: 0,
+                    }),
+                );
+            }
             _ => {}
         }
     }
@@ -1467,7 +1495,12 @@ impl Resolver {
                     let arity = export
                         .type_arguments
                         .map(|(required, total)| TypeArity { required, total });
-                    if self.declare_type_name(local, TypeBindingKind::Import, arity) {
+                    let kind = if self.annotation_semantics.is_annotation_name(export.name) {
+                        TypeBindingKind::Annotation
+                    } else {
+                        TypeBindingKind::Import
+                    };
+                    if self.declare_type_name(local, kind, arity) {
                         self.set_type_binding_canonical(&local.name, Some(export.name.to_owned()));
                     }
                     if let Some(members) = export.enum_members {
@@ -1478,7 +1511,12 @@ impl Resolver {
                     }
                 }
                 if !is_type_import {
-                    self.declare(local, BindingKind::Import, true);
+                    let value_kind = if self.annotation_semantics.is_annotation_name(export.name) {
+                        BindingKind::Annotation
+                    } else {
+                        BindingKind::Import
+                    };
+                    self.declare(local, value_kind, true);
                     if export.constructible {
                         self.mark_binding_constructible(&local.name);
                     }
@@ -1634,7 +1672,8 @@ impl Resolver {
                 self.set_binding_type(&local.name, Some(enum_type));
             }
             Some(LinkedValue::Annotation(_)) => {
-                self.declare(local, BindingKind::Const, true);
+                self.declare(local, BindingKind::Annotation, true);
+                self.declare_type_name(local, TypeBindingKind::Annotation, None);
             }
             Some(LinkedValue::Macro(_)) => {
                 self.declare(local, BindingKind::Function, true);
@@ -1983,7 +2022,7 @@ impl Resolver {
                             type_id: None,
                         },
                         LinkedValue::Annotation(_) => QualifiedValue {
-                            kind: BindingKind::Const,
+                            kind: BindingKind::Annotation,
                             exported: true,
                             constructible: false,
                             span: export_span(export),
@@ -14197,6 +14236,16 @@ impl Resolver {
             .find_map(|scope| scope.function_contracts.get(name).cloned())
     }
 
+    fn has_non_generic_function_contract(&self, name: &str) -> bool {
+        self.scopes.iter().rev().any(|scope| {
+            scope.function_contracts.get(name).is_some_and(|contracts| {
+                contracts
+                    .iter()
+                    .any(|contract| contract.type_parameters.is_empty())
+            })
+        })
+    }
+
     fn callable_contracts_for_callee(
         &mut self,
         callee: &Expression,
@@ -14451,6 +14500,9 @@ impl Resolver {
                 (info.type_parameters.clone(), info.constructors.clone())
             }
             (BindingKind::Function, false) => {
+                if self.has_non_generic_function_contract(&identifier.name) {
+                    return;
+                }
                 let Some(parameters) = self.lookup_generic_function_parameters(&identifier.name)
                 else {
                     return;
@@ -17776,7 +17828,7 @@ impl Resolver {
                 self.namespace_path.truncate(previous_path_len);
             }
             StatementKind::Annotation(annotation) => {
-                self.declare(&annotation.name, BindingKind::Const, true);
+                self.declare(&annotation.name, BindingKind::Annotation, true);
                 if let Some(constructor) = &annotation.constructor {
                     self.resolve_callable(
                         &[],
@@ -24241,14 +24293,6 @@ fn signature_more_specific(candidate: &FunctionSignature, other: &FunctionSignat
         return false;
     }
     let mut strictly_more_specific = !candidate_rest && other_rest;
-    for (candidate, other) in candidate.parameters.iter().zip(&other.parameters) {
-        let candidate_rank = parameter_type_specificity(&candidate.type_kind);
-        let other_rank = parameter_type_specificity(&other.type_kind);
-        if candidate_rank < other_rank {
-            return false;
-        }
-        strictly_more_specific |= candidate_rank > other_rank;
-    }
     let candidate_optional = candidate
         .parameters
         .iter()
@@ -24263,6 +24307,14 @@ fn signature_more_specific(candidate: &FunctionSignature, other: &FunctionSignat
         return false;
     }
     strictly_more_specific |= candidate_optional < other_optional;
+    for (candidate, other) in candidate.parameters.iter().zip(&other.parameters) {
+        let candidate_rank = parameter_type_specificity(&candidate.type_kind);
+        let other_rank = parameter_type_specificity(&other.type_kind);
+        if candidate_rank < other_rank {
+            return false;
+        }
+        strictly_more_specific |= candidate_rank > other_rank;
+    }
     strictly_more_specific
 }
 

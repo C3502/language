@@ -500,6 +500,112 @@ pub struct StdWordInfo {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StdDefinitionKind {
+    Export,
+    EnumMember,
+    ContractMember,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdDefinition {
+    pub key: String,
+    pub uri: String,
+    pub module: String,
+    pub kind: StdDefinitionKind,
+    pub container: String,
+    pub name: String,
+    pub detail: String,
+    pub span: Span,
+}
+
+impl StdDefinition {
+    fn new(
+        module: &str,
+        kind: StdDefinitionKind,
+        container: impl Into<String>,
+        name: impl Into<String>,
+        detail: String,
+        path: &[&str],
+    ) -> Self {
+        let container = container.into();
+        let name = name.into();
+        let offset = std_definition_offset(&container, &name);
+        let span = Span::new(offset, offset + name.len().max(1));
+        Self {
+            key: format!(
+                "std-definition:{module}:{container}:{name}:{}",
+                detail.as_str()
+            ),
+            uri: std_definition_uri(module, path),
+            module: module.to_owned(),
+            kind,
+            container,
+            name,
+            detail,
+            span,
+        }
+    }
+}
+
+pub fn std_definition_uri(module: &str, path: &[&str]) -> String {
+    let mut uri = String::from("tsp-std:///");
+    let module = module.strip_prefix("std/").unwrap_or(module);
+    if !module.is_empty() && module != "std" {
+        uri.push_str(module);
+        uri.push('/');
+    }
+    uri.push_str(&path.join("/"));
+    uri
+}
+
+fn std_definition_offset(container: &str, name: &str) -> usize {
+    format!("{container}.{name}").find(name).unwrap_or(0)
+}
+
+pub fn std_export_definition(module: &str, export: &tsp_stdlib::StdExport) -> StdDefinition {
+    let file = module.strip_prefix("std/").unwrap_or("std");
+    StdDefinition::new(
+        module,
+        StdDefinitionKind::Export,
+        module,
+        export.name,
+        std_export_detail(module, export),
+        &[file, "exports.d.ts"],
+    )
+}
+
+pub fn std_enum_member_definition(
+    module: &str,
+    enum_name: &str,
+    member: &tsp_stdlib::StdEnumMember,
+) -> StdDefinition {
+    let file = module.strip_prefix("std/").unwrap_or("std");
+    StdDefinition::new(
+        module,
+        StdDefinitionKind::EnumMember,
+        enum_name,
+        member.name,
+        format!("enum member {enum_name}.{}", member.name),
+        &[file, "enums.d.ts"],
+    )
+}
+
+pub fn std_contract_member_definition(
+    contract: tsp_stdlib::StdTypeContract,
+    member: &tsp_stdlib::StdMember,
+) -> StdDefinition {
+    let file = contract.specifier.strip_prefix("std/").unwrap_or("std");
+    StdDefinition::new(
+        contract.specifier,
+        StdDefinitionKind::ContractMember,
+        contract.name,
+        member.name,
+        std_contract_member_detail(contract, *member, member.is_static),
+        &[file, "contracts.d.ts"],
+    )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AstMemberInfo {
     pub contract_name: String,
     pub name: String,

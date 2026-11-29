@@ -4,7 +4,7 @@ use crate::span::Span;
 use crate::target::CompilationTarget;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
-use std::sync::Arc;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSource {
@@ -258,11 +258,11 @@ impl LinkedModule {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct LinkedProject {
-    modules: BTreeMap<PathBuf, Arc<LinkedModule>>,
+    modules: BTreeMap<PathBuf, Rc<LinkedModule>>,
 }
 
 impl LinkedProject {
-    pub(crate) fn resolve_module(&self, from: &Path, specifier: &str) -> Option<Arc<LinkedModule>> {
+    pub(crate) fn resolve_module(&self, from: &Path, specifier: &str) -> Option<Rc<LinkedModule>> {
         let candidates = module_candidates(from, specifier);
         let mut matches = candidates
             .iter()
@@ -345,14 +345,14 @@ pub(crate) struct LinkedImportEnvironment {
 
 #[derive(Debug, Clone)]
 pub(crate) struct LinkedImport {
-    pub module: Arc<LinkedModule>,
+    pub module: Rc<LinkedModule>,
     pub export: LinkedExport,
     pub type_only: bool,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct LinkedNamespaceImport {
-    pub module: Arc<LinkedModule>,
+    pub module: Rc<LinkedModule>,
     pub type_only: bool,
 }
 
@@ -1097,7 +1097,7 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
     let mut linked_modules = BTreeMap::new();
     for ((path, _), exports) in files.iter().zip(exports) {
         let path = normalize_path(path);
-        linked_modules.insert(path.clone(), Arc::new(LinkedModule { path, exports }));
+        linked_modules.insert(path.clone(), Rc::new(LinkedModule { path, exports }));
     }
     LinkedProject {
         modules: linked_modules,
