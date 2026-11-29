@@ -969,6 +969,7 @@ struct Resolver {
     reported_indexed_access_errors: HashSet<(usize, usize, &'static str)>,
     reported_expression_errors: HashSet<(usize, usize, &'static str)>,
     reported_call_errors: HashSet<(usize, usize, &'static str)>,
+    reported_type_query_member_errors: HashSet<(usize, usize)>,
     reported_type_match_instances: HashSet<(usize, usize, usize)>,
     match_value_cache: HashMap<(usize, usize), MatchValueInfo>,
     arrow_return_overrides: HashMap<(usize, usize), usize>,
@@ -1037,6 +1038,7 @@ impl Resolver {
             reported_indexed_access_errors: HashSet::new(),
             reported_expression_errors: HashSet::new(),
             reported_call_errors: HashSet::new(),
+            reported_type_query_member_errors: HashSet::new(),
             reported_type_match_instances: HashSet::new(),
             match_value_cache: HashMap::new(),
             arrow_return_overrides: HashMap::new(),
@@ -1056,8 +1058,8 @@ impl Resolver {
         self.install_global_extensions();
         self.push_scope();
 
-        self.predeclare_scope_bindings(&source_file.statements);
         self.collect_namespace_bindings(&source_file.statements, "");
+        self.predeclare_scope_bindings(&source_file.statements);
         for statement in &source_file.statements {
             self.resolve_statement(statement, true);
         }
@@ -12774,6 +12776,9 @@ impl Resolver {
         };
         let first = name.segments.first()?;
         if name.segments.len() == 1 {
+            if let Some(import) = self.linked_namespace_import(&first.name) {
+                return Some(self.module_namespace_type(&import.module));
+            }
             if self.classes.contains_key(&first.name) {
                 return Some(self.constructor_static_type(&first.name));
             }
@@ -12806,16 +12811,83 @@ impl Resolver {
         if self.is_local_namespace_path(&qualified) {
             return Some(self.namespace_static_type(&qualified));
         }
-        if let [namespace, member] = name.segments.as_slice() {
-            let member = self
-                .namespace_members
-                .get(&namespace.name)
-                .and_then(|members| members.get(&member.name));
-            if member.is_some_and(|member| member.kind == BindingKind::Class) {
-                return Some(self.constructor_static_type(&qualified));
+        if let Some(import) = self.linked_namespace_import(&first.name) {
+            let path = name
+                .segments
+                .iter()
+                .skip(1)
+                .map(|segment| segment.name.clone())
+                .collect::<Vec<_>>();
+            let export = Self::linked_export_at_path(&import.module, &path)?;
+            if matches!(&export.value, Some(LinkedValue::Namespace))
+                || (export.value.is_none() && export.namespace.is_some())
+            {
+                return Some(self.namespace_static_type(&qualified));
+            }
+            return self.module_value_path_static_type(&import.module, &path);
+        }
+        if let Some((namespace, member)) = self.namespace_member_for_type_query(name) {
+            if let Some(type_id) = self.namespace_member_static_type(&namespace, &member) {
+                return Some(type_id);
             }
         }
-        Some(self.intern_type(StaticType::Object))
+        None
+    }
+
+    fn linked_namespace_import(&self, name: &str) -> Option<LinkedNamespaceImport> {
+        self.linked_imports.as_ref()?.namespaces.get(name).cloned()
+    }
+
+    fn namespace_member_for_type_query(&self, name: &EntityName) -> Option<(String, String)> {
+        let (member, namespace) = name.segments.split_last()?;
+        if namespace.is_empty() {
+            return None;
+        }
+        let namespace = namespace
+            .iter()
+            .map(|segment| segment.name.as_str())
+            .collect::<Vec<_>>()
+            .join(".");
+        self.is_local_namespace_path(&namespace)
+            .then(|| (namespace, member.name.clone()))
+    }
+
+    fn report_missing_namespace_member_for_type_query(&mut self, name: &EntityName) {
+        let Some(first) = name.segments.first() else {
+            return;
+        };
+        if !self.is_local_namespace_path(&first.name) {
+            return;
+        }
+        let mut namespace = first.name.clone();
+        for member in &name.segments[1..] {
+            let member_exists = self
+                .namespace_members
+                .get(&namespace)
+                .is_some_and(|members| members.contains_key(&member.name));
+            if !member_exists {
+                if self
+                    .reported_type_query_member_errors
+                    .insert((member.span.start, member.span.end))
+                {
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        member.span,
+                        "namespace-member-missing",
+                        format!("namespace `{namespace}` has no member `{}`", member.name),
+                    ));
+                }
+                return;
+            }
+            let is_namespace = self
+                .namespace_members
+                .get(&namespace)
+                .and_then(|members| members.get(&member.name))
+                .is_some_and(|member| member.kind == BindingKind::Namespace);
+            if !is_namespace {
+                return;
+            }
+            namespace = join_namespace_path(&namespace, &member.name);
+        }
     }
 
     fn constructor_static_type(&mut self, class_name: &str) -> usize {
@@ -15641,6 +15713,8 @@ impl Resolver {
                                 format!("cannot find name `{}`", first.name),
                             ));
                         }
+                    } else {
+                        self.report_missing_namespace_member_for_type_query(name);
                     }
                 }
             },
