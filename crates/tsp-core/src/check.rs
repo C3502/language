@@ -148,19 +148,21 @@ pub fn check_project_sources_with_target(
             &filtered.source_file,
             Some(&import_environment),
         );
-        let validation = crate::annotations::validate_with_semantics_and_compile_time(
+        let validation = validate_project_with_namespace_merges(
             &filtered.source_file,
             &filtered_semantics,
-            Some(raw_compile_time.clone_context().with_current_module(&path)),
+            raw_compile_time.clone_context().with_current_module(&path),
         );
-        if !validation.diagnostics.is_empty() {
-            diagnostics.extend(validation.diagnostics.into_iter().map(|diagnostic| {
-                ProjectCheckDiagnostic {
-                    path: path.clone(),
-                    phase: CheckPhase::Validate,
-                    diagnostic,
-                }
-            }));
+        if !validation.is_empty() {
+            diagnostics.extend(
+                validation
+                    .into_iter()
+                    .map(|diagnostic| ProjectCheckDiagnostic {
+                        path: path.clone(),
+                        phase: CheckPhase::Validate,
+                        diagnostic,
+                    }),
+            );
             continue;
         }
         let expansion =
@@ -179,19 +181,21 @@ pub fn check_project_sources_with_target(
             &expansion.source_file,
             Some(&import_environment),
         );
-        let validation = crate::annotations::validate_with_semantics_and_compile_time(
+        let validation = validate_project_with_namespace_merges(
             &expansion.source_file,
             &expanded_semantics,
-            Some(raw_compile_time.clone_context().with_current_module(&path)),
+            raw_compile_time.clone_context().with_current_module(&path),
         );
-        if !validation.diagnostics.is_empty() {
-            diagnostics.extend(validation.diagnostics.into_iter().map(|diagnostic| {
-                ProjectCheckDiagnostic {
-                    path: path.clone(),
-                    phase: CheckPhase::Validate,
-                    diagnostic,
-                }
-            }));
+        if !validation.is_empty() {
+            diagnostics.extend(
+                validation
+                    .into_iter()
+                    .map(|diagnostic| ProjectCheckDiagnostic {
+                        path: path.clone(),
+                        phase: CheckPhase::Validate,
+                        diagnostic,
+                    }),
+            );
             continue;
         }
         let filtered = crate::target::FilteredSource {
@@ -480,6 +484,22 @@ fn validate_with_namespace_merges_and_semantics(
         .into_iter()
         .filter(|diagnostic| !is_legal_namespace_duplicate(diagnostic, &legal_merges))
         .collect()
+}
+
+fn validate_project_with_namespace_merges(
+    source_file: &ast::SourceFile,
+    semantics: &crate::annotations::AnnotationSemantics,
+    compile_time: crate::compile_time::Context<'_>,
+) -> Vec<Diagnostic> {
+    let legal_merges = legal_namespace_merge_exports(source_file);
+    crate::validation::validate_with_semantics_and_compile_time(
+        source_file,
+        semantics,
+        Some(compile_time),
+    )
+    .into_iter()
+    .filter(|diagnostic| !is_legal_namespace_duplicate(diagnostic, &legal_merges))
+    .collect()
 }
 
 fn legal_namespace_merge_exports(

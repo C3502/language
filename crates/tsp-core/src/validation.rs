@@ -18,7 +18,19 @@ pub(crate) fn validate_with_semantics(
     source_file: &SourceFile,
     semantics: &AnnotationSemantics,
 ) -> Vec<Diagnostic> {
-    let annotation_validation = crate::annotations::validate_with_semantics(source_file, semantics);
+    validate_with_semantics_and_compile_time(source_file, semantics, None)
+}
+
+pub(crate) fn validate_with_semantics_and_compile_time(
+    source_file: &SourceFile,
+    semantics: &AnnotationSemantics,
+    compile_time: Option<crate::compile_time::Context<'_>>,
+) -> Vec<Diagnostic> {
+    let annotation_validation = crate::annotations::validate_with_semantics_and_compile_time(
+        source_file,
+        semantics,
+        compile_time,
+    );
     validate_with_annotation_validation(
         source_file,
         &annotation_validation.semantics,
