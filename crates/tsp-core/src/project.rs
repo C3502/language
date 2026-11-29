@@ -281,7 +281,11 @@ impl LinkedProject {
         current: &Path,
         file: &SourceFile,
     ) -> LinkedImportEnvironment {
-        let mut environment = LinkedImportEnvironment::default();
+        let mut environment = LinkedImportEnvironment {
+            project: self.clone(),
+            current: normalize_path(current),
+            ..LinkedImportEnvironment::default()
+        };
         for statement in &file.statements {
             let StatementKind::Import(import) = &statement.kind else {
                 continue;
@@ -341,6 +345,14 @@ impl LinkedProject {
 pub(crate) struct LinkedImportEnvironment {
     pub named: HashMap<String, LinkedImport>,
     pub namespaces: HashMap<String, LinkedNamespaceImport>,
+    pub project: LinkedProject,
+    pub current: PathBuf,
+}
+
+impl LinkedImportEnvironment {
+    pub(crate) fn resolve_module(&self, specifier: &str) -> Option<Rc<LinkedModule>> {
+        self.project.resolve_module(&self.current, specifier)
+    }
 }
 
 #[derive(Debug, Clone)]

@@ -10,6 +10,7 @@ use crate::stdlib;
 use crate::target::{CompilationTarget, FilteredSource};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 mod type_keys;
 
@@ -878,6 +879,9 @@ struct Resolver {
     scopes: Vec<Scope>,
     import_type_query_names: HashMap<String, String>,
     import_type_query_aliases: HashMap<String, TypeAliasDeclaration>,
+    import_type_query_modules: HashMap<String, Rc<LinkedModule>>,
+    module_namespace_types: HashMap<usize, Rc<LinkedModule>>,
+    module_namespace_type_ids: HashMap<PathBuf, usize>,
     contexts: Vec<Context>,
     class_contexts: Vec<ClassContext>,
     classes: HashMap<String, ClassInfo>,
@@ -930,6 +934,9 @@ impl Resolver {
             scopes: Vec::new(),
             import_type_query_names: HashMap::new(),
             import_type_query_aliases: HashMap::new(),
+            import_type_query_modules: HashMap::new(),
+            module_namespace_types: HashMap::new(),
+            module_namespace_type_ids: HashMap::new(),
             contexts: vec![Context {
                 returns_allowed: false,
                 return_value_required: false,
@@ -1453,6 +1460,16 @@ impl Resolver {
                 if declared && matches!(type_alias.type_node.kind, TypeNodeKind::TypeQuery(_)) {
                     self.import_type_query_aliases
                         .insert(type_alias.name.name.clone(), type_alias.clone());
+                }
+                if declared {
+                    if let TypeNodeKind::TypeQuery(query) = &type_alias.type_node.kind {
+                        if let TypeQueryOperand::Import(source) = &query.operand {
+                            if let Some(module) = self.linked_module_for_specifier(&source.value) {
+                                self.import_type_query_modules
+                                    .insert(type_alias.name.name.clone(), module);
+                            }
+                        }
+                    }
                 }
                 self.set_type_binding_canonical(&type_alias.name.name, Some(canonical.clone()));
                 self.record_qualified_type(
@@ -2238,6 +2255,99 @@ impl Resolver {
             }
             LinkedValue::Namespace => Some(self.intern_type(StaticType::Object)),
         }
+    }
+
+    fn linked_module_for_specifier(&self, specifier: &str) -> Option<Rc<LinkedModule>> {
+        self.linked_imports.as_ref()?.resolve_module(specifier)
+    }
+
+    fn module_namespace_type(&mut self, module: &Rc<LinkedModule>) -> usize {
+        if let Some(type_id) = self.module_namespace_type_ids.get(&module.path) {
+            return *type_id;
+        }
+        self.register_linked_module_types(module);
+        let name = format!("module({})", module.path.display());
+        let type_id = self.intern_type(StaticType::Interface(name));
+        self.module_namespace_type_ids
+            .insert(module.path.clone(), type_id);
+        self.module_namespace_types.insert(type_id, module.clone());
+        type_id
+    }
+
+    fn linked_export_at_path(module: &LinkedModule, path: &[String]) -> Option<LinkedExport> {
+        let (first, rest) = path.split_first()?;
+        let mut export = module.exports.get(first)?.clone();
+        for segment in rest {
+            let namespace = export.namespace.as_ref()?;
+            export = namespace.members.get(segment)?.clone();
+        }
+        Some(export)
+    }
+
+    fn linked_type_static_type(&mut self, ty: &LinkedType, module: &LinkedModule) -> Option<usize> {
+        match ty {
+            LinkedType::Class { canonical, .. } => {
+                self.register_linked_type(ty, module);
+                Some(self.intern_type(StaticType::Class(canonical.clone())))
+            }
+            LinkedType::Interface { canonical, .. } => {
+                self.register_linked_type(ty, module);
+                Some(self.intern_type(StaticType::Interface(canonical.clone())))
+            }
+            LinkedType::Enum { canonical, .. } => {
+                self.register_linked_type(ty, module);
+                Some(self.intern_type(StaticType::Enum(canonical.clone())))
+            }
+            LinkedType::TypeAlias { canonical, .. } => {
+                self.register_linked_type(ty, module);
+                self.static_type_for_annotation(&TypeNode {
+                    span: Span::new(0, 0),
+                    kind: TypeNodeKind::Named {
+                        name: Identifier {
+                            span: Span::new(0, 0),
+                            name: canonical.clone(),
+                        },
+                        arguments: Vec::new(),
+                    },
+                })
+            }
+            LinkedType::Namespace(_) => Some(self.intern_type(StaticType::Object)),
+        }
+    }
+
+    fn module_type_path_static_type(
+        &mut self,
+        module: &LinkedModule,
+        path: &[String],
+    ) -> Option<usize> {
+        let export = Self::linked_export_at_path(module, path)?;
+        if let Some(ty) = export.ty.as_ref() {
+            if let Some(type_id) = self.linked_type_static_type(ty, module) {
+                return Some(type_id);
+            }
+        }
+        if let Some(value) = export.value.as_ref() {
+            return self.linked_value_static_type(value, module);
+        }
+        export
+            .namespace
+            .as_ref()
+            .map(|_| self.intern_type(StaticType::Object))
+    }
+
+    fn module_value_path_static_type(
+        &mut self,
+        module: &LinkedModule,
+        path: &[String],
+    ) -> Option<usize> {
+        let export = Self::linked_export_at_path(module, path)?;
+        if let Some(value) = export.value.as_ref() {
+            return self.linked_value_static_type(value, module);
+        }
+        export
+            .namespace
+            .as_ref()
+            .map(|_| self.intern_type(StaticType::Object))
     }
 
     fn rewrite_linked_type_node(&self, type_node: &TypeNode, module: &LinkedModule) -> TypeNode {
@@ -6124,6 +6234,25 @@ impl Resolver {
             self.check_member_access(inner, member, span);
             return;
         }
+        if let Some(module) = self
+            .static_type_for_expression(object)
+            .and_then(|object_type| self.module_namespace_types.get(&object_type).cloned())
+        {
+            let path = [member.to_owned()];
+            let resolved = Self::linked_export_at_path(&module, &path)
+                .is_some_and(|export| export.value.is_some() || export.namespace.is_some());
+            if !resolved {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "namespace-member-missing",
+                    format!(
+                        "module `{}` has no exported member `{member}`",
+                        module.path.display()
+                    ),
+                ));
+            }
+            return;
+        }
         let resolved = self.known_receiver(object).and_then(|receiver| {
             self.find_member(&receiver.class_name, member, receiver.is_static)
                 .map(|entry| (receiver, entry))
@@ -8021,28 +8150,6 @@ impl Resolver {
         self.namespace_member_static_type(&namespace, member)
     }
 
-    fn namespace_object_type(&mut self, path: &[String]) -> Option<usize> {
-        let Some((_, alias)) = self.import_type_query_alias(path) else {
-            return Some(self.intern_type(StaticType::Object));
-        };
-        self.static_type_for_annotation(&alias.type_node)
-            .or_else(|| Some(self.intern_type(StaticType::Object)))
-    }
-
-    fn import_type_query_alias(&self, path: &[String]) -> Option<(String, TypeAliasDeclaration)> {
-        let qualified = path.join(".");
-        if let Some(alias) = self.qualified_type_aliases.get(&qualified) {
-            return Some((qualified, alias.clone()));
-        }
-        self.local_type_aliases.iter().rev().find_map(|scope| {
-            scope
-                .iter()
-                .filter(|(name, _)| path.len() > 1 && name.ends_with(&format!(".{qualified}")))
-                .map(|(name, alias)| (name.clone(), alias.clone()))
-                .next()
-        })
-    }
-
     fn static_function_signature_for_contract(
         &mut self,
         contract: &CallableContract,
@@ -8334,6 +8441,13 @@ impl Resolver {
                 );
             }
             if let Some((first, rest)) = name.segments.split_first() {
+                if let Some(module) = self.import_type_query_modules.get(&first.name).cloned() {
+                    let path = rest
+                        .iter()
+                        .map(|segment| segment.name.clone())
+                        .collect::<Vec<_>>();
+                    return self.module_type_path_static_type(&module, &path);
+                }
                 if let Some(alias) = self.import_type_query_aliases.get(&first.name).cloned() {
                     let TypeNodeKind::TypeQuery(query) = &alias.type_node.kind else {
                         return None;
@@ -11261,8 +11375,9 @@ impl Resolver {
         let name = match &query.operand {
             TypeQueryOperand::EntityName(name) => name,
             TypeQueryOperand::Import(source) => {
-                let parts = self.import_type_query_namespace(source)?;
-                return self.namespace_object_type(&parts);
+                return self
+                    .linked_module_for_specifier(&source.value)
+                    .map(|module| self.module_namespace_type(&module));
             }
         };
         let first = name.segments.first()?;
@@ -11303,20 +11418,6 @@ impl Resolver {
             }
         }
         Some(self.intern_type(StaticType::Object))
-    }
-
-    fn import_type_query_namespace(&self, source: &StringLiteral) -> Option<Vec<String>> {
-        let namespace = self
-            .import_type_query_names
-            .iter()
-            .find(|(path, _)| {
-                std::path::Path::new(path)
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    == Some(source.value.rsplit('/').next().unwrap_or(&source.value))
-            })
-            .map(|(_, namespace)| namespace.clone())?;
-        Some(namespace.split('.').map(str::to_owned).collect())
     }
 
     fn constructor_static_type(&mut self, class_name: &str) -> usize {
@@ -12236,6 +12337,28 @@ impl Resolver {
                 );
             }
         }
+        if let Some(module) = self
+            .static_type_for_expression(object)
+            .and_then(|object_type| self.module_namespace_types.get(&object_type).cloned())
+        {
+            let member_type = self.module_value_path_static_type(&module, &[property.name.clone()]);
+            if member_type.is_some_and(|member_type| {
+                matches!(
+                    self.types.get(member_type),
+                    Some(StaticType::Function { .. })
+                        | Some(StaticType::Interface(_))
+                        | Some(StaticType::GenericInterface { .. })
+                )
+            }) {
+                return self.static_function_call_return(
+                    callee,
+                    type_arguments,
+                    arguments,
+                    trailing_closure.is_some(),
+                );
+            }
+            return None;
+        }
         if self.namespace_member_expression_type(callee).is_some() {
             return self.static_function_call_return(
                 callee,
@@ -12362,6 +12485,22 @@ impl Resolver {
         }
         match &expression.kind {
             ExpressionKind::Parenthesized(inner) => return self.static_type_for_expression(inner),
+            ExpressionKind::Import(import) => {
+                let value = if let ExpressionKind::StringLiteral(source) = &import.argument.kind {
+                    match self.linked_module_for_specifier(&source.value) {
+                        Some(module) => self.module_namespace_type(&module),
+                        None => self.intern_type(StaticType::Unknown),
+                    }
+                } else {
+                    self.intern_type(StaticType::Unknown)
+                };
+                let error = self
+                    .annotation_type_from_std("ModuleLoadError")
+                    .unwrap_or_else(|| {
+                        self.intern_type(StaticType::Class("ModuleLoadError".to_owned()))
+                    });
+                return Some(self.intern_type(StaticType::Promise { value, error }));
+            }
             ExpressionKind::Identifier(identifier) => {
                 let binding = self.lookup(&identifier.name)?;
                 if let Some(type_id) = binding
@@ -12468,6 +12607,12 @@ impl Resolver {
                 property,
                 optional: _,
             } => {
+                if let Some(module) = self
+                    .static_type_for_expression(object)
+                    .and_then(|object_type| self.module_namespace_types.get(&object_type).cloned())
+                {
+                    return self.module_value_path_static_type(&module, &[property.name.clone()]);
+                }
                 if let Some(type_id) = self.namespace_member_expression_type(expression) {
                     return Some(type_id);
                 }
@@ -12524,6 +12669,17 @@ impl Resolver {
                 }
             }
             ExpressionKind::Index { object, index, .. } => {
+                if let ExpressionKind::StringLiteral(property) = &index.kind {
+                    if let Some(module) =
+                        self.static_type_for_expression(object)
+                            .and_then(|object_type| {
+                                self.module_namespace_types.get(&object_type).cloned()
+                            })
+                    {
+                        return self
+                            .module_value_path_static_type(&module, &[property.value.clone()]);
+                    }
+                }
                 let object_type = self.static_type_for_expression(object)?;
                 return match self.index_read_resolution(object_type, index) {
                     OperatorTypeResolution::Known(type_id) => Some(type_id),
@@ -13947,6 +14103,28 @@ impl Resolver {
                 let Some(first) = name.segments.first() else {
                     return;
                 };
+                if let Some(module) = self.import_type_query_modules.get(&first.name).cloned() {
+                    let path = name
+                        .segments
+                        .iter()
+                        .skip(1)
+                        .map(|segment| segment.name.clone())
+                        .collect::<Vec<_>>();
+                    if Self::linked_export_at_path(&module, &path).is_none() {
+                        self.diagnostics.push(Diagnostic::error_with_code(
+                            name.segments
+                                .last()
+                                .map_or(first.span, |segment| segment.span),
+                            "unknown-type",
+                            format!(
+                                "module query `{}` has no exported member `{}`",
+                                first.name,
+                                path.join(".")
+                            ),
+                        ));
+                    }
+                    return;
+                }
                 if let Some(alias) = self.import_type_query_aliases.get(&first.name).cloned() {
                     if let TypeNodeKind::TypeQuery(query) = &alias.type_node.kind {
                         if matches!(query.operand, TypeQueryOperand::Import(_)) {
