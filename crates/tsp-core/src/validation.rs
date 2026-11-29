@@ -3905,6 +3905,17 @@ impl Validator {
         }
     }
 
+    fn type_computation_condition(&mut self, condition: &TypeNode) {
+        if !is_type_computation_condition(condition) {
+            self.error_with_code(
+                condition.span,
+                "type-computation-condition",
+                "type computation conditions must be a boolean literal, `instanceof`, or `==` comparison",
+            );
+        }
+        self.type_node(condition);
+    }
+
     fn validate_type_computation_statement(
         &mut self,
         statement: &TypeComputationStatement,
@@ -3920,7 +3931,7 @@ impl Validator {
                 TypeComputationFlow::Returns
             }
             TypeComputationStatement::If(if_statement) => {
-                self.type_node(&if_statement.condition);
+                self.type_computation_condition(&if_statement.condition);
                 let then_flow = self.validate_type_computation_block(&if_statement.then_branch);
                 let else_flow = if_statement
                     .else_branch
@@ -4606,7 +4617,7 @@ impl Validator {
                     self.wildcard_allowed -= 1;
                     self.infer_allowed -= 1;
                     if let Some(guard) = &arm.guard {
-                        self.type_node(guard);
+                        self.type_computation_condition(guard);
                     }
                     match &arm.body {
                         TypeMatchArmBody::Type(type_node) => self.type_node(type_node),
@@ -5190,6 +5201,14 @@ fn type_computation_contains_return(block: &TypeComputationBlock) -> bool {
         .statements
         .iter()
         .any(type_computation_statement_contains_return)
+}
+
+fn is_type_computation_condition(condition: &TypeNode) -> bool {
+    match &condition.kind {
+        TypeNodeKind::Parenthesized(inner) => is_type_computation_condition(inner),
+        TypeNodeKind::Literal(TypeLiteral::Boolean(_)) | TypeNodeKind::Comparison { .. } => true,
+        _ => false,
+    }
 }
 
 fn type_computation_statement_contains_return(statement: &TypeComputationStatement) -> bool {

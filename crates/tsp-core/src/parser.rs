@@ -6411,7 +6411,6 @@ impl Parser {
         let mut paren_depth = 0usize;
         let mut brace_depth = 0usize;
         let mut bracket_depth = 0usize;
-        let mut has_comparison = false;
         loop {
             match self.token_at(index).kind {
                 TokenKind::Punctuation(Punctuation::LeftParen) => {
@@ -6435,12 +6434,6 @@ impl Parser {
                 TokenKind::Punctuation(Punctuation::RightBracket) => {
                     bracket_depth = bracket_depth.saturating_sub(1);
                 }
-                TokenKind::Keyword(Keyword::InstanceOf)
-                | TokenKind::Punctuation(Punctuation::Equal)
-                    if brace_depth == 0 && bracket_depth == 0 =>
-                {
-                    has_comparison = true;
-                }
                 TokenKind::Punctuation(Punctuation::Colon | Punctuation::Assign)
                     if paren_depth == 1 && brace_depth == 0 && bracket_depth == 0 =>
                 {
@@ -6452,8 +6445,7 @@ impl Parser {
             index += 1;
         }
 
-        has_comparison
-            && self.token_at(index + 1).kind == TokenKind::Punctuation(Punctuation::LeftBrace)
+        self.token_at(index + 1).kind == TokenKind::Punctuation(Punctuation::LeftBrace)
     }
 
     fn looks_like_interface_member_signature_at(&self, start: usize) -> bool {

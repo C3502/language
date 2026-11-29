@@ -9209,7 +9209,7 @@ impl Resolver {
                     break;
                 }
                 TypeComputationStatement::If(if_statement) => {
-                    let condition = self.evaluate_type_condition(
+                    let condition = self.evaluate_type_computation_condition(
                         &if_statement.condition,
                         substitutions,
                         expanding_aliases,
@@ -9282,7 +9282,7 @@ impl Resolver {
                 }
             }
             TypeComputationStatement::If(if_statement) => {
-                let condition = self.evaluate_type_condition(
+                let condition = self.evaluate_type_computation_condition(
                     &if_statement.condition,
                     substitutions,
                     expanding_aliases,
@@ -9353,6 +9353,30 @@ impl Resolver {
                 None => TypeEvaluationFlow::FallsThrough,
             },
         }
+    }
+
+    fn evaluate_type_computation_condition(
+        &mut self,
+        type_node: &TypeNode,
+        substitutions: &mut HashMap<String, usize>,
+        expanding_aliases: &mut HashSet<String>,
+    ) -> Option<bool> {
+        let result = self.evaluate_type_condition(type_node, substitutions, expanding_aliases);
+        if result.is_none() {
+            let code = "type-computation-condition";
+            if self.reported_expression_errors.insert((
+                type_node.span.start,
+                type_node.span.end,
+                code,
+            )) {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    type_node.span,
+                    code,
+                    "type computation condition could not be evaluated; use a boolean literal or an `instanceof`/`==` comparison whose operand types resolve",
+                ));
+            }
+        }
+        result
     }
 
     fn evaluate_type_condition(
@@ -9476,8 +9500,11 @@ impl Resolver {
             let mut arm_substitutions = substitutions.clone();
             arm_substitutions.extend(infer_bindings);
             if let Some(guard) = &arm.guard {
-                if self.evaluate_type_condition(guard, &mut arm_substitutions, expanding_aliases)
-                    != Some(true)
+                if self.evaluate_type_computation_condition(
+                    guard,
+                    &mut arm_substitutions,
+                    expanding_aliases,
+                ) != Some(true)
                 {
                     continue;
                 }
