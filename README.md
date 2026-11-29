@@ -225,7 +225,7 @@ Node.js 22.13+。仓库构建工具 Vite+ 支持 Node `^22.18.0`、`^24.11.0` �
 `>=26.0.0`；CI 使用 Node 24。
 
 Linux GNU CLI 使用固定 Zig 0.15.2 和 glibc 基线构建：x86_64、aarch64、
-armv7 和 s390x 为 2.17，ppc64le 为 2.19，riscv64 为 2.29，loongarch64 为
+armv7 和 s390x 为 2.17，ppc64le 为 2.19，riscv64 为 2.34，loongarch64 为
 2.36。CI 会检查 ELF 架构、端序、动态依赖和 glibc 版本上限；Windows MSVC
 检查静态 CRT，Windows GNU 检查 MinGW 运行库泄漏（msvcrt.dll 是 GNU 目标
 使用的系统 CRT）；macOS universal 产物使用 `lipo` 验证 arm64 与 x86_64。

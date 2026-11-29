@@ -182,8 +182,8 @@ jobs:
           - host: ubuntu-latest
             target: riscv64gc-unknown-linux-gnu
             zig: true
-            glibc: '2.29'
-            zig_target: riscv64gc-unknown-linux-gnu.2.29
+            glibc: '2.34'
+            zig_target: riscv64gc-unknown-linux-gnu.2.34
             test: false
             test_skip_reason: x64 Ubuntu runner cannot execute RISC-V 64 GNU binaries.
           - host: ubuntu-latest

@@ -101,7 +101,7 @@ TARGETS: dict[str, TargetSpec] = {
         "elf",
         ("riscv64",),
         "linux-riscv64-gnu",
-        glibc="2.29",
+        glibc="2.34",
     ),
     "loongarch64-unknown-linux-gnu": TargetSpec(
         "linux",

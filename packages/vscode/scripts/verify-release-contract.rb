@@ -169,7 +169,7 @@ linux_gnu_baselines = {
   'armv7-unknown-linux-gnueabihf' => '2.17',
   'powerpc64le-unknown-linux-gnu' => '2.19',
   's390x-unknown-linux-gnu' => '2.17',
-  'riscv64gc-unknown-linux-gnu' => '2.29',
+  'riscv64gc-unknown-linux-gnu' => '2.34',
   'loongarch64-unknown-linux-gnu' => '2.36'
 }
 
