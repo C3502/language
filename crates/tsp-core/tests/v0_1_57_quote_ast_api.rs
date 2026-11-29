@@ -437,3 +437,217 @@ import {
         "std/ast must not export a factory that the macro implementation does not provide"
     );
 }
+
+#[test]
+fn quotes_class_members_parameters_interface_members_and_source_files() {
+    let expanded = expand(
+        r#"
+import type {
+  ClassConstructorDeclaration,
+  ClassDeclaration,
+  ClassFieldDeclaration,
+  ClassGetterDeclaration,
+  ClassSetterDeclaration,
+  InterfaceMember,
+  InterfaceMethodDeclaration,
+  MethodDeclaration,
+  Parameter,
+  SourceFile,
+} from "std/ast"
+
+macro Generate(_target: ClassDeclaration): ClassDeclaration {
+  const field: ClassFieldDeclaration = quote {
+    fieldValue: Number
+  }
+  const getter: ClassGetterDeclaration = quote {
+    get current(): Number {
+      return 1
+    }
+  }
+  const setter: ClassSetterDeclaration = quote {
+    set current(next: Number) {}
+  }
+  const constructor: ClassConstructorDeclaration = quote {
+    constructor(seed: Number) {}
+  }
+  const parameter: Parameter = quote {
+    input: Number
+  }
+  const method: MethodDeclaration = quote {
+    use(${parameter}): Number {
+      return 1
+    }
+  }
+  const source: SourceFile = quote {
+    class First {}
+    class Second {}
+  }
+  const statementCount: Number = source.statementCount
+  const declaration: ClassDeclaration = quote {
+    class Generated {
+      ${field}
+      ${getter}
+      ${setter}
+      ${constructor}
+      ${method}
+    }
+  }
+  return declaration
+}
+
+macro AddInterfaceMember(_target: InterfaceMember): InterfaceMember {
+  const member: InterfaceMethodDeclaration = quote {
+    run(input: Number): String
+  }
+  return quote {
+    ${member}
+  }
+}
+
+@Generate
+class Original {}
+
+interface OriginalInterface {
+  @AddInterfaceMember
+  existing(): void
+}
+"#,
+    )
+    .expect("quote categories for members, parameters, and source files must expand");
+
+    let generated = expanded
+        .statements
+        .iter()
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Class(class) if class.name.name == "Generated" => Some(class),
+            _ => None,
+        })
+        .expect("expected the generated class");
+    assert!(matches!(
+        &generated.members[0].kind,
+        ClassMemberKind::Field(field)
+            if field.name.as_identifier().is_some_and(|name| name.name == "fieldValue")
+    ));
+    assert!(matches!(
+        &generated.members[1].kind,
+        ClassMemberKind::Getter(accessor)
+            if accessor.name.as_identifier().is_some_and(|name| name.name == "current")
+    ));
+    assert!(matches!(
+        &generated.members[2].kind,
+        ClassMemberKind::Setter(accessor)
+            if accessor.name.as_identifier().is_some_and(|name| name.name == "current")
+    ));
+    assert!(matches!(
+        &generated.members[3].kind,
+        ClassMemberKind::Constructor(_)
+    ));
+    let ClassMemberKind::Method(method) = &generated.members[4].kind else {
+        panic!("expected the quoted method");
+    };
+    assert!(method
+        .name
+        .as_identifier()
+        .is_some_and(|name| name.name == "use"));
+    assert_eq!(method.parameters.len(), 1);
+    assert!(method.parameters[0]
+        .pattern
+        .as_identifier()
+        .is_some_and(|identifier| identifier.name.starts_with("input")));
+
+    let interface = expanded
+        .statements
+        .iter()
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Interface(interface) if interface.name.name == "OriginalInterface" => {
+                Some(interface)
+            }
+            _ => None,
+        })
+        .expect("expected the generated interface");
+    assert_eq!(interface.members.len(), 1);
+    assert!(matches!(
+        &interface.members[0].kind,
+        InterfaceMemberKind::Method(method)
+            if method.name.as_identifier().is_some_and(|name| name.name == "run")
+    ));
+}
+
+#[test]
+fn preserves_annotations_declared_around_member_interpolations() {
+    let expanded = expand(
+        r#"
+import type {
+  ClassDeclaration,
+  ClassFieldDeclaration,
+  InterfaceMember,
+  InterfaceMethodDeclaration,
+} from "std/ast"
+
+annotation Marker {}
+
+macro Generate(_target: ClassDeclaration): ClassDeclaration {
+  const field: ClassFieldDeclaration = quote {
+    value: Number
+  }
+  return quote {
+    class Generated {
+      @Marker ${field}
+    }
+  }
+}
+
+macro AddInterfaceMember(_target: InterfaceMember): InterfaceMember {
+  const member: InterfaceMethodDeclaration = quote {
+    run(): void
+  }
+  return quote {
+    @Marker ${member}
+  }
+}
+
+@Generate
+class Original {}
+
+interface OriginalInterface {
+  @AddInterfaceMember
+  existing(): void
+}
+"#,
+    )
+    .expect("annotations around member interpolations must expand");
+
+    let generated = expanded
+        .statements
+        .iter()
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Class(class) if class.name.name == "Generated" => Some(class),
+            _ => None,
+        })
+        .expect("expected the generated class");
+    assert!(generated.members[0].annotations.iter().any(|annotation| {
+        annotation
+            .name
+            .segments
+            .last()
+            .is_some_and(|segment| segment.name == "Marker")
+    }));
+
+    let interface = expanded
+        .statements
+        .iter()
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Interface(interface) if interface.name.name == "OriginalInterface" => {
+                Some(interface)
+            }
+            _ => None,
+        })
+        .expect("expected the generated interface");
+    assert!(interface.members[0].annotations.iter().any(|annotation| {
+        annotation
+            .name
+            .segments
+            .last()
+            .is_some_and(|segment| segment.name == "Marker")
+    }));
+}

@@ -1,5 +1,7 @@
 use tsp::project::ProjectSource;
-use tsp::{check_project_sources, CheckPhase};
+use tsp::{
+    check_project_sources, Architecture, CheckPhase, CompilationTarget, EvaluationPhase, Platform,
+};
 
 fn diagnostics(sources: &[ProjectSource]) -> Vec<(String, String)> {
     check_project_sources(sources)
@@ -747,4 +749,315 @@ class StringAccess {}
             .all(|(code, _)| code == "compile-time-evaluation"),
         "unexpected diagnostics: {found:#?}"
     );
+}
+
+#[test]
+fn short_circuits_compile_time_logical_operators() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function shortCircuit(): Number {{
+  if (false && (1 / 0 == 0)) {{ return 1 / 0 }}
+  if (!(true || (1 / 0 == 0))) {{ return 1 / 0 }}
+  const andValue = false && (1 / 0 == 0)
+  const orValue = true || (1 / 0 == 0)
+  const nullishValue = 42 ?? (1 / 0 == 0)
+  if (andValue != false || orValue != true || nullishValue != 42) {{ return 1 / 0 }}
+  return 42
+}}
+"#
+        ),
+        r#"
+import { shortCircuit } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(shortCircuit())
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn reads_same_module_top_level_constants() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+const base = 40
+const answerValue = base + 1
+
+{CT}
+export function answer(base: Number): Number {{
+  if (base != 0) {{ return 1 / 0 }}
+  if (answerValue != 41) {{ return 1 / 0 }}
+  return answerValue + 1
+}}
+"#
+        ),
+        r#"
+import { answer } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(answer(0))
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn default_parameters_can_reference_previous_parameters() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function withDefaults(
+  first: Number,
+  second: Number = first + 1,
+  third: Number = second + 1,
+): Number {{
+  if (first != 40 || second != 41 || third != 42) {{ return 1 / 0 }}
+  return third
+}}
+"#
+        ),
+        r#"
+import { withDefaults } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(withDefaults(40))
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn nested_compile_time_calls_preserve_type_arguments() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function choose<T>(): Number {{
+  if (T == "String") {{ return 1 }}
+  if (T == "Number") {{ return 2 }}
+  return 1 / 0
+}}
+
+{CT}
+export function outer(): Number {{
+  if (choose<Number>() != 2) {{ return 1 / 0 }}
+  if (choose<String>() != 1) {{ return 1 / 0 }}
+  return 42
+}}
+"#
+        ),
+        r#"
+import { outer } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(outer())
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn evaluates_same_module_constants_defaults_generics_and_short_circuits() {
+    let sources = vec![ProjectSource::new(
+        "main.tsp",
+        format!(
+            r#"
+{IMPL}
+const base = 40
+const answerValue = base + 1
+
+{CT}
+export function choose<T>(): Number {{
+  if (T == "String") {{ return 1 }}
+  if (T == "Number") {{ return 2 }}
+  return 1 / 0
+}}
+
+{CT}
+export function exercise(
+  first: Number,
+  second: Number = first + 1,
+  third: Number = second + 1,
+): Number {{
+  if (false && (1 / 0 == 0)) {{ return 1 / 0 }}
+  if (!(true || (1 / 0 == 0))) {{ return 1 / 0 }}
+  const nullishValue = 42 ?? (1 / 0 == 0)
+  if (answerValue != 41 || nullishValue != 42 || second != 41 || third != 42) {{
+    return 1 / 0
+  }}
+  if (choose<Number>() != 2) {{ return 1 / 0 }}
+  if (choose<String>() != 1) {{ return 1 / 0 }}
+  return third
+}}
+
+annotation Marker {{
+  constructor(public value: Number) {{}}
+}}
+
+@Marker(exercise(40))
+class Subject {{}}
+"#
+        ),
+    )];
+    assert_clean(&sources);
+}
+
+#[test]
+fn rejects_recursive_default_parameter_evaluation_without_overflow() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function recurse(value: Number = recurse()): Number {{
+  return value
+}}
+"#
+        ),
+        r#"
+import { recurse } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(recurse())
+class Subject {}
+"#,
+    );
+    assert_diagnostic(
+        &sources,
+        "compile-time-evaluation",
+        "recursive dependency cycle",
+    );
+}
+
+#[test]
+fn short_circuits_compile_time_logical_assignments() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function logicalAssignments(): Number {{
+  let andValue: Boolean = false
+  let orValue: Boolean = true
+  let nullishValue: Number = 42
+  andValue &&= (1 / 0 == 0)
+  orValue ||= (1 / 0 == 0)
+  nullishValue ??= (1 / 0 == 0)
+  if (andValue != false || orValue != true || nullishValue != 42) {{
+    return 1 / 0
+  }}
+  return nullishValue
+}}
+"#
+        ),
+        r#"
+import { logicalAssignments } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(logicalAssignments())
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn follows_compile_time_function_reexports_for_direct_and_namespace_calls() {
+    let sources = vec![
+        ProjectSource::new(
+            "impl.tsp",
+            format!(
+                r#"
+{IMPL}
+{CT}
+export function value(): Number {{ return 42 }}
+"#
+            ),
+        ),
+        ProjectSource::new(
+            "bridge.tsp",
+            r#"
+export { value, value as renamed } from "./impl"
+"#,
+        ),
+        ProjectSource::new(
+            "local-bridge.tsp",
+            r#"
+import { value } from "./impl"
+export { value }
+"#,
+        ),
+        ProjectSource::new(
+            "main.tsp",
+            r#"
+import { value, renamed } from "./bridge"
+import { value as localValue } from "./local-bridge"
+import * as Lib from "./bridge"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(value())
+class Direct {}
+
+@Marker(renamed())
+class Aliased {}
+
+@Marker(Lib.value())
+class Namespaced {}
+
+@Marker(Lib.renamed())
+class NamespacedAlias {}
+
+@Marker(localValue())
+class LocalBridge {}
+"#,
+        ),
+    ];
+
+    for evaluation in [EvaluationPhase::Runtime, EvaluationPhase::CompileTime] {
+        let diagnostics = tsp::check_project_sources_with_target(
+            &sources,
+            CompilationTarget {
+                platform: Platform::Linux,
+                architecture: Architecture::X64,
+                evaluation,
+            },
+        );
+        assert!(
+            diagnostics.is_empty(),
+            "expected compile-time re-export calls to link for {evaluation}, got {diagnostics:#?}"
+        );
+    }
 }

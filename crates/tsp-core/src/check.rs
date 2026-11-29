@@ -1,12 +1,12 @@
 use crate::ast;
 use crate::diagnostic::Diagnostic;
 use crate::project::{
-    build_linked_project_from_asts, build_module_graph_with_target, normalize_project_path,
-    ProjectModuleGraph, ProjectSource,
+    build_linked_project_from_asts, build_module_graph_from_rewritten_sources,
+    build_module_graph_with_target, normalize_project_path, ProjectModuleGraph, ProjectSource,
 };
 use crate::target::CompilationTarget;
 use crate::{parse_syntax, resolve, validate_source, MacroModule, Span};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,9 +83,29 @@ pub fn check_project_sources_with_target(
     sources: &[ProjectSource],
     target: CompilationTarget,
 ) -> Vec<ProjectCheckDiagnostic> {
-    let graph = build_module_graph_with_target(sources, target);
+    let crate::macro_imports::ImportMacroPass {
+        sources: rewritten_sources,
+        source_files,
+        diagnostics: import_macro_diagnostics,
+    } = crate::macro_imports::apply_import_macros(sources, target);
+    let graph =
+        build_module_graph_from_rewritten_sources(&rewritten_sources, &source_files, target);
     let resolution_order = project_resolution_order(&graph);
     let global_extensions = graph.global_extensions().to_vec();
+    let parse_failures = graph.parse_failures().to_vec();
+    let parse_failure_paths = parse_failures
+        .iter()
+        .map(|failure| normalize_project_path(&failure.path))
+        .collect::<HashSet<_>>();
+    let rewritten_asts = rewritten_sources
+        .iter()
+        .zip(&source_files)
+        .filter_map(|(source, source_file)| {
+            source_file
+                .as_ref()
+                .map(|source_file| (normalize_project_path(&source.path), source_file))
+        })
+        .collect::<HashMap<_, _>>();
     let static_dependencies = graph
         .modules()
         .iter()
@@ -107,20 +127,44 @@ pub fn check_project_sources_with_target(
             )
         })
         .collect::<std::collections::HashMap<_, _>>();
-    let mut diagnostics = graph
-        .into_diagnostics()
+    let mut diagnostics = import_macro_diagnostics
         .into_iter()
-        .filter(|diagnostic| !is_compile_time_export_diagnostic(sources, diagnostic))
-        .map(|diagnostic| ProjectCheckDiagnostic {
-            path: diagnostic.path,
-            phase: CheckPhase::Project,
-            diagnostic: diagnostic.diagnostic,
+        .map(|(path, diagnostic)| ProjectCheckDiagnostic {
+            path,
+            phase: CheckPhase::Expand,
+            diagnostic,
         })
         .collect::<Vec<_>>();
+    diagnostics.extend(
+        graph
+            .into_diagnostics()
+            .into_iter()
+            .filter(|diagnostic| !is_compile_time_export_diagnostic(&rewritten_asts, diagnostic))
+            .map(|diagnostic| ProjectCheckDiagnostic {
+                path: diagnostic.path,
+                phase: CheckPhase::Project,
+                diagnostic: diagnostic.diagnostic,
+            }),
+    );
+    for failure in parse_failures {
+        diagnostics.extend(failure.diagnostics.into_iter().map(|mut diagnostic| {
+            if diagnostic.code.is_none() {
+                diagnostic.code = Some("parse-error".to_owned());
+            }
+            ProjectCheckDiagnostic {
+                path: failure.path.clone(),
+                phase: CheckPhase::Parse,
+                diagnostic,
+            }
+        }));
+    }
 
     let mut parsed = Vec::new();
-    for source in sources {
+    for source in &rewritten_sources {
         let path = normalize_project_path(&source.path);
+        if parse_failure_paths.contains(&path) {
+            continue;
+        }
         let source_file = match parse_syntax(&source.source) {
             Ok(source_file) => source_file,
             Err(errors) => {
@@ -188,8 +232,15 @@ pub fn check_project_sources_with_target(
             );
             continue;
         }
-        let expansion =
-            crate::macros::expand_file_with_source(&filtered.source_file, &source, None, &[]);
+        let macro_modules =
+            crate::macro_imports::macro_modules_for_project_root(&rewritten_sources, &path);
+        let macro_path = (!macro_modules.is_empty()).then_some(path.as_path());
+        let expansion = crate::macros::expand_file_with_source(
+            &filtered.source_file,
+            &source,
+            macro_path,
+            &macro_modules,
+        );
         if !expansion.diagnostics.is_empty() {
             diagnostics.extend(expansion.diagnostics.into_iter().map(|diagnostic| {
                 ProjectCheckDiagnostic {
@@ -326,22 +377,74 @@ pub fn check_project_with_target(
     target: CompilationTarget,
 ) -> CheckResult {
     let path = project_entry_path(root.as_ref(), entry.as_ref());
-    let source = match std::fs::read_to_string(&path) {
-        Ok(source) => source,
-        Err(error) => {
+    let sources = match load_project_sources(&path, target) {
+        Ok(sources) => sources,
+        Err(diagnostic) => {
             return CheckResult {
                 diagnostics: vec![CheckDiagnostic {
                     phase: CheckPhase::Validate,
-                    diagnostic: Diagnostic::error_with_code(
-                        Span::empty(0),
-                        "project-load",
-                        format!("failed to read project entry `{}`: {error}", path.display()),
-                    ),
+                    diagnostic,
                 }],
             };
         }
     };
-    check_source_text(&source, Some(&path), target, &[])
+    CheckResult {
+        diagnostics: check_project_sources_with_target(&sources, target)
+            .into_iter()
+            .map(|diagnostic| CheckDiagnostic {
+                phase: diagnostic.phase,
+                diagnostic: diagnostic.diagnostic,
+            })
+            .collect(),
+    }
+}
+
+fn load_project_sources(
+    entry: &Path,
+    target: CompilationTarget,
+) -> Result<Vec<ProjectSource>, Diagnostic> {
+    let mut sources = Vec::new();
+    let mut visited = HashSet::new();
+    let mut queue = VecDeque::from([normalize_project_path(entry)]);
+    while let Some(path) = queue.pop_front() {
+        if !visited.insert(path.clone()) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path).map_err(|error| {
+            Diagnostic::error_with_code(
+                Span::empty(0),
+                "project-load",
+                format!("failed to read project entry `{}`: {error}", path.display()),
+            )
+        })?;
+        sources.push(ProjectSource::new(path, source));
+
+        let graph = build_module_graph_with_target(&sources, target);
+        for module in graph.modules() {
+            for dependency in module
+                .static_dependencies
+                .iter()
+                .chain(&module.dynamic_dependencies)
+            {
+                if !dependency.specifier.starts_with("./")
+                    && !dependency.specifier.starts_with("../")
+                {
+                    continue;
+                }
+                for candidate in
+                    crate::project::module_candidates(&module.path, &dependency.specifier)
+                {
+                    if candidate.is_file() {
+                        if !visited.contains(&candidate) {
+                            queue.push_back(candidate);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    Ok(sources)
 }
 
 /// Checks a file-backed entry path.
@@ -465,70 +568,239 @@ fn check_result(phase: CheckPhase, diagnostics: Vec<Diagnostic>) -> CheckResult 
 }
 
 fn is_compile_time_export_diagnostic(
-    sources: &[ProjectSource],
+    source_files: &HashMap<PathBuf, &ast::SourceFile>,
     diagnostic: &crate::project::ProjectDiagnostic,
 ) -> bool {
     if diagnostic.diagnostic.code.as_deref() != Some("module-export-missing") {
         return false;
     }
     let message = diagnostic.diagnostic.message.as_str();
-    let Some(name_start) = message.find("does not export `") else {
+    let Some(target_and_rest) = message.strip_prefix("module `") else {
         return false;
     };
-    let rest = &message[name_start + "does not export `".len()..];
+    let Some((target, rest)) = target_and_rest.split_once("` does not export `") else {
+        return false;
+    };
     let Some(name_end) = rest.find('`') else {
         return false;
     };
     let name = &rest[..name_end];
-    sources.iter().any(|source| {
-        let Ok(source_file) = crate::parse_syntax(&source.source) else {
-            return false;
-        };
-        let semantics = crate::annotations::AnnotationSemantics::from_source(&source_file, None);
-        let imports_std_evaluation = source_file.statements.iter().any(|statement| {
-            let ast::StatementKind::Import(import) = &statement.kind else {
-                return false;
-            };
-            crate::stdlib::is_std_specifier(&import.source.value)
-                && import.named_imports.iter().any(|specifier| {
-                    semantics.is_builtin_macro_import(
-                        &specifier.imported,
-                        crate::annotations::BuiltinMacro::Evaluation,
-                    )
-                })
-        });
-        if !imports_std_evaluation {
-            return false;
-        }
-        source_file.statements.iter().any(|statement| {
-            let declaration = match &statement.kind {
-                ast::StatementKind::Function(function) => function,
-                ast::StatementKind::Export(export) => match &export.kind {
-                    ast::ExportKind::Declaration(inner)
-                    | ast::ExportKind::DefaultDeclaration(inner) => match &inner.kind {
-                        ast::StatementKind::Function(function) => function,
-                        _ => return false,
-                    },
-                    _ => return false,
+    let target = normalize_project_path(Path::new(target));
+    if !source_files.contains_key(&target) {
+        return false;
+    }
+    let mut visiting = HashSet::new();
+    compile_time_exports(source_files, &target, &mut visiting).contains(name)
+}
+
+fn compile_time_exports(
+    source_files: &HashMap<PathBuf, &ast::SourceFile>,
+    path: &Path,
+    visiting: &mut HashSet<PathBuf>,
+) -> HashSet<String> {
+    struct ImportBinding {
+        source: String,
+        imported: String,
+        namespace: bool,
+    }
+
+    if !visiting.insert(path.to_path_buf()) {
+        return HashSet::new();
+    }
+    let Some(source_file) = source_files.get(path) else {
+        return HashSet::new();
+    };
+    let semantics = crate::annotations::AnnotationSemantics::from_source(source_file, None);
+    let mut compile_time_functions = HashSet::new();
+    for statement in &source_file.statements {
+        let declaration = match &statement.kind {
+            ast::StatementKind::Function(function) => function,
+            ast::StatementKind::Export(export) => match &export.kind {
+                ast::ExportKind::Declaration(inner)
+                | ast::ExportKind::DefaultDeclaration(inner) => match &inner.kind {
+                    ast::StatementKind::Function(function) => function,
+                    _ => continue,
                 },
-                _ => return false,
-            };
-            declaration.name.name == name
-                && declaration.annotations.iter().any(|annotation| {
-                    semantics.builtin_macro_for_annotation(annotation)
-                        == Some(crate::annotations::BuiltinMacro::Evaluation)
-                        && annotation.arguments.iter().any(|argument| {
-                            let ast::AnnotationArgument::Expression(expression) = argument else {
-                                return false;
-                            };
-                            semantics.std_enum_member(
-                                expression,
-                                crate::annotations::StdEnum::EvaluationTarget,
-                            ) == Some("CompileTime")
-                        })
+                _ => continue,
+            },
+            _ => continue,
+        };
+        if declaration.annotations.iter().any(|annotation| {
+            semantics.builtin_macro_for_annotation(annotation)
+                == Some(crate::annotations::BuiltinMacro::Evaluation)
+                && annotation.arguments.iter().any(|argument| {
+                    let ast::AnnotationArgument::Expression(expression) = argument else {
+                        return false;
+                    };
+                    semantics
+                        .std_enum_member(expression, crate::annotations::StdEnum::EvaluationTarget)
+                        == Some("CompileTime")
                 })
-        })
-    })
+        }) {
+            compile_time_functions.insert(declaration.name.name.clone());
+        }
+    }
+
+    let mut exports = HashSet::new();
+    let mut imported = HashMap::new();
+    for statement in &source_file.statements {
+        let ast::StatementKind::Import(import) = &statement.kind else {
+            continue;
+        };
+        if import.is_type_only {
+            continue;
+        }
+        if let Some(default_import) = &import.default_import {
+            imported.insert(
+                default_import.name.clone(),
+                ImportBinding {
+                    source: import.source.value.clone(),
+                    imported: "default".to_owned(),
+                    namespace: false,
+                },
+            );
+        }
+        if let Some(namespace_import) = &import.namespace_import {
+            imported.insert(
+                namespace_import.name.clone(),
+                ImportBinding {
+                    source: import.source.value.clone(),
+                    imported: String::new(),
+                    namespace: true,
+                },
+            );
+        }
+        for specifier in &import.named_imports {
+            if specifier.is_type_only {
+                continue;
+            }
+            let imported_name = module_export_name(&specifier.imported);
+            let local = specifier
+                .local
+                .as_ref()
+                .map_or_else(|| imported_name.clone(), |local| local.name.clone());
+            imported.insert(
+                local,
+                ImportBinding {
+                    source: import.source.value.clone(),
+                    imported: imported_name,
+                    namespace: false,
+                },
+            );
+        }
+    }
+    for statement in &source_file.statements {
+        let ast::StatementKind::Export(export) = &statement.kind else {
+            continue;
+        };
+        match &export.kind {
+            ast::ExportKind::Declaration(declaration)
+            | ast::ExportKind::DefaultDeclaration(declaration) => {
+                if let ast::StatementKind::Function(function) = &declaration.kind {
+                    if compile_time_functions.contains(&function.name.name) {
+                        exports.insert(function.name.name.clone());
+                    }
+                }
+            }
+            ast::ExportKind::Named {
+                is_type_only,
+                source: None,
+                specifiers,
+            } => {
+                for specifier in specifiers {
+                    if *is_type_only || specifier.is_type_only {
+                        continue;
+                    }
+                    let local = module_export_name(&specifier.local);
+                    let exported = specifier
+                        .exported
+                        .as_ref()
+                        .map_or_else(|| local.clone(), module_export_name);
+                    if compile_time_functions.contains(&local) {
+                        exports.insert(exported);
+                        continue;
+                    }
+                    let Some(binding) = imported.get(&local) else {
+                        continue;
+                    };
+                    if binding.namespace {
+                        continue;
+                    }
+                    let Some(target) = project_source_target(source_files, path, &binding.source)
+                    else {
+                        continue;
+                    };
+                    if !compile_time_exports(source_files, &target, visiting)
+                        .contains(&binding.imported)
+                    {
+                        continue;
+                    }
+                    exports.insert(exported);
+                }
+            }
+            ast::ExportKind::Named {
+                is_type_only: false,
+                source: Some(source),
+                specifiers,
+            } => {
+                let Some(target) = project_source_target(source_files, path, &source.value) else {
+                    continue;
+                };
+                let target_exports = compile_time_exports(source_files, &target, visiting);
+                for specifier in specifiers {
+                    if specifier.is_type_only {
+                        continue;
+                    }
+                    let local = module_export_name(&specifier.local);
+                    if !target_exports.contains(&local) {
+                        continue;
+                    }
+                    let exported = specifier
+                        .exported
+                        .as_ref()
+                        .map_or_else(|| local.clone(), module_export_name);
+                    exports.insert(exported);
+                }
+            }
+            ast::ExportKind::All {
+                is_type_only: false,
+                namespace: None,
+                source,
+            } => {
+                let Some(target) = project_source_target(source_files, path, &source.value) else {
+                    continue;
+                };
+                exports.extend(compile_time_exports(source_files, &target, visiting));
+            }
+            ast::ExportKind::DefaultExpression(_)
+            | ast::ExportKind::Named { .. }
+            | ast::ExportKind::All { .. } => {}
+        }
+    }
+    visiting.remove(path);
+    exports
+}
+
+fn project_source_target(
+    source_files: &HashMap<PathBuf, &ast::SourceFile>,
+    from: &Path,
+    specifier: &str,
+) -> Option<PathBuf> {
+    let targets = crate::project::module_candidates(from, specifier)
+        .into_iter()
+        .filter(|candidate| source_files.contains_key(candidate))
+        .collect::<Vec<_>>();
+    let [target] = targets.as_slice() else {
+        return None;
+    };
+    Some(target.clone())
+}
+
+fn module_export_name(name: &ast::ModuleExportName) -> String {
+    match name {
+        ast::ModuleExportName::Identifier(identifier) => identifier.name.clone(),
+        ast::ModuleExportName::String(literal) => literal.value.clone(),
+    }
 }
 
 fn validate_with_namespace_merges(source_file: &ast::SourceFile) -> Vec<Diagnostic> {

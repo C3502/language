@@ -235,6 +235,45 @@ const count: Number = map(1)
 }
 
 #[test]
+fn checks_generic_arguments_in_callable_signature_results_and_parameters() {
+    assert_code(
+        r#"
+interface Box<T> {
+  readonly value: T
+}
+
+interface Producer {
+  (): Box<String>
+}
+
+function produceNumber(): Box<Number> {
+  return [] as unknown as Box<Number>
+}
+
+const producer: Producer = produceNumber
+"#,
+        "initializer-type-mismatch",
+    );
+
+    assert_code(
+        r#"
+interface Box<T> {
+  readonly value: T
+}
+
+interface Consumer {
+  (value: Box<String>): void
+}
+
+function consumeNumber(value: Box<Number>): void {}
+
+const consumer: Consumer = consumeNumber
+"#,
+        "initializer-type-mismatch",
+    );
+}
+
+#[test]
 fn checks_callable_interface_properties_as_function_values() {
     resolve_ok(
         r#"

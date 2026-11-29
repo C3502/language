@@ -12,6 +12,11 @@ const MAX_MACRO_CALL_DEPTH: usize = 64;
 pub struct MacroModule {
     pub specifier: String,
     pub source: String,
+    /// The module that contains the import edge. Context-aware modules use
+    /// this path to disambiguate equal relative specifiers.
+    pub importer_path: Option<PathBuf>,
+    /// The canonical module path reached by `specifier` from `importer_path`.
+    pub resolved_path: Option<PathBuf>,
 }
 
 impl MacroModule {
@@ -19,6 +24,27 @@ impl MacroModule {
         Self {
             specifier: specifier.into(),
             source: source.into(),
+            importer_path: None,
+            resolved_path: None,
+        }
+    }
+
+    /// Creates a module registered for one relative import edge.
+    ///
+    /// Unlike [`MacroModule::new`], the specifier is resolved in the context
+    /// of `importer_path`, so different project directories can use the same
+    /// relative specifier for different modules.
+    pub fn with_context(
+        specifier: impl Into<String>,
+        source: impl Into<String>,
+        importer_path: impl Into<PathBuf>,
+        resolved_path: impl Into<PathBuf>,
+    ) -> Self {
+        Self {
+            specifier: specifier.into(),
+            source: source.into(),
+            importer_path: Some(importer_path.into()),
+            resolved_path: Some(resolved_path.into()),
         }
     }
 }
@@ -177,7 +203,7 @@ impl MacroNode {
             Self::Import(_) => "ImportDeclaration",
             Self::Type(type_node) => type_kind_name(&type_node.kind),
             Self::Expression(expression) => expression_kind_name(&expression.kind),
-            Self::Pattern(_) => "Pattern",
+            Self::Pattern(pattern) => pattern_kind_name(&pattern.kind),
             Self::Identifier(_) => "Identifier",
             Self::Annotation(_) => "Annotation",
             Self::ClassMember(member) => class_member_kind_name(&member.kind),
@@ -413,6 +439,8 @@ struct ModuleLoader<'a> {
     modules: Vec<LoadedModule>,
     loaded_paths: HashMap<PathBuf, usize>,
     explicit_specifiers: HashMap<String, usize>,
+    explicit_imports: HashMap<PathBuf, HashMap<String, usize>>,
+    suppress_missing_root_edges: bool,
     states: Vec<LoadVisit>,
     stack: Vec<usize>,
     diagnostics: Vec<Diagnostic>,
@@ -447,6 +475,10 @@ impl<'a> ModuleLoader<'a> {
             modules,
             loaded_paths,
             explicit_specifiers: HashMap::new(),
+            explicit_imports: HashMap::new(),
+            suppress_missing_root_edges: explicit_modules
+                .iter()
+                .any(|module| module.importer_path.is_some()),
             states: vec![LoadVisit::New],
             stack: Vec::new(),
             diagnostics: Vec::new(),
@@ -458,7 +490,35 @@ impl<'a> ModuleLoader<'a> {
 
     fn load_explicit_modules(&mut self) {
         for module in self.explicit_modules {
-            if self.explicit_specifiers.contains_key(&module.specifier) {
+            let importer = module
+                .importer_path
+                .as_deref()
+                .map(normalized_absolute_path);
+            let resolved_path = module
+                .resolved_path
+                .as_deref()
+                .map(normalized_absolute_path);
+            let context_key = importer
+                .clone()
+                .map(|path| (path, module.specifier.clone()));
+            if let Some((importer, specifier)) = &context_key {
+                if self
+                    .explicit_imports
+                    .get(importer)
+                    .is_some_and(|imports| imports.contains_key(specifier))
+                {
+                    self.push_diagnostic(Diagnostic::error_with_code(
+                        Span::empty(0),
+                        "macro-module-duplicate",
+                        format!(
+                            "macro module specifier `{}` from `{}` is provided more than once",
+                            module.specifier,
+                            display_path(importer)
+                        ),
+                    ));
+                    continue;
+                }
+            } else if self.explicit_specifiers.contains_key(&module.specifier) {
                 self.push_diagnostic(Diagnostic::error_with_code(
                     Span::empty(0),
                     "macro-module-duplicate",
@@ -469,38 +529,73 @@ impl<'a> ModuleLoader<'a> {
                 ));
                 continue;
             }
-            let source_file = match crate::parse_syntax(&module.source) {
-                Ok(source_file) => source_file,
-                Err(errors) => {
-                    let message = errors
-                        .iter()
-                        .map(ToString::to_string)
-                        .collect::<Vec<_>>()
-                        .join("; ");
-                    self.push_diagnostic(Diagnostic::error_with_code(
-                        Span::empty(0),
-                        "macro-module-load",
-                        format!(
-                            "failed to parse macro module `{}`: {message}",
-                            module.specifier
-                        ),
-                    ));
-                    continue;
+            let index = if let Some(path) = resolved_path.clone() {
+                if let Some(index) = self.loaded_paths.get(&path).copied() {
+                    index
+                } else {
+                    let Some(index) = self.load_explicit_module_source(module, Some(path.clone()))
+                    else {
+                        continue;
+                    };
+                    self.loaded_paths.insert(path, index);
+                    index
                 }
+            } else {
+                let Some(index) = self.load_explicit_module_source(module, None) else {
+                    continue;
+                };
+                index
             };
-            let index = self.modules.len();
-            self.modules.push(LoadedModule {
-                specifier: module.specifier.clone(),
-                path: None,
-                source: module.source.clone(),
-                source_file,
-                resolved_imports: HashMap::new(),
-                report_load_errors: true,
-            });
-            self.states.push(LoadVisit::New);
-            self.explicit_specifiers
-                .insert(module.specifier.clone(), index);
+            if let Some((importer, specifier)) = context_key {
+                self.explicit_imports
+                    .entry(importer)
+                    .or_default()
+                    .insert(specifier, index);
+            } else {
+                self.explicit_specifiers
+                    .insert(module.specifier.clone(), index);
+            }
         }
+    }
+
+    fn load_explicit_module_source(
+        &mut self,
+        module: &MacroModule,
+        path: Option<PathBuf>,
+    ) -> Option<usize> {
+        let source_file = match crate::parse_syntax(&module.source) {
+            Ok(source_file) => source_file,
+            Err(errors) => {
+                let message = errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                self.push_diagnostic(Diagnostic::error_with_code(
+                    Span::empty(0),
+                    "macro-module-load",
+                    format!(
+                        "failed to parse macro module `{}`: {message}",
+                        module.specifier
+                    ),
+                ));
+                return None;
+            }
+        };
+        let index = self.modules.len();
+        self.modules.push(LoadedModule {
+            specifier: path
+                .as_deref()
+                .map(display_path)
+                .unwrap_or_else(|| module.specifier.clone()),
+            path,
+            source: module.source.clone(),
+            source_file,
+            resolved_imports: HashMap::new(),
+            report_load_errors: true,
+        });
+        self.states.push(LoadVisit::New);
+        Some(index)
     }
 
     fn discover(&mut self) {
@@ -539,6 +634,16 @@ impl<'a> ModuleLoader<'a> {
     }
 
     fn resolve_edge(&mut self, module_index: usize, edge: &StaticModuleEdge) -> Option<usize> {
+        if let Some(module_path) = &self.modules[module_index].path {
+            if let Some(target) = self
+                .explicit_imports
+                .get(module_path)
+                .and_then(|imports| imports.get(&edge.specifier))
+                .copied()
+            {
+                return Some(target);
+            }
+        }
         if let Some(target) = self.explicit_specifiers.get(&edge.specifier).copied() {
             return Some(target);
         }
@@ -546,8 +651,9 @@ impl<'a> ModuleLoader<'a> {
             return None;
         }
         let report_load_errors = self.modules[module_index].report_load_errors;
+        let suppress_missing = module_index == 0 && self.suppress_missing_root_edges;
         let Some(module_path) = self.modules[module_index].path.clone() else {
-            if report_load_errors {
+            if report_load_errors && !suppress_missing {
                 self.push_diagnostic(Diagnostic::error_with_code(
                     edge.span,
                     "macro-module-unresolved",
@@ -560,7 +666,7 @@ impl<'a> ModuleLoader<'a> {
             return None;
         };
         let Some(path) = resolve_relative_module_path(&module_path, &edge.specifier) else {
-            if report_load_errors {
+            if report_load_errors && !suppress_missing {
                 self.push_diagnostic(Diagnostic::error_with_code(
                     edge.span,
                     "macro-module-unresolved",
@@ -782,6 +888,33 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
                             }
                         }
                     }
+                    ExportKind::Named {
+                        is_type_only: false,
+                        specifiers,
+                        source: None,
+                    } => {
+                        for specifier in specifiers {
+                            if specifier.is_type_only {
+                                continue;
+                            }
+                            let local = module_export_name(&specifier.local);
+                            let exported = specifier
+                                .exported
+                                .as_ref()
+                                .map(module_export_name)
+                                .unwrap_or_else(|| local.clone());
+                            if exports[index].contains_key(&exported) {
+                                continue;
+                            }
+                            let Some(binding) =
+                                resolve_local_export_binding(index, module, &local, &snapshot)
+                            else {
+                                continue;
+                            };
+                            exports[index].insert(exported, binding);
+                            changed = true;
+                        }
+                    }
                     ExportKind::All {
                         is_type_only: false,
                         namespace,
@@ -819,6 +952,71 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
         }
     }
     exports
+}
+
+fn resolve_local_export_binding(
+    module_index: usize,
+    module: &ModuleInfo,
+    local: &str,
+    exports: &[HashMap<String, ImportBinding>],
+) -> Option<ImportBinding> {
+    if let Some(index) = module.macro_names.get(local) {
+        return Some(ImportBinding::Macro(MacroReference {
+            module: module_index,
+            name: *index,
+        }));
+    }
+    if let Some(index) = module.function_names.get(local) {
+        return Some(ImportBinding::Function(MacroReference {
+            module: module_index,
+            name: *index,
+        }));
+    }
+    for statement in &module.source_file.statements {
+        let StatementKind::Import(import) = &statement.kind else {
+            continue;
+        };
+        if import.is_type_only {
+            continue;
+        }
+        let Some(target) = module.resolved_imports.get(&import.source.value).copied() else {
+            continue;
+        };
+        if import
+            .default_import
+            .as_ref()
+            .is_some_and(|default_import| default_import.name == local)
+        {
+            return exports
+                .get(target)
+                .and_then(|module_exports| module_exports.get("default"))
+                .cloned();
+        }
+        if import
+            .namespace_import
+            .as_ref()
+            .is_some_and(|namespace_import| namespace_import.name == local)
+        {
+            return Some(ImportBinding::Namespace(Some(target)));
+        }
+        for specifier in &import.named_imports {
+            if specifier.is_type_only {
+                continue;
+            }
+            let imported = module_export_name(&specifier.imported);
+            let local_name = specifier
+                .local
+                .as_ref()
+                .map_or_else(|| imported.clone(), |local| local.name.clone());
+            if local_name == local {
+                return exports
+                    .get(target)
+                    .and_then(|module_exports| module_exports.get(&imported))
+                    .cloned();
+            }
+        }
+    }
+    None
 }
 
 fn collect_exports_from_statements(
@@ -2082,7 +2280,7 @@ fn statement_kind_name(kind: &StatementKind) -> &'static str {
     }
 }
 
-fn class_member_kind_name(kind: &ClassMemberKind) -> &'static str {
+pub(crate) fn class_member_kind_name(kind: &ClassMemberKind) -> &'static str {
     match kind {
         ClassMemberKind::Field(_) => "ClassFieldDeclaration",
         ClassMemberKind::Method(_) => "MethodDeclaration",
@@ -2094,7 +2292,7 @@ fn class_member_kind_name(kind: &ClassMemberKind) -> &'static str {
     }
 }
 
-fn interface_member_kind_name(kind: &InterfaceMemberKind) -> &'static str {
+pub(crate) fn interface_member_kind_name(kind: &InterfaceMemberKind) -> &'static str {
     match kind {
         InterfaceMemberKind::Field(_) => "InterfaceFieldDeclaration",
         InterfaceMemberKind::Method(_) => "InterfaceMethodDeclaration",
@@ -2117,18 +2315,46 @@ fn expression_kind_name(kind: &ExpressionKind) -> &'static str {
         ExpressionKind::BooleanLiteral(_) => "BooleanLiteral",
         ExpressionKind::NullLiteral => "NullLiteral",
         ExpressionKind::UndefinedLiteral => "UndefinedLiteral",
+        ExpressionKind::This => "ThisExpression",
+        ExpressionKind::Super => "SuperExpression",
         ExpressionKind::ArrayLiteral(_) => "ArrayLiteral",
+        ExpressionKind::Parenthesized(_) => "ParenthesizedExpression",
+        ExpressionKind::Unary { .. } => "UnaryExpression",
+        ExpressionKind::Update { .. } => "UpdateExpression",
+        ExpressionKind::Binary { .. } => "BinaryExpression",
+        ExpressionKind::InstanceOf { .. } => "InstanceOfExpression",
+        ExpressionKind::Conditional { .. } => "ConditionalExpression",
+        ExpressionKind::Assignment { .. } => "AssignmentExpression",
         ExpressionKind::Call { .. } => "CallExpression",
         ExpressionKind::Member { .. } => "MemberExpression",
         ExpressionKind::Index { .. } => "IndexExpression",
+        ExpressionKind::New { .. } => "NewExpression",
+        ExpressionKind::Await(_) => "AwaitExpression",
+        ExpressionKind::Yield(_) => "YieldExpression",
         ExpressionKind::Arrow(_) => "ArrowFunctionExpression",
         ExpressionKind::Function(_) => "FunctionExpression",
         ExpressionKind::Class(_) => "ClassExpression",
-        ExpressionKind::Quote(_) => "QuoteExpression",
+        ExpressionKind::Import(_) => "ImportExpression",
+        ExpressionKind::As { .. } => "AsExpression",
         ExpressionKind::Match(_) => "MatchExpression",
+        ExpressionKind::Quote(_) => "QuoteExpression",
         ExpressionKind::Template(_) => "TemplateLiteral",
-        ExpressionKind::Parenthesized(_) => "ParenthesizedExpression",
-        _ => "Expression",
+        ExpressionKind::Annotation(_) => "AnnotationExpression",
+    }
+}
+
+fn pattern_kind_name(kind: &PatternKind) -> &'static str {
+    match kind {
+        PatternKind::Wildcard => "WildcardPattern",
+        PatternKind::Hole => "HolePattern",
+        PatternKind::Binding(_) => "BindingPattern",
+        PatternKind::Literal(_) => "LiteralPattern",
+        PatternKind::SpecialConstant(_) => "SpecialConstantPattern",
+        PatternKind::Type { .. } => "TypePattern",
+        PatternKind::Or(_) => "OrPattern",
+        PatternKind::Array(_) => "ArrayPattern",
+        PatternKind::Enum { .. } => "EnumPattern",
+        PatternKind::Rest(_) => "RestPattern",
     }
 }
 
@@ -2400,7 +2626,7 @@ pub(crate) fn node_matches_type_name(node: &MacroNode, expected: &str) -> bool {
             "Expression" | "ExpressionNode" => is_expression_type_name(actual),
             "Literal" => is_literal_type_name(actual),
             "TypeNode" | "Type" => is_type_node_type_name(actual),
-            "Pattern" | "PatternNode" => actual == "Pattern",
+            "Pattern" | "PatternNode" => is_pattern_type_name(actual),
             "ClassMember" => is_class_member_type_name(actual),
             "InterfaceMember" => is_interface_member_type_name(actual),
             "Parameter" => actual == "Parameter",
@@ -2418,6 +2644,8 @@ fn type_name_alias_matches(actual: &str, expected: &str) -> bool {
             | ("ArrayLiteralExpression" | "ArrayExpression", "ArrayLiteral")
             | ("TemplateExpression", "TemplateLiteral")
             | ("TypeofType", "TypeQuery")
+            | ("NamedType", "TypeReference")
+            | ("ArrowFunctionType", "FunctionType")
             | ("ArrayTypeNode", "ArrayType")
             | ("TupleTypeNode", "TupleType")
             | ("ArrowExpression", "ArrowFunctionExpression")
@@ -2522,6 +2750,23 @@ fn is_literal_type_name(actual: &str) -> bool {
             | "BooleanLiteral"
             | "NullLiteral"
             | "UndefinedLiteral"
+    )
+}
+
+fn is_pattern_type_name(actual: &str) -> bool {
+    matches!(
+        actual,
+        "Pattern"
+            | "BindingPattern"
+            | "TypePattern"
+            | "OrPattern"
+            | "ArrayPattern"
+            | "EnumPattern"
+            | "WildcardPattern"
+            | "HolePattern"
+            | "RestPattern"
+            | "LiteralPattern"
+            | "SpecialConstantPattern"
     )
 }
 
@@ -4089,16 +4334,37 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             });
         }
         let mut node = hygienize_quote_node((**node).clone(), self.hygiene_id);
-        if quote.category == QuoteCategory::Declaration {
+        if quote.category == QuoteCategory::ClassMember {
             if let QuoteNode::Expression(expression) = &mut node {
                 if let ExpressionKind::Class(class) = &mut expression.kind {
-                    if class.name.is_none()
-                        && class.members.len() == 1
-                        && matches!(&class.members[0].kind, ClassMemberKind::Method(_))
-                    {
+                    if class.name.is_none() && class.members.len() == 1 {
                         let member = class.members.remove(0);
                         return substitute_class_member(member, &mut interpolations)
                             .map(|member| MacroValue::Node(MacroNode::ClassMember(member)));
+                    }
+                }
+            }
+        }
+        if quote.category == QuoteCategory::InterfaceMember {
+            if let QuoteNode::Statement(statement) = &mut node {
+                if let StatementKind::Interface(interface) = &mut statement.kind {
+                    if interface.members.len() == 1 {
+                        let member = interface.members.remove(0);
+                        let member = substitute_interface_member(member, &mut interpolations)?;
+                        ensure_interpolations_consumed(&interpolations)?;
+                        return Ok(MacroValue::Node(MacroNode::InterfaceMember(member)));
+                    }
+                }
+            }
+        }
+        if quote.category == QuoteCategory::Parameter {
+            if let QuoteNode::Statement(statement) = &mut node {
+                if let StatementKind::Function(function) = &mut statement.kind {
+                    if function.parameters.len() == 1 {
+                        let parameter = function.parameters.remove(0);
+                        let parameter = substitute_parameter(parameter, &mut interpolations)?;
+                        ensure_interpolations_consumed(&interpolations)?;
+                        return Ok(MacroValue::Node(MacroNode::Parameter(parameter)));
                     }
                 }
             }
@@ -5877,7 +6143,11 @@ fn substitute_quote_node(
 ) -> MacroResult<MacroNode> {
     let result = match node {
         QuoteNode::SourceFile(source_file) => {
-            return Ok(MacroNode::SourceFile(source_file));
+            let source_file = *source_file;
+            MacroNode::SourceFile(Box::new(SourceFile {
+                span: source_file.span,
+                statements: substitute_statement_list(source_file.statements, interpolations)?,
+            }))
         }
         QuoteNode::Type(type_node) => {
             MacroNode::Type(Box::new(substitute_type_node(type_node, interpolations)?))
@@ -6020,6 +6290,20 @@ fn value_to_class_member(value: MacroValue, span: Span) -> MacroResult<ClassMemb
             "macro-quote-interpolation",
             format!(
                 "a class-member list interpolation cannot contain {}",
+                other.type_description()
+            ),
+        )),
+    }
+}
+
+fn value_to_interface_member(value: MacroValue, span: Span) -> MacroResult<InterfaceMember> {
+    match value {
+        MacroValue::Node(MacroNode::InterfaceMember(member)) => Ok(member),
+        other => Err(MacroError::new(
+            span,
+            "macro-quote-interpolation",
+            format!(
+                "an interface-member list interpolation cannot contain {}",
                 other.type_description()
             ),
         )),
@@ -6297,11 +6581,11 @@ fn substitute_statement(
                 .map(|parameter| substitute_type_parameter(parameter, interpolations))
                 .collect::<MacroResult<Vec<_>>>()?;
             interface.extends = substitute_type_list(interface.extends, interpolations)?;
-            for member in &mut interface.members {
-                member.annotations =
-                    substitute_annotations(member.annotations.clone(), interpolations)?;
-                substitute_interface_member_kind(&mut member.kind, interpolations)?;
-            }
+            interface.members = interface
+                .members
+                .into_iter()
+                .map(|member| substitute_interface_member(member, interpolations))
+                .collect::<MacroResult<Vec<_>>>()?;
             StatementKind::Interface(interface)
         }
         StatementKind::TypeAlias(mut alias) => {
@@ -6558,10 +6842,14 @@ fn substitute_class_member(
     member: ClassMember,
     interpolations: &mut [QuoteInterpolation],
 ) -> MacroResult<ClassMember> {
-    if let Some(value) = take_single_interpolation(interpolations, member.span)? {
-        return value_to_class_member(value, member.span);
-    }
     let span = member.span;
+    if let Some(value) = take_single_interpolation(interpolations, span)? {
+        let mut annotations = substitute_annotations(member.annotations, interpolations)?;
+        let mut member = value_to_class_member(value, span)?;
+        annotations.append(&mut member.annotations);
+        member.annotations = annotations;
+        return Ok(member);
+    }
     let annotations = substitute_annotations(member.annotations, interpolations)?;
     let kind = match member.kind {
         ClassMemberKind::Field(mut field) => {
@@ -6706,6 +6994,28 @@ fn substitute_interface_member_kind(
         }
     }
     Ok(())
+}
+
+fn substitute_interface_member(
+    member: InterfaceMember,
+    interpolations: &mut [QuoteInterpolation],
+) -> MacroResult<InterfaceMember> {
+    let span = member.span;
+    if let Some(value) = take_single_interpolation(interpolations, span)? {
+        let mut annotations = substitute_annotations(member.annotations, interpolations)?;
+        let mut member = value_to_interface_member(value, span)?;
+        annotations.append(&mut member.annotations);
+        member.annotations = annotations;
+        return Ok(member);
+    }
+    let annotations = substitute_annotations(member.annotations, interpolations)?;
+    let mut kind = member.kind;
+    substitute_interface_member_kind(&mut kind, interpolations)?;
+    Ok(InterfaceMember {
+        span,
+        annotations,
+        kind,
+    })
 }
 
 fn substitute_identifier(

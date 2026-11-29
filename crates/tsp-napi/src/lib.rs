@@ -157,6 +157,7 @@ pub fn check_project(
     );
 
     let mut source_texts = HashMap::new();
+    let mut parse_failure_paths = std::collections::HashSet::new();
     let mut sources = Vec::new();
     for input in inputs {
         let (Some(path), Some(source)) = (
@@ -166,6 +167,9 @@ pub fn check_project(
             continue;
         };
         let path = normalize_project_path(Path::new(path));
+        if parse_syntax(source).is_err() {
+            parse_failure_paths.insert(path.clone());
+        }
         source_texts.insert(path.clone(), source.to_owned());
         sources.push(ProjectSource::new(path, source));
     }
@@ -173,6 +177,7 @@ pub fn check_project(
     let diagnostics = check_modules_with_target(&sources, target)
         .into_iter()
         .map(|diagnostic| {
+            let parse_failure = parse_failure_paths.contains(&diagnostic.path);
             let source = source_texts
                 .get(&diagnostic.path)
                 .map(String::as_str)
@@ -184,8 +189,14 @@ pub fn check_project(
                 "code": diagnostic
                     .diagnostic
                     .code
-                    .unwrap_or_else(|| "module-error".to_owned()),
-                "phase": "project",
+                    .unwrap_or_else(|| {
+                        if parse_failure {
+                            "parse-error".to_owned()
+                        } else {
+                            "module-error".to_owned()
+                        }
+                    }),
+                "phase": if parse_failure { "parse" } else { "project" },
             })
         })
         .collect::<Vec<_>>();
@@ -811,6 +822,28 @@ mod tests {
                 && diagnostic["code"] == "module-export-missing"
                 && diagnostic["phase"] == "project"
         }));
+    }
+
+    #[test]
+    fn returns_project_parse_failures_as_parse_diagnostics() {
+        let sources = serde_json::json!([
+            {
+                "path": "project/broken.tsp",
+                "source": "class Broken {"
+            }
+        ])
+        .to_string();
+        let result: Value = serde_json::from_str(&check_project(sources, None, None, None))
+            .expect("project diagnostics JSON");
+        let diagnostics = result.as_array().expect("diagnostics array");
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic["path"] == "project/broken.tsp"
+                    && diagnostic["code"] == "parse-error"
+                    && diagnostic["phase"] == "parse"
+            }),
+            "{diagnostics:#?}"
+        );
     }
 
     #[test]

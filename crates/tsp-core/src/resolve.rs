@@ -5,7 +5,7 @@ use crate::project::{
     linked_origin, GlobalInterfaceExtension, LinkedExport, LinkedExportSemantic, LinkedImport,
     LinkedImportEnvironment, LinkedModule, LinkedNamespace, LinkedNamespaceImport,
     LinkedSemanticFunctionParameter, LinkedSemanticFunctionSignature, LinkedSemanticLiteral,
-    LinkedSemanticType, LinkedType, LinkedValue,
+    LinkedSemanticType, LinkedSemanticTypeParameter, LinkedType, LinkedValue,
 };
 use crate::span::Span;
 use crate::stdlib;
@@ -199,6 +199,7 @@ enum NamespaceValueDeclaration {
 #[derive(Debug, Clone)]
 struct QualifiedValue {
     kind: BindingKind,
+    namespace: bool,
     exported: bool,
     constructible: bool,
     span: Span,
@@ -322,6 +323,10 @@ enum StaticType {
     Function {
         signatures: Vec<StaticFunctionSignature>,
     },
+    TypeParameter {
+        id: usize,
+        name: String,
+    },
     Tuple(Vec<usize>),
     ReadonlyTuple(Vec<usize>),
     Array(usize),
@@ -365,10 +370,18 @@ enum DestructuringSource {
 
 #[derive(Debug, Clone)]
 struct StaticFunctionSignature {
+    type_parameters: Vec<StaticTypeParameter>,
     parameters: Vec<StaticFunctionParameter>,
     return_type: usize,
     is_construct: bool,
     constructor_owner: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct StaticTypeParameter {
+    type_id: usize,
+    constraint: Option<usize>,
+    default: Option<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -987,6 +1000,7 @@ struct Resolver {
     qualified_types: HashMap<String, TypeBinding>,
     qualified_type_aliases: HashMap<String, TypeAliasDeclaration>,
     qualified_type_exports: HashMap<String, bool>,
+    collected_namespace_declarations: HashSet<(usize, usize)>,
     namespace_members: HashMap<String, HashMap<String, QualifiedValue>>,
     std_namespaces: HashMap<String, StdNamespaceImport>,
     linked_imports: Option<LinkedImportEnvironment>,
@@ -999,6 +1013,7 @@ struct Resolver {
     readonly_namespace_roots: HashSet<String>,
     namespace_path: Vec<String>,
     types: Vec<StaticType>,
+    next_type_parameter_id: usize,
     expression_static_types: HashMap<(usize, usize), usize>,
     expression_expected_types: HashMap<(usize, usize), usize>,
     inferred_types: Vec<HashSet<String>>,
@@ -1058,6 +1073,7 @@ impl Resolver {
             qualified_types: HashMap::new(),
             qualified_type_aliases: HashMap::new(),
             qualified_type_exports: HashMap::new(),
+            collected_namespace_declarations: HashSet::new(),
             namespace_members: HashMap::new(),
             std_namespaces: HashMap::new(),
             linked_imports: None,
@@ -1070,6 +1086,7 @@ impl Resolver {
             readonly_namespace_roots: HashSet::new(),
             namespace_path: Vec::new(),
             types: Vec::new(),
+            next_type_parameter_id: 0,
             expression_static_types: HashMap::new(),
             expression_expected_types: HashMap::new(),
             inferred_types: Vec::new(),
@@ -1242,6 +1259,7 @@ impl Resolver {
                         annotation.name.name.clone(),
                         QualifiedValue {
                             kind: BindingKind::Annotation,
+                            namespace: false,
                             exported,
                             constructible: false,
                             span: annotation.name.span,
@@ -1251,6 +1269,8 @@ impl Resolver {
                     );
                 }
                 StatementKind::Namespace(namespace) => {
+                    self.collected_namespace_declarations
+                        .insert((namespace.span.start, namespace.span.end));
                     let mut path = parent.to_owned();
                     for (index, segment) in namespace.name.segments.iter().enumerate() {
                         let next_path = join_namespace_path(&path, &segment.name);
@@ -1262,6 +1282,7 @@ impl Resolver {
                                 segment.name.clone(),
                                 QualifiedValue {
                                     kind: BindingKind::Namespace,
+                                    namespace: true,
                                     exported: member_exported,
                                     constructible: false,
                                     span: segment.span,
@@ -1286,14 +1307,11 @@ impl Resolver {
                         &class.implements,
                         &class.members,
                     );
-                    self.qualified_types.insert(
-                        canonical.clone(),
-                        TypeBinding {
-                            span: class.name.span,
-                            kind: TypeBindingKind::Class,
-                            arity: Some(type_parameter_arity(&class.type_parameters)),
-                            canonical: Some(canonical.clone()),
-                        },
+                    self.insert_qualified_type_binding(
+                        &canonical,
+                        class.name.span,
+                        TypeBindingKind::Class,
+                        Some(type_parameter_arity(&class.type_parameters)),
                     );
                     self.collect_namespace_value(
                         parent,
@@ -1333,14 +1351,11 @@ impl Resolver {
                     let mut registered = enum_declaration.clone();
                     registered.name.name = canonical.clone();
                     self.register_enum(&registered);
-                    self.qualified_types.insert(
-                        canonical.clone(),
-                        TypeBinding {
-                            span: enum_declaration.name.span,
-                            kind: TypeBindingKind::Enum,
-                            arity: Some(type_parameter_arity(&enum_declaration.type_parameters)),
-                            canonical: Some(canonical.clone()),
-                        },
+                    self.insert_qualified_type_binding(
+                        &canonical,
+                        enum_declaration.name.span,
+                        TypeBindingKind::Enum,
+                        Some(type_parameter_arity(&enum_declaration.type_parameters)),
                     );
                     self.collect_namespace_value(
                         parent,
@@ -1359,30 +1374,25 @@ impl Resolver {
                     let mut registered = interface.clone();
                     registered.name.name = canonical.clone();
                     self.register_interface(&registered);
-                    self.qualified_types.insert(
-                        canonical.clone(),
-                        TypeBinding {
-                            span: interface.name.span,
-                            kind: TypeBindingKind::Interface,
-                            arity: Some(type_parameter_arity(&interface.type_parameters)),
-                            canonical: Some(canonical.clone()),
-                        },
+                    self.insert_qualified_type_binding(
+                        &canonical,
+                        interface.name.span,
+                        TypeBindingKind::Interface,
+                        Some(type_parameter_arity(&interface.type_parameters)),
                     );
                     self.qualified_type_exports.insert(canonical, exported);
                 }
                 StatementKind::TypeAlias(type_alias) if !parent.is_empty() => {
                     let canonical = join_namespace_path(parent, &type_alias.name.name);
-                    self.qualified_types.insert(
-                        canonical.clone(),
-                        TypeBinding {
-                            span: type_alias.name.span,
-                            kind: TypeBindingKind::TypeAlias,
-                            arity: Some(type_parameter_arity(&type_alias.type_parameters)),
-                            canonical: Some(canonical.clone()),
-                        },
-                    );
-                    self.qualified_type_aliases
-                        .insert(canonical.clone(), type_alias.clone());
+                    if self.insert_qualified_type_binding(
+                        &canonical,
+                        type_alias.name.span,
+                        TypeBindingKind::TypeAlias,
+                        Some(type_parameter_arity(&type_alias.type_parameters)),
+                    ) {
+                        self.qualified_type_aliases
+                            .insert(canonical.clone(), type_alias.clone());
+                    }
                     self.qualified_type_exports.insert(canonical, exported);
                 }
                 StatementKind::Variable(variable) if !parent.is_empty() => {
@@ -1440,6 +1450,7 @@ impl Resolver {
             name.name.clone(),
             QualifiedValue {
                 kind,
+                namespace: false,
                 exported,
                 constructible,
                 span: name.span,
@@ -1455,7 +1466,47 @@ impl Resolver {
             .get(namespace)
             .and_then(|members| members.get(&name))
             .cloned();
-        if let Some(existing) = existing {
+        if let Some(mut existing) = existing {
+            if existing.kind == BindingKind::Namespace && value.kind != BindingKind::Namespace {
+                existing.kind = value.kind;
+                existing.namespace = true;
+                existing.exported |= value.exported;
+                existing.constructible = value.constructible;
+                existing.span = value.span;
+                existing.declaration = value.declaration;
+                existing.type_id = None;
+                if let Some(member) = self
+                    .namespace_members
+                    .get_mut(namespace)
+                    .and_then(|members| members.get_mut(&name))
+                {
+                    *member = existing;
+                }
+                return;
+            }
+            if value.kind == BindingKind::Namespace && existing.kind != BindingKind::Namespace {
+                existing.namespace = true;
+                existing.exported |= value.exported;
+                if let Some(member) = self
+                    .namespace_members
+                    .get_mut(namespace)
+                    .and_then(|members| members.get_mut(&name))
+                {
+                    *member = existing;
+                }
+                return;
+            }
+            if value.kind == BindingKind::Namespace && existing.kind == BindingKind::Namespace {
+                existing.exported |= value.exported;
+                if let Some(member) = self
+                    .namespace_members
+                    .get_mut(namespace)
+                    .and_then(|members| members.get_mut(&name))
+                {
+                    *member = existing;
+                }
+                return;
+            }
             if namespace_value_kinds_conflict(existing.kind, value.kind) {
                 self.diagnostics.push(Diagnostic::error_with_code(
                     value.span,
@@ -2314,6 +2365,7 @@ impl Resolver {
                             );
                             QualifiedValue {
                                 kind: BindingKind::Function,
+                                namespace: false,
                                 exported: true,
                                 constructible: false,
                                 span: function.name.span,
@@ -2323,6 +2375,7 @@ impl Resolver {
                         }
                         LinkedValue::Class { canonical, .. } => QualifiedValue {
                             kind: BindingKind::Class,
+                            namespace: false,
                             exported: true,
                             constructible: true,
                             span: export_span(export),
@@ -2333,6 +2386,7 @@ impl Resolver {
                         },
                         LinkedValue::Enum { canonical, .. } => QualifiedValue {
                             kind: BindingKind::Enum,
+                            namespace: false,
                             exported: true,
                             constructible: false,
                             span: export_span(export),
@@ -2343,6 +2397,7 @@ impl Resolver {
                         },
                         LinkedValue::Annotation(_) => QualifiedValue {
                             kind: BindingKind::Annotation,
+                            namespace: false,
                             exported: true,
                             constructible: false,
                             span: export_span(export),
@@ -2351,6 +2406,7 @@ impl Resolver {
                         },
                         LinkedValue::Macro(_) => QualifiedValue {
                             kind: BindingKind::Function,
+                            namespace: false,
                             exported: true,
                             constructible: false,
                             span: export_span(export),
@@ -2366,6 +2422,7 @@ impl Resolver {
                                 VariableKind::Let => BindingKind::Let,
                                 VariableKind::Const => BindingKind::Const,
                             },
+                            namespace: false,
                             exported: true,
                             constructible: false,
                             span: export_span(export),
@@ -2379,6 +2436,7 @@ impl Resolver {
                         },
                         LinkedValue::Namespace => QualifiedValue {
                             kind: BindingKind::Namespace,
+                            namespace: true,
                             exported: true,
                             constructible: false,
                             span: export_span(export),
@@ -2387,6 +2445,7 @@ impl Resolver {
                         },
                         LinkedValue::Expression(expression) => QualifiedValue {
                             kind: BindingKind::Const,
+                            namespace: false,
                             exported: true,
                             constructible: false,
                             span: export_span(export),
@@ -2626,6 +2685,7 @@ impl Resolver {
         };
         Some(match static_type {
             StaticType::Unknown | StaticType::Never => return None,
+            StaticType::TypeParameter { .. } => return None,
             StaticType::Void => name("void".to_owned(), Vec::new()),
             StaticType::Object => name("Object".to_owned(), Vec::new()),
             StaticType::Boolean => name("Boolean".to_owned(), Vec::new()),
@@ -3915,6 +3975,61 @@ impl Resolver {
                 canonical: Some(name),
             },
         );
+    }
+
+    fn insert_qualified_type_binding(
+        &mut self,
+        canonical: &str,
+        span: Span,
+        kind: TypeBindingKind,
+        arity: Option<TypeArity>,
+    ) -> bool {
+        if let Some(existing) = self.qualified_types.get(canonical).cloned() {
+            if !type_declarations_merge(existing.kind, kind) {
+                self.diagnostics.push(Diagnostic::error(
+                    span,
+                    format!(
+                        "duplicate type declaration `{}`; first declared at byte {}",
+                        canonical.rsplit('.').next().unwrap_or(canonical),
+                        existing.span.start
+                    ),
+                ));
+                return false;
+            }
+            let binding = self
+                .qualified_types
+                .get_mut(canonical)
+                .expect("qualified type binding exists");
+            if kind == TypeBindingKind::Class || existing.kind != TypeBindingKind::Class {
+                if kind == TypeBindingKind::Class {
+                    binding.kind = TypeBindingKind::Class;
+                    binding.span = span;
+                }
+                if binding.arity.is_some() && arity.is_some() && binding.arity != arity {
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        span,
+                        "type-parameter-mismatch",
+                        format!(
+                            "declaration `{canonical}` merges different generic parameter lists"
+                        ),
+                    ));
+                }
+                if binding.arity.is_none() {
+                    binding.arity = arity;
+                }
+            }
+            return true;
+        }
+        self.qualified_types.insert(
+            canonical.to_owned(),
+            TypeBinding {
+                span,
+                kind,
+                arity,
+                canonical: Some(canonical.to_owned()),
+            },
+        );
+        true
     }
 
     fn declaration_canonical_name(&self, name: &str) -> String {
@@ -5466,6 +5581,23 @@ impl Resolver {
         is_static: bool,
         visited: &mut HashSet<String>,
     ) -> Option<ClassMemberContract> {
+        self.class_member_contract_with_substitutions(
+            class_name,
+            member_name,
+            is_static,
+            &HashMap::new(),
+            visited,
+        )
+    }
+
+    fn class_member_contract_with_substitutions(
+        &self,
+        class_name: &str,
+        member_name: &str,
+        is_static: bool,
+        substitutions: &HashMap<String, TypeNode>,
+        visited: &mut HashSet<String>,
+    ) -> Option<ClassMemberContract> {
         if !visited.insert(class_name.to_owned()) {
             return None;
         }
@@ -5481,15 +5613,49 @@ impl Resolver {
             &info.instance_methods
         };
         if let Some(property) = properties.get(member_name) {
-            return Some(ClassMemberContract::Property(Box::new(property.clone())));
+            return Some(substitute_class_member_contract(
+                &ClassMemberContract::Property(Box::new(property.clone())),
+                substitutions,
+            ));
         }
         if let Some(methods) = methods.get(member_name) {
-            return Some(ClassMemberContract::Method(methods.clone()));
+            return Some(substitute_class_member_contract(
+                &ClassMemberContract::Method(methods.clone()),
+                substitutions,
+            ));
         }
-        for base in &info.bases {
-            if let Some(contract) =
-                self.class_member_contract_in_position(base, member_name, is_static, visited)
-            {
+        for (index, base) in info.bases.iter().enumerate() {
+            let base_substitutions = info
+                .base_types
+                .get(index)
+                .map(|base_type| {
+                    let base_type = substitute_type_node(base_type, substitutions);
+                    let arguments = type_node_arguments(&base_type);
+                    let parameters = self
+                        .classes
+                        .get(base)
+                        .map(|info| info.type_parameters.clone())
+                        .unwrap_or_default();
+                    parameters
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(index, parameter)| {
+                            arguments
+                                .get(index)
+                                .or(parameter.default.as_ref())
+                                .cloned()
+                                .map(|argument| (parameter.name.name.clone(), argument))
+                        })
+                        .collect::<HashMap<_, _>>()
+                })
+                .unwrap_or_default();
+            if let Some(contract) = self.class_member_contract_with_substitutions(
+                base,
+                member_name,
+                is_static,
+                &base_substitutions,
+                visited,
+            ) {
                 return Some(contract);
             }
             if !self.classes.contains_key(base) {
@@ -5639,6 +5805,7 @@ impl Resolver {
         };
         match static_type {
             StaticType::Unknown | StaticType::Never => DisposeSupport::Unknown,
+            StaticType::TypeParameter { .. } => DisposeSupport::Invalid,
             StaticType::Null | StaticType::Undefined => DisposeSupport::Sync,
             StaticType::Class(name) => self.class_dispose_support(&name, &[], visited),
             StaticType::GenericClass { name, arguments } => {
@@ -5978,6 +6145,7 @@ impl Resolver {
             StaticType::Null | StaticType::Undefined | StaticType::Unknown | StaticType::Never => {
                 Vec::new()
             }
+            StaticType::TypeParameter { .. } => Vec::new(),
             StaticType::Class(name) => self.class_dispose_errors(&name, &[], visited),
             StaticType::GenericClass { name, arguments } => {
                 self.class_dispose_errors(&name, &arguments, visited)
@@ -6465,10 +6633,14 @@ impl Resolver {
     fn named_type_satisfies_static_type(
         &self,
         name: &str,
-        argument_shapes: &[String],
+        arguments: &[TypeNode],
         expected_id: usize,
         visited: &mut HashSet<String>,
     ) -> bool {
+        let argument_shapes = arguments
+            .iter()
+            .map(|argument| self.type_node_shape_key(argument, &HashMap::new()))
+            .collect::<Vec<_>>();
         let current_shape = if argument_shapes.is_empty() {
             name.to_owned()
         } else {
@@ -6498,8 +6670,14 @@ impl Resolver {
             let substitutions = contract
                 .type_parameters
                 .iter()
-                .zip(argument_shapes)
-                .map(|(parameter, shape)| (parameter.name.name.clone(), shape.clone()))
+                .enumerate()
+                .filter_map(|(index, parameter)| {
+                    arguments
+                        .get(index)
+                        .or(parameter.default.as_ref())
+                        .cloned()
+                        .map(|argument| (parameter.name.name.clone(), argument))
+                })
                 .collect::<HashMap<_, _>>();
             if contract.base_types.iter().any(|base| {
                 self.type_node_satisfies_static_type(base, &substitutions, expected_id, visited)
@@ -6515,14 +6693,17 @@ impl Resolver {
         }) else {
             return false;
         };
-        let argument_shapes = (0..info.type_parameters.len())
-            .map(|index| argument_shapes.get(index).cloned().unwrap_or_default())
-            .collect::<Vec<_>>();
         let substitutions = info
             .type_parameters
             .iter()
-            .zip(&argument_shapes)
-            .map(|(parameter, shape)| (parameter.name.name.clone(), shape.clone()))
+            .enumerate()
+            .filter_map(|(index, parameter)| {
+                arguments
+                    .get(index)
+                    .or(parameter.default.as_ref())
+                    .cloned()
+                    .map(|argument| (parameter.name.name.clone(), argument))
+            })
             .collect::<HashMap<_, _>>();
         info.base_types.iter().any(|base| {
             self.type_node_satisfies_static_type(base, &substitutions, expected_id, visited)
@@ -6531,19 +6712,176 @@ impl Resolver {
         })
     }
 
+    fn type_node_for_static_type_argument(&self, type_id: usize) -> Option<TypeNode> {
+        self.type_node_for_static_type_argument_inner(type_id, &mut HashSet::new())
+    }
+
+    fn type_node_for_static_type_argument_inner(
+        &self,
+        type_id: usize,
+        visiting: &mut HashSet<usize>,
+    ) -> Option<TypeNode> {
+        if !visiting.insert(type_id) {
+            return None;
+        }
+        let span = Span::empty(0);
+        let named = |name: &str, arguments: Vec<TypeNode>| TypeNode {
+            span,
+            kind: TypeNodeKind::Named {
+                name: Identifier {
+                    span,
+                    name: name.to_owned(),
+                },
+                arguments,
+            },
+        };
+        let argument_nodes = |arguments: &[usize], visiting: &mut HashSet<usize>| {
+            arguments
+                .iter()
+                .map(|argument| self.type_node_for_static_type_argument_inner(*argument, visiting))
+                .collect::<Option<Vec<_>>>()
+        };
+        let result = match self.types.get(type_id)? {
+            StaticType::Unknown => Some(named("unknown", Vec::new())),
+            StaticType::TypeParameter { .. } => Some(named("unknown", Vec::new())),
+            StaticType::Never => Some(named("never", Vec::new())),
+            StaticType::Void => Some(named("void", Vec::new())),
+            StaticType::Object => Some(named("Object", Vec::new())),
+            StaticType::Namespace(_) | StaticType::Function { .. } => None,
+            StaticType::Tuple(elements) => {
+                argument_nodes(elements, visiting).map(|elements| TypeNode {
+                    span,
+                    kind: TypeNodeKind::Tuple(elements),
+                })
+            }
+            StaticType::ReadonlyTuple(elements) => {
+                argument_nodes(elements, visiting).map(|elements| TypeNode {
+                    span,
+                    kind: TypeNodeKind::Readonly(Box::new(TypeNode {
+                        span,
+                        kind: TypeNodeKind::Tuple(elements),
+                    })),
+                })
+            }
+            StaticType::Array(element) => {
+                argument_nodes(&[*element], visiting).map(|arguments| named("Array", arguments))
+            }
+            StaticType::ReadonlyArray(element) => argument_nodes(&[*element], visiting)
+                .map(|arguments| named("ReadonlyArray", arguments)),
+            StaticType::Promise { value, error } => argument_nodes(&[*value, *error], visiting)
+                .map(|arguments| named("Promise", arguments)),
+            StaticType::Class(name) | StaticType::Interface(name) | StaticType::Enum(name) => {
+                Some(named(name, Vec::new()))
+            }
+            StaticType::GenericClass { name, arguments }
+            | StaticType::GenericInterface { name, arguments }
+            | StaticType::GenericEnum { name, arguments } => {
+                argument_nodes(arguments, visiting).map(|arguments| named(name, arguments))
+            }
+            StaticType::Intersection(members) => {
+                argument_nodes(members, visiting).and_then(|mut arguments| {
+                    if arguments.is_empty() {
+                        return None;
+                    }
+                    let first = arguments.remove(0);
+                    Some(arguments.into_iter().fold(first, |left, right| {
+                        named("Intersection", vec![left, right])
+                    }))
+                })
+            }
+            StaticType::Union(_) => None,
+            StaticType::Boolean => Some(named("Boolean", Vec::new())),
+            StaticType::Number => Some(named("Number", Vec::new())),
+            StaticType::String => Some(named("String", Vec::new())),
+            StaticType::BigInt => Some(named("BigInt", Vec::new())),
+            StaticType::Symbol => Some(named("Symbol", Vec::new())),
+            StaticType::Null => Some(named("null", Vec::new())),
+            StaticType::Undefined => Some(named("undefined", Vec::new())),
+            StaticType::Literal(literal) => Some(TypeNode {
+                span,
+                kind: TypeNodeKind::Literal(match literal {
+                    StaticLiteral::Number(value) => TypeLiteral::Number(value.clone()),
+                    StaticLiteral::String(value) => TypeLiteral::String(StringLiteral {
+                        span,
+                        value: value.clone(),
+                    }),
+                    StaticLiteral::Boolean(value) => TypeLiteral::Boolean(*value),
+                    StaticLiteral::BigInt(value) => TypeLiteral::BigInt(value.clone()),
+                }),
+            }),
+        };
+        visiting.remove(&type_id);
+        result
+    }
+
     fn type_node_satisfies_static_type(
         &self,
         type_node: &TypeNode,
-        substitutions: &HashMap<String, String>,
+        substitutions: &HashMap<String, TypeNode>,
         expected_id: usize,
         visited: &mut HashSet<String>,
     ) -> bool {
-        if self.type_node_shape_key(type_node, substitutions)
+        let type_node = substitute_type_node(type_node, substitutions);
+        if self.type_node_shape_key(&type_node, &HashMap::new())
             == self.static_type_shape_key(expected_id)
         {
             return true;
         }
-        if let Some(constraints) = self.expanded_transparent_constraints(type_node) {
+        if let Some(StaticType::GenericInterface {
+            name: expected_name,
+            arguments: expected_arguments,
+        }) = self.types.get(expected_id).cloned()
+        {
+            let actual_name = self.canonical_type_node_name(&type_node);
+            let actual_arguments = type_node_arguments(&type_node);
+            if actual_name.as_deref() == Some(expected_name.as_str())
+                && actual_arguments.len() == expected_arguments.len()
+            {
+                let parameters = self
+                    .interfaces
+                    .get(&expected_name)
+                    .map(|contract| {
+                        contract
+                            .type_parameters
+                            .iter()
+                            .map(|parameter| parameter.name.name.clone())
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                let result = actual_arguments
+                    .iter()
+                    .zip(&expected_arguments)
+                    .enumerate()
+                    .all(|(index, (actual_argument, expected_argument))| {
+                        let variance = parameters.get(index).map_or(
+                            TypeParameterVariance::Invariant,
+                            |parameter| {
+                                self.interface_parameter_variance(&expected_name, parameter)
+                            },
+                        );
+                        let covariant = self.type_node_satisfies_static_type(
+                            actual_argument,
+                            &HashMap::new(),
+                            *expected_argument,
+                            visited,
+                        );
+                        let contravariant = self.static_type_assignable_to_type_node(
+                            *expected_argument,
+                            actual_argument,
+                            &HashMap::new(),
+                        );
+                        match variance {
+                            TypeParameterVariance::Covariant => covariant,
+                            TypeParameterVariance::Contravariant => contravariant,
+                            TypeParameterVariance::Invariant | TypeParameterVariance::Absent => {
+                                covariant && contravariant
+                            }
+                        }
+                    });
+                return result;
+            }
+        }
+        if let Some(constraints) = self.expanded_transparent_constraints(&type_node) {
             return constraints.iter().any(|constraint| {
                 self.type_node_satisfies_static_type(
                     constraint,
@@ -6553,14 +6891,15 @@ impl Resolver {
                 )
             });
         }
-        let Some(name) = self.canonical_type_node_name(type_node) else {
+        let Some(name) = self.canonical_type_node_name(&type_node) else {
             return false;
         };
-        let argument_shapes = type_node_arguments(type_node)
-            .iter()
-            .map(|argument| self.type_node_shape_key(argument, substitutions))
-            .collect::<Vec<_>>();
-        self.named_type_satisfies_static_type(&name, &argument_shapes, expected_id, visited)
+        self.named_type_satisfies_static_type(
+            &name,
+            type_node_arguments(&type_node),
+            expected_id,
+            visited,
+        )
     }
 
     fn type_node_shape_key(
@@ -6642,6 +6981,7 @@ impl Resolver {
         };
         match static_type {
             StaticType::Unknown => "unknown".to_owned(),
+            StaticType::TypeParameter { id, name } => format!("type-parameter:{id}:{name}"),
             StaticType::Never => "never".to_owned(),
             StaticType::Void => "void".to_owned(),
             StaticType::Object => "Object".to_owned(),
@@ -6698,6 +7038,15 @@ impl Resolver {
         }
     }
 
+    fn static_type_id_for_type_node(&self, type_node: &TypeNode) -> Option<usize> {
+        let shape = self.type_node_shape_key(type_node, &HashMap::new());
+        self.types
+            .iter()
+            .enumerate()
+            .find(|(type_id, _)| self.static_type_shape_key(*type_id) == shape)
+            .map(|(type_id, _)| type_id)
+    }
+
     fn known_receiver(&mut self, expression: &Expression) -> Option<KnownReceiver> {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
@@ -6744,6 +7093,9 @@ impl Resolver {
             ExpressionKind::Parenthesized(inner) => self.known_receiver(inner),
             ExpressionKind::As { type_node, .. } => self
                 .static_type_for_annotation(type_node)
+                .and_then(|type_id| self.receiver_from_static_type(type_id)),
+            ExpressionKind::Member { .. } | ExpressionKind::Index { .. } => self
+                .static_type_for_expression(expression)
                 .and_then(|type_id| self.receiver_from_static_type(type_id)),
             _ => None,
         }
@@ -8281,6 +8633,15 @@ impl Resolver {
         base: &CallableContract,
         current: &CallableContract,
     ) -> ContractCompatibility {
+        self.generic_contract_compatibility_with_substitutions(base, &HashMap::new(), current)
+    }
+
+    fn generic_contract_compatibility_with_substitutions(
+        &mut self,
+        base: &CallableContract,
+        base_substitutions: &HashMap<String, usize>,
+        current: &CallableContract,
+    ) -> ContractCompatibility {
         if base.type_parameters.len() != current.type_parameters.len() {
             return ContractCompatibility::Mismatch;
         }
@@ -8293,7 +8654,11 @@ impl Resolver {
                 (None, Some(_)) => return ContractCompatibility::Mismatch,
                 (Some(_), None) => {}
                 (Some(base_constraint), Some(current_constraint)) => {
-                    let base_type = self.static_type_for_annotation(base_constraint);
+                    let base_type = self.static_type_for_annotation_inner(
+                        base_constraint,
+                        base_substitutions,
+                        &mut HashSet::new(),
+                    );
                     let current_type = self.static_type_for_annotation(current_constraint);
                     match (base_type, current_type) {
                         (Some(base_type), Some(current_type))
@@ -8321,7 +8686,11 @@ impl Resolver {
                 (None, _) => {}
                 (Some(_), None) => return ContractCompatibility::Mismatch,
                 (Some(base_default), Some(current_default)) => {
-                    let base_type = self.static_type_for_annotation(base_default);
+                    let base_type = self.static_type_for_annotation_inner(
+                        base_default,
+                        base_substitutions,
+                        &mut HashSet::new(),
+                    );
                     let current_type = self.static_type_for_annotation(current_default);
                     let compatible = match (base_type, current_type) {
                         (Some(base_type), Some(current_type)) => {
@@ -8361,6 +8730,15 @@ impl Resolver {
         let index = self.types.len();
         self.types.push(static_type);
         index
+    }
+
+    fn fresh_type_parameter(&mut self, name: &str) -> usize {
+        let id = self.next_type_parameter_id;
+        self.next_type_parameter_id += 1;
+        self.intern_type(StaticType::TypeParameter {
+            id,
+            name: name.to_owned(),
+        })
     }
 
     fn intern_union(&mut self, members: impl IntoIterator<Item = usize>) -> usize {
@@ -8443,6 +8821,7 @@ impl Resolver {
         let static_type = self.types.get(type_id)?.clone();
         let linked = match static_type {
             StaticType::Unknown => LinkedSemanticType::Unknown,
+            StaticType::TypeParameter { .. } => LinkedSemanticType::Unknown,
             StaticType::Never => LinkedSemanticType::Never,
             StaticType::Void => LinkedSemanticType::Void,
             StaticType::Object => LinkedSemanticType::Object,
@@ -8459,7 +8838,28 @@ impl Resolver {
                             is_rest: parameter.is_rest,
                         });
                     }
+                    let type_parameters = signature
+                        .type_parameters
+                        .iter()
+                        .map(|parameter| {
+                            Some(LinkedSemanticTypeParameter {
+                                constraint: match parameter.constraint {
+                                    Some(constraint) => {
+                                        Some(self.linked_semantic_type_inner(constraint, visiting)?)
+                                    }
+                                    None => None,
+                                },
+                                default: match parameter.default {
+                                    Some(default) => {
+                                        Some(self.linked_semantic_type_inner(default, visiting)?)
+                                    }
+                                    None => None,
+                                },
+                            })
+                        })
+                        .collect::<Option<Vec<_>>>()?;
                     linked_signatures.push(LinkedSemanticFunctionSignature {
+                        type_parameters,
                         parameters,
                         return_type: self
                             .linked_semantic_type_inner(signature.return_type, visiting)?,
@@ -8562,6 +8962,22 @@ impl Resolver {
                 let signatures = signatures
                     .iter()
                     .map(|signature| StaticFunctionSignature {
+                        type_parameters: signature
+                            .type_parameters
+                            .iter()
+                            .enumerate()
+                            .map(|(index, parameter)| StaticTypeParameter {
+                                type_id: self.fresh_type_parameter(&format!("T{index}")),
+                                constraint: parameter
+                                    .constraint
+                                    .as_ref()
+                                    .map(|constraint| self.intern_linked_semantic_type(constraint)),
+                                default: parameter
+                                    .default
+                                    .as_ref()
+                                    .map(|default| self.intern_linked_semantic_type(default)),
+                            })
+                            .collect(),
                         parameters: signature
                             .parameters
                             .iter()
@@ -9022,23 +9438,23 @@ impl Resolver {
         if expected_signatures.is_empty() {
             return false;
         }
-        let shape_substitutions = contract
+        let Some(substitutions) = contract
             .type_parameters
             .iter()
-            .filter_map(|parameter| {
-                substitutions.get(&parameter.name.name).map(|argument| {
-                    (
-                        parameter.name.name.clone(),
-                        self.static_type_shape_key(*argument),
-                    )
-                })
+            .map(|parameter| {
+                let argument = substitutions.get(&parameter.name.name)?;
+                let argument = self.type_node_for_static_type_argument(*argument)?;
+                Some((parameter.name.name.clone(), argument))
             })
-            .collect::<HashMap<_, _>>();
+            .collect::<Option<HashMap<_, _>>>()
+        else {
+            return false;
+        };
         expected_signatures.iter().all(|expected_signature| {
             actual_signatures.iter().any(|actual_signature| {
                 self.contract_accepts_static_signature(
                     expected_signature,
-                    &shape_substitutions,
+                    &substitutions,
                     actual_signature,
                 )
             })
@@ -9087,110 +9503,48 @@ impl Resolver {
         if expected.is_construct != actual.is_construct {
             return false;
         }
-        let expected_minimum = required_callable_parameter_count(expected);
-        let actual_minimum = required_callable_parameter_count(actual);
-        if actual_minimum > expected_minimum {
-            return false;
-        }
-        let expected_maximum = maximum_callable_parameter_count(expected);
-        let actual_maximum = maximum_callable_parameter_count(actual);
-        match (expected_maximum, actual_maximum) {
-            (Some(expected_maximum), Some(actual_maximum)) if actual_maximum < expected_maximum => {
-                return false;
-            }
-            (None, Some(_)) => return false,
-            _ => {}
-        }
-
-        let parameter_count = expected.parameters.len().max(actual.parameters.len());
-        for index in 0..parameter_count {
-            let expected_parameter = expected.parameters.get(index).or_else(|| {
-                expected
-                    .parameters
-                    .last()
-                    .filter(|parameter| parameter.is_rest)
-            });
-            let actual_parameter = actual.parameters.get(index).or_else(|| {
-                actual
-                    .parameters
-                    .last()
-                    .filter(|parameter| parameter.is_rest)
-            });
-            let (Some(expected_parameter), Some(actual_parameter)) =
-                (expected_parameter, actual_parameter)
-            else {
-                if matches!(expected_parameter, Some(parameter) if parameter.optional) {
-                    continue;
-                }
-                return false;
-            };
-            let (Some(expected_type), Some(actual_type)) = (
-                expected_parameter.type_node.as_ref(),
-                actual_parameter.type_node.as_ref(),
-            ) else {
-                continue;
-            };
-            let expected_alpha =
-                alpha_normalized_type_key_for_parameters(expected_type, &expected.type_parameters);
-            let actual_alpha =
-                alpha_normalized_type_key_for_parameters(actual_type, &actual.type_parameters);
-            if expected_alpha == actual_alpha {
-                continue;
-            }
-            let expected_type = self.static_type_for_annotation_inner(
-                expected_type,
-                expected_substitutions,
-                &mut HashSet::new(),
-            );
-            let actual_type = self.static_type_for_annotation(actual_type);
-            let compatible = match (expected_type, actual_type) {
-                (Some(expected_type), Some(actual_type)) => {
-                    self.static_types_compatible(actual_type, expected_type)
-                }
-                _ => false,
-            };
-            if !compatible {
-                return false;
-            }
-        }
-
-        let (Some(expected_return), Some(actual_return)) =
-            (expected.return_type.as_ref(), actual.return_type.as_ref())
-        else {
-            return expected.return_type.is_none() && actual.return_type.is_none();
-        };
-        let expected_alpha =
-            alpha_normalized_type_key_for_parameters(expected_return, &expected.type_parameters);
-        let actual_alpha =
-            alpha_normalized_type_key_for_parameters(actual_return, &actual.type_parameters);
-        if expected_alpha == actual_alpha {
-            return true;
-        }
-        let expected_return = self.static_type_for_annotation_inner(
-            expected_return,
+        let expected_signature = self.static_function_signature_for_contract_with_substitutions(
+            expected,
             expected_substitutions,
-            &mut HashSet::new(),
         );
-        let actual_return = self.static_type_for_annotation(actual_return);
-        match (expected_return, actual_return) {
-            (Some(expected_return), Some(actual_return)) => {
-                matches!(
-                    self.types.get(expected_return),
-                    Some(StaticType::Void | StaticType::Undefined)
-                ) || self.static_types_compatible(expected_return, actual_return)
-            }
-            _ => false,
-        }
+        let actual_signature = self.static_function_signature_for_contract(actual);
+        self.static_function_signature_assignable(&expected_signature, &actual_signature)
     }
 
     fn contract_accepts_static_signature(
         &self,
         expected: &CallableContract,
-        substitutions: &HashMap<String, String>,
+        substitutions: &HashMap<String, TypeNode>,
         actual: &StaticFunctionSignature,
     ) -> bool {
         if expected.is_construct != actual.is_construct {
             return false;
+        }
+        if actual.type_parameters.len() < expected.type_parameters.len() {
+            return false;
+        }
+        for (index, expected_parameter) in expected.type_parameters.iter().enumerate() {
+            let actual_parameter = actual.type_parameters.get(index);
+            match (
+                expected_parameter.constraint.as_ref(),
+                actual_parameter.and_then(|parameter| parameter.constraint),
+            ) {
+                (None, None) => {}
+                (None, Some(_)) => return false,
+                (Some(_), None) => {}
+                (Some(expected_constraint), Some(actual_constraint)) => {
+                    if !matches!(self.types.get(actual_constraint), Some(StaticType::Unknown))
+                        && !self.type_node_satisfies_static_type(
+                            expected_constraint,
+                            substitutions,
+                            actual_constraint,
+                            &mut HashSet::new(),
+                        )
+                    {
+                        return false;
+                    }
+                }
+            }
         }
         let expected_minimum = expected
             .parameters
@@ -9238,14 +9592,15 @@ impl Resolver {
             let Some(expected_type) = expected_parameter.type_node.as_ref() else {
                 continue;
             };
-            let expected_shape = self.type_node_shape_key(expected_type, substitutions);
-            let actual_shape = self.static_type_shape_key(actual_parameter.type_id);
-            if expected_shape != actual_shape
-                && !matches!(
-                    self.types.get(actual_parameter.type_id),
-                    Some(StaticType::Unknown)
-                )
-            {
+            if !matches!(
+                self.types.get(actual_parameter.type_id),
+                Some(StaticType::Unknown)
+            ) && !self.type_node_satisfies_static_type(
+                expected_type,
+                substitutions,
+                actual_parameter.type_id,
+                &mut HashSet::new(),
+            ) {
                 return false;
             }
         }
@@ -9253,10 +9608,322 @@ impl Resolver {
         let Some(expected_return) = expected.return_type.as_ref() else {
             return false;
         };
-        let expected_shape = self.type_node_shape_key(expected_return, substitutions);
-        let actual_shape = self.static_type_shape_key(actual.return_type);
-        expected_shape == actual_shape
-            || matches!(self.types.get(actual.return_type), Some(StaticType::Never))
+        matches!(self.types.get(actual.return_type), Some(StaticType::Never))
+            || self.static_type_assignable_to_type_node(
+                actual.return_type,
+                expected_return,
+                substitutions,
+            )
+    }
+
+    fn static_type_assignable_to_type_node(
+        &self,
+        actual_id: usize,
+        expected: &TypeNode,
+        substitutions: &HashMap<String, TypeNode>,
+    ) -> bool {
+        let expected = substitute_type_node(expected, substitutions);
+        if self.type_node_shape_key(&expected, &HashMap::new())
+            == self.static_type_shape_key(actual_id)
+        {
+            return true;
+        }
+        let Some(actual) = self.types.get(actual_id) else {
+            return true;
+        };
+        if matches!(actual, StaticType::Unknown | StaticType::Never) {
+            return true;
+        }
+        if let StaticType::Union(members) = actual {
+            return members.iter().all(|member| {
+                self.static_type_assignable_to_type_node(*member, &expected, &HashMap::new())
+            });
+        }
+        if let StaticType::Intersection(members) = actual {
+            return members.iter().any(|member| {
+                self.static_type_assignable_to_type_node(*member, &expected, &HashMap::new())
+            });
+        }
+        let Some(expected_name) = self.canonical_type_node_name(&expected) else {
+            return false;
+        };
+        if let StaticType::GenericInterface {
+            name: actual_name,
+            arguments: actual_arguments,
+        } = actual
+        {
+            if actual_name == &expected_name {
+                let expected_arguments = type_node_arguments(&expected);
+                if !expected_arguments.is_empty() || !actual_arguments.is_empty() {
+                    return self.generic_type_node_arguments_compatible(
+                        &expected_name,
+                        expected_arguments,
+                        actual_arguments,
+                        &HashMap::new(),
+                        true,
+                    );
+                }
+            }
+        }
+        match expected_name.as_str() {
+            "unknown" => true,
+            "never" => matches!(actual, StaticType::Never),
+            "Object" => is_reference_type(actual),
+            "Number" => matches!(
+                actual,
+                StaticType::Number | StaticType::Literal(StaticLiteral::Number(_))
+            ),
+            "String" => matches!(
+                actual,
+                StaticType::String | StaticType::Literal(StaticLiteral::String(_))
+            ),
+            "Boolean" => matches!(
+                actual,
+                StaticType::Boolean | StaticType::Literal(StaticLiteral::Boolean(_))
+            ),
+            "BigInt" => matches!(
+                actual,
+                StaticType::BigInt | StaticType::Literal(StaticLiteral::BigInt(_))
+            ),
+            "Symbol" => matches!(actual, StaticType::Symbol),
+            "null" => matches!(actual, StaticType::Null),
+            "undefined" | "void" => matches!(actual, StaticType::Undefined | StaticType::Void),
+            _ => match actual {
+                StaticType::Class(name) => {
+                    let Some(expected_id) = self.static_type_id_for_type_node(&expected) else {
+                        return self.classes.contains_key(&expected_name)
+                            && self.class_derives_from(name, &expected_name);
+                    };
+                    self.named_type_satisfies_static_type(
+                        name,
+                        &[],
+                        expected_id,
+                        &mut HashSet::new(),
+                    )
+                }
+                StaticType::GenericClass { name, arguments } => {
+                    let Some(argument_nodes) = arguments
+                        .iter()
+                        .map(|argument| self.type_node_for_static_type_argument(*argument))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        return false;
+                    };
+                    let Some(expected_id) = self.static_type_id_for_type_node(&expected) else {
+                        return false;
+                    };
+                    self.named_type_satisfies_static_type(
+                        name,
+                        &argument_nodes,
+                        expected_id,
+                        &mut HashSet::new(),
+                    )
+                }
+                StaticType::Interface(name) => {
+                    let Some(expected_id) = self.static_type_id_for_type_node(&expected) else {
+                        return name == &expected_name
+                            || self.interface_derives_from(name, &expected_name);
+                    };
+                    self.named_type_satisfies_static_type(
+                        name,
+                        &[],
+                        expected_id,
+                        &mut HashSet::new(),
+                    )
+                }
+                StaticType::GenericInterface { name, arguments } => {
+                    let Some(argument_nodes) = arguments
+                        .iter()
+                        .map(|argument| self.type_node_for_static_type_argument(*argument))
+                        .collect::<Option<Vec<_>>>()
+                    else {
+                        return false;
+                    };
+                    let Some(expected_id) = self.static_type_id_for_type_node(&expected) else {
+                        return false;
+                    };
+                    self.named_type_satisfies_static_type(
+                        name,
+                        &argument_nodes,
+                        expected_id,
+                        &mut HashSet::new(),
+                    )
+                }
+                StaticType::Enum(name) | StaticType::GenericEnum { name, .. } => {
+                    name == &expected_name
+                }
+                _ => false,
+            },
+        }
+    }
+
+    fn type_node_accepts_static_type(
+        &self,
+        expected: &TypeNode,
+        actual_id: usize,
+        substitutions: &HashMap<String, TypeNode>,
+    ) -> bool {
+        let expected = substitute_type_node(expected, substitutions);
+        if self.type_node_shape_key(&expected, &HashMap::new())
+            == self.static_type_shape_key(actual_id)
+        {
+            return true;
+        }
+        let Some(actual) = self.types.get(actual_id) else {
+            return true;
+        };
+        if matches!(actual, StaticType::Unknown) {
+            return true;
+        }
+        if matches!(actual, StaticType::Never) {
+            return false;
+        }
+        if let StaticType::Union(members) = actual {
+            return members.iter().any(|member| {
+                self.type_node_accepts_static_type(&expected, *member, &HashMap::new())
+            });
+        }
+        if let StaticType::Intersection(members) = actual {
+            return members.iter().all(|member| {
+                self.type_node_accepts_static_type(&expected, *member, &HashMap::new())
+            });
+        }
+        let Some(expected_name) = self.canonical_type_node_name(&expected) else {
+            return false;
+        };
+        if expected_name == "never" {
+            return true;
+        }
+        if expected_name == "unknown" {
+            return false;
+        }
+        if let StaticType::GenericInterface {
+            name: actual_name,
+            arguments: actual_arguments,
+        } = actual
+        {
+            if actual_name == &expected_name {
+                let expected_arguments = type_node_arguments(&expected);
+                if !expected_arguments.is_empty() || !actual_arguments.is_empty() {
+                    return self.generic_type_node_arguments_compatible(
+                        &expected_name,
+                        expected_arguments,
+                        actual_arguments,
+                        &HashMap::new(),
+                        false,
+                    );
+                }
+            }
+        }
+        match actual {
+            StaticType::Object => true,
+            StaticType::Number | StaticType::Literal(StaticLiteral::Number(_)) => {
+                expected_name == "Number"
+                    || matches!(
+                        &expected.kind,
+                        TypeNodeKind::Literal(TypeLiteral::Number(_))
+                    )
+            }
+            StaticType::String | StaticType::Literal(StaticLiteral::String(_)) => {
+                expected_name == "String"
+                    || matches!(
+                        &expected.kind,
+                        TypeNodeKind::Literal(TypeLiteral::String(_))
+                    )
+            }
+            StaticType::Boolean | StaticType::Literal(StaticLiteral::Boolean(_)) => {
+                expected_name == "Boolean"
+                    || matches!(
+                        &expected.kind,
+                        TypeNodeKind::Literal(TypeLiteral::Boolean(_))
+                    )
+            }
+            StaticType::BigInt | StaticType::Literal(StaticLiteral::BigInt(_)) => {
+                expected_name == "BigInt"
+                    || matches!(
+                        &expected.kind,
+                        TypeNodeKind::Literal(TypeLiteral::BigInt(_))
+                    )
+            }
+            StaticType::Symbol => expected_name == "Symbol",
+            StaticType::Null => expected_name == "null",
+            StaticType::Undefined => matches!(expected_name.as_str(), "undefined" | "void"),
+            StaticType::Void => expected_name == "void",
+            StaticType::Class(actual_name)
+            | StaticType::GenericClass {
+                name: actual_name, ..
+            } => {
+                self.class_derives_from(&expected_name, actual_name)
+                    || self.class_implements(&expected_name, actual_name)
+            }
+            StaticType::Interface(actual_name)
+            | StaticType::GenericInterface {
+                name: actual_name, ..
+            } => {
+                expected_name == *actual_name
+                    || self.interface_derives_from(&expected_name, actual_name)
+            }
+            StaticType::Enum(actual_name)
+            | StaticType::GenericEnum {
+                name: actual_name, ..
+            } => expected_name == *actual_name,
+            _ => false,
+        }
+    }
+
+    fn generic_type_node_arguments_compatible(
+        &self,
+        name: &str,
+        expected_arguments: &[TypeNode],
+        actual_arguments: &[usize],
+        substitutions: &HashMap<String, TypeNode>,
+        actual_is_subtype: bool,
+    ) -> bool {
+        if expected_arguments.len() != actual_arguments.len() {
+            return false;
+        }
+        let parameters = self
+            .interfaces
+            .get(name)
+            .map(|contract| {
+                contract
+                    .type_parameters
+                    .iter()
+                    .map(|parameter| parameter.name.name.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        expected_arguments
+            .iter()
+            .zip(actual_arguments)
+            .enumerate()
+            .all(|(index, (expected_argument, actual_argument))| {
+                let variance = parameters
+                    .get(index)
+                    .map_or(TypeParameterVariance::Invariant, |parameter| {
+                        self.interface_parameter_variance(name, parameter)
+                    });
+                let actual_below_expected = self.static_type_assignable_to_type_node(
+                    *actual_argument,
+                    expected_argument,
+                    substitutions,
+                );
+                let expected_below_actual = self.type_node_accepts_static_type(
+                    expected_argument,
+                    *actual_argument,
+                    substitutions,
+                );
+                match (actual_is_subtype, variance) {
+                    (true, TypeParameterVariance::Covariant)
+                    | (false, TypeParameterVariance::Contravariant) => actual_below_expected,
+                    (true, TypeParameterVariance::Contravariant)
+                    | (false, TypeParameterVariance::Covariant) => expected_below_actual,
+                    (
+                        true | false,
+                        TypeParameterVariance::Invariant | TypeParameterVariance::Absent,
+                    ) => actual_below_expected && expected_below_actual,
+                }
+            })
     }
 
     fn non_nullish_type(&mut self, type_id: usize) -> Option<usize> {
@@ -9325,6 +9992,9 @@ impl Resolver {
     fn static_type_key(&self, static_type: &StaticType) -> String {
         match static_type {
             StaticType::Unknown => "unknown".to_owned(),
+            StaticType::TypeParameter { id, name } => {
+                format!("type-parameter:{id}:{name}")
+            }
             StaticType::Never => "never".to_owned(),
             StaticType::Void => "void".to_owned(),
             StaticType::Object => "object".to_owned(),
@@ -9437,13 +10107,36 @@ impl Resolver {
 
     fn static_function_signature_key(&self, signature: &StaticFunctionSignature) -> String {
         format!(
-            "{}{}({})->{}",
+            "{}{}{}({})->{}",
             if signature.is_construct {
                 "new"
             } else {
                 "call"
             },
             signature.constructor_owner.as_deref().unwrap_or(""),
+            if signature.type_parameters.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<{}>",
+                    signature
+                        .type_parameters
+                        .iter()
+                        .map(|parameter| format!(
+                            "{}:{}",
+                            parameter.constraint.map_or_else(
+                                || "?".to_owned(),
+                                |constraint| { self.static_type_key_for_id(constraint) }
+                            ),
+                            parameter.default.map_or_else(
+                                || "?".to_owned(),
+                                |default| { self.static_type_key_for_id(default) }
+                            )
+                        ))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                )
+            },
             signature
                 .parameters
                 .iter()
@@ -9551,7 +10244,7 @@ impl Resolver {
                 .namespace_members
                 .get(&current)
                 .and_then(|members| members.get(segment))
-                .is_some_and(|member| member.kind == BindingKind::Namespace)
+                .is_some_and(|member| member.namespace)
                 || self
                     .qualified_types
                     .get(&next)
@@ -9654,20 +10347,7 @@ impl Resolver {
         match &expression.kind {
             ExpressionKind::Parenthesized(inner) => self.namespace_path_key(inner),
             ExpressionKind::Identifier(identifier) => {
-                let binding = self.lookup(&identifier.name);
-                if self.std_namespaces.contains_key(&identifier.name)
-                    || self.namespace_members.contains_key(&identifier.name)
-                    || binding.is_some_and(|binding| binding.kind == BindingKind::Namespace)
-                {
-                    return Some(identifier.name.clone());
-                }
-                binding
-                    .and_then(|binding| binding.type_id)
-                    .and_then(|type_id| self.types.get(type_id))
-                    .and_then(|static_type| match static_type {
-                        StaticType::Namespace(path) => Some(path.clone()),
-                        _ => None,
-                    })
+                self.namespace_identifier_path(&identifier.name)
             }
             ExpressionKind::Member {
                 object, property, ..
@@ -9676,7 +10356,7 @@ impl Resolver {
                 self.namespace_members
                     .get(&base)
                     .and_then(|members| members.get(&property.name))
-                    .filter(|member| member.kind == BindingKind::Namespace)
+                    .filter(|member| member.namespace)
                     .map(|_| join_namespace_path(&base, &property.name))
             }
             ExpressionKind::Index { object, index, .. } => {
@@ -9687,7 +10367,7 @@ impl Resolver {
                 self.namespace_members
                     .get(&base)
                     .and_then(|members| members.get(&property.value))
-                    .filter(|member| member.kind == BindingKind::Namespace)
+                    .filter(|member| member.namespace)
                     .map(|_| join_namespace_path(&base, &property.value))
             }
             _ => None,
@@ -9712,10 +10392,34 @@ impl Resolver {
         base_substitutions: &HashMap<String, usize>,
     ) -> StaticFunctionSignature {
         let mut substitutions = base_substitutions.clone();
+        let mut parameter_type_ids = Vec::with_capacity(contract.type_parameters.len());
         for parameter in &contract.type_parameters {
-            let unknown = self.intern_type(StaticType::Unknown);
-            substitutions.insert(parameter.name.name.clone(), unknown);
+            let type_id = self.fresh_type_parameter(&parameter.name.name);
+            substitutions.insert(parameter.name.name.clone(), type_id);
+            parameter_type_ids.push(type_id);
         }
+        let type_parameters = contract
+            .type_parameters
+            .iter()
+            .zip(parameter_type_ids)
+            .map(|(parameter, type_id)| StaticTypeParameter {
+                type_id,
+                constraint: parameter.constraint.as_ref().and_then(|constraint| {
+                    self.static_type_for_annotation_inner(
+                        constraint,
+                        &substitutions,
+                        &mut HashSet::new(),
+                    )
+                }),
+                default: parameter.default.as_ref().and_then(|default| {
+                    self.static_type_for_annotation_inner(
+                        default,
+                        &substitutions,
+                        &mut HashSet::new(),
+                    )
+                }),
+            })
+            .collect();
         let parameters = contract
             .parameters
             .iter()
@@ -9764,6 +10468,7 @@ impl Resolver {
             });
         }
         StaticFunctionSignature {
+            type_parameters,
             parameters,
             return_type,
             is_construct: contract.is_construct,
@@ -9872,6 +10577,7 @@ impl Resolver {
 
         Some(self.intern_type(StaticType::Function {
             signatures: vec![StaticFunctionSignature {
+                type_parameters: Vec::new(),
                 parameters,
                 return_type,
                 is_construct: false,
@@ -10396,9 +11102,11 @@ impl Resolver {
             }
             TypeNodeKind::Function(function) => {
                 let mut function_substitutions = substitutions.clone();
+                let mut parameter_type_ids = Vec::with_capacity(function.type_parameters.len());
                 for parameter in &function.type_parameters {
-                    let unknown = self.intern_type(StaticType::Unknown);
-                    function_substitutions.insert(parameter.name.name.clone(), unknown);
+                    let type_id = self.fresh_type_parameter(&parameter.name.name);
+                    function_substitutions.insert(parameter.name.name.clone(), type_id);
+                    parameter_type_ids.push(type_id);
                 }
                 let parameters = function
                     .parameters
@@ -10430,6 +11138,28 @@ impl Resolver {
                     .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
                 StaticType::Function {
                     signatures: vec![StaticFunctionSignature {
+                        type_parameters: function
+                            .type_parameters
+                            .iter()
+                            .zip(parameter_type_ids)
+                            .map(|(parameter, type_id)| StaticTypeParameter {
+                                type_id,
+                                constraint: parameter.constraint.as_ref().and_then(|constraint| {
+                                    self.static_type_for_annotation_inner(
+                                        constraint,
+                                        &function_substitutions,
+                                        expanding_aliases,
+                                    )
+                                }),
+                                default: parameter.default.as_ref().and_then(|default| {
+                                    self.static_type_for_annotation_inner(
+                                        default,
+                                        &function_substitutions,
+                                        expanding_aliases,
+                                    )
+                                }),
+                            })
+                            .collect(),
                         parameters,
                         return_type,
                         is_construct: function.is_construct,
@@ -11781,19 +12511,18 @@ impl Resolver {
             }
             _ => return None,
         };
-        let mut candidates = signatures.into_iter().filter(|signature| {
-            self.static_signature_call_compatibility(
-                signature,
+        let mut candidates = signatures.into_iter().filter_map(|signature| {
+            self.static_signature_call_return_type(
+                &signature,
                 arguments,
                 usize::from(trailing_closure),
             )
-            .is_some()
         });
         let candidate = candidates.next()?;
         if candidates.next().is_some() {
             return None;
         }
-        Some(candidate.return_type)
+        Some(candidate)
     }
 
     fn callable_static_type_call_return(
@@ -11809,19 +12538,18 @@ impl Resolver {
                 if !type_arguments.is_empty() {
                     return None;
                 }
-                let mut candidates = signatures.into_iter().filter(|signature| {
-                    self.static_signature_call_compatibility(
-                        signature,
+                let mut candidates = signatures.into_iter().filter_map(|signature| {
+                    self.static_signature_call_return_type(
+                        &signature,
                         arguments,
                         usize::from(trailing_closure),
                     )
-                    .is_some()
                 });
                 let candidate = candidates.next()?;
                 if candidates.next().is_some() {
                     return None;
                 }
-                Some(candidate.return_type)
+                Some(candidate)
             }
             StaticType::Interface(_) | StaticType::GenericInterface { .. } => self
                 .interface_call_return_type(
@@ -11901,6 +12629,347 @@ impl Resolver {
             }
         }
         Some(())
+    }
+
+    fn static_signature_call_return_type(
+        &mut self,
+        signature: &StaticFunctionSignature,
+        arguments: &[CallArgument],
+        trailing_closure_count: usize,
+    ) -> Option<usize> {
+        let substitutions =
+            self.static_signature_call_substitutions(signature, arguments, trailing_closure_count)?;
+        Some(self.resolve_static_type_parameters(
+            signature.return_type,
+            &substitutions,
+            &mut HashSet::new(),
+        ))
+    }
+
+    fn static_signature_call_substitutions(
+        &mut self,
+        signature: &StaticFunctionSignature,
+        arguments: &[CallArgument],
+        trailing_closure_count: usize,
+    ) -> Option<HashMap<usize, usize>> {
+        let expanded_arguments = self.expanded_argument_types(arguments);
+        let argument_count = expanded_arguments
+            .as_ref()
+            .map_or(arguments.len(), Vec::len)
+            + trailing_closure_count;
+        let minimum = signature
+            .parameters
+            .iter()
+            .take_while(|parameter| !parameter.optional && !parameter.is_rest)
+            .count();
+        let maximum = static_function_maximum_arity(signature);
+        if argument_count < minimum || maximum.is_some_and(|maximum| argument_count > maximum) {
+            return None;
+        }
+        let mut substitutions = HashMap::new();
+        if let Some(expanded_arguments) = expanded_arguments {
+            for (index, actual) in expanded_arguments.into_iter().enumerate() {
+                let parameter = signature.parameters.get(index).or_else(|| {
+                    signature
+                        .parameters
+                        .last()
+                        .filter(|parameter| parameter.is_rest)
+                })?;
+                let expected = if parameter.is_rest {
+                    match self.types.get(parameter.type_id) {
+                        Some(StaticType::Array(element) | StaticType::ReadonlyArray(element)) => {
+                            *element
+                        }
+                        _ => parameter.type_id,
+                    }
+                } else {
+                    parameter.type_id
+                };
+                if !self.static_types_compatible(expected, actual) {
+                    return None;
+                }
+                self.infer_static_type_parameters(
+                    expected,
+                    actual,
+                    &mut substitutions,
+                    &mut HashSet::new(),
+                )?;
+            }
+            return Some(substitutions);
+        }
+        for (index, argument) in arguments.iter().enumerate() {
+            let CallArgument::Expression(expression) = argument else {
+                return None;
+            };
+            let parameter = signature.parameters.get(index).or_else(|| {
+                signature
+                    .parameters
+                    .last()
+                    .filter(|parameter| parameter.is_rest)
+            })?;
+            let actual = self.static_type_for_expression(expression)?;
+            let expected = if parameter.is_rest {
+                match self.types.get(parameter.type_id) {
+                    Some(StaticType::Array(element) | StaticType::ReadonlyArray(element)) => {
+                        *element
+                    }
+                    _ => parameter.type_id,
+                }
+            } else {
+                parameter.type_id
+            };
+            if !self.static_types_compatible(parameter.type_id, actual)
+                && !self.static_array_literal_accepts_type(parameter.type_id, expression)
+            {
+                return None;
+            }
+            self.infer_static_type_parameters(
+                expected,
+                actual,
+                &mut substitutions,
+                &mut HashSet::new(),
+            )?;
+        }
+        Some(substitutions)
+    }
+
+    fn infer_static_type_parameters(
+        &mut self,
+        expected_id: usize,
+        actual_id: usize,
+        substitutions: &mut HashMap<usize, usize>,
+        visited: &mut HashSet<(usize, usize)>,
+    ) -> Option<()> {
+        if !visited.insert((expected_id, actual_id)) {
+            return Some(());
+        }
+        let expected = self.types.get(expected_id).cloned()?;
+        let actual = self.types.get(actual_id).cloned()?;
+        let result = match (expected, actual) {
+            (StaticType::TypeParameter { .. }, _) => {
+                if let Some(existing) = substitutions.get(&expected_id).copied() {
+                    if existing != actual_id {
+                        let common = self.common_type_for_values(&[existing, actual_id])?;
+                        substitutions.insert(expected_id, common);
+                    }
+                } else {
+                    substitutions.insert(expected_id, actual_id);
+                }
+                Some(())
+            }
+            (StaticType::Array(expected), StaticType::Array(actual))
+            | (StaticType::ReadonlyArray(expected), StaticType::ReadonlyArray(actual))
+            | (StaticType::ReadonlyArray(expected), StaticType::Array(actual)) => {
+                self.infer_static_type_parameters(expected, actual, substitutions, visited)
+            }
+            (StaticType::Tuple(expected), StaticType::Tuple(actual))
+            | (StaticType::ReadonlyTuple(expected), StaticType::ReadonlyTuple(actual))
+                if expected.len() == actual.len() =>
+            {
+                for (expected, actual) in expected.into_iter().zip(actual) {
+                    self.infer_static_type_parameters(expected, actual, substitutions, visited)?;
+                }
+                Some(())
+            }
+            (
+                StaticType::Promise {
+                    value: expected_value,
+                    error: expected_error,
+                },
+                StaticType::Promise {
+                    value: actual_value,
+                    error: actual_error,
+                },
+            ) => {
+                self.infer_static_type_parameters(
+                    expected_value,
+                    actual_value,
+                    substitutions,
+                    visited,
+                )?;
+                self.infer_static_type_parameters(
+                    expected_error,
+                    actual_error,
+                    substitutions,
+                    visited,
+                )
+            }
+            (
+                StaticType::GenericInterface {
+                    name: expected_name,
+                    arguments: expected_arguments,
+                },
+                StaticType::GenericInterface {
+                    name: actual_name,
+                    arguments: actual_arguments,
+                },
+            ) if expected_name == actual_name
+                && expected_arguments.len() == actual_arguments.len() =>
+            {
+                for (expected, actual) in expected_arguments.into_iter().zip(actual_arguments) {
+                    self.infer_static_type_parameters(expected, actual, substitutions, visited)?;
+                }
+                Some(())
+            }
+            (
+                StaticType::GenericClass {
+                    name: expected_name,
+                    arguments: expected_arguments,
+                },
+                StaticType::GenericClass {
+                    name: actual_name,
+                    arguments: actual_arguments,
+                },
+            ) if expected_name == actual_name
+                && expected_arguments.len() == actual_arguments.len() =>
+            {
+                for (expected, actual) in expected_arguments.into_iter().zip(actual_arguments) {
+                    self.infer_static_type_parameters(expected, actual, substitutions, visited)?;
+                }
+                Some(())
+            }
+            (
+                StaticType::GenericEnum {
+                    name: expected_name,
+                    arguments: expected_arguments,
+                },
+                StaticType::GenericEnum {
+                    name: actual_name,
+                    arguments: actual_arguments,
+                },
+            ) if expected_name == actual_name
+                && expected_arguments.len() == actual_arguments.len() =>
+            {
+                for (expected, actual) in expected_arguments.into_iter().zip(actual_arguments) {
+                    self.infer_static_type_parameters(expected, actual, substitutions, visited)?;
+                }
+                Some(())
+            }
+            _ => Some(()),
+        };
+        visited.remove(&(expected_id, actual_id));
+        result
+    }
+
+    fn resolve_static_type_parameters(
+        &mut self,
+        type_id: usize,
+        substitutions: &HashMap<usize, usize>,
+        visited: &mut HashSet<usize>,
+    ) -> usize {
+        if let Some(replacement) = substitutions.get(&type_id) {
+            return *replacement;
+        }
+        if !visited.insert(type_id) {
+            return type_id;
+        }
+        let Some(static_type) = self.types.get(type_id).cloned() else {
+            visited.remove(&type_id);
+            return type_id;
+        };
+        let result = match static_type {
+            StaticType::TypeParameter { .. } => type_id,
+            StaticType::Array(element) => {
+                let element = self.resolve_static_type_parameters(element, substitutions, visited);
+                self.intern_type(StaticType::Array(element))
+            }
+            StaticType::ReadonlyArray(element) => {
+                let element = self.resolve_static_type_parameters(element, substitutions, visited);
+                self.intern_type(StaticType::ReadonlyArray(element))
+            }
+            StaticType::Tuple(elements) => {
+                let elements = elements
+                    .into_iter()
+                    .map(|element| {
+                        self.resolve_static_type_parameters(element, substitutions, visited)
+                    })
+                    .collect();
+                self.intern_type(StaticType::Tuple(elements))
+            }
+            StaticType::ReadonlyTuple(elements) => {
+                let elements = elements
+                    .into_iter()
+                    .map(|element| {
+                        self.resolve_static_type_parameters(element, substitutions, visited)
+                    })
+                    .collect();
+                self.intern_type(StaticType::ReadonlyTuple(elements))
+            }
+            StaticType::Promise { value, error } => {
+                let value = self.resolve_static_type_parameters(value, substitutions, visited);
+                let error = self.resolve_static_type_parameters(error, substitutions, visited);
+                self.intern_type(StaticType::Promise { value, error })
+            }
+            StaticType::GenericClass { name, arguments } => {
+                let arguments = arguments
+                    .into_iter()
+                    .map(|argument| {
+                        self.resolve_static_type_parameters(argument, substitutions, visited)
+                    })
+                    .collect();
+                self.intern_type(StaticType::GenericClass { name, arguments })
+            }
+            StaticType::GenericInterface { name, arguments } => {
+                let arguments = arguments
+                    .into_iter()
+                    .map(|argument| {
+                        self.resolve_static_type_parameters(argument, substitutions, visited)
+                    })
+                    .collect();
+                self.intern_type(StaticType::GenericInterface { name, arguments })
+            }
+            StaticType::GenericEnum { name, arguments } => {
+                let arguments = arguments
+                    .into_iter()
+                    .map(|argument| {
+                        self.resolve_static_type_parameters(argument, substitutions, visited)
+                    })
+                    .collect();
+                self.intern_type(StaticType::GenericEnum { name, arguments })
+            }
+            StaticType::Intersection(members) => {
+                let members = members
+                    .into_iter()
+                    .map(|member| {
+                        self.resolve_static_type_parameters(member, substitutions, visited)
+                    })
+                    .collect();
+                self.intern_type(StaticType::Intersection(members))
+            }
+            StaticType::Union(members) => {
+                let members = members
+                    .into_iter()
+                    .map(|member| {
+                        self.resolve_static_type_parameters(member, substitutions, visited)
+                    })
+                    .collect();
+                self.intern_type(StaticType::Union(members))
+            }
+            StaticType::Function { signatures } => {
+                let signatures = signatures
+                    .into_iter()
+                    .map(|mut signature| {
+                        for parameter in &mut signature.parameters {
+                            parameter.type_id = self.resolve_static_type_parameters(
+                                parameter.type_id,
+                                substitutions,
+                                visited,
+                            );
+                        }
+                        signature.return_type = self.resolve_static_type_parameters(
+                            signature.return_type,
+                            substitutions,
+                            visited,
+                        );
+                        signature
+                    })
+                    .collect();
+                self.intern_type(StaticType::Function { signatures })
+            }
+            _ => type_id,
+        };
+        visited.remove(&type_id);
+        result
     }
 
     fn contract_more_specific(
@@ -13085,21 +14154,21 @@ impl Resolver {
             }
             _ => return None,
         };
-        let mut candidates = signatures.into_iter().filter(|signature| {
-            signature.is_construct
-                && self
-                    .static_signature_call_compatibility(
-                        signature,
-                        arguments,
-                        usize::from(trailing_closure),
-                    )
-                    .is_some()
+        let mut candidates = signatures.into_iter().filter_map(|signature| {
+            if !signature.is_construct {
+                return None;
+            }
+            self.static_signature_call_return_type(
+                &signature,
+                arguments,
+                usize::from(trailing_closure),
+            )
         });
         let candidate = candidates.next()?;
         if candidates.next().is_some() {
             return None;
         }
-        Some(candidate.return_type)
+        Some(candidate)
     }
 
     fn match_expression_type(
@@ -13273,7 +14342,7 @@ impl Resolver {
                 .namespace_members
                 .get(&namespace)
                 .and_then(|members| members.get(&member.name))
-                .is_some_and(|member| member.kind == BindingKind::Namespace);
+                .is_some_and(|member| member.namespace);
             if !is_namespace {
                 return;
             }
@@ -13290,6 +14359,7 @@ impl Resolver {
             .unwrap_or_default();
         let signatures = if constructors.is_empty() {
             vec![StaticFunctionSignature {
+                type_parameters: Vec::new(),
                 parameters: Vec::new(),
                 return_type: instance_type,
                 is_construct: true,
@@ -13561,6 +14631,7 @@ impl Resolver {
                         signatures: parameter_forms
                             .into_iter()
                             .map(|parameters| StaticFunctionSignature {
+                                type_parameters: Vec::new(),
                                 parameters,
                                 return_type,
                                 is_construct: true,
@@ -14506,13 +15577,13 @@ impl Resolver {
                         std::slice::from_ref(&property.name),
                     );
                 }
+                if let Some(type_id) = self.namespace_member_expression_type(expression) {
+                    return Some(type_id);
+                }
                 if let Some(path) = self.namespace_path_key(expression) {
                     if self.is_local_namespace_path(&path) {
                         return Some(self.namespace_static_type(&path));
                     }
-                }
-                if let Some(type_id) = self.namespace_member_expression_type(expression) {
-                    return Some(type_id);
                 }
                 if let Some(receiver) = self.known_receiver(object) {
                     if let Some(type_id) = self.receiver_property_type(&receiver, &property.name) {
@@ -14543,16 +15614,19 @@ impl Resolver {
                             std::slice::from_ref(&property.value),
                         );
                     }
-                    if let Some(path) = self.namespace_path_key(expression) {
-                        if self.is_local_namespace_path(&path) {
-                            return Some(self.namespace_static_type(&path));
-                        }
+                    if let Some(type_id) = self.namespace_member_expression_type(expression) {
+                        return Some(type_id);
                     }
                     if let Some(receiver) = self.known_receiver(object) {
                         if let Some(type_id) =
                             self.receiver_property_type(&receiver, &property.value)
                         {
                             return Some(type_id);
+                        }
+                    }
+                    if let Some(path) = self.namespace_path_key(expression) {
+                        if self.is_local_namespace_path(&path) {
+                            return Some(self.namespace_static_type(&path));
                         }
                     }
                 }
@@ -16732,6 +17806,66 @@ impl Resolver {
         current == namespace || current.starts_with(&format!("{namespace}."))
     }
 
+    fn namespace_path_is_namespace(&self, path: &str) -> bool {
+        self.namespace_members.contains_key(path)
+            || self
+                .qualified_types
+                .get(path)
+                .is_some_and(|binding| binding.kind == TypeBindingKind::Namespace)
+    }
+
+    fn relative_namespace_identifier(&self, name: &str) -> Option<String> {
+        if self.namespace_path.is_empty() {
+            return None;
+        }
+        let candidate = join_namespace_path(&self.namespace_path.join("."), name);
+        self.namespace_path_is_namespace(&candidate)
+            .then_some(candidate)
+    }
+
+    fn namespace_identifier_path(&self, name: &str) -> Option<String> {
+        if self.std_namespaces.contains_key(name) {
+            return Some(name.to_owned());
+        }
+        if let Some(relative) = self.relative_namespace_identifier(name) {
+            return Some(relative);
+        }
+        if let Some(binding) = self.lookup(name) {
+            if binding.kind == BindingKind::Namespace {
+                return Some(name.to_owned());
+            }
+            if let Some(path) = binding
+                .type_id
+                .and_then(|type_id| self.types.get(type_id))
+                .and_then(|static_type| match static_type {
+                    StaticType::Namespace(path) => Some(path.clone()),
+                    _ => None,
+                })
+            {
+                return Some(path);
+            }
+            let namespace_import = self
+                .lookup_type_binding(name)
+                .is_some_and(|binding| binding.kind == TypeBindingKind::Namespace);
+            let merged_namespace = self.namespace_members.contains_key(name)
+                && matches!(
+                    binding.kind,
+                    BindingKind::Class
+                        | BindingKind::Enum
+                        | BindingKind::Function
+                        | BindingKind::Annotation
+                        | BindingKind::Import
+                );
+            if !namespace_import && !merged_namespace {
+                return None;
+            }
+        }
+        if self.namespace_members.contains_key(name) {
+            return Some(name.to_owned());
+        }
+        None
+    }
+
     fn lookup(&self, name: &str) -> Option<Binding> {
         self.scopes
             .iter()
@@ -16990,6 +18124,7 @@ impl Resolver {
                     .collect();
                 return Some(self.intern_type(StaticType::Function {
                     signatures: vec![StaticFunctionSignature {
+                        type_parameters: Vec::new(),
                         parameters,
                         return_type: unknown,
                         is_construct: false,
@@ -19722,6 +20857,8 @@ impl Resolver {
                 .any(|actual| self.static_types_compatible(expected_id, *actual)),
             (StaticType::Unknown, _) => true,
             (_, StaticType::Unknown) => false,
+            (StaticType::TypeParameter { .. }, _) => true,
+            (_, StaticType::TypeParameter { .. }) => false,
             (_, StaticType::Never) => true,
             (StaticType::Never, _) => false,
             (StaticType::Void, StaticType::Void | StaticType::Undefined) => true,
@@ -19843,13 +20980,16 @@ impl Resolver {
                     arguments,
                 },
             ) => {
-                let argument_shapes = arguments
+                let Some(argument_nodes) = arguments
                     .iter()
-                    .map(|argument| self.static_type_shape_key(*argument))
-                    .collect::<Vec<_>>();
+                    .map(|argument| self.type_node_for_static_type_argument(*argument))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return false;
+                };
                 self.named_type_satisfies_static_type(
                     actual,
-                    &argument_shapes,
+                    &argument_nodes,
                     expected_id,
                     &mut HashSet::new(),
                 )
@@ -19880,13 +21020,16 @@ impl Resolver {
                         );
                     }
                 }
-                let argument_shapes = arguments
+                let Some(argument_nodes) = arguments
                     .iter()
-                    .map(|argument| self.static_type_shape_key(*argument))
-                    .collect::<Vec<_>>();
+                    .map(|argument| self.type_node_for_static_type_argument(*argument))
+                    .collect::<Option<Vec<_>>>()
+                else {
+                    return false;
+                };
                 self.named_type_satisfies_static_type(
                     actual,
-                    &argument_shapes,
+                    &argument_nodes,
                     expected_id,
                     &mut HashSet::new(),
                 )
@@ -20397,6 +21540,268 @@ impl Resolver {
         }
     }
 
+    fn static_type_contains_parameter(&self, type_id: usize, visited: &mut HashSet<usize>) -> bool {
+        if !visited.insert(type_id) {
+            return false;
+        }
+        let result = match self.types.get(type_id) {
+            Some(StaticType::TypeParameter { .. }) => true,
+            Some(StaticType::Function { signatures }) => signatures.iter().any(|signature| {
+                signature.parameters.iter().any(|parameter| {
+                    self.static_type_contains_parameter(parameter.type_id, visited)
+                }) || self.static_type_contains_parameter(signature.return_type, visited)
+            }),
+            Some(StaticType::Tuple(elements) | StaticType::ReadonlyTuple(elements)) => elements
+                .iter()
+                .any(|element| self.static_type_contains_parameter(*element, visited)),
+            Some(StaticType::Array(element) | StaticType::ReadonlyArray(element)) => {
+                self.static_type_contains_parameter(*element, visited)
+            }
+            Some(StaticType::Promise { value, error }) => {
+                self.static_type_contains_parameter(*value, visited)
+                    || self.static_type_contains_parameter(*error, visited)
+            }
+            Some(
+                StaticType::GenericClass { arguments, .. }
+                | StaticType::GenericInterface { arguments, .. }
+                | StaticType::GenericEnum { arguments, .. },
+            ) => arguments
+                .iter()
+                .any(|argument| self.static_type_contains_parameter(*argument, visited)),
+            Some(StaticType::Intersection(members) | StaticType::Union(members)) => members
+                .iter()
+                .any(|member| self.static_type_contains_parameter(*member, visited)),
+            _ => false,
+        };
+        visited.remove(&type_id);
+        result
+    }
+
+    fn static_types_with_parameter_renaming_compatible(
+        &self,
+        expected_id: usize,
+        actual_id: usize,
+        actual_to_expected: &HashMap<usize, usize>,
+        visited: &mut HashSet<(usize, usize)>,
+    ) -> bool {
+        let expected_has_parameter =
+            self.static_type_contains_parameter(expected_id, &mut HashSet::new());
+        let actual_has_parameter =
+            self.static_type_contains_parameter(actual_id, &mut HashSet::new());
+        if !expected_has_parameter && !actual_has_parameter {
+            return self.static_types_compatible(expected_id, actual_id);
+        }
+        if !visited.insert((expected_id, actual_id)) {
+            return true;
+        }
+        let expected = self.types.get(expected_id).cloned();
+        let actual = self.types.get(actual_id).cloned();
+        let result = match (expected, actual) {
+            (Some(StaticType::TypeParameter { .. }), Some(StaticType::TypeParameter { .. })) => {
+                actual_to_expected
+                    .get(&actual_id)
+                    .copied()
+                    .unwrap_or(actual_id)
+                    == expected_id
+            }
+            (Some(StaticType::TypeParameter { .. }), _)
+            | (_, Some(StaticType::TypeParameter { .. })) => false,
+            (Some(StaticType::Union(expected_members)), _) => {
+                expected_members.iter().any(|expected| {
+                    self.static_types_with_parameter_renaming_compatible(
+                        *expected,
+                        actual_id,
+                        actual_to_expected,
+                        visited,
+                    )
+                })
+            }
+            (_, Some(StaticType::Union(actual_members))) => actual_members.iter().all(|actual| {
+                self.static_types_with_parameter_renaming_compatible(
+                    expected_id,
+                    *actual,
+                    actual_to_expected,
+                    visited,
+                )
+            }),
+            (Some(StaticType::Intersection(expected_members)), _) => {
+                expected_members.iter().all(|expected| {
+                    self.static_types_with_parameter_renaming_compatible(
+                        *expected,
+                        actual_id,
+                        actual_to_expected,
+                        visited,
+                    )
+                })
+            }
+            (_, Some(StaticType::Intersection(actual_members))) => {
+                actual_members.iter().any(|actual| {
+                    self.static_types_with_parameter_renaming_compatible(
+                        expected_id,
+                        *actual,
+                        actual_to_expected,
+                        visited,
+                    )
+                })
+            }
+            (
+                Some(StaticType::GenericInterface {
+                    name: expected_name,
+                    arguments: expected_arguments,
+                }),
+                Some(StaticType::GenericInterface {
+                    name: actual_name,
+                    arguments: actual_arguments,
+                }),
+            ) if expected_name == actual_name => self
+                .static_generic_arguments_with_parameter_renaming_compatible(
+                    &expected_name,
+                    &expected_arguments,
+                    &actual_arguments,
+                    actual_to_expected,
+                    visited,
+                ),
+            (
+                Some(StaticType::GenericEnum {
+                    name: expected_name,
+                    arguments: expected_arguments,
+                }),
+                Some(StaticType::GenericEnum {
+                    name: actual_name,
+                    arguments: actual_arguments,
+                }),
+            ) if expected_name == actual_name => expected_arguments
+                .iter()
+                .zip(actual_arguments)
+                .all(|(expected, actual)| {
+                    self.static_types_with_parameter_renaming_compatible(
+                        *expected,
+                        actual,
+                        actual_to_expected,
+                        visited,
+                    ) && self.static_types_with_parameter_renaming_compatible(
+                        actual,
+                        *expected,
+                        &HashMap::new(),
+                        visited,
+                    )
+                }),
+            (Some(StaticType::Tuple(expected)), Some(StaticType::Tuple(actual)))
+            | (
+                Some(StaticType::ReadonlyTuple(expected)),
+                Some(StaticType::ReadonlyTuple(actual)),
+            ) => {
+                expected.len() == actual.len()
+                    && expected.iter().zip(actual).all(|(expected, actual)| {
+                        self.static_types_with_parameter_renaming_compatible(
+                            *expected,
+                            actual,
+                            actual_to_expected,
+                            visited,
+                        )
+                    })
+            }
+            (Some(StaticType::Array(expected)), Some(StaticType::Array(actual)))
+            | (
+                Some(StaticType::ReadonlyArray(expected)),
+                Some(StaticType::ReadonlyArray(actual)),
+            )
+            | (Some(StaticType::ReadonlyArray(expected)), Some(StaticType::Array(actual))) => self
+                .static_types_with_parameter_renaming_compatible(
+                    expected,
+                    actual,
+                    actual_to_expected,
+                    visited,
+                ),
+            (
+                Some(StaticType::Promise {
+                    value: expected_value,
+                    error: expected_error,
+                }),
+                Some(StaticType::Promise {
+                    value: actual_value,
+                    error: actual_error,
+                }),
+            ) => {
+                self.static_types_with_parameter_renaming_compatible(
+                    expected_value,
+                    actual_value,
+                    actual_to_expected,
+                    visited,
+                ) && self.static_types_with_parameter_renaming_compatible(
+                    expected_error,
+                    actual_error,
+                    actual_to_expected,
+                    visited,
+                )
+            }
+            (Some(expected), Some(actual)) => {
+                self.static_types_compatible(expected_id, actual_id)
+                    && !matches!(
+                        (expected, actual),
+                        (StaticType::Unknown, _) | (_, StaticType::Unknown)
+                    )
+            }
+            _ => false,
+        };
+        visited.remove(&(expected_id, actual_id));
+        result
+    }
+
+    fn static_generic_arguments_with_parameter_renaming_compatible(
+        &self,
+        name: &str,
+        expected_arguments: &[usize],
+        actual_arguments: &[usize],
+        actual_to_expected: &HashMap<usize, usize>,
+        visited: &mut HashSet<(usize, usize)>,
+    ) -> bool {
+        if expected_arguments.len() != actual_arguments.len() {
+            return false;
+        }
+        let parameters = self
+            .interfaces
+            .get(name)
+            .map(|contract| {
+                contract
+                    .type_parameters
+                    .iter()
+                    .map(|parameter| parameter.name.name.as_str())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        expected_arguments
+            .iter()
+            .zip(actual_arguments)
+            .enumerate()
+            .all(|(index, (expected, actual))| {
+                let variance = parameters
+                    .get(index)
+                    .map_or(TypeParameterVariance::Invariant, |parameter| {
+                        self.interface_parameter_variance(name, parameter)
+                    });
+                let covariant = self.static_types_with_parameter_renaming_compatible(
+                    *expected,
+                    *actual,
+                    actual_to_expected,
+                    visited,
+                );
+                let contravariant = self.static_types_with_parameter_renaming_compatible(
+                    *actual,
+                    *expected,
+                    &HashMap::new(),
+                    visited,
+                );
+                match variance {
+                    TypeParameterVariance::Covariant => covariant,
+                    TypeParameterVariance::Contravariant => contravariant,
+                    TypeParameterVariance::Invariant | TypeParameterVariance::Absent => {
+                        covariant && contravariant
+                    }
+                }
+            })
+    }
+
     fn static_function_signature_assignable(
         &self,
         expected: &StaticFunctionSignature,
@@ -20404,6 +21809,35 @@ impl Resolver {
     ) -> bool {
         if expected.is_construct != actual.is_construct {
             return false;
+        }
+        if actual.type_parameters.len() < expected.type_parameters.len() {
+            return false;
+        }
+        let mut actual_to_expected = HashMap::new();
+        let mut expected_to_actual = HashMap::new();
+        for (expected_parameter, actual_parameter) in
+            expected.type_parameters.iter().zip(&actual.type_parameters)
+        {
+            actual_to_expected.insert(actual_parameter.type_id, expected_parameter.type_id);
+            expected_to_actual.insert(expected_parameter.type_id, actual_parameter.type_id);
+        }
+        for (expected_parameter, actual_parameter) in
+            expected.type_parameters.iter().zip(&actual.type_parameters)
+        {
+            match (expected_parameter.constraint, actual_parameter.constraint) {
+                (None, Some(_)) => return false,
+                (Some(expected_constraint), Some(actual_constraint))
+                    if !self.static_types_with_parameter_renaming_compatible(
+                        actual_constraint,
+                        expected_constraint,
+                        &expected_to_actual,
+                        &mut HashSet::new(),
+                    ) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
         }
 
         let expected_minimum = expected
@@ -20442,7 +21876,12 @@ impl Resolver {
                 }
                 return false;
             };
-            if !self.static_types_compatible(actual_parameter.type_id, expected_parameter.type_id) {
+            if !self.static_types_with_parameter_renaming_compatible(
+                actual_parameter.type_id,
+                expected_parameter.type_id,
+                &expected_to_actual,
+                &mut HashSet::new(),
+            ) {
                 return false;
             }
         }
@@ -20450,7 +21889,12 @@ impl Resolver {
         matches!(
             self.types.get(expected.return_type),
             Some(StaticType::Void | StaticType::Undefined)
-        ) || self.static_types_compatible(expected.return_type, actual.return_type)
+        ) || self.static_types_with_parameter_renaming_compatible(
+            expected.return_type,
+            actual.return_type,
+            &actual_to_expected,
+            &mut HashSet::new(),
+        )
     }
 
     fn check_runtime_target(&mut self, target: &TypeNode) {
@@ -20772,6 +22216,7 @@ impl Resolver {
         };
         match static_type {
             StaticType::Unknown => "unknown".to_owned(),
+            StaticType::TypeParameter { name, .. } => name.clone(),
             StaticType::Never => "never".to_owned(),
             StaticType::Void => "void".to_owned(),
             StaticType::Object => "Object".to_owned(),
@@ -21570,6 +23015,20 @@ impl Resolver {
             StatementKind::Namespace(namespace) => {
                 if let Some(segment) = namespace.name.segments.first() {
                     self.ensure_declared_initialized(segment, BindingKind::Namespace);
+                }
+                if self
+                    .collected_namespace_declarations
+                    .insert((namespace.span.start, namespace.span.end))
+                {
+                    let mut path = self.namespace_path.clone();
+                    path.extend(
+                        namespace
+                            .name
+                            .segments
+                            .iter()
+                            .map(|segment| segment.name.clone()),
+                    );
+                    self.collect_namespace_bindings(&namespace.body, &path.join("."));
                 }
                 let previous_path_len = self.namespace_path.len();
                 self.namespace_path.extend(
@@ -24027,21 +25486,17 @@ impl Resolver {
             self.check_member_overrides(&name.name, &class.members);
         }
         self.resolve_type_parameters(&class.type_parameters);
-        if let (Some(name), Some(ClassHeritage::Type(heritage))) = (&class.name, &class.extends) {
-            if matches!(
-                &heritage.kind,
-                TypeNodeKind::Named {
-                    name: heritage_name,
-                    ..
-                } if heritage_name.name == name.name
-            ) {
-                self.diagnostics.push(Diagnostic::error(
-                    heritage.span,
-                    format!(
-                        "cannot access `{}` before its declaration (temporal dead zone)",
-                        name.name
-                    ),
-                ));
+        if let (Some(name), Some(heritage)) = (&class.name, &class.extends) {
+            if let Some(heritage_name) = heritage_direct_identifier(heritage) {
+                if heritage_name.name == name.name {
+                    self.diagnostics.push(Diagnostic::error(
+                        heritage_name.span,
+                        format!(
+                            "cannot access `{}` before its declaration (temporal dead zone)",
+                            name.name
+                        ),
+                    ));
+                }
             }
         }
         self.resolve_class_heritage(class.extends.as_ref(), &class.implements);
@@ -25805,20 +27260,7 @@ impl Resolver {
         match &expression.kind {
             ExpressionKind::Parenthesized(inner) => self.resolve_namespace_path(inner),
             ExpressionKind::Identifier(identifier) => {
-                let binding = self.lookup(&identifier.name);
-                if self.std_namespaces.contains_key(&identifier.name)
-                    || self.namespace_members.contains_key(&identifier.name)
-                    || binding.is_some_and(|binding| binding.kind == BindingKind::Namespace)
-                {
-                    return Some(identifier.name.clone());
-                }
-                binding
-                    .and_then(|binding| binding.type_id)
-                    .and_then(|type_id| self.types.get(type_id))
-                    .and_then(|static_type| match static_type {
-                        StaticType::Namespace(path) => Some(path.clone()),
-                        _ => None,
-                    })
+                self.namespace_identifier_path(&identifier.name)
             }
             ExpressionKind::Member {
                 object, property, ..
@@ -25851,7 +27293,8 @@ impl Resolver {
                     ));
                     return None;
                 }
-                (member.kind == BindingKind::Namespace)
+                member
+                    .namespace
                     .then(|| join_namespace_path(&base, &property.name))
             }
             _ => None,
@@ -25884,9 +27327,20 @@ impl Resolver {
             .and_then(|members| members.get(&property.name))
             .cloned();
         let Some(member) = member else {
-            if self.lookup(&base).is_some_and(|binding| {
-                matches!(binding.kind, BindingKind::Class | BindingKind::Enum)
-            }) {
+            let backed_by_value = self.lookup(&base).is_some_and(|binding| {
+                matches!(
+                    binding.kind,
+                    BindingKind::Class | BindingKind::Function | BindingKind::Enum
+                )
+            }) || self
+                .namespace_member_backing_value_kind(&base)
+                .is_some_and(|kind| {
+                    matches!(
+                        kind,
+                        BindingKind::Class | BindingKind::Function | BindingKind::Enum
+                    )
+                });
+            if backed_by_value {
                 return false;
             }
             let qualified = join_namespace_path(&base, &property.name);
@@ -25922,6 +27376,12 @@ impl Resolver {
             ));
         }
         true
+    }
+
+    fn namespace_member_backing_value_kind(&self, path: &str) -> Option<BindingKind> {
+        let (parent, name) = path.rsplit_once('.')?;
+        let member = self.namespace_members.get(parent)?.get(name)?;
+        (member.namespace && member.kind != BindingKind::Namespace).then_some(member.kind)
     }
 
     fn check_std_namespace_value_access(
@@ -27689,10 +29149,24 @@ fn substitute_type_node(
             **type_node = substitute_type_node(type_node, substitutions);
         }
         TypeNodeKind::Function(function) => {
-            for parameter in &mut function.parameters {
-                parameter.type_node = substitute_type_node(&parameter.type_node, substitutions);
+            let mut function_substitutions = substitutions.clone();
+            for parameter in &function.type_parameters {
+                function_substitutions.remove(&parameter.name.name);
             }
-            *function.type_node = substitute_type_node(&function.type_node, substitutions);
+            for parameter in &mut function.type_parameters {
+                if let Some(constraint) = &mut parameter.constraint {
+                    *constraint = substitute_type_node(constraint, &function_substitutions);
+                }
+                if let Some(default) = &mut parameter.default {
+                    *default = substitute_type_node(default, &function_substitutions);
+                }
+            }
+            for parameter in &mut function.parameters {
+                parameter.type_node =
+                    substitute_type_node(&parameter.type_node, &function_substitutions);
+            }
+            *function.type_node =
+                substitute_type_node(&function.type_node, &function_substitutions);
         }
         TypeNodeKind::Conditional {
             check_type,
@@ -27719,22 +29193,50 @@ fn substitute_type_node(
                     TypeMemberKind::Method(method)
                     | TypeMemberKind::Getter(method)
                     | TypeMemberKind::Setter(method) => {
+                        let mut method_substitutions = substitutions.clone();
+                        for parameter in &method.type_parameters {
+                            method_substitutions.remove(&parameter.name.name);
+                        }
+                        for parameter in &mut method.type_parameters {
+                            if let Some(constraint) = &mut parameter.constraint {
+                                *constraint =
+                                    substitute_type_node(constraint, &method_substitutions);
+                            }
+                            if let Some(default) = &mut parameter.default {
+                                *default = substitute_type_node(default, &method_substitutions);
+                            }
+                        }
                         for parameter in &mut method.parameters {
                             parameter.type_node =
-                                substitute_type_node(&parameter.type_node, substitutions);
+                                substitute_type_node(&parameter.type_node, &method_substitutions);
                         }
                         if let Some(return_type) = &mut method.return_type {
-                            *return_type = substitute_type_node(return_type, substitutions);
+                            *return_type = substitute_type_node(return_type, &method_substitutions);
                         }
                     }
                     TypeMemberKind::CallSignature(signature)
                     | TypeMemberKind::ConstructSignature(signature) => {
+                        let mut signature_substitutions = substitutions.clone();
+                        for parameter in &signature.type_parameters {
+                            signature_substitutions.remove(&parameter.name.name);
+                        }
+                        for parameter in &mut signature.type_parameters {
+                            if let Some(constraint) = &mut parameter.constraint {
+                                *constraint =
+                                    substitute_type_node(constraint, &signature_substitutions);
+                            }
+                            if let Some(default) = &mut parameter.default {
+                                *default = substitute_type_node(default, &signature_substitutions);
+                            }
+                        }
                         for parameter in &mut signature.parameters {
-                            parameter.type_node =
-                                substitute_type_node(&parameter.type_node, substitutions);
+                            parameter.type_node = substitute_type_node(
+                                &parameter.type_node,
+                                &signature_substitutions,
+                            );
                         }
                         *signature.type_node =
-                            substitute_type_node(&signature.type_node, substitutions);
+                            substitute_type_node(&signature.type_node, &signature_substitutions);
                     }
                     TypeMemberKind::IndexSignature(signature) => {
                         signature.parameter_type =
@@ -27787,6 +29289,57 @@ fn substitute_type_node(
         TypeNodeKind::Wildcard | TypeNodeKind::Literal(_) | TypeNodeKind::TypeQuery(_) => {}
     }
     substituted
+}
+
+fn substitute_class_member_contract(
+    contract: &ClassMemberContract,
+    substitutions: &HashMap<String, TypeNode>,
+) -> ClassMemberContract {
+    match contract {
+        ClassMemberContract::Property(property) => {
+            let mut property = (**property).clone();
+            if let Some(type_node) = &property.type_node {
+                property.type_node = Some(substitute_type_node(type_node, substitutions));
+            }
+            ClassMemberContract::Property(Box::new(property))
+        }
+        ClassMemberContract::Method(methods) => ClassMemberContract::Method(
+            methods
+                .iter()
+                .map(|method| {
+                    let mut method = method.clone();
+                    let mut method_substitutions = substitutions.clone();
+                    for parameter in &method.type_parameters {
+                        method_substitutions.remove(&parameter.name.name);
+                    }
+                    for parameter in &mut method.type_parameters {
+                        if let Some(constraint) = &parameter.constraint {
+                            parameter.constraint =
+                                Some(substitute_type_node(constraint, &method_substitutions));
+                        }
+                        if let Some(default) = &parameter.default {
+                            parameter.default =
+                                Some(substitute_type_node(default, &method_substitutions));
+                        }
+                    }
+                    for parameter in &mut method.parameters {
+                        if let Some(type_node) = &parameter.type_node {
+                            parameter.type_node =
+                                Some(substitute_type_node(type_node, &method_substitutions));
+                        }
+                    }
+                    if let Some(return_type) = &method.return_type {
+                        method.return_type =
+                            Some(substitute_type_node(return_type, &method_substitutions));
+                    }
+                    if !method_substitutions.is_empty() {
+                        method.inferred_return_type = None;
+                    }
+                    method
+                })
+                .collect(),
+        ),
+    }
 }
 
 fn type_node_has_unresolved_parameter(
@@ -28078,6 +29631,21 @@ fn direct_identifier(expression: &Expression) -> Option<&Identifier> {
     match &expression.kind {
         ExpressionKind::Identifier(identifier) => Some(identifier),
         ExpressionKind::Parenthesized(inner) => direct_identifier(inner),
+        _ => None,
+    }
+}
+
+fn heritage_direct_identifier(heritage: &ClassHeritage) -> Option<&Identifier> {
+    match heritage {
+        ClassHeritage::Type(type_node) => type_node_direct_identifier(type_node),
+        ClassHeritage::Expression(expression) => direct_identifier(expression),
+    }
+}
+
+fn type_node_direct_identifier(type_node: &TypeNode) -> Option<&Identifier> {
+    match &type_node.kind {
+        TypeNodeKind::Named { name, .. } => Some(name),
+        TypeNodeKind::Parenthesized(inner) => type_node_direct_identifier(inner),
         _ => None,
     }
 }

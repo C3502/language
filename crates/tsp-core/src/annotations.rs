@@ -255,14 +255,6 @@ impl AnnotationSemantics {
         self.builtin_macro_for_annotation(annotation) == Some(builtin)
     }
 
-    pub(crate) fn is_builtin_macro_import(
-        &self,
-        imported: &ModuleExportName,
-        builtin: BuiltinMacro,
-    ) -> bool {
-        std_builtin_macro_export(&module_export_name(imported)) == Some(builtin)
-    }
-
     pub(crate) fn macro_context_binding<'a>(&self, callee: &'a Expression) -> Option<&'a str> {
         let namespace_binding = |object: &'a Expression| {
             let ExpressionKind::Identifier(identifier) = &strip_parenthesized(object).kind else {

@@ -238,10 +238,17 @@ pub(crate) enum LinkedSemanticType {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LinkedSemanticFunctionSignature {
+    pub type_parameters: Vec<LinkedSemanticTypeParameter>,
     pub parameters: Vec<LinkedSemanticFunctionParameter>,
     pub return_type: LinkedSemanticType,
     pub is_construct: bool,
     pub constructor_owner: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LinkedSemanticTypeParameter {
+    pub constraint: Option<LinkedSemanticType>,
+    pub default: Option<LinkedSemanticType>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -766,6 +773,27 @@ struct ExportIdentity {
     span: Span,
 }
 
+fn namespace_export_identity(module: &Path) -> ExportIdentity {
+    ExportIdentity {
+        module: normalize_path(module),
+        span: Span::empty(0),
+    }
+}
+
+fn std_export_identity(specifier: &str, imported: &str) -> ExportIdentity {
+    ExportIdentity {
+        module: PathBuf::from(format!("<std:{specifier}:{imported}>")),
+        span: Span::empty(0),
+    }
+}
+
+fn std_namespace_export_identity(specifier: &str) -> ExportIdentity {
+    ExportIdentity {
+        module: PathBuf::from(format!("<std:{specifier}>")),
+        span: Span::empty(0),
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Reexport {
     source: String,
@@ -773,6 +801,22 @@ struct Reexport {
     exported: String,
     type_only: bool,
     span: Span,
+}
+
+#[derive(Debug, Clone)]
+struct PendingLocalReexport {
+    imported: String,
+    exported: String,
+    type_only: bool,
+    span: Span,
+}
+
+#[derive(Debug, Clone)]
+struct ImportBinding {
+    source: String,
+    imported: String,
+    type_only: bool,
+    namespace: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -801,9 +845,12 @@ enum ExportLookup<'a> {
 struct ModuleIndex {
     direct: HashMap<String, Vec<ExportEntry>>,
     reexports: Vec<Reexport>,
+    local_reexports: Vec<Reexport>,
+    pending_local_reexports: Vec<PendingLocalReexport>,
     star_exports: Vec<StarExport>,
     namespace_reexports: Vec<NamespaceReexport>,
     local_kinds: HashMap<String, ExportKinds>,
+    local_identities: HashMap<String, ExportIdentity>,
     imports: Vec<ImportDeclaration>,
 }
 
@@ -820,6 +867,14 @@ struct LinkedReexport {
     imported: String,
     exported: String,
     type_only: bool,
+}
+
+#[derive(Debug, Clone)]
+struct LinkedImportBinding {
+    source: String,
+    imported: String,
+    type_only: bool,
+    namespace: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -846,6 +901,25 @@ pub(crate) fn linked_origin(module_path: &Path, name: &str) -> String {
     linked_canonical(module_path, name)
 }
 
+fn linked_namespace_origin(module_path: &Path) -> String {
+    linked_canonical(module_path, "<namespace>")
+}
+
+fn linked_std_namespace_origin(specifier: &str) -> String {
+    format!("<std:{specifier}>::<namespace>")
+}
+
+fn linked_namespace_reexport_origin(
+    from: &Path,
+    specifier: &str,
+    by_path: &HashMap<PathBuf, usize>,
+) -> Option<String> {
+    if crate::stdlib::is_std_specifier(specifier) {
+        return Some(linked_std_namespace_origin(specifier));
+    }
+    resolve_module_path(from, specifier, by_path).map(|path| linked_namespace_origin(&path))
+}
+
 fn merge_linked_export(
     exports: &mut BTreeMap<String, LinkedExport>,
     name: String,
@@ -863,6 +937,7 @@ fn linked_export_for_declaration(
     parent: &str,
     name: &str,
     file_statements: &[Statement],
+    by_path: &HashMap<PathBuf, usize>,
     load: &mut LoadExports<'_>,
 ) -> Option<LinkedExport> {
     let qualified = if parent.is_empty() {
@@ -948,6 +1023,7 @@ fn linked_export_for_declaration(
                 module_path,
                 &qualified,
                 file_statements,
+                by_path,
                 load,
             );
             Some(LinkedExport {
@@ -1002,6 +1078,7 @@ fn add_linked_declaration(
     module_path: &Path,
     parent: &str,
     file_statements: &[Statement],
+    by_path: &HashMap<PathBuf, usize>,
     load: &mut LoadExports<'_>,
 ) {
     for (name, _, _) in declaration_export_names(statement) {
@@ -1011,6 +1088,7 @@ fn add_linked_declaration(
             parent,
             &name,
             file_statements,
+            by_path,
             load,
         ) {
             merge_linked_export(exports, name, export);
@@ -1023,6 +1101,7 @@ fn build_linked_locals(
     module_path: &Path,
     parent: &str,
     file_statements: &[Statement],
+    by_path: &HashMap<PathBuf, usize>,
     load: &mut LoadExports<'_>,
 ) -> BTreeMap<String, LinkedExport> {
     let mut locals = BTreeMap::new();
@@ -1037,6 +1116,7 @@ fn build_linked_locals(
                         module_path,
                         parent,
                         file_statements,
+                        by_path,
                         load,
                     );
                 }
@@ -1050,6 +1130,7 @@ fn build_linked_locals(
                 module_path,
                 parent,
                 file_statements,
+                by_path,
                 load,
             ),
         }
@@ -1062,9 +1143,11 @@ fn linked_scope_exports(
     path: &Path,
     parent: &str,
     file_statements: &[Statement],
+    by_path: &HashMap<PathBuf, usize>,
     load: &mut LoadExports<'_>,
 ) -> LinkedExports {
-    let locals = build_linked_locals(statements, path, parent, file_statements, load);
+    let locals = build_linked_locals(statements, path, parent, file_statements, by_path, load);
+    let import_bindings = collect_linked_import_bindings(statements);
     let mut direct = BTreeMap::new();
     let mut reexports = Vec::new();
     let mut star_exports = Vec::new();
@@ -1093,6 +1176,7 @@ fn linked_scope_exports(
                             parent,
                             "default",
                             file_statements,
+                            by_path,
                             load,
                         )
                     })
@@ -1148,6 +1232,21 @@ fn linked_scope_exports(
                             export.retain_types();
                         }
                         merge_linked_export(&mut direct, exported, export);
+                    } else if let Some(binding) = import_bindings.get(&local) {
+                        if binding.namespace {
+                            namespace_reexports.push(LinkedNamespaceReexport {
+                                source: binding.source.clone(),
+                                exported,
+                                type_only: type_only || binding.type_only,
+                            });
+                        } else {
+                            reexports.push(LinkedReexport {
+                                source: binding.source.clone(),
+                                imported: binding.imported.clone(),
+                                exported,
+                                type_only: type_only || binding.type_only,
+                            });
+                        }
                     }
                 }
             }
@@ -1190,13 +1289,15 @@ fn linked_scope_exports(
             linked.retain_types();
             members = linked.members;
         }
+        let canonical_origin = linked_namespace_reexport_origin(path, &namespace.source, by_path)
+            .unwrap_or_else(|| linked_origin(path, &namespace.exported));
         let export = LinkedExport {
             value: (!namespace.type_only).then_some(LinkedValue::Namespace),
             ty: Some(LinkedType::Namespace(LinkedNamespace {
                 members: members.clone(),
             })),
             namespace: Some(LinkedNamespace { members }),
-            origin: Some(linked_origin(path, &namespace.exported)),
+            origin: Some(canonical_origin),
         };
         merge_linked_export(&mut exports, namespace.exported.clone(), export);
     }
@@ -1240,6 +1341,53 @@ fn linked_scope_exports(
         }
     }
     exports
+}
+
+fn collect_linked_import_bindings(
+    statements: &[Statement],
+) -> HashMap<String, LinkedImportBinding> {
+    let mut bindings = HashMap::new();
+    for statement in statements {
+        let StatementKind::Import(import) = &statement.kind else {
+            continue;
+        };
+        if let Some(default_import) = &import.default_import {
+            bindings
+                .entry(default_import.name.clone())
+                .or_insert_with(|| LinkedImportBinding {
+                    source: import.source.value.clone(),
+                    imported: "default".to_owned(),
+                    type_only: import.is_type_only,
+                    namespace: false,
+                });
+        }
+        if let Some(namespace_import) = &import.namespace_import {
+            bindings
+                .entry(namespace_import.name.clone())
+                .or_insert_with(|| LinkedImportBinding {
+                    source: import.source.value.clone(),
+                    imported: "*".to_owned(),
+                    type_only: import.is_type_only,
+                    namespace: true,
+                });
+        }
+        for specifier in &import.named_imports {
+            let imported = module_export_name(&specifier.imported);
+            let local = specifier
+                .local
+                .as_ref()
+                .map_or_else(|| imported.clone(), |local| local.name.clone());
+            bindings
+                .entry(local)
+                .or_insert_with(|| LinkedImportBinding {
+                    source: import.source.value.clone(),
+                    imported,
+                    type_only: import.is_type_only || specifier.is_type_only,
+                    namespace: false,
+                });
+        }
+    }
+    bindings
 }
 
 fn unique_star_export(candidates: &[LinkedExport], type_only: bool) -> Option<&LinkedExport> {
@@ -1313,6 +1461,7 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
             path,
             "",
             &file.statements,
+            &by_path,
             &mut |source| {
                 resolve_module_index(path, source, &by_path)
                     .map(&mut *load)
@@ -1358,7 +1507,20 @@ pub fn check_modules_with_target(
     sources: &[ProjectSource],
     target: CompilationTarget,
 ) -> Vec<ProjectDiagnostic> {
-    build_module_graph_with_target(sources, target).into_diagnostics()
+    let graph = build_module_graph_with_target(sources, target);
+    let mut diagnostics = graph.diagnostics;
+    for failure in graph.parse_failures {
+        diagnostics.extend(failure.diagnostics.into_iter().map(|mut diagnostic| {
+            if diagnostic.code.is_none() {
+                diagnostic.code = Some("parse-error".to_owned());
+            }
+            ProjectDiagnostic {
+                path: failure.path.clone(),
+                diagnostic,
+            }
+        }));
+    }
+    diagnostics
 }
 
 pub fn build_module_graph(sources: &[ProjectSource]) -> ProjectModuleGraph {
@@ -1374,13 +1536,30 @@ pub fn build_module_graph_with_target(
         source_files,
         diagnostics: import_macro_diagnostics,
     } = crate::macro_imports::apply_import_macros(sources, target);
+    let mut graph = build_module_graph_from_rewritten_sources(&sources, &source_files, target);
+    if !import_macro_diagnostics.is_empty() {
+        let mut diagnostics = import_macro_diagnostics
+            .into_iter()
+            .map(|(path, diagnostic)| ProjectDiagnostic { path, diagnostic })
+            .collect::<Vec<_>>();
+        diagnostics.extend(graph.diagnostics);
+        graph.diagnostics = diagnostics;
+    }
+    graph
+}
+
+pub(crate) fn build_module_graph_from_rewritten_sources(
+    sources: &[ProjectSource],
+    source_files: &[Option<SourceFile>],
+    target: CompilationTarget,
+) -> ProjectModuleGraph {
     let mut modules = Vec::new();
     let mut by_path = HashMap::new();
     let mut parse_failures = Vec::new();
 
     for (source, source_file) in sources.iter().zip(source_files) {
         let file = match source_file {
-            Some(file) => file,
+            Some(file) => file.clone(),
             None => match crate::parse_syntax(&source.source) {
                 Ok(file) => file,
                 Err(diagnostics) => {
@@ -1455,14 +1634,7 @@ pub fn build_module_graph_with_target(
 
     ProjectModuleGraph {
         modules,
-        diagnostics: {
-            let mut combined = import_macro_diagnostics
-                .into_iter()
-                .map(|(path, diagnostic)| ProjectDiagnostic { path, diagnostic })
-                .collect::<Vec<_>>();
-            combined.extend(diagnostics);
-            combined
-        },
+        diagnostics,
         parse_failures,
         global_extensions,
         global_extension_conflicts,
@@ -2943,7 +3115,7 @@ impl ModuleResolver<'_> {
     }
 
     fn check_reexports(&mut self, module: &ProjectModule, index: &ModuleIndex) {
-        for reexport in &index.reexports {
+        for reexport in index.reexports.iter().chain(&index.local_reexports) {
             let Some(target) = self.resolve_source(module, &reexport.source, reexport.span) else {
                 continue;
             };
@@ -3341,6 +3513,7 @@ impl ModuleResolver<'_> {
                         _ => {}
                     }
                 }
+                resolve_pending_local_reexports(&mut index, &module.path);
                 self.check_reexports(module, &index);
                 self.collect_static_dependencies(module, &index);
                 self.visit_statements(module, &namespace.body, bindings);
@@ -4614,7 +4787,39 @@ fn namespace_exports_for_module(
         }
     }
 
-    for reexport in &module.index.reexports {
+    for reexport in module
+        .index
+        .reexports
+        .iter()
+        .chain(&module.index.local_reexports)
+    {
+        if crate::stdlib::is_std_specifier(&reexport.source) {
+            let Some(export) = crate::stdlib::export(&reexport.source, &reexport.imported) else {
+                continue;
+            };
+            let mut kinds = ExportKinds::default();
+            if export.has_value() {
+                kinds = kinds.merge(ExportKinds::VALUE);
+            }
+            if export.has_type() {
+                kinds = kinds.merge(ExportKinds::TYPE);
+            }
+            if reexport.type_only {
+                kinds = kinds.type_only();
+            }
+            let mut candidate = NamespaceCandidate::default();
+            candidate.add(
+                kinds,
+                &std_export_identity(&reexport.source, &reexport.imported),
+            );
+            if !candidate.is_empty() {
+                result
+                    .entry(reexport.exported.clone())
+                    .or_default()
+                    .merge(candidate);
+            }
+            continue;
+        }
         let Some(target_index) = resolve_module_index(&module.path, &reexport.source, by_path)
         else {
             continue;
@@ -4631,6 +4836,28 @@ fn namespace_exports_for_module(
         }
         result
             .entry(reexport.exported.clone())
+            .or_default()
+            .merge(candidate);
+    }
+
+    for namespace in &module.index.namespace_reexports {
+        let identity = if crate::stdlib::is_std_specifier(&namespace.source) {
+            std_namespace_export_identity(&namespace.source)
+        } else {
+            let Some(target) = resolve_module_path(&module.path, &namespace.source, by_path) else {
+                continue;
+            };
+            namespace_export_identity(&target)
+        };
+        let kinds = if namespace.type_only {
+            ExportKinds::TYPE
+        } else {
+            ExportKinds::BOTH
+        };
+        let mut candidate = NamespaceCandidate::default();
+        candidate.add(kinds, &identity);
+        result
+            .entry(namespace.exported.clone())
             .or_default()
             .merge(candidate);
     }
@@ -4678,19 +4905,26 @@ fn resolve_module_index(
     specifier: &str,
     by_path: &HashMap<PathBuf, usize>,
 ) -> Option<usize> {
+    let path = resolve_module_path(from, specifier, by_path)?;
+    by_path.get(&path).copied()
+}
+
+fn resolve_module_path(
+    from: &Path,
+    specifier: &str,
+    by_path: &HashMap<PathBuf, usize>,
+) -> Option<PathBuf> {
     if !is_relative_specifier(specifier) {
         return None;
     }
-    let mut matches = module_candidates(from, specifier)
-        .iter()
-        .filter_map(|candidate| by_path.get(candidate).copied())
+    let matches = module_candidates(from, specifier)
+        .into_iter()
+        .filter(|candidate| by_path.contains_key(candidate))
         .collect::<Vec<_>>();
-    matches.sort_unstable();
-    matches.dedup();
     let [index] = matches.as_slice() else {
         return None;
     };
-    Some(*index)
+    Some(index.clone())
 }
 
 fn namespace_path(
@@ -4728,24 +4962,131 @@ fn build_module_index(file: &SourceFile, module_path: &Path) -> ModuleIndex {
             StatementKind::Export(export) => match &export.kind {
                 ExportKind::Declaration(declaration)
                 | ExportKind::DefaultDeclaration(declaration) => {
-                    index_local_declaration(&mut index.local_kinds, declaration);
+                    index_local_declaration(
+                        &mut index.local_kinds,
+                        &mut index.local_identities,
+                        declaration,
+                        module_path,
+                    );
                 }
                 ExportKind::DefaultExpression(_)
                 | ExportKind::Named { .. }
                 | ExportKind::All { .. } => {}
             },
-            _ => index_local_declaration(&mut index.local_kinds, statement),
+            _ => index_local_declaration(
+                &mut index.local_kinds,
+                &mut index.local_identities,
+                statement,
+                module_path,
+            ),
         }
     }
     for statement in &file.statements {
         match &statement.kind {
             StatementKind::Import(import) => index.imports.push(import.clone()),
             StatementKind::Export(export) => index_export(&mut index, export, module_path),
-            _ => index_local_declaration(&mut index.local_kinds, statement),
+            _ => index_local_declaration(
+                &mut index.local_kinds,
+                &mut index.local_identities,
+                statement,
+                module_path,
+            ),
         }
     }
+    resolve_pending_local_reexports(&mut index, module_path);
     merge_namespace_declaration_exports(&mut index, file);
     index
+}
+
+fn resolve_pending_local_reexports(index: &mut ModuleIndex, module_path: &Path) {
+    let import_bindings = collect_import_bindings(&index.imports);
+    for reexport in std::mem::take(&mut index.pending_local_reexports) {
+        if let Some(binding) = import_bindings.get(&reexport.imported) {
+            if binding.namespace {
+                let type_only = reexport.type_only || binding.type_only;
+                index.namespace_reexports.push(NamespaceReexport {
+                    source: binding.source.clone(),
+                    exported: reexport.exported,
+                    span: reexport.span,
+                    type_only,
+                });
+            } else {
+                index.local_reexports.push(Reexport {
+                    source: binding.source.clone(),
+                    imported: binding.imported.clone(),
+                    exported: reexport.exported,
+                    type_only: reexport.type_only || binding.type_only,
+                    span: reexport.span,
+                });
+            }
+            continue;
+        }
+        let kinds = index
+            .local_kinds
+            .get(&reexport.imported)
+            .copied()
+            .unwrap_or(ExportKinds::BOTH);
+        let identity = index
+            .local_identities
+            .get(&reexport.imported)
+            .cloned()
+            .unwrap_or_else(|| ExportIdentity {
+                module: module_path.to_path_buf(),
+                span: reexport.span,
+            });
+        insert_direct(
+            index,
+            reexport.exported,
+            ExportEntry {
+                kinds: if reexport.type_only {
+                    kinds.type_only()
+                } else {
+                    kinds
+                },
+                identity,
+            },
+        );
+    }
+}
+
+fn collect_import_bindings(imports: &[ImportDeclaration]) -> HashMap<String, ImportBinding> {
+    let mut bindings = HashMap::new();
+    for import in imports {
+        if let Some(default_import) = &import.default_import {
+            bindings
+                .entry(default_import.name.clone())
+                .or_insert_with(|| ImportBinding {
+                    source: import.source.value.clone(),
+                    imported: "default".to_owned(),
+                    type_only: import.is_type_only,
+                    namespace: false,
+                });
+        }
+        if let Some(namespace_import) = &import.namespace_import {
+            bindings
+                .entry(namespace_import.name.clone())
+                .or_insert_with(|| ImportBinding {
+                    source: import.source.value.clone(),
+                    imported: "*".to_owned(),
+                    type_only: import.is_type_only,
+                    namespace: true,
+                });
+        }
+        for specifier in &import.named_imports {
+            let imported = module_export_name(&specifier.imported);
+            let local = specifier
+                .local
+                .as_ref()
+                .map_or_else(|| imported.clone(), |local| local.name.clone());
+            bindings.entry(local).or_insert_with(|| ImportBinding {
+                source: import.source.value.clone(),
+                imported,
+                type_only: import.is_type_only || specifier.is_type_only,
+                namespace: false,
+            });
+        }
+    }
+    bindings
 }
 
 fn merge_namespace_declaration_exports(index: &mut ModuleIndex, file: &SourceFile) {
@@ -4800,7 +5141,12 @@ fn insert_direct(index: &mut ModuleIndex, name: String, entry: ExportEntry) {
 fn index_export(index: &mut ModuleIndex, export: &ExportDeclaration, module_path: &Path) {
     match &export.kind {
         ExportKind::Declaration(declaration) => {
-            index_local_declaration(&mut index.local_kinds, declaration);
+            index_local_declaration(
+                &mut index.local_kinds,
+                &mut index.local_identities,
+                declaration,
+                module_path,
+            );
             for (name, kinds, span) in declaration_export_names(declaration) {
                 insert_direct(
                     index,
@@ -4816,7 +5162,12 @@ fn index_export(index: &mut ModuleIndex, export: &ExportDeclaration, module_path
             }
         }
         ExportKind::DefaultDeclaration(declaration) => {
-            index_local_declaration(&mut index.local_kinds, declaration);
+            index_local_declaration(
+                &mut index.local_kinds,
+                &mut index.local_identities,
+                declaration,
+                module_path,
+            );
             let kinds = declaration_export_names(declaration)
                 .into_iter()
                 .next()
@@ -4867,22 +5218,12 @@ fn index_export(index: &mut ModuleIndex, export: &ExportDeclaration, module_path
                         span: specifier.span,
                     });
                 } else {
-                    let kinds = index
-                        .local_kinds
-                        .get(&imported)
-                        .copied()
-                        .unwrap_or(ExportKinds::BOTH);
-                    insert_direct(
-                        index,
+                    index.pending_local_reexports.push(PendingLocalReexport {
+                        imported,
                         exported,
-                        ExportEntry {
-                            kinds: if type_only { kinds.type_only() } else { kinds },
-                            identity: ExportIdentity {
-                                module: module_path.to_path_buf(),
-                                span: specifier.span,
-                            },
-                        },
-                    );
+                        type_only,
+                        span: specifier.span,
+                    });
                 }
             }
         }
@@ -4893,25 +5234,9 @@ fn index_export(index: &mut ModuleIndex, export: &ExportDeclaration, module_path
         } => {
             if let Some(namespace) = namespace {
                 let name = module_export_name(namespace);
-                let kinds = if *is_type_only {
-                    ExportKinds::TYPE
-                } else {
-                    ExportKinds::BOTH
-                };
-                insert_direct(
-                    index,
-                    name,
-                    ExportEntry {
-                        kinds,
-                        identity: ExportIdentity {
-                            module: module_path.to_path_buf(),
-                            span: namespace.span(),
-                        },
-                    },
-                );
                 index.namespace_reexports.push(NamespaceReexport {
                     source: source.value.clone(),
-                    exported: module_export_name(namespace),
+                    exported: name,
                     span: source.span,
                     type_only: *is_type_only,
                 });
@@ -4926,11 +5251,22 @@ fn index_export(index: &mut ModuleIndex, export: &ExportDeclaration, module_path
     }
 }
 
-fn index_local_declaration(kinds: &mut HashMap<String, ExportKinds>, statement: &Statement) {
-    for (name, export_kinds, _) in declaration_export_names(statement) {
+fn index_local_declaration(
+    kinds: &mut HashMap<String, ExportKinds>,
+    identities: &mut HashMap<String, ExportIdentity>,
+    statement: &Statement,
+    module_path: &Path,
+) {
+    for (name, export_kinds, span) in declaration_export_names(statement) {
         if name == "default" {
             continue;
         }
+        identities
+            .entry(name.clone())
+            .or_insert_with(|| ExportIdentity {
+                module: module_path.to_path_buf(),
+                span,
+            });
         kinds
             .entry(name)
             .and_modify(|existing| *existing = existing.merge(export_kinds))
@@ -5076,7 +5412,7 @@ fn is_relative_specifier(specifier: &str) -> bool {
     specifier.starts_with("./") || specifier.starts_with("../")
 }
 
-fn module_candidates(from: &Path, specifier: &str) -> Vec<PathBuf> {
+pub(crate) fn module_candidates(from: &Path, specifier: &str) -> Vec<PathBuf> {
     let base = normalize_path(
         &from
             .parent()

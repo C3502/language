@@ -76,6 +76,83 @@ fn validate_with_annotation_validation(
     diagnostics
 }
 
+pub(crate) fn validate_statement_fragment(statement: &Statement) -> Vec<Diagnostic> {
+    let mut validator = Validator {
+        match_subject_scopes: vec![HashMap::new()],
+        ..Validator::default()
+    };
+    validator.statement(statement, fragment_yield_context(), false);
+    let mut diagnostics = validator.diagnostics;
+    let statements = std::slice::from_ref(statement);
+    validate_statement_placement(statements, StatementScope::Module, &mut diagnostics);
+    validate_heritage_declarations(
+        statements,
+        &AnnotationSemantics::default(),
+        &mut diagnostics,
+    );
+    validate_member_conflicts(
+        statements,
+        &AnnotationSemantics::default(),
+        &mut diagnostics,
+    );
+    diagnostics
+}
+
+pub(crate) fn validate_expression_fragment(expression: &Expression) -> Vec<Diagnostic> {
+    let mut validator = Validator {
+        match_subject_scopes: vec![HashMap::new()],
+        ..Validator::default()
+    };
+    validator.expression(expression, fragment_yield_context(), false);
+    validator.diagnostics
+}
+
+pub(crate) fn validate_pattern_fragment(pattern: &Pattern) -> Vec<Diagnostic> {
+    let mut validator = Validator::default();
+    validator.pattern(pattern);
+    validator.diagnostics
+}
+
+pub(crate) fn validate_annotation_fragment(annotation: &Annotation) -> Vec<Diagnostic> {
+    let mut validator = Validator {
+        match_subject_scopes: vec![HashMap::new()],
+        ..Validator::default()
+    };
+    for argument in &annotation.arguments {
+        match argument {
+            AnnotationArgument::Expression(expression) => {
+                validator.expression(expression, YieldContext::default(), false)
+            }
+            AnnotationArgument::Type(type_node) => validator.type_node(type_node),
+            AnnotationArgument::Spread(spread) => {
+                validator.expression(&spread.argument, YieldContext::default(), false)
+            }
+        }
+    }
+    validator.diagnostics
+}
+
+pub(crate) fn validate_parameter_fragment(parameter: &Parameter) -> Vec<Diagnostic> {
+    let mut validator = Validator {
+        match_subject_scopes: vec![HashMap::new()],
+        ..Validator::default()
+    };
+    validator.parameters(
+        std::slice::from_ref(parameter),
+        YieldContext::default(),
+        false,
+    );
+    validator.diagnostics
+}
+
+fn fragment_yield_context() -> YieldContext {
+    YieldContext {
+        generator: true,
+        match_target: false,
+        generator_finally: false,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClassMemberShape {
     Field,
@@ -131,115 +208,12 @@ fn validate_member_conflicts(
 
         match &statement.kind {
             StatementKind::Class(class) => {
-                let mut members: HashMap<(bool, String), ClassMemberShape> = HashMap::new();
-                let mut constructor_access: Option<u8> = None;
-                let mut constructor_signatures: Vec<(SignatureShape, bool)> = Vec::new();
-                for member in &class.members {
-                    let (shape, name) = match &member.kind {
-                        ClassMemberKind::Field(field) => {
-                            (ClassMemberShape::Field, member_name_key(&field.name))
-                        }
-                        ClassMemberKind::Method(method) => {
-                            (ClassMemberShape::Method, member_name_key(&method.name))
-                        }
-                        ClassMemberKind::Getter(accessor) => {
-                            (ClassMemberShape::Getter, member_name_key(&accessor.name))
-                        }
-                        ClassMemberKind::Setter(accessor) => {
-                            (ClassMemberShape::Setter, member_name_key(&accessor.name))
-                        }
-                        ClassMemberKind::Constructor(constructor) => {
-                            let access = access_key(constructor.modifiers.access);
-                            if let Some(previous) = constructor_access {
-                                if previous != access {
-                                    diagnostics.push(Diagnostic::error_with_code(
-                                        member.span,
-                                        "constructor-access-mismatch",
-                                        "constructor overloads must use the same access modifier",
-                                    ));
-                                }
-                            } else {
-                                constructor_access = Some(access);
-                            }
-                            let signature = signature_shape(
-                                &constructor.type_parameters,
-                                &constructor.parameters,
-                            );
-                            let is_conditional = has_conditional_implementation_annotations(
-                                &member.annotations,
-                                semantics,
-                            );
-                            let duplicate = constructor_signatures.iter().any(
-                                |(existing, existing_conditional)| {
-                                    existing == &signature
-                                        && !*existing_conditional
-                                        && !is_conditional
-                                },
-                            );
-                            if duplicate {
-                                let class_name = if class.name.name.is_empty() {
-                                    "anonymous class"
-                                } else {
-                                    &class.name.name
-                                };
-                                diagnostics.push(Diagnostic::error_with_code(
-                                    constructor.span,
-                                    "duplicate-overload",
-                                    format!(
-                                        "duplicate constructor in class `{class_name}` with the same parameter signature"
-                                    ),
-                                ));
-                            } else {
-                                constructor_signatures.push((signature, is_conditional));
-                            }
-                            continue;
-                        }
-                        ClassMemberKind::IndexSignature(_) | ClassMemberKind::StaticBlock(_) => {
-                            continue;
-                        }
-                    };
-                    let Some(name) = name else {
-                        continue;
-                    };
-                    let modifiers = match &member.kind {
-                        ClassMemberKind::Field(field) => Some(&field.modifiers),
-                        ClassMemberKind::Method(method) => Some(&method.modifiers),
-                        ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
-                            Some(&accessor.modifiers)
-                        }
-                        _ => None,
-                    };
-                    let key = (
-                        modifiers.is_some_and(|modifiers| modifiers.is_static),
-                        name.clone(),
-                    );
-                    if let Some(existing) = members.get(&key).copied() {
-                        let compatible = matches!(
-                            (existing, shape),
-                            (ClassMemberShape::Method, ClassMemberShape::Method)
-                                | (ClassMemberShape::Getter, ClassMemberShape::Setter)
-                                | (ClassMemberShape::Setter, ClassMemberShape::Getter)
-                        );
-                        if !compatible {
-                            let message = if existing == shape
-                                && matches!(
-                                    shape,
-                                    ClassMemberShape::Getter | ClassMemberShape::Setter
-                                ) {
-                                format!("duplicate class accessor `{name}`")
-                            } else {
-                                format!("duplicate class member `{name}`")
-                            };
-                            diagnostics.push(Diagnostic::error_with_code(
-                                member.span,
-                                "duplicate-member",
-                                message,
-                            ));
-                        }
-                    } else {
-                        members.insert(key, shape);
-                    }
-                }
+                validate_class_member_conflicts(
+                    &class.name.name,
+                    &class.members,
+                    semantics,
+                    diagnostics,
+                );
             }
             StatementKind::Interface(interface) => {
                 let mut members: HashMap<String, ClassMemberShape> = HashMap::new();
@@ -372,8 +346,124 @@ fn validate_member_conflicts(
             _ => {}
         }
 
+        let mut visitor = MemberConflictNestedVisitor {
+            semantics,
+            diagnostics,
+        };
+        visit_statement_expressions(statement, &mut visitor);
+
         for child in validation_child_statements(statement) {
             validate_member_conflicts(std::slice::from_ref(child), semantics, diagnostics);
+        }
+    }
+}
+
+fn validate_class_member_conflicts(
+    class_name: &str,
+    class_members: &[ClassMember],
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut members: HashMap<(bool, String), ClassMemberShape> = HashMap::new();
+    let mut constructor_access: Option<u8> = None;
+    let mut constructor_signatures: Vec<(SignatureShape, bool)> = Vec::new();
+    for member in class_members {
+        let (shape, name) = match &member.kind {
+            ClassMemberKind::Field(field) => {
+                (ClassMemberShape::Field, member_name_key(&field.name))
+            }
+            ClassMemberKind::Method(method) => {
+                (ClassMemberShape::Method, member_name_key(&method.name))
+            }
+            ClassMemberKind::Getter(accessor) => {
+                (ClassMemberShape::Getter, member_name_key(&accessor.name))
+            }
+            ClassMemberKind::Setter(accessor) => {
+                (ClassMemberShape::Setter, member_name_key(&accessor.name))
+            }
+            ClassMemberKind::Constructor(constructor) => {
+                let access = access_key(constructor.modifiers.access);
+                if let Some(previous) = constructor_access {
+                    if previous != access {
+                        diagnostics.push(Diagnostic::error_with_code(
+                            member.span,
+                            "constructor-access-mismatch",
+                            "constructor overloads must use the same access modifier",
+                        ));
+                    }
+                } else {
+                    constructor_access = Some(access);
+                }
+                let signature =
+                    signature_shape(&constructor.type_parameters, &constructor.parameters);
+                let is_conditional =
+                    has_conditional_implementation_annotations(&member.annotations, semantics);
+                let duplicate =
+                    constructor_signatures
+                        .iter()
+                        .any(|(existing, existing_conditional)| {
+                            existing == &signature && !*existing_conditional && !is_conditional
+                        });
+                if duplicate {
+                    let class_name = if class_name.is_empty() {
+                        "anonymous class"
+                    } else {
+                        class_name
+                    };
+                    diagnostics.push(Diagnostic::error_with_code(
+                        constructor.span,
+                        "duplicate-overload",
+                        format!(
+                            "duplicate constructor in class `{class_name}` with the same parameter signature"
+                        ),
+                    ));
+                } else {
+                    constructor_signatures.push((signature, is_conditional));
+                }
+                continue;
+            }
+            ClassMemberKind::IndexSignature(_) | ClassMemberKind::StaticBlock(_) => {
+                continue;
+            }
+        };
+        let Some(name) = name else {
+            continue;
+        };
+        let modifiers = match &member.kind {
+            ClassMemberKind::Field(field) => Some(&field.modifiers),
+            ClassMemberKind::Method(method) => Some(&method.modifiers),
+            ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+                Some(&accessor.modifiers)
+            }
+            _ => None,
+        };
+        let key = (
+            modifiers.is_some_and(|modifiers| modifiers.is_static),
+            name.clone(),
+        );
+        if let Some(existing) = members.get(&key).copied() {
+            let compatible = matches!(
+                (existing, shape),
+                (ClassMemberShape::Method, ClassMemberShape::Method)
+                    | (ClassMemberShape::Getter, ClassMemberShape::Setter)
+                    | (ClassMemberShape::Setter, ClassMemberShape::Getter)
+            );
+            if !compatible {
+                let message = if existing == shape
+                    && matches!(shape, ClassMemberShape::Getter | ClassMemberShape::Setter)
+                {
+                    format!("duplicate class accessor `{name}`")
+                } else {
+                    format!("duplicate class member `{name}`")
+                };
+                diagnostics.push(Diagnostic::error_with_code(
+                    member.span,
+                    "duplicate-member",
+                    message,
+                ));
+            }
+        } else {
+            members.insert(key, shape);
         }
     }
 }
@@ -1910,6 +2000,216 @@ fn validate_heritage_declarations(
             _ => {}
         }
     }
+
+    for statement in statements {
+        let statement = match &statement.kind {
+            StatementKind::Export(ExportDeclaration {
+                kind: ExportKind::Declaration(child) | ExportKind::DefaultDeclaration(child),
+                ..
+            }) => child,
+            _ => statement,
+        };
+        let mut visitor = HeritageNestedVisitor {
+            semantics,
+            local: &local,
+            diagnostics,
+        };
+        visit_statement_expressions(statement, &mut visitor);
+        validate_heritage_nested_scopes(statement, semantics, diagnostics);
+    }
+}
+
+fn validate_class_expression_heritage(
+    class: &ClassExpression,
+    local: &LocalHeritage<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let name = class
+        .name
+        .as_ref()
+        .map_or("anonymous class", |identifier| identifier.name.as_str());
+    let type_parameters = class
+        .type_parameters
+        .iter()
+        .map(|parameter| parameter.name.name.as_str())
+        .collect::<HashSet<_>>();
+    let extends = class.extends.as_ref().and_then(class_heritage_name);
+    if let Some((parent, span)) = &extends {
+        if !type_parameters.contains(parent.as_str()) {
+            let has_class_or_interface = local.classes.contains_key(parent.as_str())
+                || local.interfaces.contains_key(parent.as_str());
+            if local.namespaces.contains(parent) && !has_class_or_interface {
+                diagnostics.push(Diagnostic::error_with_code(
+                    *span,
+                    "invalid-heritage",
+                    format!("namespace `{parent}` cannot be a heritage target"),
+                ));
+            }
+            if local.interfaces.contains_key(parent.as_str())
+                && !local.classes.contains_key(parent.as_str())
+            {
+                diagnostics.push(Diagnostic::error_with_code(
+                    *span,
+                    "class-extends-interface",
+                    format!("class `{name}` cannot extend interface `{parent}`"),
+                ));
+            }
+        }
+    }
+    let mut parents = Vec::new();
+    if let Some(parent) = extends {
+        parents.push(parent);
+    }
+    parents.extend(class.implements.iter().filter_map(type_heritage_name));
+
+    let mut seen = HashSet::new();
+    for (parent, span) in &parents {
+        if type_parameters.contains(parent.as_str()) {
+            continue;
+        }
+        if !seen.insert(parent.as_str()) {
+            diagnostics.push(Diagnostic::error(
+                *span,
+                format!("duplicate inherited type `{parent}` in `{name}`"),
+            ));
+        }
+    }
+}
+
+fn validate_heritage_nested_scopes(
+    statement: &Statement,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let statement = match &statement.kind {
+        StatementKind::Export(ExportDeclaration {
+            kind: ExportKind::Declaration(child) | ExportKind::DefaultDeclaration(child),
+            ..
+        }) => child.as_ref(),
+        _ => statement,
+    };
+    match &statement.kind {
+        StatementKind::Function(function) => {
+            validate_heritage_declarations(&function.body.statements, semantics, diagnostics);
+        }
+        StatementKind::Class(class) => {
+            for member in &class.members {
+                match &member.kind {
+                    ClassMemberKind::Method(method) => validate_heritage_declarations(
+                        &method.body.statements,
+                        semantics,
+                        diagnostics,
+                    ),
+                    ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+                        if let Some(body) = &accessor.body {
+                            validate_heritage_declarations(
+                                &body.statements,
+                                semantics,
+                                diagnostics,
+                            );
+                        }
+                    }
+                    ClassMemberKind::Constructor(constructor) => validate_heritage_declarations(
+                        &constructor.body.statements,
+                        semantics,
+                        diagnostics,
+                    ),
+                    ClassMemberKind::StaticBlock(block) => validate_heritage_declarations(
+                        &block.body.statements,
+                        semantics,
+                        diagnostics,
+                    ),
+                    ClassMemberKind::Field(_) | ClassMemberKind::IndexSignature(_) => {}
+                }
+            }
+        }
+        StatementKind::Interface(interface) => {
+            for member in &interface.members {
+                if let InterfaceMemberKind::Method(method)
+                | InterfaceMemberKind::Getter(method)
+                | InterfaceMemberKind::Setter(method) = &member.kind
+                {
+                    if let Some(body) = &method.body {
+                        validate_heritage_declarations(&body.statements, semantics, diagnostics);
+                    }
+                }
+            }
+        }
+        StatementKind::Macro(macro_declaration) => {
+            validate_heritage_declarations(
+                &macro_declaration.body.statements,
+                semantics,
+                diagnostics,
+            );
+        }
+        StatementKind::Annotation(annotation) => {
+            if let Some(constructor) = &annotation.constructor {
+                validate_heritage_declarations(
+                    &constructor.body.statements,
+                    semantics,
+                    diagnostics,
+                );
+            }
+        }
+        StatementKind::If(if_statement) => {
+            validate_heritage_statement_scope(&if_statement.then_branch, semantics, diagnostics);
+            if let Some(else_branch) = &if_statement.else_branch {
+                validate_heritage_statement_scope(else_branch, semantics, diagnostics);
+            }
+        }
+        StatementKind::While(while_statement) => {
+            validate_heritage_statement_scope(&while_statement.body, semantics, diagnostics);
+        }
+        StatementKind::DoWhile(do_while_statement) => {
+            validate_heritage_statement_scope(&do_while_statement.body, semantics, diagnostics);
+        }
+        StatementKind::For(for_statement) => {
+            validate_heritage_statement_scope(&for_statement.body, semantics, diagnostics);
+        }
+        StatementKind::ForIn(for_in_statement) => {
+            validate_heritage_statement_scope(&for_in_statement.body, semantics, diagnostics);
+        }
+        StatementKind::ForOf(for_of_statement) => {
+            validate_heritage_statement_scope(&for_of_statement.body, semantics, diagnostics);
+        }
+        StatementKind::Try(try_statement) => {
+            validate_heritage_declarations(&try_statement.body.statements, semantics, diagnostics);
+            for clause in &try_statement.catch_clauses {
+                validate_heritage_declarations(&clause.body.statements, semantics, diagnostics);
+            }
+            if let Some(finally_body) = &try_statement.finally_body {
+                validate_heritage_declarations(&finally_body.statements, semantics, diagnostics);
+            }
+        }
+        StatementKind::Block(block) => {
+            validate_heritage_declarations(&block.statements, semantics, diagnostics);
+        }
+        StatementKind::Import(_)
+        | StatementKind::Export(_)
+        | StatementKind::Enum(_)
+        | StatementKind::TypeAlias(_)
+        | StatementKind::Namespace(_)
+        | StatementKind::DeclareGlobal(_)
+        | StatementKind::Variable(_)
+        | StatementKind::Return(_)
+        | StatementKind::Break(_)
+        | StatementKind::Continue(_)
+        | StatementKind::Using(_)
+        | StatementKind::Expression(_)
+        | StatementKind::Empty => {}
+    }
+}
+
+fn validate_heritage_statement_scope(
+    statement: &Statement,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if let StatementKind::Block(block) = &statement.kind {
+        validate_heritage_declarations(&block.statements, semantics, diagnostics);
+    } else {
+        validate_heritage_declarations(std::slice::from_ref(statement), semantics, diagnostics);
+    }
 }
 
 #[derive(Default)]
@@ -2694,18 +2994,14 @@ fn visit_heritage(
 fn class_heritage_name(heritage: &ClassHeritage) -> Option<(String, Span)> {
     match heritage {
         ClassHeritage::Type(type_node) => type_heritage_name(type_node),
-        ClassHeritage::Expression(expression) => {
-            let ExpressionKind::Identifier(identifier) = &expression.kind else {
-                return None;
-            };
-            Some((identifier.name.clone(), identifier.span))
-        }
+        ClassHeritage::Expression(expression) => expression_heritage_name(expression),
     }
 }
 
 fn type_heritage_name(type_node: &TypeNode) -> Option<(String, Span)> {
     match &type_node.kind {
         TypeNodeKind::Named { name, .. } => Some((name.name.clone(), name.span)),
+        TypeNodeKind::Parenthesized(inner) => type_heritage_name(inner),
         TypeNodeKind::Qualified { name, .. } => Some((
             name.segments
                 .iter()
@@ -2714,6 +3010,14 @@ fn type_heritage_name(type_node: &TypeNode) -> Option<(String, Span)> {
                 .join("."),
             type_node.span,
         )),
+        _ => None,
+    }
+}
+
+fn expression_heritage_name(expression: &Expression) -> Option<(String, Span)> {
+    match &expression.kind {
+        ExpressionKind::Identifier(identifier) => Some((identifier.name.clone(), identifier.span)),
+        ExpressionKind::Parenthesized(inner) => expression_heritage_name(inner),
         _ => None,
     }
 }
@@ -5097,6 +5401,9 @@ fn validate_statement_placement(
             _ => {}
         }
 
+        let mut visitor = PlacementNestedVisitor { diagnostics };
+        visit_statement_expressions(statement, &mut visitor);
+
         if let StatementKind::Namespace(namespace) = &statement.kind {
             validate_statement_placement(&namespace.body, StatementScope::Namespace, diagnostics);
             continue;
@@ -5154,6 +5461,478 @@ fn export_declares_default(export: &ExportDeclaration) -> bool {
     }
 }
 
+trait NestedValidationVisitor {
+    fn expression(&mut self, _expression: &Expression) {}
+
+    fn statements(&mut self, _statements: &[Statement]) {}
+}
+
+struct PlacementNestedVisitor<'a> {
+    diagnostics: &'a mut Vec<Diagnostic>,
+}
+
+impl NestedValidationVisitor for PlacementNestedVisitor<'_> {
+    fn statements(&mut self, statements: &[Statement]) {
+        validate_statement_placement(statements, StatementScope::Local, self.diagnostics);
+    }
+}
+
+struct MemberConflictNestedVisitor<'a> {
+    semantics: &'a AnnotationSemantics,
+    diagnostics: &'a mut Vec<Diagnostic>,
+}
+
+impl NestedValidationVisitor for MemberConflictNestedVisitor<'_> {
+    fn expression(&mut self, expression: &Expression) {
+        let ExpressionKind::Class(class) = &expression.kind else {
+            return;
+        };
+        let name = class
+            .name
+            .as_ref()
+            .map_or("", |identifier| identifier.name.as_str());
+        validate_class_member_conflicts(name, &class.members, self.semantics, self.diagnostics);
+    }
+
+    fn statements(&mut self, statements: &[Statement]) {
+        validate_member_conflicts(statements, self.semantics, self.diagnostics);
+    }
+}
+
+struct HeritageNestedVisitor<'a, 'b> {
+    semantics: &'a AnnotationSemantics,
+    local: &'a LocalHeritage<'b>,
+    diagnostics: &'a mut Vec<Diagnostic>,
+}
+
+impl NestedValidationVisitor for HeritageNestedVisitor<'_, '_> {
+    fn expression(&mut self, expression: &Expression) {
+        if let ExpressionKind::Class(class) = &expression.kind {
+            validate_class_expression_heritage(class, self.local, self.diagnostics);
+        }
+    }
+
+    fn statements(&mut self, statements: &[Statement]) {
+        validate_heritage_declarations(statements, self.semantics, self.diagnostics);
+    }
+}
+
+fn visit_statement_expressions(statement: &Statement, visit: &mut impl NestedValidationVisitor) {
+    match &statement.kind {
+        StatementKind::Import(import) => {
+            visit_annotations_nested(&import.annotations, visit);
+        }
+        StatementKind::Export(export) => {
+            if let ExportKind::DefaultExpression(expression) = &export.kind {
+                visit_expression_nested(expression, visit);
+            }
+        }
+        StatementKind::Function(function) => {
+            visit_annotations_nested(&function.annotations, visit);
+            visit_parameters_nested(&function.parameters, visit);
+        }
+        StatementKind::Class(class) => {
+            visit_annotations_nested(&class.annotations, visit);
+            if let Some(ClassHeritage::Expression(expression)) = &class.extends {
+                visit_expression_nested(expression, visit);
+            }
+            visit_class_members_expressions(&class.members, false, visit);
+        }
+        StatementKind::Enum(enum_declaration) => {
+            visit_annotations_nested(&enum_declaration.annotations, visit);
+            for member in &enum_declaration.members {
+                if let Some(initializer) = &member.initializer {
+                    visit_expression_nested(initializer, visit);
+                }
+            }
+        }
+        StatementKind::Interface(interface) => {
+            visit_annotations_nested(&interface.annotations, visit);
+            for member in &interface.members {
+                visit_annotations_nested(&member.annotations, visit);
+                match &member.kind {
+                    InterfaceMemberKind::Field(field) => {
+                        visit_member_name_nested(&field.name, visit);
+                    }
+                    InterfaceMemberKind::Method(method)
+                    | InterfaceMemberKind::Getter(method)
+                    | InterfaceMemberKind::Setter(method) => {
+                        visit_member_name_nested(&method.name, visit);
+                        visit_parameters_nested(&method.parameters, visit);
+                    }
+                    InterfaceMemberKind::TypeAlias(alias) => {
+                        visit_annotations_nested(&alias.annotations, visit);
+                    }
+                    InterfaceMemberKind::IndexSignature(_)
+                    | InterfaceMemberKind::CallSignature(_)
+                    | InterfaceMemberKind::ConstructSignature(_)
+                    | InterfaceMemberKind::Return(_) => {}
+                }
+            }
+        }
+        StatementKind::TypeAlias(alias) => {
+            visit_annotations_nested(&alias.annotations, visit);
+        }
+        StatementKind::Namespace(namespace) => {
+            visit_annotations_nested(&namespace.annotations, visit);
+        }
+        StatementKind::Annotation(annotation) => {
+            visit_annotations_nested(&annotation.annotations, visit);
+            if let Some(constructor) = &annotation.constructor {
+                visit_parameters_nested(&constructor.parameters, visit);
+            }
+        }
+        StatementKind::Macro(macro_declaration) => {
+            visit_annotations_nested(&macro_declaration.annotations, visit);
+            visit_parameters_nested(&macro_declaration.parameters, visit);
+        }
+        StatementKind::DeclareGlobal(_) => {}
+        StatementKind::Variable(variable) => visit_variable_nested(variable, visit),
+        StatementKind::Return(return_statement) => {
+            if let Some(argument) = &return_statement.argument {
+                visit_expression_nested(argument, visit);
+            }
+        }
+        StatementKind::If(if_statement) => {
+            visit_expression_nested(&if_statement.condition, visit);
+        }
+        StatementKind::While(while_statement) => {
+            visit_expression_nested(&while_statement.condition, visit);
+        }
+        StatementKind::DoWhile(do_while_statement) => {
+            visit_expression_nested(&do_while_statement.condition, visit);
+        }
+        StatementKind::For(for_statement) => {
+            match &for_statement.initializer {
+                Some(ForInitializer::Variable(variable)) => {
+                    visit_variable_nested(variable, visit);
+                }
+                Some(ForInitializer::Expression(expression)) => {
+                    visit_expression_nested(expression, visit);
+                }
+                None => {}
+            }
+            if let Some(condition) = &for_statement.condition {
+                visit_expression_nested(condition, visit);
+            }
+            if let Some(update) = &for_statement.update {
+                visit_expression_nested(update, visit);
+            }
+        }
+        StatementKind::ForIn(for_in_statement) => {
+            visit_for_each_binding_nested(&for_in_statement.binding, visit);
+            visit_expression_nested(&for_in_statement.expression, visit);
+        }
+        StatementKind::ForOf(for_of_statement) => {
+            visit_for_each_binding_nested(&for_of_statement.binding, visit);
+            visit_expression_nested(&for_of_statement.expression, visit);
+        }
+        StatementKind::Try(try_statement) => {
+            for clause in &try_statement.catch_clauses {
+                if let Some(parameter) = &clause.parameter {
+                    if let Some(guard) = &parameter.guard {
+                        visit_expression_nested(guard, visit);
+                    }
+                }
+            }
+        }
+        StatementKind::Using(using_statement) => {
+            for declaration in &using_statement.declarations {
+                visit_expression_nested(&declaration.initializer, visit);
+            }
+        }
+        StatementKind::Block(_)
+        | StatementKind::Break(_)
+        | StatementKind::Continue(_)
+        | StatementKind::Empty => {}
+        StatementKind::Expression(statement) => {
+            visit_expression_nested(&statement.expression, visit);
+        }
+    }
+}
+
+fn visit_expression_nested(expression: &Expression, visit: &mut impl NestedValidationVisitor) {
+    visit.expression(expression);
+    match &expression.kind {
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::NumberLiteral(_)
+        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::StringLiteral(_)
+        | ExpressionKind::BooleanLiteral(_)
+        | ExpressionKind::NullLiteral
+        | ExpressionKind::UndefinedLiteral
+        | ExpressionKind::This
+        | ExpressionKind::Super => {}
+        ExpressionKind::ArrayLiteral(elements) => {
+            for element in elements {
+                match element {
+                    ArrayElement::Expression(expression) => {
+                        visit_expression_nested(expression, visit);
+                    }
+                    ArrayElement::Spread(spread) => {
+                        visit_expression_nested(&spread.argument, visit);
+                    }
+                    ArrayElement::Hole => {}
+                }
+            }
+        }
+        ExpressionKind::Unary { operand, .. }
+        | ExpressionKind::Update { operand, .. }
+        | ExpressionKind::Await(operand)
+        | ExpressionKind::Parenthesized(operand) => visit_expression_nested(operand, visit),
+        ExpressionKind::Binary { left, right, .. } => {
+            visit_expression_nested(left, visit);
+            visit_expression_nested(right, visit);
+        }
+        ExpressionKind::InstanceOf { value, .. } => visit_expression_nested(value, visit),
+        ExpressionKind::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            visit_expression_nested(condition, visit);
+            visit_expression_nested(when_true, visit);
+            visit_expression_nested(when_false, visit);
+        }
+        ExpressionKind::Assignment { target, value, .. } => {
+            visit_expression_nested(target, visit);
+            visit_expression_nested(value, visit);
+        }
+        ExpressionKind::Call {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        }
+        | ExpressionKind::New {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        } => {
+            visit_expression_nested(callee, visit);
+            visit_call_arguments_nested(arguments, visit);
+            if let Some(closure) = trailing_closure {
+                visit_arrow_nested(closure, visit);
+            }
+        }
+        ExpressionKind::Member { object, .. } => visit_expression_nested(object, visit),
+        ExpressionKind::Index { object, index, .. } => {
+            visit_expression_nested(object, visit);
+            visit_expression_nested(index, visit);
+        }
+        ExpressionKind::Yield(yield_expression) => {
+            if let Some(argument) = &yield_expression.argument {
+                visit_expression_nested(argument, visit);
+            }
+        }
+        ExpressionKind::Arrow(arrow) => visit_arrow_nested(arrow, visit),
+        ExpressionKind::Function(function) => visit_function_expression_nested(function, visit),
+        ExpressionKind::Class(class) => visit_class_expression_nested(class, visit),
+        ExpressionKind::Import(import) => visit_expression_nested(&import.argument, visit),
+        ExpressionKind::As { expression, .. } => visit_expression_nested(expression, visit),
+        ExpressionKind::Match(match_expression) => {
+            visit_expression_nested(&match_expression.subject, visit);
+            for arm in &match_expression.arms {
+                if let Some(guard) = &arm.guard {
+                    visit_expression_nested(guard, visit);
+                }
+                match &arm.body {
+                    MatchArmBody::Expression(expression) => {
+                        visit_expression_nested(expression, visit);
+                    }
+                    MatchArmBody::Block(block) => {
+                        visit.statements(&block.statements);
+                    }
+                }
+            }
+        }
+        ExpressionKind::Template(template) => {
+            for expression in &template.expressions {
+                visit_expression_nested(expression, visit);
+            }
+        }
+        ExpressionKind::Quote(quote) => {
+            for item in &quote.body.items {
+                if let QuoteItem::Interpolation(interpolation) = item {
+                    visit_expression_nested(&interpolation.expression, visit);
+                }
+            }
+        }
+        ExpressionKind::Annotation(annotation) => {
+            visit_annotation_nested(annotation, visit);
+        }
+    }
+}
+
+fn visit_annotations_nested(annotations: &[Annotation], visit: &mut impl NestedValidationVisitor) {
+    for annotation in annotations {
+        visit_annotation_nested(annotation, visit);
+    }
+}
+
+fn visit_annotation_nested(annotation: &Annotation, visit: &mut impl NestedValidationVisitor) {
+    for argument in &annotation.arguments {
+        match argument {
+            AnnotationArgument::Expression(expression) => {
+                visit_expression_nested(expression, visit);
+            }
+            AnnotationArgument::Spread(spread) => {
+                visit_expression_nested(&spread.argument, visit);
+            }
+            AnnotationArgument::Type(_) => {}
+        }
+    }
+}
+
+fn visit_parameters_nested(parameters: &[Parameter], visit: &mut impl NestedValidationVisitor) {
+    for parameter in parameters {
+        visit_annotations_nested(&parameter.annotations, visit);
+        visit_binding_pattern_nested(&parameter.pattern, visit);
+        if let Some(default_value) = &parameter.default_value {
+            visit_expression_nested(default_value, visit);
+        }
+    }
+}
+
+fn visit_binding_pattern_nested(
+    pattern: &BindingPattern,
+    visit: &mut impl NestedValidationVisitor,
+) {
+    let BindingPattern::Array(array) = pattern else {
+        return;
+    };
+    for element in &array.elements {
+        match element {
+            ArrayBindingElement::Binding {
+                pattern,
+                default_value,
+                ..
+            } => {
+                visit_binding_pattern_nested(pattern, visit);
+                if let Some(default_value) = default_value {
+                    visit_expression_nested(default_value, visit);
+                }
+            }
+            ArrayBindingElement::Rest(rest) => {
+                visit_binding_pattern_nested(&rest.pattern, visit);
+            }
+            ArrayBindingElement::Hole(_) => {}
+        }
+    }
+}
+
+fn visit_variable_nested(variable: &VariableStatement, visit: &mut impl NestedValidationVisitor) {
+    for declaration in &variable.declarations {
+        visit_binding_pattern_nested(&declaration.pattern, visit);
+        if let Some(initializer) = &declaration.initializer {
+            visit_expression_nested(initializer, visit);
+        }
+    }
+}
+
+fn visit_for_each_binding_nested(
+    binding: &ForEachBinding,
+    visit: &mut impl NestedValidationVisitor,
+) {
+    match binding {
+        ForEachBinding::Variable(variable) => visit_variable_nested(variable, visit),
+        ForEachBinding::Expression(expression) => visit_expression_nested(expression, visit),
+    }
+}
+
+fn visit_call_arguments_nested(
+    arguments: &[CallArgument],
+    visit: &mut impl NestedValidationVisitor,
+) {
+    for argument in arguments {
+        match argument {
+            CallArgument::Expression(expression) => visit_expression_nested(expression, visit),
+            CallArgument::Spread(spread) => visit_expression_nested(&spread.argument, visit),
+        }
+    }
+}
+
+fn visit_member_name_nested(name: &MemberName, visit: &mut impl NestedValidationVisitor) {
+    if let MemberName::Computed(expression) = name {
+        visit_expression_nested(expression, visit);
+    }
+}
+
+fn visit_class_members_expressions(
+    members: &[ClassMember],
+    include_bodies: bool,
+    visit: &mut impl NestedValidationVisitor,
+) {
+    for member in members {
+        visit_annotations_nested(&member.annotations, visit);
+        match &member.kind {
+            ClassMemberKind::Field(field) => {
+                visit_member_name_nested(&field.name, visit);
+                if let Some(initializer) = &field.initializer {
+                    visit_expression_nested(initializer, visit);
+                }
+            }
+            ClassMemberKind::Method(method) => {
+                visit_member_name_nested(&method.name, visit);
+                visit_parameters_nested(&method.parameters, visit);
+                if include_bodies {
+                    visit.statements(&method.body.statements);
+                }
+            }
+            ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+                visit_member_name_nested(&accessor.name, visit);
+                visit_parameters_nested(&accessor.parameters, visit);
+                if include_bodies {
+                    if let Some(body) = &accessor.body {
+                        visit.statements(&body.statements);
+                    }
+                }
+            }
+            ClassMemberKind::Constructor(constructor) => {
+                visit_parameters_nested(&constructor.parameters, visit);
+                if include_bodies {
+                    visit.statements(&constructor.body.statements);
+                }
+            }
+            ClassMemberKind::IndexSignature(_) => {}
+            ClassMemberKind::StaticBlock(block) => {
+                if include_bodies {
+                    visit.statements(&block.body.statements);
+                }
+            }
+        }
+    }
+}
+
+fn visit_arrow_nested(arrow: &ArrowFunctionExpression, visit: &mut impl NestedValidationVisitor) {
+    visit_parameters_nested(&arrow.parameters, visit);
+    match &arrow.body {
+        ArrowFunctionBody::Expression(expression) => visit_expression_nested(expression, visit),
+        ArrowFunctionBody::Block(block) => {
+            visit.statements(&block.statements);
+        }
+    }
+}
+
+fn visit_function_expression_nested(
+    function: &FunctionExpression,
+    visit: &mut impl NestedValidationVisitor,
+) {
+    visit_parameters_nested(&function.parameters, visit);
+    visit.statements(&function.body.statements);
+}
+
+fn visit_class_expression_nested(
+    class: &ClassExpression,
+    visit: &mut impl NestedValidationVisitor,
+) {
+    if let Some(ClassHeritage::Expression(expression)) = &class.extends {
+        visit_expression_nested(expression, visit);
+    }
+    visit_class_members_expressions(&class.members, true, visit);
+}
+
 fn validation_child_statements(statement: &Statement) -> Vec<&Statement> {
     let mut children = Vec::new();
     match &statement.kind {
@@ -5208,6 +5987,11 @@ fn validation_child_statements(statement: &Statement) -> Vec<&Statement> {
         StatementKind::Macro(macro_declaration) => {
             children.extend(macro_declaration.body.statements.iter());
         }
+        StatementKind::Annotation(annotation) => {
+            if let Some(constructor) = &annotation.constructor {
+                children.extend(constructor.body.statements.iter());
+            }
+        }
         StatementKind::DeclareGlobal(declare_global) => {
             children.extend(declare_global.body.iter());
         }
@@ -5246,7 +6030,6 @@ fn validation_child_statements(statement: &Statement) -> Vec<&Statement> {
         }
         StatementKind::Import(_)
         | StatementKind::Enum(_)
-        | StatementKind::Annotation(_)
         | StatementKind::Variable(_)
         | StatementKind::Return(_)
         | StatementKind::Break(_)
@@ -5273,12 +6056,25 @@ fn is_valid_assignment_target(expression: &Expression) -> bool {
                 return false;
             }
             elements.iter().all(|element| match element {
-                ArrayElement::Expression(expression) => is_valid_assignment_target(expression),
+                ArrayElement::Expression(expression) => {
+                    is_valid_array_assignment_element(expression)
+                }
                 ArrayElement::Spread(spread) => is_valid_assignment_target(&spread.argument),
                 ArrayElement::Hole => true,
             })
         }
         _ => false,
+    }
+}
+
+fn is_valid_array_assignment_element(expression: &Expression) -> bool {
+    match &expression.kind {
+        ExpressionKind::Assignment {
+            target,
+            operator: AssignmentOperator::Assign,
+            ..
+        } => is_valid_assignment_target(target),
+        _ => is_valid_assignment_target(expression),
     }
 }
 

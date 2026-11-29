@@ -1,0 +1,220 @@
+use tsp::project::{build_module_graph_with_target, ProjectSource};
+use tsp::{check_project_sources, Architecture, CompilationTarget, EvaluationPhase, Platform};
+
+fn target() -> CompilationTarget {
+    CompilationTarget {
+        platform: Platform::Linux,
+        architecture: Architecture::X64,
+        evaluation: EvaluationPhase::Runtime,
+    }
+}
+
+#[test]
+fn import_macro_reports_once_after_project_rewrite() {
+    let diagnostics = check_project_sources(&[
+        ProjectSource::new(
+            "src/main.tsp",
+            r#"
+import { Report } from "./report"
+
+@Report(@Diagnostic("once"))
+import { value } from "./value"
+
+const result: Number = value
+"#,
+        ),
+        ProjectSource::new(
+            "src/report.tsp",
+            r#"
+import type { Diagnostic, ImportDeclaration } from "std/ast"
+import { useMacroContext } from "std/ast"
+
+export macro Report(
+  target: ImportDeclaration,
+  diagnostic: Diagnostic,
+): ImportDeclaration {
+  useMacroContext().report(diagnostic)
+  return target
+}
+"#,
+        ),
+        ProjectSource::new("src/value.tsp", "export const value: Number = 1"),
+    ]);
+
+    let reported = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.diagnostic.code.as_deref() == Some("macro-reported"))
+        .map(|diagnostic| diagnostic.diagnostic.message.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reported,
+        ["once"],
+        "the import macro must run exactly once: {diagnostics:#?}"
+    );
+}
+
+#[test]
+fn import_macro_stops_after_deleting_the_import() {
+    let diagnostics = check_project_sources(&[
+        ProjectSource::new(
+            "src/main.tsp",
+            r#"
+import { Drop, Report } from "./macros"
+
+@Drop
+@Report(@Diagnostic("must not run"))
+import "./missing"
+"#,
+        ),
+        ProjectSource::new(
+            "src/macros.tsp",
+            r#"
+import type { Diagnostic, ImportDeclaration } from "std/ast"
+import { useMacroContext } from "std/ast"
+
+export macro Drop(_target: ImportDeclaration): void {}
+
+export macro Report(
+  target: ImportDeclaration,
+  diagnostic: Diagnostic,
+): ImportDeclaration {
+  useMacroContext().report(diagnostic)
+  return target
+}
+"#,
+        ),
+    ]);
+
+    assert!(
+        diagnostics
+            .iter()
+            .all(|diagnostic| { diagnostic.diagnostic.code.as_deref() != Some("macro-reported") }),
+        "annotations after a deleting import macro must not run: {diagnostics:#?}"
+    );
+    assert!(
+        diagnostics.is_empty(),
+        "the deleted import must not be resolved: {diagnostics:#?}"
+    );
+}
+
+#[test]
+fn import_macro_resolves_through_local_reexport_bridge() {
+    let sources = [
+        ProjectSource::new(
+            "src/main.tsp",
+            r#"
+import { PublicRedirect } from "./bridge"
+
+@PublicRedirect
+import { value } from "./real"
+
+const result: Number = value
+"#,
+        ),
+        ProjectSource::new(
+            "src/bridge.tsp",
+            r#"
+import { Redirect } from "./impl"
+export { Redirect as PublicRedirect }
+"#,
+        ),
+        ProjectSource::new(
+            "src/impl.tsp",
+            r#"
+import type { ImportDeclaration } from "std/ast"
+
+export macro Redirect(_target: ImportDeclaration): ImportDeclaration {
+  return quote {
+    import { value } from "./virtual"
+  }
+}
+"#,
+        ),
+        ProjectSource::new("src/virtual.tsp", "export const value: Number = 1"),
+        ProjectSource::new("src/real.tsp", "export const value: String = \"real\""),
+    ];
+
+    let graph = build_module_graph_with_target(&sources, target());
+    assert!(
+        graph.diagnostics().is_empty(),
+        "unexpected macro graph diagnostics: {:#?}",
+        graph.diagnostics()
+    );
+    let module = graph
+        .module("src/main.tsp")
+        .expect("expected the entry module");
+    assert!(
+        module
+            .static_dependencies
+            .iter()
+            .any(|dependency| dependency.specifier == "./virtual"),
+        "the local re-export bridge must expose the import macro: {:#?}",
+        module.static_dependencies
+    );
+    assert!(
+        !module
+            .static_dependencies
+            .iter()
+            .any(|dependency| dependency.specifier == "./real"),
+        "the original import must be rewritten: {:#?}",
+        module.static_dependencies
+    );
+
+    let diagnostics = check_project_sources(&sources);
+    assert!(
+        diagnostics.is_empty(),
+        "the rewritten project must check cleanly: {diagnostics:#?}"
+    );
+}
+
+#[test]
+fn import_macro_in_non_entry_module_uses_the_local_world() {
+    let sources = [
+        ProjectSource::new(
+            "src/main.tsp",
+            r#"
+import { value } from "./feature"
+const result: Number = value
+"#,
+        ),
+        ProjectSource::new(
+            "src/feature.tsp",
+            r#"
+import { Redirect } from "./impl"
+
+const localMarker: Number = 1
+const secondMarker: Number = 2
+
+@Redirect(@Diagnostic("wrong invocation module"))
+import { value } from "./real"
+
+export { value }
+"#,
+        ),
+        ProjectSource::new(
+            "src/impl.tsp",
+            r#"
+import type { Diagnostic, ImportDeclaration } from "std/ast"
+import { useMacroContext } from "std/ast"
+
+export macro Redirect(
+  target: ImportDeclaration,
+  diagnostic: Diagnostic,
+): ImportDeclaration {
+  const source = useMacroContext().getSourceFile()
+  if (source.statementCount != 4) {
+    useMacroContext().report(diagnostic)
+  }
+  return target
+}
+"#,
+        ),
+        ProjectSource::new("src/real.tsp", "export const value: Number = 1"),
+    ];
+
+    let diagnostics = check_project_sources(&sources);
+    assert!(
+        diagnostics.is_empty(),
+        "an import macro in a non-entry module must use world module zero: {diagnostics:#?}"
+    );
+}

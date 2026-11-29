@@ -1,4 +1,4 @@
-use crate::ast::{ExpressionKind, Statement, StatementKind};
+use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::macros::{node_matches_type_name, MacroNode};
 use crate::parser::{
@@ -55,17 +55,160 @@ pub(crate) fn parse_ast_node(
     };
 
     match parse_category(source, &category) {
-        Ok(node) if node_matches_category(&node, &category) => Some(node),
+        Ok(node) if node_matches_category(&node, &category) => {
+            let diagnostics = validate_parsed_node(&node, span);
+            if diagnostics.is_empty() {
+                Some(node)
+            } else {
+                for diagnostic in diagnostics {
+                    report(diagnostic);
+                }
+                None
+            }
+        }
         Ok(_) | Err(AstParseFailure::Category) => {
             report(category_mismatch(span, &category.expected));
             None
         }
         Err(AstParseFailure::Syntax(diagnostics)) => {
-            for diagnostic in diagnostics {
+            for mut diagnostic in diagnostics {
+                diagnostic.span = span;
                 report(diagnostic.with_code("ast-parse"));
             }
             None
         }
+    }
+}
+
+fn validate_parsed_node(node: &MacroNode, span: Span) -> Vec<Diagnostic> {
+    let mut diagnostics = match node {
+        MacroNode::SourceFile(source_file) => crate::validation::validate(source_file),
+        MacroNode::Statement(statement) => {
+            crate::validation::validate_statement_fragment(statement)
+        }
+        MacroNode::Import(import) => {
+            let statement = Statement {
+                span: import.span,
+                kind: StatementKind::Import((**import).clone()),
+            };
+            crate::validation::validate_statement_fragment(&statement)
+        }
+        MacroNode::Type(type_node) => {
+            crate::validation::validate(&validation_type_source_file(type_node))
+        }
+        MacroNode::Expression(expression) => {
+            crate::validation::validate_expression_fragment(expression)
+        }
+        MacroNode::Identifier(identifier) => {
+            let expression = Expression {
+                span: identifier.span,
+                kind: ExpressionKind::Identifier(identifier.clone()),
+            };
+            crate::validation::validate_expression_fragment(&expression)
+        }
+        MacroNode::Pattern(pattern) => crate::validation::validate_pattern_fragment(pattern),
+        MacroNode::Annotation(annotation) => {
+            crate::validation::validate_annotation_fragment(annotation)
+        }
+        MacroNode::ClassMember(member) => {
+            crate::validation::validate(&validation_class_member_source_file(member))
+        }
+        MacroNode::InterfaceMember(member) => {
+            crate::validation::validate(&validation_interface_member_source_file(member))
+        }
+        MacroNode::Parameter(parameter) => {
+            crate::validation::validate_parameter_fragment(parameter)
+        }
+    };
+    for diagnostic in &mut diagnostics {
+        diagnostic.span = span;
+    }
+    diagnostics
+}
+
+fn validation_type_source_file(type_node: &TypeNode) -> SourceFile {
+    source_file_with_statements(Statement {
+        span: type_node.span,
+        kind: StatementKind::TypeAlias(TypeAliasDeclaration {
+            span: type_node.span,
+            annotations: Vec::new(),
+            name: synthetic_identifier(type_node.span, "__parsed_type"),
+            type_parameters: Vec::new(),
+            type_node: type_node.clone(),
+        }),
+    })
+}
+
+fn validation_class_member_source_file(member: &ClassMember) -> SourceFile {
+    let span = member.span;
+    source_file_with_statements(Statement {
+        span,
+        kind: StatementKind::Class(ClassDeclaration {
+            span,
+            annotations: Vec::new(),
+            name: synthetic_identifier(span, "__parsed_member_class"),
+            is_abstract: true,
+            type_parameters: Vec::new(),
+            extends: Some(ClassHeritage::Type(TypeNode {
+                span,
+                kind: TypeNodeKind::Named {
+                    name: synthetic_identifier(span, "Object"),
+                    arguments: Vec::new(),
+                },
+            })),
+            implements: Vec::new(),
+            members: vec![member.clone()],
+        }),
+    })
+}
+
+fn validation_interface_member_source_file(member: &InterfaceMember) -> SourceFile {
+    let span = member.span;
+    let type_computation = match &member.kind {
+        InterfaceMemberKind::Return(return_type) => Some(TypeComputationBlock {
+            span,
+            statements: vec![TypeComputationStatement::Return(return_type.clone())],
+        }),
+        InterfaceMemberKind::TypeAlias(_) => Some(TypeComputationBlock {
+            span,
+            statements: vec![TypeComputationStatement::Return(TypeReturnDeclaration {
+                span,
+                type_node: TypeNode {
+                    span,
+                    kind: TypeNodeKind::Named {
+                        name: synthetic_identifier(span, "unknown"),
+                        arguments: Vec::new(),
+                    },
+                },
+            })],
+        }),
+        _ => None,
+    };
+    source_file_with_statements(Statement {
+        span,
+        kind: StatementKind::Interface(InterfaceDeclaration {
+            span,
+            annotations: Vec::new(),
+            name: synthetic_identifier(span, "__parsed_member_interface"),
+            type_parameters: Vec::new(),
+            extends: Vec::new(),
+            members: vec![member.clone()],
+            type_computation,
+        }),
+    })
+}
+
+fn source_file_with_statements(statement: Statement) -> SourceFile {
+    SourceFile {
+        span: statement.span,
+        statements: vec![statement],
+    }
+}
+
+fn synthetic_identifier(span: Span, name: &str) -> Identifier {
+    Identifier {
+        span,
+        name: name.to_owned(),
     }
 }
 
@@ -395,6 +538,16 @@ mod tests {
     }
 
     #[test]
+    fn every_catalogued_ast_type_is_a_parse_category() {
+        for name in AST_NODE_TYPE_NAMES {
+            assert!(
+                categorize(name).is_ok(),
+                "`{name}` is exported by std/ast but is not supported by parseAst"
+            );
+        }
+    }
+
+    #[test]
     fn import_and_export_keep_their_specific_node_kinds() {
         assert_kind(
             r#"import "./module""#,
@@ -421,7 +574,10 @@ mod tests {
                 "annotation Parsed { constructor() {} }",
                 "AnnotationDeclaration",
             ),
-            ("macro Parsed(): void {}", "MacroDeclaration"),
+            (
+                "macro Parsed(_target: ClassDeclaration): void {}",
+                "MacroDeclaration",
+            ),
             ("declare global {}", "DeclareGlobalDeclaration"),
             ("parsed(): void {}", "MethodDeclaration"),
             ("value: Number", "ClassFieldDeclaration"),
@@ -527,6 +683,7 @@ mod tests {
     fn maps_type_categories() {
         for (source, category) in [
             ("Namespace.Model", "TypeReference"),
+            ("Namespace.Model", "NamedType"),
             ("Number[]", "ArrayType"),
             ("[Number, String]", "TupleType"),
             (r#""ok""#, "LiteralType"),
@@ -535,10 +692,19 @@ mod tests {
             ("{ readonly [K in Key]?: Value }", "MappedType"),
             ("`get${K}`", "TemplateLiteralType"),
             ("(value: Number) => String", "FunctionType"),
+            ("(value: Number) => String", "ArrowFunctionType"),
             ("{ value: Number }", "ObjectType"),
             ("Foo[Key]", "IndexedAccessType"),
         ] {
-            assert_kind(source, category, category);
+            assert_kind(
+                source,
+                category,
+                match category {
+                    "NamedType" => "TypeReference",
+                    "ArrowFunctionType" => "FunctionType",
+                    _ => category,
+                },
+            );
         }
     }
 
@@ -573,6 +739,13 @@ mod tests {
             ("value()", "CallExpression"),
             ("value.name", "MemberExpression"),
             ("value[0]", "IndexExpression"),
+            ("1 + 2", "BinaryExpression"),
+            ("flag ? 1 : 2", "ConditionalExpression"),
+            ("value = 1", "AssignmentExpression"),
+            ("new Value()", "NewExpression"),
+            ("await value", "AwaitExpression"),
+            ("this", "ThisExpression"),
+            ("import(\"module\")", "ImportExpression"),
             ("() => 1", "ArrowFunctionExpression"),
             ("function* () {}", "FunctionExpression"),
             ("class {}", "ClassExpression"),
@@ -594,6 +767,124 @@ mod tests {
     }
 
     #[test]
+    fn maps_pattern_categories_to_their_concrete_node_kind() {
+        for (source, category) in [
+            ("value", "BindingPattern"),
+            ("[value]", "ArrayPattern"),
+            ("1", "LiteralPattern"),
+            ("_", "WildcardPattern"),
+        ] {
+            assert_kind(source, category, category);
+        }
+    }
+
+    #[test]
+    fn rejects_semantically_invalid_nodes() {
+        for (source, category, expected) in [
+            (
+                "enum Duplicate { Value, Value }",
+                "EnumDeclaration",
+                "duplicate enum member `Value`",
+            ),
+            (
+                "class Duplicate { value: Number; value: String }",
+                "ClassDeclaration",
+                "duplicate class member `value`",
+            ),
+            (
+                "interface Duplicate { value: Number; value: String }",
+                "InterfaceDeclaration",
+                "duplicate interface member `value`",
+            ),
+        ] {
+            let mut diagnostics = Vec::new();
+            let node = parse_ast_node(source, category, Span::new(0, source.len()), |diagnostic| {
+                diagnostics.push(diagnostic);
+            });
+            assert!(node.is_none(), "`{category}` must reject `{source}`");
+            assert!(
+                diagnostics.iter().any(|diagnostic| {
+                    diagnostic.code.as_deref() == Some("duplicate-member")
+                        && diagnostic.message.contains(expected)
+                }),
+                "expected validation diagnostic containing `{expected}`, got {diagnostics:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_fragments_without_requiring_a_synthetic_outer_context() {
+        for (source, category) in [
+            ("abstract value: Number", "ClassFieldDeclaration"),
+            ("override run(): void {}", "MethodDeclaration"),
+            ("yield value", "Statement"),
+            ("yield value", "Expression"),
+            ("yield* value", "Expression"),
+            ("await value", "Expression"),
+            ("this", "Expression"),
+            ("super", "Expression"),
+        ] {
+            parse_ok(source, category);
+        }
+    }
+
+    #[test]
+    fn still_rejects_invalid_member_modifier_combinations() {
+        let source = "static abstract value: Number";
+        let mut diagnostics = Vec::new();
+        let node = parse_ast_node(
+            source,
+            "ClassFieldDeclaration",
+            Span::new(0, source.len()),
+            |diagnostic| diagnostics.push(diagnostic),
+        );
+        assert!(node.is_none(), "static abstract members must be rejected");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("cannot be abstract")),
+            "{diagnostics:?}"
+        );
+    }
+
+    #[test]
+    fn validates_pattern_bindings_and_reports_diagnostics_at_the_call_site() {
+        let call_span = Span::new(40, 80);
+        let mut diagnostics = Vec::new();
+        let node = parse_ast_node("[value, value]", "Pattern", call_span, |diagnostic| {
+            diagnostics.push(diagnostic)
+        });
+        assert!(node.is_none(), "repeated pattern bindings must be rejected");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("binding `value` is repeated")),
+            "{diagnostics:?}"
+        );
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.span == call_span),
+            "fragment diagnostics must point at the parseAst call: {diagnostics:?}"
+        );
+
+        let mut syntax_diagnostics = Vec::new();
+        let node = parse_ast_node(
+            "class Broken {",
+            "ClassDeclaration",
+            call_span,
+            |diagnostic| syntax_diagnostics.push(diagnostic),
+        );
+        assert!(node.is_none());
+        assert!(
+            syntax_diagnostics
+                .iter()
+                .all(|diagnostic| diagnostic.span == call_span),
+            "syntax diagnostics must point at the parseAst call: {syntax_diagnostics:?}"
+        );
+    }
+
+    #[test]
     fn maps_generic_categories_to_their_concrete_node_kind() {
         for (source, category, expected) in [
             ("42", "Node", "NumberLiteral"),
@@ -604,7 +895,7 @@ mod tests {
             ("Number[]", "TypeNode", "ArrayType"),
             ("42", "Literal", "NumberLiteral"),
             ("value", "Identifier", "Identifier"),
-            ("value", "Pattern", "Pattern"),
+            ("value", "Pattern", "BindingPattern"),
             ("@Route", "Annotation", "Annotation"),
             ("value: Number", "Parameter", "Parameter"),
             ("parsed(): void {}", "ClassMember", "MethodDeclaration"),

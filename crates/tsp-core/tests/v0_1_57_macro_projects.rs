@@ -153,7 +153,7 @@ import { createIdentifier } from "std/ast"
 
 export macro Mark(target: Ast.ClassDeclaration): Ast.ClassDeclaration {
   const name = createIdentifier("MarkedResult")
-  const declaration: ClassDeclaration = quote {
+  const declaration: Ast.ClassDeclaration = quote {
     class ${name} {}
   }
   return declaration

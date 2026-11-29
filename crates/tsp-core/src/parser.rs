@@ -326,6 +326,7 @@ struct Parser {
     macro_type_parameters: HashMap<String, Vec<bool>>,
     quote_types: QuoteTypeEnvironment,
     defer_quote_validation: bool,
+    quote_member_placeholders: HashSet<Span>,
     quote_interpolation_depth: usize,
     return_type_contexts: Vec<Option<TypeNode>>,
     in_ambient_declaration: bool,
@@ -351,6 +352,7 @@ impl Parser {
             macro_type_parameters,
             quote_types,
             defer_quote_validation,
+            quote_member_placeholders: HashSet::new(),
             quote_interpolation_depth: 0,
             return_type_contexts: Vec::new(),
             in_ambient_declaration: false,
@@ -1418,6 +1420,34 @@ impl Parser {
     fn parse_interface_member(&mut self) -> ParseResult<InterfaceMember> {
         let start = self.current().span.start;
         let annotations = self.parse_annotations()?;
+        if self.is_quote_member_placeholder() {
+            let token = self.bump();
+            self.finish_member()?;
+            let span = token.span;
+            return Ok(InterfaceMember {
+                span,
+                annotations,
+                kind: InterfaceMemberKind::Field(InterfaceFieldDeclaration {
+                    span,
+                    modifiers: MemberModifiers::default(),
+                    name: MemberName::Identifier(Identifier {
+                        span,
+                        name: token.text,
+                    }),
+                    optional: false,
+                    type_node: TypeNode {
+                        span,
+                        kind: TypeNodeKind::Named {
+                            name: Identifier {
+                                span,
+                                name: "unknown".to_owned(),
+                            },
+                            arguments: Vec::new(),
+                        },
+                    },
+                }),
+            });
+        }
         if matches!(
             self.current().kind,
             TokenKind::Keyword(Keyword::Let | Keyword::Const)
@@ -1703,6 +1733,23 @@ impl Parser {
         Err(self.error_current("expected `;` or a line break after the member"))
     }
 
+    fn is_quote_member_placeholder(&self) -> bool {
+        if !self
+            .quote_member_placeholders
+            .contains(&self.current().span)
+        {
+            return false;
+        }
+        let next = self.peek(1);
+        next.line_break_before
+            || matches!(
+                next.kind,
+                TokenKind::Punctuation(
+                    Punctuation::RightBrace | Punctuation::Semicolon | Punctuation::Comma
+                ) | TokenKind::Eof
+            )
+    }
+
     fn parse_type_alias_declaration(&mut self, start: usize) -> ParseResult<TypeAliasDeclaration> {
         self.expect_keyword(Keyword::Type, "expected `type`")?;
         let name = self.expect_identifier()?;
@@ -1851,13 +1898,13 @@ impl Parser {
 
         while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
             let member_start = self.current().span.start;
-            let member_name = self.expect_identifier()?;
+            let member_name = self.expect_word_identifier()?;
             let type_arguments = self.parse_type_arguments()?;
             let fields = if self.eat_punct(Punctuation::LeftParen) {
                 let mut fields = Vec::new();
                 while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
                     let field_start = self.current().span.start;
-                    let field_name = self.expect_identifier()?;
+                    let field_name = self.expect_word_identifier()?;
                     self.expect_punct(
                         Punctuation::Colon,
                         "expected `:` after the enum member field name",
@@ -1950,6 +1997,27 @@ impl Parser {
     fn parse_class_member(&mut self) -> ParseResult<ClassMember> {
         let start = self.current().span.start;
         let annotations = self.parse_annotations()?;
+        if self.is_quote_member_placeholder() {
+            let token = self.bump();
+            self.finish_statement()?;
+            let span = token.span;
+            return Ok(ClassMember {
+                span,
+                annotations,
+                kind: ClassMemberKind::Field(ClassFieldDeclaration {
+                    span,
+                    modifiers: MemberModifiers::default(),
+                    name: MemberName::Identifier(Identifier {
+                        span,
+                        name: token.text,
+                    }),
+                    optional: false,
+                    definite: false,
+                    type_node: None,
+                    initializer: None,
+                }),
+            });
+        }
         let modifiers = self.parse_member_modifiers()?;
 
         if modifiers.is_static && self.check_punct(Punctuation::LeftBrace) {
@@ -3883,7 +3951,9 @@ impl Parser {
                 })
             }
             TokenKind::Identifier => {
-                if self.peek(1).kind == TokenKind::Punctuation(Punctuation::Arrow) {
+                if self.peek(1).kind == TokenKind::Punctuation(Punctuation::Arrow)
+                    && !self.peek(1).line_break_before
+                {
                     let start = token.span.start;
                     self.parse_single_parameter_arrow(start, false)
                 } else {
@@ -3900,14 +3970,20 @@ impl Parser {
                 self.parse_class_expression()
             }
             TokenKind::Keyword(keyword) if is_contextual_identifier_keyword(keyword) => {
-                self.bump();
-                Ok(Expression {
-                    span: token.span,
-                    kind: ExpressionKind::Identifier(Identifier {
+                if self.peek(1).kind == TokenKind::Punctuation(Punctuation::Arrow)
+                    && !self.peek(1).line_break_before
+                {
+                    self.parse_single_parameter_arrow(token.span.start, false)
+                } else {
+                    self.bump();
+                    Ok(Expression {
                         span: token.span,
-                        name: token.text,
-                    }),
-                })
+                        kind: ExpressionKind::Identifier(Identifier {
+                            span: token.span,
+                            name: token.text,
+                        }),
+                    })
+                }
             }
             TokenKind::Keyword(Keyword::True | Keyword::False) => {
                 self.bump();
@@ -3980,13 +4056,18 @@ impl Parser {
                 "runtime `typeof` is removed; `typeof` is only valid in a type position",
             )),
             TokenKind::Keyword(Keyword::Async) => {
-                if self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
+                if self.peek(1).kind == TokenKind::Punctuation(Punctuation::Arrow)
+                    && !self.peek(1).line_break_before
+                {
+                    self.parse_single_parameter_arrow(token.span.start, false)
+                } else if self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
                     && !self.peek(1).line_break_before
                 {
                     self.parse_function_expression(true)
                 } else if !self.peek(1).line_break_before
-                    && ((self.peek(1).kind == TokenKind::Identifier
-                        && self.peek(2).kind == TokenKind::Punctuation(Punctuation::Arrow))
+                    && ((self.starts_identifier_at(1)
+                        && self.peek(2).kind == TokenKind::Punctuation(Punctuation::Arrow)
+                        && !self.peek(2).line_break_before)
                         || (self.peek(1).kind == TokenKind::Punctuation(Punctuation::LeftParen)
                             && self.looks_like_arrow_parameters_at(self.index + 1))
                         || self.peek(1).kind == TokenKind::Punctuation(Punctuation::Less))
@@ -4067,7 +4148,7 @@ impl Parser {
         let start = self.current().span.start;
         let is_abstract = self.eat_keyword(Keyword::Abstract);
         self.expect_keyword(Keyword::Class, "expected `class`")?;
-        let name = if self.check(TokenKind::Identifier) {
+        let name = if self.starts_identifier() {
             Some(self.expect_identifier()?)
         } else {
             None
@@ -4689,6 +4770,15 @@ impl Parser {
             self.quote_types.clone(),
             self.defer_quote_validation,
         );
+        parser.quote_member_placeholders = items
+            .iter()
+            .filter_map(|item| match item {
+                QuoteItem::Interpolation(interpolation) if !interpolation.is_spread => {
+                    Some(interpolation.span)
+                }
+                QuoteItem::Interpolation(_) | QuoteItem::Syntax(_) => None,
+            })
+            .collect();
         let category = category.unwrap_or(QuoteCategory::Generic);
         let node = parser
             .parse_quote_category(category, expected_type_name)
@@ -4762,6 +4852,20 @@ impl Parser {
         expected_type_name: Option<&str>,
     ) -> ParseResult<QuoteNode> {
         match category {
+            QuoteCategory::SourceFile => {
+                let start = self.current().span.start;
+                let mut statements = Vec::new();
+                while !self.at_eof() {
+                    statements.push(self.parse_statement()?);
+                }
+                let end = statements
+                    .last()
+                    .map_or(start, |statement| statement.span.end);
+                Ok(QuoteNode::SourceFile(Box::new(SourceFile {
+                    span: Span::new(start, end),
+                    statements,
+                })))
+            }
             QuoteCategory::TypeNode => {
                 let type_node = self.parse_type_node()?;
                 self.expect_quoted_node_name(
@@ -4817,29 +4921,6 @@ impl Parser {
                 Ok(QuoteNode::Statement(Box::new(statement)))
             }
             QuoteCategory::Declaration => {
-                if expected_type_name == Some("MethodDeclaration") {
-                    let member = self.parse_class_member()?;
-                    if !matches!(&member.kind, ClassMemberKind::Method(_)) {
-                        return Err(Diagnostic::error(
-                            member.span,
-                            "expected a class method for the `MethodDeclaration` quote category",
-                        ));
-                    }
-                    let span = member.span;
-                    let expression = Expression {
-                        span,
-                        kind: ExpressionKind::Class(Box::new(ClassExpression {
-                            span,
-                            name: None,
-                            is_abstract: false,
-                            type_parameters: Vec::new(),
-                            extends: None,
-                            implements: Vec::new(),
-                            members: vec![member],
-                        })),
-                    };
-                    return Ok(QuoteNode::Expression(Box::new(expression)));
-                }
                 let statement = self.parse_statement()?;
                 if !is_declaration_statement(&statement.kind) {
                     return Err(Diagnostic::error(
@@ -4852,6 +4933,83 @@ impl Parser {
                     statement_matches_name(&statement.kind, expected_type_name),
                 )?;
                 Ok(QuoteNode::Statement(Box::new(statement)))
+            }
+            QuoteCategory::ClassMember => {
+                let member = self.parse_class_member()?;
+                let is_placeholder = self.quote_member_placeholders.contains(&member.span);
+                if !is_placeholder {
+                    self.expect_quoted_node_name(
+                        expected_type_name,
+                        class_member_matches_name(&member.kind, expected_type_name),
+                    )?;
+                }
+                let span = member.span;
+                Ok(QuoteNode::Expression(Box::new(Expression {
+                    span,
+                    kind: ExpressionKind::Class(Box::new(ClassExpression {
+                        span,
+                        name: None,
+                        is_abstract: false,
+                        type_parameters: Vec::new(),
+                        extends: None,
+                        implements: Vec::new(),
+                        members: vec![member],
+                    })),
+                })))
+            }
+            QuoteCategory::InterfaceMember => {
+                let member = self.parse_interface_member()?;
+                let is_placeholder = self.quote_member_placeholders.contains(&member.span);
+                if !is_placeholder {
+                    self.expect_quoted_node_name(
+                        expected_type_name,
+                        interface_member_matches_name(&member.kind, expected_type_name),
+                    )?;
+                }
+                let span = member.span;
+                Ok(QuoteNode::Statement(Box::new(Statement {
+                    span,
+                    kind: StatementKind::Interface(InterfaceDeclaration {
+                        span,
+                        annotations: Vec::new(),
+                        name: Identifier {
+                            span,
+                            name: "__quote_interface_member".to_owned(),
+                        },
+                        type_parameters: Vec::new(),
+                        extends: Vec::new(),
+                        members: vec![member],
+                        type_computation: None,
+                    }),
+                })))
+            }
+            QuoteCategory::Parameter => {
+                let parameter = self.parse_parameter(false)?;
+                self.expect_quoted_node_name(
+                    expected_type_name,
+                    expected_type_name.is_none_or(|expected| expected == "Parameter"),
+                )?;
+                let span = parameter.span;
+                Ok(QuoteNode::Statement(Box::new(Statement {
+                    span,
+                    kind: StatementKind::Function(FunctionDeclaration {
+                        span,
+                        annotations: Vec::new(),
+                        name: Identifier {
+                            span,
+                            name: "__quote_parameter".to_owned(),
+                        },
+                        type_parameters: Vec::new(),
+                        parameters: vec![parameter],
+                        return_type: None,
+                        body: BlockStatement {
+                            span: Span::empty(span.end),
+                            statements: Vec::new(),
+                        },
+                        is_async: false,
+                        is_generator: false,
+                    }),
+                })))
             }
             QuoteCategory::Pattern => {
                 let pattern = self.parse_pattern()?;
@@ -4900,6 +5058,74 @@ impl Parser {
                         };
                         return Ok(QuoteNode::Expression(Box::new(expression)));
                     }
+                }
+                self.index = saved_index;
+                if let Ok(member) = self.parse_interface_member() {
+                    if self.at_eof() {
+                        let span = member.span;
+                        return Ok(QuoteNode::Statement(Box::new(Statement {
+                            span,
+                            kind: StatementKind::Interface(InterfaceDeclaration {
+                                span,
+                                annotations: Vec::new(),
+                                name: Identifier {
+                                    span,
+                                    name: "__quote_interface_member".to_owned(),
+                                },
+                                type_parameters: Vec::new(),
+                                extends: Vec::new(),
+                                members: vec![member],
+                                type_computation: None,
+                            }),
+                        })));
+                    }
+                }
+                self.index = saved_index;
+                if let Ok(parameter) = self.parse_parameter(false) {
+                    if self.at_eof() {
+                        let span = parameter.span;
+                        return Ok(QuoteNode::Statement(Box::new(Statement {
+                            span,
+                            kind: StatementKind::Function(FunctionDeclaration {
+                                span,
+                                annotations: Vec::new(),
+                                name: Identifier {
+                                    span,
+                                    name: "__quote_parameter".to_owned(),
+                                },
+                                type_parameters: Vec::new(),
+                                parameters: vec![parameter],
+                                return_type: None,
+                                body: BlockStatement {
+                                    span: Span::empty(span.end),
+                                    statements: Vec::new(),
+                                },
+                                is_async: false,
+                                is_generator: false,
+                            }),
+                        })));
+                    }
+                }
+                self.index = saved_index;
+                if let Ok(annotation) = self.parse_annotation() {
+                    if self.at_eof() {
+                        return Ok(QuoteNode::Annotation(annotation));
+                    }
+                }
+                self.index = saved_index;
+                let mut statements = Vec::new();
+                while let Ok(statement) = self.parse_statement() {
+                    statements.push(statement);
+                }
+                if !statements.is_empty() && self.at_eof() {
+                    let start = statements[0].span.start;
+                    let end = statements
+                        .last()
+                        .map_or(start, |statement| statement.span.end);
+                    return Ok(QuoteNode::SourceFile(Box::new(SourceFile {
+                        span: Span::new(start, end),
+                        statements,
+                    })));
                 }
                 self.index = saved_index;
                 self.parse_class_statement(false)
@@ -5014,8 +5240,9 @@ impl Parser {
             .span
             .start;
 
-        if self.check(TokenKind::Identifier)
+        if self.starts_identifier()
             && self.peek(1).kind == TokenKind::Punctuation(Punctuation::Arrow)
+            && !self.peek(1).line_break_before
         {
             return self.parse_single_parameter_arrow(start, true);
         }
@@ -5048,6 +5275,9 @@ impl Parser {
             optional: false,
             modifiers: Vec::new(),
         };
+        if self.current().line_break_before {
+            return Err(self.error_current("expected `=>` on the same line as the parameter"));
+        }
         self.expect_punct(Punctuation::Arrow, "expected `=>`")?;
         let body = self.parse_arrow_body(None)?;
         let end = arrow_body_end(&body);
@@ -6963,11 +7193,15 @@ impl Parser {
     }
 
     fn starts_identifier(&self) -> bool {
-        self.current().kind == TokenKind::Identifier
-            || matches!(
-                self.current().kind,
-                TokenKind::Keyword(keyword) if !is_forbidden_binding_keyword(keyword)
-            )
+        self.starts_identifier_at(0)
+    }
+
+    fn starts_identifier_at(&self, offset: usize) -> bool {
+        match self.peek(offset).kind {
+            TokenKind::Identifier => true,
+            TokenKind::Keyword(keyword) => !is_forbidden_binding_keyword(keyword),
+            _ => false,
+        }
     }
 
     fn anonymous_identifier(&self) -> Identifier {
@@ -7173,17 +7407,23 @@ fn quote_spread_placeholder(index: usize, length: usize) -> String {
 
 pub(crate) fn quote_category_for_name(name: &str) -> QuoteCategory {
     match name {
+        "SourceFile" | "SourceFileNode" => QuoteCategory::SourceFile,
         "TypeNode"
         | "TypeReference"
+        | "NamedType"
         | "ArrayType"
+        | "ArrayTypeNode"
         | "TupleType"
+        | "TupleTypeNode"
         | "LiteralType"
         | "TypeQuery"
+        | "TypeofType"
         | "ConditionalType"
         | "MappedType"
         | "TemplateLiteralType"
         | "TypeMatchExpression"
         | "FunctionType"
+        | "ArrowFunctionType"
         | "ObjectType"
         | "IndexedAccessType" => QuoteCategory::TypeNode,
         "ClassDeclaration" => QuoteCategory::ClassDeclaration,
@@ -7198,9 +7438,27 @@ pub(crate) fn quote_category_for_name(name: &str) -> QuoteCategory {
         "ExportDeclaration" => QuoteCategory::ExportDeclaration,
         "Statement" | "StatementNode" => QuoteCategory::Statement,
         "Declaration" | "DeclarationNode" => QuoteCategory::Declaration,
+        "ClassMember"
+        | "MethodDeclaration"
+        | "ClassFieldDeclaration"
+        | "ClassGetterDeclaration"
+        | "ClassSetterDeclaration"
+        | "ClassConstructorDeclaration"
+        | "IndexSignatureDeclaration"
+        | "StaticBlockDeclaration" => QuoteCategory::ClassMember,
+        "InterfaceMember"
+        | "InterfaceFieldDeclaration"
+        | "InterfaceMethodDeclaration"
+        | "InterfaceGetterDeclaration"
+        | "InterfaceSetterDeclaration"
+        | "InterfaceCallSignature"
+        | "InterfaceConstructSignature"
+        | "InterfaceReturnDeclaration" => QuoteCategory::InterfaceMember,
+        "Parameter" => QuoteCategory::Parameter,
         "Pattern" | "PatternNode" => QuoteCategory::Pattern,
         "Identifier" => QuoteCategory::Identifier,
         "Annotation" => QuoteCategory::Annotation,
+        "Literal" => QuoteCategory::Expression,
         "NumberLiteral" | "NumericLiteral" | "BigIntLiteral" | "StringLiteral"
         | "BooleanLiteral" | "NullLiteral" | "UndefinedLiteral" | "TemplateLiteral" => {
             QuoteCategory::Expression
@@ -7385,6 +7643,20 @@ fn pattern_matches_name(kind: &PatternKind, expected: Option<&str>) -> bool {
         name if name.ends_with("Pattern") => false,
         _ => true,
     }
+}
+
+fn class_member_matches_name(kind: &ClassMemberKind, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    expected == "ClassMember" || crate::macros::class_member_kind_name(kind) == expected
+}
+
+fn interface_member_matches_name(kind: &InterfaceMemberKind, expected: Option<&str>) -> bool {
+    let Some(expected) = expected else {
+        return true;
+    };
+    expected == "InterfaceMember" || crate::macros::interface_member_kind_name(kind) == expected
 }
 
 fn is_declaration_statement(kind: &StatementKind) -> bool {

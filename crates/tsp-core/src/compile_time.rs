@@ -16,8 +16,8 @@ const RESULT_SIZE_BUDGET: usize = 1_000;
 enum FunctionKey {
     Local(String),
     Namespace {
-        namespace: String,
-        property: String,
+        path: PathBuf,
+        local: String,
     },
     Module {
         path: PathBuf,
@@ -219,9 +219,15 @@ impl<'a> Context<'a> {
                     format!("namespace function `{name}` is not marked @Evaluation(CompileTime)"),
                 ));
             }
+            let owner = self.function_owner(function).ok_or_else(|| {
+                EvalError::new(
+                    Span::empty(0),
+                    format!("namespace function `{name}` has no project declaration"),
+                )
+            })?;
             return Ok(FunctionKey::Namespace {
-                namespace: namespace.to_owned(),
-                property: property.to_owned(),
+                path: owner.path.clone(),
+                local: function.name.name.clone(),
             });
         }
         let Some(import) = caller.imports.named.get(name) else {
@@ -255,8 +261,14 @@ impl<'a> Context<'a> {
                 format!("imported function `{name}` is not marked @Evaluation(CompileTime)"),
             ));
         }
+        let owner = self.function_owner(function).ok_or_else(|| {
+            EvalError::new(
+                Span::empty(0),
+                format!("imported function `{name}` has no project declaration"),
+            )
+        })?;
         Ok(FunctionKey::Module {
-            path: import.module.path.clone(),
+            path: owner.path.clone(),
             local: name.to_owned(),
             exported: function.name.name.clone(),
         })
@@ -278,35 +290,26 @@ impl<'a> Context<'a> {
                         format!("unknown compile-time function `{name}`"),
                     )
                 }),
-            FunctionKey::Namespace {
-                namespace,
-                property,
-            } => {
-                let import = caller.imports.namespaces.get(namespace).ok_or_else(|| {
-                    EvalError::new(
-                        Span::empty(0),
-                        format!("unknown compile-time namespace `{namespace}`"),
-                    )
-                })?;
-                let module = self.modules.get(&import.module.path).ok_or_else(|| {
+            FunctionKey::Namespace { path, local } => {
+                let module = self.modules.get(path).ok_or_else(|| {
                     EvalError::new(
                         Span::empty(0),
                         format!(
                             "compile-time implementation module `{}` is unavailable",
-                            import.module.path.display()
+                            path.display()
                         ),
                     )
                 })?;
                 module
                     .functions
-                    .get(property.as_str())
+                    .get(local.as_str())
                     .map(|entry| (entry, module))
                     .ok_or_else(|| {
                         EvalError::new(
                             Span::empty(0),
                             format!(
-                                "compile-time function `{property}` is not exported by `{}`",
-                                import.module.path.display()
+                                "compile-time function `{local}` is not exported by `{}`",
+                                path.display()
                             ),
                         )
                     })
@@ -342,10 +345,14 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn function_is_compile_time(&self, function: &FunctionDeclaration) -> bool {
+    fn function_owner(&self, function: &FunctionDeclaration) -> Option<&ModuleState<'a>> {
         self.modules
             .values()
-            .any(|state| state.functions.get(&function.name.name) == Some(function))
+            .find(|state| state.functions.get(&function.name.name) == Some(function))
+    }
+
+    fn function_is_compile_time(&self, function: &FunctionDeclaration) -> bool {
+        self.function_owner(function).is_some()
     }
 
     pub(crate) fn call_named(
@@ -458,12 +465,19 @@ impl EvalError {
     }
 }
 
+type EvaluationCacheEntry = (
+    (FunctionKey, Vec<ConstantValue>, Vec<TypeNode>),
+    ConstantValue,
+);
+
 struct Evaluator<'a, 'b> {
     context: &'b Context<'a>,
     module: &'b ModuleState<'a>,
     frames: Vec<Frame>,
     active: Vec<(FunctionKey, String)>,
-    cache: Vec<((FunctionKey, Vec<ConstantValue>), ConstantValue)>,
+    active_constants: Vec<(PathBuf, String)>,
+    cache: Vec<EvaluationCacheEntry>,
+    constant_cache: Vec<((PathBuf, String), ConstantValue)>,
     budget: Budget,
 }
 
@@ -474,7 +488,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             module: caller,
             frames: Vec::new(),
             active: Vec::new(),
+            active_constants: Vec::new(),
             cache: Vec::new(),
+            constant_cache: Vec::new(),
             budget: Budget {
                 instructions: 0,
                 values: 0,
@@ -513,23 +529,35 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 },
             }
         }
-        let cache_key = (key.clone(), values.clone());
+        let cache_key = (key.clone(), values.clone(), type_arguments.to_vec());
         let cached = self
             .cache
             .iter()
-            .find(|((cached_key, cached_arguments), _)| {
-                *cached_key == key && cached_arguments == &values
-            })
+            .find(
+                |((cached_key, cached_arguments, cached_type_arguments), _)| {
+                    *cached_key == key
+                        && cached_arguments == &values
+                        && cached_type_arguments == type_arguments
+                },
+            )
             .map(|(_, value)| value.clone());
         if let Some(value) = cached {
             self.charge_result(&value)?;
             return Ok(value);
         }
-        let call_stack_key = values
-            .iter()
-            .map(value_fingerprint)
-            .collect::<Vec<_>>()
-            .join(",");
+        let call_stack_key = format!(
+            "{}|{}",
+            values
+                .iter()
+                .map(value_fingerprint)
+                .collect::<Vec<_>>()
+                .join(","),
+            type_arguments
+                .iter()
+                .map(|argument| format!("{argument:?}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
         if self
             .active
             .iter()
@@ -552,11 +580,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 "compile-time evaluation recursion budget exceeded",
             ));
         }
-        let frame = self.bind_parameters(entry, &values, type_arguments)?;
         self.active.push((key.clone(), call_stack_key));
-        self.frames.push(frame);
-        let result = self.execute_block(&entry.body);
-        self.frames.pop();
+        let result = (|| {
+            let frame = self.bind_parameters(entry, &values, type_arguments)?;
+            self.frames.push(frame);
+            let result = self.execute_block(&entry.body);
+            self.frames.pop();
+            result
+        })();
         self.active.pop();
         let value = match result? {
             Completion::Return(value) => value,
@@ -582,20 +613,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         type_arguments: &[TypeNode],
     ) -> Result<Frame, EvalError> {
         let mut frame = Frame::default();
-        for (index, parameter) in entry.parameters.iter().enumerate() {
-            let value = if parameter.is_rest {
-                ConstantValue::Array(values.get(index..).unwrap_or_default().to_vec().into())
-            } else if let Some(value) = values.get(index) {
-                value.clone()
-            } else if let Some(default_value) = &parameter.default_value {
-                let default_value = default_value.clone();
-                self.evaluate_expression(&default_value)?
-            } else {
-                ConstantValue::Undefined
-            };
-            let mut evaluator = Some(&mut *self);
-            bind_pattern(&parameter.pattern, value, &mut frame.values, &mut evaluator)?;
-        }
         for (index, parameter) in entry.type_parameters.iter().enumerate() {
             let value = type_arguments
                 .get(index)
@@ -604,6 +621,31 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             frame
                 .values
                 .insert(parameter.name.name.clone(), ConstantValue::String(value));
+        }
+        for (index, parameter) in entry.parameters.iter().enumerate() {
+            self.frames.push(Frame {
+                values: frame.values.clone(),
+            });
+            let value = if parameter.is_rest {
+                ConstantValue::Array(values.get(index..).unwrap_or_default().to_vec().into())
+            } else if let Some(value) = values.get(index) {
+                value.clone()
+            } else if let Some(default_value) = &parameter.default_value {
+                let default_value = default_value.clone();
+                match self.evaluate_expression(&default_value) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        self.frames.pop();
+                        return Err(error);
+                    }
+                }
+            } else {
+                ConstantValue::Undefined
+            };
+            let mut evaluator = Some(&mut *self);
+            let result = bind_pattern(&parameter.pattern, value, &mut frame.values, &mut evaluator);
+            self.frames.pop();
+            result?;
         }
         Ok(frame)
     }
@@ -1000,11 +1042,38 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 operator,
                 value,
             } => {
+                let current = if *operator == AssignmentOperator::Assign {
+                    None
+                } else {
+                    Some(self.evaluate_expression(target)?)
+                };
+                if let Some(current) = &current {
+                    let short_circuit = match operator {
+                        AssignmentOperator::LogicalAndAssign => {
+                            !crate::annotations::constant_is_truthy(current)
+                        }
+                        AssignmentOperator::LogicalOrAssign => {
+                            crate::annotations::constant_is_truthy(current)
+                        }
+                        AssignmentOperator::NullishAssign => {
+                            !matches!(current, ConstantValue::Null | ConstantValue::Undefined)
+                        }
+                        _ => false,
+                    };
+                    if short_circuit {
+                        return Ok(current.clone());
+                    }
+                }
                 let value = self.evaluate_expression(value)?;
                 let value = if *operator == AssignmentOperator::Assign {
                     value
                 } else {
-                    let current = self.evaluate_expression(target)?;
+                    let Some(current) = current else {
+                        return Err(EvalError::new(
+                            expression.span,
+                            "compile-time compound assignment is missing its current value",
+                        ));
+                    };
                     apply_binary(
                         assignment_binary_operator(*operator),
                         current,
@@ -1039,8 +1108,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 Ok(if *prefix { value } else { current })
             }
             ExpressionKind::Call {
-                callee, arguments, ..
-            } => self.evaluate_call(callee, arguments, expression.span),
+                callee,
+                type_arguments,
+                arguments,
+                ..
+            } => self.evaluate_call(callee, type_arguments, arguments, expression.span),
             ExpressionKind::Index {
                 object,
                 index,
@@ -1086,6 +1158,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     fn evaluate_call(
         &mut self,
         callee: &Expression,
+        type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         span: Span,
     ) -> Result<ConstantValue, EvalError> {
@@ -1117,14 +1190,22 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         let previous_module = self.module;
         let (entry, module) = self.context.function_entry(previous_module, &key)?;
         self.module = module;
-        let result = self.call_entry(key, entry, arguments, &[], span);
+        let result = self.call_entry(key, entry, arguments, type_arguments, span);
         self.module = previous_module;
         result
     }
 
-    fn lookup(&self, name: &str, span: Span) -> Result<ConstantValue, EvalError> {
-        self.lookup_optional(name)
-            .ok_or_else(|| EvalError::new(span, format!("unknown compile-time binding `{name}`")))
+    fn lookup(&mut self, name: &str, span: Span) -> Result<ConstantValue, EvalError> {
+        if let Some(value) = self.lookup_optional(name) {
+            return Ok(value);
+        }
+        if let Some(value) = self.lookup_module_constant(name)? {
+            return Ok(value);
+        }
+        Err(EvalError::new(
+            span,
+            format!("unknown compile-time binding `{name}`"),
+        ))
     }
 
     fn lookup_optional(&self, name: &str) -> Option<ConstantValue> {
@@ -1132,6 +1213,36 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             .iter()
             .rev()
             .find_map(|frame| frame.values.get(name).cloned())
+    }
+
+    fn lookup_module_constant(&mut self, name: &str) -> Result<Option<ConstantValue>, EvalError> {
+        let Some(initializer) = self.module.constants.get(name).copied() else {
+            return Ok(None);
+        };
+        let key = (self.module.path.clone(), name.to_owned());
+        if let Some(value) = self
+            .constant_cache
+            .iter()
+            .find(|(cached_key, _)| cached_key == &key)
+            .map(|(_, value)| value.clone())
+        {
+            return Ok(Some(value));
+        }
+        if self.active_constants.contains(&key) {
+            return Err(EvalError::new(
+                initializer.span,
+                format!("compile-time constant cycle through `{name}`"),
+            ));
+        }
+        self.active_constants.push(key.clone());
+        let frames = std::mem::take(&mut self.frames);
+        let result = self.evaluate_expression(initializer);
+        self.frames = frames;
+        self.active_constants.pop();
+        let value = result?;
+        self.charge_value(&value, initializer.span)?;
+        self.constant_cache.push((key, value.clone()));
+        Ok(Some(value))
     }
 
     fn assign_expression(
@@ -1175,8 +1286,24 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         span: Span,
     ) -> Result<ConstantValue, EvalError> {
         let left_value = self.evaluate_expression(left)?;
+        let left_truthy = crate::annotations::constant_is_truthy(&left_value);
+        match operator {
+            BinaryOperator::LogicalAnd if !left_truthy => return Ok(left_value),
+            BinaryOperator::LogicalOr if left_truthy => return Ok(left_value),
+            BinaryOperator::NullishCoalescing
+                if !matches!(left_value, ConstantValue::Null | ConstantValue::Undefined) =>
+            {
+                return Ok(left_value);
+            }
+            _ => {}
+        }
         let right_value = self.evaluate_expression(right)?;
-        apply_binary(operator, left_value, right_value, span)
+        match operator {
+            BinaryOperator::LogicalAnd
+            | BinaryOperator::LogicalOr
+            | BinaryOperator::NullishCoalescing => Ok(right_value),
+            _ => apply_binary(operator, left_value, right_value, span),
+        }
     }
 
     fn evaluate_template(
@@ -1606,7 +1733,7 @@ fn value_fingerprint(value: &ConstantValue) -> String {
 fn function_key_name(key: &FunctionKey) -> &str {
     match key {
         FunctionKey::Local(name) => name,
-        FunctionKey::Namespace { property, .. } => property,
+        FunctionKey::Namespace { local, .. } => local,
         FunctionKey::Module { local, .. } => local,
     }
 }

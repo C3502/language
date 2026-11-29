@@ -9701,7 +9701,7 @@ customAnnotated()
             "import { TypeNode } from \"std/ast\"\n",
             "import type { useMacroContext } from \"std/ast\"\n",
             "import { TypeChekcer } from \"std/ast\"\n",
-            "import { ArchExpression } from \"std/ast\"\n",
+            "import { MatchExpressio } from \"std/ast\"\n",
             "import { type setTimeout } from \"std/async\"\n",
             "const marker = 1\n",
         );
@@ -9714,7 +9714,7 @@ customAnnotated()
             ("std-value-only-type-import", "useMacroContext"),
             ("std-value-only-type-import", "setTimeout"),
             ("unknown-std-export", "TypeChekcer"),
-            ("unknown-std-export", "ArchExpression"),
+            ("unknown-std-export", "MatchExpressio"),
         ]
         .into_iter()
         .map(|(code, needle)| {
@@ -9744,7 +9744,7 @@ customAnnotated()
             .pointer("/result")
             .and_then(Value::as_array)
             .expect("code actions");
-        assert_eq!(actions.len(), 4, "{actions:?}");
+        assert_eq!(actions.len(), 5, "{actions:?}");
 
         assert_eq!(
             actions[0].get("title"),
@@ -9821,6 +9821,22 @@ customAnnotated()
             Some(&range_for(source, "TypeChekcer", 0))
         );
         assert_eq!(replace_range.get("newText"), Some(&json!("TypeChecker")));
+
+        assert_eq!(
+            actions[4].get("title"),
+            Some(&json!("Import `MatchExpression` from `std/ast`"))
+        );
+        let match_range = actions[4]
+            .pointer("/edit/changes")
+            .and_then(|changes| changes.get(uri))
+            .and_then(Value::as_array)
+            .and_then(|edits| edits.first())
+            .expect("replace misspelled import edit");
+        assert_eq!(
+            match_range.get("range"),
+            Some(&range_for(source, "MatchExpressio", 0))
+        );
+        assert_eq!(match_range.get("newText"), Some(&json!("MatchExpression")));
     }
 
     #[test]

@@ -271,7 +271,7 @@ macro Generate(_target: ClassDeclaration): ClassDeclaration {
   const aliasNode: TypeAliasDeclaration = parseAst("type ParsedAlias = Number", "TypeAliasDeclaration")
   const namespaceNode: NamespaceDeclaration = parseAst("namespace ParsedNamespace {}", "NamespaceDeclaration")
   const annotationNode: AnnotationDeclaration = parseAst("annotation ParsedAnnotation { constructor() {} }", "AnnotationDeclaration")
-  const macroNode: MacroDeclaration = parseAst("macro ParsedMacro(): void {}", "MacroDeclaration")
+  const macroNode: MacroDeclaration = parseAst("macro ParsedMacro(_target: ClassDeclaration): void {}", "MacroDeclaration")
   const methodNode: MethodDeclaration = parseAst("parsed(): void {}", "MethodDeclaration")
   const fieldNode: ClassFieldDeclaration = parseAst("value: Number", "ClassFieldDeclaration")
   const numberNode: NumberLiteral = parseAst("42", "NumberLiteral")
@@ -339,6 +339,33 @@ class Original {}
     assert!(diagnostics.iter().any(|diagnostic| diagnostic
         .message
         .contains("expected `Literal` AST category")));
+}
+
+#[test]
+fn rejects_semantically_invalid_ast_from_parse_ast() {
+    let diagnostics = expand(
+        r#"
+import type { ClassDeclaration, EnumDeclaration } from "std/ast"
+import { parseAst } from "std/ast"
+
+macro Generate(_target: ClassDeclaration): ClassDeclaration {
+  const parsed: EnumDeclaration = parseAst("enum Duplicate { Value, Value }", "EnumDeclaration")
+  return quote { class Replacement {} }
+}
+
+@Generate
+class Original {}
+"#,
+    )
+    .expect_err("parseAst must not return an AST that fails validation");
+
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("duplicate-member")
+                && diagnostic.message.contains("duplicate enum member `Value`")
+        }),
+        "expected a duplicate-member diagnostic, got {diagnostics:?}"
+    );
 }
 
 #[test]
