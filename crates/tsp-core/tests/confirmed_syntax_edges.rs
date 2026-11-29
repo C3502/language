@@ -164,6 +164,9 @@ const literal = import("./models")
 const singleQuoted = import('./models')
 const template = import(`./models`)
 const parenthesized = import(("./models"))
+const path = "./models"
+const constant = import(path)
+const concatenated = import("./" + "models")
 "#,
     );
 
@@ -195,6 +198,11 @@ const parenthesized = import(("./models"))
         "const value = import(`./${name}`)",
         "const value = import(getPath())",
         r#"const value = import(condition ? "./a" : "./b")"#,
+        r#"const path = "./models"
+let runtimePath = path
+const value = import(runtimePath)"#,
+        r#"const path = "./models"
+function load(path: String) { return import(path) }"#,
     ] {
         assert_parse_error_contains(
             source,

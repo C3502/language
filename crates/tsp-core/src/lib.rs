@@ -14,6 +14,7 @@ pub mod parser;
 pub mod project;
 pub mod resolve;
 pub mod span;
+mod static_module_path;
 pub mod stdlib;
 pub mod stdlib_sources;
 pub mod target;

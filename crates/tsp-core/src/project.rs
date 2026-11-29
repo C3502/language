@@ -1,6 +1,7 @@
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
+use crate::static_module_path::StaticModulePathResolver;
 use crate::target::{CompilationTarget, FilteredSource};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1413,6 +1414,7 @@ pub fn build_module_graph_with_target(
         public_namespace_imports: HashMap::new(),
         dependencies: HashMap::new(),
         source_cache: HashMap::new(),
+        static_paths: StaticModulePathResolver::default(),
     };
     for module in &modules {
         resolver.check_imports(module);
@@ -2876,6 +2878,7 @@ struct ModuleResolver<'a> {
     public_namespace_imports: HashMap<PathBuf, Vec<ModuleNamespaceImport>>,
     dependencies: HashMap<PathBuf, ModuleDependencies>,
     source_cache: HashMap<(PathBuf, String, Span), ModuleDependencyTarget>,
+    static_paths: StaticModulePathResolver,
 }
 
 impl ModuleResolver<'_> {
@@ -3067,6 +3070,7 @@ impl ModuleResolver<'_> {
     }
 
     fn check_module_expressions(&mut self, module: &ProjectModule) {
+        self.static_paths.clear();
         let bindings = self
             .namespace_imports
             .get(&module.path)
@@ -3232,9 +3236,11 @@ impl ModuleResolver<'_> {
         statements: &[Statement],
         bindings: &HashMap<String, NamespaceImportBinding>,
     ) {
+        self.static_paths.push_scope(statements);
         for statement in statements {
             self.visit_statement(module, statement, bindings);
         }
+        self.static_paths.pop_scope();
     }
 
     fn visit_statement(
@@ -3261,11 +3267,14 @@ impl ModuleResolver<'_> {
             StatementKind::Function(function) => {
                 self.visit_annotations(module, &function.annotations, bindings);
                 self.visit_type_parameters(module, &function.type_parameters, bindings);
+                self.static_paths
+                    .push_shadow_scope(parameter_names(&function.parameters));
                 self.visit_parameters(module, &function.parameters, bindings);
                 if let Some(return_type) = &function.return_type {
                     self.visit_type_node(module, return_type, bindings);
                 }
                 self.visit_block(module, &function.body, bindings);
+                self.static_paths.pop_scope();
             }
             StatementKind::Class(class) => {
                 self.visit_annotations(module, &class.annotations, bindings);
@@ -3620,14 +3629,19 @@ impl ModuleResolver<'_> {
             ClassMemberKind::Method(method) => {
                 self.visit_member_name(module, &method.name, bindings);
                 self.visit_type_parameters(module, &method.type_parameters, bindings);
+                self.static_paths
+                    .push_shadow_scope(parameter_names(&method.parameters));
                 self.visit_parameters(module, &method.parameters, bindings);
                 if let Some(return_type) = &method.return_type {
                     self.visit_type_node(module, return_type, bindings);
                 }
                 self.visit_block(module, &method.body, bindings);
+                self.static_paths.pop_scope();
             }
             ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
                 self.visit_member_name(module, &accessor.name, bindings);
+                self.static_paths
+                    .push_shadow_scope(parameter_names(&accessor.parameters));
                 self.visit_parameters(module, &accessor.parameters, bindings);
                 if let Some(return_type) = &accessor.return_type {
                     self.visit_type_node(module, return_type, bindings);
@@ -3635,11 +3649,15 @@ impl ModuleResolver<'_> {
                 if let Some(body) = &accessor.body {
                     self.visit_block(module, body, bindings);
                 }
+                self.static_paths.pop_scope();
             }
             ClassMemberKind::Constructor(constructor) => {
                 self.visit_type_parameters(module, &constructor.type_parameters, bindings);
+                self.static_paths
+                    .push_shadow_scope(parameter_names(&constructor.parameters));
                 self.visit_parameters(module, &constructor.parameters, bindings);
                 self.visit_block(module, &constructor.body, bindings);
+                self.static_paths.pop_scope();
             }
             ClassMemberKind::IndexSignature(signature) => {
                 self.visit_type_node(module, &signature.parameter_type, bindings);
@@ -4169,11 +4187,14 @@ impl ModuleResolver<'_> {
             }
             ExpressionKind::Function(function) => {
                 self.visit_type_parameters(module, &function.type_parameters, bindings);
+                self.static_paths
+                    .push_shadow_scope(parameter_names(&function.parameters));
                 self.visit_parameters(module, &function.parameters, bindings);
                 if let Some(return_type) = &function.return_type {
                     self.visit_type_node(module, return_type, bindings);
                 }
                 self.visit_block(module, &function.body, bindings);
+                self.static_paths.pop_scope();
             }
             ExpressionKind::Class(class) => {
                 self.visit_type_parameters(module, &class.type_parameters, bindings);
@@ -4195,9 +4216,9 @@ impl ModuleResolver<'_> {
                 }
             }
             ExpressionKind::Import(import) => {
-                if let ExpressionKind::StringLiteral(specifier) = &import.argument.kind {
-                    let target = self.resolve_dependency(module, &specifier.value, import.span);
-                    self.record_dynamic_dependency(module, &specifier.value, import.span, target);
+                if let Some(specifier) = self.static_paths.resolve(&import.argument) {
+                    let target = self.resolve_dependency(module, &specifier, import.span);
+                    self.record_dynamic_dependency(module, &specifier, import.span, target);
                 } else {
                     self.diagnostics.push(ProjectDiagnostic {
                         path: module.path.clone(),
@@ -4221,6 +4242,8 @@ impl ModuleResolver<'_> {
                 self.visit_expression(module, &match_expression.subject, bindings, false);
                 for arm in &match_expression.arms {
                     self.visit_pattern(module, &arm.pattern, bindings);
+                    self.static_paths
+                        .push_shadow_scope(pattern_names(&arm.pattern));
                     if let Some(guard) = &arm.guard {
                         self.visit_expression(module, guard, bindings, false);
                     }
@@ -4232,6 +4255,7 @@ impl ModuleResolver<'_> {
                             self.visit_block(module, block, bindings);
                         }
                     }
+                    self.static_paths.pop_scope();
                 }
             }
             ExpressionKind::Template(template) => {
@@ -4322,6 +4346,8 @@ impl ModuleResolver<'_> {
         bindings: &HashMap<String, NamespaceImportBinding>,
     ) {
         self.visit_type_parameters(module, &arrow.type_parameters, bindings);
+        self.static_paths
+            .push_shadow_scope(parameter_names(&arrow.parameters));
         self.visit_parameters(module, &arrow.parameters, bindings);
         if let Some(return_type) = &arrow.return_type {
             self.visit_type_node(module, return_type, bindings);
@@ -4332,6 +4358,7 @@ impl ModuleResolver<'_> {
                 self.visit_expression(module, expression, bindings, false);
             }
         }
+        self.static_paths.pop_scope();
     }
 
     fn resolve_source(
@@ -4977,6 +5004,53 @@ fn binding_names(pattern: &BindingPattern) -> Vec<(String, Span)> {
                 ArrayBindingElement::Hole(_) => Vec::new(),
             })
             .collect(),
+    }
+}
+
+fn parameter_names(parameters: &[Parameter]) -> Vec<String> {
+    parameters
+        .iter()
+        .flat_map(|parameter| binding_names(&parameter.pattern))
+        .map(|(name, _)| name)
+        .collect()
+}
+
+fn pattern_names(pattern: &Pattern) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_pattern_names(pattern, &mut names);
+    names
+}
+
+fn collect_pattern_names(pattern: &Pattern, names: &mut Vec<String>) {
+    match &pattern.kind {
+        PatternKind::Binding(identifier)
+        | PatternKind::Type {
+            binding: Some(identifier),
+            ..
+        } => names.push(identifier.name.clone()),
+        PatternKind::Or(alternatives) => {
+            if let Some(alternative) = alternatives.first() {
+                collect_pattern_names(alternative, names);
+            }
+        }
+        PatternKind::Array(array) => {
+            for element in &array.elements {
+                collect_pattern_names(element, names);
+            }
+        }
+        PatternKind::Enum { payload, .. } => {
+            if let Some(payload) = payload {
+                for element in payload {
+                    collect_pattern_names(element, names);
+                }
+            }
+        }
+        PatternKind::Rest(inner) => collect_pattern_names(inner, names),
+        PatternKind::Wildcard
+        | PatternKind::Hole
+        | PatternKind::Literal(_)
+        | PatternKind::SpecialConstant(_)
+        | PatternKind::Type { binding: None, .. } => {}
     }
 }
 

@@ -3,6 +3,7 @@ use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::resolve::type_key;
 use crate::span::Span;
+use crate::static_module_path::StaticModulePathResolver;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn validate(source_file: &SourceFile) -> Vec<Diagnostic> {
@@ -2698,6 +2699,7 @@ struct Validator {
     semantics: AnnotationSemantics,
     match_subject_scopes: Vec<HashMap<String, Option<MatchSubjectDomain>>>,
     match_enums: HashMap<String, MatchEnumDomain>,
+    static_paths: StaticModulePathResolver,
 }
 
 impl Validator {
@@ -2790,6 +2792,14 @@ impl Validator {
     fn binding_pattern_names(pattern: &BindingPattern) -> Vec<String> {
         let mut names = Vec::new();
         binding_pattern_names(pattern, &mut names);
+        names
+    }
+
+    fn parameter_binding_names(parameters: &[Parameter]) -> Vec<String> {
+        let mut names = Vec::new();
+        for parameter in parameters {
+            binding_pattern_names(&parameter.pattern, &mut names);
+        }
         names
     }
 
@@ -2999,6 +3009,7 @@ impl Validator {
         context: YieldContext,
         in_trailing_closure: bool,
     ) {
+        self.static_paths.push_scope(statements);
         for statement in statements {
             let declaration = match &statement.kind {
                 StatementKind::Export(export) => match &export.kind {
@@ -3025,6 +3036,7 @@ impl Validator {
         for statement in statements {
             self.statement(statement, context, in_trailing_closure);
         }
+        self.static_paths.pop_scope();
     }
 
     fn statement(
@@ -3325,6 +3337,8 @@ impl Validator {
     ) {
         self.push_match_subject_scope();
         self.type_parameters(&function.type_parameters);
+        self.static_paths
+            .push_shadow_scope(Self::parameter_binding_names(&function.parameters));
         self.parameters(&function.parameters, outer_context, in_trailing_closure);
         if let Some(return_type) = &function.return_type {
             self.type_node(return_type);
@@ -3338,6 +3352,7 @@ impl Validator {
             },
             false,
         );
+        self.static_paths.pop_scope();
         self.pop_match_subject_scope();
     }
 
@@ -3349,6 +3364,8 @@ impl Validator {
     ) {
         self.push_match_subject_scope();
         self.type_parameters(&function.type_parameters);
+        self.static_paths
+            .push_shadow_scope(Self::parameter_binding_names(&function.parameters));
         self.parameters(&function.parameters, outer_context, in_trailing_closure);
         if let Some(return_type) = &function.return_type {
             self.type_node(return_type);
@@ -3362,6 +3379,7 @@ impl Validator {
             },
             false,
         );
+        self.static_paths.pop_scope();
         self.pop_match_subject_scope();
     }
 
@@ -3382,6 +3400,8 @@ impl Validator {
             }
         }
         let body_in_trailing_closure = in_trailing_closure && !arrow.is_async;
+        self.static_paths
+            .push_shadow_scope(Self::parameter_binding_names(&arrow.parameters));
         self.parameters(&arrow.parameters, outer_context, body_in_trailing_closure);
         if let Some(return_type) = &arrow.return_type {
             self.type_node(return_type);
@@ -3398,6 +3418,7 @@ impl Validator {
                 self.block(block, YieldContext::default(), body_in_trailing_closure);
             }
         }
+        self.static_paths.pop_scope();
         self.pop_match_subject_scope();
     }
 
@@ -3550,6 +3571,8 @@ impl Validator {
                         }
                     }
                     self.type_parameters(&method.type_parameters);
+                    self.static_paths
+                        .push_shadow_scope(Self::parameter_binding_names(&method.parameters));
                     self.parameters(&method.parameters, context, in_trailing_closure);
                     if let Some(return_type) = &method.return_type {
                         self.type_node(return_type);
@@ -3563,6 +3586,7 @@ impl Validator {
                         },
                         false,
                     );
+                    self.static_paths.pop_scope();
                     self.pop_match_subject_scope();
                 }
                 ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
@@ -3617,6 +3641,8 @@ impl Validator {
                             self.error(member.span, "a setter cannot declare a return type");
                         }
                     }
+                    self.static_paths
+                        .push_shadow_scope(Self::parameter_binding_names(&accessor.parameters));
                     self.parameters(&accessor.parameters, context, in_trailing_closure);
                     if let Some(return_type) = &accessor.return_type {
                         self.type_node(return_type);
@@ -3624,6 +3650,7 @@ impl Validator {
                     if let Some(body) = &accessor.body {
                         self.statements(&body.statements, YieldContext::default(), false);
                     }
+                    self.static_paths.pop_scope();
                     self.pop_match_subject_scope();
                 }
                 ClassMemberKind::Constructor(constructor) => {
@@ -3632,8 +3659,11 @@ impl Validator {
                         self.error(member.span, "a constructor cannot be readonly");
                     }
                     self.type_parameters(&constructor.type_parameters);
+                    self.static_paths
+                        .push_shadow_scope(Self::parameter_binding_names(&constructor.parameters));
                     self.parameters(&constructor.parameters, context, in_trailing_closure);
                     self.statements(&constructor.body.statements, YieldContext::default(), false);
+                    self.static_paths.pop_scope();
                     self.pop_match_subject_scope();
                 }
                 ClassMemberKind::IndexSignature(signature) => {
@@ -4317,7 +4347,7 @@ impl Validator {
                 );
             }
             ExpressionKind::Import(import) => {
-                if !is_compile_time_module_path(&import.argument) {
+                if self.static_paths.resolve(&import.argument).is_none() {
                     self.error(
                         import.argument.span,
                         "dynamic import requires a compile-time determinable module path",
@@ -4347,9 +4377,14 @@ impl Validator {
                     self.push_match_subject_scope();
                     let mut bindings = Vec::new();
                     pattern_bindings(&arm.pattern, &mut bindings);
+                    let shadow_names = bindings
+                        .iter()
+                        .map(|binding| binding.name.clone())
+                        .collect::<Vec<_>>();
                     for binding in bindings {
                         self.declare_match_name(binding.name.clone(), None);
                     }
+                    self.static_paths.push_shadow_scope(shadow_names);
                     if let Some(guard) = &arm.guard {
                         self.expression(guard, arm_context, in_trailing_closure);
                     }
@@ -4361,6 +4396,7 @@ impl Validator {
                             self.block(block, arm_context, in_trailing_closure);
                         }
                     }
+                    self.static_paths.pop_scope();
                     self.pop_match_subject_scope();
                 }
             }
@@ -4833,15 +4869,6 @@ fn first_anonymous_callable_signature(type_node: &TypeNode) -> Option<Span> {
             first_anonymous_callable_signature(type_node)
         }
         _ => None,
-    }
-}
-
-fn is_compile_time_module_path(expression: &Expression) -> bool {
-    match &expression.kind {
-        ExpressionKind::StringLiteral(_) => true,
-        ExpressionKind::Template(template) => template.expressions.is_empty(),
-        ExpressionKind::Parenthesized(inner) => is_compile_time_module_path(inner),
-        _ => false,
     }
 }
 

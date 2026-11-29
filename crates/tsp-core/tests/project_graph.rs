@@ -123,6 +123,61 @@ const standard = import("std/array")
 }
 
 #[test]
+fn resolves_compile_time_static_dynamic_import_paths() {
+    let graph = build(&[
+        (
+            "src/main.tsp",
+            r#"
+const modulePath = "./dep"
+const joined = "./de" + "p"
+const parenthesized = import((("./dep")))
+const template = import(`./dep`)
+const constant = import(modulePath)
+const concatenated = import("./de" + "p")
+const throughConstant = import(joined)
+const missingPath = "./missing"
+const missing = import(missingPath)
+let runtimePath = "./dep"
+const fromRuntime = import(runtimePath)
+function local(runtimePath: String) {
+  return import(runtimePath)
+}
+"#,
+        ),
+        ("src/dep.tsp", "export const value = 1"),
+    ]);
+
+    let main = module(&graph, "src/main.tsp");
+    assert_eq!(
+        dependency_specifiers(&main.dynamic_dependencies),
+        ["./dep", "./dep", "./dep", "./dep", "./dep", "./missing",],
+        "{:?}",
+        graph.diagnostics()
+    );
+    assert!(main.dynamic_dependencies[..5]
+        .iter()
+        .all(|dependency| dependency.target
+            == ModuleDependencyTarget::Project(PathBuf::from("src/dep.tsp"))));
+    assert_eq!(
+        main.dynamic_dependencies[5].target,
+        ModuleDependencyTarget::Unresolved
+    );
+
+    let path_errors = graph
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| {
+            diagnostic.diagnostic.code.as_deref() == Some("unsupported-dynamic-import-path")
+        })
+        .count();
+    assert_eq!(path_errors, 2, "{:?}", graph.diagnostics());
+    assert!(graph
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| { diagnostic.diagnostic.code.as_deref() == Some("module-not-found") }));
+}
+
+#[test]
 fn exposes_namespace_import_targets() {
     let graph = build(&[
         (
