@@ -4996,6 +4996,8 @@ impl Resolver {
 
     fn check_using_resource(&mut self, declaration: &UsingDeclarator, is_await: bool) {
         let initializer_type = self.static_type_for_expression(&declaration.initializer);
+        let initializer_is_unknown = initializer_type
+            .is_some_and(|type_id| matches!(self.types.get(type_id), Some(StaticType::Unknown)));
         let (support, type_name) = match initializer_type {
             Some(type_id) => (
                 self.dispose_support_for_static_type(type_id, &mut HashSet::new()),
@@ -5003,7 +5005,8 @@ impl Resolver {
             ),
             None => (DisposeSupport::Unknown, None),
         };
-        let (support, type_name) = if support == DisposeSupport::Unknown {
+        let (support, type_name) = if support == DisposeSupport::Unknown && !initializer_is_unknown
+        {
             match &declaration.type_node {
                 Some(type_node) => {
                     let support = self.dispose_support_for_type_node(type_node);
@@ -5017,12 +5020,13 @@ impl Resolver {
         } else {
             (support, type_name)
         };
-        let invalid = match support {
-            DisposeSupport::Sync => false,
-            DisposeSupport::Async | DisposeSupport::Mixed => !is_await,
-            DisposeSupport::Invalid => true,
-            DisposeSupport::Unknown => false,
-        };
+        let invalid = initializer_is_unknown
+            || match support {
+                DisposeSupport::Sync => false,
+                DisposeSupport::Async | DisposeSupport::Mixed => !is_await,
+                DisposeSupport::Invalid => true,
+                DisposeSupport::Unknown => false,
+            };
         if !invalid {
             return;
         }
@@ -9580,40 +9584,11 @@ impl Resolver {
             StaticType::GenericInterface { name, arguments } => {
                 self.evaluate_named_indexed_access(&name, &arguments, &index, true, span)
             }
-            StaticType::String | StaticType::Literal(StaticLiteral::String(_)) => match index {
-                StaticType::Number => Some(self.intern_type(StaticType::String)),
-                StaticType::Literal(StaticLiteral::Number(value)) => {
-                    match literal_number_index(&value) {
-                        Some(index) if index >= 0 => Some(self.intern_type(StaticType::String)),
-                        Some(index) => {
-                            self.report_indexed_access_error(
-                                    span,
-                                    "indexed-access-invalid-index",
-                                    format!(
-                                        "string indexed access requires a non-negative integer literal, but received `{index}`"
-                                    ),
-                                );
-                            None
-                        }
-                        None => {
-                            self.report_indexed_access_error(
-                                span,
-                                "indexed-access-invalid-index",
-                                "string indexed access requires a finite integer literal index",
-                            );
-                            None
-                        }
-                    }
-                }
-                _ => {
-                    self.report_indexed_access_error(
-                        span,
-                        "indexed-access-invalid-index",
-                        "string indexed access only supports a Number index",
-                    );
-                    None
-                }
-            },
+            StaticType::String => self.evaluate_string_indexed_access(None, &index, span),
+            StaticType::Literal(StaticLiteral::String(text)) => {
+                let length = text.encode_utf16().count();
+                self.evaluate_string_indexed_access(Some(length), &index, span)
+            }
             StaticType::Unknown => Some(self.intern_type(StaticType::Unknown)),
             StaticType::Never => Some(self.intern_type(StaticType::Never)),
             _ => {
@@ -9665,6 +9640,58 @@ impl Resolver {
                     span,
                     "indexed-access-invalid-index",
                     "tuple indexed access only supports a Number or integer literal index",
+                );
+                None
+            }
+        }
+    }
+
+    fn evaluate_string_indexed_access(
+        &mut self,
+        length: Option<usize>,
+        index: &StaticType,
+        span: Span,
+    ) -> Option<usize> {
+        match index {
+            StaticType::Number => Some(self.intern_type(StaticType::String)),
+            StaticType::Literal(StaticLiteral::Number(value)) => {
+                let Some(index) = literal_number_index(value) else {
+                    self.report_indexed_access_error(
+                        span,
+                        "indexed-access-invalid-index",
+                        "string indexed access requires a finite integer literal index",
+                    );
+                    return None;
+                };
+                if index < 0 {
+                    self.report_indexed_access_error(
+                        span,
+                        "indexed-access-invalid-index",
+                        format!(
+                            "string indexed access requires a non-negative integer literal, but received `{index}`"
+                        ),
+                    );
+                    return None;
+                }
+                if let Some(length) = length {
+                    if index >= length as i128 {
+                        self.report_indexed_access_error(
+                            span,
+                            "indexed-access-out-of-bounds",
+                            format!(
+                                "string index {index} is out of bounds; the string has {length} UTF-16 code unit(s)"
+                            ),
+                        );
+                        return None;
+                    }
+                }
+                Some(self.intern_type(StaticType::String))
+            }
+            _ => {
+                self.report_indexed_access_error(
+                    span,
+                    "indexed-access-invalid-index",
+                    "string indexed access only supports a Number index",
                 );
                 None
             }
@@ -22453,6 +22480,14 @@ impl Resolver {
         self.push_scope();
         self.resolve_type_parameters(&type_alias.type_parameters);
         self.resolve_type_node(&type_alias.type_node);
+        if type_alias.type_parameters.is_empty()
+            && matches!(
+                type_alias.type_node.kind,
+                TypeNodeKind::IndexedAccess { .. }
+            )
+        {
+            let _ = self.static_type_for_annotation(&type_alias.type_node);
+        }
         self.pop_scope();
     }
 

@@ -257,6 +257,44 @@ const invalid: BoxValue = true
 }
 
 #[test]
+fn checks_string_literal_indexed_access_bounds_by_utf16_code_unit() {
+    resolve_ok(
+        r#"
+type ThirdCharacter = "abc"[2]
+type AnyCharacter = "abc"[Number]
+type RuntimeLength = String[3]
+type RuntimeAnyCharacter = String[Number]
+type EmojiFirstUnit = "😀"[0]
+type EmojiSecondUnit = "😀"[1]
+
+const third: ThirdCharacter = "any string"
+const any: AnyCharacter = "any string"
+const runtime: RuntimeLength = "any string"
+const runtimeAny: RuntimeAnyCharacter = "any string"
+const emojiFirst: EmojiFirstUnit = "any string"
+const emojiSecond: EmojiSecondUnit = "any string"
+"#,
+    );
+
+    for (source, expected) in [
+        (r#"type Invalid = "abc"[3]"#, "indexed-access-out-of-bounds"),
+        (r#"type Invalid = "😀"[2]"#, "indexed-access-out-of-bounds"),
+        (
+            r#"type Invalid = "abc"[-1]"#,
+            "indexed-access-invalid-index",
+        ),
+        (
+            r#"type Invalid = "abc"[1.5]"#,
+            "indexed-access-invalid-index",
+        ),
+        ("type Invalid = String[-1]", "indexed-access-invalid-index"),
+        ("type Invalid = String[1.5]", "indexed-access-invalid-index"),
+    ] {
+        assert_code(source, expected);
+    }
+}
+
+#[test]
 fn distinguishes_readonly_tuples_and_rejects_writes() {
     resolve_ok(
         r#"

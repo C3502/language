@@ -41,8 +41,22 @@ class FirstError extends Error {}
 class SecondError extends Error {}
 class ThirdError extends Error {}
 
-function open(): unknown {
-  return undefined
+class FirstResource {
+  dispose(): Promise<void, FirstError> {
+    return Promise.resolve()
+  }
+}
+
+class SecondResource {
+  dispose(): Promise<void, SecondError> {
+    return Promise.resolve()
+  }
+}
+
+class ThirdResource {
+  dispose(): Promise<void, ThirdError> {
+    return Promise.resolve()
+  }
 }
 
 class SyncResource implements Disposable<void> {
@@ -75,7 +89,7 @@ fn single_async_release_failure_keeps_its_rejection_type() {
     resolve_ok(&source(
         r#"
 async function useOne(): Promise<Number, FirstError> {
-  await using first: Disposable<Promise<void, FirstError>> = open()
+  await using first: Disposable<Promise<void, FirstError>> = new FirstResource()
   return 1
 }
 "#,
@@ -87,15 +101,15 @@ fn multiple_release_failures_widen_to_suppressed_error_in_lifo_order() {
     resolve_ok(&source(
         r#"
 async function useTwo(): Promise<Number, SuppressedError<Error, Error>> {
-  await using first: Disposable<Promise<void, FirstError>> = open()
-  await using second: Disposable<Promise<void, SecondError>> = open()
+  await using first: Disposable<Promise<void, FirstError>> = new FirstResource()
+  await using second: Disposable<Promise<void, SecondError>> = new SecondResource()
   return 1
 }
 
 async function useThree(): Promise<Number, SuppressedError<Error, Error>> {
-  await using first: Disposable<Promise<void, FirstError>> = open()
-  await using second: Disposable<Promise<void, SecondError>> = open()
-  await using third: Disposable<Promise<void, ThirdError>> = open()
+  await using first: Disposable<Promise<void, FirstError>> = new FirstResource()
+  await using second: Disposable<Promise<void, SecondError>> = new SecondResource()
+  await using third: Disposable<Promise<void, ThirdError>> = new ThirdResource()
   return 1
 }
 "#,
@@ -105,8 +119,8 @@ async function useThree(): Promise<Number, SuppressedError<Error, Error>> {
         &source(
             r#"
 async function useTwo(): Promise<Number, FirstError> {
-  await using first: Disposable<Promise<void, FirstError>> = open()
-  await using second: Disposable<Promise<void, SecondError>> = open()
+  await using first: Disposable<Promise<void, FirstError>> = new FirstResource()
+  await using second: Disposable<Promise<void, SecondError>> = new SecondResource()
   return 1
 }
 "#,
@@ -121,7 +135,7 @@ fn existing_rejection_and_release_failure_aggregate() {
         r#"
 async function aggregate(): Promise<Number, SuppressedError<Error, Error>> {
   await Promise.reject(new FirstError())
-  await using second: Disposable<Promise<void, SecondError>> = open()
+  await using second: Disposable<Promise<void, SecondError>> = new SecondResource()
   return 1
 }
 "#,

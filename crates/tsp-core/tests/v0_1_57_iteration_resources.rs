@@ -205,8 +205,32 @@ import type { Error } from "std"
 import type { Awaitable } from "std/async"
 import { Promise } from "std/async"
 
-function open(): unknown {
-  return undefined
+class SyncResource {
+  dispose(): void {}
+}
+
+class AsyncResource {
+  dispose(): Promise<void> {
+    return Promise.resolve()
+  }
+}
+
+class AsyncErrorResource {
+  dispose(): Promise<void, Error> {
+    return Promise.resolve()
+  }
+}
+
+class AwaitableResource {
+  dispose(): Awaitable<void> {
+    return Promise.resolve()
+  }
+}
+
+class DefaultedResource {
+  dispose(): Awaitable<void, Error> {
+    return Promise.resolve()
+  }
 }
 
 interface MixedContract {
@@ -219,11 +243,11 @@ class MixedResource {
   }
 }
 
-using sync: Disposable<void> = open()
-await using asyncValue: Disposable<Promise<void>> = open()
-await using asyncError: Disposable<Promise<void, Error>> = open()
-await using mixed: Disposable<Awaitable<void>> = open()
-await using defaulted: Disposable = open()
+using sync: Disposable<void> = new SyncResource()
+await using asyncValue: Disposable<Promise<void>> = new AsyncResource()
+await using asyncError: Disposable<Promise<void, Error>> = new AsyncErrorResource()
+await using mixed: Disposable<Awaitable<void>> = new AwaitableResource()
+await using defaulted: Disposable = new DefaultedResource()
 
 async function closeMixed(
   contract: MixedContract,
@@ -238,12 +262,11 @@ async function closeMixed(
     assert_code(
         r#"
 import type { Disposable } from "std"
+import { Promise } from "std/async"
 
-function open(): unknown {
-  return undefined
+function useAsync(value: Disposable<Promise<void>>): void {
+  using asyncValue: Disposable<Promise<void>> = value
 }
-
-using asyncValue: Disposable<Promise<void>> = open()
 "#,
         "using-resource-type",
     );
@@ -253,11 +276,9 @@ using asyncValue: Disposable<Promise<void>> = open()
 import type { Disposable } from "std"
 import type { Awaitable } from "std/async"
 
-function open(): unknown {
-  return undefined
+function useMixed(value: Disposable<Awaitable<void>>): void {
+  using mixed: Disposable<Awaitable<void>> = value
 }
-
-using mixed: Disposable<Awaitable<void>> = open()
 "#,
         "using-resource-type",
     );
@@ -266,11 +287,9 @@ using mixed: Disposable<Awaitable<void>> = open()
         r#"
 import type { Disposable } from "std"
 
-function open(): unknown {
-  return undefined
+function useDefaulted(value: Disposable): void {
+  using defaulted: Disposable = value
 }
-
-using defaulted: Disposable = open()
 "#,
         "using-resource-type",
     );
@@ -286,6 +305,35 @@ interface MixedContract {
 function useMixed(value: MixedContract): void {
   using resource = value
 }
+"#,
+        "using-resource-type",
+    );
+}
+
+#[test]
+fn rejects_unknown_using_initializers_even_with_disposable_annotations() {
+    assert_code(
+        r#"
+const unknownValue: unknown = undefined
+using resource = unknownValue
+"#,
+        "using-resource-type",
+    );
+
+    assert_code(
+        r#"
+import type { Disposable } from "std"
+
+const unknownValue: unknown = undefined
+using resource: Disposable<void> = unknownValue
+"#,
+        "using-resource-type",
+    );
+
+    assert_code(
+        r#"
+const unknownValue: unknown = undefined
+await using resource = unknownValue
 "#,
         "using-resource-type",
     );
