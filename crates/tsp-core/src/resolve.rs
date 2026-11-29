@@ -79,6 +79,42 @@ pub(crate) fn resolve_filtered_with_imports_and_globals(
     }
 }
 
+pub(crate) fn module_initialization_error_types(
+    filtered: &FilteredSource,
+    linked_imports: LinkedImportEnvironment,
+    global_extensions: &[GlobalInterfaceExtension],
+    current_module: &Path,
+) -> Vec<TypeNode> {
+    let mut resolver = Resolver::new(filtered.unavailable_functions.clone(), filtered.target);
+    resolver.linked_imports = Some(linked_imports);
+    resolver.global_extensions = global_extensions.to_vec();
+    resolver.current_module = Some(current_module.to_path_buf());
+    resolver.diagnostics.extend(filtered.diagnostics.clone());
+    resolver.resolve_source_file(&filtered.source_file);
+    let Some(error) = resolver.module_initialization_error else {
+        return Vec::new();
+    };
+    let module = resolver
+        .linked_imports
+        .as_ref()
+        .and_then(|environment| environment.project.module(current_module));
+    resolver.initialization_error_type_nodes(error, module.as_deref())
+}
+
+fn linked_export_type_canonical(module: &LinkedModule, name: &str) -> Option<String> {
+    let mut segments = name.split('.');
+    let first = segments.next()?;
+    let mut export = module.exports.get(first)?.clone();
+    for segment in segments {
+        export = export.namespace.as_ref()?.members.get(segment)?.clone();
+    }
+    export
+        .ty
+        .as_ref()
+        .and_then(LinkedType::canonical)
+        .map(str::to_owned)
+}
+
 pub fn resolve_source(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
     let source_file = crate::expand(source)?;
     let resolution = resolve(&source_file);
@@ -933,6 +969,7 @@ struct Resolver {
     import_type_query_modules: HashMap<String, Rc<LinkedModule>>,
     module_namespace_types: HashMap<usize, Rc<LinkedModule>>,
     module_namespace_type_ids: HashMap<PathBuf, usize>,
+    module_initialization_error_type_ids: HashMap<PathBuf, usize>,
     contexts: Vec<Context>,
     class_contexts: Vec<ClassContext>,
     classes: HashMap<String, ClassInfo>,
@@ -974,6 +1011,7 @@ struct Resolver {
     match_value_cache: HashMap<(usize, usize), MatchValueInfo>,
     arrow_return_overrides: HashMap<(usize, usize), usize>,
     promise_effects: Vec<PromiseEffectFrame>,
+    module_initialization_error: Option<usize>,
     catch_scopes: Vec<CatchScope>,
     next_scope_id: usize,
     unavailable_functions: HashSet<String>,
@@ -990,6 +1028,7 @@ impl Resolver {
             import_type_query_modules: HashMap::new(),
             module_namespace_types: HashMap::new(),
             module_namespace_type_ids: HashMap::new(),
+            module_initialization_error_type_ids: HashMap::new(),
             contexts: vec![Context {
                 returns_allowed: false,
                 return_value_required: false,
@@ -1043,6 +1082,7 @@ impl Resolver {
             match_value_cache: HashMap::new(),
             arrow_return_overrides: HashMap::new(),
             promise_effects: Vec::new(),
+            module_initialization_error: None,
             catch_scopes: Vec::new(),
             next_scope_id: 1,
             unavailable_functions,
@@ -1053,6 +1093,10 @@ impl Resolver {
     fn resolve_source_file(&mut self, source_file: &SourceFile) {
         self.annotation_semantics =
             AnnotationSemantics::from_source(source_file, self.linked_imports.as_ref());
+        let tracks_module_initialization = self.linked_imports.is_some();
+        if tracks_module_initialization {
+            self.begin_promise_effects(None, Span::empty(0), true);
+        }
         self.push_scope();
         self.install_builtins();
         self.install_global_extensions();
@@ -1067,6 +1111,9 @@ impl Resolver {
 
         self.pop_scope();
         self.pop_scope();
+        if tracks_module_initialization {
+            self.module_initialization_error = self.finish_promise_effects();
+        }
     }
 
     fn push_scope(&mut self) {
@@ -2466,6 +2513,223 @@ impl Resolver {
             .insert(module.path.clone(), type_id);
         self.module_namespace_types.insert(type_id, module.clone());
         type_id
+    }
+
+    fn module_initialization_error_type(&mut self, module: &Rc<LinkedModule>) -> usize {
+        if let Some(type_id) = self
+            .module_initialization_error_type_ids
+            .get(&module.path)
+            .copied()
+        {
+            return type_id;
+        }
+        let module_load_error = self
+            .annotation_type_from_std("ModuleLoadError")
+            .unwrap_or_else(|| self.intern_type(StaticType::Class("ModuleLoadError".to_owned())));
+        let linked_modules = self
+            .linked_imports
+            .as_ref()
+            .map(|environment| environment.project.modules().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        for error_module in &linked_modules {
+            self.register_linked_module_types(error_module);
+        }
+        let mut errors = vec![module_load_error];
+        for error in module.initialization_errors.clone() {
+            if let Some(type_id) = self.static_type_for_annotation(&error) {
+                if !matches!(self.types.get(type_id), Some(StaticType::Unknown)) {
+                    errors.push(type_id);
+                }
+            }
+        }
+        let type_id = self.intern_union(errors);
+        self.module_initialization_error_type_ids
+            .insert(module.path.clone(), type_id);
+        type_id
+    }
+
+    fn initialization_error_type_nodes(
+        &mut self,
+        type_id: usize,
+        module: Option<&LinkedModule>,
+    ) -> Vec<TypeNode> {
+        let mut nodes = Vec::new();
+        self.collect_initialization_error_type_nodes(type_id, module, &mut nodes);
+        nodes
+    }
+
+    fn collect_initialization_error_type_nodes(
+        &mut self,
+        type_id: usize,
+        module: Option<&LinkedModule>,
+        nodes: &mut Vec<TypeNode>,
+    ) {
+        match self.types.get(type_id).cloned() {
+            Some(StaticType::Union(members)) => {
+                for member in members {
+                    self.collect_initialization_error_type_nodes(member, module, nodes);
+                }
+            }
+            Some(StaticType::Unknown | StaticType::Never) | None => {}
+            Some(static_type) => {
+                if let Some(node) = self.initialization_error_type_node(static_type, module) {
+                    if !nodes.contains(&node) {
+                        nodes.push(node);
+                    }
+                }
+            }
+        }
+    }
+
+    fn initialization_error_type_node(
+        &mut self,
+        static_type: StaticType,
+        module: Option<&LinkedModule>,
+    ) -> Option<TypeNode> {
+        let name = |name: String, arguments: Vec<TypeNode>| TypeNode {
+            span: Span::empty(0),
+            kind: TypeNodeKind::Named {
+                name: Identifier {
+                    span: Span::empty(0),
+                    name,
+                },
+                arguments,
+            },
+        };
+        Some(match static_type {
+            StaticType::Unknown | StaticType::Never => return None,
+            StaticType::Void => name("void".to_owned(), Vec::new()),
+            StaticType::Object => name("Object".to_owned(), Vec::new()),
+            StaticType::Boolean => name("Boolean".to_owned(), Vec::new()),
+            StaticType::Number => name("Number".to_owned(), Vec::new()),
+            StaticType::String => name("String".to_owned(), Vec::new()),
+            StaticType::BigInt => name("BigInt".to_owned(), Vec::new()),
+            StaticType::Symbol => name("Symbol".to_owned(), Vec::new()),
+            StaticType::Null => name("null".to_owned(), Vec::new()),
+            StaticType::Undefined => name("undefined".to_owned(), Vec::new()),
+            StaticType::Class(type_name) | StaticType::Interface(type_name) => name(
+                self.canonical_initialization_error_type_name(&type_name, module),
+                Vec::new(),
+            ),
+            StaticType::Enum(type_name) => name(
+                self.canonical_initialization_error_type_name(&type_name, module),
+                Vec::new(),
+            ),
+            StaticType::GenericClass {
+                name: type_name,
+                arguments,
+            }
+            | StaticType::GenericInterface {
+                name: type_name,
+                arguments,
+            }
+            | StaticType::GenericEnum {
+                name: type_name,
+                arguments,
+            } => {
+                let arguments = arguments
+                    .into_iter()
+                    .map(|argument| self.initialization_error_type_node_for_id(argument, module))
+                    .collect::<Option<Vec<_>>>()?;
+                name(
+                    self.canonical_initialization_error_type_name(&type_name, module),
+                    arguments,
+                )
+            }
+            StaticType::Array(element) => name(
+                "Array".to_owned(),
+                vec![self.initialization_error_type_node_for_id(element, module)?],
+            ),
+            StaticType::ReadonlyArray(element) => name(
+                "ReadonlyArray".to_owned(),
+                vec![self.initialization_error_type_node_for_id(element, module)?],
+            ),
+            StaticType::Tuple(elements) => TypeNode {
+                span: Span::empty(0),
+                kind: TypeNodeKind::Tuple(
+                    elements
+                        .into_iter()
+                        .map(|element| self.initialization_error_type_node_for_id(element, module))
+                        .collect::<Option<Vec<_>>>()?,
+                ),
+            },
+            StaticType::ReadonlyTuple(elements) => TypeNode {
+                span: Span::empty(0),
+                kind: TypeNodeKind::Readonly(Box::new(TypeNode {
+                    span: Span::empty(0),
+                    kind: TypeNodeKind::Tuple(
+                        elements
+                            .into_iter()
+                            .map(|element| {
+                                self.initialization_error_type_node_for_id(element, module)
+                            })
+                            .collect::<Option<Vec<_>>>()?,
+                    ),
+                })),
+            },
+            StaticType::Literal(literal) => TypeNode {
+                span: Span::empty(0),
+                kind: TypeNodeKind::Literal(match literal {
+                    StaticLiteral::String(value) => TypeLiteral::String(StringLiteral {
+                        span: Span::empty(0),
+                        value,
+                    }),
+                    StaticLiteral::Number(value) => TypeLiteral::Number(value),
+                    StaticLiteral::BigInt(value) => TypeLiteral::BigInt(value),
+                    StaticLiteral::Boolean(value) => TypeLiteral::Boolean(value),
+                }),
+            },
+            StaticType::Namespace(_)
+            | StaticType::Function { .. }
+            | StaticType::Promise { .. }
+            | StaticType::Intersection(_)
+            | StaticType::Union(_) => return None,
+        })
+    }
+
+    fn initialization_error_type_node_for_id(
+        &mut self,
+        type_id: usize,
+        module: Option<&LinkedModule>,
+    ) -> Option<TypeNode> {
+        let members = match self.types.get(type_id).cloned() {
+            Some(StaticType::Union(members)) => members,
+            Some(StaticType::Unknown | StaticType::Never) | None => return None,
+            Some(static_type) => return self.initialization_error_type_node(static_type, module),
+        };
+        let mut nodes = members
+            .into_iter()
+            .filter_map(|member| self.initialization_error_type_node_for_id(member, module))
+            .collect::<Vec<_>>();
+        let first = nodes.pop()?;
+        Some(nodes.into_iter().fold(first, |left, right| TypeNode {
+            span: Span::empty(0),
+            kind: TypeNodeKind::Named {
+                name: Identifier {
+                    span: Span::empty(0),
+                    name: "Union".to_owned(),
+                },
+                arguments: vec![left, right],
+            },
+        }))
+    }
+
+    fn canonical_initialization_error_type_name(
+        &self,
+        name: &str,
+        module: Option<&LinkedModule>,
+    ) -> String {
+        if name.contains("::")
+            || BUILTIN_TYPES.iter().any(|(builtin, _, _)| *builtin == name)
+            || stdlib::export_by_name(name).is_some()
+        {
+            return name.to_owned();
+        }
+        let Some(module) = module else {
+            return name.to_owned();
+        };
+        linked_export_type_canonical(module, name)
+            .unwrap_or_else(|| format!("{}::{name}", module.path.display()))
     }
 
     fn linked_export_at_path(module: &LinkedModule, path: &[String]) -> Option<LinkedExport> {
@@ -13975,19 +14239,23 @@ impl Resolver {
         match &expression.kind {
             ExpressionKind::Parenthesized(inner) => return self.static_type_for_expression(inner),
             ExpressionKind::Import(import) => {
-                let value = if let ExpressionKind::StringLiteral(source) = &import.argument.kind {
-                    match self.linked_module_for_specifier(&source.value) {
-                        Some(module) => self.module_namespace_type(&module),
-                        None => self.intern_type(StaticType::Unknown),
-                    }
+                let module = if let ExpressionKind::StringLiteral(source) = &import.argument.kind {
+                    self.linked_module_for_specifier(&source.value)
                 } else {
-                    self.intern_type(StaticType::Unknown)
+                    None
                 };
-                let error = self
-                    .annotation_type_from_std("ModuleLoadError")
-                    .unwrap_or_else(|| {
-                        self.intern_type(StaticType::Class("ModuleLoadError".to_owned()))
-                    });
+                let value = match &module {
+                    Some(module) => self.module_namespace_type(module),
+                    None => self.intern_type(StaticType::Unknown),
+                };
+                let error = match module {
+                    Some(module) => self.module_initialization_error_type(&module),
+                    None => self
+                        .annotation_type_from_std("ModuleLoadError")
+                        .unwrap_or_else(|| {
+                            self.intern_type(StaticType::Class("ModuleLoadError".to_owned()))
+                        }),
+                };
                 return Some(self.intern_type(StaticType::Promise { value, error }));
             }
             ExpressionKind::Identifier(identifier) => {

@@ -86,6 +86,27 @@ pub fn check_project_sources_with_target(
     let graph = build_module_graph_with_target(sources, target);
     let resolution_order = project_resolution_order(&graph);
     let global_extensions = graph.global_extensions().to_vec();
+    let static_dependencies = graph
+        .modules()
+        .iter()
+        .map(|module| {
+            (
+                module.path.clone(),
+                module
+                    .static_dependencies
+                    .iter()
+                    .filter(|dependency| {
+                        dependency.kind == crate::project::ModuleDependencyKind::Static
+                    })
+                    .filter_map(|dependency| match &dependency.target {
+                        crate::project::ModuleDependencyTarget::Project(path) => Some(path.clone()),
+                        crate::project::ModuleDependencyTarget::StandardLibrary
+                        | crate::project::ModuleDependencyTarget::Unresolved => None,
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect::<std::collections::HashMap<_, _>>();
     let mut diagnostics = graph
         .into_diagnostics()
         .into_iter()
@@ -210,13 +231,18 @@ pub fn check_project_sources_with_target(
         prepared.push((path, filtered));
     }
 
-    let linked = build_linked_project_from_asts(
+    let mut linked = build_linked_project_from_asts(
         &prepared
             .iter()
             .map(|(path, filtered)| (path.clone(), filtered.source_file.clone()))
             .collect::<Vec<_>>(),
     );
     prepared.sort_by_key(|(path, _)| resolution_order.get(path).copied().unwrap_or(usize::MAX));
+    linked.populate_module_initialization_errors(
+        &prepared,
+        &static_dependencies,
+        &global_extensions,
+    );
     for (path, filtered) in &prepared {
         let environment = linked.import_environment(path, &filtered.source_file);
         let resolution = resolve::resolve_filtered_with_imports_and_globals(

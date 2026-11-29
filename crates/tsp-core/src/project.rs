@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
-use crate::target::CompilationTarget;
+use crate::target::{CompilationTarget, FilteredSource};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -315,6 +315,7 @@ impl LinkedType {
 pub(crate) struct LinkedModule {
     pub path: PathBuf,
     pub exports: BTreeMap<String, LinkedExport>,
+    pub initialization_errors: Vec<TypeNode>,
 }
 
 impl LinkedModule {
@@ -343,6 +344,14 @@ pub(crate) struct LinkedProject {
 }
 
 impl LinkedProject {
+    pub(crate) fn modules(&self) -> impl Iterator<Item = &Rc<LinkedModule>> {
+        self.modules.values()
+    }
+
+    pub(crate) fn module(&self, path: impl AsRef<Path>) -> Option<Rc<LinkedModule>> {
+        self.modules.get(&normalize_path(path.as_ref())).cloned()
+    }
+
     pub(crate) fn resolve_module(&self, from: &Path, specifier: &str) -> Option<Rc<LinkedModule>> {
         let candidates = module_candidates(from, specifier);
         let mut matches = candidates
@@ -452,6 +461,97 @@ impl LinkedProject {
         }
         environment
     }
+
+    pub(crate) fn populate_module_initialization_errors(
+        &mut self,
+        modules: &[(PathBuf, FilteredSource)],
+        static_dependencies: &HashMap<PathBuf, Vec<PathBuf>>,
+        global_extensions: &[GlobalInterfaceExtension],
+    ) {
+        let modules = modules
+            .iter()
+            .map(|(path, filtered)| (normalize_path(path), filtered))
+            .collect::<Vec<_>>();
+        let paths = modules
+            .iter()
+            .map(|(path, _)| path.clone())
+            .collect::<Vec<_>>();
+        let by_path = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (path.clone(), index))
+            .collect::<HashMap<_, _>>();
+        let dependencies = paths
+            .iter()
+            .map(|path| {
+                static_dependencies
+                    .get(path)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|dependency| by_path.get(&normalize_path(dependency)).copied())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let mut initialization_errors = vec![Vec::new(); paths.len()];
+
+        loop {
+            self.replace_module_initialization_errors(&paths, &initialization_errors);
+            let mut next = initialization_errors.clone();
+            for (index, (_, filtered)) in modules.iter().enumerate() {
+                let environment = self.import_environment(&paths[index], &filtered.source_file);
+                let own = crate::resolve::module_initialization_error_types(
+                    filtered,
+                    environment,
+                    global_extensions,
+                    &paths[index],
+                );
+                let mut combined = Vec::new();
+                add_initialization_errors(&mut combined, own);
+                for dependency in &dependencies[index] {
+                    add_initialization_errors(
+                        &mut combined,
+                        initialization_errors[*dependency].clone(),
+                    );
+                }
+                next[index] = combined;
+            }
+            if initialization_errors_equal(&initialization_errors, &next) {
+                break;
+            }
+            initialization_errors = next;
+        }
+
+        self.replace_module_initialization_errors(&paths, &initialization_errors);
+    }
+
+    fn replace_module_initialization_errors(
+        &mut self,
+        paths: &[PathBuf],
+        initialization_errors: &[Vec<TypeNode>],
+    ) {
+        for (index, path) in paths.iter().enumerate() {
+            let Some(module) = self.modules.get_mut(path) else {
+                continue;
+            };
+            let mut replacement = (**module).clone();
+            replacement.initialization_errors = initialization_errors[index].clone();
+            *module = Rc::new(replacement);
+        }
+    }
+}
+
+fn add_initialization_errors(errors: &mut Vec<TypeNode>, incoming: Vec<TypeNode>) {
+    for error in incoming {
+        if !errors.contains(&error) {
+            errors.push(error);
+        }
+    }
+}
+
+fn initialization_errors_equal(left: &[Vec<TypeNode>], right: &[Vec<TypeNode>]) -> bool {
+    left.iter().zip(right).all(|(left, right)| {
+        left.len() == right.len() && left.iter().all(|error| right.contains(error))
+    })
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1222,7 +1322,14 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
     let mut linked_modules = BTreeMap::new();
     for ((path, _), exports) in files.iter().zip(exports) {
         let path = normalize_path(path);
-        linked_modules.insert(path.clone(), Rc::new(LinkedModule { path, exports }));
+        linked_modules.insert(
+            path.clone(),
+            Rc::new(LinkedModule {
+                path,
+                exports,
+                initialization_errors: Vec::new(),
+            }),
+        );
     }
     LinkedProject {
         modules: linked_modules,
