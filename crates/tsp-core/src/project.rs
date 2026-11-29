@@ -2529,16 +2529,10 @@ fn expression_contains_top_level_await(expression: &Expression) -> bool {
                 || expression_contains_top_level_await(value)
         }
         ExpressionKind::Call {
-            callee,
-            arguments,
-            trailing_closure: _,
-            ..
+            callee, arguments, ..
         }
         | ExpressionKind::New {
-            callee,
-            arguments,
-            trailing_closure: _,
-            ..
+            callee, arguments, ..
         } => {
             expression_contains_top_level_await(callee)
                 || arguments.iter().any(|argument| match argument {
