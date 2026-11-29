@@ -1036,6 +1036,34 @@ function first(values: [Number, String]): Number {
 }
 
 #[test]
+fn multi_pattern_bindings_require_a_unique_common_type() {
+    resolve_ok(
+        r#"
+function read(value: unknown): Number {
+  return match (value) {
+    ((n: Number) || (n: Number)) => n,
+    _ => 0,
+  }
+}
+"#,
+    );
+
+    assert_code(
+        r#"
+function read(value: unknown): Number {
+  return match (value) {
+    ((n: Number) || (n: String)) => {
+      return 0
+    },
+    _ => 0,
+  }
+}
+"#,
+        "pattern-binding-type",
+    );
+}
+
+#[test]
 fn infers_match_arm_block_tail_types_from_block_scope() {
     assert_code(
         r#"

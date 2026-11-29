@@ -1179,13 +1179,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
 }
 
 fn annotated_eval_error(error: crate::annotations::ConstantEvaluationError) -> EvalError {
-    let message = match error.message.strip_prefix('[') {
-        Some(rest) => match rest.split_once("] ") {
-            Some((_, message)) => message.to_owned(),
-            None => error.message,
-        },
-        None => error.message,
-    };
+    let message = error.message;
     EvalError {
         span: error.span,
         message,

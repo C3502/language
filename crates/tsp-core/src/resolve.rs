@@ -19546,16 +19546,30 @@ impl Resolver {
                 for alternative in alternatives {
                     self.apply_match_pattern_types(alternative, subject_type);
                 }
-                let common = alternatives
+                let binding_types = alternatives
                     .iter()
-                    .filter_map(|alternative| {
-                        self.narrow_match_subject_type(subject_type, alternative)
-                    })
+                    .map(|alternative| match_pattern_binding_types(self, alternative, subject_type))
                     .collect::<Vec<_>>();
-                if !common.is_empty() {
-                    let common = self.intern_union(common);
-                    for name in match_pattern_binding_names(pattern) {
+                let names = match_pattern_binding_names(pattern);
+                for name in names {
+                    let types = binding_types
+                        .iter()
+                        .filter_map(|bindings| bindings.get(name).copied())
+                        .collect::<Vec<_>>();
+                    if types.is_empty() {
+                        continue;
+                    }
+                    if let Some(common) = self.common_type_for_values(&types) {
                         self.set_binding_type(name, Some(common));
+                    } else {
+                        self.set_binding_type(name, None);
+                        self.diagnostics.push(Diagnostic::error_with_code(
+                            alternative_span(alternatives),
+                            "pattern-binding-type",
+                            format!(
+                                "multi-pattern binding `{name}` has no unique common type; add an explicit type annotation"
+                            ),
+                        ));
                     }
                 }
             }
@@ -22037,6 +22051,77 @@ impl Resolver {
             ));
         }
         exports
+    }
+}
+
+fn match_pattern_binding_types(
+    resolver: &mut Resolver,
+    pattern: &Pattern,
+    subject_type: Option<usize>,
+) -> HashMap<String, usize> {
+    let mut types = HashMap::new();
+    match &pattern.kind {
+        PatternKind::Binding(identifier) => {
+            if let Some(type_id) = subject_type {
+                types.insert(identifier.name.clone(), type_id);
+            }
+        }
+        PatternKind::Type {
+            binding: Some(identifier),
+            type_node,
+        } => {
+            let pattern_type = resolver.static_type_for_annotation(type_node);
+            let binding_type = resolver
+                .narrow_to_pattern_type(subject_type, pattern_type)
+                .or(pattern_type);
+            if let Some(type_id) = binding_type {
+                types.insert(identifier.name.clone(), type_id);
+            }
+        }
+        PatternKind::Or(alternatives)
+        | PatternKind::Array(ArrayPattern {
+            elements: alternatives,
+            ..
+        }) => {
+            for alternative in alternatives {
+                for (name, type_id) in
+                    match_pattern_binding_types(resolver, alternative, subject_type)
+                {
+                    types.insert(name, type_id);
+                }
+            }
+        }
+        PatternKind::Enum {
+            payload: Some(payload),
+            ..
+        } => {
+            for element in payload {
+                for (name, type_id) in match_pattern_binding_types(resolver, element, subject_type)
+                {
+                    types.insert(name, type_id);
+                }
+            }
+        }
+        PatternKind::Rest(inner) => {
+            for (name, type_id) in match_pattern_binding_types(resolver, inner, subject_type) {
+                types.insert(name, type_id);
+            }
+        }
+        PatternKind::Wildcard
+        | PatternKind::Hole
+        | PatternKind::Literal(_)
+        | PatternKind::SpecialConstant(_)
+        | PatternKind::Type { binding: None, .. }
+        | PatternKind::Enum { payload: None, .. } => {}
+    }
+    types
+}
+
+fn alternative_span(alternatives: &[Pattern]) -> Span {
+    match alternatives {
+        [first, .., last] => Span::new(first.span.start, last.span.end),
+        [only] => only.span,
+        [] => Span::new(0, 0),
     }
 }
 

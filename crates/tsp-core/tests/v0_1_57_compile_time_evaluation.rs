@@ -394,3 +394,52 @@ class Subject {}
         "{found:#?}"
     );
 }
+
+#[test]
+fn compile_time_traps_report_the_compile_time_evaluation_code() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function divide_by_zero(): Number {{ return 1 / 0 }}
+
+{CT}
+export function array_out_of_bounds(): Number {{
+  const values = [1]
+  return values[3]
+}}
+
+{CT}
+export function string_out_of_bounds(): Number {{
+  const value = "a"
+  return Number(value[3])
+}}
+"#
+        ),
+        r#"
+import { array_out_of_bounds, divide_by_zero, string_out_of_bounds } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(divide_by_zero())
+class Divide {}
+
+@Marker(array_out_of_bounds())
+class ArrayAccess {}
+
+@Marker(string_out_of_bounds())
+class StringAccess {}
+"#,
+    );
+    let found = diagnostics(&sources);
+    assert_eq!(found.len(), 3, "unexpected diagnostics: {found:#?}");
+    assert!(
+        found
+            .iter()
+            .all(|(code, _)| code == "compile-time-evaluation"),
+        "unexpected diagnostics: {found:#?}"
+    );
+}
