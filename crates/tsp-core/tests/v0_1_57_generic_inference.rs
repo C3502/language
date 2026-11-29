@@ -234,3 +234,141 @@ const text: Number = map(1, (value) => value + 1)
 "#,
     );
 }
+
+#[test]
+fn infers_generic_returns_from_contextual_expected_types() {
+    resolve_ok(
+        r#"
+interface Box<T> {
+  value: T
+}
+
+function make<T>(): T[] {
+  return []
+}
+
+function makeBox<T>(): Box<T> {
+  return [] as unknown as Box<T>
+}
+
+function consume(values: Number[]): void {}
+
+class Factory {
+  make<T>(): T[] {
+    return []
+  }
+}
+
+const values: Number[] = make()
+const box: Box<Number> = makeBox()
+const callback: () => Number[] = () => make()
+const methodValues: Number[] = new Factory().make()
+const parenthesized: Number[] = (make())
+
+let assigned: Number[] = []
+assigned = make()
+
+consume(make())
+
+function makeStrings(): String[] {
+  return make()
+}
+"#,
+    );
+}
+
+#[test]
+fn validates_contextual_inference_constraints_defaults_and_explicit_arguments() {
+    resolve_ok(
+        r#"
+function explicit<T>(): T[] {
+  return []
+}
+
+function defaulted<T extends Number = Number>(): T[] {
+  return []
+}
+
+function pair<T, U = String>(first: T, second: U): [T, U] {
+  return [first, second]
+}
+
+function defaultTail<T, U = String>(): [T, U] {
+  return [] as unknown as [T, U]
+}
+
+function inferred<T = String>(value: T): T {
+  return value
+}
+
+const explicitNumber: Number[] = explicit<Number>()
+const defaultNumber: Number[] = defaulted()
+const defaultPair: [Number, String] = pair<Number>(1, "value")
+const explicitWithDefaultedTail: [Number, String] = defaultTail<Number>()
+const inferredNumber: Number = inferred(1)
+"#,
+    );
+
+    assert_code(
+        r#"
+function make<T>(): T[] {
+  return []
+}
+
+const values = make()
+"#,
+        "generic-inference",
+    );
+    assert_code(
+        r#"
+function constrained<T extends Number>(): T[] {
+  return []
+}
+
+const values: String[] = constrained()
+"#,
+        "type-argument-constraint",
+    );
+    assert_code(
+        r#"
+function constrained<T extends Number>(): T[] {
+  return []
+}
+
+function consume(values: String[]): void {}
+
+consume(constrained())
+"#,
+        "type-argument-constraint",
+    );
+    assert_code(
+        r#"
+function defaulted<T extends Number = Number>(): T[] {
+  return []
+}
+
+const values: String[] = defaulted()
+"#,
+        "initializer-type-mismatch",
+    );
+    assert_code(
+        r#"
+function make<T>(): T[] {
+  return []
+}
+
+const values: String[] = make<Number>()
+"#,
+        "initializer-type-mismatch",
+    );
+    assert_code(
+        r#"
+function pair<T, U>(first: T, second: U): [T, U] {
+  return [first, second]
+}
+
+const value = pair<Number>(1, "text")
+"#,
+        "type-argument-count",
+    );
+}

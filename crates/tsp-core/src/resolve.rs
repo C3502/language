@@ -954,6 +954,7 @@ struct Resolver {
     namespace_path: Vec<String>,
     types: Vec<StaticType>,
     expression_static_types: HashMap<(usize, usize), usize>,
+    expression_expected_types: HashMap<(usize, usize), usize>,
     inferred_types: Vec<HashSet<String>>,
     local_type_aliases: Vec<HashMap<String, TypeAliasDeclaration>>,
     type_computations: HashMap<String, InterfaceDeclaration>,
@@ -1021,6 +1022,7 @@ impl Resolver {
             namespace_path: Vec::new(),
             types: Vec::new(),
             expression_static_types: HashMap::new(),
+            expression_expected_types: HashMap::new(),
             inferred_types: Vec::new(),
             local_type_aliases: Vec::new(),
             type_computations: HashMap::new(),
@@ -6738,6 +6740,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: bool,
+        contextual_return_type: Option<usize>,
     ) -> Option<usize> {
         let groups = self.receiver_method_contract_groups(receiver, member);
         let mut returns = Vec::new();
@@ -6747,6 +6750,7 @@ impl Resolver {
                 type_arguments,
                 arguments,
                 trailing_closure,
+                contextual_return_type,
             ) {
                 returns.push(return_type);
             }
@@ -7979,6 +7983,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: bool,
+        contextual_return_type: Option<usize>,
     ) -> Option<usize> {
         let static_type = self.types.get(type_id)?.clone();
         let (contract, base_substitutions) = self.interface_contract_instance(&static_type)?;
@@ -7996,6 +8001,7 @@ impl Resolver {
             arguments,
             trailing_closure,
             &base_substitutions,
+            contextual_return_type,
         )
     }
 
@@ -8045,6 +8051,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: bool,
+        contextual_return_type: Option<usize>,
     ) -> Option<usize> {
         let groups = self.direct_call_contract_groups(type_id, false);
         let mut returns = Vec::new();
@@ -8054,6 +8061,7 @@ impl Resolver {
                 type_arguments,
                 arguments,
                 trailing_closure,
+                contextual_return_type,
             ) {
                 returns.push(return_type);
             }
@@ -10574,6 +10582,49 @@ impl Resolver {
         )
     }
 
+    fn static_type_contains_unknown(&self, type_id: usize) -> bool {
+        self.static_type_contains_unknown_inner(type_id, &mut HashSet::new())
+    }
+
+    fn static_type_contains_unknown_inner(
+        &self,
+        type_id: usize,
+        visited: &mut HashSet<usize>,
+    ) -> bool {
+        if !visited.insert(type_id) {
+            return false;
+        }
+        match self.types.get(type_id) {
+            Some(StaticType::Unknown) => true,
+            Some(StaticType::Array(element) | StaticType::ReadonlyArray(element)) => {
+                self.static_type_contains_unknown_inner(*element, visited)
+            }
+            Some(StaticType::Promise { value, error }) => {
+                self.static_type_contains_unknown_inner(*value, visited)
+                    || self.static_type_contains_unknown_inner(*error, visited)
+            }
+            Some(StaticType::Tuple(elements) | StaticType::ReadonlyTuple(elements)) => elements
+                .iter()
+                .any(|element| self.static_type_contains_unknown_inner(*element, visited)),
+            Some(
+                StaticType::GenericClass { arguments, .. }
+                | StaticType::GenericInterface { arguments, .. }
+                | StaticType::GenericEnum { arguments, .. },
+            ) => arguments
+                .iter()
+                .any(|argument| self.static_type_contains_unknown_inner(*argument, visited)),
+            Some(StaticType::Intersection(members) | StaticType::Union(members)) => members
+                .iter()
+                .any(|member| self.static_type_contains_unknown_inner(*member, visited)),
+            Some(StaticType::Function { signatures }) => signatures.iter().any(|signature| {
+                signature.parameters.iter().any(|parameter| {
+                    self.static_type_contains_unknown_inner(parameter.type_id, visited)
+                }) || self.static_type_contains_unknown_inner(signature.return_type, visited)
+            }),
+            Some(_) | None => false,
+        }
+    }
+
     fn callable_accepts_argument_count(contract: &CallableContract, count: usize) -> bool {
         let minimum = contract
             .parameters
@@ -10614,6 +10665,7 @@ impl Resolver {
         arguments: &[CallArgument],
         trailing_closure: bool,
         base_substitutions: &HashMap<String, usize>,
+        contextual_return_type: Option<usize>,
     ) -> Option<usize> {
         let contracts = contracts
             .iter()
@@ -10623,7 +10675,13 @@ impl Resolver {
                 substitutions: base_substitutions.clone(),
             })
             .collect::<Vec<_>>();
-        self.generic_call_return_instances(&contracts, type_arguments, arguments, trailing_closure)
+        self.generic_call_return_instances(
+            &contracts,
+            type_arguments,
+            arguments,
+            trailing_closure,
+            contextual_return_type,
+        )
     }
 
     fn generic_call_return_instances(
@@ -10632,6 +10690,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: bool,
+        contextual_return_type: Option<usize>,
     ) -> Option<usize> {
         let expanded_arguments = self.expanded_argument_types(arguments);
         let argument_count = expanded_arguments
@@ -10644,11 +10703,13 @@ impl Resolver {
             if !Self::callable_accepts_argument_count(contract, argument_count) {
                 continue;
             }
-            let Ok(substitutions) = self.call_substitutions(
+            let Ok(substitutions) = self.call_substitutions_with_context(
                 contract,
                 type_arguments,
                 arguments,
                 &instance.substitutions,
+                contextual_return_type,
+                true,
             ) else {
                 continue;
             };
@@ -10887,6 +10948,25 @@ impl Resolver {
         arguments: &[CallArgument],
         base_substitutions: &HashMap<String, usize>,
     ) -> Result<HashMap<String, usize>, CallInferenceFailure> {
+        self.call_substitutions_with_context(
+            contract,
+            type_arguments,
+            arguments,
+            base_substitutions,
+            None,
+            false,
+        )
+    }
+
+    fn call_substitutions_with_context(
+        &mut self,
+        contract: &CallableContract,
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        base_substitutions: &HashMap<String, usize>,
+        contextual_return_type: Option<usize>,
+        require_all: bool,
+    ) -> Result<HashMap<String, usize>, CallInferenceFailure> {
         let generic_names = contract
             .type_parameters
             .iter()
@@ -10940,6 +11020,13 @@ impl Resolver {
             substitutions.insert(parameter.name.name.clone(), type_id);
         }
 
+        self.infer_contextual_return_type(
+            contract,
+            contextual_return_type,
+            &inference_names,
+            &mut substitutions,
+        )?;
+
         for parameter in &contract.type_parameters {
             let Some(argument) = substitutions.get(&parameter.name.name).copied() else {
                 continue;
@@ -10959,6 +11046,18 @@ impl Resolver {
                     parameter: parameter.name.name.clone(),
                     argument,
                     constraint: constraint_type,
+                });
+            }
+        }
+
+        if require_all {
+            if let Some(parameter) = contract
+                .type_parameters
+                .iter()
+                .find(|parameter| !substitutions.contains_key(&parameter.name.name))
+            {
+                return Err(CallInferenceFailure::Unresolved {
+                    parameter: parameter.name.name.clone(),
                 });
             }
         }
@@ -11043,6 +11142,43 @@ impl Resolver {
         }
 
         Ok(substitutions)
+    }
+
+    fn infer_contextual_return_type(
+        &mut self,
+        contract: &CallableContract,
+        contextual_return_type: Option<usize>,
+        inference_names: &HashSet<String>,
+        substitutions: &mut HashMap<String, usize>,
+    ) -> Result<(), CallInferenceFailure> {
+        let Some(contextual_return_type) = contextual_return_type else {
+            return Ok(());
+        };
+        if self.static_type_contains_unknown(contextual_return_type)
+            || matches!(
+                self.types.get(contextual_return_type),
+                Some(StaticType::Object | StaticType::Union(_))
+            )
+        {
+            return Ok(());
+        }
+        let Some(return_type) = &contract.return_type else {
+            return Ok(());
+        };
+        let unresolved_names = inference_names
+            .iter()
+            .filter(|name| !substitutions.contains_key(*name))
+            .cloned()
+            .collect::<HashSet<_>>();
+        if unresolved_names.is_empty() {
+            return Ok(());
+        }
+        self.infer_generic_type_arguments(
+            return_type,
+            contextual_return_type,
+            &unresolved_names,
+            substitutions,
+        )
     }
 
     fn infer_callable_arguments(
@@ -12872,6 +13008,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
+        contextual_return_type: Option<usize>,
     ) -> Option<usize> {
         if let Some(identifier) = direct_identifier(callee) {
             if let Some(primitive) = self.conversion_result_type(&identifier.name) {
@@ -12894,6 +13031,7 @@ impl Resolver {
                     arguments,
                     trailing_closure.is_some(),
                     &HashMap::new(),
+                    contextual_return_type,
                 );
             }
             if let Some(type_id) = self.static_type_for_expression(callee) {
@@ -12903,6 +13041,7 @@ impl Resolver {
                         type_arguments,
                         arguments,
                         trailing_closure.is_some(),
+                        contextual_return_type,
                     ) {
                         return Some(return_type);
                     }
@@ -12916,6 +13055,7 @@ impl Resolver {
                         type_arguments,
                         arguments,
                         trailing_closure.is_some(),
+                        contextual_return_type,
                     ) {
                         return Some(return_type);
                     }
@@ -13008,6 +13148,7 @@ impl Resolver {
             type_arguments,
             arguments,
             trailing_closure.is_some(),
+            contextual_return_type,
         )
     }
 
@@ -13192,6 +13333,7 @@ impl Resolver {
                     type_arguments,
                     arguments,
                     trailing_closure.as_deref(),
+                    self.expected_type_for_expression(expression),
                 );
             }
             ExpressionKind::New {
@@ -13615,7 +13757,7 @@ impl Resolver {
             .unwrap_or_default();
         let substitutions = self.protocol_receiver_substitutions(receiver);
         let Some(return_type) =
-            self.generic_call_return(&contracts, &[], &arguments, false, &substitutions)
+            self.generic_call_return(&contracts, &[], &arguments, false, &substitutions, None)
         else {
             return OperatorTypeResolution::Unsupported;
         };
@@ -15485,6 +15627,61 @@ impl Resolver {
         substitutions
     }
 
+    fn contextual_argument_type(
+        &mut self,
+        callee: &Expression,
+        argument_index: usize,
+        is_new: bool,
+        arguments: &[CallArgument],
+        type_arguments: &[TypeNode],
+    ) -> Option<usize> {
+        let contracts = self.callable_contracts_for_callee(callee, is_new)?;
+        let mut candidates = Vec::new();
+        for instance in contracts {
+            let contract = &instance.contract;
+            let Some(parameter) =
+                callable_parameter_for_argument(&contract.parameters, argument_index)
+            else {
+                continue;
+            };
+            if parameter.type_node.is_none() {
+                continue;
+            }
+            let substitutions = self.contextual_callback_substitutions(
+                callee,
+                &instance,
+                is_new,
+                argument_index,
+                arguments,
+                type_arguments,
+            );
+            let rest_index = contract
+                .parameters
+                .iter()
+                .position(|parameter| parameter.is_rest);
+            let Some(expected) = self.resolved_expected_argument_type(
+                parameter,
+                argument_index,
+                rest_index,
+                &substitutions,
+            ) else {
+                continue;
+            };
+            if self.static_type_contains_unknown(expected)
+                || matches!(
+                    self.types.get(expected),
+                    Some(StaticType::Object | StaticType::Union(_))
+                )
+            {
+                continue;
+            }
+            if !candidates.contains(&expected) {
+                candidates.push(expected);
+            }
+        }
+        (candidates.len() == 1).then(|| candidates[0])
+    }
+
     fn resolve_call_argument_with_context(
         &mut self,
         callee: &Expression,
@@ -15506,7 +15703,14 @@ impl Resolver {
                     );
                     self.resolve_arrow(arrow, contextual_function);
                 } else {
-                    self.resolve_expression(expression);
+                    let expected = self.contextual_argument_type(
+                        callee,
+                        argument_index,
+                        is_new,
+                        arguments,
+                        type_arguments,
+                    );
+                    self.resolve_expression_with_expected(expression, expected);
                 }
             }
             CallArgument::Spread(spread) => {
@@ -15543,6 +15747,7 @@ impl Resolver {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_function_call_contracts(
         &mut self,
         label: &str,
@@ -15551,6 +15756,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
+        contextual_return_type: Option<usize>,
     ) {
         if contracts.is_empty() {
             return;
@@ -15566,8 +15772,14 @@ impl Resolver {
             let mut accepted = false;
             let mut first_inference_failure = None;
             for contract in contracts {
-                match self.call_substitutions(contract, type_arguments, arguments, &HashMap::new())
-                {
+                match self.call_substitutions_with_context(
+                    contract,
+                    type_arguments,
+                    arguments,
+                    &HashMap::new(),
+                    contextual_return_type,
+                    true,
+                ) {
                     Ok(_) => {
                         accepted = true;
                         break;
@@ -15628,7 +15840,14 @@ impl Resolver {
                 }
             }
             explicit_type_arguments_valid = true;
-            match self.call_substitutions(contract, type_arguments, arguments, &HashMap::new()) {
+            match self.call_substitutions_with_context(
+                contract,
+                type_arguments,
+                arguments,
+                &HashMap::new(),
+                contextual_return_type,
+                true,
+            ) {
                 Ok(substitutions) => candidates.push((index, substitutions)),
                 Err(error) => {
                     if first_inference_failure.is_none() {
@@ -15734,6 +15953,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: bool,
+        contextual_return_type: Option<usize>,
     ) {
         let Some(identifier) = direct_identifier(callee) else {
             return;
@@ -15807,11 +16027,13 @@ impl Resolver {
                 .collect::<HashSet<_>>();
             let mut inference_contract = contract.clone();
             inference_contract.type_parameters = generic_parameters;
-            match self.call_substitutions(
+            match self.call_substitutions_with_context(
                 &inference_contract,
                 type_arguments,
                 arguments,
                 &HashMap::new(),
+                contextual_return_type,
+                true,
             ) {
                 Ok(substitutions) => {
                     if generic_names
@@ -16003,6 +16225,7 @@ impl Resolver {
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
         is_new: bool,
+        contextual_return_type: Option<usize>,
     ) {
         let Some(identifier) = direct_identifier(callee) else {
             return;
@@ -16022,6 +16245,7 @@ impl Resolver {
                     type_arguments,
                     arguments,
                     trailing_closure,
+                    contextual_return_type,
                 );
                 return;
             }
@@ -16608,6 +16832,7 @@ impl Resolver {
         ));
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_intersection_interface_call_contracts(
         &mut self,
         type_id: usize,
@@ -16616,6 +16841,7 @@ impl Resolver {
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
         is_new: bool,
+        contextual_return_type: Option<usize>,
     ) {
         let groups = self.direct_call_contract_groups(type_id, is_new);
         if groups.is_empty() || self.has_non_exact_spread(arguments) {
@@ -16627,6 +16853,7 @@ impl Resolver {
                 type_arguments,
                 arguments,
                 trailing_closure,
+                contextual_return_type,
             )
         }) {
             return;
@@ -16698,6 +16925,7 @@ impl Resolver {
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
         is_new: bool,
+        contextual_return_type: Option<usize>,
     ) {
         let Some(type_id) = self.static_type_for_expression(callee) else {
             return;
@@ -16713,6 +16941,7 @@ impl Resolver {
                 arguments,
                 trailing_closure,
                 is_new,
+                contextual_return_type,
             );
             return;
         }
@@ -16768,8 +16997,14 @@ impl Resolver {
                 }
                 arity_matched = true;
             }
-            match self.call_substitutions(signature, type_arguments, arguments, &base_substitutions)
-            {
+            match self.call_substitutions_with_context(
+                signature,
+                type_arguments,
+                arguments,
+                &base_substitutions,
+                contextual_return_type,
+                true,
+            ) {
                 Ok(_) => candidates += 1,
                 Err(failure) => {
                     if first_failure.is_none() {
@@ -16837,6 +17072,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
+        contextual_return_type: Option<usize>,
     ) -> bool {
         let argument_count = self
             .expanded_argument_types(arguments)
@@ -16849,16 +17085,19 @@ impl Resolver {
                     || type_parameter_arity(&instance.contract.type_parameters)
                         .accepts(type_arguments.len()))
                 && self
-                    .call_substitutions(
+                    .call_substitutions_with_context(
                         &instance.contract,
                         type_arguments,
                         arguments,
                         &instance.substitutions,
+                        contextual_return_type,
+                        true,
                     )
                     .is_ok()
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn check_intersection_method_call_contracts(
         &mut self,
         receiver: &KnownReceiver,
@@ -16867,6 +17106,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
+        contextual_return_type: Option<usize>,
     ) {
         if self.has_non_exact_spread(arguments) {
             return;
@@ -16877,6 +17117,7 @@ impl Resolver {
                 type_arguments,
                 arguments,
                 trailing_closure,
+                contextual_return_type,
             )
         }) {
             return;
@@ -16949,6 +17190,7 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
+        contextual_return_type: Option<usize>,
     ) {
         if direct_identifier(callee).is_some() {
             return;
@@ -16974,6 +17216,7 @@ impl Resolver {
                 type_arguments,
                 arguments,
                 trailing_closure,
+                contextual_return_type,
             );
             return;
         }
@@ -17035,11 +17278,13 @@ impl Resolver {
                 }
             }
             explicit_type_arguments_valid = true;
-            let substitutions = match self.call_substitutions(
+            let substitutions = match self.call_substitutions_with_context(
                 contract,
                 type_arguments,
                 arguments,
                 &base_substitutions,
+                contextual_return_type,
+                true,
             ) {
                 Ok(substitutions) => substitutions,
                 Err(error) => {
@@ -19798,7 +20043,8 @@ impl Resolver {
                     ));
                 }
                 if let Some(argument) = &return_statement.argument {
-                    self.resolve_expression(argument);
+                    let expected = self.context().return_type;
+                    self.resolve_expression_with_expected(argument, expected);
                     self.check_return_assignable(argument);
                     if let Some(type_id) = self.static_type_for_expression(argument) {
                         self.record_promise_errors(type_id, false);
@@ -19987,7 +20233,7 @@ impl Resolver {
                     });
                     self.resolve_arrow(arrow, contextual_function);
                 } else {
-                    self.resolve_expression(initializer);
+                    self.resolve_expression_with_expected(initializer, declared_type);
                 }
                 self.check_expression_assignable(
                     declared_type,
@@ -22412,7 +22658,7 @@ impl Resolver {
                 );
             }
             ArrowFunctionBody::Expression(expression) => {
-                self.resolve_expression(expression);
+                self.resolve_expression_with_expected(expression, return_type_id);
                 self.check_arrow_implicit_return(expression);
             }
         }
@@ -23211,6 +23457,36 @@ impl Resolver {
         ));
     }
 
+    fn record_expression_expected_type(&mut self, expression: &Expression, expected: usize) {
+        self.expression_expected_types
+            .insert((expression.span.start, expression.span.end), expected);
+        if let ExpressionKind::Parenthesized(inner) = &expression.kind {
+            self.record_expression_expected_type(inner, expected);
+        }
+    }
+
+    fn expected_type_for_expression(&self, expression: &Expression) -> Option<usize> {
+        if let ExpressionKind::Parenthesized(inner) = &expression.kind {
+            if let Some(expected) = self.expected_type_for_expression(inner) {
+                return Some(expected);
+            }
+        }
+        self.expression_expected_types
+            .get(&(expression.span.start, expression.span.end))
+            .copied()
+    }
+
+    fn resolve_expression_with_expected(
+        &mut self,
+        expression: &Expression,
+        expected: Option<usize>,
+    ) {
+        if let Some(expected) = expected {
+            self.record_expression_expected_type(expression, expected);
+        }
+        self.resolve_expression(expression);
+    }
+
     fn resolve_expression(&mut self, expression: &Expression) {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => self.resolve_identifier(identifier),
@@ -23267,6 +23543,7 @@ impl Resolver {
                 trailing_closure,
                 optional: _,
             } => {
+                let contextual_return_type = self.expected_type_for_expression(expression);
                 self.check_callable_expression(callee);
                 if matches!(&callee.kind, ExpressionKind::Super) {
                     self.check_super_constructor_access(callee.span);
@@ -23306,6 +23583,7 @@ impl Resolver {
                     arguments,
                     trailing_closure.as_deref(),
                     false,
+                    contextual_return_type,
                 );
                 self.check_namespace_value_call(
                     callee,
@@ -23318,12 +23596,14 @@ impl Resolver {
                     type_arguments,
                     arguments,
                     trailing_closure.is_some(),
+                    contextual_return_type,
                 );
                 self.check_method_call_contracts(
                     callee,
                     type_arguments,
                     arguments,
                     trailing_closure.as_deref(),
+                    contextual_return_type,
                 );
                 self.check_interface_call_contracts(
                     callee,
@@ -23331,6 +23611,7 @@ impl Resolver {
                     arguments,
                     trailing_closure.as_deref(),
                     false,
+                    contextual_return_type,
                 );
                 self.check_promise_static_call(callee, arguments);
                 self.check_promise_method_call(callee, arguments, trailing_closure.as_deref());
@@ -23392,7 +23673,7 @@ impl Resolver {
                 self.check_assignment_target(target);
                 self.resolve_assignment_target_expression(target);
                 let expected = self.assignment_target_type(target);
-                self.resolve_expression(value);
+                self.resolve_expression_with_expected(value, expected);
                 if *operator == AssignmentOperator::Assign {
                     if matches!(
                         &target.kind,
@@ -23419,6 +23700,7 @@ impl Resolver {
                 arguments,
                 trailing_closure,
             } => {
+                let contextual_return_type = self.expected_type_for_expression(expression);
                 if !self.resolve_direct_callee(callee, true) {
                     self.resolve_expression(callee);
                 }
@@ -23453,6 +23735,7 @@ impl Resolver {
                     arguments,
                     trailing_closure.as_deref(),
                     true,
+                    contextual_return_type,
                 );
                 self.check_namespace_value_call(
                     callee,
@@ -23465,6 +23748,7 @@ impl Resolver {
                     type_arguments,
                     arguments,
                     trailing_closure.is_some(),
+                    contextual_return_type,
                 );
                 self.check_interface_call_contracts(
                     callee,
@@ -23472,6 +23756,7 @@ impl Resolver {
                     arguments,
                     trailing_closure.as_deref(),
                     true,
+                    contextual_return_type,
                 );
             }
             ExpressionKind::Await(inner) => {
