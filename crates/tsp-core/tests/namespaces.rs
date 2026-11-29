@@ -189,6 +189,16 @@ fn resolve_messages(source: &str) -> Vec<String> {
         .collect()
 }
 
+fn assert_resolve_code(source: &str, code: &str) {
+    let diagnostics = resolve_source(source).expect_err("expected name resolution to fail");
+    assert!(
+        diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code.as_deref() == Some(code)),
+        "expected `{code}`, got {diagnostics:#?}"
+    );
+}
+
 #[test]
 fn resolves_qualified_namespace_values_and_visibility() {
     resolve_ok(
@@ -252,4 +262,232 @@ type Hidden = Models.Hidden
     assert!(messages
         .iter()
         .any(|message| message.contains("namespace member `Models.Hidden` is not exported")));
+}
+
+#[test]
+fn resolves_namespace_generic_functions_with_explicit_and_inferred_arguments() {
+    resolve_ok(
+        r#"
+namespace Generic {
+  export function identity<T>(value: T): T {
+    return value
+  }
+
+  export function pair<T, U>(first: T, second: U): [T, U] {
+    return [first, second]
+  }
+
+  export function bounded<T extends Number>(value: T): T {
+    return value
+  }
+}
+
+const explicit: String = Generic.identity<String>("value")
+const inferred: Number = Generic.identity(1)
+const paired: [Number, String] = Generic.pair(1, "value")
+const bounded: Number = Generic.bounded<Number>(1)
+"#,
+    );
+}
+
+#[test]
+fn reports_namespace_generic_call_argument_and_constraint_errors() {
+    assert_resolve_code(
+        r#"
+namespace Generic {
+  export function constrained<T extends Number>(value: T): T {
+    return value
+  }
+}
+
+const value: Number = Generic.constrained<String>("value")
+"#,
+        "type-argument-constraint",
+    );
+    assert_resolve_code(
+        r#"
+namespace Generic {
+  export function constrained<T extends Number>(value: T): T {
+    return value
+  }
+}
+
+const value = Generic.constrained<Number, Number>(1)
+"#,
+        "type-argument-count",
+    );
+    assert_resolve_code(
+        r#"
+namespace Generic {
+  export function constrained<T extends Number>(value: T): T {
+    return value
+  }
+}
+
+const value = Generic.constrained<Number>("value")
+"#,
+        "argument-type",
+    );
+}
+
+#[test]
+fn selects_the_most_specific_namespace_function_overload() {
+    resolve_ok(
+        r#"
+class Base {}
+class Derived extends Base {}
+
+namespace Picker {
+  export function select<T>(value: T): T {
+    return value
+  }
+
+  export function select(value: Base): Number {
+    return 1
+  }
+
+  export function select(value: Derived): String {
+    return "derived"
+  }
+}
+
+const specific: String = Picker.select(new Derived())
+const base: Number = Picker.select(new Base())
+const generic: Number = Picker.select<Number>(1)
+"#,
+    );
+}
+
+#[test]
+fn merges_namespace_function_overloads_across_declarations() {
+    resolve_ok(
+        r#"
+namespace Converter {
+  export function convert(value: Number): String {
+    return "number"
+  }
+}
+
+namespace Converter {
+  export function convert(value: String): Number {
+    return 1
+  }
+}
+
+const text: String = Converter.convert(1)
+const count: Number = Converter.convert("value")
+"#,
+    );
+}
+
+#[test]
+fn supports_typeof_namespace_aliases_and_values() {
+    resolve_ok(
+        r#"
+namespace Models {
+  export const version: Number = 1
+  export let current: Number = 1
+
+  export function make<T>(value: T): T {
+    return value
+  }
+
+  export namespace Admin {
+    export const name: String = "admin"
+
+    export function id(value: Number): String {
+      return "id"
+    }
+  }
+}
+
+type ModelsValue = typeof Models
+type AdminValue = typeof Models.Admin
+
+const models: ModelsValue = Models
+const direct: typeof Models = Models
+const copy: typeof models = direct
+const admin: AdminValue = models.Admin
+
+const version: Number = models.version
+const made: String = models.make<String>("value")
+const inferred: Number = models.make(1)
+const adminName: String = admin.name
+const adminId: String = admin.id(1)
+
+models.current = 2
+"#,
+    );
+
+    assert_resolve_code(
+        r#"
+namespace Models {
+  export const version: Number = 1
+}
+
+const models: typeof Models = Models
+models.version = 2
+"#,
+        "readonly-assignment",
+    );
+    assert_resolve_code(
+        r#"
+namespace Models {}
+const models: typeof Models = Models
+new models()
+"#,
+        "not-constructible",
+    );
+    assert_resolve_code(
+        r#"
+namespace Models {}
+const models: typeof Models = Models
+models.missing = 1
+"#,
+        "namespace-member-missing",
+    );
+}
+
+#[test]
+fn merges_nested_and_dotted_namespaces_with_generic_and_readonly_members() {
+    resolve_ok(
+        r#"
+namespace Network {
+  export namespace Http {
+    export let attempts: Number = 1
+    export const timeout: Number = 5
+
+    export function request<T>(value: T): T {
+      return value
+    }
+  }
+}
+
+namespace Network.Http {
+  export function ping(): String {
+    return "pong"
+  }
+}
+
+const attempts: Number = Network.Http.attempts
+Network.Http.attempts = 2
+const timeout: Number = Network.Http.timeout
+const requested: String = Network.Http.request<String>("value")
+const pinged: String = Network.Http.ping()
+const snapshot: typeof Network.Http = Network.Http
+"#,
+    );
+
+    assert_resolve_code(
+        r#"
+namespace Network {
+  export namespace Http {
+    export const timeout: Number = 5
+  }
+}
+
+Network.Http.timeout = 6
+"#,
+        "readonly-assignment",
+    );
 }

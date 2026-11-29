@@ -148,6 +148,85 @@ lib.current = 3
 }
 
 #[test]
+fn linked_namespace_imports_keep_compiler_namespace_mutability() {
+    let diagnostics = check(&[
+        (
+            "src/lib.tsp",
+            r#"
+export namespace Models {
+  export let current: Number = 1
+  export const version: Number = 1
+
+  export namespace Admin {
+    export let attempts: Number = 1
+    export const timeout: Number = 5
+  }
+}
+"#,
+        ),
+        (
+            "src/main.tsp",
+            r#"
+import { Models } from "./lib"
+Models.current = 2
+Models.version = 2
+Models.Admin.attempts = 2
+Models.Admin.timeout = 6
+"#,
+        ),
+    ]);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .filter(
+                |diagnostic| diagnostic.diagnostic.code.as_deref() == Some("readonly-assignment")
+            )
+            .count(),
+        2,
+        "{diagnostics:#?}"
+    );
+    assert!(
+        !codes(&diagnostics)
+            .iter()
+            .any(|code| code == "unknown-name" || code == "namespace-member-missing"),
+        "{diagnostics:#?}"
+    );
+
+    let diagnostics = check(&[
+        (
+            "src/lib.tsp",
+            r#"
+export namespace Models {
+  export let current: Number = 1
+
+  export namespace Admin {
+    export let attempts: Number = 1
+  }
+}
+"#,
+        ),
+        (
+            "src/main.tsp",
+            r#"
+import * as lib from "./lib"
+lib.Models.current = 2
+lib.Models.Admin.attempts = 2
+"#,
+        ),
+    ]);
+    assert!(
+        diagnostics
+            .iter()
+            .filter(
+                |diagnostic| diagnostic.diagnostic.code.as_deref() == Some("readonly-assignment")
+            )
+            .count()
+            >= 2,
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
 fn imported_qualified_classes_keep_module_nominal_identity() {
     let diagnostics = check(&[
         ("src/a.tsp", "export class Item {}"),

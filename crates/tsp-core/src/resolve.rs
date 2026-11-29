@@ -144,7 +144,7 @@ struct UnresolvedTypeReference {
 
 #[derive(Debug, Clone)]
 enum NamespaceValueDeclaration {
-    Function(Box<FunctionDeclaration>),
+    Function(Vec<CallableContract>),
     Class {
         canonical: String,
     },
@@ -280,6 +280,7 @@ enum StaticType {
     Never,
     Void,
     Object,
+    Namespace(String),
     Function {
         signatures: Vec<StaticFunctionSignature>,
     },
@@ -1256,9 +1257,18 @@ impl Resolver {
                         BindingKind::Function,
                         exported,
                         false,
-                        Some(NamespaceValueDeclaration::Function(Box::new(
-                            function.clone(),
-                        ))),
+                        Some(NamespaceValueDeclaration::Function(vec![
+                            callable_contract(
+                                function.span,
+                                MemberAccess::Public,
+                                &function.type_parameters,
+                                &function.parameters,
+                                function.return_type.as_ref(),
+                                false,
+                                function.is_async,
+                                false,
+                            ),
+                        ])),
                     );
                 }
                 StatementKind::Enum(enum_declaration) if !parent.is_empty() => {
@@ -1399,6 +1409,40 @@ impl Resolver {
                         binding_kind_label(value.kind)
                     ),
                 ));
+            } else if existing.kind == BindingKind::Function && value.kind == BindingKind::Function
+            {
+                if let (
+                    Some(NamespaceValueDeclaration::Function(mut existing_contracts)),
+                    Some(NamespaceValueDeclaration::Function(incoming_contracts)),
+                ) = (existing.declaration, value.declaration)
+                {
+                    for incoming in incoming_contracts {
+                        let signature = callable_contract_signature(&incoming);
+                        if existing_contracts
+                            .iter()
+                            .any(|contract| callable_contract_signature(contract) == signature)
+                        {
+                            self.diagnostics.push(Diagnostic::error(
+                                incoming.span,
+                                format!(
+                                    "duplicate function overload `{namespace}.{name}` with the same parameter signature"
+                                ),
+                            ));
+                            continue;
+                        }
+                        existing_contracts.push(incoming);
+                    }
+                    if let Some(member) = self
+                        .namespace_members
+                        .get_mut(namespace)
+                        .and_then(|members| members.get_mut(&name))
+                    {
+                        member.exported |= value.exported;
+                        member.type_id = None;
+                        member.declaration =
+                            Some(NamespaceValueDeclaration::Function(existing_contracts));
+                    }
+                }
             }
             return;
         }
@@ -1874,7 +1918,6 @@ impl Resolver {
             }
             Some(LinkedValue::Namespace) => {
                 self.declare(local, BindingKind::Namespace, true);
-                self.readonly_namespace_roots.insert(local.name.clone());
             }
             Some(LinkedValue::Expression(expression)) => {
                 self.declare(local, BindingKind::Import, true);
@@ -2169,16 +2212,28 @@ impl Resolver {
             if values {
                 if let Some(value) = &export.value {
                     let qualified = match value {
-                        LinkedValue::Function(function) => QualifiedValue {
-                            kind: BindingKind::Function,
-                            exported: true,
-                            constructible: false,
-                            span: function.name.span,
-                            declaration: Some(NamespaceValueDeclaration::Function(Box::new(
-                                self.rewrite_linked_function(function, module),
-                            ))),
-                            type_id: None,
-                        },
+                        LinkedValue::Function(function) => {
+                            let function = self.rewrite_linked_function(function, module);
+                            QualifiedValue {
+                                kind: BindingKind::Function,
+                                exported: true,
+                                constructible: false,
+                                span: function.name.span,
+                                declaration: Some(NamespaceValueDeclaration::Function(vec![
+                                    callable_contract(
+                                        function.span,
+                                        MemberAccess::Public,
+                                        &function.type_parameters,
+                                        &function.parameters,
+                                        function.return_type.as_ref(),
+                                        false,
+                                        function.is_async,
+                                        false,
+                                    ),
+                                ])),
+                                type_id: None,
+                            }
+                        }
                         LinkedValue::Class { canonical, .. } => QualifiedValue {
                             kind: BindingKind::Class,
                             exported: true,
@@ -5157,6 +5212,7 @@ impl Resolver {
             }
             StaticType::Void
             | StaticType::Object
+            | StaticType::Namespace(_)
             | StaticType::Function { .. }
             | StaticType::Tuple(_)
             | StaticType::ReadonlyTuple(_)
@@ -5467,6 +5523,7 @@ impl Resolver {
             }
             StaticType::Void
             | StaticType::Object
+            | StaticType::Namespace(_)
             | StaticType::Function { .. }
             | StaticType::Tuple(_)
             | StaticType::ReadonlyTuple(_)
@@ -6108,6 +6165,7 @@ impl Resolver {
             StaticType::Never => "never".to_owned(),
             StaticType::Void => "void".to_owned(),
             StaticType::Object => "Object".to_owned(),
+            StaticType::Namespace(path) => format!("typeof {path}"),
             StaticType::Number => "Number".to_owned(),
             StaticType::String => "String".to_owned(),
             StaticType::Boolean => "Boolean".to_owned(),
@@ -8424,6 +8482,7 @@ impl Resolver {
             StaticType::Never => "never".to_owned(),
             StaticType::Void => "void".to_owned(),
             StaticType::Object => "object".to_owned(),
+            StaticType::Namespace(path) => format!("namespace:{path}"),
             StaticType::Function { signatures } => {
                 let mut signatures = signatures
                     .iter()
@@ -8612,6 +8671,88 @@ impl Resolver {
         Some(self.intern_type(StaticType::Function { signatures }))
     }
 
+    fn namespace_static_type(&mut self, path: &str) -> usize {
+        self.intern_type(StaticType::Namespace(path.to_owned()))
+    }
+
+    fn is_local_namespace_path(&self, path: &str) -> bool {
+        let mut segments = path.split('.');
+        let Some(root) = segments.next() else {
+            return false;
+        };
+        if root.is_empty()
+            || self.readonly_namespace_roots.contains(root)
+            || self.std_namespaces.contains_key(root)
+        {
+            return false;
+        }
+        let root_is_namespace = self
+            .lookup(root)
+            .is_some_and(|binding| binding.kind == BindingKind::Namespace)
+            || self
+                .qualified_types
+                .get(root)
+                .is_some_and(|binding| binding.kind == TypeBindingKind::Namespace)
+            || self.namespace_members.contains_key(root);
+        if !root_is_namespace {
+            return false;
+        }
+
+        let mut current = root.to_owned();
+        for segment in segments {
+            let next = join_namespace_path(&current, segment);
+            let is_namespace = self
+                .namespace_members
+                .get(&current)
+                .and_then(|members| members.get(segment))
+                .is_some_and(|member| member.kind == BindingKind::Namespace)
+                || self
+                    .qualified_types
+                    .get(&next)
+                    .is_some_and(|binding| binding.kind == TypeBindingKind::Namespace);
+            if !is_namespace {
+                return false;
+            }
+            current = next;
+        }
+        true
+    }
+
+    fn namespace_member_access(&self, expression: &Expression) -> Option<(String, String)> {
+        let (object, member) = match &expression.kind {
+            ExpressionKind::Member {
+                object, property, ..
+            } => (object.as_ref(), property.name.clone()),
+            ExpressionKind::Index { object, index, .. } => {
+                let ExpressionKind::StringLiteral(property) = &index.kind else {
+                    return None;
+                };
+                (object.as_ref(), property.value.clone())
+            }
+            ExpressionKind::Parenthesized(inner) => {
+                return self.namespace_member_access(inner);
+            }
+            _ => return None,
+        };
+        let namespace = self.namespace_path_key(object)?;
+        Some((namespace, member))
+    }
+
+    fn namespace_member_function_contracts(
+        &self,
+        expression: &Expression,
+    ) -> Option<(String, Vec<CallableContract>)> {
+        let (namespace, member) = self.namespace_member_access(expression)?;
+        let value = self
+            .namespace_members
+            .get(&namespace)
+            .and_then(|members| members.get(&member))?;
+        let NamespaceValueDeclaration::Function(contracts) = value.declaration.as_ref()? else {
+            return None;
+        };
+        Some((join_namespace_path(&namespace, &member), contracts.clone()))
+    }
+
     fn namespace_member_static_type(&mut self, namespace: &str, member: &str) -> Option<usize> {
         let value = self
             .namespace_members
@@ -8622,12 +8763,13 @@ impl Resolver {
             return Some(type_id);
         }
         let mut type_id = match value.declaration.as_ref()? {
-            NamespaceValueDeclaration::Function(function) => self.callable_static_type(
-                &function.type_parameters,
-                &function.parameters,
-                function.return_type.as_ref(),
-                function.is_async,
-            )?,
+            NamespaceValueDeclaration::Function(contracts) => {
+                let signatures = contracts
+                    .iter()
+                    .map(|contract| self.static_function_signature_for_contract(contract))
+                    .collect();
+                self.intern_type(StaticType::Function { signatures })
+            }
             NamespaceValueDeclaration::Class { canonical } => {
                 self.constructor_static_type(canonical)
             }
@@ -8666,11 +8808,19 @@ impl Resolver {
         match &expression.kind {
             ExpressionKind::Parenthesized(inner) => self.namespace_path_key(inner),
             ExpressionKind::Identifier(identifier) => {
-                let is_namespace = self.namespace_members.contains_key(&identifier.name)
-                    || self
-                        .lookup(&identifier.name)
-                        .is_some_and(|binding| binding.kind == BindingKind::Namespace);
-                is_namespace.then(|| identifier.name.clone())
+                let binding = self.lookup(&identifier.name);
+                if self.namespace_members.contains_key(&identifier.name)
+                    || binding.is_some_and(|binding| binding.kind == BindingKind::Namespace)
+                {
+                    return Some(identifier.name.clone());
+                }
+                binding
+                    .and_then(|binding| binding.type_id)
+                    .and_then(|type_id| self.types.get(type_id))
+                    .and_then(|static_type| match static_type {
+                        StaticType::Namespace(path) => Some(path.clone()),
+                        _ => None,
+                    })
             }
             ExpressionKind::Member {
                 object, property, ..
@@ -8698,23 +8848,8 @@ impl Resolver {
     }
 
     fn namespace_member_expression_type(&mut self, expression: &Expression) -> Option<usize> {
-        let (object, member) = match &expression.kind {
-            ExpressionKind::Member {
-                object, property, ..
-            } => (object.as_ref(), property.name.as_str()),
-            ExpressionKind::Index { object, index, .. } => {
-                let ExpressionKind::StringLiteral(property) = &index.kind else {
-                    return None;
-                };
-                (object.as_ref(), property.value.as_str())
-            }
-            ExpressionKind::Parenthesized(inner) => {
-                return self.namespace_member_expression_type(inner);
-            }
-            _ => return None,
-        };
-        let namespace = self.namespace_path_key(object)?;
-        self.namespace_member_static_type(&namespace, member)
+        let (namespace, member) = self.namespace_member_access(expression)?;
+        self.namespace_member_static_type(&namespace, &member)
     }
 
     fn static_function_signature_for_contract(
@@ -12142,6 +12277,9 @@ impl Resolver {
             if self.function_value_static_type(&first.name).is_some() {
                 return self.function_value_static_type(&first.name);
             }
+            if self.is_local_namespace_path(&first.name) {
+                return Some(self.namespace_static_type(&first.name));
+            }
             return Some(self.intern_type(StaticType::Unknown));
         }
 
@@ -12153,6 +12291,9 @@ impl Resolver {
             .join(".");
         if self.classes.contains_key(&qualified) {
             return Some(self.constructor_static_type(&qualified));
+        }
+        if self.is_local_namespace_path(&qualified) {
+            return Some(self.namespace_static_type(&qualified));
         }
         if let [namespace, member] = name.segments.as_slice() {
             let member = self
@@ -13120,6 +13261,15 @@ impl Resolver {
             }
             return None;
         }
+        if let Some((_, contracts)) = self.namespace_member_function_contracts(callee) {
+            return self.generic_call_return(
+                &contracts,
+                type_arguments,
+                arguments,
+                trailing_closure.is_some(),
+                &HashMap::new(),
+            );
+        }
         if self.namespace_member_expression_type(callee).is_some() {
             return self.static_function_call_return(
                 callee,
@@ -13255,6 +13405,11 @@ impl Resolver {
                 {
                     return Some(type_id);
                 }
+                if binding.kind == BindingKind::Namespace
+                    && self.is_local_namespace_path(&identifier.name)
+                {
+                    return Some(self.namespace_static_type(&identifier.name));
+                }
                 if binding.kind == BindingKind::Function {
                     return self.function_value_static_type(&identifier.name);
                 }
@@ -13363,6 +13518,11 @@ impl Resolver {
                         std::slice::from_ref(&property.name),
                     );
                 }
+                if let Some(path) = self.namespace_path_key(expression) {
+                    if self.is_local_namespace_path(&path) {
+                        return Some(self.namespace_static_type(&path));
+                    }
+                }
                 if let Some(type_id) = self.namespace_member_expression_type(expression) {
                     return Some(type_id);
                 }
@@ -13394,6 +13554,11 @@ impl Resolver {
                             &module,
                             std::slice::from_ref(&property.value),
                         );
+                    }
+                    if let Some(path) = self.namespace_path_key(expression) {
+                        if self.is_local_namespace_path(&path) {
+                            return Some(self.namespace_static_type(&path));
+                        }
                     }
                 }
                 let object_type = self.static_type_for_expression(object)?;
@@ -16726,10 +16891,24 @@ impl Resolver {
     fn check_namespace_value_call(
         &mut self,
         callee: &Expression,
+        type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
         is_new: bool,
     ) {
+        if !is_new {
+            if let Some((label, contracts)) = self.namespace_member_function_contracts(callee) {
+                self.check_function_call_contracts(
+                    &label,
+                    callee.span,
+                    &contracts,
+                    type_arguments,
+                    arguments,
+                    trailing_closure,
+                );
+                return;
+            }
+        }
         let Some(type_id) = self.namespace_member_expression_type(callee) else {
             return;
         };
@@ -18133,6 +18312,7 @@ impl Resolver {
             | (StaticType::BigInt, StaticType::BigInt)
             | (StaticType::Symbol, StaticType::Symbol)
             | (StaticType::Object, StaticType::Object) => true,
+            (StaticType::Namespace(expected), StaticType::Namespace(actual)) => expected == actual,
             (StaticType::Literal(expected), StaticType::Literal(actual)) => expected == actual,
             (StaticType::Number, StaticType::Literal(StaticLiteral::Number(_)))
             | (StaticType::String, StaticType::Literal(StaticLiteral::String(_)))
@@ -19174,6 +19354,7 @@ impl Resolver {
             StaticType::Never => "never".to_owned(),
             StaticType::Void => "void".to_owned(),
             StaticType::Object => "Object".to_owned(),
+            StaticType::Namespace(path) => format!("typeof {path}"),
             StaticType::Function { signatures } => signatures
                 .iter()
                 .map(|signature| {
@@ -21927,6 +22108,15 @@ impl Resolver {
         );
         if let Some(inferred_return) = inferred_return {
             self.set_function_inferred_return(&function.name.name, function.span, inferred_return);
+            if !self.namespace_path.is_empty() {
+                let namespace = self.namespace_path.join(".");
+                self.set_namespace_function_inferred_return(
+                    &namespace,
+                    &function.name.name,
+                    function.span,
+                    inferred_return,
+                );
+            }
         }
         self.check_return_paths(
             function.span,
@@ -21936,6 +22126,28 @@ impl Resolver {
             function.is_generator,
             false,
         );
+    }
+
+    fn set_namespace_function_inferred_return(
+        &mut self,
+        namespace: &str,
+        name: &str,
+        span: Span,
+        inferred_return: usize,
+    ) {
+        let Some(member) = self
+            .namespace_members
+            .get_mut(namespace)
+            .and_then(|members| members.get_mut(name))
+        else {
+            return;
+        };
+        let Some(NamespaceValueDeclaration::Function(contracts)) = member.declaration.as_mut()
+        else {
+            return;
+        };
+        update_callable_return_type(contracts, span, inferred_return);
+        member.type_id = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -23587,6 +23799,7 @@ impl Resolver {
                 );
                 self.check_namespace_value_call(
                     callee,
+                    type_arguments,
                     arguments,
                     trailing_closure.as_deref(),
                     false,
@@ -23739,6 +23952,7 @@ impl Resolver {
                 );
                 self.check_namespace_value_call(
                     callee,
+                    type_arguments,
                     arguments,
                     trailing_closure.as_deref(),
                     true,
@@ -24017,6 +24231,7 @@ impl Resolver {
                 | StaticType::Null
                 | StaticType::Undefined
                 | StaticType::Object
+                | StaticType::Namespace(_)
                 | StaticType::Tuple(_)
                 | StaticType::ReadonlyTuple(_)
                 | StaticType::Array(_)
@@ -24049,14 +24264,19 @@ impl Resolver {
         match &expression.kind {
             ExpressionKind::Parenthesized(inner) => self.resolve_namespace_path(inner),
             ExpressionKind::Identifier(identifier) => {
-                let is_namespace = self.namespace_members.contains_key(&identifier.name)
-                    || self
-                        .lookup(&identifier.name)
-                        .is_some_and(|binding| binding.kind == BindingKind::Namespace);
-                if !is_namespace {
-                    return None;
+                let binding = self.lookup(&identifier.name);
+                if self.namespace_members.contains_key(&identifier.name)
+                    || binding.is_some_and(|binding| binding.kind == BindingKind::Namespace)
+                {
+                    return Some(identifier.name.clone());
                 }
-                Some(identifier.name.clone())
+                binding
+                    .and_then(|binding| binding.type_id)
+                    .and_then(|type_id| self.types.get(type_id))
+                    .and_then(|static_type| match static_type {
+                        StaticType::Namespace(path) => Some(path.clone()),
+                        _ => None,
+                    })
             }
             ExpressionKind::Member {
                 object, property, ..
@@ -25061,6 +25281,7 @@ fn is_reference_type(static_type: &StaticType) -> bool {
     matches!(
         static_type,
         StaticType::Object
+            | StaticType::Namespace(_)
             | StaticType::Function { .. }
             | StaticType::Tuple(_)
             | StaticType::ReadonlyTuple(_)
@@ -26417,6 +26638,41 @@ fn callable_contract(
         optional,
         is_async,
         is_construct,
+    }
+}
+
+fn callable_contract_signature(contract: &CallableContract) -> FunctionSignature {
+    let type_parameter_names = contract
+        .type_parameters
+        .iter()
+        .map(|parameter| parameter.name.name.clone())
+        .collect::<Vec<_>>();
+    FunctionSignature {
+        type_parameters: contract
+            .type_parameters
+            .iter()
+            .map(|parameter| alpha_normalized_type_parameter_key(parameter, &type_parameter_names))
+            .collect(),
+        parameters: contract
+            .parameters
+            .iter()
+            .map(|parameter| {
+                let normalized_type = parameter
+                    .type_node
+                    .as_ref()
+                    .map(|type_node| alpha_normalized_type_node(type_node, &type_parameter_names));
+                ParameterSignature {
+                    optional: parameter.optional,
+                    is_rest: parameter.is_rest,
+                    type_key: normalized_type.as_ref().map(type_key),
+                    type_kind: normalized_type
+                        .as_ref()
+                        .map(parameter_type_kind)
+                        .unwrap_or(ParameterTypeKind::Any),
+                    type_node: parameter.type_node.clone(),
+                }
+            })
+            .collect(),
     }
 }
 
