@@ -2,10 +2,88 @@ use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 const MAX_EXPANSION_DEPTH: usize = 64;
 const MAX_EXECUTION_STEPS: usize = 100_000;
 const MAX_MACRO_CALL_DEPTH: usize = 64;
+
+const AST_TYPE_NAMES: &[&str] = &[
+    "Node",
+    "Declaration",
+    "Statement",
+    "Expression",
+    "TypeNode",
+    "Identifier",
+    "Literal",
+    "Annotation",
+    "Pattern",
+    "MacroContext",
+    "TypeChecker",
+    "SourceFile",
+    "Diagnostic",
+    "ClassMember",
+    "Parameter",
+    "TypeReference",
+    "ArrayType",
+    "TupleType",
+    "LiteralType",
+    "TypeQuery",
+    "ConditionalType",
+    "MappedType",
+    "TemplateLiteralType",
+    "FunctionType",
+    "ObjectType",
+    "IndexedAccessType",
+    "ImportDeclaration",
+    "ExportDeclaration",
+    "FunctionDeclaration",
+    "ClassDeclaration",
+    "EnumDeclaration",
+    "InterfaceDeclaration",
+    "TypeAliasDeclaration",
+    "NamespaceDeclaration",
+    "AnnotationDeclaration",
+    "MacroDeclaration",
+    "VariableStatement",
+    "ReturnStatement",
+    "IfStatement",
+    "WhileStatement",
+    "DoWhileStatement",
+    "ForStatement",
+    "ForInStatement",
+    "ForOfStatement",
+    "BreakStatement",
+    "ContinueStatement",
+    "TryStatement",
+    "UsingStatement",
+    "BlockStatement",
+    "ExpressionStatement",
+    "MethodDeclaration",
+    "ClassFieldDeclaration",
+    "ClassGetterDeclaration",
+    "ClassSetterDeclaration",
+    "ClassConstructorDeclaration",
+    "IndexSignatureDeclaration",
+    "StaticBlockDeclaration",
+    "NumberLiteral",
+    "StringLiteral",
+    "BooleanLiteral",
+    "BigIntLiteral",
+    "NullLiteral",
+    "UndefinedLiteral",
+    "ArrayLiteral",
+    "CallExpression",
+    "MemberExpression",
+    "IndexExpression",
+    "ArrowFunctionExpression",
+    "FunctionExpression",
+    "ClassExpression",
+    "QuoteExpression",
+    "MatchExpression",
+    "TemplateLiteral",
+    "ParenthesizedExpression",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacroModule {
@@ -23,6 +101,22 @@ impl MacroModule {
 }
 
 #[derive(Debug, Clone)]
+struct LoadedModule {
+    specifier: String,
+    path: Option<PathBuf>,
+    source: String,
+    source_file: SourceFile,
+    resolved_imports: HashMap<String, usize>,
+    report_load_errors: bool,
+}
+
+#[derive(Debug, Clone)]
+struct StaticModuleEdge {
+    specifier: String,
+    span: Span,
+}
+
+#[derive(Debug, Clone)]
 pub struct MacroExpansion {
     pub source_file: SourceFile,
     pub diagnostics: Vec<Diagnostic>,
@@ -34,7 +128,7 @@ struct MacroReference {
     name: usize,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ImportBinding {
     Builtin(BuiltinFunction),
     Macro(MacroReference),
@@ -69,16 +163,32 @@ impl BuiltinFunction {
             _ => return None,
         })
     }
+
+    fn is_language_builtin(self) -> bool {
+        matches!(
+            self,
+            Self::StringConstructor
+                | Self::NumberConstructor
+                | Self::BooleanConstructor
+                | Self::BigIntConstructor
+        )
+    }
 }
 
 #[derive(Debug, Clone)]
 struct ModuleInfo {
     specifier: String,
+    path: Option<PathBuf>,
+    source: String,
     source_file: SourceFile,
     macros: Vec<MacroDeclaration>,
     macro_names: HashMap<String, usize>,
     functions: Vec<FunctionDeclaration>,
     function_names: HashMap<String, usize>,
+    ast_types: HashMap<String, String>,
+    ast_type_aliases: HashMap<String, TypeNode>,
+    ast_type_namespaces: HashSet<String>,
+    resolved_imports: HashMap<String, usize>,
     exports: HashMap<String, ImportBinding>,
     imports: HashMap<String, ImportBinding>,
 }
@@ -97,7 +207,14 @@ enum MacroNode {
     Identifier(Identifier),
     Annotation(Annotation),
     ClassMember(ClassMember),
+    InterfaceMember(InterfaceMember),
     Parameter(Parameter),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MacroDiagnostic {
+    message: String,
+    code: Option<String>,
 }
 
 impl MacroNode {
@@ -110,6 +227,7 @@ impl MacroNode {
             Self::Identifier(_) => "Identifier",
             Self::Annotation(_) => "Annotation",
             Self::ClassMember(member) => class_member_kind_name(&member.kind),
+            Self::InterfaceMember(member) => interface_member_kind_name(&member.kind),
             Self::Parameter(_) => "Parameter",
         }
     }
@@ -128,6 +246,9 @@ enum MacroValue {
     Array(Vec<MacroValue>),
     Node(MacroNode),
     Context,
+    SourceFile(usize),
+    TypeChecker(usize),
+    Diagnostic(MacroDiagnostic),
     Opaque(String),
 }
 
@@ -144,6 +265,9 @@ impl MacroValue {
             Self::Array(_) => "Array",
             Self::Node(node) => node.kind_name(),
             Self::Context => "MacroContext",
+            Self::SourceFile(_) => "SourceFile",
+            Self::TypeChecker(_) => "TypeChecker",
+            Self::Diagnostic(_) => "Diagnostic",
             Self::Opaque(_) => "opaque compiler value",
         }
     }
@@ -176,6 +300,7 @@ type MacroResult<T> = Result<T, MacroError>;
 struct ExpansionState {
     diagnostics: Vec<Diagnostic>,
     steps: usize,
+    next_hygiene_id: usize,
 }
 
 impl ExpansionState {
@@ -183,6 +308,7 @@ impl ExpansionState {
         Self {
             diagnostics: Vec::new(),
             steps: 0,
+            next_hygiene_id: 0,
         }
     }
 
@@ -201,37 +327,62 @@ impl ExpansionState {
     }
 
     fn push_error(&mut self, error: MacroError) {
-        self.diagnostics.push(error.diagnostic());
+        let diagnostic = error.diagnostic();
+        if !self.diagnostics.contains(&diagnostic) {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+
+    fn next_hygiene_id(&mut self) -> usize {
+        let id = self.next_hygiene_id;
+        self.next_hygiene_id += 1;
+        id
     }
 }
 
 pub(crate) fn expand_file(source_file: &SourceFile, modules: &[MacroModule]) -> MacroExpansion {
-    let mut diagnostics = Vec::new();
-    let mut parsed_modules = Vec::new();
-    for module in modules {
-        match crate::parse_syntax(&module.source) {
-            Ok(parsed) => parsed_modules.push((module.specifier.clone(), parsed)),
-            Err(errors) => {
-                let message = errors
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                diagnostics.push(Diagnostic::error_with_code(
-                    Span::empty(0),
-                    "macro-module-load",
-                    format!(
-                        "failed to parse macro module `{}`: {message}",
-                        module.specifier
-                    ),
-                ));
-            }
-        }
-    }
+    expand_file_with_source(source_file, "", None, modules)
+}
 
-    let world = build_world(source_file.clone(), parsed_modules);
+pub(crate) fn expand_file_with_source(
+    source_file: &SourceFile,
+    source: &str,
+    path: Option<&Path>,
+    modules: &[MacroModule],
+) -> MacroExpansion {
+    expand_loaded_source(
+        source_file.clone(),
+        source.to_owned(),
+        path.map(normalized_absolute_path),
+        modules,
+    )
+}
+
+pub(crate) fn expand_project_file(
+    source_file: &SourceFile,
+    source: &str,
+    path: &Path,
+) -> MacroExpansion {
+    expand_loaded_source(
+        source_file.clone(),
+        source.to_owned(),
+        Some(normalized_absolute_path(path)),
+        &[],
+    )
+}
+
+fn expand_loaded_source(
+    root: SourceFile,
+    root_source: String,
+    root_path: Option<PathBuf>,
+    explicit_modules: &[MacroModule],
+) -> MacroExpansion {
+    let mut loader = ModuleLoader::new(root, root_source, root_path, explicit_modules);
+    loader.discover();
+    let diagnostics = std::mem::take(&mut loader.diagnostics);
+    let world = build_world(std::mem::take(&mut loader.modules));
     let mut state = ExpansionState::new();
-    state.diagnostics.append(&mut diagnostics);
+    state.diagnostics.extend(diagnostics);
     let root = world.modules[0].source_file.clone();
     let statements = expand_statement_list(&world, 0, root.statements, 0, &mut state);
     MacroExpansion {
@@ -243,44 +394,290 @@ pub(crate) fn expand_file(source_file: &SourceFile, modules: &[MacroModule]) -> 
     }
 }
 
-fn build_world(root: SourceFile, imported_modules: Vec<(String, SourceFile)>) -> World {
-    let mut modules = Vec::with_capacity(imported_modules.len() + 1);
-    modules.push(ModuleInfo::new("<root>".to_owned(), root));
-    for (specifier, file) in imported_modules {
-        modules.push(ModuleInfo::new(specifier, file));
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoadVisit {
+    New,
+    Visiting,
+    Done,
+}
+
+struct ModuleLoader<'a> {
+    explicit_modules: &'a [MacroModule],
+    modules: Vec<LoadedModule>,
+    loaded_paths: HashMap<PathBuf, usize>,
+    explicit_specifiers: HashMap<String, usize>,
+    states: Vec<LoadVisit>,
+    stack: Vec<usize>,
+    diagnostics: Vec<Diagnostic>,
+    reported_cycles: HashSet<String>,
+}
+
+impl<'a> ModuleLoader<'a> {
+    fn new(
+        root: SourceFile,
+        root_source: String,
+        root_path: Option<PathBuf>,
+        explicit_modules: &'a [MacroModule],
+    ) -> Self {
+        let specifier = root_path
+            .as_deref()
+            .map(display_path)
+            .unwrap_or_else(|| "<root>".to_owned());
+        let mut loaded_paths = HashMap::new();
+        if let Some(path) = &root_path {
+            loaded_paths.insert(path.clone(), 0);
+        }
+        let modules = vec![LoadedModule {
+            specifier,
+            report_load_errors: root_path.is_some(),
+            path: root_path,
+            source: root_source,
+            source_file: root,
+            resolved_imports: HashMap::new(),
+        }];
+        let mut loader = Self {
+            explicit_modules,
+            modules,
+            loaded_paths,
+            explicit_specifiers: HashMap::new(),
+            states: vec![LoadVisit::New],
+            stack: Vec::new(),
+            diagnostics: Vec::new(),
+            reported_cycles: HashSet::new(),
+        };
+        loader.load_explicit_modules();
+        loader
     }
 
-    let module_exports = modules
-        .iter()
-        .enumerate()
-        .map(|(index, module)| collect_module_exports(index, module))
-        .collect::<Vec<_>>();
-    let module_lookup = modules
-        .iter()
-        .enumerate()
-        .map(|(index, module)| (module.specifier.clone(), index))
-        .collect::<HashMap<_, _>>();
+    fn load_explicit_modules(&mut self) {
+        for module in self.explicit_modules {
+            if self.explicit_specifiers.contains_key(&module.specifier) {
+                self.push_diagnostic(Diagnostic::error_with_code(
+                    Span::empty(0),
+                    "macro-module-duplicate",
+                    format!(
+                        "macro module specifier `{}` is provided more than once",
+                        module.specifier
+                    ),
+                ));
+                continue;
+            }
+            let source_file = match crate::parse_syntax(&module.source) {
+                Ok(source_file) => source_file,
+                Err(errors) => {
+                    let message = errors
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    self.push_diagnostic(Diagnostic::error_with_code(
+                        Span::empty(0),
+                        "macro-module-load",
+                        format!(
+                            "failed to parse macro module `{}`: {message}",
+                            module.specifier
+                        ),
+                    ));
+                    continue;
+                }
+            };
+            let index = self.modules.len();
+            self.modules.push(LoadedModule {
+                specifier: module.specifier.clone(),
+                path: None,
+                source: module.source.clone(),
+                source_file,
+                resolved_imports: HashMap::new(),
+                report_load_errors: true,
+            });
+            self.states.push(LoadVisit::New);
+            self.explicit_specifiers
+                .insert(module.specifier.clone(), index);
+        }
+    }
 
+    fn discover(&mut self) {
+        for index in 0..self.modules.len() {
+            self.visit(index);
+        }
+    }
+
+    fn visit(&mut self, index: usize) {
+        match self.states.get(index).copied().unwrap_or(LoadVisit::Done) {
+            LoadVisit::Done => return,
+            LoadVisit::Visiting => return,
+            LoadVisit::New => {}
+        }
+        self.states[index] = LoadVisit::Visiting;
+        self.stack.push(index);
+        let edges = collect_static_module_edges(&self.modules[index].source_file);
+        for edge in edges {
+            if is_standard_library_specifier(&edge.specifier) {
+                continue;
+            }
+            let Some(target) = self.resolve_edge(index, &edge) else {
+                continue;
+            };
+            if self.states[target] == LoadVisit::Visiting {
+                self.report_cycle(target, &edge);
+                continue;
+            }
+            self.modules[index]
+                .resolved_imports
+                .insert(edge.specifier.clone(), target);
+            self.visit(target);
+        }
+        self.stack.pop();
+        self.states[index] = LoadVisit::Done;
+    }
+
+    fn resolve_edge(&mut self, module_index: usize, edge: &StaticModuleEdge) -> Option<usize> {
+        if let Some(target) = self.explicit_specifiers.get(&edge.specifier).copied() {
+            return Some(target);
+        }
+        if !is_relative_specifier(&edge.specifier) {
+            return None;
+        }
+        let report_load_errors = self.modules[module_index].report_load_errors;
+        let Some(module_path) = self.modules[module_index].path.clone() else {
+            if report_load_errors {
+                self.push_diagnostic(Diagnostic::error_with_code(
+                    edge.span,
+                    "macro-module-unresolved",
+                    format!(
+                        "cannot resolve macro module `{}` from `{}`; provide the module source or a project path",
+                        edge.specifier, self.modules[module_index].specifier
+                    ),
+                ));
+            }
+            return None;
+        };
+        let Some(path) = resolve_relative_module_path(&module_path, &edge.specifier) else {
+            if report_load_errors {
+                self.push_diagnostic(Diagnostic::error_with_code(
+                    edge.span,
+                    "macro-module-unresolved",
+                    format!(
+                        "cannot resolve macro module `{}` from `{}`",
+                        edge.specifier,
+                        display_path(&module_path)
+                    ),
+                ));
+            }
+            return None;
+        };
+        if let Some(target) = self.loaded_paths.get(&path).copied() {
+            return Some(target);
+        }
+        let source = match std::fs::read_to_string(&path) {
+            Ok(source) => source,
+            Err(error) => {
+                if report_load_errors {
+                    self.push_diagnostic(Diagnostic::error_with_code(
+                        edge.span,
+                        "macro-module-load",
+                        format!(
+                            "failed to read macro module `{}`: {error}",
+                            display_path(&path)
+                        ),
+                    ));
+                }
+                return None;
+            }
+        };
+        let source_file = match crate::parse_syntax(&source) {
+            Ok(source_file) => source_file,
+            Err(errors) => {
+                let message = errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                if report_load_errors {
+                    self.push_diagnostic(Diagnostic::error_with_code(
+                        edge.span,
+                        "macro-module-load",
+                        format!(
+                            "failed to parse macro module `{}`: {message}",
+                            display_path(&path)
+                        ),
+                    ));
+                }
+                return None;
+            }
+        };
+        let target = self.modules.len();
+        self.modules.push(LoadedModule {
+            specifier: display_path(&path),
+            path: Some(path.clone()),
+            source,
+            source_file,
+            resolved_imports: HashMap::new(),
+            report_load_errors: true,
+        });
+        self.states.push(LoadVisit::New);
+        self.loaded_paths.insert(path, target);
+        Some(target)
+    }
+
+    fn report_cycle(&mut self, target: usize, edge: &StaticModuleEdge) {
+        let start = self
+            .stack
+            .iter()
+            .position(|index| *index == target)
+            .unwrap_or(0);
+        let names = self.stack[start..]
+            .iter()
+            .chain(std::iter::once(&target))
+            .map(|index| self.modules[*index].specifier.clone())
+            .collect::<Vec<_>>();
+        let cycle = names.join(" -> ");
+        if !self.reported_cycles.insert(cycle.clone()) {
+            return;
+        }
+        self.push_diagnostic(Diagnostic::error_with_code(
+            edge.span,
+            "macro-import-cycle",
+            format!("macro module import cycle: {cycle}"),
+        ));
+    }
+
+    fn push_diagnostic(&mut self, diagnostic: Diagnostic) {
+        if !self
+            .diagnostics
+            .iter()
+            .any(|existing| existing == &diagnostic)
+        {
+            self.diagnostics.push(diagnostic);
+        }
+    }
+}
+
+fn build_world(loaded_modules: Vec<LoadedModule>) -> World {
+    let mut modules = loaded_modules
+        .into_iter()
+        .map(ModuleInfo::new)
+        .collect::<Vec<_>>();
+    let exports = compute_module_exports(&modules);
     for (index, module) in modules.iter_mut().enumerate() {
+        module.exports = exports.get(index).cloned().unwrap_or_default();
         let mut imports = HashMap::new();
         collect_imports(
             &module.source_file.statements,
-            index,
-            &module_lookup,
-            &module_exports,
+            &module.resolved_imports,
+            &exports,
             &mut imports,
         );
         module.imports = imports;
     }
-
     World { modules }
 }
 
 impl ModuleInfo {
-    fn new(specifier: String, source_file: SourceFile) -> Self {
+    fn new(module: LoadedModule) -> Self {
         let mut macros = Vec::new();
         let mut functions = Vec::new();
-        collect_module_declarations(&source_file.statements, &mut macros, &mut functions);
+        collect_module_declarations(&module.source_file.statements, &mut macros, &mut functions);
         let macro_names = macros
             .iter()
             .enumerate()
@@ -291,16 +688,31 @@ impl ModuleInfo {
             .enumerate()
             .map(|(index, declaration)| (declaration.name.name.clone(), index))
             .collect();
+        let (ast_types, ast_type_aliases, ast_type_namespaces) =
+            collect_ast_type_bindings(&module.source_file.statements);
         Self {
-            specifier,
-            source_file,
+            specifier: module.specifier,
+            path: module.path,
+            source: module.source,
+            source_file: module.source_file,
             macros,
             macro_names,
             functions,
             function_names,
+            ast_types,
+            ast_type_aliases,
+            ast_type_namespaces,
+            resolved_imports: module.resolved_imports,
             exports: HashMap::new(),
             imports: HashMap::new(),
         }
+    }
+
+    fn source_path(&self) -> String {
+        self.path
+            .as_deref()
+            .map(display_path)
+            .unwrap_or_else(|| self.specifier.clone())
     }
 }
 
@@ -315,6 +727,90 @@ fn collect_module_exports(
         &module.source_file.statements,
         &mut exports,
     );
+    exports
+}
+
+fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportBinding>> {
+    let mut exports = modules
+        .iter()
+        .enumerate()
+        .map(|(index, module)| collect_module_exports(index, module))
+        .collect::<Vec<_>>();
+    for _ in 0..=modules.len() {
+        let snapshot = exports.clone();
+        let mut changed = false;
+        for (index, module) in modules.iter().enumerate() {
+            for statement in &module.source_file.statements {
+                let StatementKind::Export(export) = &statement.kind else {
+                    continue;
+                };
+                match &export.kind {
+                    ExportKind::Named {
+                        is_type_only: false,
+                        specifiers,
+                        source: Some(source),
+                    } => {
+                        let Some(target) = module.resolved_imports.get(&source.value) else {
+                            continue;
+                        };
+                        for specifier in specifiers {
+                            if specifier.is_type_only {
+                                continue;
+                            }
+                            let imported = module_export_name(&specifier.local);
+                            let exported = specifier
+                                .exported
+                                .as_ref()
+                                .map(module_export_name)
+                                .unwrap_or_else(|| imported.clone());
+                            let Some(binding) = snapshot
+                                .get(*target)
+                                .and_then(|target_exports| target_exports.get(&imported))
+                            else {
+                                continue;
+                            };
+                            if exports[index].get(&exported) != Some(binding) {
+                                exports[index].insert(exported, binding.clone());
+                                changed = true;
+                            }
+                        }
+                    }
+                    ExportKind::All {
+                        is_type_only: false,
+                        namespace,
+                        source,
+                    } => {
+                        let Some(target) = module.resolved_imports.get(&source.value) else {
+                            continue;
+                        };
+                        if let Some(namespace) = namespace {
+                            let exported = module_export_name(namespace);
+                            let binding = ImportBinding::Namespace(Some(*target));
+                            if exports[index].get(&exported) != Some(&binding) {
+                                exports[index].insert(exported, binding);
+                                changed = true;
+                            }
+                            continue;
+                        }
+                        let Some(target_exports) = snapshot.get(*target) else {
+                            continue;
+                        };
+                        for (name, binding) in target_exports {
+                            if name == "default" || exports[index].contains_key(name) {
+                                continue;
+                            }
+                            exports[index].insert(name.clone(), binding.clone());
+                            changed = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
     exports
 }
 
@@ -334,12 +830,20 @@ fn collect_exports_from_statements(
                     insert_declaration_export(module_index, module, name, name, exports);
                 }
             }
+            ExportKind::DefaultDeclaration(declaration) => {
+                if let Some(name) = declaration_name(declaration) {
+                    insert_declaration_export(module_index, module, name, "default", exports);
+                }
+            }
             ExportKind::Named {
                 is_type_only: false,
                 specifiers,
                 source: None,
             } => {
                 for specifier in specifiers {
+                    if specifier.is_type_only {
+                        continue;
+                    }
                     let local = module_export_name(&specifier.local);
                     let exported = specifier
                         .exported
@@ -407,8 +911,7 @@ fn collect_module_declarations(
 
 fn collect_imports(
     statements: &[Statement],
-    module: usize,
-    module_lookup: &HashMap<String, usize>,
+    resolved_imports: &HashMap<String, usize>,
     exports: &[HashMap<String, ImportBinding>],
     imports: &mut HashMap<String, ImportBinding>,
 ) {
@@ -417,10 +920,16 @@ fn collect_imports(
             StatementKind::Import(import) => {
                 let specifier = import.source.value.as_str();
                 if specifier == "std/ast" {
+                    if import.is_type_only {
+                        continue;
+                    }
                     if let Some(namespace) = &import.namespace_import {
                         imports.insert(namespace.name.clone(), ImportBinding::Namespace(None));
                     }
                     for imported in &import.named_imports {
+                        if imported.is_type_only {
+                            continue;
+                        }
                         let imported_name = module_export_name(&imported.imported);
                         let local = imported
                             .local
@@ -434,8 +943,17 @@ fn collect_imports(
                     continue;
                 }
 
-                let Some(target) = module_lookup.get(specifier).copied() else {
+                let Some(target) = resolved_imports.get(specifier).copied() else {
+                    if import.is_type_only {
+                        continue;
+                    }
+                    if let Some(default_import) = &import.default_import {
+                        imports.insert(default_import.name.clone(), ImportBinding::Unknown);
+                    }
                     for imported in &import.named_imports {
+                        if imported.is_type_only {
+                            continue;
+                        }
                         let imported_name = module_export_name(&imported.imported);
                         let local = imported
                             .local
@@ -449,6 +967,17 @@ fn collect_imports(
                     continue;
                 };
 
+                if import.is_type_only {
+                    continue;
+                }
+                if let Some(default_import) = &import.default_import {
+                    let binding = exports
+                        .get(target)
+                        .and_then(|module_exports| module_exports.get("default"))
+                        .cloned()
+                        .unwrap_or(ImportBinding::Unknown);
+                    imports.insert(default_import.name.clone(), binding);
+                }
                 if let Some(namespace) = &import.namespace_import {
                     imports.insert(
                         namespace.name.clone(),
@@ -456,6 +985,9 @@ fn collect_imports(
                     );
                 }
                 for imported in &import.named_imports {
+                    if imported.is_type_only {
+                        continue;
+                    }
                     let imported_name = module_export_name(&imported.imported);
                     let local = imported
                         .local
@@ -465,31 +997,293 @@ fn collect_imports(
                         .get(target)
                         .and_then(|module_exports| module_exports.get(&imported_name))
                         .cloned()
-                        .map(|binding| rebind_export(binding, target, module))
                         .unwrap_or(ImportBinding::Unknown);
                     imports.insert(local, binding);
                 }
             }
             StatementKind::Namespace(namespace) => {
-                collect_imports(&namespace.body, module, module_lookup, exports, imports);
+                collect_imports(&namespace.body, resolved_imports, exports, imports);
             }
             _ => {}
         }
     }
 }
 
-fn rebind_export(binding: ImportBinding, target: usize, _module: usize) -> ImportBinding {
-    match binding {
-        ImportBinding::Macro(reference) => ImportBinding::Macro(MacroReference {
-            module: target,
-            name: reference.name,
-        }),
-        ImportBinding::Function(reference) => ImportBinding::Function(MacroReference {
-            module: target,
-            name: reference.name,
-        }),
-        other => other,
+fn collect_ast_type_bindings(
+    statements: &[Statement],
+) -> (
+    HashMap<String, String>,
+    HashMap<String, TypeNode>,
+    HashSet<String>,
+) {
+    let mut types = HashMap::new();
+    let mut aliases = HashMap::new();
+    let mut namespaces = HashSet::new();
+    collect_ast_type_bindings_in(statements, "", &mut types, &mut aliases, &mut namespaces);
+    (types, aliases, namespaces)
+}
+
+fn collect_ast_type_bindings_in(
+    statements: &[Statement],
+    prefix: &str,
+    types: &mut HashMap<String, String>,
+    aliases: &mut HashMap<String, TypeNode>,
+    namespaces: &mut HashSet<String>,
+) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Import(import) if import.source.value == "std/ast" => {
+                if let Some(namespace) = &import.namespace_import {
+                    namespaces.insert(namespace.name.clone());
+                }
+                for imported in &import.named_imports {
+                    let imported_name = module_export_name(&imported.imported);
+                    if !is_ast_type_name(&imported_name) {
+                        continue;
+                    }
+                    let local = imported
+                        .local
+                        .as_ref()
+                        .map_or_else(|| imported_name.clone(), |local| local.name.clone());
+                    types.insert(local, imported_name);
+                }
+            }
+            StatementKind::TypeAlias(alias) => {
+                aliases
+                    .entry(qualify_type_binding_name(prefix, &alias.name.name))
+                    .or_insert_with(|| alias.type_node.clone());
+                aliases
+                    .entry(alias.name.name.clone())
+                    .or_insert_with(|| alias.type_node.clone());
+            }
+            StatementKind::Namespace(namespace) => {
+                let namespace_name = entity_name_path(&namespace.name);
+                collect_ast_type_bindings_in(
+                    &namespace.body,
+                    &qualify_type_binding_name(prefix, &namespace_name),
+                    types,
+                    aliases,
+                    namespaces,
+                );
+            }
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => {
+                    collect_ast_type_bindings_in(
+                        std::slice::from_ref(declaration.as_ref()),
+                        prefix,
+                        types,
+                        aliases,
+                        namespaces,
+                    );
+                }
+                _ => {}
+            },
+            StatementKind::DeclareGlobal(global) => {
+                collect_ast_type_bindings_in(&global.body, prefix, types, aliases, namespaces);
+            }
+            _ => {}
+        }
     }
+}
+
+fn is_ast_type_name(name: &str) -> bool {
+    AST_TYPE_NAMES.contains(&name)
+}
+
+fn resolve_ast_type_name(world: &World, module: usize, type_node: &TypeNode) -> Option<String> {
+    resolve_ast_type_name_inner(world, module, type_node, &mut HashSet::new())
+}
+
+fn resolve_ast_type_name_inner(
+    world: &World,
+    module: usize,
+    type_node: &TypeNode,
+    visiting: &mut HashSet<String>,
+) -> Option<String> {
+    let module_info = world.modules.get(module)?;
+    match &type_node.kind {
+        TypeNodeKind::Named { name, .. } => {
+            if let Some(alias) = module_info.ast_type_aliases.get(&name.name) {
+                if !visiting.insert(name.name.clone()) {
+                    return None;
+                }
+                let resolved = resolve_ast_type_name_inner(world, module, alias, visiting);
+                visiting.remove(&name.name);
+                return resolved;
+            }
+            module_info.ast_types.get(&name.name).cloned()
+        }
+        TypeNodeKind::Qualified { name, .. } => {
+            let qualified = entity_name_path(name);
+            if let Some(alias) = module_info.ast_type_aliases.get(&qualified) {
+                if !visiting.insert(qualified.clone()) {
+                    return None;
+                }
+                let resolved = resolve_ast_type_name_inner(world, module, alias, visiting);
+                visiting.remove(&qualified);
+                return resolved;
+            }
+            if let Some(alias) = name
+                .segments
+                .last()
+                .and_then(|last| module_info.ast_type_aliases.get(&last.name))
+            {
+                let last = name.segments.last()?;
+                if !visiting.insert(last.name.clone()) {
+                    return None;
+                }
+                let resolved = resolve_ast_type_name_inner(world, module, alias, visiting);
+                visiting.remove(&last.name);
+                return resolved;
+            }
+            let first = name.segments.first()?;
+            let last = name.segments.last()?;
+            if !module_info.ast_type_namespaces.contains(&first.name)
+                || !is_ast_type_name(&last.name)
+            {
+                return None;
+            }
+            Some(last.name.clone())
+        }
+        TypeNodeKind::Parenthesized(inner) => {
+            resolve_ast_type_name_inner(world, module, inner, visiting)
+        }
+        _ => None,
+    }
+}
+
+fn qualify_type_binding_name(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}.{name}")
+    }
+}
+
+fn entity_name_path(name: &EntityName) -> String {
+    name.segments
+        .iter()
+        .map(|segment| segment.name.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+fn collect_static_module_edges(source_file: &SourceFile) -> Vec<StaticModuleEdge> {
+    let mut edges = Vec::new();
+    let mut seen = HashSet::new();
+    collect_static_module_edges_from_statements(&source_file.statements, &mut edges, &mut seen);
+    edges
+}
+
+fn collect_static_module_edges_from_statements(
+    statements: &[Statement],
+    edges: &mut Vec<StaticModuleEdge>,
+    seen: &mut HashSet<String>,
+) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Import(import) => {
+                push_static_module_edge(&import.source, edges, seen);
+            }
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Named {
+                    source: Some(source),
+                    ..
+                }
+                | ExportKind::All { source, .. } => {
+                    push_static_module_edge(source, edges, seen);
+                }
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => {
+                    collect_static_module_edges_from_statements(
+                        std::slice::from_ref(declaration),
+                        edges,
+                        seen,
+                    );
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                collect_static_module_edges_from_statements(&namespace.body, edges, seen);
+            }
+            StatementKind::DeclareGlobal(global) => {
+                collect_static_module_edges_from_statements(&global.body, edges, seen);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn push_static_module_edge(
+    source: &StringLiteral,
+    edges: &mut Vec<StaticModuleEdge>,
+    seen: &mut HashSet<String>,
+) {
+    if seen.insert(source.value.clone()) {
+        edges.push(StaticModuleEdge {
+            specifier: source.value.clone(),
+            span: source.span,
+        });
+    }
+}
+
+fn is_standard_library_specifier(specifier: &str) -> bool {
+    specifier == "std" || specifier.starts_with("std/")
+}
+
+fn is_relative_specifier(specifier: &str) -> bool {
+    specifier.starts_with("./")
+        || specifier.starts_with("../")
+        || Path::new(specifier).is_absolute()
+}
+
+fn resolve_relative_module_path(base_file: &Path, specifier: &str) -> Option<PathBuf> {
+    let base = base_file.parent().unwrap_or_else(|| Path::new("."));
+    let raw = if Path::new(specifier).is_absolute() {
+        PathBuf::from(specifier)
+    } else {
+        base.join(specifier)
+    };
+    let mut candidates = vec![raw.clone()];
+    if raw.extension().is_none() {
+        candidates.push(raw.with_extension("tsp"));
+    }
+    candidates.push(raw.join("index.tsp"));
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.is_file())
+        .map(|candidate| normalized_absolute_path(&candidate))
+}
+
+fn normalized_absolute_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
+    }
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    let mut normalized = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push("..");
+                }
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn display_path(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
 }
 
 fn declaration_name(statement: &Statement) -> Option<&str> {
@@ -542,6 +1336,34 @@ fn resolve_macro<'a>(
     Some((reference, declaration))
 }
 
+fn resolve_annotation_macro<'a>(
+    world: &'a World,
+    module: usize,
+    annotation: &Annotation,
+) -> Option<(MacroReference, &'a MacroDeclaration)> {
+    match annotation.name.segments.as_slice() {
+        [name] => resolve_macro(world, module, &name.name),
+        [namespace, name] => {
+            let ImportBinding::Namespace(Some(target)) =
+                world.modules[module].imports.get(&namespace.name)?
+            else {
+                return None;
+            };
+            let ImportBinding::Macro(reference) = world.modules[*target].exports.get(&name.name)?
+            else {
+                return None;
+            };
+            let declaration = world
+                .modules
+                .get(reference.module)?
+                .macros
+                .get(reference.name)?;
+            Some((*reference, declaration))
+        }
+        _ => None,
+    }
+}
+
 fn resolve_function<'a>(
     world: &'a World,
     module: usize,
@@ -563,7 +1385,7 @@ fn resolve_builtin(world: &World, module: usize, name: &str) -> Option<BuiltinFu
     if let Some(ImportBinding::Builtin(builtin)) = world.modules[module].imports.get(name) {
         return Some(*builtin);
     }
-    BuiltinFunction::from_name(name)
+    BuiltinFunction::from_name(name).filter(|builtin| builtin.is_language_builtin())
 }
 
 fn expand_statement_list(
@@ -642,10 +1464,8 @@ fn expand_statement(
         .unwrap_or_default();
     let mut macro_calls = Vec::new();
     for annotation in &annotations {
-        let Some(name) = simple_annotation_name(annotation) else {
-            continue;
-        };
-        if let Some((reference, declaration)) = resolve_macro(world, module, name) {
+        if let Some((reference, declaration)) = resolve_annotation_macro(world, module, annotation)
+        {
             macro_calls.push((annotation.clone(), reference, declaration.clone()));
         }
     }
@@ -677,10 +1497,9 @@ fn expand_statement(
     let mut expanded = Vec::new();
     for statement in current {
         let has_follow_up_macro = statement_annotations(&statement).is_some_and(|annotations| {
-            annotations.iter().any(|annotation| {
-                simple_annotation_name(annotation)
-                    .is_some_and(|name| resolve_macro(world, module, name).is_some())
-            })
+            annotations
+                .iter()
+                .any(|annotation| resolve_annotation_macro(world, module, annotation).is_some())
         });
         if has_follow_up_macro {
             expanded.extend(expand_statement(world, module, statement, depth + 1, state));
@@ -702,10 +1521,20 @@ fn expand_statement_children(
 ) -> Statement {
     match &mut statement.kind {
         StatementKind::Function(function) => {
+            function.parameters = expand_parameters(
+                world,
+                module,
+                std::mem::take(&mut function.parameters),
+                depth + 1,
+                state,
+            );
             expand_block_children(world, module, &mut function.body, depth + 1, state);
         }
         StatementKind::Class(class) => {
             expand_class_members(world, module, &mut class.members, depth + 1, state);
+        }
+        StatementKind::Interface(interface) => {
+            expand_interface_members(world, module, &mut interface.members, depth + 1, state);
         }
         StatementKind::Namespace(namespace) => {
             namespace.body = expand_statement_list(
@@ -825,8 +1654,7 @@ fn expand_class_members(
         let macro_calls = annotations
             .iter()
             .filter_map(|annotation| {
-                let name = simple_annotation_name(annotation)?;
-                let (reference, declaration) = resolve_macro(world, module, name)?;
+                let (reference, declaration) = resolve_annotation_macro(world, module, annotation)?;
                 Some((annotation.clone(), reference, declaration.clone()))
             })
             .collect::<Vec<_>>();
@@ -879,14 +1707,35 @@ fn expand_class_member_children(
 ) -> ClassMember {
     match &mut member.kind {
         ClassMemberKind::Method(method) => {
+            method.parameters = expand_parameters(
+                world,
+                module,
+                std::mem::take(&mut method.parameters),
+                depth + 1,
+                state,
+            );
             expand_block_children(world, module, &mut method.body, depth + 1, state);
         }
         ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+            accessor.parameters = expand_parameters(
+                world,
+                module,
+                std::mem::take(&mut accessor.parameters),
+                depth + 1,
+                state,
+            );
             if let Some(body) = &mut accessor.body {
                 expand_block_children(world, module, body, depth + 1, state);
             }
         }
         ClassMemberKind::Constructor(constructor) => {
+            constructor.parameters = expand_parameters(
+                world,
+                module,
+                std::mem::take(&mut constructor.parameters),
+                depth + 1,
+                state,
+            );
             expand_block_children(world, module, &mut constructor.body, depth + 1, state);
         }
         ClassMemberKind::StaticBlock(block) => {
@@ -895,6 +1744,152 @@ fn expand_class_member_children(
         _ => {}
     }
     member
+}
+
+fn expand_interface_members(
+    world: &World,
+    module: usize,
+    members: &mut Vec<InterfaceMember>,
+    depth: usize,
+    state: &mut ExpansionState,
+) {
+    let mut expanded = Vec::new();
+    for member in std::mem::take(members) {
+        let macro_calls = member
+            .annotations
+            .iter()
+            .filter_map(|annotation| {
+                let (reference, declaration) = resolve_annotation_macro(world, module, annotation)?;
+                Some((annotation.clone(), reference, declaration.clone()))
+            })
+            .collect::<Vec<_>>();
+
+        if macro_calls.is_empty() {
+            expanded.push(expand_interface_member_children(
+                world, module, member, depth, state,
+            ));
+            continue;
+        }
+
+        let mut current = vec![member];
+        for (annotation, reference, declaration) in macro_calls {
+            let mut next = Vec::new();
+            for mut candidate in current {
+                candidate.annotations.retain(|item| item != &annotation);
+                match execute_interface_member_macro(
+                    world,
+                    module,
+                    &reference,
+                    &declaration,
+                    &annotation,
+                    &mut candidate,
+                    state,
+                ) {
+                    Ok(mut values) => next.append(&mut values),
+                    Err(error) => {
+                        state.push_error(error);
+                        next.push(candidate);
+                    }
+                }
+            }
+            current = next;
+        }
+        for member in current {
+            expanded.push(expand_interface_member_children(
+                world, module, member, depth, state,
+            ));
+        }
+    }
+    *members = expanded;
+}
+
+fn expand_interface_member_children(
+    world: &World,
+    module: usize,
+    mut member: InterfaceMember,
+    depth: usize,
+    state: &mut ExpansionState,
+) -> InterfaceMember {
+    match &mut member.kind {
+        InterfaceMemberKind::Method(method)
+        | InterfaceMemberKind::Getter(method)
+        | InterfaceMemberKind::Setter(method) => {
+            method.parameters = expand_parameters(
+                world,
+                module,
+                std::mem::take(&mut method.parameters),
+                depth + 1,
+                state,
+            );
+            if let Some(body) = &mut method.body {
+                expand_block_children(world, module, body, depth + 1, state);
+            }
+        }
+        InterfaceMemberKind::CallSignature(signature)
+        | InterfaceMemberKind::ConstructSignature(signature) => {
+            signature.parameters = expand_parameters(
+                world,
+                module,
+                std::mem::take(&mut signature.parameters),
+                depth + 1,
+                state,
+            );
+        }
+        _ => {}
+    }
+    member
+}
+
+fn expand_parameters(
+    world: &World,
+    module: usize,
+    parameters: Vec<Parameter>,
+    depth: usize,
+    state: &mut ExpansionState,
+) -> Vec<Parameter> {
+    let mut expanded = Vec::new();
+    for parameter in parameters {
+        let macro_calls = parameter
+            .annotations
+            .iter()
+            .filter_map(|annotation| {
+                let (reference, declaration) = resolve_annotation_macro(world, module, annotation)?;
+                Some((annotation.clone(), reference, declaration.clone()))
+            })
+            .collect::<Vec<_>>();
+
+        if macro_calls.is_empty() {
+            expanded.push(parameter);
+            continue;
+        }
+
+        let mut current = vec![parameter];
+        for (annotation, reference, declaration) in macro_calls {
+            let mut next = Vec::new();
+            for mut candidate in current {
+                candidate.annotations.retain(|item| item != &annotation);
+                match execute_parameter_macro(
+                    world,
+                    module,
+                    &reference,
+                    &declaration,
+                    &annotation,
+                    &mut candidate,
+                    state,
+                ) {
+                    Ok(mut values) => next.append(&mut values),
+                    Err(error) => {
+                        state.push_error(error);
+                        next.push(candidate);
+                    }
+                }
+            }
+            current = next;
+        }
+        expanded.extend(current);
+    }
+    let _ = depth;
+    expanded
 }
 
 fn execute_statement_macro(
@@ -906,7 +1901,12 @@ fn execute_statement_macro(
     target: &mut Statement,
     state: &mut ExpansionState,
 ) -> MacroResult<Vec<Statement>> {
-    validate_macro_target(declaration, &MacroNode::Statement(Box::new(target.clone())))?;
+    validate_macro_target(
+        world,
+        reference.module,
+        declaration,
+        &MacroNode::Statement(Box::new(target.clone())),
+    )?;
     let target_value = MacroValue::Node(MacroNode::Statement(Box::new(target.clone())));
     let value = execute_macro(
         world,
@@ -917,7 +1917,7 @@ fn execute_statement_macro(
         target_value,
         state,
     )?;
-    validate_macro_return(declaration, &value)?;
+    validate_macro_return(world, reference.module, declaration, &value)?;
     macro_value_to_statements(value, annotation.span)
 }
 
@@ -930,7 +1930,12 @@ fn execute_class_member_macro(
     target: &mut ClassMember,
     state: &mut ExpansionState,
 ) -> MacroResult<Vec<ClassMember>> {
-    validate_macro_target(declaration, &MacroNode::ClassMember(target.clone()))?;
+    validate_macro_target(
+        world,
+        reference.module,
+        declaration,
+        &MacroNode::ClassMember(target.clone()),
+    )?;
     let target_value = MacroValue::Node(MacroNode::ClassMember(target.clone()));
     let value = execute_macro(
         world,
@@ -941,16 +1946,66 @@ fn execute_class_member_macro(
         target_value,
         state,
     )?;
-    validate_macro_return(declaration, &value)?;
+    validate_macro_return(world, reference.module, declaration, &value)?;
     macro_value_to_class_members(value, annotation.span)
 }
 
-fn simple_annotation_name(annotation: &Annotation) -> Option<&str> {
-    if annotation.name.segments.len() == 1 {
-        Some(annotation.name.segments[0].name.as_str())
-    } else {
-        None
-    }
+fn execute_interface_member_macro(
+    world: &World,
+    module: usize,
+    reference: &MacroReference,
+    declaration: &MacroDeclaration,
+    annotation: &Annotation,
+    target: &mut InterfaceMember,
+    state: &mut ExpansionState,
+) -> MacroResult<Vec<InterfaceMember>> {
+    validate_macro_target(
+        world,
+        reference.module,
+        declaration,
+        &MacroNode::InterfaceMember(target.clone()),
+    )?;
+    let target_value = MacroValue::Node(MacroNode::InterfaceMember(target.clone()));
+    let value = execute_macro(
+        world,
+        module,
+        *reference,
+        declaration,
+        annotation,
+        target_value,
+        state,
+    )?;
+    validate_macro_return(world, reference.module, declaration, &value)?;
+    macro_value_to_interface_members(value, annotation.span)
+}
+
+fn execute_parameter_macro(
+    world: &World,
+    module: usize,
+    reference: &MacroReference,
+    declaration: &MacroDeclaration,
+    annotation: &Annotation,
+    target: &mut Parameter,
+    state: &mut ExpansionState,
+) -> MacroResult<Vec<Parameter>> {
+    validate_macro_target(
+        world,
+        reference.module,
+        declaration,
+        &MacroNode::Parameter(target.clone()),
+    )?;
+    let target_value = MacroValue::Node(MacroNode::Parameter(target.clone()));
+    let value = execute_macro(
+        world,
+        module,
+        *reference,
+        declaration,
+        annotation,
+        target_value,
+        state,
+    )?;
+    validate_macro_return(world, reference.module, declaration, &value)?;
+    macro_value_to_parameters(value, annotation.span)
 }
 
 fn statement_annotations(statement: &Statement) -> Option<&Vec<Annotation>> {
@@ -1036,6 +2091,20 @@ fn class_member_kind_name(kind: &ClassMemberKind) -> &'static str {
     }
 }
 
+fn interface_member_kind_name(kind: &InterfaceMemberKind) -> &'static str {
+    match kind {
+        InterfaceMemberKind::Field(_) => "InterfaceFieldDeclaration",
+        InterfaceMemberKind::Method(_) => "InterfaceMethodDeclaration",
+        InterfaceMemberKind::Getter(_) => "InterfaceGetterDeclaration",
+        InterfaceMemberKind::Setter(_) => "InterfaceSetterDeclaration",
+        InterfaceMemberKind::IndexSignature(_) => "IndexSignatureDeclaration",
+        InterfaceMemberKind::CallSignature(_) => "InterfaceCallSignature",
+        InterfaceMemberKind::ConstructSignature(_) => "InterfaceConstructSignature",
+        InterfaceMemberKind::Return(_) => "InterfaceReturnDeclaration",
+        InterfaceMemberKind::TypeAlias(_) => "TypeAliasDeclaration",
+    }
+}
+
 fn expression_kind_name(kind: &ExpressionKind) -> &'static str {
     match kind {
         ExpressionKind::Identifier(_) => "Identifier",
@@ -1079,7 +2148,12 @@ fn type_kind_name(kind: &TypeNodeKind) -> &'static str {
     }
 }
 
-fn validate_macro_target(declaration: &MacroDeclaration, target: &MacroNode) -> MacroResult<()> {
+fn validate_macro_target(
+    world: &World,
+    module: usize,
+    declaration: &MacroDeclaration,
+    target: &MacroNode,
+) -> MacroResult<()> {
     let Some(parameter) = declaration.parameters.first() else {
         return Err(MacroError::new(
             declaration.span,
@@ -1099,7 +2173,14 @@ fn validate_macro_target(declaration: &MacroDeclaration, target: &MacroNode) -> 
         .iter()
         .map(|parameter| (parameter.name.name.as_str(), parameter.constraint.as_ref()))
         .collect::<HashMap<_, _>>();
-    if macro_target_matches_type(type_node, target, &constraints, &mut HashSet::new()) {
+    if macro_target_matches_type(
+        world,
+        module,
+        type_node,
+        target,
+        &constraints,
+        &mut HashSet::new(),
+    ) {
         Ok(())
     } else {
         Err(MacroError::new(
@@ -1116,6 +2197,8 @@ fn validate_macro_target(declaration: &MacroDeclaration, target: &MacroNode) -> 
 }
 
 fn macro_target_matches_type(
+    world: &World,
+    module: usize,
     type_node: &TypeNode,
     target: &MacroNode,
     constraints: &HashMap<&str, Option<&TypeNode>>,
@@ -1130,28 +2213,35 @@ fn macro_target_matches_type(
                 if !seen.insert(name.name.clone()) {
                     return false;
                 }
-                let matches = macro_target_matches_type(constraint, target, constraints, seen);
+                let matches =
+                    macro_target_matches_type(world, module, constraint, target, constraints, seen);
                 seen.remove(&name.name);
                 return matches;
             }
-            node_matches_type_name(target, &name.name)
+            let Some(expected) = resolve_ast_type_name(world, module, type_node) else {
+                return false;
+            };
+            node_matches_type_name(target, &expected)
         }
-        TypeNodeKind::Qualified { name, .. } => name
-            .segments
-            .last()
-            .is_some_and(|name| node_matches_type_name(target, &name.name)),
+        TypeNodeKind::Qualified { .. } => resolve_ast_type_name(world, module, type_node)
+            .is_some_and(|expected| node_matches_type_name(target, &expected)),
         TypeNodeKind::Parenthesized(inner) => {
-            macro_target_matches_type(inner, target, constraints, seen)
+            macro_target_matches_type(world, module, inner, target, constraints, seen)
         }
         _ => false,
     }
 }
 
-fn validate_macro_return(declaration: &MacroDeclaration, value: &MacroValue) -> MacroResult<()> {
+fn validate_macro_return(
+    world: &World,
+    module: usize,
+    declaration: &MacroDeclaration,
+    value: &MacroValue,
+) -> MacroResult<()> {
     let Some(return_type) = &declaration.return_type else {
         return Ok(());
     };
-    if macro_value_matches_return_type(value, return_type, declaration) {
+    if macro_value_matches_return_type(world, module, value, return_type, declaration) {
         Ok(())
     } else {
         Err(MacroError::new(
@@ -1168,6 +2258,8 @@ fn validate_macro_return(declaration: &MacroDeclaration, value: &MacroValue) -> 
 }
 
 fn macro_value_matches_return_type(
+    world: &World,
+    module: usize,
     value: &MacroValue,
     return_type: &TypeNode,
     declaration: &MacroDeclaration,
@@ -1177,10 +2269,12 @@ fn macro_value_matches_return_type(
         .iter()
         .map(|parameter| (parameter.name.name.as_str(), parameter.constraint.as_ref()))
         .collect::<HashMap<_, _>>();
-    macro_value_matches_type(value, return_type, &constraint_names)
+    macro_value_matches_type(world, module, value, return_type, &constraint_names)
 }
 
 fn macro_value_matches_type(
+    world: &World,
+    module: usize,
     value: &MacroValue,
     type_node: &TypeNode,
     constraints: &HashMap<&str, Option<&TypeNode>>,
@@ -1189,7 +2283,7 @@ fn macro_value_matches_type(
         TypeNodeKind::Named { name, arguments } => {
             if let Some(constraint) = constraints.get(name.name.as_str()) {
                 return constraint.is_none_or(|constraint| {
-                    macro_value_matches_type(value, constraint, constraints)
+                    macro_value_matches_type(world, module, value, constraint, constraints)
                 });
             }
             match name.name.as_str() {
@@ -1197,33 +2291,96 @@ fn macro_value_matches_type(
                 "unknown" => true,
                 "Array" => match value {
                     MacroValue::Array(values) => arguments.first().is_none_or(|element_type| {
-                        values
-                            .iter()
-                            .all(|value| macro_value_matches_type(value, element_type, constraints))
+                        values.iter().all(|value| {
+                            macro_value_matches_type(
+                                world,
+                                module,
+                                value,
+                                element_type,
+                                constraints,
+                            )
+                        })
                     }),
                     _ => false,
                 },
-                type_name => match value {
-                    MacroValue::Node(node) => node_matches_type_name(node, type_name),
-                    MacroValue::String(_) => type_name == "String",
-                    MacroValue::Number(_) => type_name == "Number",
-                    MacroValue::Boolean(_) => type_name == "Boolean",
-                    MacroValue::BigInt(_) => type_name == "BigInt",
-                    MacroValue::Null => type_name == "null",
-                    MacroValue::Undefined => type_name == "undefined",
-                    MacroValue::Context => type_name == "MacroContext",
-                    _ => false,
-                },
+                type_name => {
+                    let Some(expected) = resolve_ast_type_name(world, module, type_node) else {
+                        return primitive_macro_value_matches(value, type_name);
+                    };
+                    macro_value_matches_named_type(
+                        value,
+                        &expected,
+                        arguments,
+                        world,
+                        module,
+                        constraints,
+                    )
+                }
             }
         }
+        TypeNodeKind::Qualified { .. } => resolve_ast_type_name(world, module, type_node)
+            .is_some_and(|expected| {
+                macro_value_matches_named_type(value, &expected, &[], world, module, constraints)
+            }),
         TypeNodeKind::Array(element_type) => match value {
-            MacroValue::Array(values) => values
-                .iter()
-                .all(|value| macro_value_matches_type(value, element_type, constraints)),
+            MacroValue::Array(values) => values.iter().all(|value| {
+                macro_value_matches_type(world, module, value, element_type, constraints)
+            }),
             _ => false,
         },
-        TypeNodeKind::Parenthesized(inner) => macro_value_matches_type(value, inner, constraints),
+        TypeNodeKind::Parenthesized(inner) => {
+            macro_value_matches_type(world, module, value, inner, constraints)
+        }
         _ => true,
+    }
+}
+
+fn primitive_macro_value_matches(value: &MacroValue, type_name: &str) -> bool {
+    match value {
+        MacroValue::String(_) => type_name == "String",
+        MacroValue::Number(_) => type_name == "Number",
+        MacroValue::Boolean(_) => type_name == "Boolean",
+        MacroValue::BigInt(_) => type_name == "BigInt",
+        MacroValue::Null => type_name == "null",
+        MacroValue::Undefined => type_name == "undefined",
+        MacroValue::Context => type_name == "MacroContext",
+        MacroValue::SourceFile(_) => type_name == "SourceFile",
+        MacroValue::TypeChecker(_) => type_name == "TypeChecker",
+        _ => false,
+    }
+}
+
+fn macro_value_matches_named_type(
+    value: &MacroValue,
+    type_name: &str,
+    arguments: &[TypeNode],
+    world: &World,
+    module: usize,
+    constraints: &HashMap<&str, Option<&TypeNode>>,
+) -> bool {
+    if type_name == "Array" {
+        return match value {
+            MacroValue::Array(values) => arguments.first().is_none_or(|element_type| {
+                values.iter().all(|value| {
+                    macro_value_matches_type(world, module, value, element_type, constraints)
+                })
+            }),
+            _ => false,
+        };
+    }
+    match value {
+        MacroValue::Node(node) => node_matches_type_name(node, type_name),
+        MacroValue::String(_) => type_name == "String",
+        MacroValue::Number(_) => type_name == "Number",
+        MacroValue::Boolean(_) => type_name == "Boolean",
+        MacroValue::BigInt(_) => type_name == "BigInt",
+        MacroValue::Null => type_name == "null",
+        MacroValue::Undefined => type_name == "undefined",
+        MacroValue::Context => type_name == "MacroContext",
+        MacroValue::SourceFile(_) => type_name == "SourceFile",
+        MacroValue::TypeChecker(_) => type_name == "TypeChecker",
+        MacroValue::Diagnostic(_) => type_name == "Diagnostic",
+        _ => false,
     }
 }
 
@@ -1233,26 +2390,120 @@ fn node_matches_type_name(node: &MacroNode, expected: &str) -> bool {
         || matches!(
             (expected, actual),
             ("Node", _)
-                | ("Declaration", "ClassDeclaration" | "FunctionDeclaration")
+                | (
+                    "Declaration",
+                    "ImportDeclaration"
+                        | "ExportDeclaration"
+                        | "ClassDeclaration"
+                        | "FunctionDeclaration"
+                )
                 | ("Declaration", "InterfaceDeclaration" | "EnumDeclaration")
                 | (
                     "Declaration",
                     "TypeAliasDeclaration" | "NamespaceDeclaration"
                 )
                 | ("Declaration", "AnnotationDeclaration" | "MacroDeclaration")
-                | ("Declaration", "ImportDeclaration" | "ExportDeclaration")
-                | ("Statement", "ExpressionStatement" | "BlockStatement")
-                | ("Expression", "Identifier")
+                | (
+                    "Statement",
+                    "ImportDeclaration"
+                        | "ExportDeclaration"
+                        | "VariableStatement"
+                        | "ReturnStatement"
+                )
+                | (
+                    "Statement",
+                    "IfStatement" | "WhileStatement" | "DoWhileStatement" | "ForStatement"
+                )
+                | (
+                    "Statement",
+                    "ForInStatement" | "ForOfStatement" | "BreakStatement" | "ContinueStatement"
+                )
+                | (
+                    "Statement",
+                    "TryStatement" | "UsingStatement" | "BlockStatement" | "ExpressionStatement"
+                )
+                | (
+                    "Expression",
+                    "Identifier"
+                        | "NumberLiteral"
+                        | "BigIntLiteral"
+                        | "StringLiteral"
+                        | "BooleanLiteral"
+                )
+                | (
+                    "Expression",
+                    "NullLiteral" | "UndefinedLiteral" | "ArrayLiteral" | "CallExpression"
+                )
+                | (
+                    "Literal",
+                    "NumberLiteral"
+                        | "BigIntLiteral"
+                        | "StringLiteral"
+                        | "BooleanLiteral"
+                        | "NullLiteral"
+                        | "UndefinedLiteral"
+                )
+                | (
+                    "Expression",
+                    "MemberExpression"
+                        | "IndexExpression"
+                        | "ArrowFunctionExpression"
+                        | "FunctionExpression"
+                )
+                | (
+                    "Expression",
+                    "ClassExpression" | "QuoteExpression" | "MatchExpression"
+                )
+                | (
+                    "Expression",
+                    "TemplateLiteral" | "ParenthesizedExpression" | "Expression"
+                )
                 | ("Identifier", "Identifier")
-                | ("TypeNode", "TypeReference")
+                | ("TypeNode", "TypeReference" | "TypeNode")
                 | ("TypeNode", "ArrayType" | "TupleType" | "LiteralType")
                 | ("TypeNode", "TypeQuery" | "ConditionalType" | "MappedType")
                 | (
                     "TypeNode",
-                    "TemplateLiteralType" | "FunctionType" | "ObjectType"
+                    "TemplateLiteralType" | "FunctionType" | "ObjectType" | "TypeMatchExpression"
                 )
                 | ("TypeNode", "IndexedAccessType")
-                | ("MethodDeclaration", "MethodDeclaration")
+                | (
+                    "ClassMember",
+                    "MethodDeclaration"
+                        | "ClassFieldDeclaration"
+                        | "ClassGetterDeclaration"
+                        | "ClassSetterDeclaration"
+                )
+                | (
+                    "ClassMember",
+                    "ClassConstructorDeclaration"
+                        | "IndexSignatureDeclaration"
+                        | "StaticBlockDeclaration"
+                )
+                | (
+                    "InterfaceMember",
+                    "InterfaceFieldDeclaration"
+                        | "InterfaceMethodDeclaration"
+                        | "InterfaceGetterDeclaration"
+                        | "InterfaceSetterDeclaration"
+                )
+                | (
+                    "InterfaceMember",
+                    "IndexSignatureDeclaration"
+                        | "InterfaceCallSignature"
+                        | "InterfaceConstructSignature"
+                        | "InterfaceReturnDeclaration"
+                        | "TypeAliasDeclaration"
+                )
+                | (
+                    "Declaration",
+                    "InterfaceFieldDeclaration"
+                        | "InterfaceMethodDeclaration"
+                        | "InterfaceGetterDeclaration"
+                        | "InterfaceSetterDeclaration"
+                )
+                | ("Parameter", "Parameter")
+                | ("Annotation", "Annotation")
         )
 }
 
@@ -1338,6 +2589,77 @@ fn macro_value_to_class_members(value: MacroValue, span: Span) -> MacroResult<Ve
     }
 }
 
+fn macro_value_to_interface_members(
+    value: MacroValue,
+    span: Span,
+) -> MacroResult<Vec<InterfaceMember>> {
+    match value {
+        MacroValue::Void | MacroValue::Undefined => Ok(Vec::new()),
+        MacroValue::Node(MacroNode::InterfaceMember(member)) => Ok(vec![member]),
+        MacroValue::Array(values) => {
+            let mut members = Vec::with_capacity(values.len());
+            for value in values {
+                match value {
+                    MacroValue::Node(MacroNode::InterfaceMember(member)) => members.push(member),
+                    other => {
+                        return Err(MacroError::new(
+                            span,
+                            "macro-return-type",
+                            format!(
+                                "a macro interface-member sequence cannot contain {}",
+                                other.type_description()
+                            ),
+                        ));
+                    }
+                }
+            }
+            Ok(members)
+        }
+        other => Err(MacroError::new(
+            span,
+            "macro-return-type",
+            format!(
+                "a macro targeting an interface member cannot return {}",
+                other.type_description()
+            ),
+        )),
+    }
+}
+
+fn macro_value_to_parameters(value: MacroValue, span: Span) -> MacroResult<Vec<Parameter>> {
+    match value {
+        MacroValue::Void | MacroValue::Undefined => Ok(Vec::new()),
+        MacroValue::Node(MacroNode::Parameter(parameter)) => Ok(vec![parameter]),
+        MacroValue::Array(values) => {
+            let mut parameters = Vec::with_capacity(values.len());
+            for value in values {
+                match value {
+                    MacroValue::Node(MacroNode::Parameter(parameter)) => parameters.push(parameter),
+                    other => {
+                        return Err(MacroError::new(
+                            span,
+                            "macro-return-type",
+                            format!(
+                                "a macro parameter sequence cannot contain {}",
+                                other.type_description()
+                            ),
+                        ));
+                    }
+                }
+            }
+            Ok(parameters)
+        }
+        other => Err(MacroError::new(
+            span,
+            "macro-return-type",
+            format!(
+                "a macro targeting a parameter cannot return {}",
+                other.type_description()
+            ),
+        )),
+    }
+}
+
 fn execute_macro(
     world: &World,
     calling_module: usize,
@@ -1347,9 +2669,17 @@ fn execute_macro(
     target: MacroValue,
     state: &mut ExpansionState,
 ) -> MacroResult<MacroValue> {
-    let mut evaluator = Evaluator::new(world, reference.module, state);
+    let hygiene_id = state.next_hygiene_id();
+    let mut evaluator = Evaluator::new(
+        world,
+        reference.module,
+        calling_module,
+        annotation.span,
+        hygiene_id,
+        state,
+    );
     evaluator.call_depth = 0;
-    evaluator.bind_macro_parameters(declaration, annotation, target, calling_module)?;
+    evaluator.bind_macro_parameters(declaration, annotation, target)?;
     match evaluator.execute_block(&declaration.body)? {
         Flow::Return(value) => Ok(value),
         Flow::Break | Flow::Continue => Err(MacroError::new(
@@ -1373,19 +2703,32 @@ enum Flow {
 struct Evaluator<'a, 'b> {
     world: &'a World,
     module: usize,
+    invocation_module: usize,
     scopes: Vec<HashMap<String, MacroValue>>,
     state: &'b mut ExpansionState,
     call_depth: usize,
+    invocation_span: Span,
+    hygiene_id: usize,
 }
 
 impl<'a, 'b> Evaluator<'a, 'b> {
-    fn new(world: &'a World, module: usize, state: &'b mut ExpansionState) -> Self {
+    fn new(
+        world: &'a World,
+        module: usize,
+        invocation_module: usize,
+        invocation_span: Span,
+        hygiene_id: usize,
+        state: &'b mut ExpansionState,
+    ) -> Self {
         Self {
             world,
             module,
+            invocation_module,
             scopes: vec![HashMap::new()],
             state,
             call_depth: 0,
+            invocation_span,
+            hygiene_id,
         }
     }
 
@@ -1429,13 +2772,17 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         declaration: &MacroDeclaration,
         annotation: &Annotation,
         target: MacroValue,
-        _calling_module: usize,
     ) -> MacroResult<()> {
         let mut values = vec![target];
         for argument in &annotation.arguments {
             values.push(self.annotation_argument_value(argument)?);
         }
-        self.bind_parameters(&declaration.parameters, values, declaration.span)
+        self.bind_parameters(
+            &declaration.parameters,
+            &declaration.type_parameters,
+            values,
+            declaration.span,
+        )
     }
 
     fn annotation_argument_value(
@@ -1458,9 +2805,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     fn bind_parameters(
         &mut self,
         parameters: &[Parameter],
+        type_parameters: &[TypeParameter],
         values: Vec<MacroValue>,
         span: Span,
     ) -> MacroResult<()> {
+        let constraints = type_parameters
+            .iter()
+            .map(|parameter| (parameter.name.name.as_str(), parameter.constraint.as_ref()))
+            .collect::<HashMap<_, _>>();
         let mut value_index = 0;
         for parameter in parameters {
             let name = binding_name(&parameter.pattern).ok_or_else(|| {
@@ -1488,6 +2840,29 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     format!("missing required macro argument `{name}`"),
                 ));
             };
+            if let Some(type_node) = &parameter.type_node {
+                let optional_undefined =
+                    parameter.optional && matches!(&value, MacroValue::Undefined);
+                if !optional_undefined
+                    && !macro_value_matches_type(
+                        self.world,
+                        self.module,
+                        &value,
+                        type_node,
+                        &constraints,
+                    )
+                {
+                    return Err(MacroError::new(
+                        parameter.span,
+                        "macro-argument-type",
+                        format!(
+                            "argument `{name}` expects {}, got {}",
+                            type_node_display_name(type_node),
+                            value.type_description()
+                        ),
+                    ));
+                }
+            }
             self.bind(name, value);
         }
         if value_index < values.len() {
@@ -1804,6 +3179,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 Ok(MacroValue::String(value))
             }
+            ExpressionKind::Annotation(annotation) => {
+                self.evaluate_diagnostic_annotation(annotation)
+            }
             ExpressionKind::Match(match_expression) => {
                 self.evaluate_match(expression.span, match_expression)
             }
@@ -1817,6 +3195,90 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 ),
             )),
         }
+    }
+
+    fn evaluate_diagnostic_annotation(
+        &mut self,
+        annotation: &Annotation,
+    ) -> MacroResult<MacroValue> {
+        let name = annotation
+            .name
+            .segments
+            .last()
+            .map(|segment| segment.name.as_str())
+            .unwrap_or_default();
+        if name != "Diagnostic" {
+            return Err(MacroError::new(
+                annotation.span,
+                "macro-argument-type",
+                format!("nested annotation `{name}` cannot be used as a Diagnostic macro value"),
+            ));
+        }
+        if annotation.arguments.is_empty() {
+            return Err(MacroError::new(
+                annotation.span,
+                "macro-diagnostic",
+                "`@Diagnostic` requires a String message and accepts an optional String code",
+            ));
+        }
+        if annotation.arguments.len() > 2 {
+            return Err(MacroError::new(
+                annotation.span,
+                "macro-diagnostic",
+                "`@Diagnostic` accepts at most a message and a code",
+            ));
+        }
+        let mut values = Vec::new();
+        for argument in &annotation.arguments {
+            let value = match argument {
+                AnnotationArgument::Expression(expression) => {
+                    self.evaluate_expression(expression)?
+                }
+                AnnotationArgument::Type(type_node) => {
+                    return Err(MacroError::new(
+                        type_node.span,
+                        "macro-diagnostic",
+                        "`@Diagnostic` message and code must be String values",
+                    ));
+                }
+                AnnotationArgument::Spread(spread) => {
+                    return Err(MacroError::new(
+                        spread.span,
+                        "macro-diagnostic",
+                        "`@Diagnostic` does not accept spread arguments",
+                    ));
+                }
+            };
+            values.push(value);
+        }
+        let message = match &values[0] {
+            MacroValue::String(message) => message.clone(),
+            other => {
+                return Err(MacroError::new(
+                    annotation.span,
+                    "macro-diagnostic",
+                    format!(
+                        "`@Diagnostic` message must be a String, got {}",
+                        other.type_description()
+                    ),
+                ));
+            }
+        };
+        let code = values
+            .get(1)
+            .map(|value| match value {
+                MacroValue::String(code) => Ok(code.clone()),
+                other => Err(MacroError::new(
+                    annotation.span,
+                    "macro-diagnostic",
+                    format!(
+                        "`@Diagnostic` code must be a String, got {}",
+                        other.type_description()
+                    ),
+                )),
+            })
+            .transpose()?;
+        Ok(MacroValue::Diagnostic(MacroDiagnostic { message, code }))
     }
 
     fn evaluate_call(
@@ -1885,15 +3347,24 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
             }
             let object_value = self.evaluate_expression(object)?;
-            if matches!(object_value, MacroValue::Context) {
-                return self.call_context_method(span, &property.name, arguments);
+            match object_value {
+                MacroValue::Context => {
+                    return self.call_context_method(span, &property.name, arguments);
+                }
+                MacroValue::SourceFile(module) => {
+                    return self.call_source_file_method(span, module, &property.name, arguments);
+                }
+                MacroValue::TypeChecker(module) => {
+                    return self.call_type_checker_method(span, module, &property.name, arguments);
+                }
+                _ => {}
             }
         }
 
         Err(MacroError::new(
             span,
             "macro-execution",
-            "macro V1 can only call std/ast factories, useMacroContext(), user functions, and MacroContext methods",
+            "macro V1 can only call std/ast factories, useMacroContext(), user functions, and MacroContext/TypeChecker/SourceFile methods",
         ))
     }
 
@@ -2013,40 +3484,188 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             "report" => {
                 let Some(diagnostic) = arguments.first() else {
                     return Err(MacroError::new(
-                        span,
-                        "macro-execution",
-                        "`MacroContext.report` requires a diagnostic message",
+                        self.invocation_span,
+                        "macro-argument-type",
+                        "`MacroContext.report` requires a Diagnostic argument",
                     ));
                 };
-                let message = match diagnostic {
-                    MacroValue::String(message) => message.clone(),
-                    MacroValue::Node(MacroNode::Expression(expression)) => {
-                        format!("reported macro diagnostic at {:?}", expression.span)
-                    }
-                    other => {
-                        return Err(MacroError::new(
-                            span,
-                            "macro-execution",
-                            format!(
-                                "`MacroContext.report` expects a String in macro V1, got {}",
-                                other.type_description()
-                            ),
-                        ));
-                    }
+                if arguments.len() > 1 {
+                    return Err(MacroError::new(
+                        self.invocation_span,
+                        "macro-argument-type",
+                        "`MacroContext.report` accepts exactly one diagnostic",
+                    ));
+                }
+                let MacroValue::Diagnostic(diagnostic) = diagnostic else {
+                    return Err(MacroError::new(
+                        self.invocation_span,
+                        "macro-argument-type",
+                        format!(
+                            "`MacroContext.report` expects a Diagnostic, got {}",
+                            diagnostic.type_description()
+                        ),
+                    ));
                 };
-                self.state.diagnostics.push(Diagnostic::error_with_code(
-                    span,
-                    "macro-reported",
-                    message,
-                ));
+                let reported = Diagnostic::error_with_code(
+                    self.invocation_span,
+                    diagnostic.code.as_deref().unwrap_or("macro-reported"),
+                    diagnostic.message.clone(),
+                );
+                if !self.state.diagnostics.contains(&reported) {
+                    self.state.diagnostics.push(reported);
+                }
                 Ok(MacroValue::Void)
             }
-            "getTypeChecker" => Ok(MacroValue::Opaque("TypeChecker".to_owned())),
-            "getSourceFile" => Ok(MacroValue::Opaque("SourceFile".to_owned())),
+            "getTypeChecker" => {
+                if !arguments.is_empty() {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "`MacroContext.getTypeChecker` does not accept arguments",
+                    ));
+                }
+                Ok(MacroValue::TypeChecker(self.invocation_module))
+            }
+            "getSourceFile" => {
+                if !arguments.is_empty() {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "`MacroContext.getSourceFile` does not accept arguments",
+                    ));
+                }
+                Ok(MacroValue::SourceFile(self.invocation_module))
+            }
             _ => Err(MacroError::new(
                 span,
                 "macro-execution",
                 format!("unknown MacroContext method `{name}`"),
+            )),
+        }
+    }
+
+    fn call_source_file_method(
+        &mut self,
+        span: Span,
+        module: usize,
+        name: &str,
+        arguments: Vec<MacroValue>,
+    ) -> MacroResult<MacroValue> {
+        if !arguments.is_empty() {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!("SourceFile method `{name}` does not accept arguments"),
+            ));
+        }
+        let source_file = self
+            .world
+            .modules
+            .get(module)
+            .ok_or_else(|| MacroError::new(span, "macro-execution", "unknown SourceFile"))?;
+        match name {
+            "getPath" => Ok(MacroValue::String(source_file.source_path())),
+            "getText" => Ok(MacroValue::String(source_file.source.clone())),
+            "getStatementCount" => Ok(MacroValue::Number(
+                source_file.source_file.statements.len() as f64
+            )),
+            "getAstSummary" => Ok(MacroValue::String(module_ast_summary(source_file))),
+            _ => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!("unknown SourceFile method `{name}`"),
+            )),
+        }
+    }
+
+    fn call_type_checker_method(
+        &mut self,
+        span: Span,
+        module: usize,
+        name: &str,
+        arguments: Vec<MacroValue>,
+    ) -> MacroResult<MacroValue> {
+        match name {
+            "getTypeOf" => {
+                let Some(value) = arguments.first() else {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "`TypeChecker.getTypeOf` requires an AST node or macro value",
+                    ));
+                };
+                if arguments.len() > 1 {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "`TypeChecker.getTypeOf` accepts exactly one argument",
+                    ));
+                }
+                Ok(MacroValue::String(type_name_for_macro_value(value)))
+            }
+            "getTypeOfName" => {
+                let Some(MacroValue::String(name)) = arguments.first() else {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "`TypeChecker.getTypeOfName` requires a String name",
+                    ));
+                };
+                if arguments.len() > 1 {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "`TypeChecker.getTypeOfName` accepts exactly one argument",
+                    ));
+                }
+                let source_module = self.world.modules.get(module).ok_or_else(|| {
+                    MacroError::new(span, "macro-execution", "unknown TypeChecker module")
+                })?;
+                Ok(MacroValue::String(declaration_type_name(
+                    source_module,
+                    name,
+                )))
+            }
+            "getProjectModuleCount" => {
+                if !arguments.is_empty() {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "`TypeChecker.getProjectModuleCount` does not accept arguments",
+                    ));
+                }
+                Ok(MacroValue::Number(self.world.modules.len() as f64))
+            }
+            "getProjectModulePaths" => {
+                if !arguments.is_empty() {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "`TypeChecker.getProjectModulePaths` does not accept arguments",
+                    ));
+                }
+                Ok(MacroValue::Array(
+                    self.world
+                        .modules
+                        .iter()
+                        .map(|module| MacroValue::String(module.source_path()))
+                        .collect(),
+                ))
+            }
+            "getSourceFile" => {
+                if !arguments.is_empty() {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "`TypeChecker.getSourceFile` does not accept arguments",
+                    ));
+                }
+                Ok(MacroValue::SourceFile(module))
+            }
+            _ => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!("unknown TypeChecker method `{name}`"),
             )),
         }
     }
@@ -2077,7 +3696,12 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         self.call_depth += 1;
         self.push_scope();
         let result = (|| {
-            self.bind_parameters(&function.parameters, arguments, function.span)?;
+            self.bind_parameters(
+                &function.parameters,
+                &function.type_parameters,
+                arguments,
+                function.span,
+            )?;
             match self.execute_block(&function.body)? {
                 Flow::Return(value) => Ok(value),
                 Flow::Break | Flow::Continue => Err(MacroError::new(
@@ -2119,6 +3743,54 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 .clone()
                 .map(|type_node| MacroValue::Node(MacroNode::Type(Box::new(type_node))))
                 .unwrap_or(MacroValue::Undefined)),
+            MacroValue::SourceFile(module) => {
+                let source_file = self.world.modules.get(module).ok_or_else(|| {
+                    MacroError::new(span, "macro-execution", "unknown SourceFile")
+                })?;
+                match name {
+                    "path" => Ok(MacroValue::String(source_file.source_path())),
+                    "text" => Ok(MacroValue::String(source_file.source.clone())),
+                    "statementCount" => Ok(MacroValue::Number(
+                        source_file.source_file.statements.len() as f64,
+                    )),
+                    "macroCount" => Ok(MacroValue::Number(source_file.macros.len() as f64)),
+                    "functionCount" => Ok(MacroValue::Number(source_file.functions.len() as f64)),
+                    "astSummary" => Ok(MacroValue::String(module_ast_summary(source_file))),
+                    "statements" => Ok(MacroValue::Array(
+                        source_file
+                            .source_file
+                            .statements
+                            .iter()
+                            .cloned()
+                            .map(|statement| {
+                                MacroValue::Node(MacroNode::Statement(Box::new(statement)))
+                            })
+                            .collect(),
+                    )),
+                    _ => Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        format!("SourceFile does not expose macro field `{name}`"),
+                    )),
+                }
+            }
+            MacroValue::TypeChecker(_) => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!("TypeChecker does not expose macro field `{name}`"),
+            )),
+            MacroValue::Diagnostic(diagnostic) => match name {
+                "message" => Ok(MacroValue::String(diagnostic.message)),
+                "code" => Ok(diagnostic
+                    .code
+                    .map(MacroValue::String)
+                    .unwrap_or(MacroValue::Undefined)),
+                _ => Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    format!("Diagnostic does not expose macro field `{name}`"),
+                )),
+            },
             MacroValue::Opaque(name) => Ok(MacroValue::Opaque(name)),
             other => Err(MacroError::new(
                 span,
@@ -2259,7 +3931,511 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 value: Some(value),
             });
         }
-        substitute_quote_node((**node).clone(), &mut interpolations).map(MacroValue::Node)
+        let node = hygienize_quote_node((**node).clone(), self.hygiene_id);
+        substitute_quote_node(node, &mut interpolations).map(MacroValue::Node)
+    }
+}
+
+fn hygienize_quote_node(node: QuoteNode, hygiene_id: usize) -> QuoteNode {
+    let mut hygienizer = Hygienizer::new(hygiene_id);
+    let mut node = node;
+    match &mut node {
+        QuoteNode::Type(_) => {}
+        QuoteNode::Statement(statement) => hygienizer.statement(statement),
+        QuoteNode::Expression(expression) => hygienizer.expression(expression),
+        QuoteNode::Pattern(pattern) => hygienizer.pattern(pattern),
+        QuoteNode::Identifier(identifier) => hygienizer.identifier(identifier),
+        QuoteNode::Annotation(annotation) => hygienizer.annotation(annotation),
+    }
+    node
+}
+
+struct Hygienizer {
+    scopes: Vec<HashMap<String, String>>,
+    hygiene_id: usize,
+    next_binding: usize,
+}
+
+impl Hygienizer {
+    fn new(hygiene_id: usize) -> Self {
+        Self {
+            scopes: vec![HashMap::new()],
+            hygiene_id,
+            next_binding: 0,
+        }
+    }
+
+    fn push_scope(&mut self) {
+        self.scopes.push(HashMap::new());
+    }
+
+    fn pop_scope(&mut self) {
+        self.scopes.pop();
+    }
+
+    fn bind_name(&mut self, name: &str) -> Option<String> {
+        if name.starts_with("__qs") {
+            return None;
+        }
+        if let Some(existing) = self.scopes.last().and_then(|scope| scope.get(name)) {
+            return Some(existing.clone());
+        }
+        let fresh = format!(
+            "{name}__tsp_hygiene_{}_{}",
+            self.hygiene_id, self.next_binding
+        );
+        self.next_binding += 1;
+        if let Some(scope) = self.scopes.last_mut() {
+            scope.insert(name.to_owned(), fresh.clone());
+        }
+        Some(fresh)
+    }
+
+    fn lookup(&self, name: &str) -> Option<&str> {
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.get(name).map(String::as_str))
+    }
+
+    fn identifier(&mut self, identifier: &mut Identifier) {
+        if identifier.name.starts_with("__qs") {
+            return;
+        }
+        if let Some(replacement) = self.lookup(&identifier.name) {
+            identifier.name = replacement.to_owned();
+        }
+    }
+
+    fn binding_pattern(&mut self, pattern: &mut BindingPattern) {
+        match pattern {
+            BindingPattern::Identifier(identifier) => {
+                if let Some(replacement) = self.bind_name(&identifier.name) {
+                    identifier.name = replacement;
+                }
+            }
+            BindingPattern::Array(array) => {
+                for element in &mut array.elements {
+                    match element {
+                        ArrayBindingElement::Binding {
+                            pattern,
+                            default_value,
+                            ..
+                        } => {
+                            if let Some(default_value) = default_value {
+                                self.expression(default_value);
+                            }
+                            self.binding_pattern(pattern);
+                        }
+                        ArrayBindingElement::Hole(_) => {}
+                        ArrayBindingElement::Rest(rest) => {
+                            self.binding_pattern(&mut rest.pattern);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn parameters(&mut self, parameters: &mut [Parameter]) {
+        for parameter in parameters {
+            if let Some(default_value) = &mut parameter.default_value {
+                self.expression(default_value);
+            }
+            self.binding_pattern(&mut parameter.pattern);
+        }
+    }
+
+    fn block(&mut self, block: &mut BlockStatement) {
+        self.push_scope();
+        for statement in &mut block.statements {
+            self.statement(statement);
+        }
+        self.pop_scope();
+    }
+
+    fn statement(&mut self, statement: &mut Statement) {
+        match &mut statement.kind {
+            StatementKind::Import(_) => {}
+            StatementKind::Export(export) => match &mut export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => self.statement(declaration),
+                ExportKind::DefaultExpression(expression) => self.expression(expression),
+                ExportKind::Named { .. } | ExportKind::All { .. } => {}
+            },
+            StatementKind::Function(function) => {
+                self.push_scope();
+                self.parameters(&mut function.parameters);
+                self.block(&mut function.body);
+                self.pop_scope();
+            }
+            StatementKind::Class(class) => {
+                for member in &mut class.members {
+                    self.class_member(member);
+                }
+            }
+            StatementKind::Enum(_) | StatementKind::Interface(_) => {}
+            StatementKind::TypeAlias(_)
+            | StatementKind::Annotation(_)
+            | StatementKind::Macro(_) => {}
+            StatementKind::Namespace(namespace) => {
+                self.push_scope();
+                for statement in &mut namespace.body {
+                    self.statement(statement);
+                }
+                self.pop_scope();
+            }
+            StatementKind::DeclareGlobal(global) => {
+                self.push_scope();
+                for statement in &mut global.body {
+                    self.statement(statement);
+                }
+                self.pop_scope();
+            }
+            StatementKind::Variable(variable) => {
+                for declaration in &mut variable.declarations {
+                    if let Some(initializer) = &mut declaration.initializer {
+                        self.expression(initializer);
+                    }
+                    self.binding_pattern(&mut declaration.pattern);
+                }
+            }
+            StatementKind::Return(return_statement) => {
+                if let Some(argument) = &mut return_statement.argument {
+                    self.expression(argument);
+                }
+            }
+            StatementKind::If(if_statement) => {
+                self.expression(&mut if_statement.condition);
+                self.statement(&mut if_statement.then_branch);
+                if let Some(else_branch) = &mut if_statement.else_branch {
+                    self.statement(else_branch);
+                }
+            }
+            StatementKind::While(while_statement) => {
+                self.expression(&mut while_statement.condition);
+                self.statement(&mut while_statement.body);
+            }
+            StatementKind::DoWhile(do_while) => {
+                self.statement(&mut do_while.body);
+                self.expression(&mut do_while.condition);
+            }
+            StatementKind::For(for_statement) => {
+                self.push_scope();
+                if let Some(initializer) = &mut for_statement.initializer {
+                    match initializer {
+                        ForInitializer::Variable(variable) => {
+                            for declaration in &mut variable.declarations {
+                                if let Some(initializer) = &mut declaration.initializer {
+                                    self.expression(initializer);
+                                }
+                                self.binding_pattern(&mut declaration.pattern);
+                            }
+                        }
+                        ForInitializer::Expression(expression) => self.expression(expression),
+                    }
+                }
+                if let Some(condition) = &mut for_statement.condition {
+                    self.expression(condition);
+                }
+                if let Some(update) = &mut for_statement.update {
+                    self.expression(update);
+                }
+                self.statement(&mut for_statement.body);
+                self.pop_scope();
+            }
+            StatementKind::ForIn(for_in) => {
+                self.expression(&mut for_in.expression);
+                self.push_scope();
+                self.for_each_binding(&mut for_in.binding);
+                self.statement(&mut for_in.body);
+                self.pop_scope();
+            }
+            StatementKind::ForOf(for_of) => {
+                self.expression(&mut for_of.expression);
+                self.push_scope();
+                self.for_each_binding(&mut for_of.binding);
+                self.statement(&mut for_of.body);
+                self.pop_scope();
+            }
+            StatementKind::Break(_) | StatementKind::Continue(_) | StatementKind::Empty => {}
+            StatementKind::Try(try_statement) => {
+                self.block(&mut try_statement.body);
+                for clause in &mut try_statement.catch_clauses {
+                    self.push_scope();
+                    if let Some(parameter) = &mut clause.parameter {
+                        if let Some(replacement) = self.bind_name(&parameter.name.name) {
+                            parameter.name.name = replacement;
+                        }
+                        if let Some(pattern) = &mut parameter.pattern {
+                            self.pattern(pattern);
+                        }
+                        if let Some(guard) = &mut parameter.guard {
+                            self.expression(guard);
+                        }
+                    }
+                    self.block(&mut clause.body);
+                    self.pop_scope();
+                }
+                if let Some(finally_body) = &mut try_statement.finally_body {
+                    self.block(finally_body);
+                }
+            }
+            StatementKind::Using(using) => {
+                for declaration in &mut using.declarations {
+                    self.expression(&mut declaration.initializer);
+                    if let Some(replacement) = self.bind_name(&declaration.name.name) {
+                        declaration.name.name = replacement;
+                    }
+                }
+            }
+            StatementKind::Block(block) => self.block(block),
+            StatementKind::Expression(expression) => self.expression(&mut expression.expression),
+        }
+    }
+
+    fn for_each_binding(&mut self, binding: &mut ForEachBinding) {
+        match binding {
+            ForEachBinding::Variable(variable) => {
+                for declaration in &mut variable.declarations {
+                    if let Some(initializer) = &mut declaration.initializer {
+                        self.expression(initializer);
+                    }
+                    self.binding_pattern(&mut declaration.pattern);
+                }
+            }
+            ForEachBinding::Expression(expression) => self.expression(expression),
+        }
+    }
+
+    fn class_member(&mut self, member: &mut ClassMember) {
+        match &mut member.kind {
+            ClassMemberKind::Field(field) => {
+                self.member_name(&mut field.name);
+                if let Some(initializer) = &mut field.initializer {
+                    self.expression(initializer);
+                }
+            }
+            ClassMemberKind::Method(method) => {
+                self.member_name(&mut method.name);
+                self.push_scope();
+                self.parameters(&mut method.parameters);
+                self.block(&mut method.body);
+                self.pop_scope();
+            }
+            ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+                self.member_name(&mut accessor.name);
+                self.push_scope();
+                self.parameters(&mut accessor.parameters);
+                if let Some(body) = &mut accessor.body {
+                    self.block(body);
+                }
+                self.pop_scope();
+            }
+            ClassMemberKind::Constructor(constructor) => {
+                self.push_scope();
+                self.parameters(&mut constructor.parameters);
+                self.block(&mut constructor.body);
+                self.pop_scope();
+            }
+            ClassMemberKind::IndexSignature(_) => {}
+            ClassMemberKind::StaticBlock(block) => self.block(&mut block.body),
+        }
+    }
+
+    fn member_name(&mut self, name: &mut MemberName) {
+        if let MemberName::Computed(expression) = name {
+            self.expression(expression);
+        }
+    }
+
+    fn expression(&mut self, expression: &mut Expression) {
+        match &mut expression.kind {
+            ExpressionKind::Identifier(identifier) => self.identifier(identifier),
+            ExpressionKind::NumberLiteral(_)
+            | ExpressionKind::BigIntLiteral(_)
+            | ExpressionKind::StringLiteral(_)
+            | ExpressionKind::BooleanLiteral(_)
+            | ExpressionKind::NullLiteral
+            | ExpressionKind::UndefinedLiteral
+            | ExpressionKind::This
+            | ExpressionKind::Super => {}
+            ExpressionKind::ArrayLiteral(elements) => {
+                for element in elements {
+                    match element {
+                        ArrayElement::Expression(expression) => self.expression(expression),
+                        ArrayElement::Spread(spread) => self.expression(&mut spread.argument),
+                        ArrayElement::Hole => {}
+                    }
+                }
+            }
+            ExpressionKind::Parenthesized(inner) => self.expression(inner),
+            ExpressionKind::Unary { operand, .. }
+            | ExpressionKind::Update { operand, .. }
+            | ExpressionKind::Await(operand) => self.expression(operand),
+            ExpressionKind::Binary { left, right, .. } => {
+                self.expression(left);
+                self.expression(right);
+            }
+            ExpressionKind::InstanceOf { value, .. } => self.expression(value),
+            ExpressionKind::Conditional {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                self.expression(condition);
+                self.expression(when_true);
+                self.expression(when_false);
+            }
+            ExpressionKind::Assignment { target, value, .. } => {
+                self.expression(target);
+                self.expression(value);
+            }
+            ExpressionKind::Call {
+                callee,
+                arguments,
+                trailing_closure,
+                ..
+            } => {
+                self.expression(callee);
+                for argument in arguments {
+                    match argument {
+                        CallArgument::Expression(expression) => self.expression(expression),
+                        CallArgument::Spread(spread) => self.expression(&mut spread.argument),
+                    }
+                }
+                if let Some(closure) = trailing_closure {
+                    self.arrow(closure);
+                }
+            }
+            ExpressionKind::Member { object, .. } => self.expression(object),
+            ExpressionKind::Index { object, index, .. } => {
+                self.expression(object);
+                self.expression(index);
+            }
+            ExpressionKind::New {
+                callee,
+                arguments,
+                trailing_closure,
+                ..
+            } => {
+                self.expression(callee);
+                for argument in arguments {
+                    match argument {
+                        CallArgument::Expression(expression) => self.expression(expression),
+                        CallArgument::Spread(spread) => self.expression(&mut spread.argument),
+                    }
+                }
+                if let Some(closure) = trailing_closure {
+                    self.arrow(closure);
+                }
+            }
+            ExpressionKind::Yield(yield_expression) => {
+                if let Some(argument) = &mut yield_expression.argument {
+                    self.expression(argument);
+                }
+            }
+            ExpressionKind::Arrow(arrow) => self.arrow(arrow),
+            ExpressionKind::Function(function) => {
+                self.push_scope();
+                if let Some(name) = &mut function.name {
+                    if let Some(replacement) = self.bind_name(&name.name) {
+                        name.name = replacement;
+                    }
+                }
+                self.parameters(&mut function.parameters);
+                self.block(&mut function.body);
+                self.pop_scope();
+            }
+            ExpressionKind::Class(class) => {
+                for member in &mut class.members {
+                    self.class_member(member);
+                }
+            }
+            ExpressionKind::Import(import) => self.expression(&mut import.argument),
+            ExpressionKind::As { expression, .. } => self.expression(expression),
+            ExpressionKind::Match(match_expression) => {
+                self.expression(&mut match_expression.subject);
+                for arm in &mut match_expression.arms {
+                    self.push_scope();
+                    self.pattern(&mut arm.pattern);
+                    if let Some(guard) = &mut arm.guard {
+                        self.expression(guard);
+                    }
+                    match &mut arm.body {
+                        MatchArmBody::Expression(expression) => self.expression(expression),
+                        MatchArmBody::Block(block) => self.block(block),
+                    }
+                    self.pop_scope();
+                }
+            }
+            ExpressionKind::Template(template) => {
+                for expression in &mut template.expressions {
+                    self.expression(expression);
+                }
+            }
+            ExpressionKind::Quote(_) => {}
+            ExpressionKind::Annotation(annotation) => self.annotation(annotation),
+        }
+    }
+
+    fn arrow(&mut self, arrow: &mut ArrowFunctionExpression) {
+        self.push_scope();
+        self.parameters(&mut arrow.parameters);
+        match &mut arrow.body {
+            ArrowFunctionBody::Block(block) => self.block(block),
+            ArrowFunctionBody::Expression(expression) => self.expression(expression),
+        }
+        self.pop_scope();
+    }
+
+    fn pattern(&mut self, pattern: &mut Pattern) {
+        match &mut pattern.kind {
+            PatternKind::Wildcard
+            | PatternKind::Hole
+            | PatternKind::Literal(_)
+            | PatternKind::SpecialConstant(_) => {}
+            PatternKind::Binding(identifier) => {
+                if let Some(replacement) = self.bind_name(&identifier.name) {
+                    identifier.name = replacement;
+                }
+            }
+            PatternKind::Type { binding, .. } => {
+                if let Some(binding) = binding {
+                    if let Some(replacement) = self.bind_name(&binding.name) {
+                        binding.name = replacement;
+                    }
+                }
+            }
+            PatternKind::Or(patterns) => {
+                for pattern in patterns {
+                    self.pattern(pattern);
+                }
+            }
+            PatternKind::Array(array) => {
+                for element in &mut array.elements {
+                    self.pattern(element);
+                }
+            }
+            PatternKind::Enum { payload, .. } => {
+                if let Some(payload) = payload {
+                    for pattern in payload {
+                        self.pattern(pattern);
+                    }
+                }
+            }
+            PatternKind::Rest(pattern) => self.pattern(pattern),
+        }
+    }
+
+    fn annotation(&mut self, annotation: &mut Annotation) {
+        for argument in &mut annotation.arguments {
+            match argument {
+                AnnotationArgument::Expression(expression) => self.expression(expression),
+                AnnotationArgument::Spread(spread) => self.expression(&mut spread.argument),
+                AnnotationArgument::Type(_) => {}
+            }
+        }
     }
 }
 
@@ -2267,6 +4443,123 @@ fn binding_name(pattern: &BindingPattern) -> Option<String> {
     pattern
         .as_identifier()
         .map(|identifier| identifier.name.clone())
+}
+
+fn module_ast_summary(module: &ModuleInfo) -> String {
+    format!(
+        "{}: {} statements, {} macros, {} functions",
+        module.source_path(),
+        module.source_file.statements.len(),
+        module.macros.len(),
+        module.functions.len()
+    )
+}
+
+fn type_name_for_macro_value(value: &MacroValue) -> String {
+    match value {
+        MacroValue::Undefined => "undefined".to_owned(),
+        MacroValue::Void => "void".to_owned(),
+        MacroValue::Null => "null".to_owned(),
+        MacroValue::Boolean(_) => "Boolean".to_owned(),
+        MacroValue::Number(_) => "Number".to_owned(),
+        MacroValue::String(_) => "String".to_owned(),
+        MacroValue::BigInt(_) => "BigInt".to_owned(),
+        MacroValue::Array(_) => "Array".to_owned(),
+        MacroValue::Node(node) => type_name_for_macro_node(node),
+        MacroValue::Context => "MacroContext".to_owned(),
+        MacroValue::SourceFile(_) => "SourceFile".to_owned(),
+        MacroValue::TypeChecker(_) => "TypeChecker".to_owned(),
+        MacroValue::Diagnostic(_) => "Diagnostic".to_owned(),
+        MacroValue::Opaque(name) => name.clone(),
+    }
+}
+
+fn type_name_for_macro_node(node: &MacroNode) -> String {
+    match node {
+        MacroNode::Expression(expression) => {
+            return match &expression.kind {
+                ExpressionKind::NumberLiteral(_) => "Number",
+                ExpressionKind::BigIntLiteral(_) => "BigInt",
+                ExpressionKind::StringLiteral(_) => "String",
+                ExpressionKind::BooleanLiteral(_) => "Boolean",
+                ExpressionKind::NullLiteral => "null",
+                ExpressionKind::UndefinedLiteral => "undefined",
+                ExpressionKind::ArrayLiteral(_) => "Array",
+                _ => "unknown",
+            }
+            .to_owned();
+        }
+        MacroNode::Type(type_node) => return type_node_display_name(type_node),
+        MacroNode::Parameter(parameter) => {
+            return parameter
+                .type_node
+                .as_ref()
+                .map(type_node_display_name)
+                .unwrap_or_else(|| "unknown".to_owned());
+        }
+        _ => {}
+    }
+    node.kind_name().to_owned()
+}
+
+fn declaration_type_name(module: &ModuleInfo, name: &str) -> String {
+    if module.macro_names.contains_key(name) {
+        return "Macro".to_owned();
+    }
+    if module.function_names.contains_key(name) {
+        return "Function".to_owned();
+    }
+    if let Some(binding) = module.imports.get(name) {
+        return match binding {
+            ImportBinding::Macro(_) => "Macro",
+            ImportBinding::Function(_) | ImportBinding::Builtin(_) => "Function",
+            ImportBinding::Namespace(_) => "Namespace",
+            ImportBinding::Unknown => "unknown",
+        }
+        .to_owned();
+    }
+    module
+        .source_file
+        .statements
+        .iter()
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Class(declaration) if declaration.name.name == name => Some("Class"),
+            StatementKind::Interface(declaration) if declaration.name.name == name => {
+                Some("Interface")
+            }
+            StatementKind::Enum(declaration) if declaration.name.name == name => Some("Enum"),
+            StatementKind::TypeAlias(declaration) if declaration.name.name == name => {
+                Some("TypeAlias")
+            }
+            StatementKind::Namespace(declaration)
+                if declaration
+                    .name
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.name == name) =>
+            {
+                Some("Namespace")
+            }
+            StatementKind::Annotation(declaration) if declaration.name.name == name => {
+                Some("Annotation")
+            }
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => match &declaration.kind {
+                    StatementKind::Class(declaration) if declaration.name.name == name => {
+                        Some("Class")
+                    }
+                    StatementKind::Function(declaration) if declaration.name.name == name => {
+                        Some("Function")
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap_or("unknown")
+        .to_owned()
 }
 
 fn truthy(value: &MacroValue) -> bool {
@@ -2279,6 +4572,9 @@ fn truthy(value: &MacroValue) -> bool {
         MacroValue::Array(_)
         | MacroValue::Node(_)
         | MacroValue::Context
+        | MacroValue::SourceFile(_)
+        | MacroValue::TypeChecker(_)
+        | MacroValue::Diagnostic(_)
         | MacroValue::Opaque(_) => true,
     }
 }
@@ -3844,24 +6140,9 @@ fn substitute_expression(
         ExpressionKind::UndefinedLiteral => ExpressionKind::UndefinedLiteral,
         ExpressionKind::This => ExpressionKind::This,
         ExpressionKind::Super => ExpressionKind::Super,
-        ExpressionKind::ArrayLiteral(elements) => ExpressionKind::ArrayLiteral(
-            elements
-                .into_iter()
-                .map(|element| match element {
-                    ArrayElement::Expression(expression) => Ok(ArrayElement::Expression(
-                        substitute_expression(expression, interpolations)?,
-                    )),
-                    ArrayElement::Spread(spread) => Ok(ArrayElement::Spread(SpreadElement {
-                        span: spread.span,
-                        argument: Box::new(substitute_expression(
-                            *spread.argument,
-                            interpolations,
-                        )?),
-                    })),
-                    ArrayElement::Hole => Ok(ArrayElement::Hole),
-                })
-                .collect::<MacroResult<Vec<_>>>()?,
-        ),
+        ExpressionKind::ArrayLiteral(elements) => {
+            ExpressionKind::ArrayLiteral(substitute_array_elements(elements, interpolations)?)
+        }
         ExpressionKind::Parenthesized(inner) => {
             ExpressionKind::Parenthesized(Box::new(substitute_expression(*inner, interpolations)?))
         }
@@ -4019,18 +6300,77 @@ fn substitute_call_arguments(
     arguments: Vec<CallArgument>,
     interpolations: &mut [QuoteInterpolation],
 ) -> MacroResult<Vec<CallArgument>> {
-    arguments
-        .into_iter()
-        .map(|argument| match argument {
-            CallArgument::Expression(expression) => Ok(CallArgument::Expression(
-                substitute_expression(expression, interpolations)?,
-            )),
-            CallArgument::Spread(spread) => Ok(CallArgument::Spread(SpreadElement {
+    let mut result = Vec::with_capacity(arguments.len());
+    for argument in arguments {
+        match argument {
+            CallArgument::Expression(expression) => {
+                if let Some(value) = take_spread_interpolation(interpolations, expression.span)? {
+                    let MacroValue::Array(values) = value else {
+                        return Err(MacroError::new(
+                            expression.span,
+                            "macro-quote-interpolation",
+                            "a spread quote interpolation requires an array of AST expressions",
+                        ));
+                    };
+                    for value in values {
+                        result.push(CallArgument::Expression(value_to_expression(
+                            value,
+                            expression.span,
+                        )?));
+                    }
+                } else {
+                    result.push(CallArgument::Expression(substitute_expression(
+                        expression,
+                        interpolations,
+                    )?));
+                }
+            }
+            CallArgument::Spread(spread) => result.push(CallArgument::Spread(SpreadElement {
                 span: spread.span,
                 argument: Box::new(substitute_expression(*spread.argument, interpolations)?),
             })),
-        })
-        .collect()
+        }
+    }
+    Ok(result)
+}
+
+fn substitute_array_elements(
+    elements: Vec<ArrayElement>,
+    interpolations: &mut [QuoteInterpolation],
+) -> MacroResult<Vec<ArrayElement>> {
+    let mut result = Vec::with_capacity(elements.len());
+    for element in elements {
+        match element {
+            ArrayElement::Expression(expression) => {
+                if let Some(value) = take_spread_interpolation(interpolations, expression.span)? {
+                    let MacroValue::Array(values) = value else {
+                        return Err(MacroError::new(
+                            expression.span,
+                            "macro-quote-interpolation",
+                            "a spread quote interpolation requires an array of AST expressions",
+                        ));
+                    };
+                    for value in values {
+                        result.push(ArrayElement::Expression(value_to_expression(
+                            value,
+                            expression.span,
+                        )?));
+                    }
+                } else {
+                    result.push(ArrayElement::Expression(substitute_expression(
+                        expression,
+                        interpolations,
+                    )?));
+                }
+            }
+            ArrayElement::Spread(spread) => result.push(ArrayElement::Spread(SpreadElement {
+                span: spread.span,
+                argument: Box::new(substitute_expression(*spread.argument, interpolations)?),
+            })),
+            ArrayElement::Hole => result.push(ArrayElement::Hole),
+        }
+    }
+    Ok(result)
 }
 
 fn substitute_arrow_function(

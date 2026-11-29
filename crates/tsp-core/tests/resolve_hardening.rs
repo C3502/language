@@ -152,25 +152,33 @@ fn resolves_catch_or_pattern_bindings_and_guards() {
     resolve_ok(
         r#"
 import { Error, RangeError, SyntaxError, TypeError } from "std"
+import { Promise } from "std/async"
 
-try {
-  Number("1")
-} catch ((error: Error) || (error: TypeError)) if (error) {
-  error
-} catch ((error: RangeError) || (error: SyntaxError)) {
-  error
-} finally {
-  Number("2")
+async function run() {
+  try {
+    await Promise.reject(new Error("boom"))
+  } catch ((error: Error) || (error: TypeError)) if (error) {
+    error
+  } catch ((error: RangeError) || (error: SyntaxError)) {
+    error
+  } finally {
+    Number("2")
+  }
 }
 "#,
     );
 
     assert_resolve_error_contains(
         r#"
-try {
-  Number("1")
-} catch ((error: Error) || (error: TypeError)) if (missing) {
-  error
+import { Error, TypeError } from "std"
+import { Promise } from "std/async"
+
+async function run() {
+  try {
+    await Promise.reject(new Error("boom"))
+  } catch ((error: Error) || (error: TypeError)) if (missing) {
+    error
+  }
 }
 "#,
         "cannot find name `missing`",

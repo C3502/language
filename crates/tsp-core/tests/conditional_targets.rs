@@ -4,6 +4,10 @@ use tsp::{
     EvaluationPhase, Platform,
 };
 
+const BUILTIN_IMPORTS: &str = r#"import { Architecture, Evaluation, Platform } from "std/ast"
+import { ArchitectureTarget, EvaluationTarget, PlatformTarget } from "std"
+"#;
+
 fn target(platform: Platform, architecture: Architecture) -> CompilationTarget {
     CompilationTarget {
         platform,
@@ -12,8 +16,16 @@ fn target(platform: Platform, architecture: Architecture) -> CompilationTarget {
     }
 }
 
+fn with_builtin_imports(source: &str) -> String {
+    if source.contains("annotation Platform") {
+        source.to_owned()
+    } else {
+        format!("{BUILTIN_IMPORTS}{source}")
+    }
+}
+
 fn diagnostic_codes(source: &str, target: CompilationTarget) -> Vec<String> {
-    check_with_target(source, target)
+    check_with_target(&with_builtin_imports(source), target)
         .diagnostics
         .into_iter()
         .map(|diagnostic| diagnostic.code().to_owned())
@@ -24,10 +36,13 @@ fn diagnostic_codes(source: &str, target: CompilationTarget) -> Vec<String> {
 fn conditional_imports_only_enter_matching_module_graphs() {
     let sources = [ProjectSource::new(
         "src/main.tsp",
-        r#"
+        format!(
+            "{BUILTIN_IMPORTS}{}",
+            r#"
 @Platform(PlatformTarget.Windows)
 import { open } from "./missing"
-"#,
+"#
+        ),
     )];
     let windows = check_modules_with_target(&sources, target(Platform::Windows, Architecture::X64));
     assert!(windows
@@ -71,6 +86,68 @@ platformName()
 
     let windows = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
     assert_eq!(windows, ["return-type-mismatch"]);
+}
+
+#[test]
+fn inactive_conditional_code_skips_ordinary_annotation_and_name_validation() {
+    let annotation_source = r#"
+@Platform(PlatformTarget.Windows)
+function windowsOnly(): void {
+  @Unknown
+  class Hidden {}
+}
+"#;
+    let name_source = r#"
+@Platform(PlatformTarget.Windows)
+function windowsOnly(): void {
+  const value: Missing = missing
+}
+"#;
+
+    for source in [annotation_source, name_source] {
+        let linux = diagnostic_codes(source, target(Platform::Linux, Architecture::X64));
+        assert!(linux.is_empty(), "{linux:?}");
+    }
+
+    let windows = diagnostic_codes(
+        annotation_source,
+        target(Platform::Windows, Architecture::X64),
+    );
+    assert!(
+        windows.iter().any(|code| code == "unknown-annotation"),
+        "{windows:?}"
+    );
+    let windows = diagnostic_codes(name_source, target(Platform::Windows, Architecture::X64));
+    assert!(
+        windows
+            .iter()
+            .any(|code| code == "unknown-name" || code == "unknown-type"),
+        "{windows:?}"
+    );
+}
+
+#[test]
+fn invalid_conditional_arguments_are_reported_before_selection() {
+    let source = r#"
+@Platform("windows")
+function invalid(): void {}
+"#;
+    let result = check_with_target(
+        &with_builtin_imports(source),
+        target(Platform::Linux, Architecture::X64),
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| { diagnostic.diagnostic.message.contains("PlatformTarget") }),
+        "{:?}",
+        result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.diagnostic.to_string())
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -194,6 +271,40 @@ value()
 }
 
 #[test]
+fn conditional_groups_reject_inconsistent_return_types() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+function value(): Number {
+  return 1
+}
+
+@Platform(PlatformTarget.Windows)
+function value(): String {
+  return "windows"
+}
+"#;
+    let codes = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
+    assert_eq!(codes, ["conditional-implementation-signature-mismatch"]);
+}
+
+#[test]
+fn conditional_groups_alpha_normalize_generic_names() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+function value<T extends Number>(input: T): T {
+  return input
+}
+
+@Platform(PlatformTarget.Windows)
+function value<U extends Number>(item: U): U {
+  return item
+}
+"#;
+    let codes = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
+    assert_eq!(codes, ["conditional-implementation-ambiguous"]);
+}
+
+#[test]
 fn calls_without_a_matching_implementation_report_a_specific_error() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
@@ -273,7 +384,8 @@ customAnnotated()
 
 #[test]
 fn filtered_source_masks_inactive_code_without_moving_spans() {
-    let source = r#"@Platform(PlatformTarget.Windows)
+    let source = with_builtin_imports(
+        r#"@Platform(PlatformTarget.Windows)
 function native(): Number {
   const windowsOnly = 1
   return windowsOnly
@@ -286,10 +398,11 @@ function native(): Number {
 }
 
 native()
-"#;
-    let source_file = parse_syntax(source).expect("parse source");
+"#,
+    );
+    let source_file = parse_syntax(&source).expect("parse source");
     let filtered = filter_source_file(&source_file, target(Platform::Linux, Architecture::X64));
-    let masked = filtered.masked_source(source);
+    let masked = filtered.masked_source(&source);
 
     assert_eq!(masked.len(), source.len());
     assert_eq!(masked.lines().count(), source.lines().count());

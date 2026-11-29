@@ -816,6 +816,9 @@ mod tests {
     #[test]
     fn applies_optional_compilation_targets() {
         let source = r#"
+import { Platform } from "std/ast"
+import { PlatformTarget } from "std"
+
 @Platform(PlatformTarget.Windows)
 function platformName(): Number {
   return "windows"
@@ -856,6 +859,9 @@ platformName()
         let sources = serde_json::json!([{
             "path": "project/main.tsp",
             "source": r#"
+import { Platform } from "std/ast"
+import { PlatformTarget } from "std"
+
 @Platform(PlatformTarget.Windows)
 import { open } from "./missing"
 "#,
@@ -887,6 +893,9 @@ import { open } from "./missing"
     #[test]
     fn filters_analysis_and_semantic_tokens_for_the_selected_target() {
         let source = r#"
+import { Platform } from "std/ast"
+import { PlatformTarget } from "std"
+
 @Platform(PlatformTarget.Windows)
 function native(): Number {
   const windowsOnly = 1
@@ -951,6 +960,9 @@ native()
         let sources = serde_json::json!([{
             "path": "project/main.tsp",
             "source": r#"
+import { Evaluation } from "std/ast"
+import { EvaluationTarget } from "std"
+
 @Evaluation(EvaluationTarget.CompileTime)
 import { compileOnly } from "./compile-only"
 "#,

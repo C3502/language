@@ -8,6 +8,7 @@ import type {
 import type { StdMember, StdTypeContract } from './stdlib'
 import {
   isStdSpecifier,
+  stdAstTypeContract,
   stdContractMember,
   stdContractMemberCompletions,
   stdEnumMember,
@@ -45,6 +46,20 @@ const BUILTINS = [
   'Symbol',
   'Object',
 ]
+
+const BUILTIN_ANNOTATIONS = [
+  'Target',
+  'Retention',
+  'Repeatable',
+  'Inherited',
+] as const
+
+const BUILTIN_MACROS = [
+  'Transparent',
+  'Evaluation',
+  'Platform',
+  'Architecture',
+] as const
 
 const RESERVED_WORDS = new Set([
   'await',
@@ -579,6 +594,11 @@ export function completions(
   const prefixStart = wordPrefixStart(source, offset)
   const prefix = source.slice(prefixStart, offset)
 
+  const annotationContext = annotationCompletionContextAt(source, offset)
+  if (annotationContext) {
+    return annotationCompletions(analysis, annotationContext)
+  }
+
   const moduleContext = moduleSpecifierContextAt(source, offset)
   if (moduleContext) {
     return stdModuleCompletions(moduleContext.prefix).map(completion => ({
@@ -749,6 +769,142 @@ export function completions(
   }
 
   return result.sort((left, right) => compareText(left.label, right.label))
+}
+
+export interface AnnotationCompletionContext {
+  at: number
+  start: number
+  end: number
+  prefix: string
+}
+
+export function annotationCompletionContextAt(
+  source: string,
+  offset: number,
+): AnnotationCompletionContext | undefined {
+  const end = Math.max(0, Math.min(offset, source.length))
+  const start = wordPrefixStart(source, end)
+  const before = source.slice(0, start).trimEnd()
+  if (!before.endsWith('@')) {
+    return undefined
+  }
+  const at = before.length - 1
+  if (offsetInsideStringOrComment(source, at)) {
+    return undefined
+  }
+  return {
+    at,
+    start,
+    end,
+    prefix: source.slice(start, end),
+  }
+}
+
+function annotationCompletions(
+  analysis: AnalyzeResult | undefined,
+  context: AnnotationCompletionContext,
+): Completion[] {
+  const seen = new Set<string>()
+  const result: Completion[] = []
+  const push = (
+    label: string,
+    kind: number,
+    detail: string,
+  ): void => {
+    if (!label.startsWith(context.prefix) || seen.has(label)) {
+      return
+    }
+    seen.add(label)
+    result.push({
+      label,
+      kind,
+      detail,
+      replacementSpan: {
+        start: context.start,
+        end: context.end,
+      },
+    })
+  }
+
+  for (const declaration of analysis?.declarations ?? []) {
+    if (
+      declaration.lexical
+      && !declaration.importSource
+      && declaration.span.start < context.at
+      && (
+        declaration.kind === 'annotation'
+        || declaration.kind === 'macro'
+      )
+    ) {
+      push(
+        declaration.name,
+        declaration.completionKind,
+        declaration.detail,
+      )
+    }
+  }
+  for (const name of BUILTIN_ANNOTATIONS) {
+    push(name, 26, 'built-in meta annotation')
+  }
+  for (const name of BUILTIN_MACROS) {
+    push(name, 27, 'built-in compiler macro')
+  }
+  return result.sort((left, right) => compareText(left.label, right.label))
+}
+
+function offsetInsideStringOrComment(
+  source: string,
+  offset: number,
+): boolean {
+  let quote: '"' | '\'' | '`' | undefined
+  let lineComment = false
+  let blockComment = false
+  let escaped = false
+  for (let index = 0; index < offset; index += 1) {
+    const character = source[index]!
+    const next = source[index + 1]
+    if (lineComment) {
+      if (character === '\n' || character === '\r') {
+        lineComment = false
+      }
+      continue
+    }
+    if (blockComment) {
+      if (character === '*' && next === '/') {
+        blockComment = false
+        index += 1
+      }
+      continue
+    }
+    if (quote) {
+      if (escaped) {
+        escaped = false
+      }
+      else if (character === '\\') {
+        escaped = true
+      }
+      else if (character === quote) {
+        quote = undefined
+      }
+      continue
+    }
+    if (character === '/' && next === '/') {
+      lineComment = true
+      index += 1
+    }
+    else if (character === '/' && next === '*') {
+      blockComment = true
+      index += 1
+    }
+    else if (
+      character === '"'
+      || character === '\''
+      || character === '`'
+    ) {
+      quote = character
+    }
+  }
+  return Boolean(quote || lineComment || blockComment)
 }
 
 export interface ModuleSpecifierContext {
@@ -1082,6 +1238,10 @@ function stdContractForTypeText(
 
   const resolved = resolveName(analysis, reference.name, offset, false)
   if (resolved === undefined) {
+    const astContract = stdAstTypeContract(reference.name)
+    if (astContract) {
+      return astContract
+    }
     return BUILTINS.includes(reference.name)
       ? stdTypeContract(name)
       : undefined

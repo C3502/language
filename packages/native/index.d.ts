@@ -99,6 +99,7 @@ export interface ModuleReference {
   span: SourceSpan;
   source: string;
   isTypeOnly: boolean;
+  isDynamic: boolean;
 }
 
 export interface AnalyzeResult {

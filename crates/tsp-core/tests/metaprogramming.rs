@@ -252,6 +252,8 @@ const nested = factory<Namespace.Type<Number>>()
 fn accepts_compile_time_annotation_parameter_types() {
     parse_ok(
         r#"
+import { Transparent } from "std/ast"
+
 @Transparent
 interface Identifier extends String {}
 
@@ -335,7 +337,7 @@ fn rejects_disallowed_annotation_parameter_types() {
         "annotation Bad { constructor(value: [Number, Symbol]) {} }",
         "enum Result<T> { Ok(value: T) }\nannotation Bad { constructor(value: Result<Number>) {} }",
         "type BadType = Symbol\nannotation Bad { constructor(value: BadType) {} }",
-        "@Transparent\ninterface BadType extends Symbol {}\nannotation Bad { constructor(value: BadType) {} }",
+        "import { Transparent } from \"std/ast\"\n@Transparent\ninterface BadType extends Symbol {}\nannotation Bad { constructor(value: BadType) {} }",
         "annotation Bad { constructor(value) {} }",
         "annotation Bad { constructor(value: Number = getDefault()) {} }",
         "annotation Bad { constructor(value: TypeNode) {} }",
@@ -348,7 +350,7 @@ fn rejects_disallowed_annotation_parameter_types() {
 fn rejects_runtime_and_complex_annotation_arguments() {
     for source in [
         r#"
-const runtime = 1
+let runtime = 1
 annotation A { constructor(value: Number) {} }
 @A(runtime)
 class C {}
@@ -375,26 +377,26 @@ annotation A { constructor(value: Number) {} }
 class C {}
 "#,
         r#"
-const runtime = createValue()
+let runtime = createValue()
 annotation A { constructor(value: Number) {} }
 @A(runtime.value)
 class C {}
 "#,
         r#"
-const runtime = 1
+let runtime = 1
 annotation A { constructor(value: Number[]) {} }
 @A([1, runtime])
 class C {}
 "#,
         r#"
-const runtime = 1
+let runtime = 1
 annotation Nested { constructor(value: Number) {} }
 annotation A { constructor(value: Nested) {} }
 @A(@Nested(runtime))
 class C {}
 "#,
         r#"
-const runtime = 1
+let runtime = 1
 annotation A { constructor(value: String) {} }
 @A(`value ${runtime}`)
 class C {}

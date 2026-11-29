@@ -124,6 +124,12 @@ const ANNOTATION_TARGET_MEMBERS: readonly StdEnumMember[] = [
   constantNumberMember('FunctionParameterDeclaration', 14),
 ]
 
+const RETENTION_POLICY_MEMBERS: readonly StdEnumMember[] = [
+  constantStringMember('Source', 'source'),
+  constantStringMember('Binary', 'binary'),
+  constantStringMember('Runtime', 'runtime'),
+]
+
 const PROMISE_SETTLED_RESULT_MEMBERS: readonly StdEnumMember[] = [
   taggedMember('Fulfilled', [{ name: 'value', typeName: 'T' }]),
   taggedMember('Rejected', [{ name: 'reason', typeName: 'E' }]),
@@ -246,6 +252,33 @@ const ABORT_SIGNAL_CONTRACT: StdTypeContract = {
   ],
 }
 
+const MACRO_CONTEXT_CONTRACT: StdTypeContract = {
+  specifier: 'std/ast',
+  name: 'MacroContext',
+  typeParameters: [],
+  bases: [],
+  members: [
+    method(
+      'getTypeChecker',
+      'getTypeChecker(): TypeChecker',
+      [],
+      'TypeChecker',
+    ),
+    method(
+      'getSourceFile',
+      'getSourceFile(): SourceFile',
+      [],
+      'SourceFile',
+    ),
+    method(
+      'report',
+      'report(diagnostic: Diagnostic): void',
+      ['diagnostic: Diagnostic'],
+      'void',
+    ),
+  ],
+}
+
 const PROMISE_CONTRACT: StdTypeContract = {
   specifier: 'std/async',
   name: 'Promise',
@@ -254,8 +287,8 @@ const PROMISE_CONTRACT: StdTypeContract = {
   members: [
     staticMethod(
       'resolve',
-      'resolve<T, E extends Error = never>(value: Awaitable<T, E>): Promise<T, E>',
-      ['value: Awaitable<T, E>'],
+      'resolve<T = void, E extends Error = never>(value?: Awaitable<T, E>): Promise<T, E>',
+      ['value?: Awaitable<T, E>'],
       'Promise<T, E>',
     ),
     staticMethod(
@@ -290,24 +323,24 @@ const PROMISE_CONTRACT: StdTypeContract = {
     ),
     method(
       'then',
-      'then<U = T>(onFulfilled?: (value: T) => Awaitable<U, E>, onRejected?: (reason: E) => Awaitable<U, E>): Promise<U, E>',
+      'then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, Union<E, F>>',
       [
-        'onFulfilled?: (value: T) => Awaitable<U, E>',
-        'onRejected?: (reason: E) => Awaitable<U, E>',
+        'onFulfilled?: (value: T) => Awaitable<U, F>',
+        'onRejected?: (reason: E) => Awaitable<U, F>',
       ],
-      'Promise<U, E>',
+      'Promise<U, Union<E, F>>',
     ),
     method(
       'catch',
-      'catch<U = T>(onRejected: (reason: E) => Awaitable<U, E>): Promise<U, E>',
-      ['onRejected: (reason: E) => Awaitable<U, E>'],
-      'Promise<U, E>',
+      'catch<U = T, F extends Error = never>(onRejected: (reason: E) => Awaitable<U, F>): Promise<U, F>',
+      ['onRejected: (reason: E) => Awaitable<U, F>'],
+      'Promise<U, F>',
     ),
     method(
       'finally',
-      'finally(onFinally?: () => Awaitable<void, E>): Promise<T, E>',
-      ['onFinally?: () => Awaitable<void, E>'],
-      'Promise<T, E>',
+      'finally<F extends Error = never>(onFinally?: () => Awaitable<void, F>): Promise<T, Union<E, F>>',
+      ['onFinally?: () => Awaitable<void, F>'],
+      'Promise<T, Union<E, F>>',
     ),
   ],
 }
@@ -549,6 +582,15 @@ export const STD_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
   INDEX_WRITABLE_CONTRACT,
 ]
 
+const AST_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
+  MACRO_CONTEXT_CONTRACT,
+]
+
+const MEMBER_CONTRACTS: readonly StdTypeContract[] = [
+  ...STD_MEMBER_CONTRACTS,
+  ...AST_MEMBER_CONTRACTS,
+]
+
 const STD_EXPORTS: readonly StdExport[] = [
   typeAndValue('Number'),
   typeAndValue('String'),
@@ -600,6 +642,7 @@ const STD_EXPORTS: readonly StdExport[] = [
   typeExport('Equatable'),
   typeExport('Comparable'),
   enumExport('AnnotationTarget', 0, 0, ANNOTATION_TARGET_MEMBERS),
+  enumExport('RetentionPolicy', 0, 0, RETENTION_POLICY_MEMBERS),
   enumExport('EvaluationTarget', 0, 0, EVALUATION_TARGET_MEMBERS),
   enumExport('PlatformTarget', 0, 0, PLATFORM_TARGET_MEMBERS),
   enumExport('ArchitectureTarget', 0, 0, ARCHITECTURE_TARGET_MEMBERS),
@@ -768,6 +811,95 @@ export function stdExportHasType(
     : undefined
 }
 
+const AST_BUILTIN_MACROS = new Set([
+  'Architecture',
+  'Evaluation',
+  'Platform',
+  'Transparent',
+])
+
+const BUILTIN_META_ANNOTATIONS = new Set([
+  'Inherited',
+  'Repeatable',
+  'Retention',
+  'Target',
+])
+
+const AST_FUNCTIONS = new Set([
+  'createClassDeclaration',
+  'createFunctionDeclaration',
+  'createIdentifier',
+  'useMacroContext',
+])
+
+const STD_FUNCTIONS = new Set([
+  'clearInterval',
+  'clearTimeout',
+  'setInterval',
+  'setTimeout',
+])
+
+const STD_INTERFACE_EXPORTS = new Set([
+  'Cloneable',
+  'Comparable',
+  'Disposable',
+  'Equatable',
+  'Generator',
+  'Hashable',
+  'IndexReadable',
+  'IndexWritable',
+  'Iterable',
+  'Iterator',
+  'Nullable',
+  'Nullish',
+  'Optional',
+  'ReadonlyArray',
+  'ReadonlyMap',
+  'ReadonlySet',
+  'TypedArray',
+])
+
+export function stdExportSemanticTokenType(
+  specifier: string,
+  name: string,
+): string | undefined {
+  const exportInfo = stdExport(specifier, name)
+  if (!exportInfo) {
+    return undefined
+  }
+  if (specifier === 'std/ast' && AST_BUILTIN_MACROS.has(name)) {
+    return 'macro'
+  }
+  if (BUILTIN_META_ANNOTATIONS.has(name)) {
+    return 'annotation'
+  }
+  if (exportInfo.enumMembers) {
+    return 'enum'
+  }
+  if (exportInfo.constructible) {
+    return 'class'
+  }
+  if (
+    specifier === 'std/ast'
+    && exportInfo.kind === 'type'
+  ) {
+    return 'interface'
+  }
+  if (STD_INTERFACE_EXPORTS.has(name)) {
+    return 'interface'
+  }
+  if (AST_FUNCTIONS.has(name) || STD_FUNCTIONS.has(name)) {
+    return 'function'
+  }
+  if (exportInfo.kind === 'type') {
+    return 'type'
+  }
+  if (exportInfo.kind === 'type-and-value') {
+    return 'class'
+  }
+  return 'variable'
+}
+
 export function stdEnumMembers(
   specifier: string,
   name: string,
@@ -906,14 +1038,20 @@ function stdExportClassification(kind: StdExportKind): string {
 export function stdTypeContract(
   name: string,
 ): StdTypeContract | undefined {
-  return STD_MEMBER_CONTRACTS.find(contract => contract.name === name)
+  return MEMBER_CONTRACTS.find(contract => contract.name === name)
+}
+
+export function stdAstTypeContract(
+  name: string,
+): StdTypeContract | undefined {
+  return AST_MEMBER_CONTRACTS.find(contract => contract.name === name)
 }
 
 export function stdTypeContractForExport(
   specifier: string,
   name: string,
 ): StdTypeContract | undefined {
-  return STD_MEMBER_CONTRACTS.find(
+  return MEMBER_CONTRACTS.find(
     contract =>
       contract.name === name && contract.specifier === specifier,
   )

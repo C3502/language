@@ -33,6 +33,7 @@ interface InlayHint {
   position: Position
   label: string
   kind?: number
+  paddingRight?: boolean
 }
 
 describe('tsp language server inlay hints', () => {
@@ -83,6 +84,83 @@ describe('tsp language server inlay hints', () => {
     expect(hints[2]?.position).toEqual(afterEnd)
     expect(hints.some(hint => hint.position.line === 1)).toBe(false)
     expect(result(output, 3)).toEqual([])
+  }, 15_000)
+
+  it('serves parameter names for calls and skips spreads', async () => {
+    const source = [
+      'function format(value: Number, prefix?: String, ...rest: Boolean[]): String { return "" }',
+      'format(1, "x", true, false)',
+      'class Box {',
+      '  constructor(value: Number = 1, label?: String) {}',
+      '  render(value: Number, suffix?: String) {}',
+      '}',
+      'new Box(1, "x")',
+      'const box: Box = new Box()',
+      'box.render(1, "x")',
+      'function execute(callback: () => void): void { callback() }',
+      'execute(() => {})',
+      'execute {',
+      '}',
+      'function pair(first: Number, second: Number): void {}',
+      'const values: Number[] = [1, 2]',
+      'pair(...values)',
+      'pair(1, 2)',
+      'class Service {',
+      '  run(callback: () => void): void { callback() }',
+      '}',
+      'const service: Service = new Service()',
+      'service.run {',
+      '}',
+      '',
+    ].join('\n')
+    const output = await runSession([
+      initialize(1),
+      notification('initialized', {}),
+      openDocument(URI, source),
+      request(2, 'textDocument/inlayHint', {
+        textDocument: { uri: URI },
+        range: fullRange(source),
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const hints = result(output, 2) as InlayHint[]
+    expect(hints.map(hint => hint.label)).toEqual([
+      'value:',
+      'prefix:',
+      'rest:',
+      'rest:',
+      'value:',
+      'label:',
+      'value:',
+      'suffix:',
+      'callback:',
+      'callback:',
+      'first:',
+      'second:',
+      'callback:',
+    ])
+    expect(hints.every(hint => hint.kind === 2)).toBe(true)
+    expect(hints.every(hint => hint.paddingRight === true)).toBe(true)
+    expect(hints.map(hint => hint.position)).toEqual([
+      positionAtOffset(source, source.indexOf('format(1') + 'format('.length),
+      positionAtOffset(source, nthOffset(source, '"x"', 0)),
+      positionAtOffset(source, nthOffset(source, 'true', 0)),
+      positionAtOffset(source, nthOffset(source, 'false', 0)),
+      positionAtOffset(source, source.indexOf('new Box(1') + 'new Box('.length),
+      positionAtOffset(source, nthOffset(source, '"x"', 1)),
+      positionAtOffset(source, source.indexOf('render(1') + 'render('.length),
+      positionAtOffset(source, nthOffset(source, '"x"', 2)),
+      positionAtOffset(source, source.indexOf('execute(() =>') + 'execute('.length),
+      positionAtOffset(source, source.indexOf('execute {') + 'execute '.length),
+      positionAtOffset(source, source.indexOf('pair(1') + 'pair('.length),
+      positionAtOffset(source, source.indexOf('pair(1') + 'pair('.length + 3),
+      positionAtOffset(
+        source,
+        source.indexOf('service.run {') + 'service.run '.length,
+      ),
+    ])
   }, 15_000)
 
   it('returns no hints for parse failures, missing, and closed documents', async () => {
@@ -157,6 +235,18 @@ function positionAtOffset(source: string, offset: number): Position {
     line: lines.length - 1,
     character: lines.at(-1)?.length ?? 0,
   }
+}
+
+function nthOffset(
+  source: string,
+  text: string,
+  occurrence: number,
+): number {
+  let offset = -1
+  for (let index = 0; index <= occurrence; index += 1) {
+    offset = source.indexOf(text, offset + 1)
+  }
+  return offset
 }
 
 function result(output: JsonRpcMessage[], id: number): unknown {

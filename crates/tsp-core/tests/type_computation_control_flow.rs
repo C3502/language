@@ -205,12 +205,6 @@ interface Scoped<T> {
     return Result
   }
 }
-
-interface AliasAfterReturn<T> {
-  type Before = T
-  return Before
-  type After = T
-}
 "#,
     );
 
@@ -231,16 +225,6 @@ interface AliasAfterReturn<T> {
     assert!(matches!(
         scoped.statements.as_slice(),
         [TypeComputationStatement::Block(_)]
-    ));
-
-    let (_, alias_after) = interface_type_computation(&source_file, 2);
-    assert!(matches!(
-        alias_after.statements.as_slice(),
-        [
-            TypeComputationStatement::TypeAlias(_),
-            TypeComputationStatement::Return(_),
-            TypeComputationStatement::TypeAlias(_)
-        ]
     ));
 }
 

@@ -16,8 +16,14 @@
     "tsp-cli-x86_64-unknown-linux-musl",
     "tsp-cli-aarch64-unknown-linux-musl",
     "tsp-cli-armv7-unknown-linux-musleabihf",
+    "tsp-cli-aarch64-linux-android",
+    "tsp-cli-armv7-linux-androideabi",
+    "tsp-cli-aarch64-unknown-linux-ohos",
+    "tsp-cli-x86_64-unknown-linux-ohos",
     "tsp-cli-x86_64-unknown-freebsd",
     "tsp-cli-aarch64-unknown-freebsd",
+    "tsp-cli-wasm32-wasip1-threads",
+    "tsp-cli-wasm32-wasip1",
     "tsp-cli-universal-apple-darwin"
   ],
   "napi": [

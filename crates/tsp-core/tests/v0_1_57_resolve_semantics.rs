@@ -144,6 +144,8 @@ class User implements Combined<Named, Aged> {
 fn rejects_non_object_contracts_inside_transparent_implements() {
     assert_code(
         r#"
+import { Transparent } from "std/ast"
+
 interface Callback {
   (value: Number): String
 }
@@ -165,6 +167,7 @@ class Invalid implements Both<Callback, Named> {
     resolve_ok(
         r#"
 import { External } from "./external"
+import { Transparent } from "std/ast"
 
 interface Named {
   name: String
@@ -203,6 +206,28 @@ function pass(value: A): void {
 }
 "#,
         "argument-type",
+    );
+}
+
+#[test]
+fn resolves_qualified_transparent_interface_constraints() {
+    resolve_ok(
+        r#"
+import { Transparent } from "std/ast"
+
+namespace Contracts {
+  export interface Named {
+    name: String
+  }
+
+  @Transparent
+  export interface Shape extends Named {}
+}
+
+class User implements Contracts.Shape {
+  name: String = ""
+}
+"#,
     );
 }
 

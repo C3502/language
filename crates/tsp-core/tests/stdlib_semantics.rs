@@ -131,7 +131,7 @@ let pending: Async.Promise<Std.Number> = Async.Promise.resolve(1)
 let node: Ast.TypeNode
 let declaration: Ast.ImportDeclaration
 let reference: Ast.TypeReference
-const context = Ast.useMacroContext()
+const identifier = Ast.createIdentifier("example")
 const error = new Std.Error("boom")
 const ordering: Std.Ordering = Std.Ordering.Less
 const target: Std.AnnotationTarget = Std.AnnotationTarget.ClassDeclaration
@@ -309,6 +309,16 @@ fn standard_library_table_matches_v0_1_57_exports() {
 
     assert!(stdlib::export("std/collections", "WeakMap").is_none());
     assert!(stdlib::export("std/collections", "WeakSet").is_none());
+    let retention = stdlib::export("std", "RetentionPolicy").expect("RetentionPolicy export");
+    assert!(retention.has_type() && retention.has_value());
+    assert_eq!(
+        stdlib::enum_members("std", "RetentionPolicy")
+            .expect("RetentionPolicy members")
+            .iter()
+            .map(|member| member.name)
+            .collect::<Vec<_>>(),
+        vec!["Source", "Binary", "Runtime"]
+    );
     assert_eq!(
         stdlib::export("std", "Number")
             .expect("Number export exists")

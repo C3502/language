@@ -8,7 +8,25 @@ pub type ParseResult<T> = Result<T, Diagnostic>;
 
 pub fn parse_syntax(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
     let tokens = lexer::tokenize(source)?;
-    Parser::new(tokens, source.to_owned(), source.len())
+    let quote_types = if tokens
+        .iter()
+        .any(|token| token.kind == TokenKind::Keyword(Keyword::Quote))
+    {
+        let probe = Parser::new(
+            tokens.clone(),
+            source.to_owned(),
+            source.len(),
+            QuoteTypeEnvironment::default(),
+            true,
+        )
+        .parse_source_file()
+        .map_err(|diagnostic| vec![diagnostic])?;
+        QuoteTypeEnvironment::from_source_file(&probe)
+    } else {
+        QuoteTypeEnvironment::default()
+    };
+
+    Parser::new(tokens, source.to_owned(), source.len(), quote_types, false)
         .parse_source_file()
         .map_err(|diagnostic| vec![diagnostic])
 }
@@ -27,6 +45,210 @@ pub fn parse(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
     }
 }
 
+#[derive(Clone, Default)]
+struct QuoteTypeEnvironment {
+    aliases: HashMap<String, TypeNode>,
+    imported_types: HashMap<String, String>,
+    namespace_imports: HashSet<String>,
+}
+
+impl QuoteTypeEnvironment {
+    fn from_source_file(source_file: &SourceFile) -> Self {
+        let mut environment = Self::default();
+        environment.collect_statements(&source_file.statements, "");
+        environment
+    }
+
+    fn collect_statements(&mut self, statements: &[Statement], prefix: &str) {
+        for statement in statements {
+            self.collect_statement(statement, prefix);
+        }
+    }
+
+    fn collect_statement(&mut self, statement: &Statement, prefix: &str) {
+        match &statement.kind {
+            StatementKind::Import(import) if import.source.value == "std/ast" => {
+                if let Some(namespace) = &import.namespace_import {
+                    self.namespace_imports.insert(namespace.name.clone());
+                }
+                for specifier in &import.named_imports {
+                    let Some(imported) = specifier.imported.as_identifier() else {
+                        continue;
+                    };
+                    let local = specifier
+                        .local
+                        .as_ref()
+                        .map_or_else(|| imported.name.clone(), |local| local.name.clone());
+                    self.imported_types
+                        .entry(local)
+                        .or_insert_with(|| imported.name.clone());
+                }
+            }
+            StatementKind::TypeAlias(type_alias) => {
+                self.aliases
+                    .entry(qualify_type_name(prefix, &type_alias.name.name))
+                    .or_insert_with(|| type_alias.type_node.clone());
+            }
+            StatementKind::Namespace(namespace) => {
+                let namespace_name = entity_name_path(&namespace.name);
+                let namespace_prefix = qualify_type_name(prefix, &namespace_name);
+                self.collect_statements(&namespace.body, &namespace_prefix);
+            }
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => {
+                    self.collect_statement(declaration, prefix);
+                }
+                _ => {}
+            },
+            StatementKind::DeclareGlobal(global) => {
+                self.collect_statements(&global.body, prefix);
+            }
+            StatementKind::Function(function) => {
+                self.collect_statements(&function.body.statements, prefix);
+            }
+            StatementKind::Macro(macro_declaration) => {
+                self.collect_statements(&macro_declaration.body.statements, prefix);
+            }
+            StatementKind::Block(block) => {
+                self.collect_statements(&block.statements, prefix);
+            }
+            StatementKind::If(if_statement) => {
+                self.collect_statement(&if_statement.then_branch, prefix);
+                if let Some(else_branch) = &if_statement.else_branch {
+                    self.collect_statement(else_branch, prefix);
+                }
+            }
+            StatementKind::While(while_statement) => {
+                self.collect_statement(&while_statement.body, prefix);
+            }
+            StatementKind::DoWhile(do_while) => {
+                self.collect_statement(&do_while.body, prefix);
+            }
+            StatementKind::For(for_statement) => {
+                self.collect_statement(&for_statement.body, prefix);
+            }
+            StatementKind::ForIn(for_in) => {
+                self.collect_statement(&for_in.body, prefix);
+            }
+            StatementKind::ForOf(for_of) => {
+                self.collect_statement(&for_of.body, prefix);
+            }
+            StatementKind::Try(try_statement) => {
+                self.collect_statements(&try_statement.body.statements, prefix);
+                for catch_clause in &try_statement.catch_clauses {
+                    self.collect_statements(&catch_clause.body.statements, prefix);
+                }
+                if let Some(finally_body) = &try_statement.finally_body {
+                    self.collect_statements(&finally_body.statements, prefix);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn resolve(&self, type_node: &TypeNode) -> ResolvedQuoteType {
+        self.resolve_inner(type_node, &mut HashSet::new())
+    }
+
+    fn resolve_inner(
+        &self,
+        type_node: &TypeNode,
+        visiting: &mut HashSet<String>,
+    ) -> ResolvedQuoteType {
+        match &type_node.kind {
+            TypeNodeKind::Named { name, .. } => self.resolve_name(&name.name, visiting),
+            TypeNodeKind::Qualified { name, .. } => {
+                let qualified = entity_name_path(name);
+                if let Some(alias) = self.aliases.get(&qualified) {
+                    return self.resolve_alias(&qualified, alias, visiting);
+                }
+
+                let Some(last) = name.segments.last() else {
+                    return ResolvedQuoteType::generic();
+                };
+                let Some(first) = name.segments.first() else {
+                    return ResolvedQuoteType::generic();
+                };
+                if self.namespace_imports.contains(&first.name) {
+                    return ResolvedQuoteType::from_name(last.name.clone());
+                }
+                ResolvedQuoteType::from_name(last.name.clone())
+            }
+            TypeNodeKind::Parenthesized(inner) => self.resolve_inner(inner, visiting),
+            _ => ResolvedQuoteType::generic(),
+        }
+    }
+
+    fn resolve_name(&self, name: &str, visiting: &mut HashSet<String>) -> ResolvedQuoteType {
+        if let Some(alias) = self.aliases.get(name) {
+            return self.resolve_alias(name, alias, visiting);
+        }
+
+        let resolved = self
+            .imported_types
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_owned());
+        ResolvedQuoteType::from_name(resolved)
+    }
+
+    fn resolve_alias(
+        &self,
+        name: &str,
+        alias: &TypeNode,
+        visiting: &mut HashSet<String>,
+    ) -> ResolvedQuoteType {
+        if !visiting.insert(name.to_owned()) {
+            return ResolvedQuoteType::from_name(name.to_owned());
+        }
+        let resolved = self.resolve_inner(alias, visiting);
+        visiting.remove(name);
+        resolved
+    }
+}
+
+#[derive(Clone, Debug)]
+struct ResolvedQuoteType {
+    category: QuoteCategory,
+    expected_name: Option<String>,
+}
+
+impl ResolvedQuoteType {
+    fn from_name(name: String) -> Self {
+        Self {
+            category: quote_category_for_name(&name),
+            expected_name: Some(name),
+        }
+    }
+
+    fn generic() -> Self {
+        Self {
+            category: QuoteCategory::Generic,
+            expected_name: None,
+        }
+    }
+}
+
+fn qualify_type_name(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}.{name}")
+    }
+}
+
+fn entity_name_path(name: &EntityName) -> String {
+    let mut result = String::new();
+    for (index, segment) in name.segments.iter().enumerate() {
+        if index > 0 {
+            result.push('.');
+        }
+        result.push_str(&segment.name);
+    }
+    result
+}
+
 struct Parser {
     tokens: Vec<Token>,
     source: String,
@@ -36,10 +258,18 @@ struct Parser {
     suppress_trailing_closure: bool,
     stop_postfix_at_line_break: bool,
     macro_type_parameters: HashMap<String, Vec<bool>>,
+    quote_types: QuoteTypeEnvironment,
+    defer_quote_validation: bool,
 }
 
 impl Parser {
-    fn new(tokens: Vec<Token>, source: String, source_length: usize) -> Self {
+    fn new(
+        tokens: Vec<Token>,
+        source: String,
+        source_length: usize,
+        quote_types: QuoteTypeEnvironment,
+        defer_quote_validation: bool,
+    ) -> Self {
         let macro_type_parameters = scan_local_macro_signatures(&tokens);
         Self {
             tokens,
@@ -50,6 +280,8 @@ impl Parser {
             suppress_trailing_closure: false,
             stop_postfix_at_line_break: false,
             macro_type_parameters,
+            quote_types,
+            defer_quote_validation,
         }
     }
 
@@ -2196,8 +2428,10 @@ impl Parser {
             };
             let initializer = if self.eat_punct(Punctuation::Assign) {
                 let mut initializer = self.parse_expression()?;
-                if let Some(type_node) = &type_node {
-                    self.apply_quote_category(&mut initializer, type_node)?;
+                if !self.defer_quote_validation {
+                    if let Some(type_node) = &type_node {
+                        self.apply_quote_category(&mut initializer, type_node)?;
+                    }
                 }
                 Some(initializer)
             } else {
@@ -4014,8 +4248,16 @@ impl Parser {
                 let end = self.bump().span.end;
                 let body_span = Span::new(body_open.span.end, end);
                 let span = Span::new(start, end);
-                let node =
-                    self.validate_quote_body(category, expected_type_name, &items, body_span)?;
+                let node = if self.defer_quote_validation {
+                    None
+                } else {
+                    Some(Box::new(self.validate_quote_body(
+                        category,
+                        expected_type_name,
+                        &items,
+                        body_span,
+                    )?))
+                };
                 return Ok(Expression {
                     span,
                     kind: ExpressionKind::Quote(QuoteExpression {
@@ -4024,7 +4266,7 @@ impl Parser {
                         body: QuoteBody {
                             span: body_span,
                             items,
-                            node: Some(Box::new(node)),
+                            node,
                         },
                     }),
                 });
@@ -4147,7 +4389,13 @@ impl Parser {
                 ));
             }
         }
-        let mut parser = Parser::new(tokens, self.source.clone(), self.source.len());
+        let mut parser = Parser::new(
+            tokens,
+            self.source.clone(),
+            self.source.len(),
+            self.quote_types.clone(),
+            self.defer_quote_validation,
+        );
         let category = category.unwrap_or(QuoteCategory::Generic);
         let node = parser
             .parse_quote_category(category, expected_type_name)
@@ -4171,9 +4419,12 @@ impl Parser {
         expression: &mut Expression,
         type_node: &TypeNode,
     ) -> ParseResult<()> {
-        let category = quote_category_for_type(type_node);
-        let expected_type_name = quote_expected_type_name(type_node);
-        self.apply_quote_category_to_expression(expression, category, expected_type_name.as_deref())
+        let resolved = self.quote_types.resolve(type_node);
+        self.apply_quote_category_to_expression(
+            expression,
+            resolved.category,
+            resolved.expected_name.as_deref(),
+        )
     }
 
     fn apply_quote_category_to_expression(
@@ -4405,7 +4656,13 @@ impl Parser {
     fn parse_embedded_expression(&self, source: &str, offset: usize) -> ParseResult<Expression> {
         let tokens = lexer::tokenize_with_offset(source, offset)
             .map_err(|mut diagnostics| diagnostics.remove(0))?;
-        let mut parser = Parser::new(tokens, self.source.clone(), self.source.len());
+        let mut parser = Parser::new(
+            tokens,
+            self.source.clone(),
+            self.source.len(),
+            self.quote_types.clone(),
+            self.defer_quote_validation,
+        );
         let expression = parser.parse_expression()?;
         if !parser.at_eof() {
             return Err(Diagnostic::error(
@@ -4954,7 +5211,7 @@ impl Parser {
             while self.eat_punct(Punctuation::Dot) {
                 segments.push(self.expect_word_identifier()?);
             }
-            let arguments = self.parse_type_arguments()?;
+            let arguments = self.parse_primary_type_arguments()?;
             let name_end = segments.last().unwrap().span.end;
             let end = arguments
                 .last()
@@ -4970,7 +5227,7 @@ impl Parser {
             });
         }
 
-        let arguments = self.parse_type_arguments()?;
+        let arguments = self.parse_primary_type_arguments()?;
         let end = arguments
             .last()
             .map(|argument| argument.span.end)
@@ -5394,7 +5651,13 @@ impl Parser {
     fn parse_embedded_type(&self, source: &str, offset: usize) -> ParseResult<TypeNode> {
         let tokens = lexer::tokenize_with_offset(source, offset)
             .map_err(|mut diagnostics| diagnostics.remove(0))?;
-        let mut parser = Parser::new(tokens, self.source.clone(), self.source.len());
+        let mut parser = Parser::new(
+            tokens,
+            self.source.clone(),
+            self.source.len(),
+            self.quote_types.clone(),
+            self.defer_quote_validation,
+        );
         let type_node = parser.parse_type_node()?;
         if !parser.at_eof() {
             return Err(Diagnostic::error(
@@ -5685,6 +5948,18 @@ impl Parser {
 
         self.expect_punct(Punctuation::Greater, "expected `>` after type arguments")?;
         Ok(arguments)
+    }
+
+    fn parse_primary_type_arguments(&mut self) -> ParseResult<Vec<TypeNode>> {
+        if self.stop_postfix_at_line_break
+            && self.check_punct(Punctuation::Less)
+            && self.current().line_break_before
+            && self.looks_like_interface_member_signature_at(self.index)
+        {
+            return Ok(Vec::new());
+        }
+
+        self.parse_type_arguments()
     }
 
     fn parse_tuple_type(&mut self) -> ParseResult<TypeNode> {
@@ -6542,18 +6817,7 @@ fn is_quote_interpolatable(expression: &Expression) -> bool {
     )
 }
 
-fn quote_category_for_type(type_node: &TypeNode) -> QuoteCategory {
-    let name = match &type_node.kind {
-        TypeNodeKind::Named { name, .. } => Some(name.name.as_str()),
-        TypeNodeKind::Qualified { name, .. } => {
-            name.segments.last().map(|segment| segment.name.as_str())
-        }
-        _ => None,
-    };
-    let Some(name) = name else {
-        return QuoteCategory::Generic;
-    };
-
+fn quote_category_for_name(name: &str) -> QuoteCategory {
     match name {
         "TypeNode"
         | "TypeReference"
@@ -6592,16 +6856,6 @@ fn quote_category_for_type(type_node: &TypeNode) -> QuoteCategory {
         value if value.ends_with("Declaration") => QuoteCategory::Declaration,
         value if value.ends_with("Pattern") => QuoteCategory::Pattern,
         _ => QuoteCategory::Generic,
-    }
-}
-
-fn quote_expected_type_name(type_node: &TypeNode) -> Option<String> {
-    match &type_node.kind {
-        TypeNodeKind::Named { name, .. } => Some(name.name.clone()),
-        TypeNodeKind::Qualified { name, .. } => {
-            name.segments.last().map(|segment| segment.name.clone())
-        }
-        _ => None,
     }
 }
 

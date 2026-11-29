@@ -421,16 +421,17 @@ fn rejects_confirmed_removed_and_invalid_forms() {
 fn parses_confirmed_class_interface_and_enum_declarations() {
     let source_file = parse_ok(
         r#"
+import { Transparent } from "std/ast"
+
 @Marker
 export abstract class Base<T> extends Parent<T> implements A<T>, B {
   @Marker
   public static readonly count?: Number = 0
   protected value: T
 
-  @Marker
-  constructor(@Marker public id: Number, private name: String) {}
+  constructor(public id: Number, private name: String) {}
 
-  constructor(@Marker protected value: T) {
+  constructor(protected value: T) {
     this.value = value
   }
 
@@ -448,7 +449,7 @@ export abstract class Base<T> extends Parent<T> implements A<T>, B {
   }
 
   @Marker
-  set current(@Marker value: T) {
+  set current(value: T) {
     this.value = value
   }
 
@@ -491,7 +492,6 @@ interface Constructor<T> {
 
 interface Identity<T> {
   return T
-  return never
 }
 
 @Transparent
@@ -500,10 +500,12 @@ interface Intersection<A, B> extends A, B {}
 enum Transparent<T> { A, B }
 enum Tagged<T> { Some(value: T), None() }
 enum Constant { A, B = 0, C = "value" }
+
+annotation Marker {}
 "#,
     );
 
-    let StatementKind::Export(export) = &source_file.statements[0].kind else {
+    let StatementKind::Export(export) = &source_file.statements[1].kind else {
         panic!("expected an exported class");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
@@ -557,10 +559,6 @@ enum Constant { A, B = 0, C = "value" }
     assert!(matches!(class.members[7].kind, ClassMemberKind::Setter(_)));
 
     assert!(matches!(
-        source_file.statements[1].kind,
-        StatementKind::Variable(_)
-    ));
-    assert!(matches!(
         source_file.statements[2].kind,
         StatementKind::Variable(_)
     ));
@@ -570,7 +568,7 @@ enum Constant { A, B = 0, C = "value" }
     ));
     assert!(matches!(
         source_file.statements[4].kind,
-        StatementKind::Interface(_)
+        StatementKind::Variable(_)
     ));
     assert!(matches!(
         source_file.statements[5].kind,
@@ -590,7 +588,7 @@ enum Constant { A, B = 0, C = "value" }
     ));
     assert!(matches!(
         source_file.statements[9].kind,
-        StatementKind::Enum(_)
+        StatementKind::Interface(_)
     ));
     assert!(matches!(
         source_file.statements[10].kind,
@@ -600,12 +598,18 @@ enum Constant { A, B = 0, C = "value" }
         source_file.statements[11].kind,
         StatementKind::Enum(_)
     ));
+    assert!(matches!(
+        source_file.statements[12].kind,
+        StatementKind::Enum(_)
+    ));
 }
 
 #[test]
 fn parses_annotation_declarations_and_all_confirmed_targets() {
     let source_file = parse_ok(
         r#"
+import { AnnotationTarget, RetentionPolicy } from "std"
+
 @Target(AnnotationTarget.ClassDeclaration)
 @Target(AnnotationTarget.ClassMethodDeclaration)
 @Retention(RetentionPolicy.Runtime)
@@ -630,9 +634,8 @@ class User {
   @Marker
   get current(): Number { return this.value }
   @Marker
-  set current(@Marker value: Number) {}
-  @Marker
-  constructor(@Marker public id: Number) {}
+  set current(value: Number) {}
+  constructor(public id: Number) {}
 }
 
 @Marker
@@ -646,7 +649,7 @@ interface Contract {
   @Marker
   get current(): Number
   @Marker
-  set current(@Marker value: Number)
+  set current(value: Number)
 }
 
 @Marker
@@ -658,10 +661,12 @@ function process(@Marker value: Number): void {}
 function useMacroContextCall(): Context {
   return useMacroContext()
 }
+
+annotation Marker {}
 "#,
     );
 
-    let StatementKind::Annotation(annotation) = &source_file.statements[0].kind else {
+    let StatementKind::Annotation(annotation) = &source_file.statements[1].kind else {
         panic!("expected an annotation declaration");
     };
     let constructor = annotation
@@ -675,17 +680,17 @@ function useMacroContextCall(): Context {
 
     assert_eq!(annotation.annotations.len(), 5);
 
-    let StatementKind::Class(class) = &source_file.statements[2].kind else {
+    let StatementKind::Class(class) = &source_file.statements[3].kind else {
         panic!("expected an annotated class");
     };
     assert_eq!(class.annotations.len(), 2);
     assert_eq!(class.members.len(), 5);
-    assert!(class
-        .members
-        .iter()
-        .all(|member| !member.annotations.is_empty()));
+    assert!(class.members.iter().all(|member| matches!(
+        member.kind,
+        ClassMemberKind::Constructor(_)
+    ) || !member.annotations.is_empty()));
 
-    let StatementKind::Interface(interface) = &source_file.statements[3].kind else {
+    let StatementKind::Interface(interface) = &source_file.statements[4].kind else {
         panic!("expected an annotated interface");
     };
     assert_eq!(interface.members.len(), 5);
@@ -694,18 +699,18 @@ function useMacroContextCall(): Context {
         .iter()
         .all(|member| !member.annotations.is_empty()));
 
-    let StatementKind::Enum(enum_declaration) = &source_file.statements[4].kind else {
+    let StatementKind::Enum(enum_declaration) = &source_file.statements[5].kind else {
         panic!("expected an annotated enum");
     };
     assert_eq!(enum_declaration.annotations.len(), 1);
 
-    let StatementKind::Function(function) = &source_file.statements[5].kind else {
+    let StatementKind::Function(function) = &source_file.statements[6].kind else {
         panic!("expected an annotated function");
     };
     assert_eq!(function.annotations.len(), 1);
     assert_eq!(function.parameters[0].annotations.len(), 1);
 
-    let StatementKind::Function(context) = &source_file.statements[6].kind else {
+    let StatementKind::Function(context) = &source_file.statements[7].kind else {
         panic!("expected a macro context helper");
     };
     let StatementKind::Return(return_statement) = &context.body.statements[0].kind else {
@@ -724,13 +729,13 @@ function useMacroContextCall(): Context {
 #[test]
 fn rejects_annotations_that_are_not_confirmed_as_targets() {
     for source in [
-        "enum E { @Marker A }",
-        "const value = 1\n@Marker value",
-        "generic<@Marker T>()",
-        "class C {\n  @Transparent\n  method(): void {}\n}",
-        "interface I {\n  @Transparent\n  method(): void\n}",
-        "function f(@Transparent value: Number): void {}",
-        "const f = (@Marker value: Number) => value",
+        "annotation Marker {}\nenum E { @Marker A }",
+        "annotation Marker {}\nconst value = 1\n@Marker value",
+        "annotation Marker {}\ngeneric<@Marker T>()",
+        "import { Transparent } from \"std/ast\"\nclass C {\n  @Transparent\n  method(): void {}\n}",
+        "import { Transparent } from \"std/ast\"\ninterface I {\n  @Transparent\n  method(): void\n}",
+        "import { Transparent } from \"std/ast\"\nfunction f(@Transparent value: Number): void {}",
+        "annotation Marker {}\nconst f = (@Marker value: Number) => value",
         "function f(public value: Number): void {}",
         "interface I { new (public value: Number): I }",
     ] {
@@ -954,7 +959,7 @@ fn parses_confirmed_module_and_namespace_grammar() {
         "import type DefaultType from \"./types\"",
         "import type * as Types from \"./types\"",
         "import \"./side-effect\"",
-        "@Platform(PlatformTarget.Windows)\nimport { open } from \"./native/windows\"",
+        "import { Platform } from \"std/ast\"\nimport { PlatformTarget } from \"std\"\n@Platform(PlatformTarget.Windows)\nimport { open } from \"./native/windows\"",
         "export { A, type B }",
         "export { A as Aliased, type B as C } from \"./source\"",
         "export * from \"./source\"",
@@ -1181,15 +1186,20 @@ fn parses_confirmed_macro_quote_and_annotation_value_grammar() {
     let source_file = parse_ok(
         r#"
 import {
+  Architecture,
   ClassDeclaration,
+  Evaluation,
+  Platform,
   TypeNode,
   createClassDeclaration,
   createIdentifier,
 } from "std/ast"
 
-enum EvaluationTarget { CompileTime = "compile-time", Runtime = "runtime" }
-enum PlatformTarget { Windows = "windows", Linux = "linux" }
-enum ArchitectureTarget { X64 = "x64", ARM64 = "arm64" }
+import {
+  ArchitectureTarget,
+  EvaluationTarget,
+  PlatformTarget,
+} from "std"
 
 @Evaluation(EvaluationTarget.CompileTime)
 @Platform(PlatformTarget.Windows)
@@ -1217,10 +1227,30 @@ export macro Serializable<T extends Declaration>(
 
 @Values(Number("1"), "text", 1n, null, undefined, true, [1, 2], Result.Ok, @Nested("value"))
 function configured(): void {}
+
+enum Result { Ok }
+
+annotation Nested {
+  constructor(value: String) {}
+}
+
+annotation Values {
+  constructor(
+    numberValue: Number,
+    text: String,
+    bigintValue: BigInt,
+    nullValue: null,
+    undefinedValue: undefined,
+    booleanValue: Boolean,
+    values: Number[],
+    result: Result,
+    nested: Nested,
+  ) {}
+}
 "#,
     );
 
-    let StatementKind::Export(export) = &source_file.statements[4].kind else {
+    let StatementKind::Export(export) = &source_file.statements[2].kind else {
         panic!("expected an exported macro");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
@@ -1290,7 +1320,7 @@ function configured(): void {}
         |item| matches!(item, QuoteItem::Interpolation(interpolation) if interpolation.is_spread)
     ));
 
-    let StatementKind::Function(configured) = &source_file.statements[5].kind else {
+    let StatementKind::Function(configured) = &source_file.statements[3].kind else {
         panic!("expected an annotated function");
     };
     assert_eq!(configured.annotations[0].arguments.len(), 9);

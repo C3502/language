@@ -23,7 +23,9 @@ export default defineConfig({
       'check': 'tsc --noEmit',
       'test': [
         'node tests/grammar/run.mjs',
+        'python3 tests/release_verifier_test.py',
         'vp test run tests/platform.test.mjs',
+        'vp test run tests/config.test.ts',
       ],
       'test:e2e': {
         command: 'node tests/e2e/run.mjs',

@@ -62,6 +62,8 @@ class User implements Equatable<User> {
 }
 
 // spec-block: 007 (1.4.1)
+import { Transparent } from "std/ast"
+
 export enum Union<A, B> { A, B }
 
 @Transparent
@@ -227,13 +229,15 @@ enum AnnotationTarget {
 }
 
 // spec-block: 021 (1.13.2)
-@Target(AnnotationTarget.ClassDeclaration)
-@Target(AnnotationTarget.ClassMethodDeclaration)
+import { AnnotationTarget as StdAnnotationTarget } from "std"
+
+@Target(StdAnnotationTarget.ClassDeclaration)
+@Target(StdAnnotationTarget.ClassMethodDeclaration)
 annotation Route {
   constructor(public path: String) {}
 }
 
-@Target(AnnotationTarget.FunctionParameterDeclaration)
+@Target(StdAnnotationTarget.FunctionParameterDeclaration)
 annotation Inject {}
 
 // spec-block: 022 (1.13.4)
@@ -255,12 +259,19 @@ enum ArchitectureTarget {
 }
 
 // spec-block: 024 (1.13.7)
-@Evaluation(EvaluationTarget.CompileTime)
-@Platform(PlatformTarget.Windows)
-@Architecture(ArchitectureTarget.X64)
+import { Architecture, Evaluation, Platform } from "std/ast"
+import {
+  ArchitectureTarget as StdArchitectureTarget,
+  EvaluationTarget as StdEvaluationTarget,
+  PlatformTarget as StdPlatformTarget,
+} from "std"
+
+@Evaluation(StdEvaluationTarget.CompileTime)
+@Platform(StdPlatformTarget.Windows)
+@Architecture(StdArchitectureTarget.X64)
 function calculate(): Number { return 100 }
 
-@Platform(PlatformTarget.Windows)
+@Platform(StdPlatformTarget.Windows)
 import { openFile } from "./native/windows"
 
 // spec-block: 025 (1.13.8)

@@ -1,4 +1,4 @@
-use crate::annotations::AnnotationValidation;
+use crate::annotations::{AnnotationSemantics, BuiltinMacro};
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::resolve::type_key;
@@ -6,12 +6,37 @@ use crate::span::Span;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) fn validate(source_file: &SourceFile) -> Vec<Diagnostic> {
-    let AnnotationValidation {
-        diagnostics: annotation_diagnostics,
-        shadowed_builtins,
-    } = crate::annotations::validate(source_file);
+    let annotation_validation = crate::annotations::validate(source_file);
+    validate_with_annotation_validation(
+        source_file,
+        &annotation_validation.semantics,
+        annotation_validation.diagnostics,
+    )
+}
+
+pub(crate) fn validate_with_semantics(
+    source_file: &SourceFile,
+    semantics: &AnnotationSemantics,
+) -> Vec<Diagnostic> {
+    let annotation_validation = crate::annotations::validate_with_semantics(source_file, semantics);
+    validate_with_annotation_validation(
+        source_file,
+        &annotation_validation.semantics,
+        annotation_validation.diagnostics,
+    )
+}
+
+fn validate_with_annotation_validation(
+    source_file: &SourceFile,
+    semantics: &AnnotationSemantics,
+    annotation_diagnostics: Vec<Diagnostic>,
+) -> Vec<Diagnostic> {
+    let mut match_enums = HashMap::new();
+    collect_match_enums(&source_file.statements, "", &mut match_enums);
     let mut validator = Validator {
-        shadowed_builtins,
+        semantics: semantics.clone(),
+        match_subject_scopes: vec![HashMap::new()],
+        match_enums,
         ..Validator::default()
     };
     validator.statements(&source_file.statements, YieldContext::default(), false);
@@ -22,8 +47,16 @@ pub(crate) fn validate(source_file: &SourceFile) -> Vec<Diagnostic> {
         StatementScope::Module,
         &mut declare_global_diagnostics,
     );
-    validate_heritage_declarations(&source_file.statements, &mut declare_global_diagnostics);
-    validate_member_conflicts(&source_file.statements, &mut declare_global_diagnostics);
+    validate_heritage_declarations(
+        &source_file.statements,
+        semantics,
+        &mut declare_global_diagnostics,
+    );
+    validate_member_conflicts(
+        &source_file.statements,
+        semantics,
+        &mut declare_global_diagnostics,
+    );
     let mut diagnostics = validator.diagnostics;
     diagnostics.extend(annotation_diagnostics);
     diagnostics.extend(declare_global_diagnostics);
@@ -39,10 +72,22 @@ enum ClassMemberShape {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct ParameterShape {
+struct ParameterShape<T = String> {
     optional: bool,
     is_rest: bool,
-    type_key: Option<String>,
+    type_key: Option<T>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TypeParameterShape<T = String> {
+    constraint: Option<T>,
+    default: Option<T>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SignatureShape<T = String> {
+    type_parameters: Vec<TypeParameterShape<T>>,
+    parameters: Vec<ParameterShape<T>>,
 }
 
 fn access_key(access: Option<AccessModifier>) -> u8 {
@@ -53,7 +98,13 @@ fn access_key(access: Option<AccessModifier>) -> u8 {
     }
 }
 
-fn validate_member_conflicts(statements: &[Statement], diagnostics: &mut Vec<Diagnostic>) {
+fn validate_member_conflicts(
+    statements: &[Statement],
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    validate_function_overloads(statements, semantics, diagnostics);
+
     for statement in statements {
         let statement = match &statement.kind {
             StatementKind::Export(export) => match &export.kind {
@@ -68,6 +119,7 @@ fn validate_member_conflicts(statements: &[Statement], diagnostics: &mut Vec<Dia
             StatementKind::Class(class) => {
                 let mut members: HashMap<(bool, String), ClassMemberShape> = HashMap::new();
                 let mut constructor_access: Option<u8> = None;
+                let mut constructor_signatures = Vec::new();
                 for member in &class.members {
                     let (shape, name) = match &member.kind {
                         ClassMemberKind::Field(field) => {
@@ -94,6 +146,27 @@ fn validate_member_conflicts(statements: &[Statement], diagnostics: &mut Vec<Dia
                                 }
                             } else {
                                 constructor_access = Some(access);
+                            }
+                            let signature = signature_shape(
+                                &constructor.type_parameters,
+                                &constructor.parameters,
+                            );
+                            let is_generic = !signature.type_parameters.is_empty();
+                            if register_signature(&mut constructor_signatures, signature)
+                                && is_generic
+                            {
+                                let class_name = if class.name.name.is_empty() {
+                                    "anonymous class"
+                                } else {
+                                    &class.name.name
+                                };
+                                diagnostics.push(Diagnostic::error_with_code(
+                                    constructor.span,
+                                    "duplicate-overload",
+                                    format!(
+                                        "duplicate constructor in class `{class_name}` with the same parameter signature"
+                                    ),
+                                ));
                             }
                             continue;
                         }
@@ -146,9 +219,59 @@ fn validate_member_conflicts(statements: &[Statement], diagnostics: &mut Vec<Dia
             }
             StatementKind::Interface(interface) => {
                 let mut members: HashMap<String, ClassMemberShape> = HashMap::new();
-                let mut method_signatures: HashMap<String, Vec<Vec<ParameterShape>>> =
-                    HashMap::new();
+                let mut method_signatures: HashMap<String, Vec<SignatureShape>> = HashMap::new();
+                let mut call_signatures = Vec::new();
+                let mut construct_signatures = Vec::new();
                 for member in &interface.members {
+                    match &member.kind {
+                        InterfaceMemberKind::Method(method) => {
+                            if let Some(name) = member_name_key(&method.name) {
+                                let signatures = method_signatures.entry(name.clone()).or_default();
+                                if register_signature(
+                                    signatures,
+                                    signature_shape(&method.type_parameters, &method.parameters),
+                                ) {
+                                    diagnostics.push(Diagnostic::error_with_code(
+                                        method.name.span(),
+                                        "duplicate-overload",
+                                        format!(
+                                            "duplicate interface overload `{name}` with the same parameter signature"
+                                        ),
+                                    ));
+                                }
+                            }
+                        }
+                        InterfaceMemberKind::CallSignature(signature) => {
+                            if register_signature(
+                                &mut call_signatures,
+                                signature_shape(&signature.type_parameters, &signature.parameters),
+                            ) {
+                                diagnostics.push(Diagnostic::error_with_code(
+                                    signature.span,
+                                    "duplicate-overload",
+                                    "duplicate interface call signature with the same parameter signature",
+                                ));
+                            }
+                        }
+                        InterfaceMemberKind::ConstructSignature(signature) => {
+                            if register_signature(
+                                &mut construct_signatures,
+                                signature_shape(&signature.type_parameters, &signature.parameters),
+                            ) {
+                                diagnostics.push(Diagnostic::error_with_code(
+                                    signature.span,
+                                    "duplicate-overload",
+                                    "duplicate interface construct signature with the same parameter signature",
+                                ));
+                            }
+                        }
+                        InterfaceMemberKind::Field(_)
+                        | InterfaceMemberKind::Getter(_)
+                        | InterfaceMemberKind::Setter(_)
+                        | InterfaceMemberKind::IndexSignature(_)
+                        | InterfaceMemberKind::Return(_)
+                        | InterfaceMemberKind::TypeAlias(_) => {}
+                    }
                     let (shape, name) = match &member.kind {
                         InterfaceMemberKind::Field(field) => {
                             (ClassMemberShape::Field, member_name_key(&field.name))
@@ -171,32 +294,6 @@ fn validate_member_conflicts(statements: &[Statement], diagnostics: &mut Vec<Dia
                     let Some(name) = name else {
                         continue;
                     };
-                    if let InterfaceMemberKind::Method(method) = &member.kind {
-                        let signature = method
-                            .parameters
-                            .iter()
-                            .map(|parameter| ParameterShape {
-                                optional: parameter.optional,
-                                is_rest: parameter.is_rest,
-                                type_key: parameter
-                                    .type_node
-                                    .as_ref()
-                                    .map(crate::resolve::type_key),
-                            })
-                            .collect::<Vec<_>>();
-                        let signatures = method_signatures.entry(name.clone()).or_default();
-                        if signatures.contains(&signature) {
-                            diagnostics.push(Diagnostic::error_with_code(
-                                member.span,
-                                "duplicate-overload",
-                                format!(
-                                    "duplicate interface overload `{name}` with the same parameter signature"
-                                ),
-                            ));
-                        } else {
-                            signatures.push(signature);
-                        }
-                    }
                     if let Some(existing) = members.get(&name).copied() {
                         let compatible = matches!(
                             (existing, shape),
@@ -220,7 +317,7 @@ fn validate_member_conflicts(statements: &[Statement], diagnostics: &mut Vec<Dia
         }
 
         for child in validation_child_statements(statement) {
-            validate_member_conflicts(std::slice::from_ref(child), diagnostics);
+            validate_member_conflicts(std::slice::from_ref(child), semantics, diagnostics);
         }
     }
 }
@@ -231,6 +328,344 @@ fn member_name_key(name: &MemberName) -> Option<String> {
         MemberName::String(string) => Some(string.value.clone()),
         MemberName::Number { text, .. } => Some(text.clone()),
         MemberName::Computed(_) => None,
+    }
+}
+
+fn validate_function_overloads(
+    statements: &[Statement],
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let mut signatures: HashMap<String, Vec<(SignatureShape, bool)>> = HashMap::new();
+    for statement in statements {
+        let statement = match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => declaration.as_ref(),
+                _ => statement,
+            },
+            _ => statement,
+        };
+        let StatementKind::Function(function) = &statement.kind else {
+            continue;
+        };
+        if function.name.name.is_empty() {
+            continue;
+        }
+
+        let signature = signature_shape(&function.type_parameters, &function.parameters);
+        let is_conditional = has_conditional_implementation_annotation(function, semantics);
+        let overloads = signatures.entry(function.name.name.clone()).or_default();
+        let duplicate = overloads.iter().any(|(existing, existing_conditional)| {
+            existing == &signature && !existing_conditional && !is_conditional
+        });
+        if !signature.type_parameters.is_empty() && duplicate {
+            diagnostics.push(Diagnostic::error_with_code(
+                function.name.span,
+                "duplicate-overload",
+                format!(
+                    "duplicate function overload `{}` with the same parameter signature",
+                    function.name.name
+                ),
+            ));
+        } else {
+            overloads.push((signature, is_conditional));
+        }
+    }
+}
+
+fn has_conditional_implementation_annotation(
+    function: &FunctionDeclaration,
+    semantics: &AnnotationSemantics,
+) -> bool {
+    function.annotations.iter().any(|annotation| {
+        matches!(
+            semantics.builtin_macro_for_annotation(annotation),
+            Some(BuiltinMacro::Platform | BuiltinMacro::Architecture | BuiltinMacro::Evaluation)
+        )
+    })
+}
+
+fn register_signature(signatures: &mut Vec<SignatureShape>, signature: SignatureShape) -> bool {
+    if signatures.contains(&signature) {
+        true
+    } else {
+        signatures.push(signature);
+        false
+    }
+}
+
+fn signature_shape(type_parameters: &[TypeParameter], parameters: &[Parameter]) -> SignatureShape {
+    let type_parameter_names = type_parameters
+        .iter()
+        .map(|parameter| parameter.name.name.clone())
+        .collect::<Vec<_>>();
+    let mapping = signature_type_parameter_mapping(&type_parameter_names);
+    let mut binder_counter = 0usize;
+    parameter_signature(type_parameters, parameters, |node| {
+        signature_type_key(node, &mapping, &mut binder_counter)
+    })
+}
+
+fn parameter_signature<T>(
+    type_parameters: &[TypeParameter],
+    parameters: &[Parameter],
+    mut key: impl FnMut(&TypeNode) -> T,
+) -> SignatureShape<T> {
+    SignatureShape {
+        type_parameters: type_parameters
+            .iter()
+            .map(|parameter| TypeParameterShape {
+                constraint: parameter.constraint.as_ref().map(&mut key),
+                default: parameter.default.as_ref().map(&mut key),
+            })
+            .collect(),
+        parameters: parameters
+            .iter()
+            .map(|parameter| ParameterShape {
+                optional: parameter.optional || parameter.default_value.is_some(),
+                is_rest: parameter.is_rest,
+                type_key: parameter.type_node.as_ref().map(&mut key),
+            })
+            .collect(),
+    }
+}
+
+fn signature_type_parameter_mapping(type_parameter_names: &[String]) -> HashMap<String, String> {
+    type_parameter_names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (name.clone(), format!("__tsp_signature_{index}")))
+        .collect()
+}
+
+fn signature_type_key(
+    type_node: &TypeNode,
+    mapping: &HashMap<String, String>,
+    binder_counter: &mut usize,
+) -> String {
+    let mut normalized = type_node.clone();
+    alpha_normalize_signature_type_node(&mut normalized, mapping, binder_counter);
+    type_key(&normalized)
+}
+
+fn signature_bind_type_parameters(
+    type_parameters: &mut [TypeParameter],
+    mapping: &HashMap<String, String>,
+    binder_counter: &mut usize,
+    prefix: &str,
+) -> HashMap<String, String> {
+    let mut inner = mapping.clone();
+    for parameter in type_parameters.iter_mut() {
+        let original = parameter.name.name.clone();
+        let placeholder = format!("__tsp_{prefix}_{}", *binder_counter);
+        *binder_counter += 1;
+        parameter.name.name = placeholder.clone();
+        inner.insert(original, placeholder);
+    }
+    for parameter in type_parameters.iter_mut() {
+        if let Some(constraint) = &mut parameter.constraint {
+            alpha_normalize_signature_type_node(constraint, &inner, binder_counter);
+        }
+        if let Some(default) = &mut parameter.default {
+            alpha_normalize_signature_type_node(default, &inner, binder_counter);
+        }
+    }
+    inner
+}
+
+fn alpha_normalize_signature_type_function(
+    function: &mut TypeFunction,
+    mapping: &HashMap<String, String>,
+    binder_counter: &mut usize,
+) {
+    let inner = signature_bind_type_parameters(
+        &mut function.type_parameters,
+        mapping,
+        binder_counter,
+        "function",
+    );
+    for parameter in &mut function.parameters {
+        alpha_normalize_signature_type_node(&mut parameter.type_node, &inner, binder_counter);
+    }
+    alpha_normalize_signature_type_node(&mut function.type_node, &inner, binder_counter);
+}
+
+fn alpha_normalize_signature_type_node(
+    type_node: &mut TypeNode,
+    mapping: &HashMap<String, String>,
+    binder_counter: &mut usize,
+) {
+    match &mut type_node.kind {
+        TypeNodeKind::Named { name, arguments } => {
+            if let Some(replacement) = mapping.get(&name.name) {
+                name.name = replacement.clone();
+            }
+            for argument in arguments {
+                alpha_normalize_signature_type_node(argument, mapping, binder_counter);
+            }
+        }
+        TypeNodeKind::Qualified { arguments, .. } => {
+            for argument in arguments {
+                alpha_normalize_signature_type_node(argument, mapping, binder_counter);
+            }
+        }
+        TypeNodeKind::Infer { name, constraint } => {
+            let original = name.name.clone();
+            let placeholder = format!("__tsp_infer_{}", *binder_counter);
+            *binder_counter += 1;
+            name.name = placeholder.clone();
+            if let Some(constraint) = constraint {
+                let mut inner = mapping.clone();
+                inner.insert(original, placeholder);
+                alpha_normalize_signature_type_node(constraint, &inner, binder_counter);
+            }
+        }
+        TypeNodeKind::Wildcard | TypeNodeKind::Literal(_) | TypeNodeKind::TypeQuery(_) => {}
+        TypeNodeKind::Array(inner)
+        | TypeNodeKind::Readonly(inner)
+        | TypeNodeKind::Optional(inner)
+        | TypeNodeKind::Rest(inner)
+        | TypeNodeKind::Parenthesized(inner) => {
+            alpha_normalize_signature_type_node(inner, mapping, binder_counter);
+        }
+        TypeNodeKind::IndexedAccess {
+            object_type,
+            index_type,
+        } => {
+            alpha_normalize_signature_type_node(object_type, mapping, binder_counter);
+            alpha_normalize_signature_type_node(index_type, mapping, binder_counter);
+        }
+        TypeNodeKind::Tuple(elements) => {
+            for element in elements {
+                alpha_normalize_signature_type_node(element, mapping, binder_counter);
+            }
+        }
+        TypeNodeKind::NamedTupleElement { type_node, .. } => {
+            alpha_normalize_signature_type_node(type_node, mapping, binder_counter);
+        }
+        TypeNodeKind::Function(function) => {
+            alpha_normalize_signature_type_function(function, mapping, binder_counter);
+        }
+        TypeNodeKind::Conditional {
+            check_type,
+            extends_type,
+            true_type,
+            false_type,
+        } => {
+            alpha_normalize_signature_type_node(check_type, mapping, binder_counter);
+            alpha_normalize_signature_type_node(extends_type, mapping, binder_counter);
+            alpha_normalize_signature_type_node(true_type, mapping, binder_counter);
+            alpha_normalize_signature_type_node(false_type, mapping, binder_counter);
+        }
+        TypeNodeKind::Comparison { left, right, .. } => {
+            alpha_normalize_signature_type_node(left, mapping, binder_counter);
+            alpha_normalize_signature_type_node(right, mapping, binder_counter);
+        }
+        TypeNodeKind::Object(object) => {
+            for member in &mut object.members {
+                match &mut member.kind {
+                    TypeMemberKind::Property(property) => {
+                        alpha_normalize_signature_type_node(
+                            &mut property.type_node,
+                            mapping,
+                            binder_counter,
+                        );
+                    }
+                    TypeMemberKind::Method(method)
+                    | TypeMemberKind::Getter(method)
+                    | TypeMemberKind::Setter(method) => {
+                        let inner = signature_bind_type_parameters(
+                            &mut method.type_parameters,
+                            mapping,
+                            binder_counter,
+                            "object_method",
+                        );
+                        for parameter in &mut method.parameters {
+                            alpha_normalize_signature_type_node(
+                                &mut parameter.type_node,
+                                &inner,
+                                binder_counter,
+                            );
+                        }
+                        if let Some(return_type) = &mut method.return_type {
+                            alpha_normalize_signature_type_node(
+                                return_type,
+                                &inner,
+                                binder_counter,
+                            );
+                        }
+                    }
+                    TypeMemberKind::IndexSignature(signature) => {
+                        alpha_normalize_signature_type_node(
+                            &mut signature.parameter_type,
+                            mapping,
+                            binder_counter,
+                        );
+                        alpha_normalize_signature_type_node(
+                            &mut signature.type_node,
+                            mapping,
+                            binder_counter,
+                        );
+                    }
+                    TypeMemberKind::CallSignature(signature)
+                    | TypeMemberKind::ConstructSignature(signature) => {
+                        alpha_normalize_signature_type_function(signature, mapping, binder_counter);
+                    }
+                }
+            }
+        }
+        TypeNodeKind::Mapped(mapped) => {
+            alpha_normalize_signature_type_node(&mut mapped.constraint, mapping, binder_counter);
+            let original = mapped.type_parameter.name.clone();
+            let placeholder = format!("__tsp_mapped_{}", *binder_counter);
+            *binder_counter += 1;
+            mapped.type_parameter.name = placeholder.clone();
+            let mut inner = mapping.clone();
+            inner.insert(original, placeholder);
+            if let Some(name_type) = &mut mapped.name_type {
+                alpha_normalize_signature_type_node(name_type, &inner, binder_counter);
+            }
+            alpha_normalize_signature_type_node(&mut mapped.value_type, &inner, binder_counter);
+        }
+        TypeNodeKind::TemplateLiteral(template) => {
+            for type_node in &mut template.types {
+                alpha_normalize_signature_type_node(type_node, mapping, binder_counter);
+            }
+        }
+        TypeNodeKind::Match(match_expression) => {
+            alpha_normalize_signature_type_node(
+                &mut match_expression.subject,
+                mapping,
+                binder_counter,
+            );
+            for arm in &mut match_expression.arms {
+                alpha_normalize_signature_type_node(&mut arm.pattern, mapping, binder_counter);
+                if let Some(guard) = &mut arm.guard {
+                    alpha_normalize_signature_type_node(guard, mapping, binder_counter);
+                }
+                match &mut arm.body {
+                    TypeMatchArmBody::Type(type_node) => {
+                        alpha_normalize_signature_type_node(type_node, mapping, binder_counter);
+                    }
+                    TypeMatchArmBody::Block(block) => {
+                        for statement in &mut block.statements {
+                            match statement {
+                                TypeMatchBlockStatement::Yield { type_node, .. }
+                                | TypeMatchBlockStatement::Return { type_node, .. }
+                                | TypeMatchBlockStatement::Expression { type_node, .. } => {
+                                    alpha_normalize_signature_type_node(
+                                        type_node,
+                                        mapping,
+                                        binder_counter,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -394,10 +829,177 @@ fn entity_name_key(name: &EntityName) -> String {
         .join(".")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct MatchEnumLiteralKinds {
+    known: bool,
+    number: bool,
+    string: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MatchEnumDomain {
+    name: String,
+    literal_kinds: MatchEnumLiteralKinds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MatchSubjectDomain {
+    Number,
+    String,
+    Boolean,
+    Enum(MatchEnumDomain),
+}
+
+impl MatchSubjectDomain {
+    fn label(&self) -> &str {
+        match self {
+            Self::Number => "Number",
+            Self::String => "String",
+            Self::Boolean => "Boolean",
+            Self::Enum(domain) => &domain.name,
+        }
+    }
+}
+
+fn collect_match_enums(
+    statements: &[Statement],
+    prefix: &str,
+    enums: &mut HashMap<String, MatchEnumDomain>,
+) {
+    for statement in statements {
+        collect_match_enums_from_statement(statement, prefix, enums);
+    }
+}
+
+fn collect_match_enums_from_statement(
+    statement: &Statement,
+    prefix: &str,
+    enums: &mut HashMap<String, MatchEnumDomain>,
+) {
+    let statement = match &statement.kind {
+        StatementKind::Export(export) => match &export.kind {
+            ExportKind::Declaration(declaration) | ExportKind::DefaultDeclaration(declaration) => {
+                declaration.as_ref()
+            }
+            _ => statement,
+        },
+        _ => statement,
+    };
+
+    match &statement.kind {
+        StatementKind::Enum(enum_declaration) => {
+            let name = if prefix.is_empty() {
+                enum_declaration.name.name.clone()
+            } else {
+                format!("{prefix}.{}", enum_declaration.name.name)
+            };
+            enums.insert(name.clone(), match_enum_domain(name, enum_declaration));
+        }
+        StatementKind::Namespace(namespace) => {
+            let namespace_name = entity_name_key(&namespace.name);
+            let nested_prefix = if prefix.is_empty() {
+                namespace_name
+            } else {
+                format!("{prefix}.{namespace_name}")
+            };
+            collect_match_enums(&namespace.body, &nested_prefix, enums);
+        }
+        StatementKind::DeclareGlobal(declare_global) => {
+            collect_match_enums(&declare_global.body, prefix, enums);
+        }
+        _ => {}
+    }
+}
+
+fn match_enum_domain(name: String, declaration: &EnumDeclaration) -> MatchEnumDomain {
+    if declaration
+        .members
+        .iter()
+        .any(|member| member.fields.is_some())
+    {
+        return MatchEnumDomain {
+            name,
+            literal_kinds: MatchEnumLiteralKinds {
+                known: true,
+                number: false,
+                string: false,
+            },
+        };
+    }
+
+    if declaration
+        .members
+        .iter()
+        .any(|member| !member.type_arguments.is_empty())
+    {
+        return MatchEnumDomain {
+            name,
+            literal_kinds: MatchEnumLiteralKinds {
+                known: false,
+                number: false,
+                string: false,
+            },
+        };
+    }
+
+    let mut number = false;
+    let mut string = false;
+    for member in &declaration.members {
+        match &member.initializer {
+            None
+            | Some(Expression {
+                kind: ExpressionKind::NumberLiteral(_),
+                ..
+            }) => number = true,
+            Some(Expression {
+                kind: ExpressionKind::StringLiteral(_),
+                ..
+            }) => string = true,
+            Some(_) => {
+                return MatchEnumDomain {
+                    name,
+                    literal_kinds: MatchEnumLiteralKinds {
+                        known: false,
+                        number: false,
+                        string: false,
+                    },
+                };
+            }
+        }
+    }
+
+    MatchEnumDomain {
+        name,
+        literal_kinds: MatchEnumLiteralKinds {
+            known: true,
+            number,
+            string,
+        },
+    }
+}
+
+fn literal_intersects_domain(domain: &MatchSubjectDomain, literal: &PatternLiteral) -> bool {
+    match domain {
+        MatchSubjectDomain::Number => matches!(literal, PatternLiteral::Number(_)),
+        MatchSubjectDomain::String => matches!(literal, PatternLiteral::String(_)),
+        MatchSubjectDomain::Boolean => matches!(literal, PatternLiteral::Boolean(_)),
+        MatchSubjectDomain::Enum(domain) if domain.literal_kinds.known => match literal {
+            PatternLiteral::Number(_) => domain.literal_kinds.number,
+            PatternLiteral::String(_) => domain.literal_kinds.string,
+            PatternLiteral::BigInt(_)
+            | PatternLiteral::Boolean(_)
+            | PatternLiteral::Null
+            | PatternLiteral::Undefined => false,
+        },
+        MatchSubjectDomain::Enum(_) => true,
+    }
+}
+
 #[derive(Debug)]
 struct HeritageDeclaration {
     name: String,
     kind: HeritageDeclarationKind,
+    transparent: bool,
     extends: Vec<(String, Span)>,
     parents: Vec<(String, Span)>,
     type_parameters: HashSet<String>,
@@ -409,18 +1011,25 @@ enum HeritageDeclarationKind {
     Interface,
 }
 
-fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Vec<Diagnostic>) {
+fn validate_heritage_declarations(
+    statements: &[Statement],
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
     let mut declarations = Vec::new();
+    let mut local = LocalHeritage::default();
     for statement in statements {
         let statement = match &statement.kind {
             StatementKind::Export(export) => match &export.kind {
-                ExportKind::Declaration(declaration) => declaration.as_ref(),
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => declaration.as_ref(),
                 _ => statement,
             },
             _ => statement,
         };
         match &statement.kind {
             StatementKind::Class(class) => {
+                local.classes.insert(&class.name.name, class);
                 let mut extends = Vec::new();
                 let mut parents = Vec::new();
                 if let Some(heritage) = &class.extends {
@@ -433,6 +1042,7 @@ fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Ve
                 declarations.push(HeritageDeclaration {
                     name: class.name.name.clone(),
                     kind: HeritageDeclarationKind::Class,
+                    transparent: false,
                     extends,
                     parents,
                     type_parameters: class
@@ -443,6 +1053,11 @@ fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Ve
                 });
             }
             StatementKind::Interface(interface) => {
+                local
+                    .interfaces
+                    .entry(&interface.name.name)
+                    .or_default()
+                    .push(interface);
                 let extends = interface
                     .extends
                     .iter()
@@ -451,6 +1066,7 @@ fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Ve
                 declarations.push(HeritageDeclaration {
                     name: interface.name.name.clone(),
                     kind: HeritageDeclarationKind::Interface,
+                    transparent: has_transparent_annotation(&interface.annotations, semantics),
                     extends: extends.clone(),
                     parents: extends,
                     type_parameters: interface
@@ -461,16 +1077,48 @@ fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Ve
                 });
             }
             StatementKind::Namespace(namespace) => {
-                validate_heritage_declarations(&namespace.body, diagnostics);
+                let mut path = String::new();
+                for segment in &namespace.name.segments {
+                    if !path.is_empty() {
+                        path.push('.');
+                    }
+                    path.push_str(&segment.name);
+                    local.namespaces.insert(path.clone());
+                }
+                validate_heritage_declarations(&namespace.body, semantics, diagnostics);
+            }
+            StatementKind::Import(import) => {
+                if let Some(name) = &import.namespace_import {
+                    local.namespaces.insert(name.name.clone());
+                }
+            }
+            StatementKind::TypeAlias(alias) => {
+                local.aliases.insert(&alias.name.name, alias);
             }
             StatementKind::DeclareGlobal(declare_global) => {
-                validate_heritage_declarations(&declare_global.body, diagnostics);
+                validate_heritage_declarations(&declare_global.body, semantics, diagnostics);
             }
             _ => {}
         }
     }
 
     for declaration in &declarations {
+        for (parent, span) in &declaration.parents {
+            if !declaration.type_parameters.contains(parent)
+                && local.namespaces.contains(parent)
+                && !local.classes.contains_key(parent.as_str())
+                && !local.interfaces.contains_key(parent.as_str())
+            {
+                diagnostics.push(Diagnostic::error_with_code(
+                    *span,
+                    "invalid-heritage",
+                    format!("namespace `{parent}` cannot be a heritage target"),
+                ));
+            }
+        }
+        if declaration.transparent {
+            continue;
+        }
         let mut seen = HashSet::new();
         for (parent, span) in &declaration.parents {
             if !seen.insert(parent.as_str()) {
@@ -491,6 +1139,9 @@ fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Ve
         .map(|(index, declaration)| (declaration.name.as_str(), index))
         .collect::<HashMap<_, _>>();
     for declaration in &declarations {
+        if declaration.transparent {
+            continue;
+        }
         let mut seen = HashSet::new();
         for (parent, span) in &declaration.extends {
             if declaration.type_parameters.contains(parent) || !seen.insert(parent.as_str()) {
@@ -535,6 +1186,790 @@ fn validate_heritage_declarations(statements: &[Statement], diagnostics: &mut Ve
                 &mut states,
                 diagnostics,
             );
+        }
+    }
+    for statement in statements {
+        let statement = match &statement.kind {
+            StatementKind::Export(ExportDeclaration {
+                kind: ExportKind::Declaration(child) | ExportKind::DefaultDeclaration(child),
+                ..
+            }) => child,
+            _ => statement,
+        };
+        match &statement.kind {
+            StatementKind::Class(class) => {
+                local.check_class(class, diagnostics);
+                let outer = declaration_type_bindings(&class.type_parameters);
+                for target in &class.implements {
+                    local.check_parent_instance(target, &outer, semantics, diagnostics);
+                }
+            }
+            StatementKind::TypeAlias(alias) => {
+                local.check_parent_instance(
+                    &alias.type_node,
+                    &declaration_type_bindings(&alias.type_parameters),
+                    semantics,
+                    diagnostics,
+                );
+            }
+            StatementKind::Interface(interface)
+                if !has_transparent_annotation(&interface.annotations, semantics) =>
+            {
+                let outer = declaration_type_bindings(&interface.type_parameters);
+                if interface.extends.len() > 1 {
+                    local.check_inherited_members(interface, &outer, None, diagnostics);
+                }
+                for parent in &interface.extends {
+                    local.check_parent_instance(parent, &outer, semantics, diagnostics);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[derive(Default)]
+struct LocalHeritage<'a> {
+    interfaces: HashMap<&'a str, Vec<&'a InterfaceDeclaration>>,
+    classes: HashMap<&'a str, &'a ClassDeclaration>,
+    aliases: HashMap<&'a str, &'a TypeAliasDeclaration>,
+    namespaces: HashSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum ContractType {
+    Named(String, Vec<Self>),
+    Literal(&'static str, String),
+    Parameter(Span),
+    MethodParameter(usize),
+    Deferred(Span),
+}
+
+impl ContractType {
+    fn is_known(&self) -> bool {
+        match self {
+            Self::Deferred(_) => false,
+            Self::Named(_, arguments) => arguments.iter().all(Self::is_known),
+            _ => true,
+        }
+    }
+}
+
+type TypeBindings = HashMap<String, ContractType>;
+
+fn declaration_type_bindings(parameters: &[TypeParameter]) -> TypeBindings {
+    parameters
+        .iter()
+        .map(|parameter| {
+            (
+                parameter.name.name.clone(),
+                ContractType::Parameter(parameter.span),
+            )
+        })
+        .collect()
+}
+
+#[derive(PartialEq, Eq)]
+enum InheritedMember {
+    Property {
+        writable: bool,
+        value: ContractType,
+    },
+    Method {
+        parameters: SignatureShape<ContractType>,
+        result: ContractType,
+    },
+}
+
+impl LocalHeritage<'_> {
+    fn contract_type(&self, node: &TypeNode, bindings: &TypeBindings) -> ContractType {
+        self.expand_type(node, bindings, &mut HashSet::new())
+    }
+
+    fn expand_type(
+        &self,
+        node: &TypeNode,
+        bindings: &TypeBindings,
+        aliases: &mut HashSet<Span>,
+    ) -> ContractType {
+        match &node.kind {
+            TypeNodeKind::Parenthesized(inner) => self.expand_type(inner, bindings, aliases),
+            TypeNodeKind::Array(element) => ContractType::Named(
+                "Array".into(),
+                vec![self.expand_type(element, bindings, aliases)],
+            ),
+            TypeNodeKind::Literal(literal) => {
+                let (family, value) = match literal {
+                    TypeLiteral::String(text) => ("String", text.value.clone()),
+                    TypeLiteral::Boolean(value) => ("Boolean", value.to_string()),
+                    TypeLiteral::Number(value) => {
+                        let Ok(number) = value.replace('_', "").parse::<f64>() else {
+                            return ContractType::Deferred(node.span);
+                        };
+                        (
+                            "Number",
+                            if number == 0.0 {
+                                "0".into()
+                            } else {
+                                number.to_string()
+                            },
+                        )
+                    }
+                    TypeLiteral::BigInt(value) => ("BigInt", value.replace('_', "")),
+                    TypeLiteral::Null => return ContractType::Named("null".into(), Vec::new()),
+                    TypeLiteral::Undefined => {
+                        return ContractType::Named("undefined".into(), Vec::new())
+                    }
+                };
+                ContractType::Literal(family, value)
+            }
+            TypeNodeKind::NamedTupleElement {
+                optional: false,
+                type_node,
+                ..
+            } => self.expand_type(type_node, bindings, aliases),
+            TypeNodeKind::Tuple(elements)
+                if !elements.iter().any(|node| {
+                    matches!(
+                        &node.kind,
+                        TypeNodeKind::Optional(_)
+                            | TypeNodeKind::Rest(_)
+                            | TypeNodeKind::NamedTupleElement { optional: true, .. }
+                    )
+                }) =>
+            {
+                ContractType::Named(
+                    "[]".into(),
+                    elements
+                        .iter()
+                        .map(|element| self.expand_type(element, bindings, aliases))
+                        .collect(),
+                )
+            }
+            TypeNodeKind::Named { name, arguments } => {
+                if let Some(bound) = bindings.get(&name.name) {
+                    return bound.clone();
+                }
+                let arguments: Vec<_> = arguments
+                    .iter()
+                    .map(|argument| self.expand_type(argument, bindings, aliases))
+                    .collect();
+                if let Some(alias) = self.aliases.get(name.name.as_str()) {
+                    if alias.type_parameters.len() != arguments.len() || !aliases.insert(alias.span)
+                    {
+                        return ContractType::Deferred(node.span);
+                    }
+                    let inner = alias
+                        .type_parameters
+                        .iter()
+                        .zip(arguments)
+                        .map(|(parameter, value)| (parameter.name.name.clone(), value))
+                        .collect();
+                    let result = self.expand_type(&alias.type_node, &inner, aliases);
+                    aliases.remove(&alias.span);
+                    return result;
+                }
+                ContractType::Named(name.name.clone(), arguments)
+            }
+            _ => ContractType::Deferred(node.span),
+        }
+    }
+
+    fn instance_bindings(
+        &self,
+        parameters: &[TypeParameter],
+        arguments: &[ContractType],
+    ) -> TypeBindings {
+        let mut bindings = TypeBindings::new();
+        for (index, parameter) in parameters.iter().enumerate() {
+            let value = arguments
+                .get(index)
+                .cloned()
+                .or_else(|| {
+                    parameter
+                        .default
+                        .as_ref()
+                        .map(|node| self.contract_type(node, &bindings))
+                })
+                .unwrap_or(ContractType::Parameter(parameter.span));
+            bindings.insert(parameter.name.name.clone(), value);
+        }
+        bindings
+    }
+
+    fn definitely_not_assignable(&self, source: &ContractType, target: &ContractType) -> bool {
+        let scalar = |name: &str| {
+            matches!(
+                name,
+                "Number" | "String" | "BigInt" | "Boolean" | "Symbol" | "null" | "undefined"
+            )
+        };
+        match (source, target) {
+            (ContractType::Literal(left, first), ContractType::Literal(right, second)) => {
+                return left != right || first != second
+            }
+            (ContractType::Literal(family, _), ContractType::Named(name, _)) => {
+                return name == "never" || (scalar(name) && name != family)
+            }
+            (ContractType::Named(name, _), ContractType::Literal(_, _)) => {
+                return scalar(name) || name == "unknown"
+            }
+            _ => {}
+        }
+        let (ContractType::Named(source, source_args), ContractType::Named(target, target_args)) =
+            (source, target)
+        else {
+            return false;
+        };
+        if source == target {
+            if matches!(source.as_str(), "ReadonlyArray" | "Promise")
+                && source_args.len() == target_args.len()
+            {
+                return source_args
+                    .iter()
+                    .zip(target_args)
+                    .any(|(left, right)| self.definitely_not_assignable(left, right));
+            }
+            if matches!(source.as_str(), "Array" | "[]") && source_args.len() == target_args.len() {
+                return source_args.iter().zip(target_args).any(|(left, right)| {
+                    self.definitely_not_assignable(left, right)
+                        || self.definitely_not_assignable(right, left)
+                });
+            }
+            return source == "[]" && source_args.len() != target_args.len();
+        }
+        if source == "never" || target == "unknown" {
+            return false;
+        }
+        if (scalar(source) || source == "unknown") && (scalar(target) || target == "never") {
+            return true;
+        }
+        if (scalar(source) && self.classes.contains_key(target.as_str()))
+            || (scalar(target) && self.classes.contains_key(source.as_str()))
+        {
+            return true;
+        }
+        if self.classes.contains_key(target.as_str()) {
+            let mut current = source.clone();
+            let mut visited = HashSet::new();
+            while let Some(class) = self.classes.get(current.as_str()) {
+                if current == *target || !visited.insert(current.clone()) {
+                    return false;
+                }
+                match &class.extends {
+                    None => return true,
+                    Some(parent) => match class_heritage_name(parent) {
+                        Some((name, _)) => current = name,
+                        None => return false,
+                    },
+                }
+            }
+        }
+        false
+    }
+
+    fn incompatible(&self, first: &InheritedMember, second: &InheritedMember) -> bool {
+        match (first, second) {
+            (
+                InheritedMember::Property {
+                    writable: first_writable,
+                    value: first,
+                },
+                InheritedMember::Property {
+                    writable: second_writable,
+                    value: second,
+                },
+            ) => {
+                let distinct_nominal = match (first, second) {
+                    (ContractType::Named(left, _), ContractType::Named(right, _))
+                        if left != right =>
+                    {
+                        self.is_nominal(left) && self.is_nominal(right)
+                    }
+                    _ => false,
+                };
+                (*first_writable && *second_writable && distinct_nominal)
+                    || (*first_writable && self.definitely_not_assignable(first, second))
+                    || (*second_writable && self.definitely_not_assignable(second, first))
+            }
+            (
+                InheritedMember::Method {
+                    parameters: first_params,
+                    result: first,
+                },
+                InheritedMember::Method {
+                    parameters: second_params,
+                    result: second,
+                },
+            ) => {
+                first_params == second_params
+                    && first_params
+                        .parameters
+                        .iter()
+                        .filter_map(|parameter| parameter.type_key.as_ref())
+                        .all(ContractType::is_known)
+                    && first_params
+                        .type_parameters
+                        .iter()
+                        .flat_map(|parameter| [&parameter.constraint, &parameter.default])
+                        .flatten()
+                        .all(ContractType::is_known)
+                    && self.definitely_not_assignable(first, second)
+                    && self.definitely_not_assignable(second, first)
+            }
+            _ => true,
+        }
+    }
+
+    fn is_nominal(&self, name: &str) -> bool {
+        self.classes.contains_key(name)
+            || self.interfaces.get(name).is_some_and(|declarations| {
+                declarations.iter().all(|interface| {
+                    interface.annotations.is_empty()
+                        && interface.type_computation.is_none()
+                        && interface.members.iter().all(|member| {
+                            !matches!(
+                                member.kind,
+                                InterfaceMemberKind::CallSignature(_)
+                                    | InterfaceMemberKind::ConstructSignature(_)
+                                    | InterfaceMemberKind::Return(_)
+                            )
+                        })
+                })
+            })
+    }
+
+    fn interface_member(
+        &self,
+        member: &InterfaceMember,
+        bindings: &TypeBindings,
+    ) -> Option<(String, InheritedMember)> {
+        let (name, shape) = match &member.kind {
+            InterfaceMemberKind::Field(field) => (
+                &field.name,
+                InheritedMember::Property {
+                    writable: !field.modifiers.is_readonly,
+                    value: self.contract_type(&field.type_node, bindings),
+                },
+            ),
+            InterfaceMemberKind::Getter(method) | InterfaceMemberKind::Setter(method) => {
+                let setter = matches!(&member.kind, InterfaceMemberKind::Setter(_));
+                let node = if setter {
+                    method.parameters.first()?.type_node.as_ref()?
+                } else {
+                    method.return_type.as_ref()?
+                };
+                (
+                    &method.name,
+                    InheritedMember::Property {
+                        writable: setter,
+                        value: self.contract_type(node, bindings),
+                    },
+                )
+            }
+            InterfaceMemberKind::Method(method) => {
+                let mut inner = bindings.clone();
+                for (index, parameter) in method.type_parameters.iter().enumerate() {
+                    inner.insert(
+                        parameter.name.name.clone(),
+                        ContractType::MethodParameter(index),
+                    );
+                }
+                let parameters =
+                    parameter_signature(&method.type_parameters, &method.parameters, |node| {
+                        self.contract_type(node, &inner)
+                    });
+                (
+                    &method.name,
+                    InheritedMember::Method {
+                        parameters,
+                        result: method
+                            .return_type
+                            .as_ref()
+                            .map(|node| self.contract_type(node, &inner))
+                            .unwrap_or(ContractType::Deferred(method.span)),
+                    },
+                )
+            }
+            _ => return None,
+        };
+        Some((member_name_key(name)?, shape))
+    }
+
+    fn collect_parent_members(
+        &self,
+        parent: &TypeNode,
+        outer: &TypeBindings,
+        active: &mut HashSet<Span>,
+        visited: &mut HashSet<(Span, Vec<ContractType>)>,
+        members: &mut Vec<(String, InheritedMember)>,
+    ) {
+        let ContractType::Named(name, arguments) = self.contract_type(parent, outer) else {
+            return;
+        };
+        let Some(parents) = self.interfaces.get(name.as_str()) else {
+            return;
+        };
+        for interface in parents {
+            if !active.insert(interface.span) {
+                continue;
+            }
+            let bindings = self.instance_bindings(&interface.type_parameters, &arguments);
+            let instance = interface
+                .type_parameters
+                .iter()
+                .map(|parameter| bindings[&parameter.name.name].clone())
+                .collect();
+            if visited.insert((interface.span, instance)) {
+                members.extend(
+                    interface
+                        .members
+                        .iter()
+                        .filter_map(|member| self.interface_member(member, &bindings)),
+                );
+                for base in &interface.extends {
+                    self.collect_parent_members(base, &bindings, active, visited, members);
+                }
+            }
+            active.remove(&interface.span);
+        }
+    }
+
+    fn check_parent_instance(
+        &self,
+        target: &TypeNode,
+        outer: &TypeBindings,
+        semantics: &AnnotationSemantics,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let ContractType::Named(name, arguments) = self.contract_type(target, outer) else {
+            return;
+        };
+        let Some(parents) = self.interfaces.get(name.as_str()) else {
+            return;
+        };
+        for interface in parents {
+            if interface.extends.len() > 1
+                && !interface.type_parameters.is_empty()
+                && !has_transparent_annotation(&interface.annotations, semantics)
+            {
+                let bindings = self.instance_bindings(&interface.type_parameters, &arguments);
+                self.check_inherited_members(interface, &bindings, Some(target.span), diagnostics);
+            }
+        }
+    }
+
+    fn check_inherited_members(
+        &self,
+        interface: &InterfaceDeclaration,
+        outer: &TypeBindings,
+        use_site: Option<Span>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let mut inherited: HashMap<String, Vec<InheritedMember>> = HashMap::new();
+        let mut reported = HashSet::new();
+        let mut visited = HashSet::new();
+        for parent in &interface.extends {
+            let mut members = Vec::new();
+            self.collect_parent_members(
+                parent,
+                outer,
+                &mut HashSet::from([interface.span]),
+                &mut visited,
+                &mut members,
+            );
+            for (name, member) in &members {
+                if inherited.get(name).is_some_and(|previous| {
+                    previous
+                        .iter()
+                        .any(|other| self.incompatible(member, other))
+                }) && reported.insert(name.clone())
+                {
+                    diagnostics.push(Diagnostic::error_with_code(use_site.unwrap_or(parent.span), "inherited-member-conflict",
+                        format!("incompatible inherited contracts for member `{name}` in interface `{}`", interface.name.name)));
+                }
+            }
+            for (name, member) in members {
+                inherited.entry(name).or_default().push(member);
+            }
+        }
+    }
+
+    fn static_members<'b>(
+        &'b self,
+        mut class: &'b ClassDeclaration,
+        name: &str,
+    ) -> Option<Vec<&'b ClassMemberKind>> {
+        let mut visited = HashSet::new();
+        loop {
+            if !visited.insert(class.span) {
+                return None;
+            }
+            let members: Vec<_> = class
+                .members
+                .iter()
+                .filter_map(|member| {
+                    let (modifiers, key) = match &member.kind {
+                        ClassMemberKind::Field(field) => (&field.modifiers, &field.name),
+                        ClassMemberKind::Method(method) => (&method.modifiers, &method.name),
+                        ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+                            (&accessor.modifiers, &accessor.name)
+                        }
+                        _ => return None,
+                    };
+                    (modifiers.is_static && member_name_key(key).as_deref() == Some(name))
+                        .then_some(&member.kind)
+                })
+                .collect();
+            if members.is_empty()
+                && (self.namespaces.contains(&class.name.name) || !class.annotations.is_empty())
+            {
+                return None;
+            }
+            if !members.is_empty() || class.extends.is_none() {
+                return Some(members);
+            }
+            let (parent, _) = class_heritage_name(class.extends.as_ref()?)?;
+            class = self.classes.get(parent.as_str())?;
+        }
+    }
+
+    fn check_static_contract(
+        &self,
+        class: &ClassDeclaration,
+        interface: &InterfaceDeclaration,
+        bindings: &TypeBindings,
+        span: Span,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        for member in &interface.members {
+            let (key, optional) = match &member.kind {
+                InterfaceMemberKind::Field(field) => (&field.name, field.optional),
+                InterfaceMemberKind::Method(method)
+                | InterfaceMemberKind::Getter(method)
+                | InterfaceMemberKind::Setter(method) => (&method.name, method.optional),
+                _ => continue,
+            };
+            let Some(name) = member_name_key(key) else {
+                continue;
+            };
+            if name == "prototype" {
+                continue;
+            }
+            let Some(candidates) = self.static_members(class, &name) else {
+                continue;
+            };
+            if candidates.is_empty() && optional {
+                continue;
+            }
+            let compatible = |actual: Option<&TypeNode>, required: Option<&TypeNode>, writable| {
+                let (Some(actual), Some(required)) = (actual, required) else {
+                    return true;
+                };
+                let actual = self.contract_type(actual, &TypeBindings::new());
+                let required = self.contract_type(required, bindings);
+                if writable {
+                    !self.definitely_not_assignable(&required, &actual)
+                } else {
+                    !self.definitely_not_assignable(&actual, &required)
+                }
+            };
+            let property = |ty: Option<&TypeNode>, writable: bool| {
+                candidates.iter().any(|candidate| match candidate {
+                    ClassMemberKind::Field(field) => {
+                        let inferred_family = if field.type_node.is_none() {
+                            field
+                                .initializer
+                                .as_ref()
+                                .and_then(|value| match value.kind {
+                                    ExpressionKind::NumberLiteral(_) => Some("Number"),
+                                    ExpressionKind::StringLiteral(_) => Some("String"),
+                                    ExpressionKind::BooleanLiteral(_) => Some("Boolean"),
+                                    ExpressionKind::BigIntLiteral(_) => Some("BigInt"),
+                                    _ => None,
+                                })
+                        } else {
+                            None
+                        };
+                        let wrong_family = inferred_family.zip(ty).is_some_and(|(family, ty)| {
+                            let required = self.contract_type(ty, bindings);
+                            if let ContractType::Literal(required_family, _) = required {
+                                return family != required_family;
+                            }
+                            let actual = ContractType::Named(family.into(), Vec::new());
+                            if writable {
+                                self.definitely_not_assignable(&required, &actual)
+                            } else {
+                                self.definitely_not_assignable(&actual, &required)
+                            }
+                        });
+                        access_key(field.modifiers.access) == 0
+                            && (!writable || !field.modifiers.is_readonly)
+                            && (optional || !field.optional)
+                            && !wrong_family
+                            && compatible(field.type_node.as_ref(), ty, writable)
+                    }
+                    ClassMemberKind::Getter(getter) => {
+                        !writable
+                            && access_key(getter.modifiers.access) == 0
+                            && compatible(getter.return_type.as_ref(), ty, false)
+                    }
+                    ClassMemberKind::Setter(setter) => {
+                        writable
+                            && access_key(setter.modifiers.access) == 0
+                            && compatible(
+                                setter
+                                    .parameters
+                                    .first()
+                                    .and_then(|parameter| parameter.type_node.as_ref()),
+                                ty,
+                                true,
+                            )
+                    }
+                    _ => false,
+                })
+            };
+            let satisfied = match &member.kind {
+                InterfaceMemberKind::Field(field) => {
+                    property(Some(&field.type_node), false)
+                        && (field.modifiers.is_readonly || property(Some(&field.type_node), true))
+                }
+                InterfaceMemberKind::Getter(getter) => property(getter.return_type.as_ref(), false),
+                InterfaceMemberKind::Setter(setter) => property(
+                    setter
+                        .parameters
+                        .first()
+                        .and_then(|parameter| parameter.type_node.as_ref()),
+                    true,
+                ),
+                InterfaceMemberKind::Method(required) => candidates.iter().any(|candidate| {
+                    let ClassMemberKind::Method(actual) = candidate else {
+                        return false;
+                    };
+                    if access_key(actual.modifiers.access) != 0 {
+                        return false;
+                    }
+                    if !actual.type_parameters.is_empty()
+                        || !required.type_parameters.is_empty()
+                        || actual
+                            .parameters
+                            .iter()
+                            .chain(&required.parameters)
+                            .any(|parameter| parameter.is_rest)
+                    {
+                        return true;
+                    }
+                    let minimum = |parameters: &[Parameter]| {
+                        parameters
+                            .iter()
+                            .rposition(|parameter| {
+                                !parameter.optional && parameter.default_value.is_none()
+                            })
+                            .map_or(0, |index| index + 1)
+                    };
+                    actual.parameters.len() >= required.parameters.len()
+                        && minimum(&actual.parameters) <= minimum(&required.parameters)
+                        && actual.parameters.iter().zip(&required.parameters).all(
+                            |(actual, required)| {
+                                compatible(
+                                    actual.type_node.as_ref(),
+                                    required.type_node.as_ref(),
+                                    true,
+                                )
+                            },
+                        )
+                        && compatible(
+                            actual.return_type.as_ref(),
+                            required.return_type.as_ref(),
+                            false,
+                        )
+                }),
+                _ => continue,
+            };
+            if !satisfied {
+                diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "implements-static-member",
+                    format!(
+                        "class `{}` must provide compatible public static member `{name}` for `{}`",
+                        class.name.name, interface.name.name
+                    ),
+                ));
+            }
+        }
+    }
+
+    fn check_class(&self, class: &ClassDeclaration, diagnostics: &mut Vec<Diagnostic>) {
+        let binds = |name: &str| {
+            class
+                .type_parameters
+                .iter()
+                .any(|parameter| parameter.name.name == name)
+        };
+        if !class
+            .members
+            .iter()
+            .any(|member| matches!(member.kind, ClassMemberKind::Constructor(_)))
+        {
+            if let Some((name, span)) = class.extends.as_ref().and_then(class_heritage_name) {
+                let private = self.classes.get(name.as_str()).is_some_and(|base| {
+                    base.members.iter().any(|member| matches!(&member.kind,
+                        ClassMemberKind::Constructor(ctor) if ctor.modifiers.access == Some(AccessModifier::Private)))
+                });
+                if !binds(&name) && private {
+                    diagnostics.push(Diagnostic::error_with_code(
+                        span,
+                        "inaccessible-constructor",
+                        format!("implicit constructor cannot call private constructor of `{name}`"),
+                    ));
+                }
+            }
+        }
+        for contract in &class.implements {
+            let TypeNodeKind::Named { name, arguments } = &contract.kind else {
+                continue;
+            };
+            if binds(&name.name) {
+                continue;
+            }
+            let Some(interfaces) = self.interfaces.get(name.name.as_str()) else {
+                continue;
+            };
+            for interface in interfaces {
+                if interface
+                    .members
+                    .iter()
+                    .any(|member| matches!(member.kind, InterfaceMemberKind::CallSignature(_)))
+                {
+                    diagnostics.push(Diagnostic::error_with_code(
+                        contract.span,
+                        "implements-call-signature",
+                        format!(
+                            "instances of class `{}` do not provide the call signature of `{}`",
+                            class.name.name, name.name
+                        ),
+                    ));
+                }
+                if interface
+                    .members
+                    .iter()
+                    .any(|member| matches!(member.kind, InterfaceMemberKind::ConstructSignature(_)))
+                {
+                    let outer = declaration_type_bindings(&class.type_parameters);
+                    let arguments: Vec<_> = arguments
+                        .iter()
+                        .map(|node| self.contract_type(node, &outer))
+                        .collect();
+                    let bindings = self.instance_bindings(&interface.type_parameters, &arguments);
+                    self.check_static_contract(
+                        class,
+                        interface,
+                        &bindings,
+                        contract.span,
+                        diagnostics,
+                    );
+                }
+            }
         }
     }
 }
@@ -599,6 +2034,12 @@ fn type_heritage_name(type_node: &TypeNode) -> Option<(String, Span)> {
     }
 }
 
+fn has_transparent_annotation(annotations: &[Annotation], semantics: &AnnotationSemantics) -> bool {
+    annotations.iter().any(|annotation| {
+        semantics.is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
+    })
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct YieldContext {
     generator: bool,
@@ -619,7 +2060,10 @@ struct Validator {
     infer_allowed: usize,
     wildcard_allowed: usize,
     annotation_value_depth: usize,
-    shadowed_builtins: HashSet<String>,
+    in_macro: bool,
+    semantics: AnnotationSemantics,
+    match_subject_scopes: Vec<HashMap<String, Option<MatchSubjectDomain>>>,
+    match_enums: HashMap<String, MatchEnumDomain>,
 }
 
 impl Validator {
@@ -632,7 +2076,110 @@ impl Validator {
             .push(Diagnostic::error_with_code(span, code, message));
     }
 
-    fn check_match_reachability(&mut self, match_expression: &MatchExpression) {
+    fn push_match_subject_scope(&mut self) {
+        self.match_subject_scopes.push(HashMap::new());
+    }
+
+    fn pop_match_subject_scope(&mut self) {
+        if self.match_subject_scopes.len() > 1 {
+            self.match_subject_scopes.pop();
+        }
+    }
+
+    fn match_subject_domain_for_type(&self, type_node: &TypeNode) -> Option<MatchSubjectDomain> {
+        match &type_node.kind {
+            TypeNodeKind::Named { name, arguments } if arguments.is_empty() => self
+                .match_enums
+                .get(&name.name)
+                .cloned()
+                .map(MatchSubjectDomain::Enum)
+                .or(match name.name.as_str() {
+                    "Number" => Some(MatchSubjectDomain::Number),
+                    "String" => Some(MatchSubjectDomain::String),
+                    "Boolean" => Some(MatchSubjectDomain::Boolean),
+                    _ => None,
+                }),
+            TypeNodeKind::Qualified { name, arguments } if arguments.is_empty() => self
+                .match_enums
+                .get(&entity_name_key(name))
+                .cloned()
+                .map(MatchSubjectDomain::Enum),
+            TypeNodeKind::Parenthesized(inner) => self.match_subject_domain_for_type(inner),
+            _ => None,
+        }
+    }
+
+    fn match_subject_domain_for_expression(
+        &self,
+        expression: &Expression,
+    ) -> Option<MatchSubjectDomain> {
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier) => {
+                for scope in self.match_subject_scopes.iter().rev() {
+                    if let Some(domain) = scope.get(&identifier.name) {
+                        return domain.clone();
+                    }
+                }
+                None
+            }
+            ExpressionKind::Parenthesized(inner) => self.match_subject_domain_for_expression(inner),
+            ExpressionKind::NumberLiteral(_) => Some(MatchSubjectDomain::Number),
+            ExpressionKind::StringLiteral(_) => Some(MatchSubjectDomain::String),
+            ExpressionKind::BooleanLiteral(_) => Some(MatchSubjectDomain::Boolean),
+            ExpressionKind::Template(template) if template.expressions.is_empty() => {
+                Some(MatchSubjectDomain::String)
+            }
+            _ => None,
+        }
+    }
+
+    fn declare_match_binding(&mut self, pattern: &BindingPattern, type_node: Option<&TypeNode>) {
+        let domain = match pattern {
+            BindingPattern::Identifier(_) => {
+                type_node.and_then(|type_node| self.match_subject_domain_for_type(type_node))
+            }
+            BindingPattern::Array(_) => None,
+        };
+        let mut names = Vec::new();
+        binding_pattern_names(pattern, &mut names);
+        for name in names {
+            self.declare_match_name(name, domain.clone());
+        }
+    }
+
+    fn declare_match_name(&mut self, name: String, domain: Option<MatchSubjectDomain>) {
+        if let Some(scope) = self.match_subject_scopes.last_mut() {
+            scope.insert(name, domain);
+        }
+    }
+
+    fn check_match_literal_domains(&mut self, pattern: &Pattern, domain: &MatchSubjectDomain) {
+        match &pattern.kind {
+            PatternKind::Literal(literal) if !literal_intersects_domain(domain, literal) => {
+                self.error_with_code(
+                    pattern.span,
+                    "unreachable-match-arm",
+                    format!(
+                        "match pattern cannot match subject type `{}`",
+                        domain.label()
+                    ),
+                );
+            }
+            PatternKind::Or(alternatives) => {
+                for alternative in alternatives {
+                    self.check_match_literal_domains(alternative, domain);
+                }
+            }
+            PatternKind::Rest(inner) => self.check_match_literal_domains(inner, domain),
+            _ => {}
+        }
+    }
+
+    fn check_match_reachability(
+        &mut self,
+        match_expression: &MatchExpression,
+        subject_domain: Option<&MatchSubjectDomain>,
+    ) {
         let mut covered = HashSet::new();
         let mut covered_all = false;
         for arm in &match_expression.arms {
@@ -643,6 +2190,12 @@ impl Validator {
                     "unreachable match arm after an unguarded catch-all pattern",
                 ));
                 continue;
+            }
+
+            if arm.guard.is_none() {
+                if let Some(domain) = subject_domain {
+                    self.check_match_literal_domains(&arm.pattern, domain);
+                }
             }
 
             let mut keys = Vec::new();
@@ -788,6 +2341,29 @@ impl Validator {
         in_trailing_closure: bool,
     ) {
         for statement in statements {
+            let declaration = match &statement.kind {
+                StatementKind::Export(export) => match &export.kind {
+                    ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => inner,
+                    _ => continue,
+                },
+                _ => statement,
+            };
+            if matches!(
+                declaration.kind,
+                StatementKind::Function(_)
+                    | StatementKind::Class(_)
+                    | StatementKind::Enum(_)
+                    | StatementKind::Namespace(_)
+                    | StatementKind::Variable(_)
+            ) {
+                if let Some(scope) = self.match_subject_scopes.last_mut() {
+                    for name in declaration_export_names(declaration) {
+                        scope.entry(name).or_insert(None);
+                    }
+                }
+            }
+        }
+        for statement in statements {
             self.statement(statement, context, in_trailing_closure);
         }
     }
@@ -848,15 +2424,21 @@ impl Validator {
                 self.type_node(&type_alias.type_node);
             }
             StatementKind::Namespace(namespace) => {
+                self.push_match_subject_scope();
                 self.statements(&namespace.body, context, in_trailing_closure);
+                self.pop_match_subject_scope();
             }
             StatementKind::Annotation(annotation) => {
                 if let Some(constructor) = &annotation.constructor {
+                    self.push_match_subject_scope();
                     self.parameters(&constructor.parameters, context, in_trailing_closure);
                     self.statements(&constructor.body.statements, YieldContext::default(), false);
+                    self.pop_match_subject_scope();
                 }
             }
             StatementKind::Macro(macro_declaration) => {
+                let outer_in_macro = std::mem::replace(&mut self.in_macro, true);
+                self.push_match_subject_scope();
                 self.type_parameters(&macro_declaration.type_parameters);
                 self.parameters(&macro_declaration.parameters, context, in_trailing_closure);
                 if let Some(return_type) = &macro_declaration.return_type {
@@ -867,6 +2449,8 @@ impl Validator {
                     YieldContext::default(),
                     false,
                 );
+                self.pop_match_subject_scope();
+                self.in_macro = outer_in_macro;
             }
             StatementKind::DeclareGlobal(declare_global) => {
                 self.statements(&declare_global.body, context, in_trailing_closure);
@@ -895,6 +2479,7 @@ impl Validator {
                 self.expression(&do_while_statement.condition, context, in_trailing_closure);
             }
             StatementKind::For(for_statement) => {
+                self.push_match_subject_scope();
                 if let Some(initializer) = &for_statement.initializer {
                     match initializer {
                         ForInitializer::Variable(variable) => {
@@ -912,11 +2497,14 @@ impl Validator {
                     self.expression(update, context, in_trailing_closure);
                 }
                 self.statement(&for_statement.body, context, in_trailing_closure);
+                self.pop_match_subject_scope();
             }
             StatementKind::ForIn(for_in_statement) => {
+                self.push_match_subject_scope();
                 self.for_each_binding(&for_in_statement.binding, context, in_trailing_closure);
                 self.expression(&for_in_statement.expression, context, in_trailing_closure);
                 self.statement(&for_in_statement.body, context, in_trailing_closure);
+                self.pop_match_subject_scope();
             }
             StatementKind::ForOf(for_of_statement) => {
                 if for_of_statement.is_await && in_trailing_closure {
@@ -925,14 +2513,17 @@ impl Validator {
                         "`for await` is not allowed in a trailing closure; use an explicit async arrow function",
                     );
                 }
+                self.push_match_subject_scope();
                 self.for_each_binding(&for_of_statement.binding, context, in_trailing_closure);
                 self.expression(&for_of_statement.expression, context, in_trailing_closure);
                 self.statement(&for_of_statement.body, context, in_trailing_closure);
+                self.pop_match_subject_scope();
             }
             StatementKind::Break(_) | StatementKind::Continue(_) => {}
             StatementKind::Try(try_statement) => {
                 self.block(&try_statement.body, context, in_trailing_closure);
                 for (index, clause) in try_statement.catch_clauses.iter().enumerate() {
+                    self.push_match_subject_scope();
                     if clause.parameter.is_none() && index + 1 != try_statement.catch_clauses.len()
                     {
                         self.error(
@@ -950,8 +2541,14 @@ impl Validator {
                         if let Some(guard) = &parameter.guard {
                             self.expression(guard, context, in_trailing_closure);
                         }
+                        let domain = parameter
+                            .type_node
+                            .as_ref()
+                            .and_then(|type_node| self.match_subject_domain_for_type(type_node));
+                        self.declare_match_name(parameter.name.name.clone(), domain);
                     }
                     self.block(&clause.body, context, in_trailing_closure);
+                    self.pop_match_subject_scope();
                 }
                 if let Some(finally_body) = &try_statement.finally_body {
                     self.block(
@@ -977,6 +2574,11 @@ impl Validator {
                         self.type_node(type_node);
                     }
                     self.expression(&declaration.initializer, context, in_trailing_closure);
+                    let domain = declaration
+                        .type_node
+                        .as_ref()
+                        .and_then(|type_node| self.match_subject_domain_for_type(type_node));
+                    self.declare_match_name(declaration.name.name.clone(), domain);
                 }
             }
             StatementKind::Block(block) => {
@@ -1006,6 +2608,7 @@ impl Validator {
             if let Some(initializer) = &declaration.initializer {
                 self.expression(initializer, context, in_trailing_closure);
             }
+            self.declare_match_binding(&declaration.pattern, declaration.type_node.as_ref());
         }
     }
 
@@ -1020,13 +2623,18 @@ impl Validator {
                 self.variable(variable, context, in_trailing_closure);
             }
             ForEachBinding::Expression(expression) => {
+                if !is_valid_assignment_target(expression) {
+                    self.error(expression.span, "invalid assignment target");
+                }
                 self.expression(expression, context, in_trailing_closure);
             }
         }
     }
 
     fn block(&mut self, block: &BlockStatement, context: YieldContext, in_trailing_closure: bool) {
+        self.push_match_subject_scope();
         self.statements(&block.statements, context, in_trailing_closure);
+        self.pop_match_subject_scope();
     }
 
     fn function_declaration(
@@ -1035,6 +2643,7 @@ impl Validator {
         outer_context: YieldContext,
         in_trailing_closure: bool,
     ) {
+        self.push_match_subject_scope();
         self.type_parameters(&function.type_parameters);
         self.parameters(&function.parameters, outer_context, in_trailing_closure);
         if let Some(return_type) = &function.return_type {
@@ -1049,6 +2658,7 @@ impl Validator {
             },
             false,
         );
+        self.pop_match_subject_scope();
     }
 
     fn function_expression(
@@ -1057,6 +2667,7 @@ impl Validator {
         outer_context: YieldContext,
         in_trailing_closure: bool,
     ) {
+        self.push_match_subject_scope();
         self.type_parameters(&function.type_parameters);
         self.parameters(&function.parameters, outer_context, in_trailing_closure);
         if let Some(return_type) = &function.return_type {
@@ -1071,6 +2682,7 @@ impl Validator {
             },
             false,
         );
+        self.pop_match_subject_scope();
     }
 
     fn arrow(
@@ -1079,6 +2691,7 @@ impl Validator {
         outer_context: YieldContext,
         in_trailing_closure: bool,
     ) {
+        self.push_match_subject_scope();
         self.type_parameters(&arrow.type_parameters);
         for parameter in &arrow.parameters {
             for annotation in &parameter.annotations {
@@ -1088,18 +2701,24 @@ impl Validator {
                 );
             }
         }
-        self.parameters(&arrow.parameters, outer_context, in_trailing_closure);
+        let body_in_trailing_closure = in_trailing_closure && !arrow.is_async;
+        self.parameters(&arrow.parameters, outer_context, body_in_trailing_closure);
         if let Some(return_type) = &arrow.return_type {
             self.type_node(return_type);
         }
         match &arrow.body {
             ArrowFunctionBody::Expression(expression) => {
-                self.expression(expression, YieldContext::default(), in_trailing_closure);
+                self.expression(
+                    expression,
+                    YieldContext::default(),
+                    body_in_trailing_closure,
+                );
             }
             ArrowFunctionBody::Block(block) => {
-                self.block(block, YieldContext::default(), in_trailing_closure);
+                self.block(block, YieldContext::default(), body_in_trailing_closure);
             }
         }
+        self.pop_match_subject_scope();
     }
 
     fn class(
@@ -1131,6 +2750,7 @@ impl Validator {
         in_trailing_closure: bool,
     ) {
         self.type_parameters(type_parameters);
+        let mut accessor_access = HashMap::new();
         if let Some(extends) = extends {
             match extends {
                 ClassHeritage::Type(type_node) => self.type_node(type_node),
@@ -1145,6 +2765,23 @@ impl Validator {
 
         for member in members {
             self.reject_transparent_annotations(&member.annotations, member.span);
+            if let ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) =
+                &member.kind
+            {
+                if let Some(name) = member_name_key(&accessor.name) {
+                    let key = (accessor.modifiers.is_static, name);
+                    let access = access_key(accessor.modifiers.access);
+                    let getter = matches!(member.kind, ClassMemberKind::Getter(_));
+                    let previous = accessor_access.entry(key).or_insert((getter, access));
+                    if previous.0 != getter && previous.1 != access {
+                        self.error_with_code(
+                            accessor.name.span(),
+                            "accessor-access-mismatch",
+                            "getter and setter must have the same access modifier",
+                        );
+                    }
+                }
+            }
             let member_modifiers = match &member.kind {
                 ClassMemberKind::Field(field) => Some(&field.modifiers),
                 ClassMemberKind::Method(method) => Some(&method.modifiers),
@@ -1201,6 +2838,7 @@ impl Validator {
                     }
                 }
                 ClassMemberKind::Method(method) => {
+                    self.push_match_subject_scope();
                     self.member_name(&method.name, in_trailing_closure);
                     if method.modifiers.is_readonly {
                         self.error(
@@ -1245,8 +2883,10 @@ impl Validator {
                         },
                         false,
                     );
+                    self.pop_match_subject_scope();
                 }
                 ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+                    self.push_match_subject_scope();
                     self.member_name(&accessor.name, in_trailing_closure);
                     if accessor.is_async {
                         self.error(member.span, "class accessors cannot be async");
@@ -1304,21 +2944,26 @@ impl Validator {
                     if let Some(body) = &accessor.body {
                         self.statements(&body.statements, YieldContext::default(), false);
                     }
+                    self.pop_match_subject_scope();
                 }
                 ClassMemberKind::Constructor(constructor) => {
+                    self.push_match_subject_scope();
                     if constructor.modifiers.is_readonly {
                         self.error(member.span, "a constructor cannot be readonly");
                     }
                     self.type_parameters(&constructor.type_parameters);
                     self.parameters(&constructor.parameters, context, in_trailing_closure);
                     self.statements(&constructor.body.statements, YieldContext::default(), false);
+                    self.pop_match_subject_scope();
                 }
                 ClassMemberKind::IndexSignature(signature) => {
                     self.type_node(&signature.parameter_type);
                     self.type_node(&signature.type_node);
                 }
                 ClassMemberKind::StaticBlock(block) => {
+                    self.push_match_subject_scope();
                     self.statements(&block.body.statements, YieldContext::default(), false);
+                    self.pop_match_subject_scope();
                 }
             }
         }
@@ -1423,6 +3068,13 @@ impl Validator {
                     self.error(
                         member.span,
                         "function signature and constructor signature interfaces cannot be mixed",
+                    );
+                }
+                if matches!(member.kind, InterfaceMemberKind::IndexSignature(_)) {
+                    self.error_with_code(
+                        member.span,
+                        "construct-signature-member",
+                        "constructor signature interfaces may only declare named static-side member contracts",
                     );
                 }
                 if let InterfaceMemberKind::Method(method)
@@ -1551,28 +3203,30 @@ impl Validator {
         block: &TypeComputationBlock,
     ) -> TypeComputationFlow {
         let mut returns = false;
-        let mut saw_return_never = false;
+        let mut saw_terminating_return = false;
+        let mut terminated_with_return_never = false;
         let mut reported_unreachable = false;
 
         for statement in &block.statements {
-            if saw_return_never && !reported_unreachable {
-                self.error_with_code(
-                    statement.span(),
-                    "unreachable-type-computation",
-                    "unreachable statement after `return never` in a type computation block",
-                );
+            if saw_terminating_return && !reported_unreachable {
+                let message = if terminated_with_return_never {
+                    "unreachable statement after `return never` in a type computation block"
+                } else {
+                    "unreachable statement after `return` in a type computation block"
+                };
+                self.error_with_code(statement.span(), "unreachable-type-computation", message);
                 reported_unreachable = true;
             }
 
-            if self.validate_type_computation_statement(statement) == TypeComputationFlow::Returns {
+            let flow = self.validate_type_computation_statement(statement);
+            if flow == TypeComputationFlow::Returns {
                 returns = true;
-            }
-            if matches!(
-                statement,
-                TypeComputationStatement::Return(return_type)
-                    if type_node_is_never(&return_type.type_node)
-            ) {
-                saw_return_never = true;
+                saw_terminating_return = true;
+                terminated_with_return_never = matches!(
+                    statement,
+                    TypeComputationStatement::Return(return_type)
+                        if type_node_is_never(&return_type.type_node)
+                );
             }
         }
 
@@ -1654,6 +3308,12 @@ impl Validator {
             if let Some(default_value) = &parameter.default_value {
                 self.expression(default_value, YieldContext::default(), in_trailing_closure);
             }
+            let type_node = if parameter.optional || parameter.is_rest {
+                None
+            } else {
+                parameter.type_node.as_ref()
+            };
+            self.declare_match_binding(&parameter.pattern, type_node);
         }
     }
 
@@ -1835,6 +3495,23 @@ impl Validator {
                 trailing_closure,
                 optional: _,
             } => {
+                if !self.in_macro
+                    && self
+                        .semantics
+                        .macro_context_binding(callee)
+                        .is_some_and(|binding| {
+                            !self
+                                .match_subject_scopes
+                                .iter()
+                                .any(|scope| scope.contains_key(binding))
+                        })
+                {
+                    self.error_with_code(
+                        expression.span,
+                        "invalid-macro-context",
+                        "`useMacroContext()` is only available during macro expansion",
+                    );
+                }
                 self.expression(callee, context, in_trailing_closure);
                 for type_argument in type_arguments {
                     self.type_node(type_argument);
@@ -1965,8 +3642,10 @@ impl Validator {
                 self.type_node(type_node);
             }
             ExpressionKind::Match(match_expression) => {
+                let subject_domain =
+                    self.match_subject_domain_for_expression(&match_expression.subject);
                 self.expression(&match_expression.subject, context, in_trailing_closure);
-                self.check_match_reachability(match_expression);
+                self.check_match_reachability(match_expression, subject_domain.as_ref());
                 for arm in &match_expression.arms {
                     self.pattern(&arm.pattern);
                     let arm_context = YieldContext {
@@ -1974,6 +3653,12 @@ impl Validator {
                         match_target: true,
                         generator_finally: context.generator_finally,
                     };
+                    self.push_match_subject_scope();
+                    let mut bindings = Vec::new();
+                    pattern_bindings(&arm.pattern, &mut bindings);
+                    for binding in bindings {
+                        self.declare_match_name(binding.name.clone(), None);
+                    }
                     if let Some(guard) = &arm.guard {
                         self.expression(guard, arm_context, in_trailing_closure);
                     }
@@ -1985,6 +3670,7 @@ impl Validator {
                             self.block(block, arm_context, in_trailing_closure);
                         }
                     }
+                    self.pop_match_subject_scope();
                 }
             }
             ExpressionKind::Template(template) => {
@@ -2295,12 +3981,7 @@ impl Validator {
     }
 
     fn annotations_contain_transparent(&self, annotations: &[Annotation]) -> bool {
-        if !crate::annotations::checks_builtin("Transparent", &self.shadowed_builtins) {
-            return false;
-        }
-        annotations.iter().any(|annotation| {
-            annotation.name.segments.len() == 1 && annotation.name.segments[0].name == "Transparent"
-        })
+        has_transparent_annotation(annotations, &self.semantics)
     }
 
     fn transparent_annotation_span(&self, statement: &Statement) -> Option<Span> {

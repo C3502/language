@@ -55,6 +55,7 @@ import { Promise } from "std/async"
 
 async function run(): Promise<Number, Error> {
   try {
+    await Promise.reject(new Error("boom"))
     return await Promise.resolve(1)
   } catch (error: Error) {
     return await Promise.resolve(2)

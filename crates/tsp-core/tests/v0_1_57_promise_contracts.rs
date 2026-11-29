@@ -1,0 +1,118 @@
+use tsp::{check, CheckPhase};
+
+fn assert_ok(source: &str) {
+    let diagnostics = check(source).diagnostics;
+    assert!(
+        diagnostics.is_empty(),
+        "expected source to resolve:\n{source}\ndiagnostics: {}",
+        diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.diagnostic.to_string())
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+}
+
+fn assert_code(source: &str, expected: &str) {
+    let diagnostics = check(source).diagnostics;
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.phase == CheckPhase::Resolve
+                && diagnostic.diagnostic.code.as_deref() == Some(expected)
+        }),
+        "expected diagnostic code `{expected}` for:\n{source}\ngot {diagnostics:?}"
+    );
+}
+
+const PRELUDE: &str = r#"
+import { Error } from "std"
+import { Promise } from "std/async"
+
+class NetworkError extends Error {}
+class ProtocolError extends Error {}
+
+function request(): Promise<Number, NetworkError> {
+  return Promise.reject(new NetworkError())
+}
+"#;
+
+fn source(body: &str) -> String {
+    format!("{PRELUDE}\n{body}")
+}
+
+#[test]
+fn catch_success_value_comes_from_the_recovery_callback() {
+    assert_ok(&source(
+        r#"
+const recovered: Promise<String, never> = request().catch(() => "fallback")
+"#,
+    ));
+
+    assert_code(
+        &source(
+            r#"
+const recovered: Promise<Number, never> = request().catch(() => "fallback")
+"#,
+        ),
+        "initializer-type-mismatch",
+    );
+
+    assert_ok(&source(
+        r#"
+const recovered: Promise<String, ProtocolError> = request().catch(() => {
+  return Promise.reject(new ProtocolError())
+})
+"#,
+    ));
+}
+
+#[test]
+fn validates_promise_static_argument_shapes() {
+    assert_ok(&source(
+        r#"
+const resolved: Promise<void, never> = Promise.resolve()
+const nested: Promise<Number, never> = Promise.resolve(1)
+"#,
+    ));
+
+    assert_code(
+        &source(
+            r#"
+const invalid = Promise.all(1)
+"#,
+        ),
+        "argument-type",
+    );
+    assert_code(
+        &source(
+            r#"
+const invalid = Promise.race("not an array")
+"#,
+        ),
+        "argument-type",
+    );
+    assert_code(
+        &source(
+            r#"
+const invalid = Promise.all()
+"#,
+        ),
+        "argument-count",
+    );
+    assert_code(
+        &source(
+            r#"
+const invalid = Promise.reject()
+"#,
+        ),
+        "argument-count",
+    );
+    assert_code(
+        &source(
+            r#"
+const invalid = Promise.resolve(1, 2)
+"#,
+        ),
+        "argument-count",
+    );
+}

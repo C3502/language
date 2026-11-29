@@ -208,15 +208,16 @@ class Keep {}
 #[test]
 fn macro_context_report_produces_a_stable_diagnostic() {
     let source = r#"
-import { ClassDeclaration, useMacroContext } from "std/ast"
+import type { ClassDeclaration, Diagnostic } from "std/ast"
+import { useMacroContext } from "std/ast"
 
-macro Warn(target: ClassDeclaration): ClassDeclaration {
+macro Warn(target: ClassDeclaration, diagnostic: Diagnostic): ClassDeclaration {
   const context = useMacroContext()
-  context.report("generated class is experimental")
+  context.report(diagnostic)
   return target
 }
 
-@Warn
+@Warn(@Diagnostic("generated class is experimental"))
 class C {}
 "#;
 

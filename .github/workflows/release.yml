@@ -1,6 +1,7 @@
 name: Release
 
-# Prerequisite: CI.yml must have completed successfully for the tagged commit.
+# Prerequisite: CI.yml must have completed successfully for a push to main at
+# the tagged commit, and that commit must still be reachable from main.
 # This workflow reuses its tsp-cli-*, bindings-*, vsix-*, and tsp-native-loader
 # artifacts instead of rebuilding the matrices. Pass ci_run_id to select a run.
 
@@ -20,7 +21,7 @@ on:
         required: false
         type: string
       ci_run_id:
-        description: Successful CI workflow run ID to reuse (defaults to the tagged commit)
+        description: Successful push-to-main CI run ID to reuse (defaults to the tagged commit)
         required: false
         type: string
 
@@ -62,6 +63,22 @@ jobs:
       - name: Resolve checked-out commit
         id: sha
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Verify release commit is on main
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          TARGET_SHA: ${{ steps.sha.outputs.sha }}
+        run: |
+          set -euo pipefail
+
+          comparison="$(gh api "repos/$REPOSITORY/compare/$TARGET_SHA...main" \
+            --jq '[.status, .ahead_by, .behind_by] | @tsv')"
+          IFS=$'\t' read -r status ahead_by behind_by <<< "$comparison"
+          if [ "$status" != "ahead" ] && [ "$status" != "identical" ]; then
+            echo "::error::Release commit $TARGET_SHA is not reachable from main (status=$status, ahead_by=$ahead_by, behind_by=$behind_by)."
+            exit 1
+          fi
 
       - name: Validate release contract
         run: |
@@ -131,7 +148,7 @@ jobs:
                   + '\n  '.join(errors)
               )
 
-          prerelease = 'true' if '-' in version else 'false'
+          prerelease = 'true' if '-' in version.split('+', 1)[0] else 'false'
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write(f'tag={tag}\n')
               output.write(f'version={version}\n')
@@ -167,19 +184,24 @@ jobs:
           if [ -n "$REQUESTED_RUN_ID" ]; then
             while true; do
               run="$(gh api "repos/$REPOSITORY/actions/runs/$REQUESTED_RUN_ID" \
-                --jq '[.head_sha, .status, .conclusion, .path] | @tsv' 2>/dev/null || true)"
+                --jq '[.head_sha, .status, .conclusion, .path, .event, .head_branch] | @tsv' \
+                2>/dev/null || true)"
               if [ -z "$run" ]; then
                 echo "::error::CI run $REQUESTED_RUN_ID was not found."
                 exit 1
               fi
 
-              IFS=$'\t' read -r head_sha status conclusion path <<< "$run"
+              IFS=$'\t' read -r head_sha status conclusion path event head_branch <<< "$run"
               if [ "$head_sha" != "$TARGET_SHA" ]; then
                 echo "::error::CI run $REQUESTED_RUN_ID is for $head_sha, not $TARGET_SHA."
                 exit 1
               fi
               if [ "$path" != ".github/workflows/$CI_WORKFLOW" ]; then
                 echo "::error::CI run $REQUESTED_RUN_ID is not from $CI_WORKFLOW."
+                exit 1
+              fi
+              if [ "$event" != "push" ] || [ "$head_branch" != "main" ]; then
+                echo "::error::CI run $REQUESTED_RUN_ID must be a push to main (event=$event, branch=$head_branch)."
                 exit 1
               fi
               if [ "$status" = "completed" ]; then
@@ -200,8 +222,8 @@ jobs:
 
           while true; do
             runs="$(gh api \
-              "repos/$REPOSITORY/actions/workflows/$CI_WORKFLOW/runs?head_sha=$TARGET_SHA&per_page=20" \
-              --jq '.workflow_runs[] | select(.event == "push") | [.id, .status, .conclusion] | @tsv' \
+              "repos/$REPOSITORY/actions/workflows/$CI_WORKFLOW/runs?head_sha=$TARGET_SHA&branch=main&per_page=20" \
+              --jq '.workflow_runs[] | select(.event == "push" and .head_branch == "main") | [.id, .status, .conclusion] | @tsv' \
               2>/dev/null || true)"
 
             successful="$(printf '%s\n' "$runs" | awk -F '\t' '$2 == "completed" && $3 == "success" { print $1; exit }')"
@@ -263,7 +285,7 @@ jobs:
           import pathlib
           import sys
 
-          expected_counts = {'cli': 19, 'napi': 25, 'vsix': 9}
+          expected_counts = {'cli': 25, 'napi': 25, 'vsix': 9}
           prefixes = {'cli': 'tsp-cli-', 'napi': 'bindings-', 'vsix': 'vsix-'}
           manifest = json.loads(
               pathlib.Path(os.environ['ARTIFACT_MANIFEST']).read_text()
@@ -320,6 +342,8 @@ jobs:
                       filename = 'tsp-universal-apple-darwin'
                   elif 'windows' in target:
                       filename = 'tsp.exe'
+                  elif target.startswith('wasm32-wasi'):
+                      filename = 'tsp.wasm'
                   else:
                       filename = 'tsp'
                   require_nonempty(root / artifact / filename, artifact)
@@ -355,7 +379,7 @@ jobs:
               sys.exit('\n'.join(errors))
 
           print(
-              'Validated 19 CLI, 25 NAPI, and 9 VSIX artifacts '
+              'Validated 25 CLI, 25 NAPI, and 9 VSIX artifacts '
               'plus tsp-native-loader.'
           )
           PY
@@ -396,6 +420,8 @@ jobs:
                   filename = 'tsp-universal-apple-darwin'
               elif 'windows' in target:
                   filename = 'tsp.exe'
+              elif target.startswith('wasm32-wasi'):
+                  filename = 'tsp.wasm'
               else:
                   filename = 'tsp'
               return target, root / artifact / filename
@@ -423,9 +449,11 @@ jobs:
                           errors.append(f'{destination}: corrupt zip payload')
               else:
                   destination = release / f'{artifact}.tar.gz'
-                  info = tarfile.TarInfo('tsp')
+                  is_wasi = target.startswith('wasm32-wasi')
+                  filename = 'tsp.wasm' if is_wasi else 'tsp'
+                  info = tarfile.TarInfo(filename)
                   info.size = len(data)
-                  info.mode = 0o755
+                  info.mode = 0o644 if is_wasi else 0o755
                   info.mtime = 0
                   info.uid = info.gid = 0
                   info.uname = info.gname = ''
@@ -433,9 +461,11 @@ jobs:
                       archive.addfile(info, io.BytesIO(data))
                   with tarfile.open(destination, 'r:gz') as archive:
                       members = archive.getmembers()
-                      if [member.name for member in members] != ['tsp']:
+                      if [member.name for member in members] != [filename]:
                           errors.append(f'{destination}: unexpected tar contents')
-                      elif not members[0].isfile() or (members[0].mode & 0o111) == 0:
+                      elif not members[0].isfile():
+                          errors.append(f'{destination}: expected a regular file')
+                      elif not is_wasi and (members[0].mode & 0o111) == 0:
                           errors.append(f'{destination}: executable mode was not preserved')
                       else:
                           extracted = archive.extractfile(members[0])
@@ -628,14 +658,20 @@ jobs:
 
       - name: Create release checksums
         run: |
+          set -euo pipefail
           cd release
           checksums="$(mktemp)"
-          find . -maxdepth 1 -type f ! -name SHA256SUMS -print0 \
+          find . -maxdepth 1 -type f ! -name SHA256SUMS -printf '%f\0' \
             | sort -z \
             | xargs -0 sha256sum > "$checksums"
           mv "$checksums" SHA256SUMS
           sha256sum -c SHA256SUMS
           echo "Staged $(find . -maxdepth 1 -type f | wc -l) release files."
+
+      - name: Validate release checksum manifest
+        run: >-
+          python3 packages/vscode/scripts/verify-release-artifacts.py
+          checksums --root release
 
       - name: Upload release assets
         uses: actions/upload-artifact@v7
@@ -855,7 +891,8 @@ jobs:
               errors.append('missing downloaded SHA256SUMS')
 
           for artifact in manifest['cli']:
-              is_windows = 'windows' in artifact
+              target = artifact[len('tsp-cli-'):]
+              is_windows = 'windows' in target
               suffix = '.zip' if is_windows else '.tar.gz'
               archive_path = release / f'{artifact}{suffix}'
               if not archive_path.is_file():
@@ -869,16 +906,20 @@ jobs:
                       elif archive.testzip() is not None:
                           errors.append(f'{archive_path}: corrupt zip payload')
               else:
+                  is_wasi = target.startswith('wasm32-wasi')
+                  filename = 'tsp.wasm' if is_wasi else 'tsp'
                   with tarfile.open(archive_path, 'r:gz') as archive:
                       members = archive.getmembers()
-                      if [member.name for member in members] != ['tsp']:
+                      if [member.name for member in members] != [filename]:
                           errors.append(f'{archive_path}: unexpected tar contents')
-                      elif not members[0].isfile() or (members[0].mode & 0o111) == 0:
+                      elif not members[0].isfile():
+                          errors.append(f'{archive_path}: expected a regular file')
+                      elif not is_wasi and (members[0].mode & 0o111) == 0:
                           errors.append(f'{archive_path}: executable mode was not preserved')
                       else:
                           extracted = archive.extractfile(members[0])
                           if extracted is None or not extracted.read():
-                              errors.append(f'{archive_path}: empty tsp payload')
+                              errors.append(f'{archive_path}: empty {filename} payload')
 
           for artifact in manifest['napi']:
               archive_path = release / f'{artifact}.tar.gz'

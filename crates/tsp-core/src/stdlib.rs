@@ -423,6 +423,12 @@ const ANNOTATION_TARGET_MEMBERS: &[StdEnumMember] = &[
     StdEnumMember::number("FunctionParameterDeclaration", 14),
 ];
 
+const RETENTION_POLICY_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::string("Source", "source"),
+    StdEnumMember::string("Binary", "binary"),
+    StdEnumMember::string("Runtime", "runtime"),
+];
+
 const ARRAY_MEMBERS: &[StdMember] = &[
     StdMember::method(
         "at",
@@ -550,8 +556,8 @@ const ABORT_SIGNAL_CONTRACT: StdTypeContract = StdTypeContract {
 const PROMISE_MEMBERS: &[StdMember] = &[
     StdMember::static_method(
         "resolve",
-        "resolve<T, E extends Error = never>(value: Awaitable<T, E>): Promise<T, E>",
-        &["value: Awaitable<T, E>"],
+        "resolve<T = void, E extends Error = never>(value?: Awaitable<T, E>): Promise<T, E>",
+        &["value?: Awaitable<T, E>"],
         "Promise<T, E>",
     ),
     StdMember::static_method(
@@ -586,24 +592,24 @@ const PROMISE_MEMBERS: &[StdMember] = &[
     ),
     StdMember::method(
         "then",
-        "then<U = T>(onFulfilled?: (value: T) => Awaitable<U, E>, onRejected?: (reason: E) => Awaitable<U, E>): Promise<U, E>",
+        "then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, Union<E, F>>",
         &[
-            "onFulfilled?: (value: T) => Awaitable<U, E>",
-            "onRejected?: (reason: E) => Awaitable<U, E>",
+            "onFulfilled?: (value: T) => Awaitable<U, F>",
+            "onRejected?: (reason: E) => Awaitable<U, F>",
         ],
-        "Promise<U, E>",
+        "Promise<U, Union<E, F>>",
     ),
     StdMember::method(
         "catch",
-        "catch<U = T>(onRejected: (reason: E) => Awaitable<U, E>): Promise<U, E>",
-        &["onRejected: (reason: E) => Awaitable<U, E>"],
-        "Promise<U, E>",
+        "catch<U = T, F extends Error = never>(onRejected: (reason: E) => Awaitable<U, F>): Promise<U, F>",
+        &["onRejected: (reason: E) => Awaitable<U, F>"],
+        "Promise<U, F>",
     ),
     StdMember::method(
         "finally",
-        "finally(onFinally?: () => Awaitable<void, E>): Promise<T, E>",
-        &["onFinally?: () => Awaitable<void, E>"],
-        "Promise<T, E>",
+        "finally<F extends Error = never>(onFinally?: () => Awaitable<void, F>): Promise<T, Union<E, F>>",
+        &["onFinally?: () => Awaitable<void, F>"],
+        "Promise<T, Union<E, F>>",
     ),
 ];
 
@@ -1050,6 +1056,7 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_only_with_arity("Equatable", 0, 1),
     StdExport::type_only_with_arity("Comparable", 0, 1),
     StdExport::enumeration("AnnotationTarget", 0, 0, ANNOTATION_TARGET_MEMBERS),
+    StdExport::enumeration("RetentionPolicy", 0, 0, RETENTION_POLICY_MEMBERS),
     StdExport::enumeration("EvaluationTarget", 0, 0, EVALUATION_TARGET_MEMBERS),
     StdExport::enumeration("PlatformTarget", 0, 0, PLATFORM_TARGET_MEMBERS),
     StdExport::enumeration("ArchitectureTarget", 0, 0, ARCHITECTURE_TARGET_MEMBERS),

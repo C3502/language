@@ -9,10 +9,12 @@ import {
 } from '../src/analysis'
 import {
   STD_MEMBER_CONTRACTS,
+  stdAstTypeContract,
   stdContractMember,
   stdContractMemberHoverMarkdown,
   stdEnumMembers,
   stdExport,
+  stdExportSemanticTokenType,
   stdTypeContract,
 } from '../src/stdlib'
 
@@ -136,6 +138,33 @@ describe('standard library member contracts', () => {
       .toBe(true)
   })
 
+  it('models MacroContext and standard-library token identities', () => {
+    expect(stdAstTypeContract('MacroContext')).toMatchObject({
+      specifier: 'std/ast',
+      name: 'MacroContext',
+    })
+    expect(stdContractMember(contract('MacroContext'), 'getTypeChecker', false)?.member.signature)
+      .toBe('getTypeChecker(): TypeChecker')
+    expect(stdContractMember(contract('MacroContext'), 'getSourceFile', false)?.member.signature)
+      .toBe('getSourceFile(): SourceFile')
+    expect(stdContractMember(contract('MacroContext'), 'report', false)?.member.signature)
+      .toBe('report(diagnostic: Diagnostic): void')
+
+    expect(stdExportSemanticTokenType('std/async', 'Promise')).toBe('class')
+    expect(stdExportSemanticTokenType('std/collections', 'Array')).toBe('class')
+    expect(stdExportSemanticTokenType('std/ast', 'Platform')).toBe('macro')
+    expect(stdExportSemanticTokenType('std/ast', 'MacroContext')).toBe(
+      'interface',
+    )
+    expect(stdExportSemanticTokenType('std', 'AnnotationTarget')).toBe('enum')
+    expect(stdExportSemanticTokenType('std', 'RetentionPolicy')).toBe('enum')
+    expect(stdEnumMembers('std', 'RetentionPolicy')).toEqual([
+      { name: 'Source', kind: 'constant', value: 'source' },
+      { name: 'Binary', kind: 'constant', value: 'binary' },
+      { name: 'Runtime', kind: 'constant', value: 'runtime' },
+    ])
+  })
+
   it('models Promise errors and settled results without removed syntax', () => {
     const promise = contract('Promise')
     expect(promise.specifier).toBe('std/async')
@@ -151,6 +180,12 @@ describe('standard library member contracts', () => {
     for (const name of ['then', 'catch', 'finally']) {
       expect(stdContractMember(promise, name, false)?.member.name).toBe(name)
     }
+    expect(stdContractMember(promise, 'then', false)?.member.returnType)
+      .toBe('Promise<U, Union<E, F>>')
+    expect(stdContractMember(promise, 'catch', false)?.member.returnType)
+      .toBe('Promise<U, F>')
+    expect(stdContractMember(promise, 'finally', false)?.member.returnType)
+      .toBe('Promise<T, Union<E, F>>')
 
     const settled = stdExport('std/async', 'PromiseSettledResult')
     expect(settled).toMatchObject({
@@ -418,7 +453,7 @@ describe('standard library member contracts', () => {
       [
         'pending.then',
         'Promise',
-        'then<U = T>(onFulfilled?: (value: T) => Awaitable<U, E>, onRejected?: (reason: E) => Awaitable<U, E>): Promise<U, E>',
+        'then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, Union<E, F>>',
       ],
       ['weak.deref', 'WeakRef', 'deref(): Optional<T>'],
       ['signal.aborted', 'AbortSignal', 'readonly aborted: Boolean'],

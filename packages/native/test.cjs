@@ -45,6 +45,8 @@ assert.deepEqual(tsp.semanticTokenTypes(), [
   'enumMember',
   'decorator',
   'keyword',
+  'annotation',
+  'macro',
 ])
 
 const projectDiagnostics = tsp.checkProject(

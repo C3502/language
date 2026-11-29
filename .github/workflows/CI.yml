@@ -91,10 +91,35 @@ jobs:
           path: packages/native/binding.cjs
           if-no-files-found: error
 
+  msrv:
+    name: Rust 1.95 MSRV
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@1.95.0
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-msrv-1.95.0-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-msrv-1.95.0-cargo-
+
+      - name: Check workspace on MSRV
+        run: cargo check --locked --workspace --all-targets
+
   build-cli:
     name: CLI ${{ matrix.target }}
     runs-on: ${{ matrix.host }}
     timeout-minutes: 20
+    env:
+      CLI_BINARY_SUFFIX: ${{ contains(matrix.target, '-windows-') && '.exe' || startsWith(matrix.target, 'wasm32-wasi') && '.wasm' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -183,6 +208,26 @@ jobs:
             test: false
             test_skip_reason: x64 Ubuntu runner cannot execute ARMv7 musl binaries.
           - host: ubuntu-latest
+            target: aarch64-linux-android
+            android_triple: aarch64-linux-android
+            test: false
+            test_skip_reason: Android CLI execution requires an Android device or emulator.
+          - host: ubuntu-latest
+            target: armv7-linux-androideabi
+            android_triple: armv7a-linux-androideabi
+            test: false
+            test_skip_reason: Android CLI execution requires an Android device or emulator.
+          - host: ubuntu-24.04
+            target: aarch64-unknown-linux-ohos
+            ohos: true
+            test: false
+            test_skip_reason: OpenHarmony CLI execution requires an OpenHarmony device or emulator.
+          - host: ubuntu-24.04
+            target: x86_64-unknown-linux-ohos
+            ohos: true
+            test: false
+            test_skip_reason: OpenHarmony CLI execution requires an OpenHarmony device or emulator.
+          - host: ubuntu-latest
             target: x86_64-unknown-freebsd
             zig: true
             test: false
@@ -192,6 +237,14 @@ jobs:
             zig: true
             test: false
             test_skip_reason: Ubuntu runner cannot execute FreeBSD binaries.
+          - host: ubuntu-latest
+            target: wasm32-wasip1-threads
+            test: false
+            test_skip_reason: Threaded WASI CLI execution requires a WASI runtime with threads support.
+          - host: ubuntu-latest
+            target: wasm32-wasip1
+            test: false
+            test_skip_reason: WASI CLI execution requires a WASI Preview 1 runtime.
     steps:
       - uses: actions/checkout@v7
 
@@ -245,6 +298,43 @@ jobs:
         run: |
           "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
+      - name: Configure Android CLI linker
+        if: matrix.android_triple
+        shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.target }}
+          ANDROID_TRIPLE: ${{ matrix.android_triple }}
+        run: |
+          set -euo pipefail
+          ndk_root="${ANDROID_NDK_LATEST_HOME:-}"
+          if [ -z "$ndk_root" ]; then
+            ndk_root="$(
+              find "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/ndk" \
+                -mindepth 1 -maxdepth 1 -type d -print \
+                | sort -V | tail -1
+            )"
+          fi
+          linker="$ndk_root/toolchains/llvm/prebuilt/linux-x86_64/bin/${ANDROID_TRIPLE}24-clang"
+          test -x "$linker"
+          target_key="${CLI_TARGET^^}"
+          echo "CARGO_TARGET_${target_key//-/_}_LINKER=$linker" >> "$GITHUB_ENV"
+
+      - name: Setup OpenHarmony SDK
+        if: matrix.ohos
+        uses: openharmony-rs/setup-ohos-sdk@v1.0
+
+      - name: Configure OpenHarmony CLI linker
+        if: matrix.ohos
+        shell: bash
+        env:
+          CLI_TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          linker="$OHOS_SDK_NATIVE/llvm/bin/$CLI_TARGET-clang"
+          test -x "$linker"
+          target_key="${CLI_TARGET^^}"
+          echo "CARGO_TARGET_${target_key//-/_}_LINKER=$linker" >> "$GITHUB_ENV"
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -264,14 +354,7 @@ jobs:
           CLI_TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
-          binary="target/$CLI_TARGET/release/tsp"
-          expected="tsp"
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            binary="$binary.exe"
-            expected="tsp.exe"
-          fi
-          test -f "$binary"
-          test "$(basename "$binary")" = "$expected"
+          test -f "target/$CLI_TARGET/release/tsp$CLI_BINARY_SUFFIX"
 
       - name: Test CLI
         if: matrix.test
@@ -374,7 +457,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: tsp-cli-${{ matrix.target }}
-          path: target/${{ matrix.target }}/release/tsp${{ runner.os == 'Windows' && '.exe' || '' }}
+          path: target/${{ matrix.target }}/release/tsp${{ env.CLI_BINARY_SUFFIX }}
           if-no-files-found: error
 
   build-cli-universal:

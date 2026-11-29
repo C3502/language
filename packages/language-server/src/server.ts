@@ -10,6 +10,7 @@ import type {
   Word,
 } from 'tsp-native'
 import type {
+  CallHierarchyItem,
   CodeAction,
   CompletionItem,
   CompletionItemKind,
@@ -28,6 +29,7 @@ import type {
   SignatureHelp,
   SymbolInformation,
   SymbolKind,
+  TextDocumentPositionParams,
   WorkspaceEdit,
 } from 'vscode-languageserver/node'
 import type { Completion, ParsedTypeReference } from './analysis'
@@ -39,6 +41,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument'
 import {
   CodeActionKind,
   createConnection,
+  DocumentHighlightKind,
   MarkupKind,
   PositionEncodingKind,
   ProposedFeatures,
@@ -47,6 +50,7 @@ import {
 
 } from 'vscode-languageserver/node'
 import {
+  annotationCompletionContextAt,
   completionReceiver,
   completions,
   declarationForWord,
@@ -63,6 +67,7 @@ import {
   resolveName,
   resolveWord,
   splitTopLevelTypeParts,
+  stdContractMemberReferenceAtWord,
   stdEnumMemberReferenceAtWord,
   stdMemberReferenceAtWord,
   substituteTypeParameters,
@@ -73,9 +78,12 @@ import {
 import { loadBinding } from './binding'
 import { moduleReferencesForAnalysis } from './module-references'
 import {
+  isStdSpecifier,
+  stdContractMemberHoverMarkdown,
   stdEnumMemberHoverMarkdown,
   stdExport,
   stdExportHoverMarkdown,
+  stdExportSemanticTokenType,
   stdModule,
   stdModuleHoverMarkdown,
 } from './stdlib'
@@ -148,11 +156,14 @@ export function startServer(): void {
   const documentAnalyses = new Map<string, AnalyzeResult>()
   const projectDiagnostics = new Map<string, ProjectDiagnostic[]>()
   const externalDocuments = new Map<string, OpenDocument>()
+  const workspaceRoots = new Set<string>()
+  let supportsFolderChanges = false
   let compilationTarget: CompilationTargetOptions = {}
   const symbols = createCrossFileSymbols(
     documents,
     analyses,
     externalDocuments,
+    workspaceRoots,
     analyzeSource,
     binding.signatureHelp,
   )
@@ -163,6 +174,11 @@ export function startServer(): void {
 
   connection.onInitialize(
     (params): InitializeResult => {
+      supportsFolderChanges = params.capabilities.workspace?.workspaceFolders === true
+      const roots = params.workspaceFolders?.map(folder => folder.uri) ?? (params.rootUri ? [params.rootUri] : [])
+      for (const uri of roots) {
+        workspaceRoots.add(uri)
+      }
       const initializedTarget = compilationTargetFrom(
         params.initializationOptions,
       )
@@ -182,6 +198,9 @@ export function startServer(): void {
           hoverProvider: true,
           definitionProvider: true,
           typeDefinitionProvider: true,
+          callHierarchyProvider: true,
+          typeHierarchyProvider: true,
+          implementationProvider: true,
           referencesProvider: true,
           documentHighlightProvider: true,
           foldingRangeProvider: true,
@@ -193,7 +212,7 @@ export function startServer(): void {
             codeActionKinds: [CodeActionKind.QuickFix],
           },
           completionProvider: {
-            triggerCharacters: ['.', '?'],
+            triggerCharacters: ['@', '.', '?'],
           },
           signatureHelpProvider: {
             triggerCharacters: ['(', ','],
@@ -204,13 +223,14 @@ export function startServer(): void {
           },
           documentSymbolProvider: true,
           workspaceSymbolProvider: true,
+          workspace: { workspaceFolders: { supported: true, changeNotifications: true } },
           semanticTokensProvider: {
             legend: {
               tokenTypes: semanticTokenTypes,
               tokenModifiers: [],
             },
             full: true,
-            range: false,
+            range: true,
           },
         },
         serverInfo: {
@@ -220,6 +240,22 @@ export function startServer(): void {
       }
     },
   )
+
+  connection.onInitialized(() => {
+    if (supportsFolderChanges) {
+      connection.workspace.onDidChangeWorkspaceFolders(({ added, removed }) => {
+        for (const folder of removed) {
+          workspaceRoots.delete(folder.uri)
+        }
+        for (const folder of added) {
+          workspaceRoots.add(folder.uri)
+        }
+        symbols.clearWorkspaceFiles()
+        externalDocuments.clear()
+        symbols.clearOccurrenceCache()
+      })
+    }
+  })
 
   connection.onDidChangeConfiguration((params) => {
     const nextTarget = compilationTargetFrom(params.settings)
@@ -264,6 +300,7 @@ export function startServer(): void {
   })
 
   connection.onDidChangeWatchedFiles(() => {
+    symbols.clearWorkspaceFiles()
     externalDocuments.clear()
     symbols.clearOccurrenceCache()
     for (const openDocument of documents.all()) {
@@ -332,6 +369,22 @@ export function startServer(): void {
           },
           range: spanRange(document, word.span),
         }
+      }
+    }
+    const contractMember = word
+      ? stdContractMemberReferenceAtWord(analysis, word)
+      : undefined
+    if (word && contractMember) {
+      return {
+        contents: {
+          kind: MarkupKind.Markdown,
+          value: stdContractMemberHoverMarkdown(
+            contractMember.contract,
+            contractMember.member,
+            contractMember.isStatic,
+          ),
+        },
+        range: spanRange(document, word.span),
       }
     }
 
@@ -558,26 +611,86 @@ export function startServer(): void {
     }
     return references(analysis, target, true).map(span => ({
       range: spanRange(document, span),
-      kind: 1,
+      kind: documentHighlightKind(
+        document,
+        analysis,
+        target,
+        span,
+      ),
     }))
   })
 
-  connection.languages.semanticTokens.on((params): SemanticTokens => {
-    const document = documents.get(params.textDocument.uri)
+  connection.languages.callHierarchy.onPrepare(params => symbols.prepareHierarchy(params, 'call'))
+  connection.languages.callHierarchy.onIncomingCalls(({ item }) =>
+    symbols.relatedCalls(item, 'incoming').map(({ target, fromRanges }) => ({ from: target, fromRanges })),
+  )
+  connection.languages.callHierarchy.onOutgoingCalls(({ item }) =>
+    symbols.relatedCalls(item, 'outgoing').map(({ target, fromRanges }) => ({ to: target, fromRanges })),
+  )
+  connection.languages.typeHierarchy.onPrepare(params => symbols.prepareHierarchy(params, 'type'))
+  connection.onImplementation(params => symbols.implementations(params))
+  connection.languages.typeHierarchy.onSupertypes(({ item }) => symbols.relatedTypes(item, 'super'))
+  connection.languages.typeHierarchy.onSubtypes(({ item }) => symbols.relatedTypes(item, 'sub'))
+  connection.languages.semanticTokens.on(params => documentTokens(params.textDocument.uri))
+  connection.languages.semanticTokens.onRange(params => documentTokens(params.textDocument.uri, params.range))
+
+  function documentTokens(uri: string, range?: Range): SemanticTokens {
+    const document = documents.get(uri)
     if (!document) {
       return { data: [] }
     }
+    const analysis = analyses.get(uri)
+    const bounds = range && {
+      start: document.offsetAt(range.start),
+      end: document.offsetAt(range.end),
+    }
+    const nativeTokens = binding.semanticTokens(
+      document.getText(),
+      compilationTarget.platform,
+      compilationTarget.architecture,
+      compilationTarget.evaluation,
+    )
+    if (!analysis || !isUsableAnalysis(analysis)) {
+      return semanticTokens(
+        document,
+        nativeTokens,
+        semanticTokenTypeIndex,
+        bounds,
+      )
+    }
+    const nativeTypes = new Map(
+      nativeTokens.map(token => [
+        semanticTokenSpanKey(token.span),
+        token.tokenType,
+      ]),
+    )
+    const crossFileTokens = analysis.words.flatMap((word) => {
+      const nativeType = nativeTypes.get(
+        semanticTokenSpanKey(word.span),
+      )
+      if (nativeType !== undefined && nativeType !== 'variable') {
+        return []
+      }
+      const standardType = standardSemanticTokenType(analysis, word)
+      if (standardType) {
+        return [{ span: word.span, tokenType: standardType }]
+      }
+      const tokenType = symbols.crossFileSemanticTokenType(
+        { document, analysis },
+        word,
+      )
+      return tokenType ? [{ span: word.span, tokenType }] : []
+    })
     return semanticTokens(
       document,
-      binding.semanticTokens(
-        document.getText(),
-        compilationTarget.platform,
-        compilationTarget.architecture,
-        compilationTarget.evaluation,
+      mergeSemanticTokens(
+        nativeTokens,
+        crossFileTokens,
       ),
       semanticTokenTypeIndex,
+      bounds,
     )
-  })
+  }
 
   connection.onFoldingRanges((params): LspFoldingRange[] | null => {
     const document = documents.get(params.textDocument.uri)
@@ -612,10 +725,7 @@ export function startServer(): void {
     if (!document || !analysis) {
       return null
     }
-    return moduleReferencesForAnalysis(
-      analysis,
-      document.getText(),
-    ).map((reference) => {
+    return moduleReferencesForAnalysis(analysis).map((reference) => {
       const link: DocumentLink = {
         range: spanRange(document, reference.span),
       }
@@ -642,11 +752,32 @@ export function startServer(): void {
     if (!document || !analysis) {
       return null
     }
-    return stdImportCodeActions(
-      document,
-      analysis,
-      params.context.diagnostics,
-    )
+    return [
+      ...stdImportCodeActions(
+        document,
+        analysis,
+        params.context.diagnostics,
+      ),
+      ...symbols.moduleImportCodeActions(
+        document,
+        analysis,
+        params.context.diagnostics,
+      ),
+      ...usingAwaitCodeActions(
+        document,
+        analysis,
+        params.context.diagnostics,
+      ),
+      ...overrideMemberCodeActions(
+        document,
+        analysis,
+        params.context.diagnostics,
+      ),
+      ...nonExhaustiveMatchCodeActions(
+        document,
+        params.context.diagnostics,
+      ),
+    ]
   })
 
   connection.onCompletion((params) => {
@@ -746,28 +877,137 @@ export function startServer(): void {
       return []
     }
     const seenPositions = new Set<number>()
-    return analysis.declarations
-      .filter(declaration =>
-        start <= declaration.span.end
-        && declaration.span.end <= end
-        && isUnannotatedLetOrConst(text, declaration),
-      )
-      .flatMap((declaration): InlayHint[] => {
-        const typeName = declaration.typeName?.trim()
-        if (!typeName || !seenPositions.add(declaration.span.end)) {
-          return []
-        }
-        return [{
-          position: document.positionAt(declaration.span.end),
-          label: `: ${typeName}`,
-          kind: 1,
-        }]
+    const hints: InlayHint[] = []
+    for (const declaration of analysis.declarations) {
+      if (
+        start > declaration.span.end
+        || declaration.span.end > end
+        || !isUnannotatedLetOrConst(text, declaration)
+      ) {
+        continue
+      }
+      const typeName = declaration.typeName?.trim()
+      if (!typeName || !seenPositions.add(declaration.span.end)) {
+        continue
+      }
+      hints.push({
+        position: document.positionAt(declaration.span.end),
+        label: `: ${typeName}`,
+        kind: 1,
       })
-      .sort((left, right) =>
-        left.position.line - right.position.line
-        || left.position.character - right.position.character,
+    }
+
+    for (const call of callSitesIn(text, analysis)) {
+      if (!call.arguments.length) {
+        continue
+      }
+      const help = callSignatureHelp(
+        document,
+        analysis,
+        text,
+        call,
       )
+      if (!help) {
+        continue
+      }
+      const signature
+        = help.signatures[help.activeSignature]
+          ?? help.signatures[0]
+      if (!signature) {
+        continue
+      }
+      for (const argument of call.arguments) {
+        if (
+          argument.isSpread
+          || argument.span.start < start
+          || argument.span.end > end
+          || argumentHasExplicitName(text, argument.span.start)
+        ) {
+          continue
+        }
+        const name = signatureArgumentName(signature, argument.index)
+        if (!name || !seenPositions.add(argument.span.start)) {
+          continue
+        }
+        hints.push({
+          position: document.positionAt(argument.span.start),
+          label: `${name}:`,
+          kind: 2,
+          paddingRight: true,
+        })
+      }
+    }
+    return hints.sort((left, right) =>
+      left.position.line - right.position.line
+      || left.position.character - right.position.character,
+    )
   })
+
+  function callSignatureHelp(
+    document: TextDocument,
+    analysis: AnalyzeResult,
+    text: string,
+    call: InlayCallSite,
+  ): NativeSignatureHelp | undefined {
+    if (call.open !== undefined && call.close !== undefined) {
+      const offsets = [
+        Math.max(call.open + 1, call.close - 1),
+        ...call.arguments
+          .map(argument => argument.span.start)
+          .reverse(),
+      ]
+      for (const offset of offsets) {
+        const help = symbols.signatureHelp(
+          { document, analysis },
+          text,
+          offset,
+        )
+        if (help?.signatures.length) {
+          return help
+        }
+      }
+    }
+    if (call.trailingClosure) {
+      const trailingHelp = symbols.signatureHelp(
+        { document, analysis },
+        text,
+        call.trailingClosure.start + 1,
+      )
+      if (trailingHelp?.signatures.length) {
+        return trailingHelp
+      }
+      const native = binding.signatureHelp(
+        text,
+        call.trailingClosure.start + 1,
+      ) ?? undefined
+      if (native) {
+        return native
+      }
+      const declaration = analysis.declarations
+        .filter(
+          candidate =>
+            candidate.lexical
+            && candidate.kind === 'function'
+            && candidate.name === call.name
+            && spanContains(candidate.scope, call.trailingClosure!.start),
+        )
+        .sort(
+          (left, right) =>
+            spanLengthOf(left.scope) - spanLengthOf(right.scope),
+        )[0]
+      const signature = declaration
+        ? signatureFromDeclaration(declaration, call.name, false)
+        : undefined
+      return signature
+        ? {
+            signatures: [signature],
+            activeSignature: 0,
+            activeParameter: 0,
+          }
+        : undefined
+    }
+    return undefined
+  }
 
   connection.onPrepareRename((params) => {
     const document = documents.get(params.textDocument.uri)
@@ -850,31 +1090,57 @@ export function startServer(): void {
 
   connection.onWorkspaceSymbol((params): SymbolInformation[] => {
     const query = params.query.toLowerCase()
-    const result: SymbolInformation[] = []
-    for (const [uri, analysis] of analyses) {
-      const document = documents.get(uri)
-      if (!document) {
-        continue
-      }
+    const byIdentity = new Map<string, {
+      information: SymbolInformation
+      direct: boolean
+    }>()
+    for (const snapshot of symbols.workspaceSnapshots()) {
+      const { document, analysis } = snapshot
       for (const { symbol, parent } of flattenOutline(analysis.outline)) {
         if (query && !symbol.name.toLowerCase().includes(query)) {
           continue
         }
+        const definition = symbols.declarationAt(
+          snapshot,
+          symbol.selectionSpan.start,
+        )
+        const definitionDocument = definition?.document ?? document
+        const declaration = definition?.declaration
+        const span = declaration?.span ?? symbol.selectionSpan
         const information: SymbolInformation = {
-          name: symbol.name,
-          kind: symbol.lspKind as SymbolKind,
+          name: declaration?.name ?? symbol.name,
+          kind: (declaration?.lspKind ?? symbol.lspKind) as SymbolKind,
           location: {
-            uri,
-            range: spanRange(document, symbol.span),
+            uri: definitionDocument.uri,
+            range: spanRange(definitionDocument, span),
           },
         }
         if (parent) {
           information.containerName = parent.name
         }
-        result.push(information)
+        const identity = workspaceSymbolIdentity(
+          definitionDocument.uri,
+          span,
+        )
+        const direct = !definition
+          || (
+            definition.document.uri === document.uri
+            && sameSpan(span, symbol.selectionSpan)
+          )
+        const existing = byIdentity.get(identity)
+        if (!existing || (direct && !existing.direct)) {
+          byIdentity.set(identity, { information, direct })
+        }
       }
     }
-    return result
+    return [...byIdentity.values()]
+      .map(({ information }) => information)
+      .sort(
+        (left, right) =>
+          compareLocations(left.location, right.location)
+          || left.name.localeCompare(right.name)
+          || left.kind - right.kind,
+      )
   })
 
   documents.listen(connection)
@@ -1010,10 +1276,7 @@ export function startServer(): void {
       sources.set(currentPath, current)
       const analysis = documentAnalyses.get(current.uri)
         ?? analyzeSource(current.source)
-      for (const reference of moduleReferencesForAnalysis(
-        analysis,
-        current.source,
-      )) {
+      for (const reference of moduleReferencesForAnalysis(analysis)) {
         const candidates = relativeModuleCandidates(
           current.uri,
           reference.source,
@@ -1081,6 +1344,13 @@ export function startServer(): void {
     text: string,
     offset: number,
   ): AnalyzeResult | undefined {
+    const annotationContext = annotationCompletionContextAt(text, offset)
+    if (annotationContext) {
+      const recovered = analyzeSource(text.slice(0, annotationContext.at))
+      if (recovered.declarations.length > 0) {
+        return recovered
+      }
+    }
     const analysis = analyzeSource(text)
     if (analysis.ok || analysis.declarations.length > 0) {
       return analysis
@@ -1198,6 +1468,7 @@ interface OpenDocument {
 
 interface DeclarationTarget {
   kind: 'declaration'
+  snapshot: OpenDocument
   key: string
   uri: string
   name: string
@@ -1292,6 +1563,7 @@ interface CallContext {
   isConstructor: boolean
   argumentsText: string
   activeParameter: number
+  isTrailingClosure?: boolean
 }
 
 interface SignaturePlan {
@@ -1305,11 +1577,13 @@ function createCrossFileSymbols(
   documents: TextDocuments<TextDocument>,
   analyses: Map<string, AnalyzeResult>,
   externalDocuments: Map<string, OpenDocument>,
+  workspaceRoots: ReadonlySet<string>,
   analyzeSource: (text: string) => AnalyzeResult,
   nativeSignatureHelp: (source: string, offset: number) => NativeSignatureHelp | null,
 ) {
   const importInfoCache = new WeakMap<AnalyzeResult, ImportSpecifierInfo[]>()
   const exportInfoCache = new WeakMap<AnalyzeResult, ExportSpecifierInfo[]>()
+  let workspaceFiles: string[] | undefined
   let occurrenceCache = new WeakMap<
     AnalyzeResult,
     Map<string, SemanticOccurrence | undefined>
@@ -1451,6 +1725,26 @@ function createCrossFileSymbols(
     }
   }
 
+  function crossFileSemanticTokenType(
+    snapshot: OpenDocument,
+    word: Word,
+  ): string | undefined {
+    const occurrence = occurrenceForWord(snapshot, word)
+    if (!occurrence) {
+      return undefined
+    }
+    if (occurrence.logical?.kind === 'module') {
+      return occurrence.logical.uri === snapshot.document.uri
+        ? undefined
+        : 'namespace'
+    }
+    const target = declarationForOccurrence(occurrence)
+    if (!target || target.uri === snapshot.document.uri) {
+      return undefined
+    }
+    return semanticTokenTypeForDeclaration(target.declaration)
+  }
+
   function typeDefinitionAt(
     snapshot: OpenDocument,
     offset: number,
@@ -1500,6 +1794,29 @@ function createCrossFileSymbols(
           declaration,
           seen,
         )
+      }
+      if (isTypeDeclaration(declaration)) {
+        return {
+          document: snapshot.document,
+          declaration,
+        }
+      }
+      const [receiverTarget] = resolveReceiverTargetsForDeclaration(
+        snapshot,
+        declaration,
+      )
+      if (receiverTarget) {
+        const target = documentForUri(receiverTarget.uri)
+        const targetDeclaration
+          = target?.analysis.declarations[
+            receiverTarget.declarationIndex
+          ]
+        if (target && targetDeclaration) {
+          return {
+            document: target.document,
+            declaration: targetDeclaration,
+          }
+        }
       }
       const declared = declaredTypeFor(snapshot.analysis, declaration)
       if (!declared) {
@@ -1551,7 +1868,7 @@ function createCrossFileSymbols(
   function namespaceMemberHighlightsAt(
     snapshot: OpenDocument,
     offset: number,
-  ): Array<{ range: Range, kind: 1 }> | undefined {
+  ): Array<{ range: Range, kind: DocumentHighlightKind }> | undefined {
     const word = wordAt(snapshot.analysis, offset)
     const occurrence = word
       ? occurrenceForWord(snapshot, word)
@@ -1570,10 +1887,22 @@ function createCrossFileSymbols(
         range: spanRange(candidate.document, candidate.word.span),
       }))
       .sort(compareLocations)
-    return dedupeLocations(locations).map(({ range }) => ({
-      range,
-      kind: 1,
-    }))
+    return dedupeLocations(locations).map((location) => {
+      const candidate = selected.find(
+        occurrence =>
+          occurrence.uri === location.uri
+          && sameSpan(occurrence.word.span, {
+            start: snapshot.document.offsetAt(location.range.start),
+            end: snapshot.document.offsetAt(location.range.end),
+          }),
+      )
+      return {
+        range: location.range,
+        kind: candidate
+          ? semanticHighlightKind(snapshot.document, candidate)
+          : DocumentHighlightKind.Read,
+      }
+    })
   }
 
   function prepareRenameAt(
@@ -2544,6 +2873,106 @@ function createCrossFileSymbols(
     return [...names.keys()]
   }
 
+  function moduleImportCodeActions(
+    document: TextDocument,
+    analysis: AnalyzeResult,
+    diagnostics: LspDiagnostic[],
+  ): CodeAction[] {
+    const source = document.getText()
+    const actions: CodeAction[] = []
+    for (const diagnostic of diagnostics) {
+      const code = typeof diagnostic.code === 'string'
+        ? diagnostic.code
+        : undefined
+      if (
+        code !== 'module-export-missing'
+        && code !== 'module-export-kind'
+      ) {
+        continue
+      }
+      const start = document.offsetAt(diagnostic.range.start)
+      const end = document.offsetAt(diagnostic.range.end)
+      const declaration = analysis.declarations.find(
+        candidate =>
+          candidate.importSource !== null
+          && candidate.importKind === 'named'
+          && candidate.fullSpan.start <= start
+          && end <= candidate.fullSpan.end,
+      )
+      if (!declaration?.importSource) {
+        continue
+      }
+      const specifier = importSpecifierAt(
+        source,
+        analysis,
+        declaration,
+        start,
+        end,
+      )
+      if (!specifier) {
+        continue
+      }
+      if (code === 'module-export-kind') {
+        const message = typeof diagnostic.message === 'string'
+          ? diagnostic.message
+          : diagnostic.message.value
+        const action = message.includes('as a value')
+          ? typeOnlyImportAction(document, diagnostic, specifier)
+          : message.includes('as a type')
+            ? valueImportAction(
+                document,
+                diagnostic,
+                declaration,
+                source,
+                specifier,
+              )
+            : undefined
+        if (action) {
+          actions.push(action)
+        }
+        continue
+      }
+      const moduleUri = resolveDocumentUri(
+        document.uri,
+        declaration.importSource,
+      )
+      if (!moduleUri) {
+        continue
+      }
+      const imported = source.slice(
+        specifier.importedStart,
+        specifier.importedEnd,
+      )
+      const suggestion = uniqueExportSuggestion(
+        moduleExportNames(moduleUri, new Set()),
+        imported,
+      )
+      if (!suggestion) {
+        continue
+      }
+      actions.push({
+        title: `Replace with \`${suggestion}\``,
+        kind: CodeActionKind.QuickFix,
+        diagnostics: [diagnostic],
+        isPreferred: true,
+        edit: {
+          changes: {
+            [document.uri]: [
+              TextEdit.replace(
+                {
+                  start: document.positionAt(specifier.importedStart),
+                  end: document.positionAt(specifier.importedEnd),
+                },
+                suggestion,
+              ),
+            ],
+          },
+        },
+      })
+    }
+    return actions
+  }
+
   function resolveNamespaceReceiver(
     snapshot: OpenDocument,
     offset: number,
@@ -2861,13 +3290,10 @@ function createCrossFileSymbols(
           }
         }
         else {
-          const targets = declaration.typeName
-            ? resolveTypeTargetsFromName(
-                snapshot,
-                declaration.typeName,
-                declaration.span.start,
-              )
-            : []
+          const targets = resolveReceiverTargetsForDeclaration(
+            snapshot,
+            declaration,
+          )
           current = targetReceiver(targets, 'instance')
         }
       }
@@ -2929,6 +3355,269 @@ function createCrossFileSymbols(
       }
     }
     return current
+  }
+
+  function resolveReceiverTargetsForDeclaration(
+    snapshot: OpenDocument,
+    declaration: Declaration,
+  ): TypeTarget[] {
+    if (declaration.typeName) {
+      return resolveTypeTargetsFromName(
+        snapshot,
+        declaration.typeName,
+        declaration.span.start,
+      )
+    }
+    if (
+      ![
+        'constant',
+        'field',
+        'parameter',
+        'property',
+        'variable',
+      ].includes(declaration.kind)
+    ) {
+      return []
+    }
+    const initializer = initializerExpressionForDeclaration(
+      snapshot,
+      declaration,
+    )
+    if (!initializer) {
+      return []
+    }
+    const callable = callableDeclarationForInitializer(
+      snapshot,
+      initializer.text,
+      declaration.span.start,
+    )
+    if (!callable || callable.declaration.kind !== 'function') {
+      return []
+    }
+    const returnType = signatureFromDeclaration(
+      callable.declaration,
+      callable.declaration.name,
+      false,
+    )?.returnType
+    if (!returnType) {
+      return []
+    }
+    return resolveTypeTargetsFromName(
+      callable.snapshot,
+      returnType,
+      callable.declaration.span.start,
+    )
+  }
+
+  function initializerExpressionForDeclaration(
+    snapshot: OpenDocument,
+    declaration: Declaration,
+  ): { text: string } | undefined {
+    const source = snapshot.document.getText()
+    const limit = Math.min(source.length, declaration.scope.end)
+    let equals = -1
+    let quote: string | undefined
+    let escaped = false
+    for (let cursor = declaration.span.end; cursor < limit; cursor += 1) {
+      const character = source[cursor]!
+      if (quote) {
+        if (escaped) {
+          escaped = false
+        }
+        else if (character === '\\') {
+          escaped = true
+        }
+        else if (character === quote) {
+          quote = undefined
+        }
+        continue
+      }
+      if (character === '"' || character === '\'') {
+        quote = character
+        continue
+      }
+      if (character === ';' || character === '\n' || character === '\r') {
+        break
+      }
+      if (
+        character === '='
+        && source[cursor - 1] !== '='
+        && source[cursor + 1] !== '='
+        && source[cursor + 1] !== '>'
+      ) {
+        equals = cursor
+        break
+      }
+    }
+    if (equals < 0) {
+      return undefined
+    }
+    let start = equals + 1
+    while (start < limit && /\s/u.test(source[start] ?? '')) {
+      start += 1
+    }
+    let end = start
+    let depth = 0
+    quote = undefined
+    escaped = false
+    for (; end < limit; end += 1) {
+      const character = source[end]!
+      if (quote) {
+        if (escaped) {
+          escaped = false
+        }
+        else if (character === '\\') {
+          escaped = true
+        }
+        else if (character === quote) {
+          quote = undefined
+        }
+        continue
+      }
+      if (character === '"' || character === '\'') {
+        quote = character
+      }
+      else if (character === '(' || character === '[' || character === '{') {
+        depth += 1
+      }
+      else if (character === ')' || character === ']' || character === '}') {
+        depth = Math.max(0, depth - 1)
+      }
+      else if (
+        depth === 0
+        && (character === ';' || character === '\n' || character === '\r')
+      ) {
+        break
+      }
+    }
+    const text = source.slice(start, end).trim()
+    return text ? { text } : undefined
+  }
+
+  function callableDeclarationForInitializer(
+    snapshot: OpenDocument,
+    initializer: string,
+    offset: number,
+  ): { snapshot: OpenDocument, declaration: Declaration } | undefined {
+    const expression = initializer.trim()
+    const open = expression.indexOf('(')
+    if (open < 0) {
+      return undefined
+    }
+    const close = matchingCloseParen(expression, open)
+    if (close === undefined || expression.slice(close + 1).trim()) {
+      return undefined
+    }
+    const callee = stripTrailingTypeArguments(
+      expression.slice(0, open).trim(),
+    )
+    const name = callee.split('.').at(-1)
+    return name && isIdentifier(name) && receiverValid(callee)
+      ? resolveCallableDeclaration(snapshot, callee, offset)
+      : undefined
+  }
+
+  function resolveCallableDeclaration(
+    snapshot: OpenDocument,
+    callee: string,
+    offset: number,
+  ): { snapshot: OpenDocument, declaration: Declaration } | undefined {
+    const dot = callee.lastIndexOf('.')
+    if (dot < 0) {
+      const index = resolveName(snapshot.analysis, callee, offset, false)
+      if (index !== undefined) {
+        return followDeclarationImports(snapshot, index)
+      }
+      const relative = resolveNamespaceRelativeDeclaration(
+        snapshot,
+        [callee],
+        offset,
+      )
+      return relative
+        ? followDeclarationImports(relative.snapshot, relative.index)
+        : undefined
+    }
+
+    const namespace = resolveNamespaceReceiver(
+      snapshot,
+      offset,
+      callee.slice(0, dot),
+    )
+    if (!namespace) {
+      return undefined
+    }
+    const targetSnapshot = documentForUri(namespace.uri)
+    if (!targetSnapshot) {
+      return undefined
+    }
+    const name = callee.slice(dot + 1)
+    if (namespace.path) {
+      const member = namespaceMemberInSnapshot(
+        targetSnapshot,
+        namespace.path,
+        name,
+      )
+      const canAccessPrivate
+        = namespace.uri === snapshot.document.uri
+          && isInsideNamespace(targetSnapshot, namespace.path, offset)
+      if (
+        !member
+        || (!member.exported && !canAccessPrivate)
+      ) {
+        return undefined
+      }
+      return followDeclarationImports(
+        targetSnapshot,
+        member.declarationIndex,
+      )
+    }
+    const resolution = lookupExport(namespace.uri, name, new Set())
+    if (
+      !resolution.target
+      || resolution.ambiguous
+      || resolution.target.kind !== 'declaration'
+    ) {
+      return undefined
+    }
+    return followDeclarationImports(
+      targetSnapshot,
+      resolution.target.declarationIndex,
+    )
+  }
+
+  function followDeclarationImports(
+    snapshot: OpenDocument,
+    index: number,
+    seen = new Set<string>(),
+  ): { snapshot: OpenDocument, declaration: Declaration } | undefined {
+    const declaration = snapshot.analysis.declarations[index]
+    if (!declaration) {
+      return undefined
+    }
+    if (!declaration.importSource) {
+      return { snapshot, declaration }
+    }
+    const resolution = resolveImportTarget(snapshot, declaration)
+    if (
+      !resolution.target
+      || resolution.ambiguous
+      || resolution.target.kind !== 'declaration'
+    ) {
+      return undefined
+    }
+    const key = `${resolution.target.uri}:${resolution.target.declarationIndex}`
+    if (seen.has(key)) {
+      return undefined
+    }
+    seen.add(key)
+    const target = documentForUri(resolution.target.uri)
+    return target
+      ? followDeclarationImports(
+          target,
+          resolution.target.declarationIndex,
+          seen,
+        )
+      : undefined
   }
 
   function resolveNamespaceSegment(
@@ -3292,29 +3981,36 @@ function createCrossFileSymbols(
   function baseTypesForDeclaration(
     snapshot: OpenDocument,
     declaration: Declaration,
+    includeImplements = false,
   ): string[] {
     if (declaration.kind !== 'class' && declaration.kind !== 'interface') {
       return []
     }
-    const text = snapshot.document.getText()
-    const nameEnd = declaration.span.end
-    const brace = text.indexOf('{', nameEnd)
-    const end = brace >= 0 && brace <= declaration.fullSpan.end
-      ? brace
-      : declaration.fullSpan.end
-    const header = text.slice(declaration.fullSpan.start, end)
-    const extendsMatch = /\bextends\b([\s\S]*)$/u.exec(header)
-    if (!extendsMatch?.[1]) {
-      return []
+    const source = snapshot.document.getText().slice(declaration.span.end, declaration.fullSpan.end)
+    const clauses: string[] = []
+    let clause: string[] | undefined
+    let depth = 0
+    for (const { text } of codeActionTokens(source)) {
+      if (!depth && (text === 'extends' || text === 'implements' || text === '{')) {
+        if (clause) {
+          clauses.push(clause.join(''))
+        }
+        if (text === '{' || (text === 'implements' && !includeImplements)) {
+          break
+        }
+        clause = []
+      }
+      else {
+        clause?.push(text)
+        if (text === '<' || text === '(' || text === '[') {
+          depth++
+        }
+        else if (text === '>' || text === ')' || text === ']') {
+          depth = Math.max(0, depth - 1)
+        }
+      }
     }
-    let bases = extendsMatch[1]
-    const implementsIndex = /\bimplements\b/u.exec(bases)?.index
-    if (implementsIndex !== undefined) {
-      bases = bases.slice(0, implementsIndex)
-    }
-    return splitTopLevelTypeParts(bases, [',', '&'])
-      .map(base => base.trim())
-      .filter(Boolean)
+    return clauses.flatMap(clause => splitTopLevelTypeParts(clause, [',', '&']))
   }
 
   function resolveTypeDeclarationCross(
@@ -3329,7 +4025,7 @@ function createCrossFileSymbols(
     }
     const index = resolveName(snapshot.analysis, first, offset, false)
     if (index === undefined) {
-      return undefined
+      return resolveNamespaceRelativeDeclaration(snapshot, segments, offset)
     }
     if (segments.length === 1) {
       return { snapshot, index }
@@ -3338,16 +4034,38 @@ function createCrossFileSymbols(
     if (!declaration) {
       return undefined
     }
-    if (
-      declaration.importKind === 'namespace'
-      && declaration.importSource
-    ) {
-      const uri = resolveDocumentUri(
-        snapshot.document.uri,
-        declaration.importSource,
+    if (declaration.importSource) {
+      const resolution = resolveImportTarget(snapshot, declaration)
+      if (!resolution.target || resolution.ambiguous) {
+        return undefined
+      }
+      if (resolution.target.kind === 'module') {
+        return resolveNamespacePathCross(
+          { uri: resolution.target.uri, path: '' },
+          segments.slice(1),
+        )
+      }
+      const targetSnapshot = documentForUri(resolution.target.uri)
+      const targetDeclaration
+        = targetSnapshot?.analysis.declarations[
+          resolution.target.declarationIndex
+        ]
+      if (
+        !targetSnapshot
+        || !targetDeclaration
+        || targetDeclaration.kind !== 'namespace'
+      ) {
+        return undefined
+      }
+      const path = namespacePathForDeclaration(
+        targetSnapshot,
+        resolution.target.declarationIndex,
       )
-      return uri
-        ? resolveNamespacePathCross({ uri, path: '' }, segments.slice(1))
+      return path
+        ? resolveNamespacePathCross(
+            { uri: resolution.target.uri, path },
+            segments.slice(1),
+          )
         : undefined
     }
     if (declaration.kind === 'namespace') {
@@ -3356,8 +4074,51 @@ function createCrossFileSymbols(
         ? resolveNamespacePathCross(
             { uri: snapshot.document.uri, path },
             segments.slice(1),
+            { snapshot, offset },
           )
         : undefined
+    }
+    return undefined
+  }
+
+  function resolveNamespaceRelativeDeclaration(
+    snapshot: OpenDocument,
+    segments: string[],
+    offset: number,
+  ): { snapshot: OpenDocument, index: number } | undefined {
+    const first = segments[0]
+    if (!first) {
+      return undefined
+    }
+    for (const namespace of enclosingNamespacePaths(snapshot, offset)) {
+      const member = namespaceMemberInSnapshot(snapshot, namespace, first)
+      if (!member) {
+        continue
+      }
+      if (segments.length === 1) {
+        return {
+          snapshot,
+          index: member.declarationIndex,
+        }
+      }
+      if (member.declaration.kind !== 'namespace') {
+        continue
+      }
+      const path = namespacePathForDeclaration(
+        snapshot,
+        member.declarationIndex,
+      )
+      if (!path) {
+        continue
+      }
+      const resolved = resolveNamespacePathCross(
+        { uri: snapshot.document.uri, path },
+        segments.slice(1),
+        { snapshot, offset },
+      )
+      if (resolved) {
+        return resolved
+      }
     }
     return undefined
   }
@@ -3365,6 +4126,7 @@ function createCrossFileSymbols(
   function resolveNamespacePathCross(
     namespace: { uri: string, path: string },
     segments: string[],
+    access?: { snapshot: OpenDocument, offset: number },
   ): { snapshot: OpenDocument, index: number } | undefined {
     let current: { uri: string, path?: string } = namespace
     for (const [position, segment] of segments.entries()) {
@@ -3379,7 +4141,13 @@ function createCrossFileSymbols(
           current.path,
           segment,
         )
-        if (!member) {
+        const canAccessPrivate
+          = access?.snapshot.document.uri === snapshot.document.uri
+            && isInsideNamespace(snapshot, current.path, access.offset)
+        if (
+          !member
+          || (!member.exported && !canAccessPrivate)
+        ) {
           return undefined
         }
         if (last) {
@@ -3440,7 +4208,11 @@ function createCrossFileSymbols(
     snapshot: OpenDocument,
     namespace: string,
     name: string,
-  ): { declaration: Declaration, declarationIndex: number } | undefined {
+  ): {
+    declaration: Declaration
+    declarationIndex: number
+    exported: boolean
+  } | undefined {
     const member = snapshot.analysis.namespaceMembers.find(
       candidate =>
         candidate.namespace === namespace
@@ -3452,7 +4224,11 @@ function createCrossFileSymbols(
     const declaration
       = snapshot.analysis.declarations[member.declarationIndex]
     return declaration
-      ? { declaration, declarationIndex: member.declarationIndex }
+      ? {
+          declaration,
+          declarationIndex: member.declarationIndex,
+          exported: member.exported,
+        }
       : undefined
   }
 
@@ -3480,6 +4256,29 @@ function createCrossFileSymbols(
         && spanContains(declaration.fullSpan, offset)
         && namespacePathForDeclaration(snapshot, index) === namespace,
     )
+  }
+
+  function enclosingNamespacePaths(
+    snapshot: OpenDocument,
+    offset: number,
+  ): string[] {
+    const paths = snapshot.analysis.declarations
+      .map((declaration, index) => ({ declaration, index }))
+      .filter(
+        ({ declaration }) =>
+          declaration.kind === 'namespace'
+          && spanContains(declaration.fullSpan, offset),
+      )
+      .sort(
+        (left, right) =>
+          spanLengthOf(left.declaration.fullSpan)
+          - spanLengthOf(right.declaration.fullSpan),
+      )
+      .flatMap(({ index }) => {
+        const path = namespacePathForDeclaration(snapshot, index)
+        return path ? [path] : []
+      })
+    return paths.filter((path, index) => paths.indexOf(path) === index)
   }
 
   function qualifiedDeclarationName(declaration: Declaration): string {
@@ -3570,8 +4369,22 @@ function createCrossFileSymbols(
     source: string,
     offset: number,
   ): NativeSignatureHelp | undefined {
-    const call = callContextAt(source, offset)
+    const trailing = trailingCallContextAt(source, offset)
+    const call = trailing && offset === trailing.open + 1
+      ? trailing
+      : callContextAt(source, offset) ?? trailing
     if (!call) {
+      return undefined
+    }
+    if (
+      call.isTrailingClosure
+      && !call.receiver
+      && isTypeDeclarationAtName(
+        snapshot.analysis,
+        call.name,
+        offset,
+      )
+    ) {
       return undefined
     }
     const plan = signaturePlan(snapshot, call, offset)
@@ -3931,6 +4744,7 @@ function createCrossFileSymbols(
     }
     return {
       kind: 'declaration',
+      snapshot,
       key: `declaration:${snapshot.document.uri}:${declaration.span.start}:${declaration.span.end}`,
       uri: snapshot.document.uri,
       name: declaration.name,
@@ -3948,9 +4762,223 @@ function createCrossFileSymbols(
     }
   }
 
+  function hierarchyItem(target: DeclarationTarget): CallHierarchyItem {
+    const { document } = target.snapshot
+    const { declaration, uri } = target
+    return {
+      name: declaration.name,
+      kind: declaration.lspKind as SymbolKind,
+      detail: declaration.detail,
+      uri,
+      range: spanRange(document, declaration.fullSpan),
+      selectionRange: spanRange(document, declaration.span),
+      data: {
+        uri,
+        declarationIndex: target.declarationIndex,
+        spanStart: declaration.fullSpan.start,
+        spanEnd: declaration.fullSpan.end,
+        name: declaration.name,
+      },
+    }
+  }
+
+  function hierarchyTarget(item: CallHierarchyItem): DeclarationTarget | undefined {
+    const data = asObject(item.data)
+    if (!data || data.uri !== item.uri) {
+      return undefined
+    }
+    const snapshot = documentForUri(item.uri)
+    if (!snapshot) {
+      return undefined
+    }
+    const matches = (declaration?: Declaration) => declaration
+      && declaration.fullSpan.start === data.spanStart
+      && declaration.fullSpan.end === data.spanEnd
+      && declaration.name === data.name
+    const declarations = snapshot.analysis.declarations
+    const index = typeof data.declarationIndex === 'number' && matches(declarations[data.declarationIndex])
+      ? data.declarationIndex
+      : declarations.findIndex(declaration => Boolean(matches(declaration)))
+    return declarationTarget(snapshot, index)
+  }
+
+  function hierarchySymbol(snapshot: OpenDocument, word: Word): DeclarationTarget | undefined {
+    const logical = occurrenceForWord(snapshot, word)?.logical
+    return logical?.kind === 'declaration' ? logical : undefined
+  }
+
+  function callTarget(snapshot: OpenDocument, word: Word, call: InlayCallSite): DeclarationTarget | undefined {
+    let target = hierarchySymbol(snapshot, word)
+    if (!target && (!word.member || word.receiver)) {
+      const callee = word.receiver ? `${word.receiver}.${word.text}` : word.text
+      const resolved = resolveCallableDeclaration(snapshot, callee, word.span.start)
+      if (resolved) {
+        target = declarationTarget(resolved.snapshot, resolved.snapshot.analysis.declarations.indexOf(resolved.declaration))
+      }
+    }
+    if (target?.declaration.kind === 'class' && call.isNew) {
+      const owner = target.declaration
+      const classSnapshot = target.snapshot
+      const index = classSnapshot.analysis.declarations.findIndex(member =>
+        member.kind === 'constructor' && member.containerSpan && sameSpan(member.containerSpan, owner.fullSpan),
+      )
+      return declarationTarget(classSnapshot, index)
+    }
+    return target && hierarchyKind(target.declaration) === 'call' ? target : undefined
+  }
+
+  function hierarchyTargetAt(params: TextDocumentPositionParams, kind: 'call' | 'type'): DeclarationTarget | undefined {
+    const snapshot = documentForUri(params.textDocument.uri)
+    if (!snapshot) {
+      return undefined
+    }
+    const word = wordAt(snapshot.analysis, snapshot.document.offsetAt(params.position))
+    if (!word) {
+      return undefined
+    }
+    if (kind === 'call') {
+      const call = callSitesIn(snapshot.document.getText(), snapshot.analysis).find(call => sameSpan(word.span, call.callee))
+      if (call) {
+        return callTarget(snapshot, word, call)
+      }
+    }
+    const target = hierarchySymbol(snapshot, word)
+    return target && hierarchyKind(target.declaration) === kind ? target : undefined
+  }
+
+  function prepareHierarchy(params: TextDocumentPositionParams, kind: 'call' | 'type'): CallHierarchyItem[] {
+    const target = hierarchyTargetAt(params, kind)
+    return target ? [hierarchyItem(target)] : []
+  }
+
+  function* workspaceSnapshots(): Generator<OpenDocument> {
+    const pending = new Set(documents.all().map(document => document.uri))
+    for (const uri of workspaceFiles ??= [...workspaceSourceUris(workspaceRoots)]) {
+      pending.add(uri)
+    }
+    for (const uri of pending) {
+      const snapshot = documentForUri(uri)
+      if (!snapshot) {
+        continue
+      }
+      yield snapshot
+      for (const reference of moduleReferencesForAnalysis(snapshot.analysis)) {
+        const dependency = resolveDocumentUri(uri, reference.source)
+        if (dependency) {
+          pending.add(dependency)
+        }
+      }
+    }
+  }
+
+  function relatedCalls(item: CallHierarchyItem, direction: 'incoming' | 'outgoing') {
+    const target = hierarchyTarget(item)
+    if (!target || hierarchyKind(target.declaration) !== 'call') {
+      return []
+    }
+    const groups = new Map<string, { target: DeclarationTarget, ranges: Range[] }>()
+    const snapshots = direction === 'incoming' ? workspaceSnapshots() : [target.snapshot]
+    for (const snapshot of snapshots) {
+      const { document, analysis } = snapshot
+      const callers = analysis.declarations
+        .map((declaration, index) => ({ declaration, index }))
+        .filter(({ declaration }) => hierarchyKind(declaration) === 'call')
+        .sort((left, right) => spanLengthOf(left.declaration.fullSpan) - spanLengthOf(right.declaration.fullSpan))
+      for (const call of callSitesIn(document.getText(), analysis)) {
+        const caller = callers.find(({ declaration }) => spanContains(declaration.fullSpan, call.callee.start))
+        if (!caller || (direction === 'outgoing' && caller.index !== target.declarationIndex)) {
+          continue
+        }
+        const word = wordAt(analysis, call.callee.start)
+        const callee = word && sameSpan(word.span, call.callee) && callTarget(snapshot, word, call)
+        if (!callee || (direction === 'incoming' && callee.key !== target.key)) {
+          continue
+        }
+        const related = direction === 'incoming' ? declarationTarget(snapshot, caller.index)! : callee
+        const group = groups.get(related.key) ?? { target: related, ranges: [] }
+        group.ranges.push(spanRange(document, call.span))
+        groups.set(related.key, group)
+      }
+    }
+    return [...groups.values()]
+      .sort((left, right) => compareHierarchyTargets(left.target, right.target))
+      .map(({ target, ranges }) => ({
+        target: hierarchyItem(target),
+        fromRanges: ranges.sort((left, right) => comparePositions(left.start, right.start) || comparePositions(left.end, right.end)),
+      }))
+  }
+
+  function directBases(snapshot: OpenDocument, declaration: Declaration): DeclarationTarget[] {
+    return baseTypesForDeclaration(snapshot, declaration, true)
+      .flatMap((base) => {
+        const reference = parseTypeReference(base)
+        return reference ? resolveBase(reference) : []
+      })
+
+    function resolveBase(reference: ParsedTypeReference): DeclarationTarget[] {
+      if (reference.name === 'Intersection' || reference.name === 'Union') {
+        return reference.arguments.flatMap(resolveBase)
+      }
+      const resolved = resolveTypeDeclarationCross(snapshot, reference.name, declaration.span.start)
+      const type = resolved && typeTargetForIndex(resolved.snapshot.document.uri, resolved.index)
+      if (!type) {
+        return []
+      }
+      const baseSnapshot = documentForUri(type.uri)
+      const target = baseSnapshot && declarationTarget(baseSnapshot, type.declarationIndex)
+      return target && target.declaration !== declaration && hierarchyKind(target.declaration) === 'type' ? [target] : []
+    }
+  }
+
+  function directSubtypes(target: DeclarationTarget): DeclarationTarget[] {
+    const subtypes: DeclarationTarget[] = []
+    for (const snapshot of workspaceSnapshots()) {
+      for (const [index, declaration] of snapshot.analysis.declarations.entries()) {
+        if (declaration === target.declaration || hierarchyKind(declaration) !== 'type') {
+          continue
+        }
+        if (directBases(snapshot, declaration).some(base => base.key === target.key)) {
+          subtypes.push(declarationTarget(snapshot, index)!)
+        }
+      }
+    }
+    return subtypes.sort(compareHierarchyTargets)
+  }
+
+  function implementations(params: TextDocumentPositionParams): Location[] {
+    const type = hierarchyTargetAt(params, 'type')
+    if (!type) {
+      return []
+    }
+    return directSubtypes(type).map(target => ({
+      uri: target.uri,
+      range: spanRange(target.snapshot.document, target.declaration.span),
+    }))
+  }
+
+  function relatedTypes(item: CallHierarchyItem, direction: 'super' | 'sub'): CallHierarchyItem[] {
+    const target = hierarchyTarget(item)
+    if (!target || hierarchyKind(target.declaration) !== 'type') {
+      return []
+    }
+    if (direction === 'sub') {
+      return directSubtypes(target).map(hierarchyItem)
+    }
+    const bases = directBases(target.snapshot, target.declaration)
+    const unique = new Map(bases.map(base => [base.key, base]))
+    return [...unique.values()].sort(compareHierarchyTargets).map(hierarchyItem)
+  }
+
   return {
+    prepareHierarchy,
+    implementations,
+    workspaceSnapshots,
+    clearWorkspaceFiles() { workspaceFiles = undefined },
+    relatedCalls,
+    relatedTypes,
     documentForUri,
     resolveModuleUri: resolveDocumentUri,
+    moduleImportCodeActions,
     referencesAt,
     memberCompletions,
     definitionAt,
@@ -3958,11 +4986,56 @@ function createCrossFileSymbols(
     signatureHelp,
     clearOccurrenceCache,
     namespaceMemberAt,
+    crossFileSemanticTokenType,
     typeDefinitionAt,
     namespaceMemberHighlightsAt,
     prepareRenameAt,
     renameAt,
   }
+}
+
+function* workspaceSourceUris(roots: ReadonlySet<string>): Generator<string> {
+  const directories = new Set<string>()
+  for (const uri of roots) {
+    const directory = fileUriPath(uri)
+    if (directory) {
+      directories.add(directory)
+    }
+  }
+  for (const directory of directories) {
+    let entries: fs.Dirent[]
+    try {
+      entries = fs.readdirSync(directory, { withFileTypes: true })
+    }
+    catch {
+      continue
+    }
+    for (const entry of entries) {
+      const file = path.join(directory, entry.name)
+      if (entry.isDirectory() && !['node_modules', 'target', 'dist', 'server', '.git'].includes(entry.name)) {
+        directories.add(file)
+      }
+      else if (entry.isFile() && entry.name.endsWith('.tsp')) {
+        yield url.pathToFileURL(file).href
+      }
+    }
+  }
+}
+
+function hierarchyKind(declaration: Declaration): 'call' | 'type' | undefined {
+  switch (declaration.kind) {
+    case 'function':
+    case 'method':
+    case 'constructor':
+      return 'call'
+    case 'class':
+    case 'interface':
+      return 'type'
+  }
+}
+
+function compareHierarchyTargets(left: DeclarationTarget, right: DeclarationTarget): number {
+  return compareText(left.uri, right.uri) || left.declarationIndex - right.declarationIndex
 }
 
 function sameSpan(left: SourceSpan, right: SourceSpan): boolean {
@@ -4090,6 +5163,91 @@ function callContextAt(
   }
 }
 
+function trailingCallContextAt(
+  source: string,
+  offset: number,
+): CallContext | undefined {
+  const tokens = codeActionTokens(source)
+  const braces = matchingTokenPairs(tokens, '{', '}')
+  let braceIndex: number | undefined
+  for (const [index, token] of tokens.entries()) {
+    const closeIndex = braces.get(index)
+    const close = closeIndex === undefined
+      ? undefined
+      : tokens[closeIndex]
+    if (
+      token.text !== '{'
+      || token.start >= offset
+      || close === undefined
+      || close.end < offset
+    ) {
+      continue
+    }
+    if (
+      braceIndex === undefined
+      || token.start > tokens[braceIndex]!.start
+    ) {
+      braceIndex = index
+    }
+  }
+  if (braceIndex === undefined) {
+    return undefined
+  }
+  let end = tokens[braceIndex]!.start
+  while (end > 0 && /\s/u.test(source[end - 1]!)) {
+    end -= 1
+  }
+  let start = end
+  while (start > 0) {
+    const character = source[start - 1]!
+    if (
+      /[\p{Alphabetic}\p{Number}_$?.]/u.test(character)
+      || character === '<'
+      || character === '>'
+    ) {
+      start -= 1
+      continue
+    }
+    break
+  }
+  let raw = source.slice(start, end).trim()
+  if (!raw) {
+    return undefined
+  }
+  const isConstructor = /^new\s+/u.test(raw)
+  if (isConstructor) {
+    raw = raw.replace(/^new\s+/u, '')
+  }
+  raw = stripTrailingTypeArguments(raw).replace(/\?\./gu, '.')
+  const dot = raw.lastIndexOf('.')
+  const name = dot >= 0 ? raw.slice(dot + 1) : raw
+  const receiver = dot >= 0 ? raw.slice(0, dot) : undefined
+  if (!isIdentifier(name) || !receiverValid(receiver)) {
+    return undefined
+  }
+  return {
+    open: tokens[braceIndex]!.start,
+    name,
+    receiver: receiver || undefined,
+    isConstructor,
+    argumentsText: '',
+    activeParameter: 0,
+    isTrailingClosure: true,
+  }
+}
+
+function isTypeDeclarationAtName(
+  analysis: AnalyzeResult,
+  name: string,
+  offset: number,
+): boolean {
+  const index = resolveName(analysis, name, offset, false)
+  const declaration = index === undefined
+    ? undefined
+    : analysis.declarations[index]
+  return declaration ? isTypeDeclaration(declaration) : false
+}
+
 function receiverValid(receiver: string | undefined): boolean {
   return receiver === undefined
     || receiver === ''
@@ -4117,6 +5275,318 @@ function stripTrailingTypeArguments(value: string): string {
     }
   }
   return value
+}
+
+interface InlayCallArgument {
+  span: SourceSpan
+  index: number
+  isSpread: boolean
+}
+
+interface InlayCallSite {
+  callee: SourceSpan
+  span: SourceSpan
+  isNew: boolean
+  open?: number
+  close?: number
+  name: string
+  arguments: InlayCallArgument[]
+  trailingClosure?: SourceSpan
+}
+
+const NON_CALL_KEYWORDS = new Set([
+  'annotation',
+  'case',
+  'catch',
+  'class',
+  'constructor',
+  'continue',
+  'declare',
+  'delete',
+  'do',
+  'else',
+  'enum',
+  'export',
+  'finally',
+  'for',
+  'function',
+  'if',
+  'import',
+  'interface',
+  'macro',
+  'match',
+  'namespace',
+  'new',
+  'return',
+  'super',
+  'switch',
+  'throw',
+  'try',
+  'type',
+  'typeof',
+  'void',
+  'while',
+  'with',
+  'yield',
+])
+
+function callSitesIn(
+  source: string,
+  analysis: AnalyzeResult,
+): InlayCallSite[] {
+  const tokens = codeActionTokens(source)
+  const parens = matchingTokenPairs(tokens, '(', ')')
+  const typeArgumentStarts = new Map(
+    [...matchingTokenPairs(tokens, '<', '>')].map(([open, close]) => [close, open]),
+  )
+  const braces = matchingTokenPairs(tokens, '{', '}')
+  const declarationNames = new Set(
+    analysis.declarations
+      .filter(
+        declaration =>
+          declaration.kind === 'function'
+          || declaration.kind === 'method'
+          || declaration.kind === 'constructor'
+          || declaration.kind === 'annotation'
+          || declaration.kind === 'macro',
+      )
+      .map(declaration => tokenSpanKey(declaration.span.start, declaration.span.end)),
+  )
+  const allDeclarationNames = new Set(
+    analysis.declarations.map(
+      declaration =>
+        tokenSpanKey(declaration.span.start, declaration.span.end),
+    ),
+  )
+  const trailingStarts = new Set<number>()
+  const result: InlayCallSite[] = []
+
+  for (const [index, token] of tokens.entries()) {
+    if (token.text !== '(') {
+      continue
+    }
+    const calleeIndex = (typeArgumentStarts.get(index - 1) ?? index) - 1
+    if (!isCallParen(tokens, calleeIndex + 1, declarationNames)) {
+      continue
+    }
+    const closeIndex = parens.get(index)
+    if (closeIndex === undefined) {
+      continue
+    }
+    const arguments_ = callArguments(
+      tokens,
+      index,
+      closeIndex,
+      source,
+    )
+    const trailing = trailingClosureAfter(
+      tokens,
+      closeIndex,
+      braces,
+    )
+    if (trailing) {
+      trailingStarts.add(trailing.start)
+      arguments_.push({
+        span: trailing,
+        index: arguments_.length,
+        isSpread: false,
+      })
+    }
+    const callee = tokens[calleeIndex]!
+    result.push({
+      callee,
+      ...callExtent(calleeIndex, trailing?.end ?? tokens[closeIndex]!.end),
+      open: token.start,
+      close: tokens[closeIndex]!.start,
+      name: callee.text,
+      arguments: arguments_,
+      trailingClosure: trailing,
+    })
+  }
+
+  for (const [index, token] of tokens.entries()) {
+    if (
+      !token.identifier
+      || NON_CALL_KEYWORDS.has(token.text)
+      || tokens[index + 1]?.text !== '{'
+      || trailingStarts.has(token.start)
+      || !braces.has(index + 1)
+      || allDeclarationNames.has(tokenSpanKey(token.start, token.end))
+      || isAnnotationCallee(tokens, index + 1)
+    ) {
+      continue
+    }
+    const closeIndex = braces.get(index + 1)!
+    const trailing = {
+      start: tokens[index + 1]!.start,
+      end: tokens[closeIndex]!.end,
+    }
+    result.push({
+      callee: token,
+      ...callExtent(index, trailing.end),
+      name: token.text,
+      arguments: [{
+        span: trailing,
+        index: 0,
+        isSpread: false,
+      }],
+      trailingClosure: trailing,
+    })
+  }
+
+  return result
+
+  function callExtent(calleeIndex: number, end: number) {
+    let start = calleeIndex
+    while (tokens[start - 1]?.text === '.') {
+      const receiver = start - (tokens[start - 2]?.text === '?' ? 3 : 2)
+      if (!tokens[receiver]?.identifier) {
+        break
+      }
+      start = receiver
+    }
+    const isNew = tokens[start - 1]?.text === 'new'
+    return { isNew, span: { start: tokens[isNew ? start - 1 : start]!.start, end } }
+  }
+}
+
+function isCallParen(
+  tokens: CodeActionToken[],
+  index: number,
+  declarationNames: Set<string>,
+): boolean {
+  const previous = tokens[index - 1]
+  if (
+    !previous?.identifier
+    || NON_CALL_KEYWORDS.has(previous.text)
+    || declarationNames.has(tokenSpanKey(previous.start, previous.end))
+    || isAnnotationCallee(tokens, index)
+  ) {
+    return false
+  }
+  return true
+}
+
+function isAnnotationCallee(
+  tokens: CodeActionToken[],
+  parenIndex: number,
+): boolean {
+  let index = parenIndex - 2
+  while (
+    tokens[index]?.text === '.'
+    && tokens[index - 1]?.identifier
+  ) {
+    index -= 2
+  }
+  return tokens[index]?.text === '@'
+}
+
+function callArguments(
+  tokens: CodeActionToken[],
+  openIndex: number,
+  closeIndex: number,
+  source: string,
+): InlayCallArgument[] {
+  const result: InlayCallArgument[] = []
+  let depth = 0
+  let startIndex = openIndex + 1
+  const flush = (endIndex: number): void => {
+    if (startIndex >= endIndex) {
+      return
+    }
+    const first = tokens[startIndex]
+    const last = tokens[endIndex - 1]
+    if (!first || !last) {
+      return
+    }
+    const span = { start: first.start, end: last.end }
+    result.push({
+      span,
+      index: result.length,
+      isSpread: /^\s*\.\.\./u.test(source.slice(span.start, span.end)),
+    })
+  }
+  for (let index = openIndex + 1; index < closeIndex; index += 1) {
+    const text = tokens[index]!.text
+    if (text === '(' || text === '[' || text === '{') {
+      depth += 1
+    }
+    else if (text === ')' || text === ']' || text === '}') {
+      depth = Math.max(0, depth - 1)
+    }
+    else if (text === ',' && depth === 0) {
+      flush(index)
+      startIndex = index + 1
+    }
+  }
+  flush(closeIndex)
+  return result
+}
+
+function trailingClosureAfter(
+  tokens: CodeActionToken[],
+  closeIndex: number,
+  braces: Map<number, number>,
+): SourceSpan | undefined {
+  const next = tokens[closeIndex + 1]
+  if (next?.text !== '{' || !braces.has(closeIndex + 1)) {
+    return undefined
+  }
+  return {
+    start: next.start,
+    end: tokens[braces.get(closeIndex + 1)!]!.end,
+  }
+}
+
+function tokenSpanKey(start: number, end: number): string {
+  return `${start}:${end}`
+}
+
+function signatureArgumentName(
+  signature: NativeSignatureHelp['signatures'][number],
+  index: number,
+): string | undefined {
+  const last = signature.parameters.at(-1)
+  const parameter = signature.parameters[index]
+    ?? (last?.isRest ? last : undefined)
+  if (!parameter) {
+    return undefined
+  }
+  let label = parameter.label.trim()
+  while (true) {
+    const prefix = [
+      'public ',
+      'private ',
+      'protected ',
+      'readonly ',
+    ].find(candidate => label.startsWith(candidate))
+    if (!prefix) {
+      break
+    }
+    label = label.slice(prefix.length).trimStart()
+  }
+  label = label.replace(/^\.\.\./u, '').trimStart()
+  const colon = label.indexOf(':')
+  if (colon < 0) {
+    return undefined
+  }
+  const name = label
+    .slice(0, colon)
+    .trim()
+    .replace(/\?$/u, '')
+    .trim()
+  return isIdentifier(name) ? name : undefined
+}
+
+function argumentHasExplicitName(
+  source: string,
+  offset: number,
+): boolean {
+  const rest = source.slice(offset).trimStart()
+  const match = /^[$_\p{ID_Start}][$\u200C\u200D\p{ID_Continue}]*\s*:/u.exec(
+    rest,
+  )
+  return match !== null
 }
 
 function unmatchedOpenParen(
@@ -4306,6 +5776,13 @@ function normalizeProjectPath(filePath: string): string {
   return path.normalize(path.resolve(filePath))
 }
 
+function workspaceSymbolIdentity(uri: string, span: SourceSpan): string {
+  const filePath = fileUriPath(uri)
+  return `${
+    filePath ? normalizeProjectPath(filePath) : uri
+  }:${span.start}:${span.end}`
+}
+
 function relativeModuleCandidates(
   fromUri: string,
   specifier: string,
@@ -4391,6 +5868,1027 @@ function lspDiagnostic(
       phase: diagnostic.phase,
     },
   }
+}
+
+interface CodeActionToken {
+  text: string
+  start: number
+  end: number
+  identifier: boolean
+}
+
+interface CodeActionBracePair {
+  open: number
+  close: number
+  tokenIndex: number
+}
+
+const CODE_ACTION_CONTROL_KEYWORDS = new Set([
+  'catch',
+  'for',
+  'if',
+  'match',
+  'switch',
+  'while',
+  'with',
+])
+
+const CODE_ACTION_HEADER_BOUNDARIES = new Set([
+  '(',
+  ',',
+  ';',
+  '=',
+  '{',
+  '}',
+])
+
+function usingAwaitCodeActions(
+  document: TextDocument,
+  analysis: AnalyzeResult,
+  diagnostics: LspDiagnostic[],
+): CodeAction[] {
+  const source = document.getText()
+  const tokens = codeActionTokens(source)
+  const braces = codeActionBraces(tokens)
+  const declaredScopes = declaredAwaitScopes(
+    source,
+    braces,
+    analysis,
+  )
+  const seen = new Set<number>()
+  const actions: CodeAction[] = []
+  for (const diagnostic of diagnostics) {
+    if (
+      diagnostic.code !== 'using-resource-type'
+      || typeof diagnostic.message !== 'string'
+      || !diagnostic.message.includes(
+        'only supports an asynchronous `dispose()` result',
+      )
+    ) {
+      continue
+    }
+    const offset = document.offsetAt(diagnostic.range.start)
+    const using = usingKeywordBefore(tokens, offset)
+    if (
+      using === undefined
+      || tokens[using - 1]?.text === 'await'
+      || !awaitAllowedAt(tokens, braces, declaredScopes, offset)
+    ) {
+      continue
+    }
+    const keywordStart = tokens[using]!.start
+    if (seen.has(keywordStart)) {
+      continue
+    }
+    seen.add(keywordStart)
+    actions.push({
+      title: 'Change to `await using`',
+      kind: CodeActionKind.QuickFix,
+      diagnostics: [diagnostic],
+      isPreferred: true,
+      edit: {
+        changes: {
+          [document.uri]: [
+            TextEdit.insert(document.positionAt(keywordStart), 'await '),
+          ],
+        },
+      },
+    })
+  }
+  return actions
+}
+
+interface TextQuickFix {
+  title: string
+  span: SourceSpan
+  newText: string
+}
+
+function overrideMemberCodeActions(
+  document: TextDocument,
+  analysis: AnalyzeResult,
+  diagnostics: LspDiagnostic[],
+): CodeAction[] {
+  const source = document.getText()
+  const tokens = codeActionTokens(source)
+  const seen = new Set<number>()
+  const actions: CodeAction[] = []
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.code !== 'override-member-not-found') {
+      continue
+    }
+    const offset = document.offsetAt(diagnostic.range.start)
+    const member = containingMemberDeclaration(analysis, offset)
+    const tokenIndex = findOverrideToken(
+      tokens,
+      source,
+      offset,
+      member,
+    )
+    if (tokenIndex === undefined) {
+      continue
+    }
+    const token = tokens[tokenIndex]!
+    if (
+      token.text !== 'override'
+      || tokens[tokenIndex - 1]?.text === '@'
+      || seen.has(token.start)
+    ) {
+      continue
+    }
+    let end = token.end
+    while (source[end] === ' ' || source[end] === '\t') {
+      end += 1
+    }
+    if (source.startsWith('\r\n', end)) {
+      end += 2
+      while (source[end] === ' ' || source[end] === '\t') {
+        end += 1
+      }
+    }
+    else if (source[end] === '\n') {
+      end += 1
+      while (source[end] === ' ' || source[end] === '\t') {
+        end += 1
+      }
+    }
+    seen.add(token.start)
+    actions.push(quickFixAction(document, diagnostic, {
+      title: 'Remove `override` modifier',
+      span: { start: token.start, end },
+      newText: '',
+    }))
+  }
+  return actions
+}
+
+function containingMemberDeclaration(
+  analysis: AnalyzeResult,
+  offset: number,
+): Declaration | undefined {
+  return analysis.declarations
+    .filter(
+      declaration =>
+        declaration.member
+        && declaration.fullSpan.start <= offset
+        && offset < declaration.fullSpan.end,
+    )
+    .sort(
+      (left, right) =>
+        spanLengthOf(left.fullSpan) - spanLengthOf(right.fullSpan),
+    )[0]
+}
+
+function findOverrideToken(
+  tokens: CodeActionToken[],
+  source: string,
+  offset: number,
+  declaration: Declaration | undefined,
+): number | undefined {
+  const candidates = tokens
+    .map((token, index) => ({ token, index }))
+    .filter(
+      ({ token }) =>
+        token.text === 'override'
+        && !isOverrideAnnotationName(source, token.start)
+        && (
+          declaration === undefined
+          || (
+            declaration.fullSpan.start <= token.start
+            && token.end <= declaration.fullSpan.end
+          )
+        ),
+    )
+  const containing = candidates.find(
+    ({ token }) => token.start <= offset && offset < token.end,
+  )
+  if (containing) {
+    return containing.index
+  }
+  return candidates.sort(
+    (left, right) =>
+      Math.abs(left.token.start - offset)
+      - Math.abs(right.token.start - offset),
+  )[0]?.index
+}
+
+function isOverrideAnnotationName(source: string, offset: number): boolean {
+  return /@\s*$/u.test(source.slice(0, offset))
+}
+
+function nonExhaustiveMatchCodeActions(
+  document: TextDocument,
+  diagnostics: LspDiagnostic[],
+): CodeAction[] {
+  const source = document.getText()
+  const tokens = codeActionTokens(source)
+  const matches = matchExpressionsIn(tokens)
+  const seen = new Set<string>()
+  const actions: CodeAction[] = []
+  for (const diagnostic of diagnostics) {
+    if (diagnostic.code !== 'non-exhaustive-match') {
+      continue
+    }
+    const offset = document.offsetAt(diagnostic.range.start)
+    const match = matches
+      .filter(
+        candidate =>
+          candidate.start <= offset && offset <= candidate.end,
+      )
+      .sort(
+        (left, right) =>
+          (left.end - left.start) - (right.end - right.start),
+      )[0]
+    if (!match) {
+      continue
+    }
+    const patterns = missingMatchPatterns(
+      typeof diagnostic.message === 'string'
+        ? diagnostic.message
+        : '',
+    )
+    if (patterns.length === 0) {
+      continue
+    }
+    const fix = matchArmInsertion(source, tokens, match, patterns)
+    if (!fix) {
+      continue
+    }
+    const key = `${fix.span.start}:${fix.newText}`
+    if (seen.has(key)) {
+      continue
+    }
+    seen.add(key)
+    actions.push(quickFixAction(document, diagnostic, fix))
+  }
+  return actions
+}
+
+interface MatchExpressionScan {
+  start: number
+  end: number
+  openBrace: number
+  closeBrace: number
+}
+
+function matchExpressionsIn(
+  tokens: CodeActionToken[],
+): MatchExpressionScan[] {
+  const parens = matchingTokenPairs(tokens, '(', ')')
+  const braces = matchingTokenPairs(tokens, '{', '}')
+  const result: MatchExpressionScan[] = []
+  for (const [index, token] of tokens.entries()) {
+    if (
+      token.text !== 'match'
+      || tokens[index - 1]?.text === '.'
+      || tokens[index + 1]?.text !== '('
+    ) {
+      continue
+    }
+    const closeParen = parens.get(index + 1)
+    if (closeParen === undefined) {
+      continue
+    }
+    const openBrace = closeParen + 1
+    if (tokens[openBrace]?.text !== '{') {
+      continue
+    }
+    const closeBrace = braces.get(openBrace)
+    if (closeBrace === undefined) {
+      continue
+    }
+    result.push({
+      start: token.start,
+      end: tokens[closeBrace]!.end,
+      openBrace,
+      closeBrace,
+    })
+  }
+  return result
+}
+
+function matchingTokenPairs(
+  tokens: CodeActionToken[],
+  open: string,
+  close: string,
+): Map<number, number> {
+  const pairs = new Map<number, number>()
+  const stack: number[] = []
+  for (const [index, token] of tokens.entries()) {
+    if (token.text === open) {
+      stack.push(index)
+    }
+    else if (token.text === close && stack.length > 0) {
+      pairs.set(stack.pop()!, index)
+    }
+  }
+  return pairs
+}
+
+function missingMatchPatterns(message: string): string[] {
+  const marker = message.indexOf('missing ')
+  if (marker < 0) {
+    return []
+  }
+  const result: string[] = []
+  let rest = message.slice(marker + 'missing '.length)
+  while (true) {
+    const open = rest.indexOf('`')
+    if (open < 0) {
+      break
+    }
+    rest = rest.slice(open + 1)
+    const close = rest.indexOf('`')
+    if (close < 0) {
+      break
+    }
+    const candidate = rest.slice(0, close).trim()
+    rest = rest.slice(close + 1)
+    const pattern = validMatchPattern(candidate)
+    if (pattern && !result.includes(pattern)) {
+      result.push(pattern)
+    }
+  }
+  return result
+}
+
+function validMatchPattern(candidate: string): string | undefined {
+  const open = candidate.indexOf('(')
+  if (open >= 0) {
+    const base = candidate.slice(0, open).trim()
+    return validMatchPath(base) ? `${base}(_)` : undefined
+  }
+  if (candidate === 'true' || candidate === 'false') {
+    return candidate
+  }
+  return validMatchPath(candidate) ? candidate : undefined
+}
+
+function validMatchPath(candidate: string): boolean {
+  const segments = candidate.split('.')
+  return (
+    segments.length > 0
+    && segments.every(segment => isIdentifier(segment))
+  )
+}
+
+function matchArmInsertion(
+  source: string,
+  tokens: CodeActionToken[],
+  match: MatchExpressionScan,
+  patterns: string[],
+): TextQuickFix | undefined {
+  const close = tokens[match.closeBrace]?.start
+  if (close === undefined || source[close] !== '}') {
+    return undefined
+  }
+  const closeLineStart = source.lastIndexOf('\n', close - 1) + 1
+  const closeIndent = source.slice(closeLineStart, close)
+  const ownLine = /^[ \t]*$/u.test(closeIndent)
+  const matchIndent = lineIndentAt(source, match.start)
+  const fallbackIndent = `${matchIndent}  `
+  if (!ownLine) {
+    return {
+      title: patterns.length === 1
+        ? 'Add missing match arm'
+        : 'Add missing match arms',
+      span: { start: close, end: close },
+      newText: `${patterns.map(pattern => `${pattern} => {}`).join(' ')}, `,
+    }
+  }
+
+  let lastArrow: number | undefined
+  let depth = 0
+  for (let index = match.openBrace + 1; index < match.closeBrace; index += 1) {
+    const text = tokens[index]!.text
+    if (text === '(' || text === '[' || text === '{') {
+      depth += 1
+    }
+    else if (text === ')' || text === ']' || text === '}') {
+      depth = Math.max(0, depth - 1)
+    }
+    else if (text === '=>' && depth === 0) {
+      lastArrow = tokens[index]!.start
+    }
+  }
+  const armIndent = lastArrow === undefined
+    ? fallbackIndent
+    : lineIndentAt(source, lastArrow)
+  return {
+    title: patterns.length === 1
+      ? 'Add missing match arm'
+      : 'Add missing match arms',
+    span: { start: closeLineStart, end: closeLineStart },
+    newText: patterns
+      .map(pattern => `${armIndent}${pattern} => {},\n`)
+      .join(''),
+  }
+}
+
+function lineIndentAt(source: string, offset: number): string {
+  const lineStart = source.lastIndexOf('\n', Math.max(0, offset - 1)) + 1
+  return /^[ \t]*/u.exec(source.slice(lineStart, offset))?.[0] ?? ''
+}
+
+function quickFixAction(
+  document: TextDocument,
+  diagnostic: LspDiagnostic,
+  fix: TextQuickFix,
+): CodeAction {
+  return {
+    title: fix.title,
+    kind: CodeActionKind.QuickFix,
+    diagnostics: [diagnostic],
+    isPreferred: true,
+    edit: {
+      changes: {
+        [document.uri]: [
+          fix.span.start === fix.span.end
+            ? TextEdit.insert(
+                document.positionAt(fix.span.start),
+                fix.newText,
+              )
+            : TextEdit.replace(spanRange(document, fix.span), fix.newText),
+        ],
+      },
+    },
+  }
+}
+
+function codeActionTokens(source: string): CodeActionToken[] {
+  const tokens: CodeActionToken[] = []
+  let index = 0
+  while (index < source.length) {
+    const character = source[index]!
+    if (/\s/.test(character)) {
+      index += 1
+      continue
+    }
+    if (character === '/' && source[index + 1] === '/') {
+      const newline = source.indexOf('\n', index + 2)
+      index = newline < 0 ? source.length : newline + 1
+      continue
+    }
+    if (character === '/' && source[index + 1] === '*') {
+      const end = source.indexOf('*/', index + 2)
+      index = end < 0 ? source.length : end + 2
+      continue
+    }
+    if (
+      character === '\''
+      || character === '"'
+      || character === '`'
+    ) {
+      const start = index
+      index += 1
+      while (index < source.length) {
+        if (source[index] === '\\') {
+          index += 2
+          continue
+        }
+        if (source[index] === character) {
+          index += 1
+          break
+        }
+        index += 1
+      }
+      tokens.push({
+        text: source.slice(start, index),
+        start,
+        end: index,
+        identifier: false,
+      })
+      continue
+    }
+    if (isCodeActionIdentifierStart(character)) {
+      const start = index
+      index += 1
+      while (
+        index < source.length
+        && isCodeActionIdentifierPart(source[index]!)
+      ) {
+        index += 1
+      }
+      tokens.push({
+        text: source.slice(start, index),
+        start,
+        end: index,
+        identifier: true,
+      })
+      continue
+    }
+    if (character === '=' && source[index + 1] === '>') {
+      tokens.push({
+        text: '=>',
+        start: index,
+        end: index + 2,
+        identifier: false,
+      })
+      index += 2
+      continue
+    }
+    tokens.push({
+      text: character,
+      start: index,
+      end: index + 1,
+      identifier: false,
+    })
+    index += 1
+  }
+  return tokens
+}
+
+function isCodeActionIdentifierStart(character: string): boolean {
+  return /[A-Z_$]/i.test(character)
+    || character.charCodeAt(0) > 0x7F
+}
+
+function isCodeActionIdentifierPart(character: string): boolean {
+  return /[\w$]/.test(character)
+    || character.charCodeAt(0) > 0x7F
+}
+
+function codeActionBraces(
+  tokens: CodeActionToken[],
+): CodeActionBracePair[] {
+  const braces: CodeActionBracePair[] = []
+  const stack: number[] = []
+  for (const [tokenIndex, token] of tokens.entries()) {
+    if (token.text === '{') {
+      stack.push(tokenIndex)
+    }
+    else if (token.text === '}') {
+      const openIndex = stack.pop()
+      if (openIndex !== undefined) {
+        braces.push({
+          open: tokens[openIndex]!.start,
+          close: token.start,
+          tokenIndex: openIndex,
+        })
+      }
+    }
+  }
+  return braces
+}
+
+function declaredAwaitScopes(
+  source: string,
+  braces: CodeActionBracePair[],
+  analysis: AnalyzeResult,
+): Map<number, 'async' | 'sync'> {
+  const scopes = new Map<number, 'async' | 'sync'>()
+  for (const declaration of analysis.declarations) {
+    if (!isFunctionLikeDeclaration(declaration)) {
+      continue
+    }
+    const body = braces
+      .filter(
+        brace =>
+          brace.open > declaration.span.start
+          && brace.close < declaration.fullSpan.end,
+      )
+      .sort((left, right) => right.close - left.close)[0]
+    if (!body) {
+      continue
+    }
+    scopes.set(
+      body.open,
+      declarationAllowsAwait(declaration, source, body.open)
+        ? 'async'
+        : 'sync',
+    )
+  }
+  return scopes
+}
+
+function isFunctionLikeDeclaration(
+  declaration: Declaration,
+): boolean {
+  return declaration.kind === 'function'
+    || declaration.kind === 'method'
+    || declaration.kind === 'constructor'
+    || declaration.kind === 'macro'
+    || declaration.kind === 'annotation'
+    || (
+      declaration.kind === 'property'
+      && (
+        declaration.detail.startsWith('getter ')
+        || declaration.detail.startsWith('setter ')
+      )
+    )
+}
+
+function declarationAllowsAwait(
+  declaration: Declaration,
+  source: string,
+  bodyStart: number,
+): boolean {
+  if (
+    declaration.kind === 'constructor'
+    || declaration.kind === 'macro'
+    || declaration.kind === 'annotation'
+  ) {
+    return false
+  }
+  if (declaration.kind === 'function' || declaration.kind === 'method') {
+    return /\basync\b/.test(declaration.detail)
+  }
+  return /\basync\b/.test(
+    source.slice(declaration.fullSpan.start, bodyStart),
+  )
+}
+
+function awaitAllowedAt(
+  tokens: CodeActionToken[],
+  braces: CodeActionBracePair[],
+  declaredScopes: Map<number, 'async' | 'sync'>,
+  offset: number,
+): boolean {
+  const boundaries = braces
+    .filter(brace => brace.open < offset && offset < brace.close)
+    .map(brace => ({
+      start: brace.open,
+      kind:
+        declaredScopes.get(brace.open)
+        ?? awaitScopeKind(tokens, braces, brace.tokenIndex),
+    }))
+    .filter(boundary => boundary.kind !== 'inherit')
+    .sort((left, right) => left.start - right.start)
+  let allowed = true
+  for (const boundary of boundaries) {
+    allowed = boundary.kind === 'async'
+  }
+  return allowed
+}
+
+function awaitScopeKind(
+  tokens: CodeActionToken[],
+  braces: CodeActionBracePair[],
+  braceIndex: number,
+): 'async' | 'sync' | 'inherit' {
+  const previous = tokens[braceIndex - 1]
+  if (!previous) {
+    return 'inherit'
+  }
+  if (previous.text === '=>') {
+    if (isMatchArmBlockArrow(tokens, braces, braceIndex - 1)) {
+      return 'inherit'
+    }
+    return codeActionArrowIsAsync(tokens, braceIndex - 1)
+      ? 'async'
+      : 'sync'
+  }
+  if (previous.text === 'static') {
+    return 'sync'
+  }
+  if (
+    CODE_ACTION_CONTROL_KEYWORDS.has(previous.text)
+    || previous.text === 'else'
+    || previous.text === 'try'
+    || previous.text === 'finally'
+    || previous.text === 'do'
+    || previous.text === '='
+    || previous.text === '('
+    || previous.text === '['
+    || previous.text === ','
+    || previous.text === ':'
+    || previous.text === ';'
+    || previous.text === '{'
+    || previous.text === 'return'
+  ) {
+    return 'inherit'
+  }
+  if (codeActionBraceStartsClass(tokens, braceIndex)) {
+    return 'sync'
+  }
+  if (codeActionHeaderHasClassLike(tokens, braceIndex)) {
+    return 'inherit'
+  }
+  const paren = nearestCodeActionParen(tokens, braceIndex)
+  if (paren !== undefined) {
+    const before = tokens[paren - 1]?.text
+    if (before && CODE_ACTION_CONTROL_KEYWORDS.has(before)) {
+      return 'inherit'
+    }
+    if (before === 'await' && tokens[paren - 2]?.text === 'for') {
+      return 'inherit'
+    }
+    if (codeActionHeaderHasClassLike(tokens, paren)) {
+      return 'inherit'
+    }
+    if (before === 'constructor') {
+      return 'sync'
+    }
+    return codeActionHeaderHasAsync(tokens, paren)
+      ? 'async'
+      : 'sync'
+  }
+  if (
+    previous.identifier
+    || previous.text === ')'
+    || previous.text === ']'
+    || previous.text === '>'
+  ) {
+    return codeActionHeaderHasAsync(tokens, braceIndex)
+      ? 'async'
+      : 'sync'
+  }
+  return 'inherit'
+}
+
+function isMatchArmBlockArrow(
+  tokens: CodeActionToken[],
+  braces: CodeActionBracePair[],
+  arrowIndex: number,
+): boolean {
+  const arrow = tokens[arrowIndex]
+  if (!arrow) {
+    return false
+  }
+  const enclosing = braces
+    .filter(brace => brace.open < arrow.start && arrow.start < brace.close)
+    .sort((left, right) => right.open - left.open)[0]
+  if (!enclosing || !codeActionBraceStartsMatch(tokens, enclosing.tokenIndex)) {
+    return false
+  }
+  let parenDepth = 0
+  let bracketDepth = 0
+  let previousArrow = false
+  for (let index = arrowIndex - 1; index > enclosing.tokenIndex; index -= 1) {
+    const text = tokens[index]!.text
+    if (text === ')') {
+      parenDepth += 1
+    }
+    else if (text === '(') {
+      if (parenDepth === 0) {
+        return false
+      }
+      parenDepth -= 1
+    }
+    else if (text === ']') {
+      bracketDepth += 1
+    }
+    else if (text === '[') {
+      if (bracketDepth === 0) {
+        return false
+      }
+      bracketDepth -= 1
+    }
+    else if (
+      parenDepth === 0
+      && bracketDepth === 0
+      && text === '=>'
+    ) {
+      previousArrow = true
+    }
+    else if (
+      parenDepth === 0
+      && bracketDepth === 0
+      && text === ','
+    ) {
+      previousArrow = false
+    }
+  }
+  return !previousArrow
+}
+
+function codeActionBraceStartsMatch(
+  tokens: CodeActionToken[],
+  braceIndex: number,
+): boolean {
+  let parenDepth = 0
+  for (let index = braceIndex - 1; index >= 0; index -= 1) {
+    const text = tokens[index]!.text
+    if (text === ')') {
+      parenDepth += 1
+    }
+    else if (text === '(') {
+      if (parenDepth === 0) {
+        return false
+      }
+      parenDepth -= 1
+      if (parenDepth === 0) {
+        return tokens[index - 1]?.text === 'match'
+      }
+    }
+    else if (
+      parenDepth === 0
+      && (text === ';' || text === '{' || text === '}')
+    ) {
+      return false
+    }
+  }
+  return false
+}
+
+function nearestCodeActionParen(
+  tokens: CodeActionToken[],
+  beforeIndex: number,
+): number | undefined {
+  let parenDepth = 0
+  let braceDepth = 0
+  let bracketDepth = 0
+  for (let index = beforeIndex - 1; index >= 0; index -= 1) {
+    const text = tokens[index]!.text
+    if (text === ')') {
+      parenDepth += 1
+    }
+    else if (text === '(') {
+      if (parenDepth > 0) {
+        parenDepth -= 1
+        if (
+          parenDepth === 0
+          && braceDepth === 0
+          && bracketDepth === 0
+        ) {
+          return index
+        }
+      }
+    }
+    else if (text === '}') {
+      braceDepth += 1
+    }
+    else if (text === '{') {
+      if (braceDepth > 0) {
+        braceDepth -= 1
+      }
+      else if (parenDepth === 0 && bracketDepth === 0) {
+        return undefined
+      }
+    }
+    else if (text === ']') {
+      bracketDepth += 1
+    }
+    else if (text === '[') {
+      if (bracketDepth > 0) {
+        bracketDepth -= 1
+      }
+    }
+    else if (
+      parenDepth === 0
+      && braceDepth === 0
+      && bracketDepth === 0
+      && text === ';'
+    ) {
+      return undefined
+    }
+  }
+  return undefined
+}
+
+function codeActionHeaderStart(
+  tokens: CodeActionToken[],
+  end: number,
+): number {
+  for (let index = end - 1; index >= 0; index -= 1) {
+    if (CODE_ACTION_HEADER_BOUNDARIES.has(tokens[index]!.text)) {
+      return index + 1
+    }
+  }
+  return 0
+}
+
+function codeActionHeaderHasAsync(
+  tokens: CodeActionToken[],
+  end: number,
+): boolean {
+  const start = codeActionHeaderStart(tokens, end)
+  for (let index = start; index < end; index += 1) {
+    if (tokens[index]!.text === 'async') {
+      return true
+    }
+  }
+  return false
+}
+
+function codeActionHeaderHasClassLike(
+  tokens: CodeActionToken[],
+  end: number,
+): boolean {
+  const start = codeActionHeaderStart(tokens, end)
+  let declare = false
+  let global = false
+  for (let index = start; index < end; index += 1) {
+    const text = tokens[index]!.text
+    if (
+      text === 'class'
+      || text === 'enum'
+      || text === 'interface'
+      || text === 'namespace'
+    ) {
+      return true
+    }
+    declare ||= text === 'declare'
+    global ||= text === 'global'
+  }
+  return declare && global
+}
+
+function codeActionBraceStartsClass(
+  tokens: CodeActionToken[],
+  braceIndex: number,
+): boolean {
+  let parenDepth = 0
+  let bracketDepth = 0
+  for (let index = braceIndex - 1; index >= 0; index -= 1) {
+    const text = tokens[index]!.text
+    if (text === ')') {
+      parenDepth += 1
+    }
+    else if (text === '(') {
+      if (parenDepth > 0) {
+        parenDepth -= 1
+      }
+    }
+    else if (text === ']') {
+      bracketDepth += 1
+    }
+    else if (text === '[') {
+      if (bracketDepth > 0) {
+        bracketDepth -= 1
+      }
+    }
+    else if (parenDepth === 0 && bracketDepth === 0) {
+      if (text === 'class') {
+        return true
+      }
+      if (text === '{' || text === '}' || text === ';') {
+        return false
+      }
+    }
+  }
+  return false
+}
+
+function codeActionArrowIsAsync(
+  tokens: CodeActionToken[],
+  arrowIndex: number,
+): boolean {
+  const open = nearestCodeActionParen(tokens, arrowIndex)
+  const beforeParameters = open === undefined
+    ? arrowIndex - 2
+    : open - 1
+  return codeActionHeaderHasAsync(tokens, beforeParameters + 1)
+}
+
+function usingKeywordBefore(
+  tokens: CodeActionToken[],
+  offset: number,
+): number | undefined {
+  let paren = 0
+  let bracket = 0
+  let brace = 0
+  for (let index = tokens.length - 1; index >= 0; index -= 1) {
+    const token = tokens[index]!
+    if (token.start > offset) {
+      continue
+    }
+    const text = token.text
+    if (text === ')') {
+      paren += 1
+    }
+    else if (text === '(') {
+      if (paren > 0) {
+        paren -= 1
+      }
+    }
+    else if (text === ']') {
+      bracket += 1
+    }
+    else if (text === '[') {
+      if (bracket > 0) {
+        bracket -= 1
+      }
+    }
+    else if (text === '}') {
+      brace += 1
+    }
+    else if (text === '{') {
+      if (brace > 0) {
+        brace -= 1
+      }
+      else {
+        break
+      }
+    }
+    else if (
+      text === ';'
+      && paren === 0
+      && bracket === 0
+      && brace === 0
+    ) {
+      break
+    }
+    else if (
+      text === 'using'
+      && paren === 0
+      && bracket === 0
+      && brace === 0
+    ) {
+      return index
+    }
+  }
+  return undefined
 }
 
 interface ImportSpecifierRange {
@@ -4699,15 +7197,22 @@ function uniqueStdExportSuggestion(
   if (!module) {
     return undefined
   }
+  return uniqueExportSuggestion(
+    module.exports.map(candidate => candidate.name),
+    imported,
+  )
+}
+
+function uniqueExportSuggestion(
+  exports: readonly string[],
+  imported: string,
+): string | undefined {
   const normalized = imported.toLowerCase()
   const threshold = Math.max(2, Math.floor(imported.length / 3))
-  const candidates = module.exports
-    .map(candidate => ({
-      name: candidate.name,
-      distance: levenshtein(
-        normalized,
-        candidate.name.toLowerCase(),
-      ),
+  const candidates = exports
+    .map(name => ({
+      name,
+      distance: levenshtein(normalized, name.toLowerCase()),
     }))
     .filter(candidate => candidate.distance <= threshold)
   return candidates.length === 1 ? candidates[0]!.name : undefined
@@ -4735,6 +7240,7 @@ function semanticTokens(
   document: TextDocument,
   nativeTokens: NativeSemanticToken[],
   tokenTypeIndex: ReadonlyMap<string, number>,
+  bounds?: SourceSpan,
 ): SemanticTokens {
   const textLength = document.getText().length
   const data: number[] = []
@@ -4749,6 +7255,7 @@ function semanticTokens(
       span.start < 0
       || span.end <= span.start
       || span.end > textLength
+      || (bounds && (span.start < bounds.start || span.end > bounds.end))
     ) {
       continue
     }
@@ -4790,6 +7297,111 @@ function semanticTokens(
   return { data }
 }
 
+function mergeSemanticTokens(
+  nativeTokens: NativeSemanticToken[],
+  crossFileTokens: NativeSemanticToken[],
+): NativeSemanticToken[] {
+  if (crossFileTokens.length === 0) {
+    return nativeTokens
+  }
+  const crossFileBySpan = new Map(
+    crossFileTokens.map(token => [
+      semanticTokenSpanKey(token.span),
+      token,
+    ]),
+  )
+  const merged: NativeSemanticToken[] = []
+  for (const token of nativeTokens) {
+    const key = semanticTokenSpanKey(token.span)
+    const crossFileToken = crossFileBySpan.get(key)
+    crossFileBySpan.delete(key)
+    merged.push(
+      crossFileToken
+      && token.tokenType === 'variable'
+      && crossFileToken.tokenType !== 'variable'
+        ? crossFileToken
+        : token,
+    )
+  }
+  merged.push(...crossFileBySpan.values())
+  return merged.sort(
+    (left, right) =>
+      left.span.start - right.span.start
+      || left.span.end - right.span.end,
+  )
+}
+
+function semanticTokenSpanKey(span: SourceSpan): string {
+  return `${span.start}:${span.end}`
+}
+
+function standardSemanticTokenType(
+  analysis: AnalyzeResult,
+  word: Word,
+): string | undefined {
+  const declaration = declarationForWord(analysis, word)
+  if (
+    declaration?.importSource
+    && isStdSpecifier(declaration.importSource)
+  ) {
+    return stdExportSemanticTokenType(
+      declaration.importSource,
+      declaration.importedName ?? declaration.name,
+    )
+  }
+  const standardMember = stdMemberReferenceAtWord(analysis, word)
+  return standardMember
+    ? stdExportSemanticTokenType(
+        standardMember.specifier,
+        standardMember.exportName,
+      )
+    : undefined
+}
+
+function semanticTokenTypeForDeclaration(
+  declaration: Declaration,
+): string | undefined {
+  switch (declaration.kind) {
+    case 'module':
+      return declaration.importKind === 'namespace'
+        ? 'namespace'
+        : 'variable'
+    case 'namespace':
+      return 'namespace'
+    case 'class':
+      return 'class'
+    case 'interface':
+      return 'interface'
+    case 'enum':
+      return 'enum'
+    case 'type alias':
+      return 'type'
+    case 'type parameter':
+      return 'typeParameter'
+    case 'function':
+      return 'function'
+    case 'method':
+    case 'constructor':
+      return 'method'
+    case 'variable':
+    case 'constant':
+      return 'variable'
+    case 'parameter':
+      return 'parameter'
+    case 'property':
+    case 'field':
+      return 'property'
+    case 'enum member':
+      return 'enumMember'
+    case 'annotation':
+      return 'annotation'
+    case 'macro':
+      return 'macro'
+    default:
+      return undefined
+  }
+}
+
 function spanRange(document: TextDocument, span: SourceSpan): Range {
   const start: Position = document.positionAt(span.start)
   let end: Position = document.positionAt(span.end)
@@ -4801,6 +7413,92 @@ function spanRange(document: TextDocument, span: SourceSpan): Range {
     end = document.positionAt(span.start + 1)
   }
   return { start, end }
+}
+
+function documentHighlightKind(
+  document: TextDocument,
+  analysis: AnalyzeResult,
+  target: number,
+  span: SourceSpan,
+): DocumentHighlightKind {
+  const declaration = analysis.declarations[target]
+  if (declaration && isTypeDeclaration(declaration)) {
+    return sameSpan(declaration.span, span)
+      ? DocumentHighlightKind.Write
+      : DocumentHighlightKind.Read
+  }
+  if (declaration && sameSpan(declaration.span, span)) {
+    return DocumentHighlightKind.Write
+  }
+  return spanIsWrite(document.getText(), span)
+    ? DocumentHighlightKind.Write
+    : DocumentHighlightKind.Read
+}
+
+function semanticHighlightKind(
+  document: TextDocument,
+  occurrence: SemanticOccurrence,
+): DocumentHighlightKind {
+  if (occurrence.logical?.kind === 'declaration') {
+    const declaration = occurrence.logical.declaration
+    if (sameSpan(declaration.span, occurrence.word.span)) {
+      return DocumentHighlightKind.Write
+    }
+  }
+  if (
+    occurrence.binding
+    && sameSpan(
+      occurrence.binding.declaration.span,
+      occurrence.word.span,
+    )
+  ) {
+    return DocumentHighlightKind.Write
+  }
+  if (
+    occurrence.logical?.kind === 'declaration'
+    && isTypeDeclaration(occurrence.logical.declaration)
+  ) {
+    return DocumentHighlightKind.Read
+  }
+  return spanIsWrite(document.getText(), occurrence.word.span)
+    ? DocumentHighlightKind.Write
+    : DocumentHighlightKind.Read
+}
+
+function spanIsWrite(source: string, span: SourceSpan): boolean {
+  const before = source.slice(0, span.start).trimEnd()
+  const after = source.slice(span.end).trimStart()
+  if (before.endsWith('++') || before.endsWith('--')) {
+    return true
+  }
+  if (after.startsWith('++') || after.startsWith('--')) {
+    return true
+  }
+  return [
+    '>>>=',
+    '<<=',
+    '>>=',
+    '**=',
+    '&&=',
+    '||=',
+    '??=',
+    '+=',
+    '-=',
+    '*=',
+    '/=',
+    '%=',
+    '&=',
+    '|=',
+    '^=',
+    '=',
+  ].some(
+    operator =>
+      after.startsWith(operator)
+      && !(
+        operator === '='
+        && (after.startsWith('==') || after.startsWith('=>'))
+      ),
+  )
 }
 
 function isUnannotatedLetOrConst(

@@ -547,15 +547,35 @@ pub struct SignatureHelp {
     pub active_parameter: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallArgumentSite {
+    pub span: Span,
+    pub index: usize,
+    pub is_spread: bool,
+    pub is_trailing_closure: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallSite {
+    pub span: Span,
+    pub callee_span: Span,
+    pub member: bool,
+    pub is_new: bool,
+    pub arguments: Vec<CallArgumentSite>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct Analysis {
     pub declarations: Vec<Declaration>,
+    pub(crate) implemented_interfaces: HashMap<usize, Vec<String>>,
     pub signatures: Vec<Signature>,
     pub exports: Vec<ExportBinding>,
     pub namespace_members: Vec<NamespaceMember>,
     pub outline: Vec<OutlineSymbol>,
     pub folding_ranges: Vec<FoldingRange>,
     pub module_references: Vec<ModuleReference>,
+    pub call_sites: Vec<CallSite>,
+    pub match_expressions: Vec<MatchExpression>,
     quote_syntax_spans: Vec<Span>,
 }
 
@@ -570,9 +590,12 @@ impl Analysis {
         let mut builder = IndexBuilder {
             source,
             declarations: Vec::new(),
+            implemented_interfaces: HashMap::new(),
             signatures: Vec::new(),
             quote_syntax_spans: Vec::new(),
             module_references: Vec::new(),
+            call_sites: Vec::new(),
+            match_expressions: Vec::new(),
         };
         builder.visit_statements(&source_file.statements, source_file.span, None);
         let exports = build_exports(&source_file.statements, &builder.declarations);
@@ -584,12 +607,15 @@ impl Analysis {
         module_references.dedup_by(|left, right| left.span == right.span);
         Self {
             declarations: builder.declarations,
+            implemented_interfaces: builder.implemented_interfaces,
             signatures: builder.signatures,
             exports,
             namespace_members,
             outline: build_outline(source, &source_file.statements),
             folding_ranges: build_folding_ranges(source),
             module_references,
+            call_sites: builder.call_sites,
+            match_expressions: builder.match_expressions,
             quote_syntax_spans: builder.quote_syntax_spans,
         }
     }
@@ -707,12 +733,22 @@ impl Analysis {
     }
 
     pub fn semantic_tokens(&self, source: &str) -> Vec<SemanticToken> {
+        self.semantic_tokens_with(source, |_| None)
+    }
+
+    pub(crate) fn semantic_tokens_with(
+        &self,
+        source: &str,
+        cross_file_type: impl Fn(&Word) -> Option<SemanticTokenType>,
+    ) -> Vec<SemanticToken> {
         let decorators = decorator_spans(source);
         let mut tokens = words(source)
             .into_iter()
             .filter(|word| !self.is_quote_syntax(word.span.start))
             .filter_map(|word| {
-                let token_type = if decorators.contains(&word.span) {
+                let token_type = if let Some(token_type) = cross_file_type(&word) {
+                    token_type
+                } else if decorators.contains(&word.span) {
                     self.annotation_use_token_type(&word)
                 } else if let Some(declaration_index) = self
                     .declaration_index_at(word.span.start)
@@ -1377,7 +1413,13 @@ impl Analysis {
         {
             return None;
         }
-        let mut signatures = if matches!(declaration.kind, SymbolKind::Class) {
+        let mut signatures = if matches!(declaration.kind, SymbolKind::Annotation) {
+            self.signatures
+                .iter()
+                .filter(|signature| signature.declaration_index == declaration_index)
+                .cloned()
+                .collect::<Vec<_>>()
+        } else if matches!(declaration.kind, SymbolKind::Class) {
             self.signatures
                 .iter()
                 .filter(|signature| {
@@ -1424,6 +1466,31 @@ impl Analysis {
             return None;
         }
         signature_help_for_signatures(&call, signatures)
+    }
+
+    pub fn overload_signatures(&self, declaration_index: usize) -> Vec<Signature> {
+        let Some(declaration) = self.declarations.get(declaration_index) else {
+            return Vec::new();
+        };
+        let declaration_indexes = self
+            .declarations
+            .iter()
+            .enumerate()
+            .filter(|(_, candidate)| {
+                candidate.kind == declaration.kind
+                    && candidate.name == declaration.name
+                    && candidate.container == declaration.container
+                    && candidate.member == declaration.member
+            })
+            .map(|(index, _)| index)
+            .collect::<HashSet<_>>();
+        let mut seen = HashSet::new();
+        self.signatures
+            .iter()
+            .filter(|signature| declaration_indexes.contains(&signature.declaration_index))
+            .filter(|signature| seen.insert(signature.label.clone()))
+            .cloned()
+            .collect()
     }
 
     fn lexical_candidates(&self, name: &str, offset: usize) -> Vec<usize> {
@@ -2546,7 +2613,10 @@ fn decorator_spans(source: &str) -> HashSet<Span> {
     spans
 }
 
-fn semantic_token_type(declaration: &Declaration) -> Option<SemanticTokenType> {
+pub(crate) fn semantic_token_type(declaration: &Declaration) -> Option<SemanticTokenType> {
+    if let Some(token_type) = std_import_semantic_token_type(declaration) {
+        return Some(token_type);
+    }
     Some(match declaration.kind {
         SymbolKind::Module if declaration.import_kind == Some(ImportKind::Namespace) => {
             SemanticTokenType::Namespace
@@ -2568,6 +2638,60 @@ fn semantic_token_type(declaration: &Declaration) -> Option<SemanticTokenType> {
         SymbolKind::Annotation => SemanticTokenType::Annotation,
         SymbolKind::Macro => SemanticTokenType::Macro,
     })
+}
+
+fn std_import_semantic_token_type(declaration: &Declaration) -> Option<SemanticTokenType> {
+    let specifier = declaration.import_source.as_deref()?;
+    if !tsp_stdlib::is_std_specifier(specifier) {
+        return None;
+    }
+    match declaration.import_kind? {
+        ImportKind::Namespace => Some(SemanticTokenType::Namespace),
+        ImportKind::Named => {
+            let exported_name = declaration.imported_name.as_deref()?;
+            let export = tsp_stdlib::export(specifier, exported_name)?;
+            Some(std_export_semantic_token_type(specifier, &export))
+        }
+        ImportKind::Default => None,
+    }
+}
+
+fn std_export_semantic_token_type(
+    specifier: &str,
+    export: &tsp_stdlib::StdExport,
+) -> SemanticTokenType {
+    if is_builtin_macro(export.name) {
+        return SemanticTokenType::Macro;
+    }
+    if specifier == "std/ast" && ast_function(export.name).is_some() {
+        return SemanticTokenType::Function;
+    }
+    if export.enum_members.is_some() {
+        return SemanticTokenType::Enum;
+    }
+    if export.constructible {
+        return SemanticTokenType::Class;
+    }
+    match export.kind {
+        tsp_stdlib::StdExportKind::Type => {
+            if tsp_stdlib::is_interface_name(export.name) {
+                SemanticTokenType::Interface
+            } else {
+                SemanticTokenType::Type
+            }
+        }
+        tsp_stdlib::StdExportKind::Value => {
+            if matches!(
+                export.name,
+                "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval"
+            ) {
+                SemanticTokenType::Function
+            } else {
+                SemanticTokenType::Variable
+            }
+        }
+        tsp_stdlib::StdExportKind::TypeAndValue => SemanticTokenType::Type,
+    }
 }
 
 pub(crate) fn completion_receiver(source: &str, prefix_start: usize) -> (bool, Option<String>) {
@@ -3134,9 +3258,12 @@ fn member_matches(declaration: &Declaration, offset: usize, container: Option<&s
 struct IndexBuilder<'source> {
     source: &'source str,
     declarations: Vec<Declaration>,
+    implemented_interfaces: HashMap<usize, Vec<String>>,
     signatures: Vec<Signature>,
     quote_syntax_spans: Vec<Span>,
     module_references: Vec<ModuleReference>,
+    call_sites: Vec<CallSite>,
+    match_expressions: Vec<MatchExpression>,
 }
 
 impl<'source> IndexBuilder<'source> {
@@ -3205,8 +3332,7 @@ impl<'source> IndexBuilder<'source> {
                     None,
                     None,
                 ) {
-                    self.declarations[index].base_type =
-                        class_heritage_type_name(class.extends.as_ref(), self.source);
+                    self.index_class_heritage(index, class.extends.as_ref(), &class.implements);
                     self.add_constructor_signatures(
                         index,
                         &class.name.name,
@@ -3345,7 +3471,7 @@ impl<'source> IndexBuilder<'source> {
                 self.visit_namespace(namespace_declaration, scope, namespace);
             }
             StatementKind::Annotation(annotation) => {
-                self.push(
+                let declaration_index = self.push(
                     &annotation.name,
                     annotation.span,
                     SymbolKind::Annotation,
@@ -3358,6 +3484,24 @@ impl<'source> IndexBuilder<'source> {
                     None,
                 );
                 if let Some(constructor) = &annotation.constructor {
+                    if let Some(declaration_index) = declaration_index {
+                        let parameters = constructor
+                            .parameters
+                            .iter()
+                            .map(|parameter| self.parameter_label(parameter))
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        self.add_signature(
+                            declaration_index,
+                            annotation.name.name.clone(),
+                            None,
+                            false,
+                            true,
+                            format!("@{}({parameters})", annotation.name.name),
+                            None,
+                            &constructor.parameters,
+                        );
+                    }
                     self.visit_parameters(
                         &constructor.parameters,
                         constructor.body.span,
@@ -3368,6 +3512,17 @@ impl<'source> IndexBuilder<'source> {
                         &constructor.body.statements,
                         constructor.body.span,
                         namespace,
+                    );
+                } else if let Some(declaration_index) = declaration_index {
+                    self.add_signature(
+                        declaration_index,
+                        annotation.name.name.clone(),
+                        None,
+                        false,
+                        true,
+                        format!("@{}()", annotation.name.name),
+                        None,
+                        &[],
                     );
                 }
             }
@@ -4051,6 +4206,24 @@ impl<'source> IndexBuilder<'source> {
         }
     }
 
+    fn index_class_heritage(
+        &mut self,
+        index: usize,
+        extends: Option<&ClassHeritage>,
+        implements: &[TypeNode],
+    ) {
+        self.declarations[index].base_type = class_heritage_type_name(extends, self.source);
+        if !implements.is_empty() {
+            self.implemented_interfaces.insert(
+                index,
+                implements
+                    .iter()
+                    .filter_map(|node| type_name(Some(node)))
+                    .collect(),
+            );
+        }
+    }
+
     fn visit_class_members(
         &mut self,
         class_name: &str,
@@ -4164,7 +4337,11 @@ impl<'source> IndexBuilder<'source> {
                     );
                     self.declarations.push(Declaration {
                         name: "constructor".to_owned(),
-                        span: constructor.span,
+                        span: constructor_name_span(
+                            self.source,
+                            constructor.span.start,
+                            constructor.body.span.start,
+                        ),
                         full_span: constructor.span,
                         kind: SymbolKind::Constructor,
                         detail: detail.clone(),
@@ -4578,7 +4755,17 @@ impl<'source> IndexBuilder<'source> {
                     }
                 }
             }
-            TypeNodeKind::Wildcard | TypeNodeKind::Literal(_) | TypeNodeKind::TypeQuery(_) => {}
+            TypeNodeKind::TypeQuery(query) => {
+                if let TypeQueryOperand::Import(source) = &query.operand {
+                    self.module_references.push(ModuleReference {
+                        span: string_literal_content_span(source.span),
+                        source: source.value.clone(),
+                        is_type_only: true,
+                        is_dynamic: true,
+                    });
+                }
+            }
+            TypeNodeKind::Wildcard | TypeNodeKind::Literal(_) => {}
         }
     }
 
@@ -4661,6 +4848,41 @@ impl<'source> IndexBuilder<'source> {
                 if let Some(closure) = trailing_closure {
                     self.visit_arrow(closure, scope);
                 }
+                let is_new = matches!(expression.kind, ExpressionKind::New { .. });
+                let (callee_span, member) = call_callee_site(callee);
+                let mut argument_sites = arguments
+                    .iter()
+                    .enumerate()
+                    .map(|(index, argument)| match argument {
+                        CallArgument::Expression(expression) => CallArgumentSite {
+                            span: expression.span,
+                            index,
+                            is_spread: false,
+                            is_trailing_closure: false,
+                        },
+                        CallArgument::Spread(spread) => CallArgumentSite {
+                            span: spread.span,
+                            index,
+                            is_spread: true,
+                            is_trailing_closure: false,
+                        },
+                    })
+                    .collect::<Vec<_>>();
+                if let Some(closure) = trailing_closure {
+                    argument_sites.push(CallArgumentSite {
+                        span: closure.span,
+                        index: arguments.len(),
+                        is_spread: false,
+                        is_trailing_closure: true,
+                    });
+                }
+                self.call_sites.push(CallSite {
+                    span: expression.span,
+                    callee_span,
+                    member,
+                    is_new,
+                    arguments: argument_sites,
+                });
             }
             ExpressionKind::Member { object, .. } => self.visit_expression(object, scope),
             ExpressionKind::Index { object, index, .. } => {
@@ -4727,8 +4949,7 @@ impl<'source> IndexBuilder<'source> {
                 };
                 if let Some(index) = class_index {
                     if let Some(name) = &class.name {
-                        self.declarations[index].base_type =
-                            class_heritage_type_name(class.extends.as_ref(), self.source);
+                        self.index_class_heritage(index, class.extends.as_ref(), &class.implements);
                         self.add_constructor_signatures(
                             index,
                             &name.name,
@@ -4751,7 +4972,7 @@ impl<'source> IndexBuilder<'source> {
             ExpressionKind::Import(import) => {
                 if let ExpressionKind::StringLiteral(string) = &import.argument.kind {
                     self.module_references.push(ModuleReference {
-                        span: string.span,
+                        span: string_literal_content_span(string.span),
                         source: string.value.clone(),
                         is_type_only: false,
                         is_dynamic: true,
@@ -4767,6 +4988,7 @@ impl<'source> IndexBuilder<'source> {
                 self.visit_type(type_node, scope);
             }
             ExpressionKind::Match(match_expression) => {
+                self.match_expressions.push((**match_expression).clone());
                 self.visit_expression(&match_expression.subject, scope);
                 let subject_type = self.inferred_expression_type(&match_expression.subject);
                 for arm in &match_expression.arms {
@@ -5147,6 +5369,14 @@ impl<'source> IndexBuilder<'source> {
             .unwrap_or("")
             .trim()
             .to_owned()
+    }
+}
+
+fn string_literal_content_span(span: Span) -> Span {
+    if span.end >= span.start.saturating_add(2) {
+        Span::new(span.start + 1, span.end - 1)
+    } else {
+        span
     }
 }
 
@@ -5684,6 +5914,15 @@ fn declaration_bindings(statement: &Statement) -> Vec<&Identifier> {
     }
 }
 
+fn call_callee_site(callee: &Expression) -> (Span, bool) {
+    match &callee.kind {
+        ExpressionKind::Identifier(identifier) => (identifier.span, false),
+        ExpressionKind::Member { property, .. } => (property.span, true),
+        ExpressionKind::Parenthesized(inner) => call_callee_site(inner),
+        _ => (callee.span, false),
+    }
+}
+
 fn binding_pattern_identifiers(pattern: &BindingPattern) -> Vec<&Identifier> {
     match pattern {
         BindingPattern::Identifier(identifier) => vec![identifier],
@@ -6033,6 +6272,14 @@ fn outline_binding(
     }
 }
 
+fn constructor_name_span(source: &str, start: usize, header_end: usize) -> Span {
+    words(&source[start..header_end])
+        .into_iter()
+        .find(|word| word.text == "constructor")
+        .map(|word| Span::new(start + word.span.start, start + word.span.end))
+        .unwrap_or_else(|| Span::empty(start))
+}
+
 fn class_member_outline(source: &str, members: &[ClassMember]) -> Vec<OutlineSymbol> {
     members
         .iter()
@@ -6082,7 +6329,11 @@ fn class_member_outline(source: &str, members: &[ClassMember]) -> Vec<OutlineSym
                 detail: "constructor".to_owned(),
                 kind: SymbolKind::Constructor,
                 span: member.span,
-                selection_span: constructor.span,
+                selection_span: constructor_name_span(
+                    source,
+                    constructor.span.start,
+                    constructor.body.span.start,
+                ),
                 children: block_using_outline(&constructor.body),
             },
             ClassMemberKind::IndexSignature(signature) => OutlineSymbol {
@@ -6268,6 +6519,111 @@ export default function create(): Number {
             .exports
             .iter()
             .any(|binding| binding.name == "default"));
+    }
+
+    #[test]
+    fn classifies_std_named_imports_by_export_kind_and_matches_uses() {
+        let source = concat!(
+            "import { Array } from \"std/collections\";\n",
+            "import { Promise, setTimeout } from \"std/async\";\n",
+            "import { Disposable, AnnotationTarget } from \"std\";\n",
+            "import { Platform } from \"std/ast\";\n",
+            "const values: Array<Number> = [];\n",
+            "const pending: Promise<Number> = Promise.resolve(1);\n",
+            "const resource: Disposable = value;\n",
+            "const target: AnnotationTarget = AnnotationTarget.ClassDeclaration;\n",
+            "const platform = Platform;\n",
+            "setTimeout(callback, 0);\n",
+        );
+        let source_file = parse(source).expect("standard import source should parse");
+        let analysis = Analysis::new(source, &source_file);
+        let tokens = analysis.semantic_tokens(source);
+
+        let token_type = |needle: &str, occurrence: usize| {
+            let offset = source
+                .match_indices(needle)
+                .nth(occurrence)
+                .map(|(offset, _)| offset)
+                .expect("token occurrence");
+            tokens
+                .iter()
+                .find(|token| token.span.start == offset)
+                .map(|token| token.token_type)
+                .unwrap_or_else(|| {
+                    panic!("missing semantic token for `{needle}` occurrence {occurrence}")
+                })
+        };
+
+        for (needle, expected) in [
+            ("Array", SemanticTokenType::Class),
+            ("Promise", SemanticTokenType::Class),
+            ("Disposable", SemanticTokenType::Interface),
+            ("AnnotationTarget", SemanticTokenType::Enum),
+            ("Platform", SemanticTokenType::Macro),
+            ("setTimeout", SemanticTokenType::Function),
+        ] {
+            assert_eq!(
+                token_type(needle, 0),
+                expected,
+                "import binding for `{needle}`"
+            );
+            assert_eq!(
+                token_type(needle, 1),
+                expected,
+                "use binding for `{needle}`"
+            );
+        }
+    }
+
+    #[test]
+    fn provides_annotation_constructor_signature_help() {
+        let source = concat!(
+            "annotation Route {\n",
+            "  constructor(public path: String, public method: String = \"GET\", ...tags: String[]) {}\n",
+            "}\n",
+            "@Route(\"x\")\n",
+            "class First {}\n",
+            "@Route(\"x\", \"POST\")\n",
+            "class Second {}\n",
+        );
+        let source_file = parse(source).expect("annotation source should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        let first = source.find("@Route(\"x\")").expect("first annotation") + "@Route(".len();
+        let help = analysis
+            .signature_help(source, first)
+            .expect("annotation signature help");
+        assert_eq!(help.active_parameter, 0);
+        assert_eq!(help.signatures.len(), 1);
+        assert!(help.signatures[0].is_constructor);
+        assert_eq!(
+            help.signatures[0].label,
+            "@Route(public path: String, public method: String = \"GET\", ...tags: String[])"
+        );
+        assert_eq!(
+            help.signatures[0]
+                .parameters
+                .iter()
+                .map(|parameter| parameter.label.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "public path: String",
+                "public method: String = \"GET\"",
+                "...tags: String[]"
+            ]
+        );
+        assert!(help.signatures[0].parameters[2].is_rest);
+
+        let second =
+            source.rfind("@Route(\"x\", ").expect("second annotation") + "@Route(\"x\", ".len();
+        let help = analysis
+            .signature_help(source, second)
+            .expect("annotation signature help after an argument");
+        assert_eq!(help.active_parameter, 1);
+        assert_eq!(
+            help.signatures[0].label,
+            "@Route(public path: String, public method: String = \"GET\", ...tags: String[])"
+        );
     }
 
     #[test]
@@ -6539,7 +6895,7 @@ async function run(): Promise<void> {
             .iter()
             .find(|method| method.name == "resolve" && method.is_static)
             .expect("Promise.resolve signature");
-        assert!(resolve.signature.contains("value: Awaitable<T, E>"));
+        assert!(resolve.signature.contains("value?: Awaitable<T, E>"));
         assert!(!resolve.signature.contains("T |"));
 
         let reject = promise
@@ -6646,7 +7002,7 @@ async function run(): Promise<void> {
             (
                 "pending.then",
                 "Promise",
-                "then<U = T>(onFulfilled?: (value: T) => Awaitable<U, E>, onRejected?: (reason: E) => Awaitable<U, E>): Promise<U, E>",
+                "then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, Union<E, F>>",
             ),
             ("weak.deref", "WeakRef", "deref(): Optional<T>"),
             (
@@ -6697,7 +7053,9 @@ async function run(): Promise<void> {
         let help = analysis
             .signature_help(source, then_call)
             .expect("Promise.then signature help");
-        assert!(help.signatures[0].label.starts_with("Promise.then<U = T>"));
+        assert!(help.signatures[0]
+            .label
+            .starts_with("Promise.then<U = T, F extends Error = never>"));
         let at_call = source.find("values.at(").unwrap() + "values.at(".len();
         let help = analysis
             .signature_help(source, at_call)
@@ -7121,6 +7479,7 @@ type Missing = Models.Hidden;
     #[test]
     fn indexes_annotations_and_macros_with_independent_identities() {
         let source = concat!(
+            "annotation __tsp_completion {}\n",
             "annotation Marker { constructor() {} }\n",
             "macro Rewrite(declaration: ClassDeclaration): ClassDeclaration {\n",
             "  return declaration\n",
@@ -7281,5 +7640,36 @@ type Missing = Models.Hidden;
         assert_eq!(info.contract_name, "MacroContext");
         assert_eq!(info.signature, "getTypeChecker(): TypeChecker");
         assert_eq!(info.return_type, "TypeChecker");
+    }
+
+    #[test]
+    fn indexes_values_and_type_queries_for_dynamic_imports() {
+        let source = concat!(
+            "const loaded = import(\"./module\")\n",
+            "type Loaded = typeof import(\"./module\")\n",
+            "const missing = import(\"./missing\")\n",
+        );
+        let source_file = parse(source).expect("dynamic imports should parse");
+        let analysis = Analysis::new(source, &source_file);
+
+        let references = analysis
+            .module_references
+            .iter()
+            .map(|reference| {
+                (
+                    reference.source.as_str(),
+                    reference.is_type_only,
+                    reference.is_dynamic,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            references,
+            vec![
+                ("./module", false, true),
+                ("./module", true, true),
+                ("./missing", false, true),
+            ]
+        );
     }
 }

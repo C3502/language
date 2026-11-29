@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::path::{Component, Path, PathBuf};
 use tsp::ast::{
-    AccessModifier, ExportKind, ImportDeclaration, ModuleExportName, Statement, StatementKind,
+    AccessModifier, AnnotationArgument, ArrayElement, ArrowFunctionBody, CallArgument, ClassMember,
+    ClassMemberKind, ExportKind, Expression, ExpressionKind, ForEachBinding, ForInitializer,
+    ImportDeclaration, ImportSpecifier, InterfaceMember, InterfaceMemberKind, MatchArmBody,
+    ModuleExportName, Statement, StatementKind, VariableStatement,
 };
 use tsp::{
     check_with_target, filter_source_file, parse_syntax, Architecture, CheckPhase,
@@ -24,6 +27,8 @@ fn target_analysis(source: &str, target: CompilationTarget) -> Option<(String, A
 
 pub struct Server {
     documents: HashMap<String, Document>,
+    workspace_roots: HashSet<PathBuf>,
+    workspace_documents: HashMap<String, Document>,
     compilation_target: CompilationTarget,
     watched_files_dynamic_registration: bool,
     watched_files_registered: bool,
@@ -42,6 +47,8 @@ impl Server {
     pub fn new() -> Self {
         Self {
             documents: HashMap::new(),
+            workspace_roots: HashSet::new(),
+            workspace_documents: HashMap::new(),
             compilation_target: CompilationTarget::default(),
             watched_files_dynamic_registration: false,
             watched_files_registered: false,
@@ -103,6 +110,17 @@ impl Server {
                 {
                     self.compilation_target = target;
                 }
+                self.workspace_roots = if params["workspaceFolders"].is_array() {
+                    folder_paths(&params["workspaceFolders"]).collect()
+                } else {
+                    params["rootUri"]
+                        .as_str()
+                        .and_then(file_uri_path)
+                        .map(|path| normalize_path(&path))
+                        .into_iter()
+                        .collect()
+                };
+                self.scan_workspace();
                 self.watched_files_dynamic_registration = params
                     .pointer("/capabilities/workspace/didChangeWatchedFiles/dynamicRegistration")
                     .and_then(Value::as_bool)
@@ -111,6 +129,14 @@ impl Server {
                     .unwrap_or_default()
             }
             "initialized" => self.initialized(),
+            "workspace/didChangeWorkspaceFolders" => {
+                for path in folder_paths(&params["event"]["removed"]) {
+                    self.workspace_roots.remove(&path);
+                }
+                self.workspace_roots
+                    .extend(folder_paths(&params["event"]["added"]));
+                self.refresh_after_file_operation()
+            }
             "workspace/didChangeConfiguration" => self.did_change_configuration(params),
             "workspace/didChangeWatchedFiles" => self.did_change_watched_files(params),
             "workspace/didCreateFiles" => self.refresh_after_file_operation(),
@@ -130,9 +156,13 @@ impl Server {
             "textDocument/didSave" => self.did_save(params),
             "textDocument/didClose" => self.did_close(params),
             "textDocument/semanticTokens/full" => self.respond(id, self.semantic_tokens(params)),
+            "textDocument/semanticTokens/range" => {
+                self.respond(id, self.semantic_tokens_range(params))
+            }
             "textDocument/hover" => self.respond(id, self.hover(params)),
             "textDocument/definition" => self.respond(id, self.definition(params)),
             "textDocument/typeDefinition" => self.respond(id, self.type_definition(params)),
+            "textDocument/implementation" => self.respond(id, self.hierarchy_at(params, true)),
             "textDocument/references" => self.respond(id, self.references(params)),
             "textDocument/documentHighlight" => self.respond(id, self.document_highlights(params)),
             "textDocument/foldingRange" => self.respond(id, self.folding_ranges(params)),
@@ -145,6 +175,16 @@ impl Server {
             "textDocument/rename" => self.respond(id, self.rename(params)),
             "textDocument/documentSymbol" => self.respond(id, self.document_symbols(params)),
             "textDocument/codeAction" => self.respond(id, self.code_actions(params)),
+            "textDocument/prepareCallHierarchy" => {
+                self.respond(id, self.prepare_call_hierarchy(params))
+            }
+            "callHierarchy/incomingCalls" => self.respond(id, self.incoming_calls(params)),
+            "callHierarchy/outgoingCalls" => self.respond(id, self.outgoing_calls(params)),
+            "textDocument/prepareTypeHierarchy" => {
+                self.respond(id, self.hierarchy_at(params, false))
+            }
+            "typeHierarchy/supertypes" => self.respond(id, self.type_hierarchy_supertypes(params)),
+            "typeHierarchy/subtypes" => self.respond(id, self.type_hierarchy_subtypes(params)),
             "workspace/symbol" => self.respond(id, self.workspace_symbols(params)),
             _ => id
                 .map(|id| {
@@ -259,6 +299,9 @@ impl Server {
             return Vec::new();
         };
         self.documents.remove(uri);
+        if !self.workspace_roots.is_empty() {
+            self.scan_workspace();
+        }
         let mut notifications = vec![notification(
             "textDocument/publishDiagnostics",
             json!({
@@ -278,7 +321,11 @@ impl Server {
             return Vec::new();
         }
         self.compilation_target = target;
-        for document in self.documents.values_mut() {
+        for document in self
+            .documents
+            .values_mut()
+            .chain(self.workspace_documents.values_mut())
+        {
             document.reparse(target);
         }
         self.publish_all_diagnostics()
@@ -317,7 +364,48 @@ impl Server {
         })]
     }
 
+    fn scan_workspace(&mut self) {
+        let mut previous = std::mem::take(&mut self.workspace_documents);
+        let mut pending: Vec<_> = self.workspace_roots.iter().cloned().collect();
+        let mut scanned = HashSet::new();
+        while let Some(directory) = pending.pop() {
+            if !scanned.insert(directory.clone()) {
+                continue;
+            }
+            let Ok(entries) = std::fs::read_dir(directory) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let path = entry.path();
+                if kind.is_dir()
+                    && !matches!(
+                        entry.file_name().to_str(),
+                        Some("node_modules" | "target" | "dist" | "server" | ".git")
+                    )
+                {
+                    pending.push(path);
+                } else if kind.is_file() && path.extension().is_some_and(|ext| ext == "tsp") {
+                    let Ok(text) = std::fs::read_to_string(&path) else {
+                        continue;
+                    };
+                    let uri = path_to_file_uri(&path);
+                    let document = previous
+                        .remove(&uri)
+                        .filter(|doc| doc.text == text)
+                        .unwrap_or_else(|| {
+                            Document::new(uri.clone(), 0, text, self.compilation_target)
+                        });
+                    self.workspace_documents.insert(uri, document);
+                }
+            }
+        }
+    }
+
     fn refresh_after_file_operation(&mut self) -> Vec<Value> {
+        self.scan_workspace();
         self.publish_all_diagnostics()
     }
 
@@ -359,6 +447,13 @@ impl Server {
             pending.push((path, document.uri.clone(), document.text.clone()));
         }
 
+        for document in self.workspace_documents.values() {
+            if let Some(path) = file_uri_path(&document.uri) {
+                if !open_by_path.contains_key(&path) {
+                    pending.push((path, document.uri.clone(), document.text.clone()));
+                }
+            }
+        }
         let mut sources = BTreeMap::new();
         let mut visited = HashSet::new();
         while let Some((path, uri, text)) = pending.pop() {
@@ -408,7 +503,256 @@ impl Server {
         let Some(document) = self.document_for_params(&params) else {
             return Ok(json!({ "data": [] }));
         };
-        Ok(document.semantic_tokens_json())
+        Ok(document.semantic_tokens_json(&self.semantic_workspace(), None))
+    }
+
+    fn semantic_tokens_range(&self, params: Value) -> Result<Value, String> {
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(json!({ "data": [] }));
+        };
+        let Some(range) = params.get("range") else {
+            return Ok(json!({ "data": [] }));
+        };
+        let (Some(start), Some(end)) = (
+            range_offset(document, range.get("start")),
+            range_offset(document, range.get("end")),
+        ) else {
+            return Ok(json!({ "data": [] }));
+        };
+        if end < start {
+            return Ok(json!({ "data": [] }));
+        }
+        Ok(document.semantic_tokens_json(&self.semantic_workspace(), Some(Span::new(start, end))))
+    }
+
+    fn prepare_call_hierarchy(&self, params: Value) -> Result<Value, String> {
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(json!([]));
+        };
+        let Some(offset) = document.offset(&params) else {
+            return Ok(json!([]));
+        };
+        if document.is_quote_syntax(offset) {
+            return Ok(json!([]));
+        }
+        let workspace = self.semantic_workspace();
+        let Some(snapshot) = workspace.snapshot(&document.uri) else {
+            return Ok(json!([]));
+        };
+        let target = if let Some(call) = snapshot
+            .analysis
+            .call_sites
+            .iter()
+            .filter(|call| {
+                (call.callee_span.start <= offset && offset <= call.callee_span.end)
+                    || (call.is_new
+                        && (call.span.start..call.span.start + "new".len()).contains(&offset))
+            })
+            .min_by_key(|call| call.callee_span.len())
+        {
+            workspace.call_target(snapshot, call)
+        } else {
+            enclosing_callable_declaration(&snapshot.analysis, offset)
+                .filter(|index| offset <= snapshot.analysis.declarations[*index].span.end)
+                .map(|declaration_index| DeclarationRef {
+                    uri: snapshot.uri.clone(),
+                    declaration_index,
+                })
+        };
+        Ok(Value::Array(
+            target
+                .iter()
+                .filter_map(|target| workspace.hierarchy_item(target))
+                .collect(),
+        ))
+    }
+
+    fn incoming_calls(&self, params: Value) -> Result<Value, String> {
+        let Some(item) = params.get("item") else {
+            return Ok(json!([]));
+        };
+        let workspace = self.semantic_workspace();
+        let Some(target) = workspace.declaration_ref_from_item(item) else {
+            return Ok(json!([]));
+        };
+        let Some(target_snapshot) = workspace.snapshot(&target.uri) else {
+            return Ok(json!([]));
+        };
+        let Some(target_declaration) = target_snapshot
+            .analysis
+            .declarations
+            .get(target.declaration_index)
+        else {
+            return Ok(json!([]));
+        };
+        if !is_callable_declaration(target_declaration.kind) {
+            return Ok(json!([]));
+        }
+
+        let mut snapshots = workspace.snapshots.values().collect::<Vec<_>>();
+        snapshots.sort_by(|left, right| left.uri.cmp(&right.uri));
+        let mut groups = BTreeMap::<DeclarationRef, Vec<Span>>::new();
+        for snapshot in snapshots {
+            for call in &snapshot.analysis.call_sites {
+                if workspace.call_target(snapshot, call).as_ref() != Some(&target) {
+                    continue;
+                }
+                let Some(caller_index) =
+                    enclosing_callable_declaration(&snapshot.analysis, call.span.start)
+                else {
+                    continue;
+                };
+                groups
+                    .entry(DeclarationRef {
+                        uri: snapshot.uri.clone(),
+                        declaration_index: caller_index,
+                    })
+                    .or_default()
+                    .push(call.callee_span);
+            }
+        }
+
+        let calls = groups
+            .into_iter()
+            .filter_map(|(caller, mut ranges)| {
+                ranges.sort_by_key(|span| (span.start, span.end));
+                ranges.dedup();
+                let snapshot = workspace.snapshot(&caller.uri)?;
+                Some(json!({
+                    "from": workspace.hierarchy_item(&caller)?,
+                    "fromRanges": ranges
+                        .into_iter()
+                        .map(|range| snapshot.range_json(range))
+                        .collect::<Vec<_>>()
+                }))
+            })
+            .collect::<Vec<_>>();
+        Ok(Value::Array(calls))
+    }
+
+    fn outgoing_calls(&self, params: Value) -> Result<Value, String> {
+        let Some(item) = params.get("item") else {
+            return Ok(json!([]));
+        };
+        let workspace = self.semantic_workspace();
+        let Some(target) = workspace.declaration_ref_from_item(item) else {
+            return Ok(json!([]));
+        };
+        let Some(snapshot) = workspace.snapshot(&target.uri) else {
+            return Ok(json!([]));
+        };
+        let Some(declaration) = snapshot.analysis.declarations.get(target.declaration_index) else {
+            return Ok(json!([]));
+        };
+        if !is_callable_declaration(declaration.kind) {
+            return Ok(json!([]));
+        }
+
+        let mut groups = BTreeMap::<DeclarationRef, Vec<Span>>::new();
+        for call in &snapshot.analysis.call_sites {
+            if call.span.start < declaration.full_span.start
+                || declaration.full_span.end < call.span.start
+                || enclosing_callable_declaration(&snapshot.analysis, call.span.start)
+                    != Some(target.declaration_index)
+            {
+                continue;
+            }
+            let Some(callee) = workspace.call_target(snapshot, call) else {
+                continue;
+            };
+            groups.entry(callee).or_default().push(call.callee_span);
+        }
+
+        let calls = groups
+            .into_iter()
+            .filter_map(|(callee, mut ranges)| {
+                ranges.sort_by_key(|span| (span.start, span.end));
+                ranges.dedup();
+                Some(json!({
+                    "to": workspace.hierarchy_item(&callee)?,
+                    "fromRanges": ranges
+                        .into_iter()
+                        .map(|range| snapshot.range_json(range))
+                        .collect::<Vec<_>>()
+                }))
+            })
+            .collect::<Vec<_>>();
+        Ok(Value::Array(calls))
+    }
+
+    fn hierarchy_at(&self, params: Value, implementations: bool) -> Result<Value, String> {
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(json!([]));
+        };
+        let Some(offset) = document.offset(&params) else {
+            return Ok(json!([]));
+        };
+        if document.is_quote_syntax(offset) {
+            return Ok(json!([]));
+        }
+        let workspace = self.semantic_workspace();
+        let Some(snapshot) = workspace.snapshot(&document.uri) else {
+            return Ok(json!([]));
+        };
+        let Some(target) = workspace.resolved_declaration_at(snapshot, offset) else {
+            return Ok(json!([]));
+        };
+        if !workspace
+            .declaration(&target)
+            .is_some_and(|decl| is_hierarchy_type(decl.kind))
+        {
+            return Ok(json!([]));
+        }
+        if implementations {
+            return Ok(Value::Array(
+                workspace
+                    .direct_subtypes(&target)
+                    .iter()
+                    .filter_map(|subtype| {
+                        let snapshot = workspace.snapshot(&subtype.uri)?;
+                        let decl = workspace.declaration(subtype)?;
+                        Some(json!({"uri": snapshot.uri, "range": snapshot.range_json(decl.span)}))
+                    })
+                    .collect(),
+            ));
+        }
+        Ok(json!([workspace.hierarchy_item(&target)]))
+    }
+
+    fn type_hierarchy_supertypes(&self, params: Value) -> Result<Value, String> {
+        let Some(item) = params.get("item") else {
+            return Ok(json!([]));
+        };
+        let workspace = self.semantic_workspace();
+        let Some(target) = workspace.declaration_ref_from_item(item) else {
+            return Ok(json!([]));
+        };
+        let mut supertypes = workspace.declaration_supertypes(&target);
+        supertypes.sort();
+        supertypes.dedup();
+        Ok(Value::Array(
+            supertypes
+                .into_iter()
+                .filter_map(|target| workspace.hierarchy_item(&target))
+                .collect(),
+        ))
+    }
+
+    fn type_hierarchy_subtypes(&self, params: Value) -> Result<Value, String> {
+        let Some(item) = params.get("item") else {
+            return Ok(json!([]));
+        };
+        let workspace = self.semantic_workspace();
+        let Some(target) = workspace.declaration_ref_from_item(item) else {
+            return Ok(json!([]));
+        };
+        Ok(Value::Array(
+            workspace
+                .direct_subtypes(&target)
+                .into_iter()
+                .filter_map(|target| workspace.hierarchy_item(&target))
+                .collect(),
+        ))
     }
 
     fn hover(&self, params: Value) -> Result<Value, String> {
@@ -449,6 +793,8 @@ impl Server {
                     "method `{}.{}`\n\nReturn type: `{}`",
                     member.contract_name, member.signature, member.return_type
                 )
+            } else if let (Some(contract), Some(member)) = (info.contract, info.member) {
+                std_contract_member_markdown(contract, member)
             } else {
                 match info.export {
                     Some(export) => std_export_markdown(&info.module, &export),
@@ -467,15 +813,11 @@ impl Server {
         if let Some(snapshot) = workspace.snapshot(&document.uri) {
             if let Some(occurrence) = workspace.occurrence_at(snapshot, offset) {
                 if let Some(SemanticTarget::Declaration(target)) = &occurrence.logical {
+                    let value = workspace.declaration_hover_markdown(target);
                     return Ok(json!({
                         "contents": {
                             "kind": "markdown",
-                            "value": format!(
-                                "{} `{}`\n\n```tsp\n{}\n```",
-                                target.kind.label(),
-                                target.name,
-                                target.detail
-                            )
+                            "value": value
                         },
                         "range": document.range_json(word.span)
                     }));
@@ -508,6 +850,17 @@ impl Server {
         };
         if document.is_quote_syntax(offset) {
             return Ok(Value::Null);
+        }
+        if let Some(reference) = document
+            .analysis
+            .iter()
+            .flat_map(|analysis| &analysis.module_references)
+            .find(|reference| reference.span.start <= offset && offset < reference.span.end)
+        {
+            return Ok(self
+                .module_target(&document.uri, &reference.source)
+                .map(|uri| json!({"uri": uri, "range": document.range_json(Span::empty(0))}))
+                .unwrap_or(Value::Null));
         }
         let Some(word) = document.navigation_word_at(offset) else {
             return Ok(Value::Null);
@@ -633,6 +986,11 @@ impl Server {
         let Some(target) = document.target_at(offset) else {
             return Ok(Value::Null);
         };
+        let declaration_span = document
+            .analysis
+            .as_ref()
+            .and_then(|analysis| analysis.declarations.get(target))
+            .map(|declaration| declaration.span);
         let highlights = document
             .analysis
             .as_ref()
@@ -642,7 +1000,11 @@ impl Server {
             .map(|span| {
                 json!({
                     "range": document.range_json(span),
-                    "kind": 1
+                    "kind": if declaration_span == Some(span) || span_is_write(&document.text, span) {
+                        3
+                    } else {
+                        2
+                    }
                 })
             })
             .collect::<Vec<_>>();
@@ -715,9 +1077,7 @@ impl Server {
                     .map(|reference| {
                         let mut link = Map::new();
                         link.insert("range".to_owned(), document.range_json(reference.span));
-                        if let Some(target) =
-                            resolve_module_target(&document.uri, &reference.source)
-                        {
+                        if let Some(target) = self.module_target(&document.uri, &reference.source) {
                             link.insert("target".to_owned(), Value::String(target));
                         }
                         link.insert(
@@ -812,31 +1172,7 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
-        if document.is_quote_syntax(offset) {
-            return Ok(Value::Null);
-        }
-        let help = if let Some(analysis) = document.analysis.as_ref() {
-            self.semantic_workspace()
-                .signature_help(&document.uri, &document.analysis_source, analysis, offset)
-                .or_else(|| analysis.signature_help(&document.analysis_source, offset))
-        } else {
-            let Some((recovered, source_file)) = analysis::parse_recovering(&document.text, offset)
-            else {
-                return Ok(Value::Null);
-            };
-            let filtered = filter_source_file(&source_file, self.compilation_target);
-            let analysis_source = filtered.masked_source(&recovered);
-            let recovered_analysis = Analysis::new(&analysis_source, &filtered.source_file);
-            self.semantic_workspace_with_override(Some(SymbolSnapshot::new(
-                document.uri.clone(),
-                document.text.clone(),
-                analysis_source.clone(),
-                recovered_analysis.clone(),
-            )))
-            .signature_help(&document.uri, &analysis_source, &recovered_analysis, offset)
-            .or_else(|| recovered_analysis.signature_help(&analysis_source, offset))
-        };
-        let Some(help) = help else {
+        let Some(help) = self.signature_help_at(document, offset) else {
             return Ok(Value::Null);
         };
         Ok(json!({
@@ -859,6 +1195,34 @@ impl Server {
             "activeSignature": help.active_signature,
             "activeParameter": help.active_parameter
         }))
+    }
+
+    fn signature_help_at(
+        &self,
+        document: &Document,
+        offset: usize,
+    ) -> Option<analysis::SignatureHelp> {
+        if document.is_quote_syntax(offset) {
+            return None;
+        }
+        if let Some(analysis) = document.analysis.as_ref() {
+            return self
+                .semantic_workspace()
+                .signature_help(&document.uri, &document.analysis_source, analysis, offset)
+                .or_else(|| analysis.signature_help(&document.analysis_source, offset));
+        }
+        let (recovered, source_file) = analysis::parse_recovering(&document.text, offset)?;
+        let filtered = filter_source_file(&source_file, self.compilation_target);
+        let analysis_source = filtered.masked_source(&recovered);
+        let recovered_analysis = Analysis::new(&analysis_source, &filtered.source_file);
+        self.semantic_workspace_with_override(Some(SymbolSnapshot::new(
+            document.uri.clone(),
+            document.text.clone(),
+            analysis_source.clone(),
+            recovered_analysis.clone(),
+        )))
+        .signature_help(&document.uri, &analysis_source, &recovered_analysis, offset)
+        .or_else(|| recovered_analysis.signature_help(&analysis_source, offset))
     }
 
     fn inlay_hints(&self, params: Value) -> Result<Value, String> {
@@ -902,12 +1266,60 @@ impl Server {
                 }))
             })
             .collect::<Vec<_>>();
+        for call in &analysis.call_sites {
+            let Some(help) = self.call_signature_help_at(document, call) else {
+                continue;
+            };
+            let Some(signature) = help.signatures.get(help.active_signature) else {
+                continue;
+            };
+            for argument in &call.arguments {
+                if argument.is_spread
+                    || argument.span.start < start
+                    || argument.span.end > end
+                    || document.is_quote_syntax(argument.span.start)
+                    || argument_has_explicit_name(&document.analysis_source, argument.span.start)
+                {
+                    continue;
+                }
+                let Some(name) = signature_argument_name(signature, argument.index) else {
+                    continue;
+                };
+                if !seen_positions.insert(argument.span.start) {
+                    continue;
+                }
+                hints.push(json!({
+                    "position": document.position_json(argument.span.start),
+                    "label": format!("{name}:"),
+                    "kind": 2,
+                    "paddingRight": true
+                }));
+            }
+        }
         hints.sort_by_key(|hint| {
             hint.pointer("/position/line")
                 .and_then(Value::as_u64)
                 .zip(hint.pointer("/position/character").and_then(Value::as_u64))
         });
         Ok(Value::Array(hints))
+    }
+
+    fn call_signature_help_at(
+        &self,
+        document: &Document,
+        call: &analysis::CallSite,
+    ) -> Option<analysis::SignatureHelp> {
+        let mut offsets = vec![call.span.end.saturating_sub(1)];
+        offsets.extend(
+            call.arguments
+                .iter()
+                .rev()
+                .map(|argument| argument.span.start),
+        );
+        offsets.into_iter().find_map(|offset| {
+            let help = self.signature_help_at(document, offset)?;
+            (help.active_signature < help.signatures.len()).then_some(help)
+        })
     }
 
     fn prepare_rename(&self, params: Value) -> Result<Value, String> {
@@ -1062,6 +1474,7 @@ impl Server {
             .cloned()
             .unwrap_or_default();
         let mut actions = Vec::new();
+        let mut using_await_starts = HashSet::new();
         for diagnostic in diagnostics {
             let Some(code) = diagnostic.get("code").and_then(Value::as_str) else {
                 continue;
@@ -1072,9 +1485,21 @@ impl Server {
             ) else {
                 continue;
             };
-            let Some(fix) = std_import_fix(&document.text, offset, code) else {
+            let message = diagnostic
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let Some(fix) = std_import_fix(&document.text, offset, code)
+                .or_else(|| self.module_import_fix(document, offset, code, message))
+                .or_else(|| using_await_fix(&document.text, offset, code, message))
+                .or_else(|| override_member_fix(&document.text, offset, code))
+                .or_else(|| non_exhaustive_match_fix(document, offset, code, message))
+            else {
                 continue;
             };
+            if fix.title == USING_AWAIT_FIX_TITLE && !using_await_starts.insert(fix.span.start) {
+                continue;
+            }
             actions.push(json!({
                 "title": fix.title,
                 "kind": "quickfix",
@@ -1091,6 +1516,79 @@ impl Server {
             }));
         }
         Ok(Value::Array(actions))
+    }
+
+    fn module_import_fix(
+        &self,
+        document: &Document,
+        offset: usize,
+        code: &str,
+        message: &str,
+    ) -> Option<StdImportFix> {
+        if !matches!(code, "module-export-missing" | "module-export-kind") {
+            return None;
+        }
+        let source_file = tsp::parse_syntax(&document.text).ok()?;
+        let mut imports = Vec::new();
+        collect_imports(&source_file.statements, &mut imports);
+        let import = imports.into_iter().find(|import| {
+            !tsp::stdlib::is_std_specifier(&import.source.value)
+                && import.named_imports.iter().any(|specifier| {
+                    (specifier.span.start <= offset && offset <= specifier.span.end)
+                        || specifier.local.as_ref().is_some_and(|local| {
+                            local.span.start <= offset && offset <= local.span.end
+                        })
+                        || (specifier.imported.span().start <= offset
+                            && offset <= specifier.imported.span().end)
+                })
+        })?;
+        let specifier = import.named_imports.iter().find(|specifier| {
+            (specifier.span.start <= offset && offset <= specifier.span.end)
+                || specifier
+                    .local
+                    .as_ref()
+                    .is_some_and(|local| local.span.start <= offset && offset <= local.span.end)
+                || (specifier.imported.span().start <= offset
+                    && offset <= specifier.imported.span().end)
+        })?;
+
+        if code == "module-export-kind" {
+            if message.contains("as a value") && !import.is_type_only && !specifier.is_type_only {
+                return Some(StdImportFix {
+                    title: "Add `type` to import".to_owned(),
+                    span: Span::empty(specifier.imported.span().start),
+                    new_text: "type ".to_owned(),
+                });
+            }
+            if message.contains("as a type") {
+                return remove_type_import_fix(&document.text, import, specifier);
+            }
+            return None;
+        }
+
+        let target_uri = self.module_target(&document.uri, &import.source.value)?;
+        let workspace = self.semantic_workspace();
+        let mut names = workspace.export_names(&target_uri, &mut HashSet::new());
+        names.sort();
+        let imported = module_export_name_text(&specifier.imported);
+        let candidate = unique_export_candidate(&names, &imported)?;
+        Some(StdImportFix {
+            title: format!("Replace with `{candidate}`"),
+            span: specifier.imported.span(),
+            new_text: candidate,
+        })
+    }
+
+    fn module_target(&self, from_uri: &str, specifier: &str) -> Option<String> {
+        relative_module_candidates(from_uri, specifier)?
+            .into_iter()
+            .find_map(|candidate| {
+                self.documents
+                    .keys()
+                    .find(|uri| canonical_uri(uri) == candidate)
+                    .cloned()
+                    .or_else(|| file_uri_path(&candidate)?.is_file().then_some(candidate))
+            })
     }
 
     fn semantic_workspace(&self) -> SemanticWorkspace {
@@ -1114,6 +1612,13 @@ impl Server {
             workspace.snapshots.insert(snapshot.uri.clone(), snapshot);
         }
 
+        for document in self.workspace_documents.values() {
+            if !workspace.open_uris.contains(&document.uri) {
+                if let Some(snapshot) = SymbolSnapshot::from_document(document) {
+                    workspace.snapshots.insert(snapshot.uri.clone(), snapshot);
+                }
+            }
+        }
         let mut pending = workspace.snapshots.keys().cloned().collect::<Vec<_>>();
         let mut expanded = HashSet::new();
         while let Some(uri) = pending.pop() {
@@ -1180,8 +1685,19 @@ impl Server {
 
     fn document_for_params(&self, params: &Value) -> Option<&Document> {
         let uri = params.pointer("/textDocument/uri")?.as_str()?;
-        self.documents.get(uri)
+        self.documents
+            .get(uri)
+            .or_else(|| self.workspace_documents.get(&canonical_uri(uri)))
     }
+}
+
+fn folder_paths(folders: &Value) -> impl Iterator<Item = PathBuf> + '_ {
+    folders
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|folder| file_uri_path(folder["uri"].as_str()?))
+        .map(|path| normalize_path(&path))
 }
 
 pub fn run_stdio() -> io::Result<()> {
@@ -1373,7 +1889,7 @@ impl Document {
         })
     }
 
-    fn semantic_tokens_json(&self) -> Value {
+    fn semantic_tokens_json(&self, workspace: &SemanticWorkspace, range: Option<Span>) -> Value {
         let Some(analysis) = &self.analysis else {
             return json!({ "data": [] });
         };
@@ -1381,7 +1897,27 @@ impl Document {
         let mut data = Vec::new();
         let mut previous_line = 0;
         let mut previous_character = 0;
-        for token in analysis.semantic_tokens(&self.analysis_source) {
+        let snapshot = workspace
+            .snapshot(&self.uri)
+            .filter(|_| workspace.snapshots.len() > 1);
+        for token in analysis
+            .semantic_tokens_with(&self.analysis_source, |word| {
+                let snapshot = snapshot?;
+                let occurrence = workspace.occurrence_for_word(snapshot, word)?;
+                let target = occurrence.logical.as_ref()?.declaration()?;
+                if target.uri == snapshot.uri {
+                    return None;
+                }
+                let target = workspace.declaration_ref_from_target(target)?;
+                analysis::semantic_token_type(workspace.declaration(&target)?)
+            })
+            .into_iter()
+            .filter(|token| {
+                range.is_none_or(|range| {
+                    range.start <= token.span.start && token.span.end <= range.end
+                })
+            })
+        {
             let (line, character) = self.line_index.position(&self.text, token.span.start);
             let (end_line, end_character) = self.line_index.position(&self.text, token.span.end);
             if line != end_line || character >= end_character {
@@ -1553,6 +2089,12 @@ struct TypeTarget {
     declaration_index: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+struct DeclarationRef {
+    uri: String,
+    declaration_index: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReceiverSide {
     Instance,
@@ -1590,6 +2132,12 @@ impl ReceiverTarget {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NamespaceReceiver {
+    Module { uri: String },
+    Namespace { uri: String, path: String },
+}
+
 #[derive(Debug, Clone)]
 struct WorkspaceMember {
     declaring_type: TypeTarget,
@@ -1619,6 +2167,36 @@ fn declaration_base_types(declaration: &analysis::Declaration) -> Option<Vec<Str
     (!bases.is_empty()).then_some(bases)
 }
 
+fn is_callable_declaration(kind: analysis::SymbolKind) -> bool {
+    matches!(
+        kind,
+        analysis::SymbolKind::Function
+            | analysis::SymbolKind::Method
+            | analysis::SymbolKind::Constructor
+    )
+}
+
+fn is_hierarchy_type(kind: analysis::SymbolKind) -> bool {
+    matches!(
+        kind,
+        analysis::SymbolKind::Class | analysis::SymbolKind::Interface
+    )
+}
+
+fn enclosing_callable_declaration(analysis: &Analysis, offset: usize) -> Option<usize> {
+    analysis
+        .declarations
+        .iter()
+        .enumerate()
+        .filter(|(_, declaration)| {
+            is_callable_declaration(declaration.kind)
+                && declaration.full_span.start <= offset
+                && offset <= declaration.full_span.end
+        })
+        .min_by_key(|(_, declaration)| declaration.full_span.len())
+        .map(|(index, _)| index)
+}
+
 impl SemanticWorkspace {
     fn snapshot(&self, uri: &str) -> Option<&SymbolSnapshot> {
         self.snapshots.get(uri).or_else(|| {
@@ -1634,6 +2212,262 @@ impl SemanticWorkspace {
             .keys()
             .find(|uri| canonical_uri(uri) == canonical)
             .cloned()
+    }
+
+    fn declaration_ref_from_target(&self, target: &DeclarationTarget) -> Option<DeclarationRef> {
+        let snapshot = self.snapshot(&target.uri)?;
+        let declaration_index = snapshot
+            .analysis
+            .declarations
+            .iter()
+            .position(|declaration| {
+                declaration.span == target.span && declaration.name == target.name
+            })?;
+        Some(DeclarationRef {
+            uri: snapshot.uri.clone(),
+            declaration_index,
+        })
+    }
+
+    fn declaration_ref_from_item(&self, item: &Value) -> Option<DeclarationRef> {
+        let data = item.get("data")?;
+        let uri = data.get("uri")?.as_str()?;
+        let snapshot = self.snapshot(uri)?;
+        let index = data
+            .get("declarationIndex")
+            .and_then(Value::as_u64)
+            .map(|index| index as usize);
+        if let Some(index) = index {
+            if let Some(declaration) = snapshot.analysis.declarations.get(index) {
+                let expected_start = data.get("spanStart").and_then(Value::as_u64);
+                let expected_end = data.get("spanEnd").and_then(Value::as_u64);
+                if expected_start.is_none_or(|start| declaration.full_span.start == start as usize)
+                    && expected_end.is_none_or(|end| declaration.full_span.end == end as usize)
+                {
+                    return Some(DeclarationRef {
+                        uri: snapshot.uri.clone(),
+                        declaration_index: index,
+                    });
+                }
+            }
+        }
+        let start = data.get("spanStart")?.as_u64()? as usize;
+        let end = data.get("spanEnd")?.as_u64()? as usize;
+        let name = data.get("name").and_then(Value::as_str);
+        snapshot
+            .analysis
+            .declarations
+            .iter()
+            .position(|declaration| {
+                declaration.full_span.start == start
+                    && declaration.full_span.end == end
+                    && name.is_none_or(|name| declaration.name == name)
+            })
+            .map(|declaration_index| DeclarationRef {
+                uri: snapshot.uri.clone(),
+                declaration_index,
+            })
+    }
+
+    fn hierarchy_item(&self, target: &DeclarationRef) -> Option<Value> {
+        let snapshot = self.snapshot(&target.uri)?;
+        let declaration = snapshot
+            .analysis
+            .declarations
+            .get(target.declaration_index)?;
+        Some(json!({
+            "name": declaration.name,
+            "kind": declaration.kind.lsp_kind(),
+            "detail": declaration.detail,
+            "uri": snapshot.uri,
+            "range": snapshot.range_json(declaration.full_span),
+            "selectionRange": snapshot.range_json(declaration.span),
+            "data": {
+                "uri": snapshot.uri,
+                "declarationIndex": target.declaration_index,
+                "spanStart": declaration.full_span.start,
+                "spanEnd": declaration.full_span.end,
+                "name": declaration.name
+            }
+        }))
+    }
+
+    fn declaration(&self, target: &DeclarationRef) -> Option<&analysis::Declaration> {
+        self.snapshot(&target.uri)?
+            .analysis
+            .declarations
+            .get(target.declaration_index)
+    }
+
+    fn resolved_declaration_at(
+        &self,
+        snapshot: &SymbolSnapshot,
+        offset: usize,
+    ) -> Option<DeclarationRef> {
+        let occurrence = self.occurrence_at(snapshot, offset)?;
+        self.declaration_ref_from_target(occurrence.logical.as_ref()?.declaration()?)
+    }
+
+    fn call_target(
+        &self,
+        snapshot: &SymbolSnapshot,
+        call: &analysis::CallSite,
+    ) -> Option<DeclarationRef> {
+        let target = self.resolved_declaration_at(snapshot, call.callee_span.start)?;
+        let declaration = self.declaration(&target)?;
+        if call.is_new && declaration.kind == analysis::SymbolKind::Class {
+            let constructor = self
+                .snapshot(&target.uri)?
+                .analysis
+                .declarations
+                .iter()
+                .position(|member| {
+                    member.kind == analysis::SymbolKind::Constructor
+                        && member.container_span == Some(declaration.full_span)
+                })?;
+            return Some(DeclarationRef {
+                uri: target.uri,
+                declaration_index: constructor,
+            });
+        }
+        is_callable_declaration(declaration.kind).then_some(target)
+    }
+
+    fn direct_subtypes(&self, target: &DeclarationRef) -> Vec<DeclarationRef> {
+        let mut subtypes = Vec::new();
+        for snapshot in self.snapshots.values() {
+            for (declaration_index, declaration) in
+                snapshot.analysis.declarations.iter().enumerate()
+            {
+                if !is_hierarchy_type(declaration.kind) {
+                    continue;
+                }
+                let candidate = DeclarationRef {
+                    uri: snapshot.uri.clone(),
+                    declaration_index,
+                };
+                if &candidate == target {
+                    continue;
+                }
+                if self.declaration_supertypes(&candidate).contains(target) {
+                    subtypes.push(candidate);
+                }
+            }
+        }
+        subtypes.sort();
+        subtypes.dedup();
+        subtypes
+    }
+
+    fn declaration_supertypes(&self, target: &DeclarationRef) -> Vec<DeclarationRef> {
+        let Some(snapshot) = self.snapshot(&target.uri) else {
+            return Vec::new();
+        };
+        let Some(declaration) = snapshot.analysis.declarations.get(target.declaration_index) else {
+            return Vec::new();
+        };
+        if !is_hierarchy_type(declaration.kind) {
+            return Vec::new();
+        }
+        let bases = declaration_base_types(declaration).unwrap_or_default();
+        let mut targets = bases
+            .iter()
+            .chain(
+                snapshot
+                    .analysis
+                    .implemented_interfaces
+                    .get(&target.declaration_index)
+                    .into_iter()
+                    .flatten(),
+            )
+            .flat_map(|name| {
+                self.resolve_direct_type_targets_from_name(snapshot, name, declaration.span.start)
+            })
+            .map(|target| DeclarationRef {
+                uri: target.uri,
+                declaration_index: target.declaration_index,
+            })
+            .filter(|candidate| candidate != target)
+            .collect::<Vec<_>>();
+        targets.sort();
+        targets.dedup();
+        targets
+    }
+
+    fn resolve_direct_type_targets_from_name(
+        &self,
+        snapshot: &SymbolSnapshot,
+        name: &str,
+        offset: usize,
+    ) -> Vec<TypeTarget> {
+        let Some(reference) = analysis::TypeReference::parse(name) else {
+            return Vec::new();
+        };
+        if matches!(reference.name.as_str(), "Intersection" | "Union") {
+            return reference
+                .arguments
+                .iter()
+                .flat_map(|argument| {
+                    self.resolve_direct_type_targets_from_name(snapshot, &argument.render(), offset)
+                })
+                .collect();
+        }
+        if let Some((receiver, name)) = reference.name.rsplit_once('.') {
+            if let Some(target) = self.imported_namespace_member(snapshot, offset, receiver, name) {
+                return target
+                    .declaration()
+                    .and_then(|target| self.declaration_ref_from_target(target))
+                    .and_then(|target| {
+                        self.type_target_for_declaration(
+                            &target.uri,
+                            target.declaration_index,
+                            &mut HashSet::new(),
+                        )
+                    })
+                    .into_iter()
+                    .collect();
+            }
+        }
+        let Some(declaration_index) = snapshot
+            .analysis
+            .resolve_type_declaration(&reference.name, offset)
+        else {
+            return Vec::new();
+        };
+        self.type_target_for_declaration(&snapshot.uri, declaration_index, &mut HashSet::new())
+            .into_iter()
+            .collect()
+    }
+
+    fn export_names(&self, uri: &str, seen: &mut HashSet<String>) -> Vec<String> {
+        let canonical = canonical_uri(uri);
+        if !seen.insert(canonical) {
+            return Vec::new();
+        }
+        let Some(snapshot) = self.snapshot(uri) else {
+            return Vec::new();
+        };
+        let mut names = HashSet::new();
+        for binding in &snapshot.analysis.exports {
+            if binding.name != "*" && binding.name != "default" {
+                names.insert(binding.name.clone());
+            }
+        }
+        for binding in &snapshot.analysis.exports {
+            if binding.name != "*" {
+                continue;
+            }
+            let Some(module_source) = binding.module_source.as_deref() else {
+                continue;
+            };
+            let Some(module_uri) = self.resolve_module_uri(&snapshot.uri, module_source) else {
+                continue;
+            };
+            names.extend(self.export_names(&module_uri, seen));
+        }
+        let mut names = names.into_iter().collect::<Vec<_>>();
+        names.sort();
+        names
     }
 
     fn type_target_for_declaration(
@@ -2021,6 +2855,115 @@ impl SemanticWorkspace {
             .find_map(|target| self.find_member_in_target(target, name, receiver.side))
     }
 
+    fn resolve_namespace_receiver(
+        &self,
+        snapshot: &SymbolSnapshot,
+        offset: usize,
+        receiver: &str,
+    ) -> Option<NamespaceReceiver> {
+        let segments = receiver
+            .split('.')
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>();
+        let first = *segments.first()?;
+        let declaration_index = snapshot.analysis.resolve_name(first, offset, false, None)?;
+        let declaration = snapshot.analysis.declarations.get(declaration_index)?;
+        declaration.import_source.as_ref()?;
+        let resolution = self.resolve_import_target(snapshot, declaration);
+        if resolution.ambiguous {
+            return None;
+        }
+        let mut current = self.namespace_receiver_for_target(resolution.target?)?;
+        for segment in &segments[1..] {
+            current = self.namespace_receiver_child(&current, segment)?;
+        }
+        Some(current)
+    }
+
+    fn namespace_receiver_for_target(&self, target: SemanticTarget) -> Option<NamespaceReceiver> {
+        match target {
+            SemanticTarget::Module { uri, .. } => Some(NamespaceReceiver::Module { uri }),
+            SemanticTarget::Declaration(target) => {
+                let snapshot = self.snapshot(&target.uri)?;
+                let declaration_index =
+                    snapshot
+                        .analysis
+                        .declarations
+                        .iter()
+                        .position(|candidate| {
+                            candidate.span == target.span
+                                && candidate.kind == analysis::SymbolKind::Namespace
+                        })?;
+                self.namespace_receiver_for_declaration(snapshot, declaration_index)
+            }
+        }
+    }
+
+    fn namespace_receiver_for_declaration(
+        &self,
+        snapshot: &SymbolSnapshot,
+        declaration_index: usize,
+    ) -> Option<NamespaceReceiver> {
+        let declaration = snapshot.analysis.declarations.get(declaration_index)?;
+        if declaration.kind != analysis::SymbolKind::Namespace {
+            return None;
+        }
+        let path = declaration
+            .container
+            .as_ref()
+            .map(|container| format!("{container}.{}", declaration.name))
+            .unwrap_or_else(|| declaration.name.clone());
+        Some(NamespaceReceiver::Namespace {
+            uri: snapshot.uri.clone(),
+            path,
+        })
+    }
+
+    fn namespace_receiver_child(
+        &self,
+        receiver: &NamespaceReceiver,
+        name: &str,
+    ) -> Option<NamespaceReceiver> {
+        match receiver {
+            NamespaceReceiver::Module { uri } => {
+                let resolution = self.lookup_export(uri, name);
+                if resolution.ambiguous {
+                    return None;
+                }
+                self.namespace_receiver_for_target(resolution.target?)
+            }
+            NamespaceReceiver::Namespace { uri, path } => {
+                let snapshot = self.snapshot(uri)?;
+                let declaration_index = self.namespace_member_index(snapshot, path, name)?;
+                self.namespace_receiver_for_declaration(snapshot, declaration_index)
+            }
+        }
+    }
+
+    fn namespace_member_index(
+        &self,
+        snapshot: &SymbolSnapshot,
+        namespace: &str,
+        name: &str,
+    ) -> Option<usize> {
+        snapshot
+            .analysis
+            .namespace_members
+            .iter()
+            .filter(|member| {
+                member.namespace == namespace && member.name == name && member.exported
+            })
+            .filter_map(|member| {
+                snapshot
+                    .analysis
+                    .declarations
+                    .get(member.declaration_index)
+                    .map(|declaration| (declaration.span.start, member.declaration_index))
+            })
+            .min_by_key(|(start, _)| *start)
+            .map(|(_, index)| index)
+    }
+
     fn member_visible(
         &self,
         member: &WorkspaceMember,
@@ -2238,6 +3181,11 @@ impl SemanticWorkspace {
             return None;
         }
         let receiver = receiver?;
+        if let Some(completions) =
+            self.namespace_receiver_completions(snapshot, offset, &receiver, prefix)
+        {
+            return Some(completions);
+        }
         let receiver_target = self.resolve_receiver_target(snapshot, offset, &receiver)?;
         let context = self.current_class_target(snapshot, offset);
         let mut completions = Vec::new();
@@ -2256,6 +3204,74 @@ impl SemanticWorkspace {
                     kind: member.kind.completion_kind(),
                     detail: member.detail,
                 });
+            }
+        }
+        completions.sort_by(|left, right| left.label.cmp(&right.label));
+        Some(completions)
+    }
+
+    fn namespace_receiver_completions(
+        &self,
+        snapshot: &SymbolSnapshot,
+        offset: usize,
+        receiver: &str,
+        prefix: &str,
+    ) -> Option<Vec<analysis::Completion>> {
+        let receiver = self.resolve_namespace_receiver(snapshot, offset, receiver)?;
+        let mut completions = Vec::new();
+        let mut seen = HashSet::new();
+        match receiver {
+            NamespaceReceiver::Module { uri } => {
+                for name in self.export_names(&uri, &mut HashSet::new()) {
+                    if !name.starts_with(prefix) || !seen.insert(name.clone()) {
+                        continue;
+                    }
+                    let resolution = self.lookup_export(&uri, &name);
+                    if resolution.ambiguous {
+                        continue;
+                    }
+                    let Some(target) = resolution.target else {
+                        continue;
+                    };
+                    match target {
+                        SemanticTarget::Declaration(target) => {
+                            completions.push(analysis::Completion {
+                                label: name,
+                                kind: target.kind.completion_kind(),
+                                detail: target.detail,
+                            });
+                        }
+                        SemanticTarget::Module { .. } => {
+                            completions.push(analysis::Completion {
+                                label: name,
+                                kind: analysis::SymbolKind::Module.completion_kind(),
+                                detail: format!("module {uri}"),
+                            });
+                        }
+                    }
+                }
+            }
+            NamespaceReceiver::Namespace { uri, path } => {
+                let snapshot = self.snapshot(&uri)?;
+                for member in &snapshot.analysis.namespace_members {
+                    if member.namespace != path
+                        || !member.exported
+                        || !member.name.starts_with(prefix)
+                        || !seen.insert(member.name.clone())
+                    {
+                        continue;
+                    }
+                    let Some(declaration) =
+                        snapshot.analysis.declarations.get(member.declaration_index)
+                    else {
+                        continue;
+                    };
+                    completions.push(analysis::Completion {
+                        label: member.name.clone(),
+                        kind: declaration.kind.completion_kind(),
+                        detail: declaration.detail.clone(),
+                    });
+                }
             }
         }
         completions.sort_by(|left, right| left.label.cmp(&right.label));
@@ -2538,36 +3554,36 @@ impl SemanticWorkspace {
         if !word.member {
             return None;
         }
-        let receiver = word.receiver.as_deref()?;
-        let segments = receiver
-            .split('.')
-            .filter(|segment| !segment.is_empty())
-            .collect::<Vec<_>>();
-        let first = *segments.first()?;
-        let receiver_index = snapshot
-            .analysis
-            .resolve_name(first, word.span.start, false, None)?;
-        let receiver_declaration = snapshot.analysis.declarations.get(receiver_index)?;
-        if receiver_declaration.import_kind != Some(analysis::ImportKind::Namespace) {
-            return None;
-        }
-        let module_source = receiver_declaration.import_source.as_deref()?;
-        let mut module_uri = self.resolve_module_uri(&snapshot.uri, module_source)?;
-        for segment in &segments[1..] {
-            let resolution = self.lookup_export(&module_uri, segment);
-            if resolution.ambiguous {
-                return None;
+        self.imported_namespace_member(
+            snapshot,
+            word.span.start,
+            word.receiver.as_deref()?,
+            &word.text,
+        )
+    }
+
+    fn imported_namespace_member(
+        &self,
+        snapshot: &SymbolSnapshot,
+        offset: usize,
+        receiver: &str,
+        name: &str,
+    ) -> Option<SemanticTarget> {
+        let receiver = self.resolve_namespace_receiver(snapshot, offset, receiver)?;
+        match receiver {
+            NamespaceReceiver::Module { uri } => {
+                let resolution = self.lookup_export(&uri, name);
+                if resolution.ambiguous {
+                    return None;
+                }
+                resolution.target
             }
-            match resolution.target? {
-                SemanticTarget::Module { uri, .. } => module_uri = uri,
-                SemanticTarget::Declaration(_) => return None,
+            NamespaceReceiver::Namespace { uri, path } => {
+                let snapshot = self.snapshot(&uri)?;
+                let declaration_index = self.namespace_member_index(snapshot, &path, name)?;
+                self.declaration_target(snapshot, declaration_index)
             }
         }
-        let resolution = self.lookup_export(&module_uri, &word.text);
-        if resolution.ambiguous {
-            return None;
-        }
-        resolution.target
     }
 
     fn resolve_import_target(
@@ -2625,6 +3641,45 @@ impl SemanticWorkspace {
             kind: declaration.kind,
             detail: declaration.detail.clone(),
         }))
+    }
+
+    fn declaration_hover_markdown(&self, target: &DeclarationTarget) -> String {
+        let default = format!(
+            "{} `{}`\n\n```tsp\n{}\n```",
+            target.kind.label(),
+            target.name,
+            target.detail
+        );
+        let Some(snapshot) = self.snapshot(&target.uri) else {
+            return default;
+        };
+        let Some(declaration_index) =
+            snapshot
+                .analysis
+                .declarations
+                .iter()
+                .position(|declaration| {
+                    declaration.span == target.span
+                        && declaration.name == target.name
+                        && declaration.kind == target.kind
+                })
+        else {
+            return default;
+        };
+        let signatures = snapshot.analysis.overload_signatures(declaration_index);
+        if signatures.len() < 2 {
+            return default;
+        }
+        let signatures = signatures
+            .iter()
+            .map(|signature| signature.label.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!(
+            "{} `{}`\n\n```tsp\n{signatures}\n```",
+            target.kind.label(),
+            target.name
+        )
     }
 
     fn lookup_export(&self, uri: &str, name: &str) -> ExportResolution {
@@ -2931,9 +3986,25 @@ impl SemanticWorkspace {
             .filter(|candidate| candidate.uri == occurrence.uri)
             .filter_map(|candidate| {
                 let snapshot = self.snapshot(&candidate.uri)?;
+                let declaration = candidate
+                    .logical
+                    .as_ref()
+                    .and_then(SemanticTarget::declaration)
+                    .is_some_and(|target| {
+                        canonical_uri(&target.uri) == canonical_uri(&candidate.uri)
+                            && target.span == candidate.span
+                    });
+                let kind = if declaration
+                    || candidate.binding_span == Some(candidate.span)
+                    || span_is_write(&snapshot.text, candidate.span)
+                {
+                    3
+                } else {
+                    2
+                };
                 Some(json!({
                     "range": snapshot.range_json(candidate.span),
-                    "kind": 1
+                    "kind": kind
                 }))
             })
             .collect::<Vec<_>>();
@@ -3363,6 +4434,78 @@ fn is_unannotated_let_or_const(text: &str, declaration: &analysis::Declaration) 
         || rest.starts_with("in\n")
 }
 
+fn span_is_write(source: &str, span: Span) -> bool {
+    let before = source
+        .get(..span.start)
+        .map(str::trim_end)
+        .unwrap_or_default();
+    let after = source
+        .get(span.end..)
+        .map(str::trim_start)
+        .unwrap_or_default();
+    if before.ends_with("++") || before.ends_with("--") {
+        return true;
+    }
+    if after.starts_with("++") || after.starts_with("--") {
+        return true;
+    }
+    [
+        ">>>=", "<<=", ">>=", "**=", "&&=", "||=", "??=", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+        "^=", "=",
+    ]
+    .into_iter()
+    .any(|operator| {
+        after.starts_with(operator)
+            && !(operator == "=" && (after.starts_with("==") || after.starts_with("=>")))
+    })
+}
+
+fn signature_argument_name(signature: &analysis::Signature, index: usize) -> Option<String> {
+    let parameter = signature.parameters.get(index).or_else(|| {
+        signature
+            .parameters
+            .last()
+            .filter(|parameter| parameter.is_rest)
+    })?;
+    parameter_name_from_label(&parameter.label)
+}
+
+fn parameter_name_from_label(label: &str) -> Option<String> {
+    let mut label = label.trim();
+    loop {
+        let stripped = ["public ", "private ", "protected ", "readonly "]
+            .into_iter()
+            .find_map(|prefix| label.strip_prefix(prefix));
+        let Some(stripped) = stripped else {
+            break;
+        };
+        label = stripped.trim_start();
+    }
+    let label = label.strip_prefix("...").unwrap_or(label).trim_start();
+    let name = label.split_once(':')?.0.trim();
+    let name = name.strip_suffix('?').unwrap_or(name).trim();
+    is_identifier(name).then(|| name.to_owned())
+}
+
+fn argument_has_explicit_name(source: &str, offset: usize) -> bool {
+    let Some(rest) = source.get(offset..) else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let mut characters = rest.char_indices();
+    let Some((_, first)) = characters.next() else {
+        return false;
+    };
+    if !is_identifier_start(first) {
+        return false;
+    }
+    let end = characters
+        .find(|(_, character)| !is_identifier_continue(*character))
+        .map(|(index, _)| index)
+        .unwrap_or(rest.len());
+    rest[end..].trim_start().starts_with(':')
+}
+
 fn position_offset(text: &str, line_index: &LineIndex, position: Option<&Value>) -> Option<usize> {
     let position = position?;
     let line = usize::try_from(position.get("line")?.as_u64()?).ok()?;
@@ -3385,6 +4528,25 @@ fn std_export_markdown(module: &str, export: &tsp::stdlib::StdExport) -> String 
         "standard library {} export `{}`\n\nModule: `{module}`",
         analysis::std_export_kind_label(export),
         export.name
+    )
+}
+
+fn std_contract_member_markdown(
+    contract: tsp::stdlib::StdTypeContract,
+    member: tsp::stdlib::StdMember,
+) -> String {
+    let classification = match member.kind {
+        tsp::stdlib::StdMemberKind::Method if member.is_static => "static method",
+        tsp::stdlib::StdMemberKind::Method => "method",
+        tsp::stdlib::StdMemberKind::Property => "property",
+        tsp::stdlib::StdMemberKind::Constructor => "constructor",
+    };
+    let visibility = match member.visibility {
+        tsp::stdlib::StdMemberVisibility::Public => "public",
+    };
+    format!(
+        "standard {classification} `{}.{}`\n\nModule: `{}`\n\nVisibility: `{visibility}`",
+        contract.name, member.signature, contract.specifier
     )
 }
 
@@ -3437,36 +4599,6 @@ fn std_module_markdown(module: &str) -> String {
         .collect::<Vec<_>>()
         .join(", ");
     format!("standard library module `{module}`\n\nExports: {names}")
-}
-
-fn resolve_module_target(from_uri: &str, specifier: &str) -> Option<String> {
-    if !(specifier.starts_with("./") || specifier.starts_with("../") || specifier.starts_with('/'))
-    {
-        return None;
-    }
-    let base_path = file_uri_path(from_uri)?;
-    let path = if specifier.starts_with('/') {
-        PathBuf::from(specifier)
-    } else {
-        base_path.parent()?.join(specifier)
-    };
-    let path = normalize_path(&path);
-    let mut with_tsp = path.as_os_str().to_os_string();
-    with_tsp.push(".tsp");
-    let with_tsp = PathBuf::from(with_tsp);
-    let index = path.join("index.tsp");
-    let target = if path.is_file() {
-        path.clone()
-    } else if with_tsp.is_file() {
-        with_tsp.clone()
-    } else if index.is_file() {
-        index
-    } else if path.extension().is_some() {
-        path
-    } else {
-        with_tsp
-    };
-    Some(path_to_file_uri(&target))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3752,6 +4884,7 @@ fn initialize_result() -> Value {
             },
             "hoverProvider": true,
             "definitionProvider": true,
+            "implementationProvider": true,
             "typeDefinitionProvider": true,
             "referencesProvider": true,
             "documentHighlightProvider": true,
@@ -3774,6 +4907,8 @@ fn initialize_result() -> Value {
             "codeActionProvider": {
                 "codeActionKinds": ["quickfix"]
             },
+            "callHierarchyProvider": true,
+            "typeHierarchyProvider": true,
             "workspaceSymbolProvider": true,
             "workspace": {
                 "workspaceFolders": {
@@ -3798,7 +4933,7 @@ fn initialize_result() -> Value {
                     "tokenModifiers": []
                 },
                 "full": true,
-                "range": false
+                "range": true
             }
         },
         "serverInfo": {
@@ -3909,23 +5044,9 @@ fn std_import_fix(source: &str, offset: usize, code: &str) -> Option<StdImportFi
                 new_text: String::new(),
             }),
             "std-value-only-type-import" if import.is_type_only => {
-                let first_binding = import
-                    .default_import
-                    .as_ref()
-                    .map(|identifier| identifier.span.start)
-                    .into_iter()
-                    .chain(
-                        import
-                            .namespace_import
-                            .as_ref()
-                            .map(|identifier| identifier.span.start),
-                    )
-                    .chain(import.named_imports.iter().map(|item| item.span.start))
-                    .min()?;
-                Some(StdImportFix {
+                remove_type_import_fix(source, import, specifier).map(|fix| StdImportFix {
                     title: "Remove `type` from standard library import".to_owned(),
-                    span: keyword_prefix_span(source, import.span.start, first_binding, "type")?,
-                    new_text: String::new(),
+                    ..fix
                 })
             }
             "unknown-std-export" => {
@@ -3941,6 +5062,746 @@ fn std_import_fix(source: &str, offset: usize, code: &str) -> Option<StdImportFi
         };
     }
     None
+}
+
+#[derive(Debug, Clone, Copy)]
+struct UsingAwaitCandidate {
+    span: Span,
+    is_await: bool,
+    await_allowed: bool,
+}
+
+const USING_AWAIT_FIX_TITLE: &str = "Change to `await using`";
+
+fn using_await_fix(source: &str, offset: usize, code: &str, message: &str) -> Option<StdImportFix> {
+    if code != "using-resource-type"
+        || !message.contains("only supports an asynchronous `dispose()` result")
+    {
+        return None;
+    }
+    let source_file = tsp::parse_syntax(source).ok()?;
+    let using = find_using_statement(&source_file.statements, offset, true)?;
+    if using.is_await || !using.await_allowed {
+        return None;
+    }
+    Some(StdImportFix {
+        title: USING_AWAIT_FIX_TITLE.to_owned(),
+        span: Span::empty(using.span.start),
+        new_text: "await ".to_owned(),
+    })
+}
+
+fn override_member_fix(source: &str, offset: usize, code: &str) -> Option<StdImportFix> {
+    if code != "override-member-not-found" {
+        return None;
+    }
+    let source_file = tsp::parse_syntax(source).ok()?;
+    let member_span = find_override_member(&source_file.statements, offset)?;
+    let tokens = tsp::lexer::tokenize(source).ok()?;
+    let keyword = tokens
+        .iter()
+        .find(|token| {
+            member_span.start <= token.span.start
+                && token.span.end <= member_span.end
+                && token.text == "override"
+                && !source
+                    .get(..token.span.start)
+                    .is_some_and(|prefix| prefix.trim_end().ends_with('@'))
+        })?
+        .span;
+    let mut end = keyword.end;
+    while matches!(source.as_bytes().get(end), Some(b' ' | b'\t')) {
+        end += 1;
+    }
+    if source[end..].starts_with("\r\n") {
+        end += 2;
+        while matches!(source.as_bytes().get(end), Some(b' ' | b'\t')) {
+            end += 1;
+        }
+    } else if source[end..].starts_with('\n') {
+        end += 1;
+        while matches!(source.as_bytes().get(end), Some(b' ' | b'\t')) {
+            end += 1;
+        }
+    }
+    Some(StdImportFix {
+        title: "Remove `override` modifier".to_owned(),
+        span: Span::new(keyword.start, end),
+        new_text: String::new(),
+    })
+}
+
+fn find_override_member(statements: &[Statement], offset: usize) -> Option<Span> {
+    statements.iter().find_map(|statement| {
+        if !span_contains(statement.span, offset) {
+            return None;
+        }
+        match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => {
+                    find_override_member(std::slice::from_ref(declaration), offset)
+                }
+                ExportKind::DefaultExpression(_)
+                | ExportKind::Named { .. }
+                | ExportKind::All { .. } => None,
+            },
+            StatementKind::Class(class) => class.members.iter().find_map(|member| {
+                if !span_contains(member.span, offset) {
+                    return None;
+                }
+                if class_member_is_override(member) {
+                    return Some(member.span);
+                }
+                find_override_member_in_class_member(member, offset)
+            }),
+            StatementKind::Namespace(namespace) => find_override_member(&namespace.body, offset),
+            StatementKind::DeclareGlobal(declare_global) => {
+                find_override_member(&declare_global.body, offset)
+            }
+            StatementKind::Function(function) => {
+                find_override_member(&function.body.statements, offset)
+            }
+            _ => None,
+        }
+    })
+}
+
+fn find_override_member_in_class_member(member: &ClassMember, offset: usize) -> Option<Span> {
+    let body = match &member.kind {
+        ClassMemberKind::Method(method) => Some(&method.body),
+        ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+            accessor.body.as_ref()
+        }
+        ClassMemberKind::Constructor(constructor) => Some(&constructor.body),
+        ClassMemberKind::StaticBlock(block) => Some(&block.body),
+        ClassMemberKind::Field(_) | ClassMemberKind::IndexSignature(_) => None,
+    }?;
+    find_override_member(&body.statements, offset)
+}
+
+fn class_member_is_override(member: &ClassMember) -> bool {
+    match &member.kind {
+        ClassMemberKind::Field(field) => field.modifiers.is_override,
+        ClassMemberKind::Method(method) => method.modifiers.is_override,
+        ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+            accessor.modifiers.is_override
+        }
+        ClassMemberKind::Constructor(constructor) => constructor.modifiers.is_override,
+        ClassMemberKind::IndexSignature(_) | ClassMemberKind::StaticBlock(_) => false,
+    }
+}
+
+fn non_exhaustive_match_fix(
+    document: &Document,
+    offset: usize,
+    code: &str,
+    message: &str,
+) -> Option<StdImportFix> {
+    if code != "non-exhaustive-match" {
+        return None;
+    }
+    let analysis = document.analysis.as_ref()?;
+    let match_expression = analysis
+        .match_expressions
+        .iter()
+        .filter(|expression| span_contains(expression.span, offset))
+        .min_by_key(|expression| expression.span.len())?;
+    let missing = missing_match_patterns(message);
+    if missing.is_empty() {
+        return None;
+    }
+    let (span, new_text) = match_arm_insertion(&document.text, match_expression, &missing)?;
+    Some(StdImportFix {
+        title: if missing.len() == 1 {
+            "Add missing match arm".to_owned()
+        } else {
+            "Add missing match arms".to_owned()
+        },
+        span,
+        new_text,
+    })
+}
+
+fn missing_match_patterns(message: &str) -> Vec<String> {
+    let Some(missing) = message.split_once("missing ").map(|(_, missing)| missing) else {
+        return Vec::new();
+    };
+    let mut patterns = Vec::new();
+    let mut rest = missing;
+    while let Some(open) = rest.find('`') {
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('`') else {
+            break;
+        };
+        let candidate = rest[..close].trim();
+        rest = &rest[close + 1..];
+        let candidate = if let Some((base, _)) = candidate.split_once('(') {
+            let base = base.trim();
+            valid_match_path(base).then(|| format!("{base}(_)"))
+        } else {
+            valid_match_pattern(candidate).then(|| candidate.to_owned())
+        };
+        if let Some(candidate) = candidate {
+            if !patterns.contains(&candidate) {
+                patterns.push(candidate);
+            }
+        }
+    }
+    patterns
+}
+
+fn valid_match_pattern(pattern: &str) -> bool {
+    matches!(pattern, "true" | "false") || valid_match_path(pattern)
+}
+
+fn valid_match_path(pattern: &str) -> bool {
+    !pattern.is_empty() && pattern.split('.').all(is_identifier)
+}
+
+fn match_arm_insertion(
+    source: &str,
+    match_expression: &tsp::ast::MatchExpression,
+    patterns: &[String],
+) -> Option<(Span, String)> {
+    let close = match_expression.span.end.checked_sub(1)?;
+    if source.as_bytes().get(close) != Some(&b'}') {
+        return None;
+    }
+    let close_line_start = source[..close].rfind('\n').map_or(0, |newline| newline + 1);
+    let close_indent = &source[close_line_start..close];
+    let own_line = close_indent
+        .chars()
+        .all(|character| character == ' ' || character == '\t');
+    if !own_line {
+        let arms = patterns
+            .iter()
+            .map(|pattern| format!("{pattern} => {{}}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return Some((Span::empty(close), format!("{arms}, ")));
+    }
+    let arm_indent = match_expression
+        .arms
+        .last()
+        .map(|arm| line_indent(source, arm.span.start).to_owned())
+        .unwrap_or_else(|| format!("{}  ", line_indent(source, match_expression.span.start)));
+    let arms = patterns
+        .iter()
+        .map(|pattern| format!("{arm_indent}{pattern} => {{}},"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Some((Span::empty(close_line_start), format!("{arms}\n")))
+}
+
+fn line_indent(source: &str, offset: usize) -> &str {
+    let line_start = source[..offset.min(source.len())]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let prefix = &source[line_start..offset.min(source.len())];
+    let indent_len = prefix
+        .char_indices()
+        .find(|(_, character)| *character != ' ' && *character != '\t')
+        .map(|(index, _)| index)
+        .unwrap_or(prefix.len());
+    &prefix[..indent_len]
+}
+
+fn find_using_statement(
+    statements: &[Statement],
+    offset: usize,
+    await_allowed: bool,
+) -> Option<UsingAwaitCandidate> {
+    statements
+        .iter()
+        .find_map(|statement| find_using_in_statement(statement, offset, await_allowed))
+}
+
+fn find_using_in_statement(
+    statement: &Statement,
+    offset: usize,
+    await_allowed: bool,
+) -> Option<UsingAwaitCandidate> {
+    if !span_contains(statement.span, offset) {
+        return None;
+    }
+    match &statement.kind {
+        StatementKind::Import(_) | StatementKind::TypeAlias(_) => None,
+        StatementKind::Export(export) => match &export.kind {
+            ExportKind::Declaration(declaration) | ExportKind::DefaultDeclaration(declaration) => {
+                find_using_in_statement(declaration, offset, await_allowed)
+            }
+            ExportKind::DefaultExpression(expression) => {
+                find_using_in_expression(expression, offset, await_allowed)
+            }
+            ExportKind::Named { .. } | ExportKind::All { .. } => None,
+        },
+        StatementKind::Function(function) => {
+            if span_contains(function.body.span, offset) {
+                find_using_statement(&function.body.statements, offset, function.is_async)
+            } else {
+                None
+            }
+        }
+        StatementKind::Class(class) => find_using_in_class_members(&class.members, offset),
+        StatementKind::Enum(enum_declaration) => {
+            enum_declaration.members.iter().find_map(|member| {
+                member.initializer.as_ref().and_then(|initializer| {
+                    find_using_in_expression(initializer, offset, await_allowed)
+                })
+            })
+        }
+        StatementKind::Interface(interface) => {
+            find_using_in_interface_members(&interface.members, offset)
+        }
+        StatementKind::Namespace(namespace) => {
+            find_using_statement(&namespace.body, offset, await_allowed)
+        }
+        StatementKind::Annotation(annotation) => {
+            annotation.constructor.as_ref().and_then(|constructor| {
+                if span_contains(constructor.body.span, offset) {
+                    find_using_statement(&constructor.body.statements, offset, false)
+                } else {
+                    None
+                }
+            })
+        }
+        StatementKind::Macro(macro_declaration) => {
+            if span_contains(macro_declaration.body.span, offset) {
+                find_using_statement(&macro_declaration.body.statements, offset, false)
+            } else {
+                None
+            }
+        }
+        StatementKind::DeclareGlobal(declare_global) => {
+            find_using_statement(&declare_global.body, offset, await_allowed)
+        }
+        StatementKind::Variable(variable) => {
+            find_using_in_variable(variable, offset, await_allowed)
+        }
+        StatementKind::Return(return_statement) => return_statement
+            .argument
+            .as_ref()
+            .and_then(|argument| find_using_in_expression(argument, offset, await_allowed)),
+        StatementKind::If(if_statement) => {
+            find_using_in_expression(&if_statement.condition, offset, await_allowed)
+                .or_else(|| {
+                    find_using_in_statement(&if_statement.then_branch, offset, await_allowed)
+                })
+                .or_else(|| {
+                    if_statement.else_branch.as_deref().and_then(|else_branch| {
+                        find_using_in_statement(else_branch, offset, await_allowed)
+                    })
+                })
+        }
+        StatementKind::While(while_statement) => {
+            find_using_in_expression(&while_statement.condition, offset, await_allowed)
+                .or_else(|| find_using_in_statement(&while_statement.body, offset, await_allowed))
+        }
+        StatementKind::DoWhile(do_while_statement) => {
+            find_using_in_statement(&do_while_statement.body, offset, await_allowed).or_else(|| {
+                find_using_in_expression(&do_while_statement.condition, offset, await_allowed)
+            })
+        }
+        StatementKind::For(for_statement) => {
+            let initializer = match &for_statement.initializer {
+                Some(ForInitializer::Variable(variable)) => {
+                    find_using_in_variable(variable, offset, await_allowed)
+                }
+                Some(ForInitializer::Expression(expression)) => {
+                    find_using_in_expression(expression, offset, await_allowed)
+                }
+                None => None,
+            };
+            initializer
+                .or_else(|| {
+                    for_statement.condition.as_ref().and_then(|condition| {
+                        find_using_in_expression(condition, offset, await_allowed)
+                    })
+                })
+                .or_else(|| {
+                    for_statement
+                        .update
+                        .as_ref()
+                        .and_then(|update| find_using_in_expression(update, offset, await_allowed))
+                })
+                .or_else(|| find_using_in_statement(&for_statement.body, offset, await_allowed))
+        }
+        StatementKind::ForIn(for_in_statement) => {
+            let binding = match &for_in_statement.binding {
+                ForEachBinding::Variable(variable) => {
+                    find_using_in_variable(variable, offset, await_allowed)
+                }
+                ForEachBinding::Expression(expression) => {
+                    find_using_in_expression(expression, offset, await_allowed)
+                }
+            };
+            binding
+                .or_else(|| {
+                    find_using_in_expression(&for_in_statement.expression, offset, await_allowed)
+                })
+                .or_else(|| find_using_in_statement(&for_in_statement.body, offset, await_allowed))
+        }
+        StatementKind::ForOf(for_of_statement) => {
+            let binding = match &for_of_statement.binding {
+                ForEachBinding::Variable(variable) => {
+                    find_using_in_variable(variable, offset, await_allowed)
+                }
+                ForEachBinding::Expression(expression) => {
+                    find_using_in_expression(expression, offset, await_allowed)
+                }
+            };
+            binding
+                .or_else(|| {
+                    find_using_in_expression(&for_of_statement.expression, offset, await_allowed)
+                })
+                .or_else(|| find_using_in_statement(&for_of_statement.body, offset, await_allowed))
+        }
+        StatementKind::Try(try_statement) => {
+            let body = find_using_statement(&try_statement.body.statements, offset, await_allowed);
+            body.or_else(|| {
+                try_statement.catch_clauses.iter().find_map(|clause| {
+                    clause
+                        .parameter
+                        .as_ref()
+                        .and_then(|parameter| parameter.guard.as_ref())
+                        .and_then(|guard| find_using_in_expression(guard, offset, await_allowed))
+                        .or_else(|| {
+                            find_using_statement(&clause.body.statements, offset, await_allowed)
+                        })
+                })
+            })
+            .or_else(|| {
+                try_statement
+                    .finally_body
+                    .as_ref()
+                    .and_then(|finally_body| {
+                        find_using_statement(&finally_body.statements, offset, await_allowed)
+                    })
+            })
+        }
+        StatementKind::Using(using) => {
+            for declaration in &using.declarations {
+                if let Some(found) =
+                    find_using_in_expression(&declaration.initializer, offset, await_allowed)
+                {
+                    return Some(found);
+                }
+            }
+            span_contains(using.span, offset).then_some(UsingAwaitCandidate {
+                span: using.span,
+                is_await: using.is_await,
+                await_allowed,
+            })
+        }
+        StatementKind::Block(block) => {
+            find_using_statement(&block.statements, offset, await_allowed)
+        }
+        StatementKind::Expression(expression_statement) => {
+            find_using_in_expression(&expression_statement.expression, offset, await_allowed)
+        }
+        StatementKind::Break(_) | StatementKind::Continue(_) | StatementKind::Empty => None,
+    }
+}
+
+fn find_using_in_variable(
+    variable: &VariableStatement,
+    offset: usize,
+    await_allowed: bool,
+) -> Option<UsingAwaitCandidate> {
+    variable.declarations.iter().find_map(|declaration| {
+        declaration
+            .initializer
+            .as_ref()
+            .and_then(|initializer| find_using_in_expression(initializer, offset, await_allowed))
+    })
+}
+
+fn find_using_in_class_members(
+    members: &[ClassMember],
+    offset: usize,
+) -> Option<UsingAwaitCandidate> {
+    for member in members {
+        if !span_contains(member.span, offset) {
+            continue;
+        }
+        let found = match &member.kind {
+            ClassMemberKind::Field(field) => field
+                .initializer
+                .as_ref()
+                .and_then(|initializer| find_using_in_expression(initializer, offset, false)),
+            ClassMemberKind::Method(method) => {
+                if span_contains(method.body.span, offset) {
+                    find_using_statement(&method.body.statements, offset, method.is_async)
+                } else {
+                    None
+                }
+            }
+            ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => accessor
+                .body
+                .as_ref()
+                .filter(|body| span_contains(body.span, offset))
+                .and_then(|body| find_using_statement(&body.statements, offset, accessor.is_async)),
+            ClassMemberKind::Constructor(constructor) => {
+                if span_contains(constructor.body.span, offset) {
+                    find_using_statement(&constructor.body.statements, offset, false)
+                } else {
+                    None
+                }
+            }
+            ClassMemberKind::StaticBlock(block) => {
+                find_using_statement(&block.body.statements, offset, false)
+            }
+            ClassMemberKind::IndexSignature(_) => None,
+        };
+        if found.is_some() {
+            return found;
+        }
+    }
+    None
+}
+
+fn find_using_in_interface_members(
+    members: &[InterfaceMember],
+    offset: usize,
+) -> Option<UsingAwaitCandidate> {
+    for member in members {
+        if !span_contains(member.span, offset) {
+            continue;
+        }
+        if let InterfaceMemberKind::Method(method)
+        | InterfaceMemberKind::Getter(method)
+        | InterfaceMemberKind::Setter(method) = &member.kind
+        {
+            let found = method
+                .body
+                .as_ref()
+                .filter(|body| span_contains(body.span, offset))
+                .and_then(|body| find_using_statement(&body.statements, offset, method.is_async));
+            if found.is_some() {
+                return found;
+            }
+        }
+    }
+    None
+}
+
+fn find_using_in_expression(
+    expression: &Expression,
+    offset: usize,
+    await_allowed: bool,
+) -> Option<UsingAwaitCandidate> {
+    if !span_contains(expression.span, offset) {
+        return None;
+    }
+    match &expression.kind {
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::NumberLiteral(_)
+        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::StringLiteral(_)
+        | ExpressionKind::BooleanLiteral(_)
+        | ExpressionKind::NullLiteral
+        | ExpressionKind::UndefinedLiteral
+        | ExpressionKind::This
+        | ExpressionKind::Super => None,
+        ExpressionKind::ArrayLiteral(elements) => {
+            elements.iter().find_map(|element| match element {
+                ArrayElement::Expression(expression) => {
+                    find_using_in_expression(expression, offset, await_allowed)
+                }
+                ArrayElement::Spread(spread) => {
+                    find_using_in_expression(&spread.argument, offset, await_allowed)
+                }
+                ArrayElement::Hole => None,
+            })
+        }
+        ExpressionKind::Parenthesized(expression) => {
+            find_using_in_expression(expression, offset, await_allowed)
+        }
+        ExpressionKind::Unary { operand, .. } | ExpressionKind::Update { operand, .. } => {
+            find_using_in_expression(operand, offset, await_allowed)
+        }
+        ExpressionKind::Binary { left, right, .. } => {
+            find_using_in_expression(left, offset, await_allowed)
+                .or_else(|| find_using_in_expression(right, offset, await_allowed))
+        }
+        ExpressionKind::InstanceOf { value, .. } => {
+            find_using_in_expression(value, offset, await_allowed)
+        }
+        ExpressionKind::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => find_using_in_expression(condition, offset, await_allowed)
+            .or_else(|| find_using_in_expression(when_true, offset, await_allowed))
+            .or_else(|| find_using_in_expression(when_false, offset, await_allowed)),
+        ExpressionKind::Assignment { target, value, .. } => {
+            find_using_in_expression(target, offset, await_allowed)
+                .or_else(|| find_using_in_expression(value, offset, await_allowed))
+        }
+        ExpressionKind::Call {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        } => find_using_in_expression(callee, offset, await_allowed)
+            .or_else(|| find_using_in_call_arguments(arguments, offset, await_allowed))
+            .or_else(|| {
+                trailing_closure
+                    .as_deref()
+                    .and_then(|arrow| find_using_in_arrow(arrow, offset))
+            }),
+        ExpressionKind::Member { object, .. } => {
+            find_using_in_expression(object, offset, await_allowed)
+        }
+        ExpressionKind::Index { object, index, .. } => {
+            find_using_in_expression(object, offset, await_allowed)
+                .or_else(|| find_using_in_expression(index, offset, await_allowed))
+        }
+        ExpressionKind::New {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        } => find_using_in_expression(callee, offset, await_allowed)
+            .or_else(|| find_using_in_call_arguments(arguments, offset, await_allowed))
+            .or_else(|| {
+                trailing_closure
+                    .as_deref()
+                    .and_then(|arrow| find_using_in_arrow(arrow, offset))
+            }),
+        ExpressionKind::Await(expression) => {
+            find_using_in_expression(expression, offset, await_allowed)
+        }
+        ExpressionKind::Yield(yield_expression) => yield_expression
+            .argument
+            .as_deref()
+            .and_then(|argument| find_using_in_expression(argument, offset, await_allowed)),
+        ExpressionKind::Arrow(arrow) => find_using_in_arrow(arrow, offset),
+        ExpressionKind::Function(function) => {
+            if span_contains(function.body.span, offset) {
+                find_using_statement(&function.body.statements, offset, function.is_async)
+            } else {
+                None
+            }
+        }
+        ExpressionKind::Class(class) => find_using_in_class_members(&class.members, offset),
+        ExpressionKind::Import(import) => {
+            find_using_in_expression(&import.argument, offset, await_allowed)
+        }
+        ExpressionKind::As { expression, .. } => {
+            find_using_in_expression(expression, offset, await_allowed)
+        }
+        ExpressionKind::Match(match_expression) => find_using_in_expression(
+            &match_expression.subject,
+            offset,
+            await_allowed,
+        )
+        .or_else(|| {
+            match_expression.arms.iter().find_map(|arm| {
+                arm.guard
+                    .as_ref()
+                    .and_then(|guard| find_using_in_expression(guard, offset, await_allowed))
+                    .or_else(|| match &arm.body {
+                        MatchArmBody::Expression(expression) => {
+                            find_using_in_expression(expression, offset, await_allowed)
+                        }
+                        MatchArmBody::Block(block) => {
+                            find_using_statement(&block.statements, offset, await_allowed)
+                        }
+                    })
+            })
+        }),
+        ExpressionKind::Template(template) => template
+            .expressions
+            .iter()
+            .find_map(|expression| find_using_in_expression(expression, offset, await_allowed)),
+        ExpressionKind::Quote(_) => None,
+        ExpressionKind::Annotation(annotation) => {
+            annotation
+                .arguments
+                .iter()
+                .find_map(|argument| match argument {
+                    AnnotationArgument::Expression(expression) => {
+                        find_using_in_expression(expression, offset, await_allowed)
+                    }
+                    AnnotationArgument::Spread(spread) => {
+                        find_using_in_expression(&spread.argument, offset, await_allowed)
+                    }
+                    AnnotationArgument::Type(_) => None,
+                })
+        }
+    }
+}
+
+fn find_using_in_call_arguments(
+    arguments: &[CallArgument],
+    offset: usize,
+    await_allowed: bool,
+) -> Option<UsingAwaitCandidate> {
+    arguments.iter().find_map(|argument| match argument {
+        CallArgument::Expression(expression) => {
+            find_using_in_expression(expression, offset, await_allowed)
+        }
+        CallArgument::Spread(spread) => {
+            find_using_in_expression(&spread.argument, offset, await_allowed)
+        }
+    })
+}
+
+fn find_using_in_arrow(
+    arrow: &tsp::ast::ArrowFunctionExpression,
+    offset: usize,
+) -> Option<UsingAwaitCandidate> {
+    match &arrow.body {
+        ArrowFunctionBody::Block(block) => {
+            if span_contains(block.span, offset) {
+                find_using_statement(&block.statements, offset, arrow.is_async)
+            } else {
+                None
+            }
+        }
+        ArrowFunctionBody::Expression(expression) => {
+            find_using_in_expression(expression, offset, arrow.is_async)
+        }
+    }
+}
+
+fn remove_type_import_fix(
+    source: &str,
+    import: &ImportDeclaration,
+    specifier: &ImportSpecifier,
+) -> Option<StdImportFix> {
+    let span = if import.is_type_only {
+        let first_binding = import
+            .default_import
+            .as_ref()
+            .map(|identifier| identifier.span.start)
+            .into_iter()
+            .chain(
+                import
+                    .namespace_import
+                    .as_ref()
+                    .map(|identifier| identifier.span.start),
+            )
+            .chain(import.named_imports.iter().map(|item| item.span.start))
+            .min()?;
+        keyword_prefix_span(source, import.span.start, first_binding, "type")?
+    } else if specifier.is_type_only {
+        keyword_prefix_span(
+            source,
+            specifier.span.start,
+            specifier.imported.span().start,
+            "type",
+        )?
+    } else {
+        return None;
+    };
+    Some(StdImportFix {
+        title: "Remove `type` from import".to_owned(),
+        span,
+        new_text: String::new(),
+    })
 }
 
 fn collect_imports<'statement>(
@@ -3990,9 +5851,20 @@ fn keyword_prefix_span(source: &str, start: usize, end: usize, keyword: &str) ->
 }
 
 fn unique_std_export_candidate(module: &str, missing: &str) -> Option<String> {
-    let mut candidates = tsp::stdlib::module_exports(module)?
+    let names = tsp::stdlib::module_exports(module)?
         .iter()
-        .map(|export| (export.name, levenshtein(missing, export.name)))
+        .map(|export| export.name)
+        .collect::<Vec<_>>();
+    unique_export_candidate(&names, missing)
+}
+
+fn unique_export_candidate(names: &[impl AsRef<str>], missing: &str) -> Option<String> {
+    let mut candidates = names
+        .iter()
+        .map(|name| {
+            let name = name.as_ref();
+            (name, levenshtein(missing, name))
+        })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|(_, distance)| *distance);
     let (best, distance) = candidates.first().copied()?;
@@ -4041,7 +5913,7 @@ fn collect_snapshot_workspace_symbols(
                 "kind": symbol.kind.lsp_kind(),
                 "location": {
                     "uri": snapshot.uri,
-                    "range": snapshot.range_json(symbol.span)
+                    "range": snapshot.range_json(symbol.selection_span)
                 }
             });
             if let Some(container) = container {
@@ -4114,7 +5986,7 @@ fn is_identifier_continue(character: char) -> bool {
 mod tests {
     use super::{
         file_uri_path, file_uri_path_for_style, path_to_file_uri, path_to_file_uri_with_style,
-        resolve_module_target, PathUriStyle, Server,
+        PathUriStyle, Server,
     };
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
@@ -4314,7 +6186,9 @@ mod tests {
             }
         }));
 
-        let source = r#"
+        let source = r#"import { Platform } from "std/ast"
+import { PlatformTarget } from "std"
+
 @Platform(PlatformTarget.Windows)
 import { missing } from "./missing"
 
@@ -4391,7 +6265,10 @@ platformName()
             }
         }));
 
-        let source = r#"@Platform(PlatformTarget.Windows)
+        let source = r#"import { Evaluation, Platform } from "std/ast"
+import { EvaluationTarget, PlatformTarget } from "std"
+
+@Platform(PlatformTarget.Windows)
 import { missing } from "./missing"
 
 @Evaluation(EvaluationTarget.CompileTime)
@@ -5210,6 +7087,37 @@ customAnnotated()
     }
 
     #[test]
+    fn distinguishes_document_highlight_reads_and_writes() {
+        let source = concat!("let value = 1\n", "value = 2\n", "const copy = value\n",);
+        let uri = "file:///highlight-read-write.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+        let (line, character) = position_of(source, source.find("value = 2").unwrap());
+        let response = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "textDocument/documentHighlight",
+            "params": {
+                "textDocument": {"uri": uri},
+                "position": {"line": line, "character": character}
+            }
+        }));
+        let highlights = response[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("document highlights");
+        assert_eq!(highlights.len(), 3, "{highlights:?}");
+        assert_eq!(
+            highlights
+                .iter()
+                .filter_map(|highlight| highlight.get("kind").and_then(Value::as_u64))
+                .collect::<Vec<_>>(),
+            [3, 3, 2],
+            "{highlights:?}"
+        );
+    }
+
+    #[test]
     fn reports_folding_ranges_and_module_links() {
         let mut server = Server::new();
         let source = concat!(
@@ -5261,10 +7169,7 @@ customAnnotated()
             links[0].pointer("/result/0/range/start"),
             Some(&json!({"line": 0, "character": 22}))
         );
-        assert_eq!(
-            links[0].pointer("/result/0/target"),
-            Some(&json!("file:///types.tsp"))
-        );
+        assert!(links[0].pointer("/result/0/target").is_none());
 
         let selection = server.handle_message(json!({
             "jsonrpc": "2.0",
@@ -5284,12 +7189,12 @@ customAnnotated()
 
     #[test]
     fn resolves_relative_module_targets_and_preserves_utf16_ranges() {
-        assert_eq!(
-            resolve_module_target("file:///workspace/src/main.tsp", "../shared/types"),
-            Some("file:///workspace/shared/types.tsp".to_owned())
-        );
-
         let mut server = Server::new();
+        open_document(
+            &mut server,
+            "file:///workspace/%F0%9F%98%80/types.tsp",
+            "export const Value = 1",
+        );
         let source = "import { Value } from \"./😀/types\";\n";
         server.handle_message(json!({
             "jsonrpc": "2.0",
@@ -5613,6 +7518,53 @@ customAnnotated()
             local_hover[0].pointer("/result/range/start"),
             Some(&json!({"line": line, "character": character}))
         );
+    }
+
+    #[test]
+    fn hovers_standard_contract_members_with_their_owner_and_module() {
+        let source = concat!(
+            "import { Array } from \"std/collections\";\n",
+            "import { Promise } from \"std/async\";\n",
+            "const values: Array<Number> = [];\n",
+            "const pending: Promise<Number> = Promise.resolve(1);\n",
+            "const at = values.at;\n",
+            "const then = pending.then;\n",
+            "const all = Promise.all;\n",
+        );
+        let uri = "file:///std-contract-hover.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+
+        for (id, marker, expected) in [
+            (
+                38,
+                "values.at",
+                "standard method `Array.at(index: Number): Optional<T>`",
+            ),
+            (
+                39,
+                "pending.then",
+                "standard method `Promise.then<U = T, F extends Error = never>",
+            ),
+            (
+                40,
+                "Promise.all",
+                "standard static method `Promise.all<T, E extends Error = never>",
+            ),
+        ] {
+            let offset = source.find(marker).expect("member marker")
+                + marker.rfind('.').expect("member separator")
+                + 1;
+            let hover =
+                language_request_at(&mut server, id, "textDocument/hover", uri, source, offset);
+            let value = hover
+                .pointer("/result/contents/value")
+                .and_then(Value::as_str)
+                .expect("standard member hover");
+            assert!(value.contains(expected), "{marker}: {value}");
+            assert!(value.contains("Module: `std/"), "{marker}: {value}");
+            assert!(value.contains("Visibility: `public`"), "{marker}: {value}");
+        }
     }
 
     #[test]
@@ -6580,6 +8532,160 @@ customAnnotated()
     }
 
     #[test]
+    fn resolves_named_imported_namespace_members() {
+        let directory = temporary_directory("tsp-lsp-named-namespace");
+        let dependency_path = directory.join("dep.tsp");
+        let main_path = directory.join("main.tsp");
+        let dependency_text = concat!(
+            "export namespace Models {\n",
+            "  export function make(): User {\n",
+            "    return new User();\n",
+            "  }\n",
+            "  export interface User {\n",
+            "    name: String;\n",
+            "  }\n",
+            "  function hidden(): void {}\n",
+            "}\n",
+        );
+        let main_text = concat!(
+            "import { Models } from \"./dep\";\n",
+            "const user = Models.make();\n",
+            "type Name = Models.User;\n",
+        );
+        fs::write(&dependency_path, dependency_text).expect("write dependency");
+        fs::write(&main_path, main_text).expect("write main");
+        let dependency_uri = path_to_file_uri(&dependency_path);
+        let main_uri = path_to_file_uri(&main_path);
+
+        let mut server = Server::new();
+        open_document(&mut server, &main_uri, main_text);
+        let make_offset = main_text.find("Models.make").unwrap() + "Models.".len();
+        let (line, character) = position_of(main_text, make_offset);
+        let hover = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": main_uri},
+                "position": {"line": line, "character": character}
+            }
+        }));
+        assert!(hover[0]
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.contains("function `make`")));
+
+        let definition = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": main_uri},
+                "position": {"line": line, "character": character}
+            }
+        }));
+        assert_eq!(
+            definition[0].pointer("/result/uri").and_then(Value::as_str),
+            Some(dependency_uri.as_str())
+        );
+        let expected_line = dependency_text[..dependency_text.find("make").unwrap()]
+            .matches('\n')
+            .count();
+        assert_eq!(
+            definition[0].pointer("/result/range/start/line"),
+            Some(&json!(expected_line))
+        );
+
+        let incomplete_text = format!("{main_text}Models.");
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": main_uri, "version": 2},
+                "contentChanges": [{"text": incomplete_text}]
+            }
+        }));
+        let labels = completion_labels_at(
+            &mut server,
+            &main_uri,
+            &incomplete_text,
+            incomplete_text.len(),
+            4,
+        );
+        assert_members(&labels, &["make", "User"]);
+        assert_missing_members(&labels, &["hidden"]);
+
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn resolves_module_namespace_members_through_the_same_receiver_path() {
+        let directory = temporary_directory("tsp-lsp-module-namespace");
+        let dependency_path = directory.join("dep.tsp");
+        let main_path = directory.join("main.tsp");
+        let dependency_text = concat!(
+            "export namespace Models {\n",
+            "  export function make(): User {\n",
+            "    return new User();\n",
+            "  }\n",
+            "  export interface User {\n",
+            "    name: String;\n",
+            "  }\n",
+            "}\n",
+            "export function direct(): Number { return 1 }\n",
+        );
+        let main_text = concat!(
+            "import * as dep from \"./dep\";\n",
+            "const nested = dep.Models.make();\n",
+            "const direct = dep.direct();\n",
+            "const complete = dep.Models.__complete;\n",
+        );
+        fs::write(&dependency_path, dependency_text).expect("write dependency");
+        fs::write(&main_path, main_text).expect("write main");
+        let dependency_uri = path_to_file_uri(&dependency_path);
+        let main_uri = path_to_file_uri(&main_path);
+
+        let mut server = Server::new();
+        open_document(&mut server, &main_uri, main_text);
+        let completion_offset =
+            main_text.find("dep.Models.__complete").unwrap() + "dep.Models.".len();
+        let labels = completion_labels_at(&mut server, &main_uri, main_text, completion_offset, 1);
+        assert_members(&labels, &["make", "User"]);
+
+        let make_offset = main_text.find("dep.Models.make").unwrap() + "dep.Models.".len();
+        let (line, character) = position_of(main_text, make_offset);
+        let hover = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": main_uri},
+                "position": {"line": line, "character": character}
+            }
+        }));
+        assert!(hover[0]
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.contains("function `make`")));
+
+        let definition = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": main_uri},
+                "position": {"line": line, "character": character}
+            }
+        }));
+        assert_eq!(
+            definition[0].pointer("/result/uri").and_then(Value::as_str),
+            Some(dependency_uri.as_str())
+        );
+
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
     fn selects_overloads_by_argument_type() {
         let numeric = concat!(
             "function pick(value: String): String { return value }\n",
@@ -6627,6 +8733,77 @@ customAnnotated()
             }
         }));
         assert_eq!(help[0].pointer("/result/activeSignature"), Some(&json!(0)));
+    }
+
+    #[test]
+    fn serves_annotation_constructor_signature_help() {
+        let source = concat!(
+            "annotation Route {\n",
+            "  constructor(public path: String, public method: String = \"GET\", ...tags: String[]) {}\n",
+            "}\n",
+            "@Route(\"x\")\n",
+            "class First {}\n",
+            "@Route(\"x\", \"POST\")\n",
+            "class Second {}\n",
+        );
+        let uri = "file:///annotation-signature.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+
+        for (id, marker, active_parameter) in [(45, "@Route(", 0), (46, "@Route(\"x\", ", 1)] {
+            let offset = source.find(marker).expect("annotation use") + marker.len();
+            let help = language_request_at(
+                &mut server,
+                id,
+                "textDocument/signatureHelp",
+                uri,
+                source,
+                offset,
+            );
+            assert_eq!(
+                help.pointer("/result/signatures/0/label")
+                    .and_then(Value::as_str),
+                Some(
+                    "@Route(public path: String, public method: String = \"GET\", ...tags: String[])"
+                )
+            );
+            assert_eq!(
+                help.pointer("/result/activeParameter"),
+                Some(&json!(active_parameter))
+            );
+        }
+    }
+
+    #[test]
+    fn hovers_every_function_overload_at_declarations_and_calls() {
+        let source = concat!(
+            "function convert(value: String): Number { return 1 }\n",
+            "function convert(value: Number): String { return String(value) }\n",
+            "const result = convert(\"one\")\n",
+        );
+        let uri = "file:///overload-hover.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+
+        for (id, offset) in [
+            (43, source.find("convert").expect("declaration")),
+            (44, source.rfind("convert").expect("call")),
+        ] {
+            let hover =
+                language_request_at(&mut server, id, "textDocument/hover", uri, source, offset);
+            let value = hover
+                .pointer("/result/contents/value")
+                .and_then(Value::as_str)
+                .expect("overload hover");
+            assert!(
+                value.contains("function convert(value: String): Number"),
+                "{value}"
+            );
+            assert!(
+                value.contains("function convert(value: Number): String"),
+                "{value}"
+            );
+        }
     }
 
     #[test]
@@ -6716,12 +8893,12 @@ customAnnotated()
             .and_then(Value::as_array)
             .expect("highlights");
         assert_eq!(highlights.len(), 5);
-        for (needle, occurrence) in [
-            ("answer", 0),
-            ("named", 0),
-            ("answer", 1),
-            ("answer", 2),
-            ("named", 1),
+        for (needle, occurrence, kind) in [
+            ("answer", 0, 2),
+            ("named", 0, 3),
+            ("answer", 1, 2),
+            ("answer", 2, 2),
+            ("named", 1, 2),
         ] {
             let offset = nth_offset(main_text, needle, occurrence);
             let (line, character) = position_of(main_text, offset);
@@ -6729,9 +8906,9 @@ customAnnotated()
                 highlights.iter().any(|highlight| {
                     highlight.pointer("/range/start/line") == Some(&json!(line))
                         && highlight.pointer("/range/start/character") == Some(&json!(character))
-                        && highlight.pointer("/kind") == Some(&json!(1))
+                        && highlight.pointer("/kind") == Some(&json!(kind))
                 }),
-                "missing highlight for {needle} #{occurrence}"
+                "missing kind {kind} highlight for {needle} #{occurrence}: {highlights:?}"
             );
         }
 
@@ -6882,6 +9059,109 @@ customAnnotated()
             Some(&json!([])),
             "explicitly annotated declarations must not be hinted"
         );
+    }
+
+    #[test]
+    fn serves_parameter_name_inlay_hints_for_calls() {
+        let source = concat!(
+            "function format(value: Number, prefix?: String, ...rest: Boolean[]): String { return \"\" }\n",
+            "format(1, \"x\", true, false)\n",
+            "class Box {\n",
+            "  constructor(value: Number = 1, label?: String) {}\n",
+            "  render(value: Number, suffix?: String) {}\n",
+            "}\n",
+            "new Box(1, \"x\")\n",
+            "const box: Box = new Box()\n",
+            "box.render(1, \"x\")\n",
+            "function execute(callback: () => void): void { callback() }\n",
+            "execute(() => {})\n",
+            "function pair(first: Number, second: Number): void {}\n",
+            "const values: Number[] = [1, 2]\n",
+            "pair(...values)\n",
+        );
+        let uri = "file:///parameter-inlay-hints.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+        let response = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "textDocument/inlayHint",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": position_json(source, source.len())
+                }
+            }
+        }));
+        let hints = response[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("inlay hints");
+        let labels = hints
+            .iter()
+            .filter_map(|hint| hint.get("label").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            labels,
+            [
+                "value:",
+                "prefix:",
+                "rest:",
+                "rest:",
+                "value:",
+                "label:",
+                "value:",
+                "suffix:",
+                "callback:"
+            ],
+            "{hints:?}"
+        );
+        assert!(hints
+            .iter()
+            .filter(|hint| hint.get("kind") == Some(&json!(2)))
+            .all(|hint| hint.get("paddingRight") == Some(&json!(true))));
+
+        let positions = [
+            source.find("format(1").unwrap() + "format(".len(),
+            nth_offset(source, "\"x\"", 0),
+            source.find("true").unwrap(),
+            source.find("false").unwrap(),
+            source.find("new Box(1").unwrap() + "new Box(".len(),
+            nth_offset(source, "\"x\"", 1),
+            source.find("render(1").unwrap() + "render(".len(),
+            nth_offset(source, "\"x\"", 2),
+            source.rfind("() =>").unwrap(),
+        ];
+        for (hint, argument_offset) in hints.iter().zip(positions) {
+            assert_eq!(
+                hint.get("position"),
+                Some(&position_json(source, argument_offset)),
+                "unexpected argument position for {argument_offset}"
+            );
+        }
+
+        let (format_line, _) = position_of(source, source.find("format(1").unwrap());
+        let filtered = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/inlayHint",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": format_line, "character": 0},
+                    "end": {"line": format_line + 1, "character": 0}
+                }
+            }
+        }));
+        let filtered_labels = filtered[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("filtered inlay hints")
+            .iter()
+            .filter_map(|hint| hint.get("label").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        assert_eq!(filtered_labels, ["value:", "prefix:", "rest:", "rest:"]);
     }
 
     #[test]
@@ -7247,12 +9527,38 @@ customAnnotated()
                     && value.contains("Diagnostic")
             }));
 
+        let checker_hover = language_request_at(
+            &mut server,
+            92,
+            "textDocument/hover",
+            uri,
+            source,
+            source.find("context.getTypeChecker").unwrap() + "context.".len(),
+        );
+        assert!(checker_hover
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| {
+                value.contains("MacroContext.getTypeChecker(): TypeChecker")
+                    && value.contains("TypeChecker")
+            }));
+
         for (id, marker, expected) in [
-            (92, "useMacroContext(", "useMacroContext(): MacroContext"),
+            (93, "useMacroContext(", "useMacroContext(): MacroContext"),
             (
-                93,
+                94,
                 "context.report(",
                 "MacroContext.report(diagnostic: Diagnostic): void",
+            ),
+            (
+                95,
+                "context.getTypeChecker(",
+                "MacroContext.getTypeChecker(): TypeChecker",
+            ),
+            (
+                96,
+                "context.getSourceFile(",
+                "MacroContext.getSourceFile(): SourceFile",
             ),
         ] {
             let offset = source.find(marker).unwrap() + marker.len();
@@ -7609,6 +9915,866 @@ customAnnotated()
             Some(&range_for(source, "TypeChekcer", 0))
         );
         assert_eq!(replace_range.get("newText"), Some(&json!("TypeChecker")));
+    }
+
+    #[test]
+    fn offers_await_using_quick_fix_only_in_await_contexts() {
+        let source = concat!(
+            "import { Promise } from \"std/async\"\n",
+            "\n",
+            "class AsyncResource {\n",
+            "  dispose(): Promise<void> {\n",
+            "    return Promise.resolve()\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "class InvalidResource {\n",
+            "  dispose(): Number {\n",
+            "    return 1\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "async function topLevelAsync(): Promise<void> {\n",
+            "  using asyncResource = new AsyncResource()\n",
+            "  function nestedSync(): void {\n",
+            "    using nestedSyncOnlyResource = new AsyncResource()\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "function syncFunction(): void {\n",
+            "  using syncOnlyResource = new AsyncResource()\n",
+            "  const runAsync = async (): Promise<void> => {\n",
+            "    using arrowResource = new AsyncResource()\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "class Owner {\n",
+            "  async run(): Promise<void> {\n",
+            "    using methodResource = new AsyncResource()\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "class ScopedOwner {\n",
+            "  constructor() {\n",
+            "    using constructorResource = new AsyncResource()\n",
+            "  }\n",
+            "  static {\n",
+            "    using staticResource = new AsyncResource()\n",
+            "  }\n",
+            "  field = async (): Promise<void> => {\n",
+            "    using fieldResource = new AsyncResource()\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "class FieldMatchOwner {\n",
+            "  value = match (1) {\n",
+            "    _ => {\n",
+            "      using fieldMatchResource = new AsyncResource()\n",
+            "    }\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "async function matchAsync(value: Number): Promise<void> {\n",
+            "  match (value) {\n",
+            "    _ => {\n",
+            "      using matchResource = new AsyncResource()\n",
+            "    }\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "function matchSync(value: Number): void {\n",
+            "  match (value) {\n",
+            "    _ => {\n",
+            "      using matchSyncOnlyResource = new AsyncResource()\n",
+            "    }\n",
+            "  }\n",
+            "}\n",
+            "\n",
+            "namespace Resources {\n",
+            "  using namespaceResource = new AsyncResource()\n",
+            "}\n",
+            "\n",
+            "async function invalidContext(): Promise<void> {\n",
+            "  using invalidResource = new InvalidResource()\n",
+            "}\n",
+            "\n",
+            "async function alreadyAsync(): Promise<void> {\n",
+            "  await using alreadyResource = new AsyncResource()\n",
+            "}\n",
+            "\n",
+            "using moduleResource = new AsyncResource()\n",
+        );
+        let async_message =
+            "using resource type `AsyncResource` only supports an asynchronous `dispose()` result";
+        let invalid_message =
+            "using resource type `InvalidResource` does not provide a compatible public `dispose()` method";
+        let diagnostics = [
+            ("asyncResource", async_message),
+            ("syncOnlyResource", async_message),
+            ("arrowResource", async_message),
+            ("nestedSyncOnlyResource", async_message),
+            ("methodResource", async_message),
+            ("constructorResource", async_message),
+            ("staticResource", async_message),
+            ("fieldResource", async_message),
+            ("fieldMatchResource", async_message),
+            ("matchResource", async_message),
+            ("matchSyncOnlyResource", async_message),
+            ("namespaceResource", async_message),
+            ("invalidResource", invalid_message),
+            ("alreadyResource", async_message),
+            ("moduleResource", async_message),
+        ]
+        .into_iter()
+        .map(|(needle, message)| {
+            json!({
+                "range": range_for(source, needle, 0),
+                "severity": 1,
+                "source": "tsp",
+                "code": "using-resource-type",
+                "message": message
+            })
+        })
+        .collect::<Vec<_>>();
+        let uri = "file:///using-await-quick-fix.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+        let response = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 101,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": position_json(source, source.len())
+                },
+                "context": {"diagnostics": diagnostics}
+            }
+        }));
+        let actions = response[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("using code actions");
+        assert_eq!(actions.len(), 7, "{actions:?}");
+
+        let expected = [
+            "asyncResource",
+            "arrowResource",
+            "methodResource",
+            "fieldResource",
+            "matchResource",
+            "namespaceResource",
+            "moduleResource",
+        ];
+        for (action, name) in actions.iter().zip(expected) {
+            assert_eq!(action.get("title"), Some(&json!("Change to `await using`")));
+            assert_eq!(action.get("kind"), Some(&json!("quickfix")));
+            assert_eq!(action.get("isPreferred"), Some(&json!(true)));
+            let name_start = source.find(name).expect("resource name");
+            let using_start = source[..name_start].rfind("using").expect("using keyword");
+            let edit = action
+                .pointer("/edit/changes")
+                .and_then(|changes| changes.get(uri))
+                .and_then(Value::as_array)
+                .and_then(|edits| edits.first())
+                .expect("await using edit");
+            let position = position_json(source, using_start);
+            assert_eq!(
+                edit.get("range"),
+                Some(&json!({
+                    "start": position,
+                    "end": position
+                }))
+            );
+            assert_eq!(edit.get("newText"), Some(&json!("await ")));
+        }
+    }
+
+    #[test]
+    fn offers_override_removal_and_match_exhaustiveness_quick_fixes() {
+        let source = concat!(
+            "class Base { greet(): void {} }\n",
+            "class Child extends Base {\n",
+            "  override missing(): void {}\n",
+            "}\n",
+            "enum Direction { Up = 0, Down = 1 }\n",
+            "function choose(value: Direction): Number {\n",
+            "  return match (value) {\n",
+            "    Direction.Up => 1\n",
+            "  }\n",
+            "}\n",
+            "function chooseFlag(flag: Boolean): Number {\n",
+            "  return match (flag) {\n",
+            "    true => 1\n",
+            "  }\n",
+            "}\n",
+            "import { AnnotationTarget } from \"std\"\n",
+            "function chooseTarget(target: AnnotationTarget): Number {\n",
+            "  return match (target) {\n",
+            "    AnnotationTarget.ClassDeclaration => 1\n",
+            "  }\n",
+            "}\n",
+        );
+        let diagnostics = [
+            json!({
+                "range": range_for(source, "override", 0),
+                "severity": 1,
+                "source": "tsp",
+                "code": "override-member-not-found",
+                "message": "`override` member `missing` does not exist on a base class"
+            }),
+            json!({
+                "range": range_for(source, "match (value)", 0),
+                "severity": 1,
+                "source": "tsp",
+                "code": "non-exhaustive-match",
+                "message": "match is not exhaustive; missing `Direction.Down`"
+            }),
+            json!({
+                "range": range_for(source, "match (flag)", 0),
+                "severity": 1,
+                "source": "tsp",
+                "code": "non-exhaustive-match",
+                "message": "match is not exhaustive; missing `false`"
+            }),
+            json!({
+                "range": range_for(source, "match (target)", 0),
+                "severity": 1,
+                "source": "tsp",
+                "code": "non-exhaustive-match",
+                "message": "match is not exhaustive; missing `AnnotationTarget.FunctionDeclaration`"
+            }),
+        ];
+        let uri = "file:///semantic-quick-fixes.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+        let response = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 102,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": position_json(source, source.len())
+                },
+                "context": {"diagnostics": diagnostics}
+            }
+        }));
+        let actions = response[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("semantic code actions");
+        assert_eq!(actions.len(), 4, "{actions:?}");
+
+        let override_edit = actions[0]
+            .pointer("/edit/changes")
+            .and_then(|changes| changes.get(uri))
+            .and_then(Value::as_array)
+            .and_then(|edits| edits.first())
+            .expect("override edit");
+        assert_eq!(
+            actions[0].get("title"),
+            Some(&json!("Remove `override` modifier"))
+        );
+        assert_eq!(
+            override_edit.get("range"),
+            Some(&range_for(source, "override ", 0))
+        );
+        assert_eq!(override_edit.get("newText"), Some(&json!("")));
+
+        let expected_match_arms = [
+            "    Direction.Down => {},\n",
+            "    false => {},\n",
+            "    AnnotationTarget.FunctionDeclaration => {},\n",
+        ];
+        for (action, expected) in actions[1..].iter().zip(expected_match_arms) {
+            assert_eq!(action.get("title"), Some(&json!("Add missing match arm")));
+            let edit = action
+                .pointer("/edit/changes")
+                .and_then(|changes| changes.get(uri))
+                .and_then(Value::as_array)
+                .and_then(|edits| edits.first())
+                .expect("match edit");
+            assert_eq!(edit.get("newText"), Some(&json!(expected)));
+        }
+    }
+
+    #[test]
+    fn removes_override_modifier_without_touching_annotations_or_line_breaks() {
+        let source = concat!(
+            "class Base { greet(): void {} }\n",
+            "class Child extends Base {\n",
+            "  @override\n",
+            "  public   override\n",
+            "  missing(): void {}\n",
+            "}\n",
+        );
+        let override_offset = nth_offset(source, "override", 1);
+        let diagnostics = [json!({
+            "range": range_for(source, "override", 1),
+            "severity": 1,
+            "source": "tsp",
+            "code": "override-member-not-found",
+            "message": "`override` member `missing` does not exist on a base class"
+        })];
+        let uri = "file:///override-modifier-edit.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+        let response = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 103,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": position_json(source, source.len())
+                },
+                "context": {"diagnostics": diagnostics}
+            }
+        }));
+        let action = response[0]
+            .pointer("/result/0")
+            .expect("override code action");
+        let edit = action
+            .pointer("/edit/changes")
+            .and_then(|changes| changes.get(uri))
+            .and_then(Value::as_array)
+            .and_then(|edits| edits.first())
+            .expect("override edit");
+        assert_eq!(
+            edit.get("range"),
+            Some(&json!({
+                "start": position_json(source, override_offset),
+                "end": position_json(source, override_offset + "override\n  ".len())
+            }))
+        );
+        assert_eq!(edit.get("newText"), Some(&json!("")));
+    }
+
+    #[test]
+    fn offers_match_fixes_from_published_diagnostics() {
+        let source = concat!(
+            "enum Direction { Up = 0, Down = 1 }\n",
+            "function choose(value: Direction): Number {\n",
+            "  return match (value) {\n",
+            "    Direction.Up => 1\n",
+            "  }\n",
+            "}\n",
+        );
+        let uri = "file:///published-match-diagnostic.tsp";
+        let mut server = Server::new();
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": uri,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }));
+        let diagnostics = opened
+            .iter()
+            .filter(|message| {
+                message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+            })
+            .flat_map(|message| {
+                message
+                    .pointer("/params/diagnostics")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+            })
+            .filter(|diagnostic| diagnostic.get("code") == Some(&json!("non-exhaustive-match")))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        let response = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 104,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": position_json(source, source.len())
+                },
+                "context": {"diagnostics": diagnostics}
+            }
+        }));
+        let action = response[0]
+            .pointer("/result/0")
+            .expect("published diagnostic code action");
+        assert_eq!(action.get("title"), Some(&json!("Add missing match arm")));
+        assert_eq!(
+            action
+                .pointer("/edit/changes")
+                .and_then(|changes| changes.get(uri))
+                .and_then(Value::as_array)
+                .and_then(|edits| edits.first())
+                .and_then(|edit| edit.get("newText")),
+            Some(&json!("    Direction.Down => {},\n"))
+        );
+    }
+
+    #[test]
+    fn offers_relative_module_import_quick_fixes() {
+        let directory = temporary_directory("tsp-lsp-module-quick-fixes");
+        let models_path = directory.join("models.tsp");
+        let main_path = directory.join("main.tsp");
+        let main_uri = path_to_file_uri(&main_path);
+        let source = concat!(
+            "import { Plain, runtimeValu } from \"./models\"\n",
+            "import type { calculate } from \"./models\"\n",
+            "const marker = 1\n",
+        );
+        fs::write(
+            &models_path,
+            concat!(
+                "export interface Plain {}\n",
+                "export const runtimeValue = 1\n",
+                "export function calculate(): Number { return 1 }\n",
+            ),
+        )
+        .expect("write models");
+        fs::write(&main_path, source).expect("write main");
+        let mut server = Server::new();
+        open_document(&mut server, &main_uri, source);
+
+        let diagnostics = [
+            (
+                "module-export-kind",
+                "Plain",
+                "`Plain` from `models.tsp` is not exported as a value export for import `Plain`",
+            ),
+            (
+                "module-export-missing",
+                "runtimeValu",
+                "module `models.tsp` does not export `runtimeValu` for import `runtimeValu`",
+            ),
+            (
+                "module-export-kind",
+                "calculate",
+                "`calculate` from `models.tsp` is not exported as a type export for import `calculate`",
+            ),
+        ]
+        .into_iter()
+        .map(|(code, needle, message)| {
+            json!({
+                "range": range_for(source, needle, 0),
+                "severity": 1,
+                "source": "tsp",
+                "code": code,
+                "message": message
+            })
+        })
+        .collect::<Vec<_>>();
+        let response = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 100,
+            "method": "textDocument/codeAction",
+            "params": {
+                "textDocument": {"uri": main_uri},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": position_json(source, source.len())
+                },
+                "context": {"diagnostics": diagnostics}
+            }
+        }));
+        let actions = response[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("module code actions");
+        assert_eq!(actions.len(), 3, "{actions:?}");
+        assert_eq!(
+            actions[0].get("title"),
+            Some(&json!("Add `type` to import"))
+        );
+        assert_eq!(
+            actions[0]
+                .pointer("/edit/changes")
+                .and_then(|changes| changes.get(&main_uri))
+                .and_then(Value::as_array)
+                .and_then(|edits| edits.first())
+                .and_then(|edit| edit.get("newText")),
+            Some(&json!("type "))
+        );
+        assert_eq!(
+            actions[1].get("title"),
+            Some(&json!("Replace with `runtimeValue`"))
+        );
+        assert_eq!(
+            actions[1]
+                .pointer("/edit/changes")
+                .and_then(|changes| changes.get(&main_uri))
+                .and_then(Value::as_array)
+                .and_then(|edits| edits.first())
+                .and_then(|edit| edit.get("newText")),
+            Some(&json!("runtimeValue"))
+        );
+        assert_eq!(
+            actions[2].get("title"),
+            Some(&json!("Remove `type` from import"))
+        );
+        let remove_start = source.find("type { calculate }").expect("type import");
+        assert_eq!(
+            actions[2]
+                .pointer("/edit/changes")
+                .and_then(|changes| changes.get(&main_uri))
+                .and_then(Value::as_array)
+                .and_then(|edits| edits.first())
+                .and_then(|edit| edit.get("range")),
+            Some(&json!({
+                "start": position_json(source, remove_start),
+                "end": position_json(source, remove_start + "type ".len())
+            }))
+        );
+
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn exposes_call_hierarchy_for_functions_and_methods() {
+        let source = r#"
+function helper(value: Number): Number {
+  return value
+}
+
+function caller(): Number {
+  return helper(1)
+}
+
+class Service {
+  run(): Number {
+    return helper(2)
+  }
+}
+"#;
+        let uri = "file:///call-hierarchy.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+
+        let prepared = language_request_at(
+            &mut server,
+            1,
+            "textDocument/prepareCallHierarchy",
+            uri,
+            source,
+            source.find("helper(value").expect("helper declaration"),
+        );
+        let item = prepared
+            .pointer("/result/0")
+            .expect("prepared call hierarchy item");
+        assert_eq!(item.get("name"), Some(&json!("helper")));
+        assert_eq!(item.get("kind"), Some(&json!(12)));
+
+        let incoming = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "callHierarchy/incomingCalls",
+            "params": {"item": item}
+        }));
+        let incoming = incoming[0]
+            .get("result")
+            .and_then(Value::as_array)
+            .expect("incoming calls");
+        let mut names = incoming
+            .iter()
+            .filter_map(|call| call.pointer("/from/name").and_then(Value::as_str))
+            .collect::<Vec<_>>();
+        names.sort_unstable();
+        assert_eq!(names, ["caller", "run"]);
+
+        let caller_prepared = language_request_at(
+            &mut server,
+            3,
+            "textDocument/prepareCallHierarchy",
+            uri,
+            source,
+            source.find("caller()").expect("caller declaration"),
+        );
+        let caller_item = caller_prepared
+            .pointer("/result/0")
+            .expect("caller hierarchy item");
+        let outgoing = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "callHierarchy/outgoingCalls",
+            "params": {"item": caller_item}
+        }));
+        let outgoing = outgoing[0]
+            .get("result")
+            .and_then(Value::as_array)
+            .expect("outgoing calls");
+        assert_eq!(outgoing.len(), 1, "{outgoing:?}");
+        assert_eq!(
+            outgoing[0].pointer("/to/name").and_then(Value::as_str),
+            Some("helper")
+        );
+    }
+
+    #[test]
+    fn exposes_direct_type_supertypes_and_subtypes() {
+        let source = r#"
+interface Named {
+  name: String
+}
+
+interface Entity extends Named {}
+
+class User implements Entity {
+  name: String = "user"
+}
+
+class Admin extends User {}
+"#;
+        let uri = "file:///type-hierarchy.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+
+        let user = language_request_at(
+            &mut server,
+            1,
+            "textDocument/prepareTypeHierarchy",
+            uri,
+            source,
+            source.find("User implements").expect("user class"),
+        );
+        let user_item = user.pointer("/result/0").expect("user hierarchy item");
+        assert_eq!(user_item.get("name"), Some(&json!("User")));
+        assert_eq!(user_item.get("kind"), Some(&json!(5)));
+
+        let supertypes = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "typeHierarchy/supertypes",
+            "params": {"item": user_item}
+        }));
+        let supertypes = supertypes[0]
+            .get("result")
+            .and_then(Value::as_array)
+            .expect("user supertypes");
+        assert_eq!(supertypes.len(), 1, "{supertypes:?}");
+        assert_eq!(
+            supertypes[0].get("name"),
+            Some(&json!("Entity")),
+            "{supertypes:?}"
+        );
+
+        let entity_item = supertypes[0].clone();
+        let named = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "typeHierarchy/supertypes",
+            "params": {"item": entity_item}
+        }));
+        let named = named[0]
+            .get("result")
+            .and_then(Value::as_array)
+            .expect("entity supertypes");
+        assert_eq!(named.len(), 1, "{named:?}");
+        assert_eq!(named[0].get("name"), Some(&json!("Named")));
+
+        let subtypes = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "typeHierarchy/subtypes",
+            "params": {"item": user_item}
+        }));
+        let subtypes = subtypes[0]
+            .get("result")
+            .and_then(Value::as_array)
+            .expect("user subtypes");
+        assert_eq!(subtypes.len(), 1, "{subtypes:?}");
+        assert_eq!(subtypes[0].get("name"), Some(&json!("Admin")));
+    }
+
+    #[test]
+    fn resolves_call_sites_and_explicit_constructors_across_modules() {
+        let mut server = Server::new();
+        let dep = "export function helper(): void {}\nexport class Service { public constructor() { helper() } run(): void {} }\nexport class Empty {}";
+        let source = "import { Service, Empty, helper } from \"./dep\"\nfunction caller(obj: Service): void { helper(); obj.run(); new Service(); new Empty() }";
+        let uri = "file:///calls/main.tsp";
+        let dep_uri = "file:///calls/dep.tsp";
+        open_document(&mut server, dep_uri, dep);
+        open_document(&mut server, uri, source);
+        let mut prepare = |needle: &str| {
+            language_request_at(
+                &mut server,
+                1,
+                "textDocument/prepareCallHierarchy",
+                uri,
+                source,
+                source.rfind(needle).unwrap(),
+            )
+        };
+        for (call, name) in [
+            ("helper()", "helper"),
+            ("run()", "run"),
+            ("Service()", "constructor"),
+            ("new Service()", "constructor"),
+        ] {
+            let result = prepare(call);
+            assert_eq!(result["result"][0]["name"], name, "{result}");
+            assert_eq!(result["result"][0]["uri"], dep_uri);
+        }
+        assert_eq!(prepare("Empty()")["result"], json!([]));
+        let constructor = prepare("Service()")["result"][0].clone();
+        assert_eq!(
+            constructor["selectionRange"],
+            range_for(dep, "constructor", 0)
+        );
+        let caller = prepare("caller(")["result"][0].clone();
+        let mut calls = |method, item| {
+            server.handle_message(json!({
+                "jsonrpc":"2.0", "id":2, "method":method, "params":{"item":item}
+            }))[0]["result"]
+                .clone()
+        };
+        let outgoing = calls("callHierarchy/outgoingCalls", caller);
+        let names: BTreeSet<_> = outgoing
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| item["to"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, BTreeSet::from(["constructor", "helper", "run"]));
+        let incoming = calls("callHierarchy/incomingCalls", constructor.clone());
+        assert_eq!(incoming[0]["from"]["name"], "caller");
+        assert_eq!(
+            incoming[0]["fromRanges"][0],
+            range_for(source, "Service", 2)
+        );
+        assert_eq!(
+            calls("callHierarchy/outgoingCalls", constructor)[0]["to"]["name"],
+            "helper"
+        );
+    }
+
+    #[test]
+    fn indexes_workspace_roots_and_direct_implementations() {
+        let directory = temporary_directory("tsp-lsp-folders");
+        let first = directory.join("first");
+        let second = directory.join("second");
+        fs::create_dir_all(first.join("nested")).unwrap();
+        fs::create_dir_all(&second).unwrap();
+        let dep = "export interface Base {}\nexport class Parent {}";
+        let source = "import { Base as Contract } from \"../../second/dep\"\nimport * as Models from \"../../second/dep\"\ninterface Child extends Contract {}\nclass Direct extends Models.Parent implements Contract {}\nclass Indirect extends Direct {}";
+        let path = first.join("nested/main.tsp");
+        fs::write(&path, source).unwrap();
+        fs::write(second.join("dep.tsp"), dep).unwrap();
+        fs::write(second.join("unrelated.tsp"), "class Other {}").unwrap();
+        for name in ["node_modules", "target", "dist", "server", ".git"] {
+            let excluded = first.join(name);
+            fs::create_dir(&excluded).unwrap();
+            fs::write(excluded.join("ignored.tsp"), "class Ignored {}").unwrap();
+        }
+        let uri = path_to_file_uri(&path);
+        let dep_uri = path_to_file_uri(&second.join("dep.tsp"));
+        let query = |server: &mut Server, name| {
+            server.handle_message(json!({
+                "id":1,"method":"workspace/symbol","params":{"query":name}
+            }))[0]["result"]
+                .clone()
+        };
+        let mut server = Server::new();
+        let first_folder = json!({"uri":path_to_file_uri(&first),"name":"first"});
+        let second_folder = json!({"uri":path_to_file_uri(&second),"name":"second"});
+        let params = json!({"workspaceFolders":[first_folder,second_folder]});
+        let init = server.handle_message(json!({"id":1,"method":"initialize","params":params}));
+        assert_eq!(
+            init[0]["result"]["capabilities"]["implementationProvider"],
+            true
+        );
+        assert_eq!(query(&mut server, "Ignored"), json!([]));
+        assert_eq!(query(&mut server, "Other").as_array().unwrap().len(), 1);
+        let direct_location = json!({"uri":uri,"range":range_for(source,"Direct",0)});
+        let symbols = query(&mut server, "Direct");
+        assert_eq!(
+            symbols
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["name"] == "Direct")
+                .unwrap()["location"],
+            direct_location
+        );
+        for (position_uri, text, name, expected) in [
+            (&dep_uri, dep, "Base", 2),
+            (&dep_uri, dep, "Parent", 1),
+            (&uri, source, "Contract {}", 2),
+        ] {
+            let result = language_request_at(
+                &mut server,
+                3,
+                "textDocument/implementation",
+                position_uri,
+                text,
+                text.find(name).unwrap(),
+            );
+            let locations = result["result"].as_array().unwrap();
+            assert_eq!(locations.len(), expected, "{result}");
+            assert!(locations.contains(&direct_location));
+            if expected == 2 {
+                assert!(locations.contains(&json!({"uri":uri,"range":range_for(source,"Child",0)})));
+            }
+        }
+        let definition = language_request_at(
+            &mut server,
+            4,
+            "textDocument/definition",
+            &uri,
+            source,
+            source.find("../../second").unwrap(),
+        );
+        assert_eq!(definition["result"]["uri"], dep_uri);
+        let links = server.handle_message(json!({"id":5,"method":"textDocument/documentLink","params":{"textDocument":{"uri":uri}}}));
+        assert_eq!(links[0]["result"][0]["target"], definition["result"]["uri"]);
+        server.handle_message(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"removed":[second_folder],"added":[]}}}));
+        assert_eq!(query(&mut server, "Other"), json!([]));
+        server.handle_message(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"removed":[],"added":[second_folder]}}}));
+        assert_eq!(query(&mut server, "Other").as_array().unwrap().len(), 1);
+        let mut single = Server::new();
+        single.handle_message(
+            json!({"id":1,"method":"initialize","params":{"rootUri":first_folder["uri"]}}),
+        );
+        assert_eq!(query(&mut single, "Child").as_array().unwrap().len(), 1);
+        open_document(&mut single, &uri, "class InEditor {}");
+        assert_eq!(query(&mut single, "Child"), json!([]));
+        assert_eq!(query(&mut single, "InEditor").as_array().unwrap().len(), 1);
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn limits_semantic_tokens_to_the_requested_range() {
+        let source = "const first = 1\nconst second = 2\n";
+        let uri = "file:///semantic-range.tsp";
+        let mut server = Server::new();
+        open_document(&mut server, uri, source);
+        let range = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "textDocument/semanticTokens/range",
+            "params": {
+                "textDocument": {"uri": uri},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": 0, "character": 18}
+                }
+            }
+        }));
+        let texts = semantic_token_texts(&range, 1, source);
+        assert!(texts.iter().any(|text| text == "first"), "{texts:?}");
+        assert!(
+            !texts.iter().any(|text| text == "second"),
+            "range request leaked a token outside the range: {texts:?}"
+        );
     }
 
     fn completion_labels_at(

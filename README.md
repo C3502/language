@@ -3,8 +3,8 @@
 这是 TSP 语言在 Rust 中的第一个可运行实现切片，对应语言规范 v0.1.57 的
 `Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析和静态检查实现；Node
 语言服务器通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。
-当前实现覆盖前端、保守但可用的类型检查、标准库身份表、LSP 和跨平台 CLI，
-尚不实现宏执行、代码生成或运行时。
+当前实现覆盖前端、保守但可用的类型检查、编译期宏执行、标准库身份表、LSP
+和跨平台 CLI，尚不实现代码生成或运行时。
 
 ## 当前范围
 
@@ -99,6 +99,8 @@
   不要求实现，参数属性计入实例成员，未知外部接口与索引/调用签名接口会跳过。
 - 检查类成员及构造器的 `private`/`protected` 可见性、静态与实例位置，以及抽象
   类实例化；`super()` 仅允许在派生类构造器中调用可访问的基类构造器。
+- 项目初始化分析会区分仅延迟执行的函数体、可选链与条件分支及顶层 await 暂停，
+  并对跨模块函数调用执行确定的参数读取建模；缺少无条件 catch 的分支不会误报 TDZ。
 - 对静态类型明确为 `Boolean`、本地 enum 或 `std` enum 的运行时/类型级 match
   检查顶层成员穷尽性；带 guard 的分支不参与覆盖，无法可靠映射的复杂模式保持
   保守跳过。
@@ -112,8 +114,10 @@
   `yield`、`break` 和 `continue`；其局部声明使用独立块作用域。
 
 当前静态检查仍是保守子集：重载决议和 Promise 拒绝类型推导覆盖常见路径，
-但不实现完整控制流敏感效果、运行时链接、索引签名/映射类型求值、完整嵌套
-模式穷尽性、透明接口求值和 RTTI。
+但不实现完整控制流敏感效果、运行时链接、索引签名/映射类型求值、递归透明接口
+求值和 RTTI。运行时 match 的布尔、枚举与有限元组领域会做穷尽性检查，其他复杂
+领域保持保守。宏在编译期执行并经过正常语义检查，但尚无独立宏沙箱、完整计算
+预算与增量展开缓存。
 
 ## 语言服务
 
@@ -137,9 +141,9 @@ Rust 参考实现和 CLI 入口。当前支持：
   enum 成员）及失败时清空旧 token 的恢复策略。
 - 标准库模块、导出、enum 成员和 `std/ast` 内建宏的补全与悬停。
 
-第一版仍不实现完整的类型感知成员补全、代码操作或格式化。模块定义跳转只处理
-相对 `.tsp` 路径，不解析 `std/*` 运行时实现、node_modules、路径映射或远程模块。
-成员解析结合轻量容器索引和静态检查结果，但不宣称等同完整类型服务。
+代码操作已覆盖标准库/相对模块导入修复，编辑器仍不提供格式化。模块定义跳转
+只处理相对 `.tsp` 路径，不解析 `std/*` 运行时实现、node_modules、路径映射或
+远程模块。成员解析结合轻量容器索引和静态检查结果，但不宣称等同完整类型服务。
 
 ## 明确不实现
 
@@ -147,11 +151,12 @@ Rust 参考实现和 CLI 入口。当前支持：
 
 - `Proposals` 和 `Open Questions` 中尚未确认的规则。解析器不会为未定语法自行
   选择语义。
-- 完整重载决议、Promise 成功/错误双轨效果推导、RTTI、完整模块图与实时绑定、
-  运算符协议分派和编译期求值。当前 match 穷尽性仅覆盖静态类型明确的
-  `Boolean`、本地 enum 与 `std` enum 的直接成员模式。
-- 宏展开、宏卫生和 `useMacroContext()` 的编译期执行。`std/ast` 当前提供规范
-  导出表和内建宏身份，尚不提供可执行的完整 AST 工厂。
+- 完整重载决议、控制流敏感 Promise 拒绝效果推导、RTTI、完整模块图与实时绑定、
+  运算符协议分派和编译期求值。当前 match 穷尽性覆盖静态类型明确的 `Boolean`、
+  本地 enum、`std` enum、有限布尔元组及其递归数组子模式，其他领域仍为保守检查。
+- 独立宏沙箱、完整卫生证明、宏计算预算和增量展开缓存。`std/ast` 已提供宏
+  执行所需的 AST 工厂、`quote` 与 `useMacroContext()` 子集，但节点更新 API
+  仍未定稿。
 - 规范最终定稿的 AST 公开 interface 字段、独立 `createXxx()` 工厂、访问器/
   遍历器和节点更新 API。当前 `crates/tsp-core/src/ast.rs` 仍是编译器内部的具体
   AST 表示；`quote` 已生成与语法类别对应的结构化 `QuoteNode`，但插值仍是待宏
@@ -207,10 +212,13 @@ pnpm exec vp run tsp-vscode#package:platform \
 
 在 VS Code 中按 `F5` 会执行 `TSP: Prepare Extension` 任务并启动扩展开发宿主。
 本地包位于 `packages/vscode/tsp-vscode-<target>.vsix`。GitHub Actions 会构建
-并测试 25 个 napi 原生/WASI 目标，为 Rust CLI 构建 19 个 macOS、Windows、
-Linux 和 FreeBSD artifact（含 macOS universal 二进制），然后生成九个平台的
-VSIX artifact。独立的 `vscode-e2e` 任务在 Ubuntu/Xvfb 中启动真实 VS Code
-Extension Host，验证扩展激活、语言服务器启动、诊断和补全。
+25 个 napi 原生/WASI 目标；宿主可直接运行的目标会加载 `.node`/WASI 绑定执行
+smoke test，其余交叉目标只验证产物格式与平台元数据。CLI 与 NAPI 覆盖相同的 25 个
+发布目标，包括 macOS（含 universal）、Windows、Linux、FreeBSD、Android、
+OpenHarmony 和 WASI。CLI 在 9 个目标上执行原生 smoke test，其余 16 个目标记录
+跳过原因。随后生成九个平台的 VSIX artifact，并在
+CI 中校验归档布局与二进制架构。独立的 `vscode-e2e` 任务在 Ubuntu/Xvfb 中启动
+真实 VS Code Extension Host，验证扩展激活、语言服务器启动、诊断和补全。
 
 扩展运行时最低要求 VS Code 1.101（扩展宿主 Node.js 22.15.1），WASI 回退要求
 Node.js 22.13+。仓库构建工具 Vite+ 支持 Node `^22.18.0`、`^24.11.0` 或
@@ -236,19 +244,21 @@ pnpm exec vp run tsp-vscode#test:e2e
 ```
 
 CI artifact 命名为 `tsp-cli-<target>`，macOS 额外提供
-`tsp-cli-universal-apple-darwin`。CLI 当前面向桌面与服务器宿主；Android、
-OpenHarmony 和 WASI 只发布 napi 绑定。发布工作流复用 CI 产物，先校验
-`.github/release-artifacts.json` 中固定的 19 个 CLI、25 个 NAPI、9 个 VSIX
+`tsp-cli-universal-apple-darwin`。Android CLI 使用 NDK API 24 链接，OpenHarmony
+CLI 使用 OpenHarmony SDK 链接。WASI CLI 提供 `wasm32-wasip1` 和
+`wasm32-wasip1-threads` 两种构建，后者需要支持 WASI 线程的运行时。发布工作流复用
+CI 产物，先校验 `.github/release-artifacts.json` 中固定的 25 个 CLI、25 个 NAPI、9 个 VSIX
 和 native loader 的完整集合与格式，再生成 `SHA256SUMS` 并创建 GitHub Release；
 任何缺失、架构不符或依赖不合规的产物都会阻止发布。
 
 CI 只对当前 runner 能直接执行的 CLI 目标运行 `--version`、`parse`、`resolve`
 和 `check`，并额外验证 Unix 绝对路径（含空格）及 Windows 盘符路径、相对模块
-解析；交叉编译的 ARM、PowerPC、s390x、RISC-V、LoongArch 与 FreeBSD 目标会
-输出明确的跳过原因。每个 `tsp-cli-<target>` artifact 都要求唯一的 `tsp`
-（Windows 为 `tsp.exe`，macOS universal 为 `tsp-universal-apple-darwin`）
-文件名；发布阶段会重新校验归档中的文件名、可执行权限、架构、动态运行库和
-glibc 基线。
+解析。交叉构建的 Android、OpenHarmony、WASI 等目标会输出明确的跳过原因。
+每个 `tsp-cli-<target>` artifact 只包含一个文件，通常为 `tsp`。Windows 使用
+`tsp.exe`，WASI 使用 `tsp.wasm`，macOS universal 的 CI artifact 使用
+`tsp-universal-apple-darwin`。发布归档中，Windows 使用 `.zip`，其余目标使用
+`.tar.gz`，macOS universal 的文件名统一为 `tsp`。发布阶段会重新校验归档中的
+文件名、原生二进制的可执行权限及平台约束，以及 WASM 文件头。
 
 Rust 侧的原有 LSP 入口仍可用于对照：
 

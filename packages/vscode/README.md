@@ -32,6 +32,12 @@ pnpm exec vp run vscode:prepare
 语言服务器可执行文件可用 `TSP_LANGUAGE_SERVER_PATH` 或 `tsp.server.path`
 覆盖；不设置时使用扩展内的 `server/language-server/bin.cjs`。
 
+工作区根目录的 `tspconfig.json` / `tspconfig.jsonc` 可以为
+`platform`、`architecture` 和 `evaluation` 提供项目级默认值；VS Code 的
+`tsp.platform` 等显式设置优先。保存配置文件后扩展会立即把新目标发送给语言
+服务器并重新分析已打开文档。`tsp.trace.server` 可设为 `messages` 或
+`verbose`，协议 trace 会写入独立的 “TSP Language Server Trace” 输出通道。
+
 语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供，覆盖 v0.1.57 的关键字、
 标准类型与协议、注解/宏调用、`quote` 插值和展开、尾随闭包、可选链、空值
 合并、match 箭头与标签枚举。`language-configuration.json` 提供括号、注释、

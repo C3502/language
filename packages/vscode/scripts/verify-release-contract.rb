@@ -85,6 +85,7 @@ universal_cli_job = require_job(jobs['build-cli-universal'], 'build-cli-universa
 native_job = require_job(jobs['build-native'], 'build-native')
 vsix_job = require_job(jobs['package-vscode'], 'package-vscode')
 e2e_job = require_job(jobs['vscode-e2e'], 'vscode-e2e')
+msrv_job = require_job(jobs['msrv'], 'msrv')
 
 contract_commands = Array(contract_job['steps']).map { |step| step['run'] }.compact.join("\n")
 error('workflow-contract must run verify-release-contract.rb') unless
@@ -96,12 +97,13 @@ cli_targets = matrix_targets(cli_job)
 native_targets = matrix_targets(native_job)
 vsix_targets = matrix_targets(vsix_job)
 
-error('build-cli must contain exactly 18 matrix targets') unless cli_targets.length == 18
+error('build-cli must contain exactly 24 matrix targets') unless cli_targets.length == 24
 error('build-native must contain exactly 24 matrix targets') unless native_targets.length == 24
 error('package-vscode must contain exactly 9 targets') unless vsix_targets.length == 9
 error('build-cli targets must be unique') unless cli_targets.uniq.length == cli_targets.length
 error('build-native targets must be unique') unless native_targets.uniq.length == native_targets.length
 error('package-vscode targets must be unique') unless vsix_targets.uniq.length == vsix_targets.length
+error('build-cli targets must match build-native targets') unless cli_targets.sort == native_targets.sort
 error('build-native must include both WASI targets') unless
   %w[wasm32-wasip1-threads wasm32-wasip1].all? { |target| native_targets.include?(target) }
 
@@ -128,10 +130,38 @@ expected_vsix = vsix_targets.map { |target| "vsix-#{target}" }
   error("#{kind} manifest contains duplicates") unless actual.uniq.length == actual.length
 end
 
-error('cli manifest must contain 19 entries') unless manifest['cli']&.length == 19
+error('cli manifest must contain 25 entries') unless manifest['cli']&.length == 25
 error('napi manifest must contain 25 entries') unless manifest['napi']&.length == 25
 error('vsix manifest must contain 9 entries') unless manifest['vsix']&.length == 9
 error('support must be exactly ["tsp-native-loader"]') unless manifest['support'] == ['tsp-native-loader']
+
+cargo_manifest = File.read(File.join(ROOT, 'Cargo.toml'))
+unless cargo_manifest.match?(/^rust-version = "1\.95"$/)
+  error('workspace Cargo.toml must declare rust-version = "1.95"')
+end
+%w[
+  crates/tsp-cli/Cargo.toml
+  crates/tsp-core/Cargo.toml
+  crates/tsp-lsp/Cargo.toml
+  crates/tsp-napi/Cargo.toml
+].each do |relative_path|
+  manifest_path = File.join(ROOT, relative_path)
+  next if File.read(manifest_path).include?('rust-version.workspace = true')
+
+  error("#{relative_path} must inherit the workspace rust-version")
+end
+
+msrv_steps = Array(msrv_job['steps'])
+msrv_toolchain = msrv_steps.find do |step|
+  step['uses'] == 'dtolnay/rust-toolchain@1.95.0'
+end
+error('msrv job must install Rust 1.95.0') unless msrv_toolchain
+msrv_check = step_named(msrv_job, 'Check workspace on MSRV')
+unless msrv_check && msrv_check['run'].to_s.include?(
+  'cargo check --locked --workspace --all-targets'
+)
+  error('msrv job must check the locked workspace on Rust 1.95.0')
+end
 
 linux_gnu_baselines = {
   'x86_64-unknown-linux-gnu' => '2.17',
@@ -175,8 +205,14 @@ expected_cli_build_only_targets = %w[
   loongarch64-unknown-linux-gnu
   aarch64-unknown-linux-musl
   armv7-unknown-linux-musleabihf
+  aarch64-linux-android
+  armv7-linux-androideabi
+  aarch64-unknown-linux-ohos
+  x86_64-unknown-linux-ohos
   x86_64-unknown-freebsd
   aarch64-unknown-freebsd
+  wasm32-wasip1-threads
+  wasm32-wasip1
 ]
 actual_execution_targets = cli_entries.select { |entry| entry['test'] == true }.map do |entry|
   entry['target']
@@ -258,13 +294,14 @@ end
 cli_upload = cli_steps.find { |step| step['name'] == 'Upload CLI artifact' }
 if cli_upload
   upload_with = cli_upload['with'] || {}
-  upload_path = upload_with['path'].to_s
   error('build-cli artifact name must be tsp-cli-${matrix.target}') unless
     upload_with['name'] == 'tsp-cli-${{ matrix.target }}'
-  error('build-cli artifact path must include the target release binary') unless
-    upload_path.include?('target/${{ matrix.target }}/release/tsp')
-  error('build-cli artifact path must select .exe on Windows') unless
-    upload_path.include?('runner.os == \'Windows\'') && upload_path.include?('.exe')
+  error('build-cli artifact path must use the target release binary and CLI_BINARY_SUFFIX') unless
+    upload_with['path'] == 'target/${{ matrix.target }}/release/tsp${{ env.CLI_BINARY_SUFFIX }}'
+  expected_suffix = "${{ contains(matrix.target, '-windows-') && '.exe' || " \
+                    "startsWith(matrix.target, 'wasm32-wasi') && '.wasm' || '' }}"
+  error('CLI_BINARY_SUFFIX must select .exe on Windows and .wasm on WASI') unless
+    cli_job.dig('env', 'CLI_BINARY_SUFFIX') == expected_suffix
   error('build-cli upload must fail when the artifact is missing') unless
     upload_with['if-no-files-found'] == 'error'
 else
@@ -427,10 +464,52 @@ release_jobs = release.fetch('jobs', {})
   error("release job #{name} is missing") unless release_jobs[name]
 end
 
+release_validate_job = release_jobs['validate'] || {}
+main_ancestry = step_named(release_validate_job, 'Verify release commit is on main')
+unless main_ancestry
+  error('release validate must verify the release commit is reachable from main')
+else
+  require_step_commands(
+    main_ancestry,
+    'Release main ancestry check',
+    ['compare/', '...main', '.status', 'ahead', 'identical']
+  )
+end
+
+ci_wait = step_named(release_validate_job, 'Wait for successful CI run')
+unless ci_wait
+  error('release validate must wait for a successful CI run')
+else
+  ci_wait_commands = ci_wait['run'].to_s
+  %w[.event .head_branch push main].each do |fragment|
+    unless ci_wait_commands.include?(fragment)
+      error("manual ci_run_id validation must include #{fragment}")
+    end
+  end
+  error('automatic CI lookup must filter for pushes to main') unless
+    ci_wait_commands.include?('branch=main')
+end
+
+release_metadata = step_named(
+  release_validate_job,
+  'Validate tag and package versions'
+)
+unless release_metadata &&
+       release_metadata['run'].to_s.include?("version.split('+', 1)[0]")
+  error('prerelease detection must ignore SemVer build metadata')
+end
+
 stage_steps = Array(release_jobs.dig('stage', 'steps'))
 stage_commands = stage_steps.map { |step| step['run'] }.compact.join("\n")
 error('release stage must run verify-release-artifacts.py downloaded') unless stage_commands.include?('verify-release-artifacts.py downloaded')
 error('release stage must run verify-release-artifacts.py staged') unless stage_commands.include?('verify-release-artifacts.py staged')
+error('release stage must validate SHA256SUMS completeness') unless
+  stage_commands.include?('verify-release-artifacts.py checksums')
+checksum_step = step_named(release_jobs['stage'], 'Create release checksums')
+unless checksum_step &&
+       checksum_step['run'].to_s.include?("-printf '%f\\0'")
+  error('release checksum generation must emit basenames without ./ prefixes')
+end
 
 stage_downloads = stage_steps.select do |step|
   step['uses'] == 'actions/download-artifact@v8'
@@ -465,4 +544,4 @@ unless $errors.empty?
   exit 1
 end
 
-puts 'Release workflow contract passed: 19 CLI (9 native smoke, 10 build-only), 25 NAPI, 9 VSIX.'
+puts 'Release workflow contract passed: 25 CLI (9 native smoke, 16 build-only), 25 NAPI, 9 VSIX.'

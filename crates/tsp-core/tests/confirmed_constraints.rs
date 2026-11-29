@@ -67,11 +67,11 @@ fn enforces_interface_forms_and_member_constraints() {
         "type calculation interfaces may only contain local `type` aliases and `return <Type>` members",
     );
     assert_parse_error_contains(
-        "@Transparent interface Broken { value: Number }",
+        "import { Transparent } from \"std/ast\"\n@Transparent interface Broken { value: Number }",
         "must have an empty body",
     );
     assert_parse_error_contains(
-        "@Transparent class Broken {}",
+        "import { Transparent } from \"std/ast\"\n@Transparent class Broken {}",
         "only allowed on interface declarations",
     );
     assert_parse_error_contains(
@@ -89,6 +89,8 @@ fn enforces_interface_forms_and_member_constraints() {
 
     parse_ok(
         r#"
+import { Transparent } from "std/ast"
+
 interface Callback {
   (value: Number): String
 }
@@ -99,7 +101,6 @@ interface Constructor<T> {
 }
 
 interface Identity<T> {
-  return T
   return T
 }
 
@@ -244,6 +245,16 @@ fn rejects_await_forms_owned_by_trailing_closures() {
 execute { load() }
 execute {
   const loadLater = async () => await load()
+  loadLater()
+}
+"#,
+    );
+    parse_ok(
+        r#"
+execute {
+  const loadLater = async () => {
+    await load()
+  }
   loadLater()
 }
 "#,

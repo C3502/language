@@ -171,7 +171,7 @@ fn validates_standard_library_imports_and_arity() {
         r#"
 import { Array } from "std/collections"
 import type { Promise } from "std/async"
-import type { TypeNode } from "std/ast"
+import type { ClassDeclaration, TypeNode } from "std/ast"
 import { useMacroContext } from "std/ast"
 import { Uint8Array } from "std/binary"
 
@@ -179,7 +179,10 @@ type Values = Array<Number>
 let pending: Promise<Number>
 let node: TypeNode
 let bytes: Uint8Array
-const context = useMacroContext()
+macro Inspect(subject: ClassDeclaration): ClassDeclaration {
+  const context = useMacroContext()
+  return subject
+}
 "#,
     );
 

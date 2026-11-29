@@ -22,4 +22,6 @@ target
 /packages/native/npm/*/*.d.ts
 *.tsbuildinfo
 *.swp
+__pycache__/
+*.pyc
 **/.napi-rs-filesystem-*

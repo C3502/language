@@ -113,7 +113,7 @@ fn parses_all_confirmed_class_and_interface_forms() {
         "interface I { method(value: Number): Number { return value } }",
         "interface I { (value: Number): String; <T>(value: T): T }",
         "interface I { new <T>(value: T): Box<T>; readonly prototype: Box<unknown>; create(): Box<Number>; get current(): Number; set current(value: Number) }",
-        "@Transparent interface I<A, B> extends A, B {}",
+        "import { Transparent } from \"std/ast\"\n@Transparent interface I<A, B> extends A, B {}",
         "interface I<T> { return match (T) { Array<infer V> => { yield V; return never }, (Other) if (Other == T) => Other, _ => never } }",
     ] {
         assert_parses(source);
@@ -126,7 +126,7 @@ fn parses_all_confirmed_class_and_interface_forms() {
         "interface I { new (); (value: Number): String }",
         "interface I { (value: Number): String; value: Number }",
         "interface I { return Number; value: Number }",
-        "@Transparent interface I { value: Number }",
+        "import { Transparent } from \"std/ast\"\n@Transparent interface I { value: Number }",
         "class C { #value = 1 }",
         "class C { readonly constructor() {} }",
     ] {
@@ -257,10 +257,13 @@ fn parses_all_confirmed_module_annotation_and_namespace_forms() {
         "namespace A.B.C { export const value = 1 }",
         "namespace A { export namespace B { export interface C {} } }",
         "declare global { interface Number { isEven(): Boolean { return this % 2 == 0 } } }",
-        "@Target(AnnotationTarget.ClassDeclaration) @Target(AnnotationTarget.ClassMethodDeclaration) @Retention(RetentionPolicy.Runtime) @Repeatable @Inherited annotation Route { constructor(public readonly path: String = \"/\", ...rest: String[]) {} }",
-        "@Route(\"/users\", [1, 2], Result.Ok, @Header(\"content-type\")) class User { @Route method(): void {} }",
+        "import { AnnotationTarget, RetentionPolicy } from \"std\"\n@Target(AnnotationTarget.ClassDeclaration) @Target(AnnotationTarget.ClassMethodDeclaration) @Retention(RetentionPolicy.Runtime) @Repeatable @Inherited annotation Route { constructor(public readonly path: String = \"/\", ...rest: String[]) {} }",
+        r#"enum Result { Ok }
+annotation Header { constructor(value: String) {} }
+annotation Route { constructor(path?: String, values?: Number[], result?: Result, header?: Header) {} }
+@Route("/users", [1, 2], Result.Ok, @Header("content-type")) class User { @Route method(): void {} }"#,
         "async function risky<E extends Error>(): Promise<void, E> { await work() }",
-        "@Platform(PlatformTarget.Windows) @Architecture(ArchitectureTarget.X64) import { open } from \"./native/windows\"",
+        "import { Architecture, Platform } from \"std/ast\"\nimport { ArchitectureTarget, PlatformTarget } from \"std\"\n@Platform(PlatformTarget.Windows) @Architecture(ArchitectureTarget.X64) import { open } from \"./native/windows\"",
         "export macro Serializable<T extends Declaration>(declaration: T): ClassDeclaration { return declaration }",
         "const type: TypeNode = quote { Array<String> }",
         "const declaration: ClassDeclaration = quote { class ${name} { ${...members} } }",
@@ -296,6 +299,8 @@ fn parses_all_confirmed_module_annotation_and_namespace_forms() {
 fn annotation_targets_repeatability_and_meta_placement_match_the_confirmed_rules() {
     assert_parses(
         r#"
+import { AnnotationTarget } from "std"
+
 @Target(AnnotationTarget.ClassDeclaration)
 @Target(AnnotationTarget.ClassMethodDeclaration)
 @Target(AnnotationTarget.ClassMethodParameterDeclaration)
@@ -352,6 +357,8 @@ class Repeated {}
 
     assert_parses(
         r#"
+import { AnnotationTarget } from "std"
+
 annotation UnionTarget {}
 @Target(AnnotationTarget.ClassDeclaration, AnnotationTarget.FunctionDeclaration)
 annotation Multi {}
@@ -363,12 +370,16 @@ annotation Multi {}
 
     for source in [
         r#"
+import { AnnotationTarget } from "std"
+
 @Target(AnnotationTarget.ClassDeclaration)
 annotation Marker {}
 @Marker
 function f(): void {}
 "#,
         r#"
+import { AnnotationTarget } from "std"
+
 @Target(AnnotationTarget.FunctionDeclaration)
 annotation Marker {}
 @Marker
@@ -397,6 +408,8 @@ const value = 1
 annotation Invalid {}
 "#,
         r#"
+import { AnnotationTarget } from "std"
+
 @Target(UnknownTarget.ClassDeclaration)
 annotation Invalid {}
 "#,
@@ -405,6 +418,8 @@ annotation Invalid {}
 annotation Invalid {}
 "#,
         r#"
+import { RetentionPolicy } from "std"
+
 @Retention(RetentionPolicy.Runtime)
 class C {}
 "#,
@@ -417,10 +432,14 @@ interface I {}
 enum E { A }
 "#,
         r#"
+import { AnnotationTarget } from "std"
+
 @Target(AnnotationTarget.ClassDeclaration)
 class C {}
 "#,
         r#"
+annotation Marker {}
+
 enum E { @Marker A }
 "#,
     ] {

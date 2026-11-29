@@ -58,6 +58,11 @@ abstract class Base {
 fn parses_function_and_class_annotations() {
     let source_file = parse_ok(
         r#"
+import { AnnotationTarget } from "std"
+
+annotation Trace {}
+annotation Cache { constructor(value: String) {} }
+
 @Trace
 @Cache("parse")
 function parse(@Inject source: String): Number {
@@ -72,23 +77,27 @@ annotation Route {
 @Route("/users")
 class User {
   @Inject
-  constructor(public name: String) {}
+  field: String = ""
 }
+
+@Target(AnnotationTarget.ClassFieldDeclaration)
+@Target(AnnotationTarget.FunctionParameterDeclaration)
+annotation Inject {}
 "#,
     );
 
-    let StatementKind::Function(function) = &source_file.statements[0].kind else {
+    let StatementKind::Function(function) = &source_file.statements[3].kind else {
         panic!("expected a function");
     };
     assert_eq!(function.annotations.len(), 2);
     assert_eq!(function.parameters[0].annotations.len(), 1);
 
-    let StatementKind::Annotation(annotation) = &source_file.statements[1].kind else {
+    let StatementKind::Annotation(annotation) = &source_file.statements[4].kind else {
         panic!("expected an annotation declaration");
     };
     assert!(annotation.constructor.is_some());
 
-    let StatementKind::Class(class) = &source_file.statements[2].kind else {
+    let StatementKind::Class(class) = &source_file.statements[5].kind else {
         panic!("expected a class");
     };
     assert_eq!(class.annotations.len(), 1);

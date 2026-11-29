@@ -1,0 +1,323 @@
+use tsp::check;
+
+fn messages(source: &str) -> Vec<String> {
+    check(source)
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.diagnostic.message.clone())
+        .collect()
+}
+
+fn assert_ok(source: &str) {
+    let found = messages(source);
+    assert!(
+        found.is_empty(),
+        "expected no diagnostics:\n{source}\n{found:#?}"
+    );
+}
+
+fn assert_error_contains(source: &str, expected: &str) {
+    let found = messages(source);
+    assert!(
+        found.iter().any(|message| message.contains(expected)),
+        "expected an error containing {expected:?}:\n{source}\n{found:#?}"
+    );
+}
+
+#[test]
+fn rejects_unknown_annotation_parameter_named_types() {
+    assert_error_contains(
+        r#"
+interface Mystery {}
+
+annotation Marker {
+  constructor(public value: Mystery) {}
+}
+"#,
+        "annotation constructor parameter types",
+    );
+
+    assert_error_contains(
+        r#"
+annotation Marker {
+  constructor(public value: UnknownType) {}
+}
+"#,
+        "annotation constructor parameter types",
+    );
+
+    assert_error_contains(
+        r#"
+namespace Types {
+  export interface Alias {}
+}
+
+annotation Marker {
+  constructor(public value: Types.Alias) {}
+}
+"#,
+        "annotation constructor parameter types",
+    );
+}
+
+#[test]
+fn rejects_unknown_annotation_argument_types() {
+    let source = r#"
+enum Direction { Left, Right }
+
+interface Unknown {}
+
+annotation Marker {
+  constructor(public value: Unknown) {}
+}
+
+@Marker(Direction.Left)
+class Subject {}
+"#;
+    assert_error_contains(source, "annotation argument type");
+}
+
+#[test]
+fn rejects_transparent_on_non_interface_declarations() {
+    assert_error_contains(
+        r#"
+import { Transparent } from "std/ast"
+
+@Transparent
+class Subject {}
+"#,
+        "`@Transparent` is only allowed on interface declarations",
+    );
+
+    assert_error_contains(
+        r#"
+import { Transparent } from "std/ast"
+
+@Transparent
+function subject(): void {}
+"#,
+        "`@Transparent` is only allowed on interface declarations",
+    );
+}
+
+#[test]
+fn rejects_transparent_interface_members_and_declaration_merging() {
+    assert_error_contains(
+        r#"
+import { Transparent } from "std/ast"
+
+@Transparent
+interface Subject {
+  method(): void { return }
+}
+"#,
+        "`@Transparent` interfaces must have an empty body",
+    );
+
+    assert_error_contains(
+        r#"
+import { Transparent } from "std/ast"
+
+@Transparent
+interface Subject {}
+@Transparent
+interface Subject {}
+"#,
+        "cannot have declaration merges",
+    );
+
+    assert_ok(
+        r#"
+import { Transparent } from "std/ast"
+
+interface Left { readonly left: Number }
+
+@Transparent
+interface Subject extends Left {}
+"#,
+    );
+}
+
+#[test]
+fn enforces_inherited_annotation_declaration_target() {
+    assert_ok(
+        r#"
+@Inherited
+annotation Marker {}
+"#,
+    );
+
+    assert_error_contains(
+        r#"
+@Inherited
+class Subject {}
+"#,
+        "`@Inherited` is only allowed on annotation declarations",
+    );
+}
+
+#[test]
+fn validates_retention_policy_arguments() {
+    assert_ok(
+        r#"
+import { RetentionPolicy } from "std"
+
+@Retention(RetentionPolicy.Binary)
+annotation Marker {}
+"#,
+    );
+
+    assert_error_contains(
+        r#"
+@Retention
+annotation Marker {}
+"#,
+        "`@Retention` requires exactly one retention policy",
+    );
+
+    assert_error_contains(
+        r#"
+import { RetentionPolicy } from "std"
+
+@Retention(RetentionPolicy.Invalid)
+annotation Marker {}
+"#,
+        "`@Retention` requires RetentionPolicy.Source, RetentionPolicy.Binary, or RetentionPolicy.Runtime",
+    );
+}
+
+#[test]
+fn evaluates_const_bindings_in_their_declaration_scope() {
+    assert_ok(
+        r#"
+annotation Marker {
+  constructor(value: 42 = result) {}
+}
+
+const base = 40
+export const result = base + 2
+
+@Marker(result)
+class Outer {}
+
+function example(base: Number): void {
+  @Marker(result)
+  class Inner {}
+
+  const local = 42
+  @Marker(local)
+  class Local {}
+
+  {
+    const local = 0
+    @Marker(local + result)
+    class Nested {}
+  }
+}
+"#,
+    );
+
+    assert_error_contains(
+        r#"
+annotation Marker { constructor(value: Number) {} }
+const value = 42
+function example(value: Number): void {
+  @Marker(value)
+  class Inner {}
+}
+"#,
+        "runtime variables",
+    );
+}
+
+#[test]
+fn rejects_cycles_and_runtime_initializers_in_const_annotations() {
+    assert_error_contains(
+        r#"
+annotation Marker { constructor(value: Number) {} }
+const first = second
+const second = first
+@Marker(first)
+class Subject {}
+"#,
+        "cyclic",
+    );
+    assert_error_contains(
+        r#"
+annotation Marker { constructor(value: Number) {} }
+function getValue(): Number { return 42 }
+const value = getValue()
+@Marker(value)
+class Subject {}
+"#,
+        "deterministic Number",
+    );
+}
+
+#[test]
+fn evaluates_match_guards_bindings_and_block_results() {
+    assert_ok(
+        r#"
+annotation Marker { constructor(value: 42) {} }
+enum Direction { Left, Right }
+const direction = Direction.Right
+const result = match (direction) {
+  Direction.Left => 0,
+  Direction.Right => 42,
+}
+
+@Marker(result)
+class First {}
+
+@Marker(match ([0, result, 2]) {
+  [0, value, ...rest] if (rest[0] == 1) => 0,
+  [0, value, ...rest] if (rest[0] == 2) => {
+    yield value
+  },
+  _ => 0,
+})
+class Second {}
+
+@Marker(match (result) {
+  value => {
+    const answer = value
+    answer
+  },
+})
+class Third {}
+"#,
+    );
+    assert_error_contains(
+        r#"
+annotation Marker { constructor(value: 42) {} }
+@Marker(match (1) { _ => { 42; } })
+class Subject {}
+"#,
+        "must produce a value",
+    );
+}
+
+#[test]
+fn annotation_equality_does_not_coerce_operands() {
+    assert_ok(
+        r#"
+annotation Marker { constructor(value: false) {} }
+annotation Opposite { constructor(value: true) {} }
+const array = [1]
+@Marker(1 == "1")
+class First {}
+@Marker(null == undefined)
+class Second {}
+@Marker(1 === "1")
+class Third {}
+@Opposite(1 != "1")
+class Fourth {}
+@Opposite(null !== undefined)
+class Fifth {}
+@Marker([1] == [1])
+class Sixth {}
+@Opposite(array === array)
+class Seventh {}
+"#,
+    );
+}

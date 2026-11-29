@@ -18,6 +18,8 @@ fn parse_ok(source: &str) -> SourceFile {
 fn parses_all_confirmed_interface_forms() {
     let source_file = parse_ok(
         r#"
+import { Transparent } from "std/ast"
+
 interface Callback {
   (a: Number): String
 }
@@ -51,7 +53,7 @@ export interface Intersection<A, B> extends A, B {}
 "#,
     );
 
-    let StatementKind::Interface(callback) = &source_file.statements[0].kind else {
+    let StatementKind::Interface(callback) = &source_file.statements[1].kind else {
         panic!("expected a callable interface");
     };
     assert!(matches!(
@@ -59,7 +61,7 @@ export interface Intersection<A, B> extends A, B {}
         InterfaceMemberKind::CallSignature(_)
     ));
 
-    let StatementKind::Interface(interface) = &source_file.statements[2].kind else {
+    let StatementKind::Interface(interface) = &source_file.statements[3].kind else {
         panic!("expected a constructor interface");
     };
     assert!(matches!(
@@ -71,7 +73,7 @@ export interface Intersection<A, B> extends A, B {}
         InterfaceMemberKind::Method(_)
     ));
 
-    let StatementKind::Interface(identity) = &source_file.statements[4].kind else {
+    let StatementKind::Interface(identity) = &source_file.statements[5].kind else {
         panic!("expected a type-calculation interface");
     };
     assert!(matches!(
@@ -79,7 +81,7 @@ export interface Intersection<A, B> extends A, B {}
         InterfaceMemberKind::Return(_)
     ));
 
-    let StatementKind::Interface(awaited) = &source_file.statements[5].kind else {
+    let StatementKind::Interface(awaited) = &source_file.statements[6].kind else {
         panic!("expected a type-calculation interface");
     };
     let InterfaceMemberKind::Return(return_type) = &awaited.members[0].kind else {
@@ -87,7 +89,7 @@ export interface Intersection<A, B> extends A, B {}
     };
     assert!(matches!(return_type.type_node.kind, TypeNodeKind::Match(_)));
 
-    let StatementKind::Export(export) = &source_file.statements[6].kind else {
+    let StatementKind::Export(export) = &source_file.statements[7].kind else {
         panic!("expected an exported transparent interface");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
@@ -124,6 +126,8 @@ interface Equatable<Operand> {
 
   callback(@Inject value: Operand): void
 }
+
+annotation Inject {}
 "#,
     );
 

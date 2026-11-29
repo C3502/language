@@ -205,6 +205,75 @@ fn serves_signature_help_for_unfinished_calls() {
 }
 
 #[test]
+fn serves_parameter_name_inlay_hints_over_stdio() {
+    let source = concat!(
+        "function greet(name: String, times?: Number): void {}\n",
+        "greet(\"Ada\", 2)\n",
+    );
+    let messages = vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": URI,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": source
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/inlayHint",
+            "params": {
+                "textDocument": {"uri": URI},
+                "range": {
+                    "start": {"line": 0, "character": 0},
+                    "end": {"line": 2, "character": 0}
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ];
+
+    let output = run_session(messages);
+    let hints = output
+        .iter()
+        .find(|message| message.get("id") == Some(&json!(2)))
+        .and_then(|message| message.get("result"))
+        .and_then(Value::as_array)
+        .expect("inlay hints");
+    assert_eq!(
+        hints
+            .iter()
+            .filter_map(|hint| hint.get("label").and_then(Value::as_str))
+            .collect::<Vec<_>>(),
+        ["name:", "times:"]
+    );
+    assert_eq!(hints[0].pointer("/position/line"), Some(&json!(1)));
+    assert_eq!(hints[0].pointer("/position/character"), Some(&json!(6)));
+    assert_eq!(hints[1].pointer("/position/character"), Some(&json!(13)));
+    assert!(hints.iter().all(|hint| hint.get("kind") == Some(&json!(2))
+        && hint.get("paddingRight") == Some(&json!(true))));
+}
+
+#[test]
 fn serves_std_completions_and_relative_module_links() {
     let source = concat!(
         "import {  } from \"std\";\n",
@@ -295,12 +364,132 @@ fn serves_std_completions_and_relative_module_links() {
         .iter()
         .find(|message| message.get("id") == Some(&json!(4)))
         .expect("document links");
-    assert!(links
-        .pointer("/result")
-        .and_then(Value::as_array)
-        .is_some_and(|links| links
-            .iter()
-            .any(|link| link.get("target") == Some(&json!("file:///types.tsp")))));
+    let relative = links["result"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|link| link.pointer("/range/start/line") == Some(&json!(2)))
+        .expect("link for missing relative module");
+    assert!(relative.get("target").is_none());
+}
+
+#[test]
+fn serves_named_imported_namespace_hover_definition_and_completion() {
+    let directory = temporary_directory("tsp-lsp-named-namespace");
+    let dependency_path = directory.join("dep.tsp");
+    let main_path = directory.join("main.tsp");
+    let dependency_text = concat!(
+        "export namespace Models {\n",
+        "  export function make(): User {\n",
+        "    return new User();\n",
+        "  }\n",
+        "  export interface User {\n",
+        "    name: String;\n",
+        "  }\n",
+        "  function hidden(): void {}\n",
+        "}\n",
+    );
+    let main_text = concat!(
+        "import { Models } from \"./dep\";\n",
+        "const user = Models.make();\n",
+        "type Name = Models.User;\n",
+    );
+    fs::write(&dependency_path, dependency_text).expect("write dependency");
+    fs::write(&main_path, main_text).expect("write main");
+    let dependency_uri = file_uri(&dependency_path);
+    let main_uri = file_uri(&main_path);
+    let incomplete_text = format!("{main_text}Models.");
+    let (make_line, make_character) = position_for(main_text, "make", 0);
+    let (completion_line, completion_character) = after_text(&incomplete_text, "Models.", 2);
+
+    let output = run_session(vec![
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {}
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": main_uri,
+                    "version": 1,
+                    "languageId": "tsp",
+                    "text": main_text
+                }
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "textDocument/hover",
+            "params": {
+                "textDocument": {"uri": main_uri},
+                "position": {"line": make_line, "character": make_character}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "textDocument/definition",
+            "params": {
+                "textDocument": {"uri": main_uri},
+                "position": {"line": make_line, "character": make_character}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": {"uri": main_uri, "version": 2},
+                "contentChanges": [{"text": incomplete_text}]
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "textDocument/completion",
+            "params": {
+                "textDocument": {"uri": main_uri},
+                "position": {"line": completion_line, "character": completion_character}
+            }
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "shutdown"
+        }),
+        json!({
+            "jsonrpc": "2.0",
+            "method": "exit"
+        }),
+    ]);
+
+    assert!(hover_text(response_with_id(&output, 2)).contains("function `make`"));
+    let definition = response_with_id(&output, 3);
+    assert_eq!(
+        definition.pointer("/result/uri").and_then(Value::as_str),
+        Some(dependency_uri.as_str())
+    );
+    let expected_line = dependency_text[..dependency_text.find("make").unwrap()]
+        .matches('\n')
+        .count();
+    assert_eq!(
+        definition.pointer("/result/range/start/line"),
+        Some(&json!(expected_line))
+    );
+    let labels = completion_labels(response_with_id(&output, 4));
+    for expected in ["make", "User"] {
+        assert!(
+            labels.contains(&expected),
+            "missing `{expected}` in namespace completion: {labels:?}"
+        );
+    }
+    assert!(!labels.contains(&"hidden"));
+
+    let _ = fs::remove_dir_all(directory);
 }
 
 #[test]
@@ -1028,7 +1217,7 @@ fn serves_semantic_tokens_with_utf16_offsets_and_a_stable_legend() {
     );
     assert_eq!(
         initialize.pointer("/result/capabilities/semanticTokensProvider/range"),
-        Some(&json!(false))
+        Some(&json!(true))
     );
     assert_eq!(
         initialize.pointer("/result/capabilities/semanticTokensProvider/legend/tokenTypes"),
@@ -1181,6 +1370,61 @@ fn serves_semantic_token_types_at_declaration_positions() {
     assert_token(25, "shape", 9);
     assert_token(25, "Circle", 1);
     assert_non_overlapping(&tokens);
+}
+
+#[test]
+fn colors_imported_declarations_and_their_uses_in_full_and_range_requests() {
+    let models = "export interface Shape {}\nexport class Circle {}\nexport type Label = String\nexport enum Color { Red, Blue }\nexport function paint(): void {}";
+    let source = concat!(
+        "import { Shape as Form, Circle, Label, Color, paint } from \"./models\"\n",
+        "import * as Models from \"./models\"\n",
+        "function draw(value: Form, name: Label, shade: Color): Circle { paint(); return new Models.Circle() }\n",
+        "function shadow(paint: Number): Number { return paint }\n",
+    );
+    let open = |uri: &str, text: &str| {
+        json!({
+            "jsonrpc":"2.0","method":"textDocument/didOpen","params":{"textDocument":{"uri":uri,"text":text,"languageId":"tsp","version":1}}
+        })
+    };
+    let doc = json!({"uri":URI});
+    let output = run_session(vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        open("file:///models.tsp", models),
+        open(URI, source),
+        json!({"jsonrpc":"2.0","id":2,"method":"textDocument/semanticTokens/full","params":{"textDocument":doc}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"textDocument/semanticTokens/range","params":{"textDocument":doc,"range":{"start":{"line":2,"character":0},"end":{"line":3,"character":0}}}}),
+        json!({"jsonrpc":"2.0","id":4,"method":"shutdown"}),
+        json!({"jsonrpc":"2.0","method":"exit"}),
+    ]);
+    let full = decode_semantic_tokens(response_with_id(&output, 2));
+    assert_non_overlapping(&full);
+    for (name, kind, count) in [
+        ("Shape", 2, 1),
+        ("Form", 2, 2),
+        ("Circle", 1, 3),
+        ("Label", 4, 2),
+        ("Color", 3, 2),
+        ("paint", 6, 2),
+    ] {
+        for occurrence in 0..count {
+            let (line, character) = position_for(source, name, occurrence);
+            assert!(
+                full.contains(&(line, character, name.len(), kind)),
+                "missing {name} at {line}:{character}, {full:?}"
+            );
+        }
+    }
+    for occurrence in [2, 3] {
+        let (line, character) = position_for(source, "paint", occurrence);
+        assert!(full.contains(&(line, character, 5, 9)));
+    }
+    let range = decode_semantic_tokens(response_with_id(&output, 3));
+    assert_eq!(
+        range,
+        full.into_iter()
+            .filter(|token| token.0 == 2)
+            .collect::<Vec<_>>()
+    );
 }
 
 #[test]

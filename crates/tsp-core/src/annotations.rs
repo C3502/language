@@ -1,18 +1,12 @@
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
+use crate::project::{LinkedImportEnvironment, LinkedNamespace, LinkedValue};
 use crate::span::Span;
 use crate::stdlib;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 const META_ANNOTATIONS: [&str; 4] = ["Target", "Retention", "Repeatable", "Inherited"];
-const BUILTIN_ANNOTATIONS: [&str; 5] = [
-    "Target",
-    "Retention",
-    "Repeatable",
-    "Inherited",
-    "Transparent",
-];
-const BUILTIN_CONDITIONAL_ANNOTATIONS: [&str; 3] = ["Evaluation", "Platform", "Architecture"];
 const ANNOTATION_PARAMETER_TYPE_CODE: &str = "annotation-parameter-type";
 const ANNOTATION_CONSTRUCTOR_CODE: &str = "annotation-constructor";
 const MACRO_TARGET_TYPE_CODE: &str = "macro-target-type";
@@ -20,7 +14,7 @@ const MACRO_RETURN_TYPE_CODE: &str = "macro-return-type";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(clippy::enum_variant_names)]
-enum AnnotationTarget {
+pub(crate) enum AnnotationTarget {
     ClassDeclaration,
     ClassMethodDeclaration,
     ClassMethodParameterDeclaration,
@@ -82,18 +76,648 @@ impl AnnotationTarget {
 }
 
 #[derive(Debug, Clone)]
-struct UserAnnotationRule {
-    targets: Option<HashSet<AnnotationTarget>>,
-    repeatable: bool,
-    required_parameters: usize,
-    maximum_parameters: Option<usize>,
-    parameters: Vec<AnnotationParameterRule>,
+pub(crate) struct UserAnnotationRule {
+    pub(crate) identity: String,
+    pub(crate) targets: Option<HashSet<AnnotationTarget>>,
+    #[allow(dead_code)]
+    pub(crate) retention: AnnotationRetention,
+    #[allow(dead_code)]
+    pub(crate) inherited: bool,
+    pub(crate) repeatable: bool,
+    pub(crate) required_parameters: usize,
+    pub(crate) maximum_parameters: Option<usize>,
+    pub(crate) parameters: Vec<AnnotationParameterRule>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnnotationRetention {
+    Source,
+    Binary,
+    Runtime,
+}
+
+impl AnnotationRetention {
+    fn from_name(name: &str) -> Option<Self> {
+        Some(match name {
+            "Source" => Self::Source,
+            "Binary" => Self::Binary,
+            "Runtime" => Self::Runtime,
+            _ => return None,
+        })
+    }
 }
 
 #[derive(Debug, Clone)]
-struct AnnotationParameterRule {
-    type_node: Option<TypeNode>,
-    is_rest: bool,
+pub(crate) struct AnnotationParameterRule {
+    pub(crate) type_node: Option<TypeNode>,
+    pub(crate) is_rest: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LinkedAnnotation {
+    pub(crate) declaration: AnnotationDeclaration,
+    pub(crate) rule: UserAnnotationRule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BuiltinMacro {
+    Transparent,
+    Evaluation,
+    Platform,
+    Architecture,
+}
+
+impl BuiltinMacro {
+    pub(crate) fn from_std_ast_export(name: &str) -> Option<Self> {
+        Some(match name {
+            "Transparent" => Self::Transparent,
+            "Evaluation" => Self::Evaluation,
+            "Platform" => Self::Platform,
+            "Architecture" => Self::Architecture,
+            _ => return None,
+        })
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::Transparent => "Transparent",
+            Self::Evaluation => "Evaluation",
+            Self::Platform => "Platform",
+            Self::Architecture => "Architecture",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StdEnum {
+    AnnotationTarget,
+    RetentionPolicy,
+    EvaluationTarget,
+    PlatformTarget,
+    ArchitectureTarget,
+}
+
+impl StdEnum {
+    fn from_std_export(name: &str) -> Option<Self> {
+        Some(match name {
+            "AnnotationTarget" => Self::AnnotationTarget,
+            "RetentionPolicy" => Self::RetentionPolicy,
+            "EvaluationTarget" => Self::EvaluationTarget,
+            "PlatformTarget" => Self::PlatformTarget,
+            "ArchitectureTarget" => Self::ArchitectureTarget,
+            _ => return None,
+        })
+    }
+
+    fn display_name(self) -> &'static str {
+        match self {
+            Self::AnnotationTarget => "AnnotationTarget",
+            Self::RetentionPolicy => "RetentionPolicy",
+            Self::EvaluationTarget => "EvaluationTarget",
+            Self::PlatformTarget => "PlatformTarget",
+            Self::ArchitectureTarget => "ArchitectureTarget",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum AnnotationNamespace {
+    Std(&'static str),
+    Project(LinkedNamespace),
+    Local(HashMap<String, AnnotationSymbol>),
+}
+
+#[derive(Debug, Clone)]
+enum AnnotationSymbol {
+    UserAnnotation(UserAnnotationRule),
+    Macro,
+    BuiltinMacro(BuiltinMacro),
+    StdEnum(StdEnum),
+    MetaAnnotation,
+    Namespace(AnnotationNamespace),
+    Diagnostic,
+    External,
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AnnotationSemantics {
+    rules: HashMap<String, UserAnnotationRule>,
+    macros: HashSet<String>,
+    builtin_macros: HashMap<String, BuiltinMacro>,
+    std_enums: HashMap<String, StdEnum>,
+    macro_context_imports: HashSet<String>,
+    ast_value_namespaces: HashSet<String>,
+    namespaces: HashMap<String, AnnotationNamespace>,
+    local_declarations: HashSet<String>,
+    unresolved_relative_imports: HashSet<String>,
+}
+
+impl AnnotationSemantics {
+    pub(crate) fn from_source(
+        source_file: &SourceFile,
+        imports: Option<&LinkedImportEnvironment>,
+    ) -> Self {
+        let mut semantics = Self {
+            local_declarations: collect_local_annotation_names(&source_file.statements),
+            ..Self::default()
+        };
+        semantics.collect_import_bindings(&source_file.statements, imports);
+        semantics.collect_local_declarations(&source_file.statements, &source_file.statements);
+        semantics.collect_local_namespaces(&source_file.statements, &source_file.statements);
+        semantics
+    }
+
+    pub(crate) fn builtin_macro_for_annotation(
+        &self,
+        annotation: &Annotation,
+    ) -> Option<BuiltinMacro> {
+        match self.resolve_annotation(&annotation.name) {
+            AnnotationSymbol::BuiltinMacro(builtin) => Some(builtin),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_builtin_macro_annotation(
+        &self,
+        annotation: &Annotation,
+        builtin: BuiltinMacro,
+    ) -> bool {
+        self.builtin_macro_for_annotation(annotation) == Some(builtin)
+    }
+
+    pub(crate) fn macro_context_binding<'a>(&self, callee: &'a Expression) -> Option<&'a str> {
+        let namespace_binding = |object: &'a Expression| {
+            let ExpressionKind::Identifier(identifier) = &strip_parenthesized(object).kind else {
+                return None;
+            };
+            self.ast_value_namespaces
+                .contains(&identifier.name)
+                .then_some(identifier.name.as_str())
+        };
+        match &strip_parenthesized(callee).kind {
+            ExpressionKind::Identifier(identifier)
+                if self.macro_context_imports.contains(&identifier.name) =>
+            {
+                Some(&identifier.name)
+            }
+            ExpressionKind::Member {
+                object, property, ..
+            } if property.name == "useMacroContext" => namespace_binding(object),
+            ExpressionKind::Index { object, index, .. } if matches!(&strip_parenthesized(index).kind, ExpressionKind::StringLiteral(key) if key.value == "useMacroContext") => {
+                namespace_binding(object)
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_annotation(&self, name: &EntityName) -> AnnotationSymbol {
+        let Some((first, rest)) = name.segments.split_first() else {
+            return AnnotationSymbol::Unknown;
+        };
+        if rest.is_empty() {
+            return self.resolve_simple_symbol(&first.name);
+        }
+        let Some(namespace) = self.namespaces.get(&first.name) else {
+            return if self.unresolved_relative_imports.contains(&first.name) {
+                AnnotationSymbol::External
+            } else {
+                AnnotationSymbol::Unknown
+            };
+        };
+        self.resolve_namespace_path(namespace, rest)
+    }
+
+    pub(crate) fn std_enum_member<'a>(
+        &self,
+        expression: &'a Expression,
+        expected: StdEnum,
+    ) -> Option<&'a str> {
+        let expression = strip_parenthesized(expression);
+        let ExpressionKind::Member {
+            object, property, ..
+        } = &expression.kind
+        else {
+            return None;
+        };
+        (self.std_enum_for_expression(object) == Some(expected)).then_some(property.name.as_str())
+    }
+
+    fn local_declarations(&self) -> &HashSet<String> {
+        &self.local_declarations
+    }
+
+    fn resolve_simple_symbol(&self, name: &str) -> AnnotationSymbol {
+        if let Some(rule) = self.rules.get(name) {
+            return AnnotationSymbol::UserAnnotation(rule.clone());
+        }
+        if self.macros.contains(name) {
+            return AnnotationSymbol::Macro;
+        }
+        if let Some(builtin) = self.builtin_macros.get(name) {
+            return AnnotationSymbol::BuiltinMacro(*builtin);
+        }
+        if let Some(meta) = META_ANNOTATIONS.iter().find(|meta| **meta == name) {
+            let _ = meta;
+            return AnnotationSymbol::MetaAnnotation;
+        }
+        if name == "Diagnostic" {
+            return AnnotationSymbol::Diagnostic;
+        }
+        if self.unresolved_relative_imports.contains(name) {
+            return AnnotationSymbol::External;
+        }
+        AnnotationSymbol::Unknown
+    }
+
+    fn resolve_namespace_path(
+        &self,
+        namespace: &AnnotationNamespace,
+        segments: &[Identifier],
+    ) -> AnnotationSymbol {
+        let Some((first, rest)) = segments.split_first() else {
+            return AnnotationSymbol::Namespace(namespace.clone());
+        };
+        match namespace {
+            AnnotationNamespace::Std(module) => {
+                if !rest.is_empty() {
+                    return AnnotationSymbol::Unknown;
+                }
+                match *module {
+                    "std/ast" => BuiltinMacro::from_std_ast_export(&first.name)
+                        .map(AnnotationSymbol::BuiltinMacro)
+                        .or_else(|| {
+                            (first.name == "Diagnostic").then_some(AnnotationSymbol::Diagnostic)
+                        })
+                        .unwrap_or(AnnotationSymbol::Unknown),
+                    "std" => StdEnum::from_std_export(&first.name)
+                        .map(AnnotationSymbol::StdEnum)
+                        .unwrap_or(AnnotationSymbol::Unknown),
+                    _ => AnnotationSymbol::Unknown,
+                }
+            }
+            AnnotationNamespace::Project(namespace) => {
+                let Some(export) = namespace.members.get(&first.name) else {
+                    return AnnotationSymbol::Unknown;
+                };
+                if let Some(namespace) = export.namespace.clone() {
+                    return self
+                        .resolve_namespace_path(&AnnotationNamespace::Project(namespace), rest);
+                }
+                if !rest.is_empty() {
+                    return AnnotationSymbol::Unknown;
+                }
+                symbol_from_linked_export(export)
+            }
+            AnnotationNamespace::Local(members) => {
+                let Some(symbol) = members.get(&first.name) else {
+                    return AnnotationSymbol::Unknown;
+                };
+                if rest.is_empty() {
+                    return symbol.clone();
+                }
+                let AnnotationSymbol::Namespace(namespace) = symbol else {
+                    return AnnotationSymbol::Unknown;
+                };
+                self.resolve_namespace_path(namespace, rest)
+            }
+        }
+    }
+
+    fn std_enum_for_expression(&self, expression: &Expression) -> Option<StdEnum> {
+        let expression = strip_parenthesized(expression);
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier) => self.std_enums.get(&identifier.name).copied(),
+            ExpressionKind::Member {
+                object, property, ..
+            } => {
+                let namespace = self.namespace_for_expression(object)?;
+                match namespace {
+                    AnnotationNamespace::Std("std") => StdEnum::from_std_export(&property.name),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn namespace_for_expression(&self, expression: &Expression) -> Option<AnnotationNamespace> {
+        let expression = strip_parenthesized(expression);
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier) => {
+                self.namespaces.get(&identifier.name).cloned()
+            }
+            ExpressionKind::Member {
+                object, property, ..
+            } => {
+                let namespace = self.namespace_for_expression(object)?;
+                match namespace {
+                    AnnotationNamespace::Project(namespace) => namespace
+                        .members
+                        .get(&property.name)
+                        .and_then(|export| export.namespace.clone())
+                        .map(AnnotationNamespace::Project),
+                    AnnotationNamespace::Local(members) => match members.get(&property.name) {
+                        Some(AnnotationSymbol::Namespace(namespace)) => Some(namespace.clone()),
+                        _ => None,
+                    },
+                    AnnotationNamespace::Std(_) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn collect_import_bindings(
+        &mut self,
+        statements: &[Statement],
+        imports: Option<&LinkedImportEnvironment>,
+    ) {
+        for statement in statements {
+            if let StatementKind::Import(import) = &statement.kind {
+                let specifier = import.source.value.as_str();
+                match specifier {
+                    "std" => {
+                        if let Some(namespace) = &import.namespace_import {
+                            self.namespaces
+                                .insert(namespace.name.clone(), AnnotationNamespace::Std("std"));
+                        }
+                        for specifier in &import.named_imports {
+                            let imported = module_export_name(&specifier.imported);
+                            let Some(local) = specifier
+                                .local
+                                .as_ref()
+                                .or_else(|| specifier.imported.as_identifier())
+                            else {
+                                continue;
+                            };
+                            if let Some(std_enum) = StdEnum::from_std_export(&imported) {
+                                self.std_enums.insert(local.name.clone(), std_enum);
+                            }
+                        }
+                    }
+                    "std/ast" => {
+                        if let Some(namespace) = &import.namespace_import {
+                            self.namespaces.insert(
+                                namespace.name.clone(),
+                                AnnotationNamespace::Std("std/ast"),
+                            );
+                            if !import.is_type_only {
+                                self.ast_value_namespaces.insert(namespace.name.clone());
+                            }
+                        }
+                        for specifier in &import.named_imports {
+                            let imported = module_export_name(&specifier.imported);
+                            let Some(local) = specifier
+                                .local
+                                .as_ref()
+                                .or_else(|| specifier.imported.as_identifier())
+                            else {
+                                continue;
+                            };
+                            if let Some(builtin) = BuiltinMacro::from_std_ast_export(&imported) {
+                                self.builtin_macros.insert(local.name.clone(), builtin);
+                            }
+                            if imported == "useMacroContext"
+                                && !import.is_type_only
+                                && !specifier.is_type_only
+                            {
+                                self.macro_context_imports.insert(local.name.clone());
+                            }
+                        }
+                    }
+                    _ if stdlib::is_std_specifier(specifier) => {}
+                    _ => {
+                        let Some(imports) = imports else {
+                            if let Some(namespace) = &import.namespace_import {
+                                self.unresolved_relative_imports
+                                    .insert(namespace.name.clone());
+                            }
+                            if let Some(default) = &import.default_import {
+                                self.unresolved_relative_imports
+                                    .insert(default.name.clone());
+                            }
+                            for specifier in &import.named_imports {
+                                let imported = module_export_name(&specifier.imported);
+                                let local = specifier
+                                    .local
+                                    .as_ref()
+                                    .map_or(imported, |local| local.name.clone());
+                                self.unresolved_relative_imports.insert(local);
+                            }
+                            continue;
+                        };
+                        if let Some(default) = &import.default_import {
+                            if let Some(binding) = imports.named.get(&default.name) {
+                                self.insert_imported_symbol(
+                                    default.name.clone(),
+                                    symbol_from_linked_export(&binding.export),
+                                );
+                            } else {
+                                self.unresolved_relative_imports
+                                    .insert(default.name.clone());
+                            }
+                        }
+                        if let Some(namespace) = &import.namespace_import {
+                            if let Some(binding) = imports.namespaces.get(&namespace.name) {
+                                self.namespaces.insert(
+                                    namespace.name.clone(),
+                                    AnnotationNamespace::Project(LinkedNamespace {
+                                        members: binding.module.exports.clone(),
+                                    }),
+                                );
+                            } else {
+                                self.unresolved_relative_imports
+                                    .insert(namespace.name.clone());
+                            }
+                        }
+                        for specifier in &import.named_imports {
+                            let Some(local) = specifier
+                                .local
+                                .as_ref()
+                                .or_else(|| specifier.imported.as_identifier())
+                            else {
+                                continue;
+                            };
+                            if let Some(binding) = imports.named.get(&local.name) {
+                                self.insert_imported_symbol(
+                                    local.name.clone(),
+                                    symbol_from_linked_export(&binding.export),
+                                );
+                            } else {
+                                self.unresolved_relative_imports.insert(local.name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+            for child in statement_child_statements(statement) {
+                self.collect_import_bindings(std::slice::from_ref(child), imports);
+            }
+        }
+    }
+
+    fn insert_imported_symbol(&mut self, name: String, symbol: AnnotationSymbol) {
+        match symbol {
+            AnnotationSymbol::UserAnnotation(rule) => {
+                self.rules.insert(name, rule);
+            }
+            AnnotationSymbol::Macro => {
+                self.macros.insert(name);
+            }
+            AnnotationSymbol::BuiltinMacro(builtin) => {
+                self.builtin_macros.insert(name, builtin);
+            }
+            AnnotationSymbol::StdEnum(std_enum) => {
+                self.std_enums.insert(name, std_enum);
+            }
+            AnnotationSymbol::Namespace(namespace) => {
+                self.namespaces.insert(name, namespace);
+            }
+            AnnotationSymbol::Diagnostic
+            | AnnotationSymbol::MetaAnnotation
+            | AnnotationSymbol::External
+            | AnnotationSymbol::Unknown => {}
+        }
+    }
+
+    fn collect_local_declarations(
+        &mut self,
+        statements: &[Statement],
+        root_statements: &[Statement],
+    ) {
+        for statement in statements {
+            match &statement.kind {
+                StatementKind::Annotation(annotation) => {
+                    self.rules.insert(
+                        annotation.name.name.clone(),
+                        annotation_rule_from_declaration(annotation, root_statements),
+                    );
+                }
+                StatementKind::Macro(macro_declaration) => {
+                    self.macros.insert(macro_declaration.name.name.clone());
+                }
+                _ => {}
+            }
+            for child in statement_child_statements(statement) {
+                self.collect_local_declarations(std::slice::from_ref(child), root_statements);
+            }
+        }
+    }
+
+    fn collect_local_namespaces(
+        &mut self,
+        statements: &[Statement],
+        root_statements: &[Statement],
+    ) {
+        for statement in statements {
+            if let StatementKind::Namespace(namespace) = &statement.kind {
+                let members = collect_exported_namespace_symbols(&namespace.body, root_statements);
+                insert_local_namespace(&mut self.namespaces, &namespace.name.segments, members);
+            }
+        }
+    }
+}
+
+fn symbol_from_linked_export(export: &crate::project::LinkedExport) -> AnnotationSymbol {
+    match &export.value {
+        Some(LinkedValue::Annotation(annotation)) => {
+            AnnotationSymbol::UserAnnotation(annotation.rule.clone())
+        }
+        Some(LinkedValue::Macro(_)) => AnnotationSymbol::Macro,
+        _ => match &export.namespace {
+            Some(namespace) => {
+                AnnotationSymbol::Namespace(AnnotationNamespace::Project(namespace.clone()))
+            }
+            None => AnnotationSymbol::Unknown,
+        },
+    }
+}
+
+fn collect_exported_namespace_symbols(
+    statements: &[Statement],
+    root_statements: &[Statement],
+) -> HashMap<String, AnnotationSymbol> {
+    let mut symbols = HashMap::new();
+    for statement in statements {
+        let StatementKind::Export(export) = &statement.kind else {
+            continue;
+        };
+        let declaration = match &export.kind {
+            ExportKind::Declaration(declaration) => declaration.as_ref(),
+            ExportKind::DefaultDeclaration(_)
+            | ExportKind::DefaultExpression(_)
+            | ExportKind::Named { .. }
+            | ExportKind::All { .. } => continue,
+        };
+        match &declaration.kind {
+            StatementKind::Annotation(annotation) => {
+                symbols.insert(
+                    annotation.name.name.clone(),
+                    AnnotationSymbol::UserAnnotation(annotation_rule_from_declaration(
+                        annotation,
+                        root_statements,
+                    )),
+                );
+            }
+            StatementKind::Macro(macro_declaration) => {
+                symbols.insert(macro_declaration.name.name.clone(), AnnotationSymbol::Macro);
+            }
+            StatementKind::Namespace(namespace) => {
+                symbols.insert(
+                    namespace
+                        .name
+                        .segments
+                        .last()
+                        .map_or_else(String::new, |segment| segment.name.clone()),
+                    AnnotationSymbol::Namespace(AnnotationNamespace::Local(
+                        collect_exported_namespace_symbols(&namespace.body, root_statements),
+                    )),
+                );
+            }
+            _ => {}
+        }
+    }
+    symbols
+}
+
+fn insert_local_namespace(
+    namespaces: &mut HashMap<String, AnnotationNamespace>,
+    segments: &[Identifier],
+    members: HashMap<String, AnnotationSymbol>,
+) {
+    let Some((first, rest)) = segments.split_first() else {
+        return;
+    };
+    if rest.is_empty() {
+        namespaces.insert(first.name.clone(), AnnotationNamespace::Local(members));
+        return;
+    }
+    let entry = namespaces
+        .entry(first.name.clone())
+        .or_insert_with(|| AnnotationNamespace::Local(HashMap::new()));
+    let AnnotationNamespace::Local(existing) = entry else {
+        return;
+    };
+    let mut nested = HashMap::new();
+    insert_local_namespace(&mut nested, rest, members);
+    for (name, namespace) in nested {
+        existing.insert(name, AnnotationSymbol::Namespace(namespace));
+    }
+}
+
+fn strip_parenthesized(mut expression: &Expression) -> &Expression {
+    while let ExpressionKind::Parenthesized(inner) = &expression.kind {
+        expression = inner;
+    }
+    expression
+}
+
+fn module_export_name(name: &ModuleExportName) -> String {
+    match name {
+        ModuleExportName::Identifier(identifier) => identifier.name.clone(),
+        ModuleExportName::String(string) => string.value.clone(),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,7 +728,7 @@ enum ConstantValue {
     Boolean(bool),
     Null,
     Undefined,
-    Array(Vec<ConstantValue>),
+    Array(Rc<[ConstantValue]>),
     Enum {
         name: String,
         member: String,
@@ -154,43 +778,108 @@ impl ConstantEvaluationError {
 
 pub(crate) struct AnnotationValidation {
     pub diagnostics: Vec<Diagnostic>,
-    pub shadowed_builtins: HashSet<String>,
+    pub semantics: AnnotationSemantics,
 }
 
 pub(crate) fn validate(source_file: &SourceFile) -> AnnotationValidation {
-    let shadowed_builtins = collect_local_annotation_names(&source_file.statements);
-    let local_macro_names = collect_local_macro_names(&source_file.statements);
-    let environment = TypeEnvironment::collect(&source_file.statements, &shadowed_builtins);
-    let rules = collect_rules(&source_file.statements, &shadowed_builtins);
+    let semantics = AnnotationSemantics::from_source(source_file, None);
+    validate_with_semantics(source_file, &semantics)
+}
+
+pub(crate) fn validate_with_imports(
+    source_file: &SourceFile,
+    imports: Option<&LinkedImportEnvironment>,
+) -> AnnotationValidation {
+    let semantics = AnnotationSemantics::from_source(source_file, imports);
+    validate_with_semantics(source_file, &semantics)
+}
+
+pub(crate) fn validate_with_semantics(
+    source_file: &SourceFile,
+    semantics: &AnnotationSemantics,
+) -> AnnotationValidation {
+    let environment = TypeEnvironment::collect(&source_file.statements, semantics);
     let mut validator = AnnotationValidator {
-        rules: &rules,
-        shadowed_builtins: &shadowed_builtins,
-        local_macro_names: &local_macro_names,
+        semantics,
         environment: &environment,
         diagnostics: Vec::new(),
+        constant_scopes: Vec::new(),
+        evaluating_initializers: Vec::new(),
     };
     validator.check_statements(&source_file.statements);
     AnnotationValidation {
         diagnostics: validator.diagnostics,
-        shadowed_builtins,
+        semantics: semantics.clone(),
     }
 }
 
-fn collect_local_macro_names(statements: &[Statement]) -> HashSet<String> {
-    let mut names = HashSet::new();
-    for statement in statements {
-        collect_local_macro_names_from_statement(statement, &mut names);
+pub(crate) fn conditional_macro_argument_diagnostics(
+    annotation: &Annotation,
+    builtin: BuiltinMacro,
+    semantics: &AnnotationSemantics,
+) -> Vec<Diagnostic> {
+    let mut diagnostics = Vec::new();
+    let name = builtin.display_name();
+    if annotation.arguments.is_empty() {
+        diagnostics.push(Diagnostic::error(
+            annotation.span,
+            format!("`@{name}` requires at least one target value"),
+        ));
+        return diagnostics;
     }
-    names
-}
 
-fn collect_local_macro_names_from_statement(statement: &Statement, names: &mut HashSet<String>) {
-    if let StatementKind::Macro(macro_declaration) = &statement.kind {
-        names.insert(macro_declaration.name.name.clone());
+    let (std_enum, allowed) = match builtin {
+        BuiltinMacro::Evaluation => (StdEnum::EvaluationTarget, &["CompileTime", "Runtime"][..]),
+        BuiltinMacro::Platform => (
+            StdEnum::PlatformTarget,
+            &[
+                "Windows",
+                "MacOS",
+                "Linux",
+                "Android",
+                "IOS",
+                "HarmonyOS",
+                "OpenHarmony",
+                "FreeBSD",
+            ][..],
+        ),
+        BuiltinMacro::Architecture => (
+            StdEnum::ArchitectureTarget,
+            &["X64", "ARM64", "X86", "ARM", "RISCV64", "WASM32", "WASM64"][..],
+        ),
+        BuiltinMacro::Transparent => return diagnostics,
+    };
+    let enum_name = std_enum.display_name();
+
+    for argument in &annotation.arguments {
+        let expression = match argument {
+            AnnotationArgument::Expression(expression) => expression,
+            AnnotationArgument::Type(type_node) => {
+                diagnostics.push(Diagnostic::error(
+                    type_node.span,
+                    format!("`@{name}` arguments must be `{enum_name}` enum values"),
+                ));
+                continue;
+            }
+            AnnotationArgument::Spread(spread) => {
+                diagnostics.push(Diagnostic::error(
+                    spread.span,
+                    format!("`@{name}` arguments must be `{enum_name}` enum values"),
+                ));
+                continue;
+            }
+        };
+        let valid = semantics
+            .std_enum_member(expression, std_enum)
+            .is_some_and(|member| allowed.contains(&member));
+        if !valid {
+            diagnostics.push(Diagnostic::error(
+                expression.span,
+                format!("`@{name}` arguments must be `{enum_name}` enum values"),
+            ));
+        }
     }
-    for child in statement_child_statements(statement) {
-        collect_local_macro_names_from_statement(child, names);
-    }
+    diagnostics
 }
 
 pub(crate) fn collect_local_annotation_names(statements: &[Statement]) -> HashSet<String> {
@@ -222,6 +911,7 @@ struct TypeEnvironment {
     enums: HashMap<String, EnumInfo>,
     classes: HashSet<String>,
     interfaces: HashMap<String, InterfaceInfo>,
+    transparent_interfaces: Vec<InterfaceDeclaration>,
     aliases: HashMap<String, AliasInfo>,
     imports: HashMap<String, ImportedType>,
     ast_namespaces: HashSet<String>,
@@ -232,7 +922,6 @@ struct TypeEnvironment {
 #[derive(Debug, Clone)]
 struct EnumInfo {
     constant: bool,
-    members: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -255,15 +944,15 @@ struct ImportedType {
 }
 
 impl TypeEnvironment {
-    fn collect(statements: &[Statement], shadowed_builtins: &HashSet<String>) -> Self {
+    fn collect(statements: &[Statement], semantics: &AnnotationSemantics) -> Self {
         let mut environment = Self::default();
         for statement in statements {
-            environment.collect_statement(statement, shadowed_builtins);
+            environment.collect_statement(statement, semantics);
         }
         environment
     }
 
-    fn collect_statement(&mut self, statement: &Statement, shadowed_builtins: &HashSet<String>) {
+    fn collect_statement(&mut self, statement: &Statement, semantics: &AnnotationSemantics) {
         match &statement.kind {
             StatementKind::Import(import) => self.collect_import(import),
             StatementKind::Annotation(annotation) => {
@@ -274,27 +963,20 @@ impl TypeEnvironment {
                     .members
                     .iter()
                     .all(|member| member.fields.is_none());
-                self.enums.insert(
-                    enum_declaration.name.name.clone(),
-                    EnumInfo {
-                        constant,
-                        members: enum_declaration
-                            .members
-                            .iter()
-                            .map(|member| member.name.name.clone())
-                            .collect(),
-                    },
-                );
+                self.enums
+                    .insert(enum_declaration.name.name.clone(), EnumInfo { constant });
             }
             StatementKind::Class(class) => {
                 self.classes.insert(class.name.name.clone());
                 self.runtime_values.insert(class.name.name.clone());
             }
             StatementKind::Interface(interface) => {
-                let transparent = !shadowed_builtins.contains("Transparent")
-                    && interface.annotations.iter().any(|annotation| {
-                        simple_annotation_name(annotation) == Some("Transparent")
-                    });
+                let transparent = interface.annotations.iter().any(|annotation| {
+                    semantics.is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
+                });
+                if transparent {
+                    self.transparent_interfaces.push(interface.clone());
+                }
                 self.interfaces.insert(
                     interface.name.name.clone(),
                     InterfaceInfo {
@@ -330,7 +1012,7 @@ impl TypeEnvironment {
         }
 
         for child in statement_child_statements(statement) {
-            self.collect_statement(child, shadowed_builtins);
+            self.collect_statement(child, semantics);
         }
     }
 
@@ -395,119 +1077,227 @@ fn collect_binding_names(pattern: &BindingPattern, names: &mut HashSet<String>) 
     }
 }
 
-fn collect_rules(
-    statements: &[Statement],
-    shadowed_builtins: &HashSet<String>,
-) -> HashMap<String, UserAnnotationRule> {
-    let mut rules = HashMap::new();
-    for statement in statements {
-        collect_rules_from_statement(statement, shadowed_builtins, &mut rules);
-    }
-    rules
+fn annotation_retention_from_argument(
+    argument: &AnnotationArgument,
+) -> Option<AnnotationRetention> {
+    let AnnotationArgument::Expression(expression) = argument else {
+        return None;
+    };
+    let ExpressionKind::Member { property, .. } = &expression.kind else {
+        return None;
+    };
+    AnnotationRetention::from_name(&property.name)
 }
 
-fn collect_rules_from_statement(
-    statement: &Statement,
-    shadowed_builtins: &HashSet<String>,
-    rules: &mut HashMap<String, UserAnnotationRule>,
-) {
-    if let StatementKind::Annotation(annotation) = &statement.kind {
-        let mut targets = None;
-        let mut repeatable = false;
-        for meta in &annotation.annotations {
-            let Some(name) = simple_annotation_name(meta) else {
-                continue;
-            };
-            if shadowed_builtins.contains(name) {
-                continue;
+pub(crate) fn annotation_rule_from_declaration(
+    annotation: &AnnotationDeclaration,
+    statements: &[Statement],
+) -> UserAnnotationRule {
+    let mut import_semantics = AnnotationSemantics::default();
+    import_semantics.collect_import_bindings(statements, None);
+    let local_names = collect_local_annotation_names(statements);
+    let mut targets = None;
+    let mut retention = AnnotationRetention::Source;
+    let mut inherited = false;
+    let mut repeatable = false;
+    for meta in &annotation.annotations {
+        let Some(name) = simple_annotation_name(meta) else {
+            continue;
+        };
+        if local_names.contains(name) {
+            continue;
+        }
+        match name {
+            "Target" => {
+                let mut union = HashSet::new();
+                let mut valid = !meta.arguments.is_empty();
+                for argument in &meta.arguments {
+                    let AnnotationArgument::Expression(expression) = argument else {
+                        valid = false;
+                        continue;
+                    };
+                    let Some(target_name) =
+                        import_semantics.std_enum_member(expression, StdEnum::AnnotationTarget)
+                    else {
+                        valid = false;
+                        continue;
+                    };
+                    let Some(target) = AnnotationTarget::from_name(target_name) else {
+                        valid = false;
+                        continue;
+                    };
+                    union.insert(target);
+                }
+                if valid {
+                    targets.get_or_insert_with(HashSet::new).extend(union);
+                }
             }
-            match name {
-                "Target" => {
-                    let mut union = HashSet::new();
-                    let mut valid = !meta.arguments.is_empty();
-                    for argument in &meta.arguments {
-                        let AnnotationArgument::Expression(expression) = argument else {
-                            valid = false;
-                            continue;
-                        };
-                        let Some(target_name) = annotation_target_value(expression) else {
-                            valid = false;
-                            continue;
-                        };
-                        let Some(target) = AnnotationTarget::from_name(target_name) else {
-                            valid = false;
-                            continue;
-                        };
-                        union.insert(target);
-                    }
-                    if valid {
-                        targets.get_or_insert_with(HashSet::new).extend(union);
+            "Repeatable" => repeatable = true,
+            "Inherited" => inherited = true,
+            "Retention" => {
+                if let [argument] = &meta.arguments[..] {
+                    if let Some(policy) = annotation_retention_from_argument(argument) {
+                        retention = policy;
                     }
                 }
-                "Repeatable" => repeatable = true,
-                _ => {}
+            }
+            _ => {}
+        }
+    }
+
+    UserAnnotationRule {
+        identity: format!("local:{}", annotation.name.name),
+        targets,
+        retention,
+        inherited,
+        repeatable,
+        required_parameters: annotation.constructor.as_ref().map_or(0, |constructor| {
+            constructor
+                .parameters
+                .iter()
+                .filter(|parameter| {
+                    !parameter.optional && !parameter.is_rest && parameter.default_value.is_none()
+                })
+                .count()
+        }),
+        maximum_parameters: match &annotation.constructor {
+            Some(constructor)
+                if constructor
+                    .parameters
+                    .iter()
+                    .any(|parameter| parameter.is_rest) =>
+            {
+                None
+            }
+            Some(constructor) => Some(constructor.parameters.len()),
+            None => Some(0),
+        },
+        parameters: annotation
+            .constructor
+            .as_ref()
+            .map(|constructor| {
+                constructor
+                    .parameters
+                    .iter()
+                    .map(|parameter| AnnotationParameterRule {
+                        type_node: parameter.type_node.clone(),
+                        is_rest: parameter.is_rest,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+    }
+}
+
+enum ConstantBinding<'a> {
+    Initializer(&'a Expression),
+    Value(ConstantValue),
+    Enum(&'a EnumDeclaration),
+    Runtime,
+}
+
+type ConstantScope<'a> = HashMap<String, ConstantBinding<'a>>;
+
+fn collect_constant_bindings<'a>(statement: &'a Statement, scope: &mut ConstantScope<'a>) {
+    let runtime_name = match &statement.kind {
+        StatementKind::Export(export) => {
+            if let ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) =
+                &export.kind
+            {
+                collect_constant_bindings(inner, scope);
+            }
+            return;
+        }
+        StatementKind::Variable(variable) => {
+            collect_variable_bindings(variable, scope);
+            return;
+        }
+        StatementKind::Enum(declaration) => {
+            scope.insert(
+                declaration.name.name.clone(),
+                ConstantBinding::Enum(declaration),
+            );
+            return;
+        }
+        StatementKind::Using(using) => {
+            scope.extend(
+                using
+                    .declarations
+                    .iter()
+                    .map(|declaration| (declaration.name.name.clone(), ConstantBinding::Runtime)),
+            );
+            return;
+        }
+        StatementKind::Class(class) => Some(&class.name),
+        StatementKind::Function(function) => Some(&function.name),
+        StatementKind::Namespace(namespace) => namespace.name.segments.first(),
+        _ => None,
+    };
+    if let Some(name) = runtime_name {
+        scope.insert(name.name.clone(), ConstantBinding::Runtime);
+    }
+}
+
+fn collect_variable_bindings<'a>(variable: &'a VariableStatement, scope: &mut ConstantScope<'a>) {
+    for declaration in &variable.declarations {
+        if variable.kind == VariableKind::Const {
+            if let (Some(name), Some(initializer)) = (
+                declaration.pattern.as_identifier(),
+                &declaration.initializer,
+            ) {
+                scope.insert(name.name.clone(), ConstantBinding::Initializer(initializer));
+                continue;
             }
         }
-
-        rules.insert(
-            annotation.name.name.clone(),
-            UserAnnotationRule {
-                targets,
-                repeatable,
-                required_parameters: annotation.constructor.as_ref().map_or(0, |constructor| {
-                    constructor
-                        .parameters
-                        .iter()
-                        .filter(|parameter| {
-                            !parameter.optional
-                                && !parameter.is_rest
-                                && parameter.default_value.is_none()
-                        })
-                        .count()
-                }),
-                maximum_parameters: match &annotation.constructor {
-                    Some(constructor)
-                        if constructor
-                            .parameters
-                            .iter()
-                            .any(|parameter| parameter.is_rest) =>
-                    {
-                        None
-                    }
-                    Some(constructor) => Some(constructor.parameters.len()),
-                    None => Some(0),
-                },
-                parameters: annotation
-                    .constructor
-                    .as_ref()
-                    .map(|constructor| {
-                        constructor
-                            .parameters
-                            .iter()
-                            .map(|parameter| AnnotationParameterRule {
-                                type_node: parameter.type_node.clone(),
-                                is_rest: parameter.is_rest,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default(),
-            },
-        );
+        collect_runtime_bindings(&declaration.pattern, scope);
     }
-    for child in statement_child_statements(statement) {
-        collect_rules_from_statement(child, shadowed_builtins, rules);
+}
+
+fn collect_runtime_bindings(pattern: &BindingPattern, scope: &mut ConstantScope<'_>) {
+    let mut names = HashSet::new();
+    collect_binding_names(pattern, &mut names);
+    scope.extend(
+        names
+            .into_iter()
+            .map(|name| (name, ConstantBinding::Runtime)),
+    );
+}
+
+fn collect_runtime_pattern_bindings(pattern: &Pattern, scope: &mut ConstantScope<'_>) {
+    match &pattern.kind {
+        PatternKind::Binding(name)
+        | PatternKind::Type {
+            binding: Some(name),
+            ..
+        } => {
+            scope.insert(name.name.clone(), ConstantBinding::Runtime);
+        }
+        PatternKind::Or(patterns)
+        | PatternKind::Enum {
+            payload: Some(patterns),
+            ..
+        }
+        | PatternKind::Array(ArrayPattern {
+            elements: patterns, ..
+        }) => {
+            for pattern in patterns {
+                collect_runtime_pattern_bindings(pattern, scope);
+            }
+        }
+        PatternKind::Rest(inner) => collect_runtime_pattern_bindings(inner, scope),
+        _ => {}
     }
 }
 
 struct AnnotationValidator<'a> {
-    rules: &'a HashMap<String, UserAnnotationRule>,
-    shadowed_builtins: &'a HashSet<String>,
-    local_macro_names: &'a HashSet<String>,
+    semantics: &'a AnnotationSemantics,
     environment: &'a TypeEnvironment,
     diagnostics: Vec<Diagnostic>,
+    constant_scopes: Vec<ConstantScope<'a>>,
+    evaluating_initializers: Vec<&'a Expression>,
 }
 
-impl AnnotationValidator<'_> {
+impl<'a> AnnotationValidator<'a> {
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(span, message));
     }
@@ -517,22 +1307,58 @@ impl AnnotationValidator<'_> {
             .push(Diagnostic::error_with_code(span, code, message));
     }
 
-    fn check_statements(&mut self, statements: &[Statement]) {
-        for statement in statements {
-            self.check_statement(statement);
-        }
+    fn with_constant_scope<T>(
+        &mut self,
+        scope: ConstantScope<'a>,
+        run: impl FnOnce(&mut Self) -> T,
+    ) -> T {
+        self.constant_scopes.push(scope);
+        let result = run(self);
+        self.constant_scopes.pop();
+        result
     }
 
-    fn check_statement(&mut self, statement: &Statement) {
+    fn constant_scope_for_statements(statements: &'a [Statement]) -> ConstantScope<'a> {
+        let mut scope = ConstantScope::new();
+        for statement in statements {
+            collect_constant_bindings(statement, &mut scope);
+        }
+        scope
+    }
+
+    fn check_statements(&mut self, statements: &'a [Statement]) {
+        self.with_constant_scope(
+            Self::constant_scope_for_statements(statements),
+            |validator| {
+                for statement in statements {
+                    validator.check_statement(statement);
+                }
+            },
+        );
+    }
+
+    fn check_body(&mut self, parameters: &[Parameter], body: &'a BlockStatement) {
+        let mut scope = ConstantScope::new();
+        for parameter in parameters {
+            collect_runtime_bindings(&parameter.pattern, &mut scope);
+        }
+        self.with_constant_scope(scope, |validator| {
+            validator.check_statements(&body.statements)
+        });
+    }
+
+    fn check_statement(&mut self, statement: &'a Statement) {
         match &statement.kind {
             StatementKind::Import(import) => {
                 self.check_import_annotations(&import.annotations);
             }
-            StatementKind::Export(export) => {
-                if let ExportKind::DefaultExpression(expression) = &export.kind {
-                    self.check_expression(expression);
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    self.check_statement(inner);
                 }
-            }
+                ExportKind::DefaultExpression(expression) => self.check_expression(expression),
+                _ => {}
+            },
             StatementKind::Function(function) => {
                 self.check_annotations(
                     Some(AnnotationTarget::FunctionDeclaration),
@@ -543,6 +1369,7 @@ impl AnnotationValidator<'_> {
                     &function.parameters,
                     Some(AnnotationTarget::FunctionParameterDeclaration),
                 );
+                self.check_body(&function.parameters, &function.body);
             }
             StatementKind::Class(class) => {
                 self.check_annotations(
@@ -580,17 +1407,17 @@ impl AnnotationValidator<'_> {
             }
             StatementKind::Namespace(namespace) => {
                 self.check_annotations(None, false, &namespace.annotations);
+                self.check_statements(&namespace.body);
             }
             StatementKind::Annotation(annotation) => {
                 self.check_annotation_declaration(annotation);
             }
             StatementKind::Macro(macro_declaration) => {
                 self.check_macro_declaration(macro_declaration);
+                self.check_body(&macro_declaration.parameters, &macro_declaration.body);
             }
-            StatementKind::DeclareGlobal(_)
-            | StatementKind::Break(_)
-            | StatementKind::Continue(_)
-            | StatementKind::Empty => {}
+            StatementKind::DeclareGlobal(global) => self.check_statements(&global.body),
+            StatementKind::Break(_) | StatementKind::Continue(_) | StatementKind::Empty => {}
             StatementKind::Variable(variable) => {
                 for declaration in &variable.declarations {
                     if let Some(initializer) = &declaration.initializer {
@@ -605,50 +1432,83 @@ impl AnnotationValidator<'_> {
             }
             StatementKind::If(if_statement) => {
                 self.check_expression(&if_statement.condition);
+                self.check_statements(std::slice::from_ref(&*if_statement.then_branch));
+                if let Some(branch) = &if_statement.else_branch {
+                    self.check_statements(std::slice::from_ref(&**branch));
+                }
             }
             StatementKind::While(while_statement) => {
                 self.check_expression(&while_statement.condition);
+                self.check_statements(std::slice::from_ref(&*while_statement.body));
             }
             StatementKind::DoWhile(do_while_statement) => {
+                self.check_statements(std::slice::from_ref(&*do_while_statement.body));
                 self.check_expression(&do_while_statement.condition);
             }
             StatementKind::For(for_statement) => {
-                if let Some(initializer) = &for_statement.initializer {
-                    match initializer {
-                        ForInitializer::Variable(variable) => {
-                            for declaration in &variable.declarations {
-                                if let Some(initializer) = &declaration.initializer {
-                                    self.check_expression(initializer);
+                let mut scope = ConstantScope::new();
+                if let Some(ForInitializer::Variable(variable)) = &for_statement.initializer {
+                    collect_variable_bindings(variable, &mut scope);
+                }
+                self.with_constant_scope(scope, |validator| {
+                    if let Some(initializer) = &for_statement.initializer {
+                        match initializer {
+                            ForInitializer::Variable(variable) => {
+                                for declaration in &variable.declarations {
+                                    if let Some(initializer) = &declaration.initializer {
+                                        validator.check_expression(initializer);
+                                    }
                                 }
                             }
-                        }
-                        ForInitializer::Expression(expression) => {
-                            self.check_expression(expression);
+                            ForInitializer::Expression(expression) => {
+                                validator.check_expression(expression);
+                            }
                         }
                     }
-                }
-                if let Some(condition) = &for_statement.condition {
-                    self.check_expression(condition);
-                }
-                if let Some(update) = &for_statement.update {
-                    self.check_expression(update);
-                }
+                    if let Some(condition) = &for_statement.condition {
+                        validator.check_expression(condition);
+                    }
+                    if let Some(update) = &for_statement.update {
+                        validator.check_expression(update);
+                    }
+                    validator.check_statements(std::slice::from_ref(&*for_statement.body));
+                });
             }
             StatementKind::ForIn(for_in_statement) => {
-                self.check_for_each_binding(&for_in_statement.binding);
-                self.check_expression(&for_in_statement.expression);
+                self.check_for_each(
+                    &for_in_statement.binding,
+                    &for_in_statement.expression,
+                    &for_in_statement.body,
+                );
             }
             StatementKind::ForOf(for_of_statement) => {
-                self.check_for_each_binding(&for_of_statement.binding);
-                self.check_expression(&for_of_statement.expression);
+                self.check_for_each(
+                    &for_of_statement.binding,
+                    &for_of_statement.expression,
+                    &for_of_statement.body,
+                );
             }
             StatementKind::Try(try_statement) => {
+                self.check_statements(&try_statement.body.statements);
                 for clause in &try_statement.catch_clauses {
+                    let mut scope = ConstantScope::new();
                     if let Some(parameter) = &clause.parameter {
-                        if let Some(guard) = &parameter.guard {
-                            self.check_expression(guard);
+                        scope.insert(parameter.name.name.clone(), ConstantBinding::Runtime);
+                        if let Some(pattern) = &parameter.pattern {
+                            collect_runtime_pattern_bindings(pattern, &mut scope);
                         }
                     }
+                    self.with_constant_scope(scope, |validator| {
+                        if let Some(guard) =
+                            clause.parameter.as_ref().and_then(|p| p.guard.as_ref())
+                        {
+                            validator.check_expression(guard);
+                        }
+                        validator.check_statements(&clause.body.statements);
+                    });
+                }
+                if let Some(body) = &try_statement.finally_body {
+                    self.check_statements(&body.statements);
                 }
             }
             StatementKind::Using(using_statement) => {
@@ -656,21 +1516,25 @@ impl AnnotationValidator<'_> {
                     self.check_expression(&declaration.initializer);
                 }
             }
-            StatementKind::Block(_) => {}
+            StatementKind::Block(block) => self.check_statements(&block.statements),
             StatementKind::Expression(expression_statement) => {
                 self.check_expression(&expression_statement.expression);
             }
         }
-
-        for child in statement_child_statements(statement) {
-            self.check_statement(child);
-        }
     }
 
-    fn check_for_each_binding(&mut self, binding: &ForEachBinding) {
+    fn check_for_each(
+        &mut self,
+        binding: &'a ForEachBinding,
+        expression: &'a Expression,
+        body: &'a Statement,
+    ) {
+        self.check_expression(expression);
+        let mut scope = ConstantScope::new();
         match binding {
             ForEachBinding::Variable(variable) => {
                 for declaration in &variable.declarations {
+                    collect_runtime_bindings(&declaration.pattern, &mut scope);
                     if let Some(initializer) = &declaration.initializer {
                         self.check_expression(initializer);
                     }
@@ -678,9 +1542,12 @@ impl AnnotationValidator<'_> {
             }
             ForEachBinding::Expression(expression) => self.check_expression(expression),
         }
+        self.with_constant_scope(scope, |validator| {
+            validator.check_statements(std::slice::from_ref(body));
+        });
     }
 
-    fn check_expression(&mut self, expression: &Expression) {
+    fn check_expression(&mut self, expression: &'a Expression) {
         match &expression.kind {
             ExpressionKind::Identifier(_)
             | ExpressionKind::NumberLiteral(_)
@@ -758,14 +1625,20 @@ impl AnnotationValidator<'_> {
             ExpressionKind::Arrow(arrow) => self.check_arrow_function(arrow),
             ExpressionKind::Function(function) => {
                 self.check_parameters(&function.parameters, None);
-                self.check_statements(&function.body.statements);
+                let scope = function
+                    .name
+                    .iter()
+                    .map(|name| (name.name.clone(), ConstantBinding::Runtime))
+                    .collect();
+                self.with_constant_scope(scope, |validator| {
+                    validator.check_body(&function.parameters, &function.body);
+                });
             }
             ExpressionKind::Class(class) => {
                 if let Some(ClassHeritage::Expression(expression)) = &class.extends {
                     self.check_expression(expression);
                 }
                 self.check_class_members(&class.members);
-                self.check_class_expression_bodies(&class.members);
             }
             ExpressionKind::Import(import) => self.check_expression(&import.argument),
             ExpressionKind::As {
@@ -774,13 +1647,21 @@ impl AnnotationValidator<'_> {
             ExpressionKind::Match(match_expression) => {
                 self.check_expression(&match_expression.subject);
                 for arm in &match_expression.arms {
-                    if let Some(guard) = &arm.guard {
-                        self.check_expression(guard);
-                    }
-                    match &arm.body {
-                        MatchArmBody::Expression(expression) => self.check_expression(expression),
-                        MatchArmBody::Block(block) => self.check_statements(&block.statements),
-                    }
+                    let mut scope = ConstantScope::new();
+                    collect_runtime_pattern_bindings(&arm.pattern, &mut scope);
+                    self.with_constant_scope(scope, |validator| {
+                        if let Some(guard) = &arm.guard {
+                            validator.check_expression(guard);
+                        }
+                        match &arm.body {
+                            MatchArmBody::Expression(expression) => {
+                                validator.check_expression(expression)
+                            }
+                            MatchArmBody::Block(block) => {
+                                validator.check_statements(&block.statements)
+                            }
+                        }
+                    });
                 }
             }
             ExpressionKind::Template(template) => {
@@ -807,41 +1688,51 @@ impl AnnotationValidator<'_> {
                         AnnotationArgument::Type(_) => {}
                     }
                 }
+                self.check_nested_annotation(annotation);
             }
         }
     }
 
-    fn check_arrow_function(&mut self, arrow: &ArrowFunctionExpression) {
+    fn check_nested_annotation(&mut self, annotation: &'a Annotation) {
+        let name = annotation_name(annotation);
+        match self.semantics.resolve_annotation(&annotation.name) {
+            AnnotationSymbol::UserAnnotation(rule) => {
+                self.validate_annotation_call(annotation, &rule);
+            }
+            AnnotationSymbol::Diagnostic | AnnotationSymbol::External => {}
+            AnnotationSymbol::Unknown => {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    annotation.span,
+                    "unknown-annotation",
+                    format!("unknown nested annotation `@{name}`"),
+                ));
+            }
+            AnnotationSymbol::Macro
+            | AnnotationSymbol::BuiltinMacro(_)
+            | AnnotationSymbol::StdEnum(_)
+            | AnnotationSymbol::MetaAnnotation
+            | AnnotationSymbol::Namespace(_) => {
+                self.error(
+                    annotation.span,
+                    format!("`@{name}` is not valid as a nested annotation value"),
+                );
+            }
+        }
+    }
+
+    fn check_arrow_function(&mut self, arrow: &'a ArrowFunctionExpression) {
         self.check_parameters(&arrow.parameters, None);
-        match &arrow.body {
-            ArrowFunctionBody::Expression(expression) => self.check_expression(expression),
-            ArrowFunctionBody::Block(block) => self.check_statements(&block.statements),
+        let mut scope = ConstantScope::new();
+        for parameter in &arrow.parameters {
+            collect_runtime_bindings(&parameter.pattern, &mut scope);
         }
+        self.with_constant_scope(scope, |validator| match &arrow.body {
+            ArrowFunctionBody::Expression(expression) => validator.check_expression(expression),
+            ArrowFunctionBody::Block(block) => validator.check_statements(&block.statements),
+        });
     }
 
-    fn check_class_expression_bodies(&mut self, members: &[ClassMember]) {
-        for member in members {
-            match &member.kind {
-                ClassMemberKind::Method(method) => {
-                    self.check_statements(&method.body.statements);
-                }
-                ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
-                    if let Some(body) = &accessor.body {
-                        self.check_statements(&body.statements);
-                    }
-                }
-                ClassMemberKind::Constructor(constructor) => {
-                    self.check_statements(&constructor.body.statements);
-                }
-                ClassMemberKind::StaticBlock(block) => {
-                    self.check_statements(&block.body.statements);
-                }
-                ClassMemberKind::Field(_) | ClassMemberKind::IndexSignature(_) => {}
-            }
-        }
-    }
-
-    fn check_class_members(&mut self, members: &[ClassMember]) {
+    fn check_class_members(&mut self, members: &'a [ClassMember]) {
         for member in members {
             match &member.kind {
                 ClassMemberKind::Field(field) => {
@@ -864,6 +1755,7 @@ impl AnnotationValidator<'_> {
                         &method.parameters,
                         Some(AnnotationTarget::ClassMethodParameterDeclaration),
                     );
+                    self.check_body(&method.parameters, &method.body);
                 }
                 ClassMemberKind::Getter(accessor) => {
                     self.check_annotations(
@@ -872,6 +1764,9 @@ impl AnnotationValidator<'_> {
                         &member.annotations,
                     );
                     self.check_parameters(&accessor.parameters, None);
+                    if let Some(body) = &accessor.body {
+                        self.check_body(&accessor.parameters, body);
+                    }
                 }
                 ClassMemberKind::Setter(accessor) => {
                     self.check_annotations(
@@ -880,19 +1775,27 @@ impl AnnotationValidator<'_> {
                         &member.annotations,
                     );
                     self.check_parameters(&accessor.parameters, None);
+                    if let Some(body) = &accessor.body {
+                        self.check_body(&accessor.parameters, body);
+                    }
                 }
                 ClassMemberKind::Constructor(constructor) => {
                     self.check_annotations(None, true, &member.annotations);
                     self.check_parameters(&constructor.parameters, None);
+                    self.check_body(&constructor.parameters, &constructor.body);
                 }
-                ClassMemberKind::IndexSignature(_) | ClassMemberKind::StaticBlock(_) => {
+                ClassMemberKind::StaticBlock(block) => {
+                    self.check_annotations(None, false, &member.annotations);
+                    self.check_statements(&block.body.statements);
+                }
+                ClassMemberKind::IndexSignature(_) => {
                     self.check_annotations(None, false, &member.annotations);
                 }
             }
         }
     }
 
-    fn check_interface_members(&mut self, members: &[InterfaceMember]) {
+    fn check_interface_members(&mut self, members: &'a [InterfaceMember]) {
         for member in members {
             match &member.kind {
                 InterfaceMemberKind::Field(_) => {
@@ -944,10 +1847,18 @@ impl AnnotationValidator<'_> {
                     self.check_annotations(None, false, &member.annotations);
                 }
             }
+            if let InterfaceMemberKind::Method(method)
+            | InterfaceMemberKind::Getter(method)
+            | InterfaceMemberKind::Setter(method) = &member.kind
+            {
+                if let Some(body) = &method.body {
+                    self.check_body(&method.parameters, body);
+                }
+            }
         }
     }
 
-    fn check_parameters(&mut self, parameters: &[Parameter], target: Option<AnnotationTarget>) {
+    fn check_parameters(&mut self, parameters: &'a [Parameter], target: Option<AnnotationTarget>) {
         for parameter in parameters {
             self.check_annotations(target, false, &parameter.annotations);
             if let Some(default_value) = &parameter.default_value {
@@ -956,7 +1867,7 @@ impl AnnotationValidator<'_> {
         }
     }
 
-    fn check_annotation_declaration(&mut self, declaration: &AnnotationDeclaration) {
+    fn check_annotation_declaration(&mut self, declaration: &'a AnnotationDeclaration) {
         let mut meta_counts: HashMap<&str, usize> = HashMap::new();
         for annotation in &declaration.annotations {
             let Some(name) = simple_annotation_name(annotation) else {
@@ -966,7 +1877,10 @@ impl AnnotationValidator<'_> {
                 );
                 continue;
             };
-            if self.shadowed_builtins.contains(name) || self.rules.contains_key(name) {
+            if self.semantics.local_declarations().contains(name)
+                || self.semantics.rules.contains_key(name)
+                || self.semantics.macros.contains(name)
+            {
                 self.error(
                     annotation.span,
                     "ordinary user annotations cannot decorate annotation declarations",
@@ -1050,7 +1964,7 @@ impl AnnotationValidator<'_> {
         }
     }
 
-    fn check_macro_declaration(&mut self, declaration: &MacroDeclaration) {
+    fn check_macro_declaration(&mut self, declaration: &'a MacroDeclaration) {
         self.check_macro_annotations(&declaration.annotations);
         self.check_parameters(&declaration.parameters, None);
 
@@ -1098,7 +2012,7 @@ impl AnnotationValidator<'_> {
 
     fn validate_macro_return_type(
         &mut self,
-        declaration: &MacroDeclaration,
+        declaration: &'a MacroDeclaration,
         constraints: &HashMap<String, Option<TypeNode>>,
     ) {
         let Some(return_type) = &declaration.return_type else {
@@ -1200,14 +2114,14 @@ impl AnnotationValidator<'_> {
                 if imported.is_some_and(|imported| imported.module.starts_with("std")) {
                     return false;
                 }
-                true
+                false
             }
             TypeNodeKind::Qualified { name, arguments } => {
                 let Some(last) = name.segments.last() else {
-                    return true;
+                    return false;
                 };
                 let Some(first) = name.segments.first() else {
-                    return true;
+                    return false;
                 };
                 if self.environment.ast_namespaces.contains(&first.name) {
                     return false;
@@ -1232,7 +2146,7 @@ impl AnnotationValidator<'_> {
                 if self.annotation_type_name_is_known_invalid(&last.name) {
                     return false;
                 }
-                true
+                false
             }
             TypeNodeKind::Array(inner)
             | TypeNodeKind::Readonly(inner)
@@ -1636,7 +2550,7 @@ impl AnnotationValidator<'_> {
             || self.environment.interfaces.contains_key(name)
     }
 
-    fn validate_retention_meta_arguments(&mut self, annotation: &Annotation) {
+    fn validate_retention_meta_arguments(&mut self, annotation: &'a Annotation) {
         if annotation.arguments.len() != 1 {
             self.error(
                 annotation.span,
@@ -1661,15 +2575,10 @@ impl AnnotationValidator<'_> {
                 return;
             }
         };
-        let valid = matches!(
-            &expression.kind,
-            ExpressionKind::Member { object, property, .. }
-                if matches!(
-                    &object.kind,
-                    ExpressionKind::Identifier(identifier)
-                        if identifier.name == "RetentionPolicy"
-                ) && matches!(property.name.as_str(), "Source" | "Binary" | "Runtime")
-        );
+        let valid = self
+            .semantics
+            .std_enum_member(expression, StdEnum::RetentionPolicy)
+            .is_some_and(|member| matches!(member, "Source" | "Binary" | "Runtime"));
         if !valid {
             self.error(
                 expression.span,
@@ -1678,7 +2587,7 @@ impl AnnotationValidator<'_> {
         }
     }
 
-    fn validate_target_meta_arguments(&mut self, annotation: &Annotation) {
+    fn validate_target_meta_arguments(&mut self, annotation: &'a Annotation) {
         if annotation.arguments.is_empty() {
             self.error(
                 annotation.span,
@@ -1694,7 +2603,10 @@ impl AnnotationValidator<'_> {
                 );
                 continue;
             };
-            let Some(target) = annotation_target_value(expression) else {
+            let Some(target) = self
+                .semantics
+                .std_enum_member(expression, StdEnum::AnnotationTarget)
+            else {
                 self.error(
                     expression.span,
                     "`@Target` arguments must be annotation-target enum values",
@@ -1714,29 +2626,81 @@ impl AnnotationValidator<'_> {
         &mut self,
         target: Option<AnnotationTarget>,
         _throws_allowed: bool,
-        annotations: &[Annotation],
+        annotations: &'a [Annotation],
     ) {
+        if let Some(interface) =
+            target.filter(|target| *target == AnnotationTarget::InterfaceDeclaration)
+        {
+            let _ = interface;
+            self.check_transparent_interface_annotations(annotations);
+        }
         self.check_annotations_impl(target, annotations);
     }
 
-    fn check_import_annotations(&mut self, annotations: &[Annotation]) {
+    fn check_transparent_interface_annotations(&mut self, annotations: &'a [Annotation]) {
         for annotation in annotations {
-            let Some(name) = simple_annotation_name(annotation) else {
-                continue;
-            };
-            if self.local_macro_names.contains(name) {
+            if !self
+                .semantics
+                .is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
+            {
                 continue;
             }
-            if self.rules.contains_key(name) {
+            if !annotation.arguments.is_empty() {
+                self.error(annotation.span, "`@Transparent` does not accept arguments");
+            }
+            self.check_transparent_interface_target(annotation);
+        }
+    }
+
+    fn check_transparent_interface_target(&mut self, annotation: &'a Annotation) {
+        let declarations = self.environment.transparent_interfaces.clone();
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for interface in &declarations {
+            *counts.entry(interface.name.name.clone()).or_default() += 1;
+        }
+        for interface in &declarations {
+            if counts
+                .get(&interface.name.name)
+                .copied()
+                .unwrap_or_default()
+                > 1
+            {
                 self.error(
                     annotation.span,
                     format!(
-                        "ordinary annotation `@{name}` cannot modify an import; only macros may do so"
+                        "`@Transparent` interface `{}` cannot have declaration merges",
+                        interface.name.name
                     ),
                 );
-                continue;
             }
-            if is_removed_builtin_annotation(name) {
+            if !interface.members.is_empty() {
+                self.error(
+                    annotation.span,
+                    "`@Transparent` interfaces must have an empty body",
+                );
+            }
+            let has_default_method = interface.members.iter().any(|member| match &member.kind {
+                InterfaceMemberKind::Method(method)
+                | InterfaceMemberKind::Getter(method)
+                | InterfaceMemberKind::Setter(method) => method.body.is_some(),
+                _ => false,
+            });
+            if has_default_method {
+                self.error(
+                    annotation.span,
+                    "`@Transparent` interfaces cannot declare default methods",
+                );
+            }
+        }
+    }
+
+    fn check_import_annotations(&mut self, annotations: &'a [Annotation]) {
+        for annotation in annotations {
+            let name = annotation_name(annotation);
+            let symbol = self.semantics.resolve_annotation(&annotation.name);
+            if is_removed_builtin_annotation(name.as_str())
+                && matches!(&symbol, AnnotationSymbol::Unknown)
+            {
                 let message = if name == "MacroPhase" {
                     "`@MacroPhase` is removed; macros use one unified scheduling model"
                 } else if name == "Throws" {
@@ -1751,80 +2715,64 @@ impl AnnotationValidator<'_> {
                 ));
                 continue;
             }
-            if matches!(name, "Target" | "Retention" | "Repeatable" | "Inherited") {
-                self.error(
-                    annotation.span,
-                    format!("built-in meta-annotation `@{name}` cannot modify an import"),
-                );
-                continue;
-            }
-            if name == "Transparent" {
-                self.error(
-                    annotation.span,
-                    "`@Transparent` is only allowed on interface declarations",
-                );
-                continue;
-            }
-            if matches!(name, "Evaluation" | "Platform" | "Architecture") {
-                self.validate_conditional_macro_arguments(annotation, name);
+            match symbol {
+                AnnotationSymbol::Macro | AnnotationSymbol::External => {}
+                AnnotationSymbol::UserAnnotation(_) => {
+                    self.error(
+                        annotation.span,
+                        format!(
+                            "ordinary annotation `@{name}` cannot modify an import; only macros may do so"
+                        ),
+                    );
+                }
+                AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent) => {
+                    self.error(
+                        annotation.span,
+                        "`@Transparent` is only allowed on interface declarations",
+                    );
+                }
+                AnnotationSymbol::BuiltinMacro(builtin) => {
+                    self.validate_conditional_macro_arguments(annotation, builtin);
+                }
+                AnnotationSymbol::MetaAnnotation => {
+                    self.error(
+                        annotation.span,
+                        format!("built-in meta-annotation `@{name}` cannot modify an import"),
+                    );
+                }
+                AnnotationSymbol::Diagnostic => {
+                    self.error(
+                        annotation.span,
+                        "`@Diagnostic` is only valid as a nested annotation value",
+                    );
+                }
+                AnnotationSymbol::StdEnum(_) | AnnotationSymbol::Namespace(_) => {
+                    self.unknown_annotation(annotation, &name);
+                }
+                AnnotationSymbol::Unknown => {
+                    self.unknown_annotation(annotation, &name);
+                }
             }
         }
     }
 
-    fn check_macro_annotations(&mut self, annotations: &[Annotation]) {
+    fn check_macro_annotations(&mut self, annotations: &'a [Annotation]) {
         self.check_annotations_impl(None, annotations);
     }
 
     fn check_annotations_impl(
         &mut self,
         target: Option<AnnotationTarget>,
-        annotations: &[Annotation],
+        annotations: &'a [Annotation],
     ) {
-        let mut counts: HashMap<&str, usize> = HashMap::new();
+        let mut counts: HashMap<String, usize> = HashMap::new();
         for annotation in annotations {
-            let Some(name) = simple_annotation_name(annotation) else {
-                continue;
-            };
-
-            if let Some(rule) = self.rules.get(name).cloned() {
-                if let Some(target) = target {
-                    if rule
-                        .targets
-                        .as_ref()
-                        .is_some_and(|targets| !targets.contains(&target))
-                    {
-                        self.error(
-                            annotation.span,
-                            format!(
-                                "annotation `@{name}` is not allowed on a {}",
-                                target.description()
-                            ),
-                        );
-                    }
-                } else {
-                    self.error(
-                        annotation.span,
-                        format!("annotation `@{name}` is not allowed in this position"),
-                    );
-                }
-
-                let count = counts.entry(name).or_insert(0);
-                *count += 1;
-                if *count > 1 && !rule.repeatable {
-                    self.error(
-                        annotation.span,
-                        format!("annotation `@{name}` is not repeatable"),
-                    );
-                }
-                self.validate_annotation_call(annotation, &rule);
-                continue;
-            }
-
-            if self.shadowed_builtins.contains(name) {
-                continue;
-            }
-            if is_removed_builtin_annotation(name) {
-                let message = match name {
+            let name = annotation_name(annotation);
+            let symbol = self.semantics.resolve_annotation(&annotation.name);
+            if is_removed_builtin_annotation(name.as_str())
+                && matches!(&symbol, AnnotationSymbol::Unknown)
+            {
+                let message = match name.as_str() {
                     "Throws" => "`@Throws` is removed; express recoverable errors with `Promise<T, E>` and automatic rejection propagation"
                         .to_owned(),
                     "MacroPhase" => {
@@ -1841,87 +2789,89 @@ impl AnnotationValidator<'_> {
                 ));
                 continue;
             }
-            if !is_builtin_annotation(name) || name == "Transparent" {
-                continue;
-            }
-            if META_ANNOTATIONS.contains(&name) {
-                self.error(
-                    annotation.span,
-                    format!("built-in meta-annotation `@{name}` is only allowed on annotation declarations"),
-                );
-            } else if matches!(name, "Evaluation" | "Platform" | "Architecture") {
-                self.validate_conditional_macro_arguments(annotation, name);
+            match symbol {
+                AnnotationSymbol::UserAnnotation(rule) => {
+                    if let Some(target) = target {
+                        if rule
+                            .targets
+                            .as_ref()
+                            .is_some_and(|targets| !targets.contains(&target))
+                        {
+                            self.error(
+                                annotation.span,
+                                format!(
+                                    "annotation `@{name}` is not allowed on a {}",
+                                    target.description()
+                                ),
+                            );
+                        }
+                    } else {
+                        self.error(
+                            annotation.span,
+                            format!("annotation `@{name}` is not allowed in this position"),
+                        );
+                    }
+
+                    let count = counts.entry(rule.identity.clone()).or_insert(0);
+                    *count += 1;
+                    if *count > 1 && !rule.repeatable {
+                        self.error(
+                            annotation.span,
+                            format!("annotation `@{name}` is not repeatable"),
+                        );
+                    }
+                    self.validate_annotation_call(annotation, &rule);
+                }
+                AnnotationSymbol::Macro | AnnotationSymbol::External => {}
+                AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent) => {}
+                AnnotationSymbol::BuiltinMacro(builtin) => {
+                    self.validate_conditional_macro_arguments(annotation, builtin);
+                }
+                AnnotationSymbol::MetaAnnotation => {
+                    self.error(
+                        annotation.span,
+                        format!(
+                            "built-in meta-annotation `@{name}` is only allowed on annotation declarations"
+                        ),
+                    );
+                }
+                AnnotationSymbol::Diagnostic => {
+                    self.error(
+                        annotation.span,
+                        "`@Diagnostic` is only valid as a nested annotation value",
+                    );
+                }
+                AnnotationSymbol::StdEnum(_)
+                | AnnotationSymbol::Namespace(_)
+                | AnnotationSymbol::Unknown => {
+                    self.unknown_annotation(annotation, &name);
+                }
             }
         }
     }
 
-    fn validate_conditional_macro_arguments(&mut self, annotation: &Annotation, name: &str) {
-        if annotation.arguments.is_empty() {
-            self.error(
-                annotation.span,
-                format!("`@{name}` requires at least one target value"),
-            );
-            return;
-        }
-
-        let (enum_name, allowed) = match name {
-            "Evaluation" => ("EvaluationTarget", &["CompileTime", "Runtime"][..]),
-            "Platform" => (
-                "PlatformTarget",
-                &[
-                    "Windows",
-                    "MacOS",
-                    "Linux",
-                    "Android",
-                    "IOS",
-                    "HarmonyOS",
-                    "OpenHarmony",
-                    "FreeBSD",
-                ][..],
-            ),
-            _ => (
-                "ArchitectureTarget",
-                &["X64", "ARM64", "X86", "ARM", "RISCV64", "WASM32", "WASM64"][..],
-            ),
-        };
-
-        for argument in &annotation.arguments {
-            let expression = match argument {
-                AnnotationArgument::Expression(expression) => expression,
-                AnnotationArgument::Type(type_node) => {
-                    self.error(
-                        type_node.span,
-                        format!("`@{name}` arguments must be `{enum_name}` enum values"),
-                    );
-                    continue;
-                }
-                AnnotationArgument::Spread(spread) => {
-                    self.error(
-                        spread.span,
-                        format!("`@{name}` arguments must be `{enum_name}` enum values"),
-                    );
-                    continue;
-                }
-            };
-            let valid = matches!(
-                &expression.kind,
-                ExpressionKind::Member { object, property, .. }
-                    if matches!(
-                        &object.kind,
-                        ExpressionKind::Identifier(identifier)
-                            if identifier.name == enum_name
-                    ) && allowed.contains(&property.name.as_str())
-            );
-            if !valid {
-                self.error(
-                    expression.span,
-                    format!("`@{name}` arguments must be `{enum_name}` enum values"),
-                );
-            }
-        }
+    fn unknown_annotation(&mut self, annotation: &'a Annotation, name: &str) {
+        self.diagnostics.push(Diagnostic::error_with_code(
+            annotation.span,
+            "unknown-annotation",
+            format!("unknown annotation or macro `@{name}`"),
+        ));
     }
 
-    fn validate_annotation_default(&mut self, expression: &Expression, type_node: &TypeNode) {
+    fn validate_conditional_macro_arguments(
+        &mut self,
+        annotation: &'a Annotation,
+        builtin: BuiltinMacro,
+    ) {
+        self.diagnostics
+            .extend(conditional_macro_argument_diagnostics(
+                annotation,
+                builtin,
+                self.semantics,
+            ));
+    }
+
+    fn validate_annotation_default(&mut self, expression: &'a Expression, type_node: &TypeNode) {
         match self.evaluate_constant(expression) {
             Ok(value) => {
                 if !self.constant_matches_type(
@@ -1945,7 +2895,7 @@ impl AnnotationValidator<'_> {
         }
     }
 
-    fn validate_annotation_call(&mut self, annotation: &Annotation, rule: &UserAnnotationRule) {
+    fn validate_annotation_call(&mut self, annotation: &'a Annotation, rule: &UserAnnotationRule) {
         if let Err(error) = self.evaluate_annotation_call_with_rule(annotation, rule) {
             self.report_constant_error(error);
         }
@@ -1956,16 +2906,11 @@ impl AnnotationValidator<'_> {
     }
 
     fn evaluate_annotation_call_with_rule(
-        &self,
-        annotation: &Annotation,
+        &mut self,
+        annotation: &'a Annotation,
         rule: &UserAnnotationRule,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
-        let name = simple_annotation_name(annotation).ok_or_else(|| {
-            ConstantEvaluationError::new(
-                annotation.span,
-                "annotation values must use a locally declared annotation",
-            )
-        })?;
+        let name = annotation_name(annotation);
         let arguments = self.evaluate_annotation_arguments(annotation)?;
         if arguments.len() < rule.required_parameters
             || rule
@@ -2039,7 +2984,7 @@ impl AnnotationValidator<'_> {
         }
 
         Ok(ConstantValue::Annotation {
-            name: name.to_owned(),
+            name,
             arguments: arguments
                 .into_iter()
                 .map(|argument| argument.value)
@@ -2048,8 +2993,8 @@ impl AnnotationValidator<'_> {
     }
 
     fn evaluate_annotation_arguments(
-        &self,
-        annotation: &Annotation,
+        &mut self,
+        annotation: &'a Annotation,
     ) -> Result<Vec<EvaluatedConstant>, ConstantEvaluationError> {
         let mut values = Vec::new();
         for argument in &annotation.arguments {
@@ -2074,7 +3019,7 @@ impl AnnotationValidator<'_> {
                             "annotation spread arguments must be compile-time constant arrays",
                         ));
                     };
-                    values.extend(elements.into_iter().map(|value| EvaluatedConstant {
+                    values.extend(elements.iter().cloned().map(|value| EvaluatedConstant {
                         span: spread.span,
                         value,
                     }));
@@ -2084,9 +3029,70 @@ impl AnnotationValidator<'_> {
         Ok(values)
     }
 
+    fn constant_binding(&self, name: &str) -> Option<(usize, &ConstantBinding<'a>)> {
+        self.constant_scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, scope)| scope.get(name).map(|binding| (index, binding)))
+    }
+
+    fn evaluate_constant_identifier(
+        &mut self,
+        identifier: &Identifier,
+        span: Span,
+    ) -> Result<ConstantValue, ConstantEvaluationError> {
+        match self.constant_binding(&identifier.name) {
+            Some((_, ConstantBinding::Value(value))) => Ok(value.clone()),
+            Some((scope_index, &ConstantBinding::Initializer(initializer))) => {
+                if self
+                    .evaluating_initializers
+                    .iter()
+                    .any(|active| std::ptr::eq(*active, initializer))
+                {
+                    return Err(ConstantEvaluationError::new(
+                        span,
+                        format!(
+                            "cyclic annotation constant dependency through `{}`",
+                            identifier.name
+                        ),
+                    ));
+                }
+                if self.evaluating_initializers.len() >= 64 {
+                    return Err(ConstantEvaluationError::new(
+                        span,
+                        "annotation constant initializer recursion limit exceeded",
+                    ));
+                }
+
+                // An initializer can see its declaration scope and its ancestors.
+                let inner_scopes = self.constant_scopes.split_off(scope_index + 1);
+                self.evaluating_initializers.push(initializer);
+                let result = self.evaluate_constant(initializer);
+                self.evaluating_initializers.pop();
+                self.constant_scopes.extend(inner_scopes);
+                if let Ok(value) = &result {
+                    self.constant_scopes[scope_index].insert(
+                        identifier.name.clone(),
+                        ConstantBinding::Value(value.clone()),
+                    );
+                }
+                result
+            }
+            _ => Err(ConstantEvaluationError::new(
+                span,
+                if identifier.name == "Symbol" {
+                    "annotation values cannot contain Symbol values"
+                } else {
+                    "annotation values must be compile-time constants; runtime variables and function values are not allowed"
+                },
+            )),
+        }
+    }
+
     fn evaluate_constant(
-        &self,
-        expression: &Expression,
+        &mut self,
+        expression: &'a Expression,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
         match &expression.kind {
             ExpressionKind::NumberLiteral(text) => parse_number_literal(text)
@@ -2131,12 +3137,12 @@ impl AnnotationValidator<'_> {
                                     "annotation array spreads must be compile-time constant arrays",
                                 ));
                             };
-                            values.extend(elements);
+                            values.extend(elements.iter().cloned());
                         }
                         ArrayElement::Hole => values.push(ConstantValue::Undefined),
                     }
                 }
-                Ok(ConstantValue::Array(values))
+                Ok(ConstantValue::Array(values.into()))
             }
             ExpressionKind::Unary { operator, operand } => {
                 let value = self.evaluate_constant(operand)?;
@@ -2193,28 +3199,20 @@ impl AnnotationValidator<'_> {
             }
             ExpressionKind::Template(template) => self.evaluate_template(template),
             ExpressionKind::Annotation(annotation) => {
-                let Some(name) = simple_annotation_name(annotation) else {
-                    return Err(ConstantEvaluationError::new(
-                        annotation.span,
-                        "nested annotation values must name a locally declared annotation",
-                    ));
-                };
-                let Some(rule) = self.rules.get(name) else {
+                let name = annotation_name(annotation);
+                let AnnotationSymbol::UserAnnotation(rule) =
+                    self.semantics.resolve_annotation(&annotation.name)
+                else {
                     return Err(ConstantEvaluationError::new(
                         annotation.span,
                         format!("unknown nested annotation `@{name}`"),
                     ));
                 };
-                self.evaluate_annotation_call_with_rule(annotation, rule)
+                self.evaluate_annotation_call_with_rule(annotation, &rule)
             }
-            ExpressionKind::Identifier(identifier) => Err(ConstantEvaluationError::new(
-                expression.span,
-                if identifier.name == "Symbol" {
-                    "annotation values cannot contain Symbol values".to_owned()
-                } else {
-                    "annotation values must be compile-time constants; runtime variables and function values are not allowed".to_owned()
-                },
-            )),
+            ExpressionKind::Identifier(identifier) => {
+                self.evaluate_constant_identifier(identifier, expression.span)
+            }
             ExpressionKind::Arrow(_) | ExpressionKind::Function(_) | ExpressionKind::Class(_) => {
                 Err(ConstantEvaluationError::new(
                     expression.span,
@@ -2247,10 +3245,9 @@ impl AnnotationValidator<'_> {
                 expression.span,
                 "annotation values cannot depend on runtime `instanceof` checks",
             )),
-            ExpressionKind::Match(_) => Err(ConstantEvaluationError::new(
-                expression.span,
-                "this match expression is not a supported compile-time annotation constant",
-            )),
+            ExpressionKind::Match(match_expression) => {
+                self.evaluate_constant_match(match_expression)
+            }
             ExpressionKind::Quote(_) => Err(ConstantEvaluationError::new(
                 expression.span,
                 "annotation values cannot contain quote expressions",
@@ -2259,6 +3256,221 @@ impl AnnotationValidator<'_> {
                 expression.span,
                 "annotation values cannot use `this` or `super`",
             )),
+        }
+    }
+
+    fn evaluate_constant_match(
+        &mut self,
+        expression: &'a MatchExpression,
+    ) -> Result<ConstantValue, ConstantEvaluationError> {
+        let subject = self.evaluate_constant(&expression.subject)?;
+        for arm in &expression.arms {
+            let mut scope = ConstantScope::new();
+            if !self.constant_pattern_matches(&arm.pattern, &subject, &mut scope)? {
+                continue;
+            }
+            let value = self.with_constant_scope(scope, |evaluator| {
+                if let Some(guard) = &arm.guard {
+                    match evaluator.evaluate_constant(guard)? {
+                        ConstantValue::Boolean(true) => {}
+                        ConstantValue::Boolean(false) => return Ok(None),
+                        _ => {
+                            return Err(ConstantEvaluationError::new(
+                                guard.span,
+                                "annotation constant match guard must be Boolean",
+                            ))
+                        }
+                    }
+                }
+                let value = match &arm.body {
+                    MatchArmBody::Expression(result) => evaluator.evaluate_constant(result)?,
+                    MatchArmBody::Block(block) => evaluator
+                        .evaluate_constant_match_block(block)?
+                        .ok_or_else(|| {
+                        ConstantEvaluationError::new(
+                            block.span,
+                            "an annotation constant match arm must produce a value",
+                        )
+                    })?,
+                };
+                Ok(Some(value))
+            })?;
+            if let Some(value) = value {
+                return Ok(value);
+            }
+        }
+        Err(ConstantEvaluationError::new(
+            expression.span,
+            "annotation constant match has no matching arm",
+        ))
+    }
+
+    fn evaluate_constant_match_block(
+        &mut self,
+        block: &'a BlockStatement,
+    ) -> Result<Option<ConstantValue>, ConstantEvaluationError> {
+        self.with_constant_scope(
+            Self::constant_scope_for_statements(&block.statements),
+            |evaluator| {
+                for (index, statement) in block.statements.iter().enumerate() {
+                    let tail = index + 1 == block.statements.len();
+                    if let Some(value) =
+                        evaluator.evaluate_constant_match_statement(statement, tail)?
+                    {
+                        return Ok(Some(value));
+                    }
+                }
+                Ok(None)
+            },
+        )
+    }
+
+    fn evaluate_constant_match_statement(
+        &mut self,
+        statement: &'a Statement,
+        tail: bool,
+    ) -> Result<Option<ConstantValue>, ConstantEvaluationError> {
+        match &statement.kind {
+            StatementKind::Expression(statement) => {
+                if let ExpressionKind::Yield(yield_expression) = &statement.expression.kind {
+                    if yield_expression.delegate {
+                        return Err(ConstantEvaluationError::new(
+                            yield_expression.span,
+                            "annotation constant match cannot delegate yield",
+                        ));
+                    }
+                    return match &yield_expression.argument {
+                        Some(value) => self.evaluate_constant(value).map(Some),
+                        None => Ok(Some(ConstantValue::Undefined)),
+                    };
+                }
+                let value = self.evaluate_constant(&statement.expression)?;
+                Ok((tail && !statement.has_semicolon).then_some(value))
+            }
+            StatementKind::Variable(variable) if variable.kind == VariableKind::Const => {
+                for declaration in &variable.declarations {
+                    if let Some(initializer) = &declaration.initializer {
+                        if let Some(name) = declaration.pattern.as_identifier() {
+                            self.evaluate_constant_identifier(name, name.span)?;
+                        } else {
+                            self.evaluate_constant(initializer)?;
+                        }
+                    }
+                }
+                Ok(None)
+            }
+            StatementKind::Block(block) => self.evaluate_constant_match_block(block),
+            StatementKind::If(statement) => {
+                let branch = match self.evaluate_constant(&statement.condition)? {
+                    ConstantValue::Boolean(true) => Some(statement.then_branch.as_ref()),
+                    ConstantValue::Boolean(false) => statement.else_branch.as_deref(),
+                    _ => {
+                        return Err(ConstantEvaluationError::new(
+                            statement.condition.span,
+                            "annotation constant match condition must be Boolean",
+                        ))
+                    }
+                };
+                match branch {
+                    Some(branch) => self.evaluate_constant_match_statement(branch, false),
+                    None => Ok(None),
+                }
+            }
+            StatementKind::Empty => Ok(None),
+            _ => Err(ConstantEvaluationError::new(
+                statement.span,
+                "statement cannot be evaluated in an annotation constant match",
+            )),
+        }
+    }
+
+    fn constant_pattern_matches(
+        &self,
+        pattern: &Pattern,
+        value: &ConstantValue,
+        scope: &mut ConstantScope<'_>,
+    ) -> Result<bool, ConstantEvaluationError> {
+        match &pattern.kind {
+            PatternKind::Wildcard | PatternKind::Hole => Ok(true),
+            PatternKind::Binding(name) => {
+                scope.insert(name.name.clone(), ConstantBinding::Value(value.clone()));
+                Ok(true)
+            }
+            PatternKind::Literal(literal) => Ok(constant_matches_pattern_literal(value, literal)),
+            PatternKind::SpecialConstant(name) => Ok(match (&*name.name, value) {
+                ("NaN", ConstantValue::Number(value)) => value.is_nan(),
+                ("Infinity", ConstantValue::Number(value)) => *value == f64::INFINITY,
+                ("-Infinity", ConstantValue::Number(value)) => *value == f64::NEG_INFINITY,
+                _ => false,
+            }),
+            PatternKind::Type { binding, type_node } => {
+                let matches = self.constant_matches_type(
+                    value,
+                    type_node,
+                    &HashMap::new(),
+                    &mut HashSet::new(),
+                );
+                if matches {
+                    if let Some(name) = binding {
+                        scope.insert(name.name.clone(), ConstantBinding::Value(value.clone()));
+                    }
+                }
+                Ok(matches)
+            }
+            PatternKind::Or(patterns) => {
+                for pattern in patterns {
+                    let mut bindings = ConstantScope::new();
+                    if self.constant_pattern_matches(pattern, value, &mut bindings)? {
+                        scope.extend(bindings);
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
+            PatternKind::Array(array) => {
+                let ConstantValue::Array(values) = value else {
+                    return Ok(false);
+                };
+                let (elements, rest) = match array.elements.split_last() {
+                    Some((
+                        Pattern {
+                            kind: PatternKind::Rest(rest),
+                            ..
+                        },
+                        elements,
+                    )) => (elements, Some(rest.as_ref())),
+                    _ => (array.elements.as_slice(), None),
+                };
+                if values.len() < elements.len()
+                    || (rest.is_none() && values.len() != elements.len())
+                {
+                    return Ok(false);
+                }
+                for (element, value) in elements.iter().zip(values.iter()) {
+                    if !self.constant_pattern_matches(element, value, scope)? {
+                        return Ok(false);
+                    }
+                }
+                match rest {
+                    Some(rest) => self.constant_pattern_matches(
+                        rest,
+                        &ConstantValue::Array(values[elements.len()..].into()),
+                        scope,
+                    ),
+                    None => Ok(true),
+                }
+            }
+            PatternKind::Enum {
+                name,
+                member,
+                payload: None,
+            } if name.segments.len() == 1 => {
+                let expected =
+                    self.constant_enum_member(&name.segments[0], member, pattern.span)?;
+                Ok(constant_strict_equal(value, &expected))
+            }
+            PatternKind::Enum { .. } => Ok(false),
+            PatternKind::Rest(inner) => self.constant_pattern_matches(inner, value, scope),
         }
     }
 
@@ -2272,10 +3484,10 @@ impl AnnotationValidator<'_> {
     }
 
     fn evaluate_binary(
-        &self,
+        &mut self,
         operator: BinaryOperator,
-        left: &Expression,
-        right: &Expression,
+        left: &'a Expression,
+        right: &'a Expression,
         span: Span,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
         if matches!(
@@ -2305,10 +3517,10 @@ impl AnnotationValidator<'_> {
 
     #[allow(clippy::too_many_arguments)]
     fn evaluate_conversion_call(
-        &self,
+        &mut self,
         callee: &Expression,
         type_arguments: &[TypeNode],
-        arguments: &[CallArgument],
+        arguments: &'a [CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
         optional: bool,
         span: Span,
@@ -2334,8 +3546,14 @@ impl AnnotationValidator<'_> {
         if !matches!(
             identifier.name.as_str(),
             "Number" | "String" | "Boolean" | "BigInt"
-        ) || self.environment.runtime_values.contains(&identifier.name)
-            || self.environment.classes.contains(&identifier.name)
+        ) || self.constant_binding(&identifier.name).is_some()
+            || self
+                .environment
+                .imports
+                .get(&identifier.name)
+                .is_some_and(|imported| {
+                    imported.module != "std" || imported.canonical != identifier.name
+                })
         {
             return Err(ConstantEvaluationError::new(
                 span,
@@ -2377,6 +3595,15 @@ impl AnnotationValidator<'_> {
                 "annotation values must be compile-time constants; only constant enum member access is supported",
             ));
         };
+        self.constant_enum_member(identifier, property, span)
+    }
+
+    fn constant_enum_member(
+        &self,
+        identifier: &Identifier,
+        property: &Identifier,
+        span: Span,
+    ) -> Result<ConstantValue, ConstantEvaluationError> {
         if identifier.name == "Promise" {
             return Err(ConstantEvaluationError::new(
                 span,
@@ -2389,14 +3616,28 @@ impl AnnotationValidator<'_> {
                 "annotation values cannot contain Symbol values",
             ));
         }
-        if let Some(enum_info) = self.environment.enums.get(&identifier.name) {
-            if !enum_info.constant {
+        if let Some((_, binding)) = self.constant_binding(&identifier.name) {
+            let ConstantBinding::Enum(declaration) = binding else {
+                return Err(ConstantEvaluationError::new(
+                    span,
+                    "annotation values must be compile-time constants; runtime member access is not allowed",
+                ));
+            };
+            if declaration
+                .members
+                .iter()
+                .any(|member| member.fields.is_some())
+            {
                 return Err(ConstantEvaluationError::new(
                     span,
                     "annotation values cannot reference data-carrying enum variants",
                 ));
             }
-            if !enum_info.members.contains(&property.name) {
+            if !declaration
+                .members
+                .iter()
+                .any(|member| member.name.name == property.name)
+            {
                 return Err(ConstantEvaluationError::new(
                     span,
                     format!(
@@ -2436,8 +3677,8 @@ impl AnnotationValidator<'_> {
     }
 
     fn evaluate_template(
-        &self,
-        template: &TemplateLiteral,
+        &mut self,
+        template: &'a TemplateLiteral,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
         if template.quasis.len() != template.expressions.len() + 1 {
             return Err(ConstantEvaluationError::new(
@@ -2571,7 +3812,7 @@ impl AnnotationValidator<'_> {
                     _ if imported.is_some_and(|imported| imported.module.starts_with("std")) => {
                         false
                     }
-                    _ => true,
+                    _ => false,
                 }
             }
             TypeNodeKind::Qualified { name, arguments } => {
@@ -2753,7 +3994,7 @@ fn constant_to_string(value: &ConstantValue) -> Option<String> {
         ConstantValue::Undefined => Some("undefined".to_owned()),
         ConstantValue::Array(elements) => {
             let mut values = Vec::with_capacity(elements.len());
-            for element in elements {
+            for element in elements.iter() {
                 if !matches!(element, ConstantValue::Null | ConstantValue::Undefined) {
                     values.push(constant_to_string(element)?);
                 } else {
@@ -3020,26 +4261,12 @@ fn apply_constant_binary(
             }
             (left, right) => numeric_operand_mismatch("exponentiation", &left, &right, span),
         },
-        BinaryOperator::Equal | BinaryOperator::NotEqual => {
-            let equal = constant_loose_equal(&left, &right);
-            Ok(ConstantValue::Boolean(
-                if operator == BinaryOperator::Equal {
-                    equal
-                } else {
-                    !equal
-                },
-            ))
+        BinaryOperator::Equal | BinaryOperator::StrictEqual => {
+            Ok(ConstantValue::Boolean(constant_strict_equal(&left, &right)))
         }
-        BinaryOperator::StrictEqual | BinaryOperator::StrictNotEqual => {
-            let equal = constant_strict_equal(&left, &right);
-            Ok(ConstantValue::Boolean(
-                if operator == BinaryOperator::StrictEqual {
-                    equal
-                } else {
-                    !equal
-                },
-            ))
-        }
+        BinaryOperator::NotEqual | BinaryOperator::StrictNotEqual => Ok(ConstantValue::Boolean(
+            !constant_strict_equal(&left, &right),
+        )),
         BinaryOperator::Less
         | BinaryOperator::LessEqual
         | BinaryOperator::Greater
@@ -3086,34 +4313,9 @@ fn numeric_operand_mismatch(
 }
 
 fn constant_strict_equal(left: &ConstantValue, right: &ConstantValue) -> bool {
-    left == right
-}
-
-fn constant_loose_equal(left: &ConstantValue, right: &ConstantValue) -> bool {
-    if constant_strict_equal(left, right) {
-        return true;
-    }
     match (left, right) {
-        (ConstantValue::Null, ConstantValue::Undefined)
-        | (ConstantValue::Undefined, ConstantValue::Null) => true,
-        (ConstantValue::Number(left), ConstantValue::String(right))
-        | (ConstantValue::String(right), ConstantValue::Number(left)) => {
-            parse_numeric_text(right.trim(), false).is_some_and(|right| *left == right)
-        }
-        (ConstantValue::Boolean(left), ConstantValue::Number(right))
-        | (ConstantValue::Number(right), ConstantValue::Boolean(left)) => {
-            f64::from(u8::from(*left)) == *right
-        }
-        (ConstantValue::Boolean(left), ConstantValue::String(right))
-        | (ConstantValue::String(right), ConstantValue::Boolean(left)) => {
-            parse_numeric_text(right.trim(), false)
-                .is_some_and(|right| f64::from(u8::from(*left)) == right)
-        }
-        (ConstantValue::BigInt(left), ConstantValue::Number(right))
-        | (ConstantValue::Number(right), ConstantValue::BigInt(left)) => {
-            right.is_finite() && right.fract() == 0.0 && *left as f64 == *right
-        }
-        _ => false,
+        (ConstantValue::Array(left), ConstantValue::Array(right)) => Rc::ptr_eq(left, right),
+        _ => left == right,
     }
 }
 
@@ -3383,6 +4585,21 @@ fn constant_matches_literal(value: &ConstantValue, literal: &TypeLiteral) -> boo
     }
 }
 
+fn constant_matches_pattern_literal(value: &ConstantValue, literal: &PatternLiteral) -> bool {
+    match (value, literal) {
+        (ConstantValue::Number(value), PatternLiteral::Number(text)) => parse_number_literal(text)
+            .is_some_and(|literal| *value == literal || (value.is_nan() && literal.is_nan())),
+        (ConstantValue::BigInt(value), PatternLiteral::BigInt(text)) => {
+            parse_bigint_literal(text).is_some_and(|literal| *value == literal)
+        }
+        (ConstantValue::String(value), PatternLiteral::String(literal)) => value == &literal.value,
+        (ConstantValue::Boolean(value), PatternLiteral::Boolean(literal)) => value == literal,
+        (ConstantValue::Null, PatternLiteral::Null)
+        | (ConstantValue::Undefined, PatternLiteral::Undefined) => true,
+        _ => false,
+    }
+}
+
 fn cook_template_quasi(raw: &str) -> String {
     let mut result = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
@@ -3608,6 +4825,16 @@ fn simple_annotation_name(annotation: &Annotation) -> Option<&str> {
     }
 }
 
+fn annotation_name(annotation: &Annotation) -> String {
+    annotation
+        .name
+        .segments
+        .iter()
+        .map(|segment| segment.name.as_str())
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 fn statement_child_statements(statement: &Statement) -> Vec<&Statement> {
     let mut children = Vec::new();
     match &statement.kind {
@@ -3712,26 +4939,6 @@ fn statement_child_statements(statement: &Statement) -> Vec<&Statement> {
     children
 }
 
-fn annotation_target_value(expression: &Expression) -> Option<&str> {
-    match &expression.kind {
-        ExpressionKind::Member {
-            object, property, ..
-        } if matches!(
-            &object.kind,
-            ExpressionKind::Identifier(identifier) if identifier.name == "AnnotationTarget"
-        ) =>
-        {
-            Some(&property.name)
-        }
-        ExpressionKind::Parenthesized(inner) => annotation_target_value(inner),
-        _ => None,
-    }
-}
-
-fn is_builtin_annotation(name: &str) -> bool {
-    BUILTIN_ANNOTATIONS.contains(&name) || BUILTIN_CONDITIONAL_ANNOTATIONS.contains(&name)
-}
-
 fn is_removed_builtin_annotation(name: &str) -> bool {
     matches!(
         name,
@@ -3744,8 +4951,4 @@ fn is_removed_builtin_annotation(name: &str) -> bool {
             | "OperatorReceiver"
             | "OperatorEvaluation"
     )
-}
-
-pub(crate) fn checks_builtin(name: &str, shadowed: &HashSet<String>) -> bool {
-    is_builtin_annotation(name) && !shadowed.contains(name)
 }

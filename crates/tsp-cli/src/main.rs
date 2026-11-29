@@ -5,9 +5,9 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use tsp::project::{check_modules_with_target, normalize_project_path, ProjectSource};
+use tsp::project::{normalize_project_path, ProjectSource};
 use tsp::{
-    check_with_target, resolve_source_with_target, Architecture, CheckDiagnostic,
+    check_project_sources_with_target, resolve_source_with_target, Architecture, CheckDiagnostic,
     CompilationTarget, EvaluationPhase, Platform,
 };
 
@@ -221,12 +221,11 @@ fn run_check(inputs: &[String], json_output: bool, target: CompilationTarget) ->
     for path in paths {
         match fs::read_to_string(&path) {
             Ok(source) => {
-                let diagnostics = check_with_target(&source, target).diagnostics;
                 project_sources.push(ProjectSource::new(&path, source.clone()));
                 files.push(CheckedFile {
                     path,
                     source,
-                    diagnostics,
+                    diagnostics: Vec::new(),
                 });
             }
             Err(error) => io_errors.push(format!("could not read `{}`: {error}", path.display())),
@@ -238,10 +237,10 @@ fn run_check(inputs: &[String], json_output: bool, target: CompilationTarget) ->
         .enumerate()
         .map(|(index, file)| (normalize_project_path(&file.path), index))
         .collect::<HashMap<_, _>>();
-    for diagnostic in check_modules_with_target(&project_sources, target) {
+    for diagnostic in check_project_sources_with_target(&project_sources, target) {
         if let Some(index) = file_indices.get(&normalize_project_path(&diagnostic.path)) {
             files[*index].diagnostics.push(CheckDiagnostic {
-                phase: tsp::CheckPhase::Resolve,
+                phase: diagnostic.phase,
                 diagnostic: diagnostic.diagnostic,
             });
         }

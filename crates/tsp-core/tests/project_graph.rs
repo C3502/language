@@ -433,6 +433,9 @@ fn conditional_imports_only_enter_the_matching_module_graph() {
     let sources = [ProjectSource::new(
         "src/main.tsp",
         r#"
+import { Platform } from "std/ast"
+import { PlatformTarget } from "std"
+
 @Platform(PlatformTarget.Windows)
 import "./windows"
 "#,
@@ -450,11 +453,12 @@ import "./windows"
     let windows = build_module_graph_with_target(&sources, windows_target);
     assert_eq!(
         dependency_specifiers(&module(&windows, "src/main.tsp").static_dependencies),
-        ["./windows"]
+        ["std/ast", "std", "./windows"]
     );
 
     let linux = build_module_graph_with_target(&sources, linux_target);
-    assert!(module(&linux, "src/main.tsp")
-        .static_dependencies
-        .is_empty());
+    assert_eq!(
+        dependency_specifiers(&module(&linux, "src/main.tsp").static_dependencies),
+        ["std/ast", "std"]
+    );
 }

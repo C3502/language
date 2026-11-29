@@ -4,6 +4,7 @@ use crate::span::Span;
 use crate::target::CompilationTarget;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSource {
@@ -84,6 +85,277 @@ pub struct ModuleExport {
     pub ambiguous: bool,
 }
 
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LinkedNamespace {
+    pub members: BTreeMap<String, LinkedExport>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LinkedExport {
+    pub value: Option<LinkedValue>,
+    pub ty: Option<LinkedType>,
+    pub namespace: Option<LinkedNamespace>,
+    pub origin: Option<String>,
+}
+
+impl LinkedExport {
+    pub(crate) fn has_type(&self) -> bool {
+        self.ty.is_some()
+    }
+
+    fn retain_types(&mut self) {
+        self.value = None;
+        if let Some(LinkedType::Namespace(namespace)) = &mut self.ty {
+            namespace.retain_types();
+        }
+        if let Some(namespace) = &mut self.namespace {
+            namespace.retain_types();
+        }
+    }
+
+    fn merge(&mut self, incoming: LinkedExport) {
+        if self.value.is_none() && incoming.value.is_some() {
+            self.origin.clone_from(&incoming.origin);
+        }
+        match (&mut self.value, incoming.value) {
+            (None, value) => self.value = value,
+            (Some(LinkedValue::Namespace), Some(value)) => self.value = Some(value),
+            (Some(_), Some(LinkedValue::Namespace) | None) => {}
+            (Some(_), Some(_)) => {}
+        }
+        match (&mut self.ty, incoming.ty) {
+            (None, ty) => self.ty = ty,
+            (Some(LinkedType::Namespace(_)), Some(ty)) => self.ty = Some(ty),
+            (Some(_), Some(LinkedType::Namespace(_)) | None) => {}
+            (Some(_), Some(_)) => {}
+        }
+        if let Some(incoming_namespace) = incoming.namespace {
+            match &mut self.namespace {
+                Some(namespace) => namespace.merge(incoming_namespace),
+                None => self.namespace = Some(incoming_namespace),
+            }
+        }
+        if self.origin.is_none() {
+            self.origin = incoming.origin;
+        }
+    }
+}
+
+impl LinkedNamespace {
+    fn merge(&mut self, incoming: LinkedNamespace) {
+        for (name, export) in incoming.members {
+            self.members
+                .entry(name)
+                .and_modify(|existing| existing.merge(export.clone()))
+                .or_insert(export);
+        }
+    }
+
+    fn retain_types(&mut self) {
+        self.members.retain(|_, export| export.has_type());
+        for export in self.members.values_mut() {
+            export.retain_types();
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum LinkedValue {
+    Variable {
+        kind: VariableKind,
+        type_node: Option<TypeNode>,
+        initializer: Option<Expression>,
+    },
+    Function(FunctionDeclaration),
+    Class {
+        declaration: ClassDeclaration,
+        canonical: String,
+    },
+    Enum {
+        declaration: EnumDeclaration,
+        canonical: String,
+    },
+    Annotation(crate::annotations::LinkedAnnotation),
+    Macro(MacroDeclaration),
+    Namespace,
+    Expression(Expression),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum LinkedType {
+    Class {
+        declaration: ClassDeclaration,
+        canonical: String,
+    },
+    Interface {
+        declaration: InterfaceDeclaration,
+        canonical: String,
+    },
+    Enum {
+        declaration: EnumDeclaration,
+        canonical: String,
+    },
+    TypeAlias {
+        declaration: TypeAliasDeclaration,
+        canonical: String,
+    },
+    Namespace(LinkedNamespace),
+}
+
+impl LinkedType {
+    pub(crate) fn canonical(&self) -> Option<&str> {
+        match self {
+            Self::Class { canonical, .. }
+            | Self::Interface { canonical, .. }
+            | Self::Enum { canonical, .. }
+            | Self::TypeAlias { canonical, .. } => Some(canonical),
+            Self::Namespace(_) => None,
+        }
+    }
+
+    pub(crate) fn arity(&self) -> Option<(usize, usize)> {
+        let parameters = match self {
+            Self::Class { declaration, .. } => &declaration.type_parameters,
+            Self::Interface { declaration, .. } => &declaration.type_parameters,
+            Self::Enum { declaration, .. } => &declaration.type_parameters,
+            Self::TypeAlias { declaration, .. } => &declaration.type_parameters,
+            Self::Namespace(_) => return None,
+        };
+        Some((
+            parameters
+                .iter()
+                .filter(|parameter| parameter.default.is_none())
+                .count(),
+            parameters.len(),
+        ))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LinkedModule {
+    pub path: PathBuf,
+    pub exports: BTreeMap<String, LinkedExport>,
+}
+
+impl LinkedModule {
+    pub(crate) fn type_reference(&self, segments: &[String]) -> Option<LinkedType> {
+        let (first, rest) = segments.split_first()?;
+        let export = self.exports.get(first)?;
+        if rest.is_empty() {
+            return export.ty.clone();
+        }
+        let mut namespace = export.namespace.as_ref()?;
+        for (index, segment) in rest.iter().enumerate() {
+            let member = namespace.members.get(segment)?;
+            if index + 1 == rest.len() {
+                return member.ty.clone();
+            }
+            namespace = member.namespace.as_ref()?;
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LinkedProject {
+    modules: BTreeMap<PathBuf, Arc<LinkedModule>>,
+}
+
+impl LinkedProject {
+    pub(crate) fn resolve_module(&self, from: &Path, specifier: &str) -> Option<Arc<LinkedModule>> {
+        let candidates = module_candidates(from, specifier);
+        let mut matches = candidates
+            .iter()
+            .filter_map(|candidate| self.modules.get(candidate).cloned())
+            .collect::<Vec<_>>();
+        matches.sort_by(|left, right| left.path.cmp(&right.path));
+        matches.dedup_by(|left, right| left.path == right.path);
+        let [module] = matches.as_slice() else {
+            return None;
+        };
+        Some(module.clone())
+    }
+
+    pub(crate) fn import_environment(
+        &self,
+        current: &Path,
+        file: &SourceFile,
+    ) -> LinkedImportEnvironment {
+        let mut environment = LinkedImportEnvironment::default();
+        for statement in &file.statements {
+            let StatementKind::Import(import) = &statement.kind else {
+                continue;
+            };
+            if crate::stdlib::is_std_specifier(&import.source.value) {
+                continue;
+            }
+            let Some(module) = self.resolve_module(current, &import.source.value) else {
+                continue;
+            };
+            let import_type_only = import.is_type_only;
+            if let Some(default) = &import.default_import {
+                if let Some(export) = module.exports.get("default").cloned() {
+                    environment.named.insert(
+                        default.name.clone(),
+                        LinkedImport {
+                            module: module.clone(),
+                            export,
+                            type_only: import_type_only,
+                        },
+                    );
+                }
+            }
+            if let Some(namespace) = &import.namespace_import {
+                environment.namespaces.insert(
+                    namespace.name.clone(),
+                    LinkedNamespaceImport {
+                        module: module.clone(),
+                        type_only: import_type_only,
+                    },
+                );
+            }
+            for specifier in &import.named_imports {
+                let imported = module_export_name(&specifier.imported);
+                let local = specifier
+                    .local
+                    .as_ref()
+                    .map_or_else(|| imported.clone(), |local| local.name.clone());
+                let Some(export) = module.exports.get(&imported).cloned() else {
+                    continue;
+                };
+                environment.named.insert(
+                    local,
+                    LinkedImport {
+                        module: module.clone(),
+                        export,
+                        type_only: import_type_only || specifier.is_type_only,
+                    },
+                );
+            }
+        }
+        environment
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LinkedImportEnvironment {
+    pub named: HashMap<String, LinkedImport>,
+    pub namespaces: HashMap<String, LinkedNamespaceImport>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LinkedImport {
+    pub module: Arc<LinkedModule>,
+    pub export: LinkedExport,
+    pub type_only: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct LinkedNamespaceImport {
+    pub module: Arc<LinkedModule>,
+    pub type_only: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalInterfaceExtension {
     pub module: PathBuf,
@@ -112,6 +384,7 @@ impl GlobalInterfaceExtension {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalExtensionConflict {
     pub module: PathBuf,
+    pub first_module: PathBuf,
     pub interface: String,
     pub member: String,
     pub first: Span,
@@ -291,16 +564,10 @@ struct NamespaceReexport {
     type_only: bool,
 }
 
-#[derive(Debug, Clone)]
-struct ExportMatch {
-    kinds: ExportKinds,
-    identity: ExportIdentity,
-}
-
-#[derive(Debug, Clone)]
-enum ExportLookup {
-    Found(ExportMatch),
-    Ambiguous(Vec<ExportIdentity>),
+enum ExportLookup<'a> {
+    Available,
+    WrongKind,
+    Ambiguous(&'a [ExportIdentity]),
     Missing,
 }
 
@@ -319,6 +586,522 @@ struct ProjectModule {
     path: PathBuf,
     index: ModuleIndex,
     file: SourceFile,
+}
+
+#[derive(Debug, Clone)]
+struct LinkedReexport {
+    source: String,
+    imported: String,
+    exported: String,
+    type_only: bool,
+}
+
+#[derive(Debug, Clone)]
+struct LinkedStarExport {
+    source: String,
+    type_only: bool,
+}
+
+#[derive(Debug, Clone)]
+struct LinkedNamespaceReexport {
+    source: String,
+    exported: String,
+    type_only: bool,
+}
+
+type LinkedExports = BTreeMap<String, LinkedExport>;
+type LoadExports<'a> = dyn FnMut(&str) -> LinkedExports + 'a;
+
+fn linked_canonical(module_path: &Path, qualified: &str) -> String {
+    format!("{}::{qualified}", normalize_path(module_path).display())
+}
+
+fn linked_origin(module_path: &Path, name: &str) -> String {
+    linked_canonical(module_path, name)
+}
+
+fn merge_linked_export(
+    exports: &mut BTreeMap<String, LinkedExport>,
+    name: String,
+    export: LinkedExport,
+) {
+    exports
+        .entry(name)
+        .and_modify(|existing| existing.merge(export.clone()))
+        .or_insert(export);
+}
+
+fn linked_export_for_declaration(
+    statement: &Statement,
+    module_path: &Path,
+    parent: &str,
+    name: &str,
+    file_statements: &[Statement],
+    load: &mut LoadExports<'_>,
+) -> Option<LinkedExport> {
+    let qualified = if parent.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{parent}.{name}")
+    };
+    let canonical = linked_canonical(module_path, &qualified);
+    match &statement.kind {
+        StatementKind::Class(class) => Some(LinkedExport {
+            value: Some(LinkedValue::Class {
+                declaration: class.clone(),
+                canonical: canonical.clone(),
+            }),
+            ty: Some(LinkedType::Class {
+                declaration: class.clone(),
+                canonical: canonical.clone(),
+            }),
+            namespace: None,
+            origin: Some(canonical),
+        }),
+        StatementKind::Function(function) => Some(LinkedExport {
+            value: Some(LinkedValue::Function(function.clone())),
+            ty: None,
+            namespace: None,
+            origin: Some(canonical),
+        }),
+        StatementKind::Enum(enum_declaration) => Some(LinkedExport {
+            value: Some(LinkedValue::Enum {
+                declaration: enum_declaration.clone(),
+                canonical: canonical.clone(),
+            }),
+            ty: Some(LinkedType::Enum {
+                declaration: enum_declaration.clone(),
+                canonical: canonical.clone(),
+            }),
+            namespace: None,
+            origin: Some(canonical),
+        }),
+        StatementKind::Interface(interface) => Some(LinkedExport {
+            value: None,
+            ty: Some(LinkedType::Interface {
+                declaration: interface.clone(),
+                canonical: canonical.clone(),
+            }),
+            namespace: None,
+            origin: Some(canonical),
+        }),
+        StatementKind::TypeAlias(type_alias) => Some(LinkedExport {
+            value: None,
+            ty: Some(LinkedType::TypeAlias {
+                declaration: type_alias.clone(),
+                canonical: canonical.clone(),
+            }),
+            namespace: None,
+            origin: Some(canonical),
+        }),
+        StatementKind::Annotation(annotation) => Some(LinkedExport {
+            value: Some(LinkedValue::Annotation({
+                let mut rule = crate::annotations::annotation_rule_from_declaration(
+                    annotation,
+                    file_statements,
+                );
+                rule.identity = canonical.clone();
+                crate::annotations::LinkedAnnotation {
+                    declaration: annotation.clone(),
+                    rule,
+                }
+            })),
+            ty: None,
+            namespace: None,
+            origin: Some(canonical),
+        }),
+        StatementKind::Macro(macro_declaration) => Some(LinkedExport {
+            value: Some(LinkedValue::Macro(macro_declaration.clone())),
+            ty: None,
+            namespace: None,
+            origin: Some(canonical),
+        }),
+        StatementKind::Namespace(namespace) => {
+            let members = linked_scope_exports(
+                &namespace.body,
+                module_path,
+                &qualified,
+                file_statements,
+                load,
+            );
+            Some(LinkedExport {
+                value: Some(LinkedValue::Namespace),
+                ty: Some(LinkedType::Namespace(LinkedNamespace {
+                    members: members.clone(),
+                })),
+                namespace: Some(LinkedNamespace { members }),
+                origin: Some(canonical),
+            })
+        }
+        StatementKind::Variable(variable) => {
+            let declaration = variable.declarations.iter().find(|declaration| {
+                binding_names(&declaration.pattern)
+                    .iter()
+                    .any(|(binding, _)| binding == name)
+            })?;
+            Some(LinkedExport {
+                value: Some(LinkedValue::Variable {
+                    kind: variable.kind,
+                    type_node: declaration.type_node.clone(),
+                    initializer: declaration.initializer.clone(),
+                }),
+                ty: None,
+                namespace: None,
+                origin: Some(canonical),
+            })
+        }
+        StatementKind::Using(using_statement) => {
+            let declaration = using_statement
+                .declarations
+                .iter()
+                .find(|declaration| declaration.name.name == name)?;
+            Some(LinkedExport {
+                value: Some(LinkedValue::Variable {
+                    kind: VariableKind::Const,
+                    type_node: declaration.type_node.clone(),
+                    initializer: Some(declaration.initializer.clone()),
+                }),
+                ty: None,
+                namespace: None,
+                origin: Some(canonical),
+            })
+        }
+        _ => None,
+    }
+}
+
+fn add_linked_declaration(
+    exports: &mut BTreeMap<String, LinkedExport>,
+    statement: &Statement,
+    module_path: &Path,
+    parent: &str,
+    file_statements: &[Statement],
+    load: &mut LoadExports<'_>,
+) {
+    for (name, _, _) in declaration_export_names(statement) {
+        if let Some(export) = linked_export_for_declaration(
+            statement,
+            module_path,
+            parent,
+            &name,
+            file_statements,
+            load,
+        ) {
+            merge_linked_export(exports, name, export);
+        }
+    }
+}
+
+fn build_linked_locals(
+    statements: &[Statement],
+    module_path: &Path,
+    parent: &str,
+    file_statements: &[Statement],
+    load: &mut LoadExports<'_>,
+) -> BTreeMap<String, LinkedExport> {
+    let mut locals = BTreeMap::new();
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => {
+                    add_linked_declaration(
+                        &mut locals,
+                        declaration,
+                        module_path,
+                        parent,
+                        file_statements,
+                        load,
+                    );
+                }
+                ExportKind::DefaultExpression(_)
+                | ExportKind::Named { .. }
+                | ExportKind::All { .. } => {}
+            },
+            _ => add_linked_declaration(
+                &mut locals,
+                statement,
+                module_path,
+                parent,
+                file_statements,
+                load,
+            ),
+        }
+    }
+    locals
+}
+
+fn linked_scope_exports(
+    statements: &[Statement],
+    path: &Path,
+    parent: &str,
+    file_statements: &[Statement],
+    load: &mut LoadExports<'_>,
+) -> LinkedExports {
+    let locals = build_linked_locals(statements, path, parent, file_statements, load);
+    let mut direct = BTreeMap::new();
+    let mut reexports = Vec::new();
+    let mut star_exports = Vec::new();
+    let mut namespace_reexports = Vec::new();
+    for statement in statements {
+        let StatementKind::Export(export) = &statement.kind else {
+            continue;
+        };
+        match &export.kind {
+            ExportKind::Declaration(declaration) => {
+                for (name, _, _) in declaration_export_names(declaration) {
+                    if let Some(export) = locals.get(&name).cloned() {
+                        merge_linked_export(&mut direct, name, export);
+                    }
+                }
+            }
+            ExportKind::DefaultDeclaration(declaration) => {
+                let export = declaration_export_names(declaration)
+                    .first()
+                    .map(|(name, _, _)| name.clone())
+                    .and_then(|name| locals.get(&name).cloned())
+                    .or_else(|| {
+                        linked_export_for_declaration(
+                            declaration,
+                            path,
+                            parent,
+                            "default",
+                            file_statements,
+                            load,
+                        )
+                    })
+                    .or_else(|| {
+                        Some(LinkedExport {
+                            value: Some(LinkedValue::Variable {
+                                kind: VariableKind::Const,
+                                type_node: None,
+                                initializer: None,
+                            }),
+                            ty: None,
+                            namespace: None,
+                            origin: Some(linked_origin(path, "default")),
+                        })
+                    });
+                if let Some(export) = export {
+                    merge_linked_export(&mut direct, "default".to_owned(), export);
+                }
+            }
+            ExportKind::DefaultExpression(expression) => {
+                merge_linked_export(
+                    &mut direct,
+                    "default".to_owned(),
+                    LinkedExport {
+                        value: Some(LinkedValue::Expression(expression.clone())),
+                        ty: None,
+                        namespace: None,
+                        origin: Some(linked_origin(path, "default")),
+                    },
+                );
+            }
+            ExportKind::Named {
+                is_type_only,
+                specifiers,
+                source,
+            } => {
+                for specifier in specifiers {
+                    let local = module_export_name(&specifier.local);
+                    let exported = specifier
+                        .exported
+                        .as_ref()
+                        .map_or_else(|| local.clone(), module_export_name);
+                    let type_only = *is_type_only || specifier.is_type_only;
+                    if let Some(source) = source {
+                        reexports.push(LinkedReexport {
+                            source: source.value.clone(),
+                            imported: local,
+                            exported,
+                            type_only,
+                        });
+                    } else if let Some(mut export) = locals.get(&local).cloned() {
+                        if type_only {
+                            export.retain_types();
+                        }
+                        merge_linked_export(&mut direct, exported, export);
+                    }
+                }
+            }
+            ExportKind::All {
+                is_type_only,
+                namespace,
+                source,
+            } => {
+                if let Some(namespace) = namespace {
+                    namespace_reexports.push(LinkedNamespaceReexport {
+                        source: source.value.clone(),
+                        exported: module_export_name(namespace),
+                        type_only: *is_type_only,
+                    });
+                } else {
+                    star_exports.push(LinkedStarExport {
+                        source: source.value.clone(),
+                        type_only: *is_type_only,
+                    });
+                }
+            }
+        }
+    }
+    let mut exports = direct;
+    for reexport in reexports {
+        let target_exports = load(&reexport.source);
+        let Some(mut export) = target_exports.get(&reexport.imported).cloned() else {
+            continue;
+        };
+        if reexport.type_only {
+            export.retain_types();
+        }
+        merge_linked_export(&mut exports, reexport.exported.clone(), export);
+    }
+
+    for namespace in namespace_reexports {
+        let mut members = load(&namespace.source);
+        if namespace.type_only {
+            let mut linked = LinkedNamespace { members };
+            linked.retain_types();
+            members = linked.members;
+        }
+        let export = LinkedExport {
+            value: (!namespace.type_only).then_some(LinkedValue::Namespace),
+            ty: Some(LinkedType::Namespace(LinkedNamespace {
+                members: members.clone(),
+            })),
+            namespace: Some(LinkedNamespace { members }),
+            origin: Some(linked_origin(path, &namespace.exported)),
+        };
+        merge_linked_export(&mut exports, namespace.exported.clone(), export);
+    }
+
+    let mut contributions = BTreeMap::<String, Vec<LinkedExport>>::new();
+    for star in star_exports {
+        for (name, mut export) in load(&star.source) {
+            if name == "default" {
+                continue;
+            }
+            if star.type_only {
+                export.retain_types();
+            }
+            contributions.entry(name).or_default().push(export);
+        }
+    }
+    for (name, candidates) in contributions {
+        let mut result = exports.remove(&name).unwrap_or_default();
+        if result.value.is_none() {
+            if let Some(candidate) = unique_star_export(&candidates, false) {
+                result.value = candidate.value.clone();
+                result.origin.clone_from(&candidate.origin);
+                if result.namespace.is_none() {
+                    result.namespace.clone_from(&candidate.namespace);
+                }
+            }
+        }
+        if result.ty.is_none() {
+            if let Some(candidate) = unique_star_export(&candidates, true) {
+                result.ty = candidate.ty.clone();
+                if result.namespace.is_none() {
+                    result.namespace.clone_from(&candidate.namespace);
+                }
+                if result.origin.is_none() {
+                    result.origin.clone_from(&candidate.origin);
+                }
+            }
+        }
+        if result.value.is_some() || result.ty.is_some() {
+            exports.insert(name, result);
+        }
+    }
+    exports
+}
+
+fn unique_star_export(candidates: &[LinkedExport], type_only: bool) -> Option<&LinkedExport> {
+    fn origin(export: &LinkedExport, type_only: bool) -> Option<&str> {
+        if type_only {
+            if let Some(canonical) = export.ty.as_ref().and_then(LinkedType::canonical) {
+                return Some(canonical);
+            }
+        }
+        export.origin.as_deref()
+    }
+    let mut matching = candidates.iter().filter(|candidate| {
+        if type_only {
+            candidate.ty.is_some()
+        } else {
+            candidate.value.is_some()
+        }
+    });
+    let first = matching.next()?;
+    matching
+        .all(|candidate| origin(candidate, type_only) == origin(first, type_only))
+        .then_some(first)
+}
+
+fn module_export_maps<T: Clone + Default>(
+    count: usize,
+    build: impl Fn(usize, &mut dyn FnMut(usize) -> T) -> T,
+) -> Vec<T> {
+    fn visit<T: Clone + Default>(
+        index: usize,
+        build: &impl Fn(usize, &mut dyn FnMut(usize) -> T) -> T,
+        cache: &mut HashMap<usize, T>,
+        active: &mut HashSet<usize>,
+        cycles: &mut usize,
+    ) -> T {
+        if let Some(exports) = cache.get(&index) {
+            return exports.clone();
+        }
+        if !active.insert(index) {
+            *cycles += 1;
+            return T::default();
+        }
+        let before = *cycles;
+        let exports = build(index, &mut |target| {
+            visit(target, build, cache, active, cycles)
+        });
+        active.remove(&index);
+        if before == *cycles {
+            cache.insert(index, exports.clone());
+        }
+        exports
+    }
+    let mut cache = HashMap::new();
+    let mut active = HashSet::new();
+    let mut cycles = 0;
+    (0..count)
+        .map(|index| visit(index, &build, &mut cache, &mut active, &mut cycles))
+        .collect()
+}
+
+pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) -> LinkedProject {
+    let by_path = files
+        .iter()
+        .enumerate()
+        .map(|(index, (path, _))| (normalize_path(path), index))
+        .collect();
+    let exports = module_export_maps(files.len(), |index, load| {
+        let (path, file) = &files[index];
+        linked_scope_exports(
+            &file.statements,
+            path,
+            "",
+            &file.statements,
+            &mut |source| {
+                resolve_module_index(path, source, &by_path)
+                    .map(&mut *load)
+                    .unwrap_or_default()
+            },
+        )
+    });
+    let mut linked_modules = BTreeMap::new();
+    for ((path, _), exports) in files.iter().zip(exports) {
+        let path = normalize_path(path);
+        linked_modules.insert(path.clone(), Arc::new(LinkedModule { path, exports }));
+    }
+    LinkedProject {
+        modules: linked_modules,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -379,11 +1162,12 @@ pub fn build_module_graph_with_target(
     }
 
     let mut diagnostics = Vec::new();
+    let export_candidates = compute_namespace_exports(&modules, &by_path);
     let mut resolver = ModuleResolver {
         modules: &modules,
         by_path: &by_path,
         diagnostics: &mut diagnostics,
-        export_cache: HashMap::new(),
+        exports: &export_candidates,
         namespace_imports: HashMap::new(),
         public_namespace_imports: HashMap::new(),
         dependencies: HashMap::new(),
@@ -391,15 +1175,14 @@ pub fn build_module_graph_with_target(
     };
     for module in &modules {
         resolver.check_imports(module);
-        resolver.check_reexports(module);
-        resolver.collect_static_dependencies(module);
+        resolver.check_reexports(module, &module.index);
+        resolver.collect_static_dependencies(module, &module.index);
         resolver.check_module_expressions(module);
     }
     let dependencies = std::mem::take(&mut resolver.dependencies);
     let public_namespace_imports = std::mem::take(&mut resolver.public_namespace_imports);
     drop(resolver);
 
-    let exports = compute_namespace_exports(&modules, &by_path);
     let modules = modules
         .into_iter()
         .enumerate()
@@ -414,10 +1197,16 @@ pub fn build_module_graph_with_target(
                     .get(&module.path)
                     .cloned()
                     .unwrap_or_default(),
-                exports: exports.get(module_index).cloned().unwrap_or_default(),
+                exports: export_candidates[module_index]
+                    .iter()
+                    .map(|(name, candidate)| {
+                        namespace_export_from_candidate(name.clone(), candidate.clone())
+                    })
+                    .collect(),
             }
         })
         .collect::<Vec<_>>();
+    diagnose_module_initialization(&modules, &by_path, &mut diagnostics);
     let (global_extensions, global_extension_conflicts) =
         collect_global_extensions(&modules, &mut diagnostics);
 
@@ -430,6 +1219,1408 @@ pub fn build_module_graph_with_target(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct RuntimeBindingKey {
+    module: usize,
+    name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModuleEvaluationState {
+    NotStarted,
+    VisitingDependencies,
+    Evaluating,
+    Evaluated,
+}
+
+#[derive(Debug, Clone)]
+struct NamedRuntimeImport {
+    target: usize,
+    imported: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ModuleRuntimeImports {
+    named: HashMap<String, NamedRuntimeImport>,
+    namespaces: HashMap<String, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ModuleTdzDiagnosticKey {
+    path: PathBuf,
+    span: Span,
+    binding_module: usize,
+    binding_name: String,
+}
+
+struct ModuleInitializationAnalyzer<'a> {
+    modules: &'a [ProjectModuleNode],
+    by_path: &'a HashMap<PathBuf, usize>,
+    runtime_imports: Vec<ModuleRuntimeImports>,
+    runtime_dependencies: Vec<Vec<usize>>,
+    local_scopes: Vec<(HashSet<String>, ModuleRuntimeImports)>,
+    evaluation_states: Vec<ModuleEvaluationState>,
+    initialized_bindings: Vec<HashSet<String>>,
+    diagnostics: Vec<ProjectDiagnostic>,
+    seen: HashSet<ModuleTdzDiagnosticKey>,
+    suspensions: usize,
+    active_function_calls: HashSet<(usize, String)>,
+}
+
+impl<'a> ModuleInitializationAnalyzer<'a> {
+    fn new(modules: &'a [ProjectModuleNode], by_path: &'a HashMap<PathBuf, usize>) -> Self {
+        let mut analyzer = Self {
+            modules,
+            by_path,
+            runtime_imports: Vec::new(),
+            runtime_dependencies: Vec::new(),
+            local_scopes: Vec::new(),
+            evaluation_states: Vec::new(),
+            initialized_bindings: Vec::new(),
+            diagnostics: Vec::new(),
+            seen: HashSet::new(),
+            suspensions: 0,
+            active_function_calls: HashSet::new(),
+        };
+        analyzer.runtime_dependencies = (0..modules.len())
+            .map(|module| analyzer.runtime_dependency_order(module))
+            .collect::<Vec<_>>();
+        analyzer.runtime_imports = (0..modules.len())
+            .map(|module| analyzer.collect_runtime_imports(module, &modules[module].ast.statements))
+            .collect::<Vec<_>>();
+        analyzer
+    }
+
+    fn analyze(mut self) -> Vec<ProjectDiagnostic> {
+        let roots = module_entries(&self.runtime_dependencies);
+        for root in roots {
+            self.reset_evaluation();
+            self.visit_module(root);
+        }
+        self.diagnostics
+    }
+
+    fn runtime_dependency_order(&self, module: usize) -> Vec<usize> {
+        let mut dependencies = self.modules[module]
+            .static_dependencies
+            .iter()
+            .filter(|dependency| dependency.kind == ModuleDependencyKind::Static)
+            .filter_map(|dependency| {
+                let ModuleDependencyTarget::Project(path) = &dependency.target else {
+                    return None;
+                };
+                self.by_path
+                    .get(path)
+                    .copied()
+                    .map(|target| (dependency.span.start, target))
+            })
+            .collect::<Vec<_>>();
+        dependencies.sort_unstable();
+        let mut seen = HashSet::new();
+        dependencies.retain(|(_, target)| seen.insert(*target));
+        dependencies.into_iter().map(|(_, target)| target).collect()
+    }
+
+    fn dependency_target(&self, module: usize, specifier: &str) -> Option<usize> {
+        let mut targets = self.modules[module]
+            .static_dependencies
+            .iter()
+            .filter(|dependency| dependency.specifier == specifier)
+            .filter_map(|dependency| {
+                let ModuleDependencyTarget::Project(path) = &dependency.target else {
+                    return None;
+                };
+                self.by_path.get(path).copied()
+            })
+            .collect::<Vec<_>>();
+        targets.sort_unstable();
+        targets.dedup();
+        let [target] = targets.as_slice() else {
+            return None;
+        };
+        Some(*target)
+    }
+
+    fn collect_runtime_imports(
+        &self,
+        module: usize,
+        statements: &[Statement],
+    ) -> ModuleRuntimeImports {
+        let mut imports = ModuleRuntimeImports::default();
+        for statement in statements {
+            let StatementKind::Import(import) = &statement.kind else {
+                continue;
+            };
+            if import.is_type_only {
+                continue;
+            }
+            let Some(target) = self.dependency_target(module, &import.source.value) else {
+                continue;
+            };
+            if let Some(default) = &import.default_import {
+                imports.named.insert(
+                    default.name.clone(),
+                    NamedRuntimeImport {
+                        target,
+                        imported: "default".to_owned(),
+                    },
+                );
+            }
+            if let Some(namespace) = &import.namespace_import {
+                imports.namespaces.insert(namespace.name.clone(), target);
+            }
+            for specifier in &import.named_imports {
+                if specifier.is_type_only {
+                    continue;
+                }
+                let imported = module_export_name(&specifier.imported);
+                let local = specifier
+                    .local
+                    .as_ref()
+                    .map_or_else(|| imported.clone(), |local| local.name.clone());
+                imports
+                    .named
+                    .insert(local, NamedRuntimeImport { target, imported });
+            }
+        }
+        imports
+    }
+
+    fn reset_evaluation(&mut self) {
+        self.evaluation_states = vec![ModuleEvaluationState::NotStarted; self.modules.len()];
+        self.initialized_bindings = vec![HashSet::new(); self.modules.len()];
+    }
+
+    fn visit_module(&mut self, module: usize) {
+        if self.evaluation_states[module] != ModuleEvaluationState::NotStarted {
+            return;
+        }
+        self.evaluation_states[module] = ModuleEvaluationState::VisitingDependencies;
+        for name in self.hoisted_function_bindings(module) {
+            self.initialize_binding(module, &name);
+        }
+        let dependencies = self.runtime_dependencies[module].clone();
+        for dependency in dependencies {
+            self.visit_module(dependency);
+        }
+        self.evaluation_states[module] = ModuleEvaluationState::Evaluating;
+        self.suspensions = 0;
+        let statements = self.modules[module].ast.statements.clone();
+        self.execute_statements(module, &statements);
+        self.evaluation_states[module] = ModuleEvaluationState::Evaluated;
+    }
+
+    fn execute_statements(&mut self, module: usize, statements: &[Statement]) {
+        let mut async_dispose = false;
+        for statement in statements {
+            self.execute_statement(module, statement);
+            async_dispose |= matches!(&statement.kind, StatementKind::Using(declaration) if declaration.is_await);
+        }
+        self.suspensions += usize::from(async_dispose);
+    }
+
+    fn hoisted_function_bindings(&self, module: usize) -> Vec<String> {
+        let mut names = Vec::new();
+        for statement in &self.modules[module].ast.statements {
+            let declaration = match &statement.kind {
+                StatementKind::Export(export) => match &export.kind {
+                    ExportKind::Declaration(declaration)
+                    | ExportKind::DefaultDeclaration(declaration) => declaration.as_ref(),
+                    ExportKind::DefaultExpression(_)
+                    | ExportKind::Named { .. }
+                    | ExportKind::All { .. } => continue,
+                },
+                _ => statement,
+            };
+            let StatementKind::Function(function) = &declaration.kind else {
+                continue;
+            };
+            let name = if function.name.name.is_empty() {
+                "default".to_owned()
+            } else {
+                function.name.name.clone()
+            };
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
+    fn execute_statement(&mut self, module: usize, statement: &Statement) {
+        match &statement.kind {
+            StatementKind::Export(export) => self.execute_export(module, export),
+            StatementKind::Function(function) => {
+                let name = if function.name.name.is_empty() {
+                    "default"
+                } else {
+                    &function.name.name
+                };
+                self.initialize_binding(module, name);
+                for parameter in &function.parameters {
+                    if let Some(default_value) = &parameter.default_value {
+                        self.check_definite_expression(module, default_value);
+                    }
+                }
+            }
+            StatementKind::Class(class) => {
+                self.check_class_heritage(module, class.extends.as_ref());
+                self.suspensions +=
+                    usize::from(class_contains_top_level_await(None, &class.members));
+                let name = if class.name.name.is_empty() {
+                    "default"
+                } else {
+                    &class.name.name
+                };
+                self.initialize_binding(module, name);
+            }
+            StatementKind::Enum(enum_declaration) => {
+                for initializer in enum_declaration
+                    .members
+                    .iter()
+                    .filter_map(|member| member.initializer.as_ref())
+                {
+                    self.check_definite_expression(module, initializer);
+                }
+                self.initialize_binding(module, &enum_declaration.name.name);
+            }
+            StatementKind::Namespace(namespace) => {
+                if let Some(name) = namespace.name.segments.first() {
+                    self.initialize_binding(module, &name.name);
+                }
+                self.execute_scope(module, &namespace.body);
+            }
+            StatementKind::Variable(variable) => {
+                for declaration in &variable.declarations {
+                    if let Some(initializer) = &declaration.initializer {
+                        self.check_definite_expression(module, initializer);
+                    }
+                    self.suspensions += usize::from(binding_pattern_contains_top_level_await(
+                        &declaration.pattern,
+                    ));
+                    for (name, _) in binding_names(&declaration.pattern) {
+                        self.initialize_binding(module, &name);
+                    }
+                }
+            }
+            StatementKind::Using(using_statement) => {
+                for declaration in &using_statement.declarations {
+                    self.check_definite_expression(module, &declaration.initializer);
+                    self.initialize_binding(module, &declaration.name.name);
+                }
+            }
+            StatementKind::Expression(expression) => {
+                self.check_definite_expression(module, &expression.expression);
+            }
+            StatementKind::Block(block) => self.execute_scope(module, &block.statements),
+            StatementKind::If(branch) => {
+                self.check_definite_expression(module, &branch.condition);
+                match definite_boolean(&branch.condition) {
+                    Some(true) => self.execute_statement(module, &branch.then_branch),
+                    Some(false) => {
+                        if let Some(otherwise) = &branch.else_branch {
+                            self.execute_statement(module, otherwise);
+                        }
+                    }
+                    None => {
+                        self.suspensions += usize::from(
+                            statement_contains_top_level_await(&branch.then_branch)
+                                || branch
+                                    .else_branch
+                                    .as_deref()
+                                    .is_some_and(statement_contains_top_level_await),
+                        );
+                    }
+                }
+            }
+            StatementKind::While(loop_statement) => {
+                self.check_definite_expression(module, &loop_statement.condition);
+                if definite_boolean(&loop_statement.condition) != Some(false) {
+                    self.suspensions +=
+                        usize::from(statement_contains_top_level_await(&loop_statement.body));
+                }
+            }
+            StatementKind::Import(_)
+            | StatementKind::Interface(_)
+            | StatementKind::TypeAlias(_)
+            | StatementKind::Annotation(_)
+            | StatementKind::Macro(_)
+            | StatementKind::DeclareGlobal(_)
+            | StatementKind::DoWhile(_)
+            | StatementKind::For(_)
+            | StatementKind::ForIn(_)
+            | StatementKind::ForOf(_)
+            | StatementKind::Break(_)
+            | StatementKind::Continue(_)
+            | StatementKind::Try(_)
+            | StatementKind::Empty => {
+                self.suspensions += usize::from(statement_contains_top_level_await(statement))
+            }
+            StatementKind::Return(return_statement) => {
+                if let Some(argument) = &return_statement.argument {
+                    self.check_definite_expression(module, argument);
+                }
+                self.suspensions += usize::from(statement_contains_top_level_await(statement));
+            }
+        }
+    }
+
+    fn execute_scope(&mut self, module: usize, statements: &[Statement]) {
+        let names = statements
+            .iter()
+            .flat_map(|statement| {
+                let declaration = match &statement.kind {
+                    StatementKind::Export(ExportDeclaration {
+                        kind: ExportKind::Declaration(inner),
+                        ..
+                    }) => inner,
+                    _ => statement,
+                };
+                declaration_export_names(declaration)
+                    .into_iter()
+                    .filter_map(|(name, kinds, _)| kinds.has_value().then_some(name))
+            })
+            .collect();
+        let imports = self.collect_runtime_imports(module, statements);
+        self.local_scopes.push((names, imports));
+        self.execute_statements(module, statements);
+        self.local_scopes.pop();
+    }
+
+    fn execute_export(&mut self, module: usize, export: &ExportDeclaration) {
+        match &export.kind {
+            ExportKind::Declaration(declaration) | ExportKind::DefaultDeclaration(declaration) => {
+                self.execute_statement(module, declaration);
+            }
+            ExportKind::DefaultExpression(expression) => {
+                self.check_definite_expression(module, expression);
+                self.initialize_binding(module, "default");
+            }
+            ExportKind::Named { .. } | ExportKind::All { .. } => {}
+        }
+    }
+
+    fn check_class_heritage(&mut self, module: usize, heritage: Option<&ClassHeritage>) {
+        if let Some(ClassHeritage::Expression(expression)) = heritage {
+            self.check_definite_expression(module, expression);
+        }
+    }
+
+    fn initialize_binding(&mut self, module: usize, name: &str) {
+        if self.local_scopes.is_empty() {
+            self.initialized_bindings[module].insert(name.to_owned());
+        }
+    }
+
+    fn check_definite_expression(&mut self, module: usize, expression: &Expression) {
+        self.check_definite_call(module, expression);
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier) => {
+                self.check_imported_identifier(module, identifier, identifier.span);
+            }
+            ExpressionKind::NumberLiteral(_)
+            | ExpressionKind::BigIntLiteral(_)
+            | ExpressionKind::StringLiteral(_)
+            | ExpressionKind::BooleanLiteral(_)
+            | ExpressionKind::NullLiteral
+            | ExpressionKind::UndefinedLiteral
+            | ExpressionKind::This
+            | ExpressionKind::Super => {}
+            ExpressionKind::ArrayLiteral(elements) => {
+                for element in elements {
+                    match element {
+                        ArrayElement::Expression(expression) => {
+                            self.check_definite_expression(module, expression);
+                        }
+                        ArrayElement::Spread(spread) => {
+                            self.check_definite_expression(module, &spread.argument);
+                        }
+                        ArrayElement::Hole => {}
+                    }
+                }
+            }
+            ExpressionKind::Parenthesized(inner) => {
+                self.check_definite_expression(module, inner);
+            }
+            ExpressionKind::Unary { operand, .. } | ExpressionKind::Update { operand, .. } => {
+                self.check_definite_expression(module, operand);
+            }
+            ExpressionKind::Binary {
+                left,
+                operator,
+                right,
+            } => {
+                self.check_definite_expression(module, left);
+                let evaluate_right = match operator {
+                    BinaryOperator::LogicalAnd => definite_boolean(left),
+                    BinaryOperator::LogicalOr => definite_boolean(left).map(|value| !value),
+                    BinaryOperator::NullishCoalescing => None,
+                    _ => Some(true),
+                };
+                match evaluate_right {
+                    Some(true) => self.check_definite_expression(module, right),
+                    Some(false) => {}
+                    None => {
+                        self.suspensions += usize::from(expression_contains_top_level_await(right))
+                    }
+                }
+            }
+            ExpressionKind::InstanceOf { value, .. } => {
+                self.check_definite_expression(module, value);
+            }
+            ExpressionKind::Conditional {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                self.check_definite_expression(module, condition);
+                match definite_boolean(condition) {
+                    Some(true) => self.check_definite_expression(module, when_true),
+                    Some(false) => self.check_definite_expression(module, when_false),
+                    None => {
+                        self.suspensions += usize::from(
+                            expression_contains_top_level_await(when_true)
+                                || expression_contains_top_level_await(when_false),
+                        )
+                    }
+                }
+            }
+            ExpressionKind::Assignment {
+                target,
+                operator,
+                value,
+            } => {
+                self.check_definite_expression(module, target);
+                if !matches!(
+                    operator,
+                    AssignmentOperator::LogicalAndAssign
+                        | AssignmentOperator::LogicalOrAssign
+                        | AssignmentOperator::NullishAssign
+                ) {
+                    self.check_definite_expression(module, value);
+                } else {
+                    self.suspensions += usize::from(expression_contains_top_level_await(value));
+                }
+            }
+            ExpressionKind::Call {
+                callee,
+                arguments,
+                optional,
+                ..
+            } => {
+                self.check_definite_expression(module, callee);
+                if *optional {
+                    self.suspensions +=
+                        usize::from(expression_contains_top_level_await(expression));
+                    return;
+                }
+                for argument in arguments {
+                    match argument {
+                        CallArgument::Expression(expression) => {
+                            self.check_definite_expression(module, expression);
+                        }
+                        CallArgument::Spread(spread) => {
+                            self.check_definite_expression(module, &spread.argument);
+                        }
+                    }
+                }
+            }
+            ExpressionKind::Member {
+                object, property, ..
+            } => {
+                if let Some(namespace) = self.namespace_import_name(module, object) {
+                    self.check_namespace_member(module, namespace, &property.name, property.span);
+                } else {
+                    self.check_definite_expression(module, object);
+                }
+            }
+            ExpressionKind::Index {
+                object,
+                index,
+                optional,
+            } => {
+                if let Some(namespace) = self.namespace_import_name(module, object) {
+                    if let ExpressionKind::StringLiteral(property) = &index.kind {
+                        self.check_namespace_member(
+                            module,
+                            namespace,
+                            &property.value,
+                            property.span,
+                        );
+                    } else {
+                        self.check_definite_expression(module, object);
+                    }
+                } else {
+                    self.check_definite_expression(module, object);
+                }
+                if !*optional {
+                    self.check_definite_expression(module, index);
+                } else {
+                    self.suspensions += usize::from(expression_contains_top_level_await(index));
+                }
+            }
+            ExpressionKind::New {
+                callee, arguments, ..
+            } => {
+                self.check_definite_expression(module, callee);
+                for argument in arguments {
+                    match argument {
+                        CallArgument::Expression(expression) => {
+                            self.check_definite_expression(module, expression);
+                        }
+                        CallArgument::Spread(spread) => {
+                            self.check_definite_expression(module, &spread.argument);
+                        }
+                    }
+                }
+            }
+            ExpressionKind::Await(inner) => {
+                self.check_definite_expression(module, inner);
+                self.suspensions += 1;
+            }
+            ExpressionKind::Yield(yield_expression) => {
+                if let Some(argument) = &yield_expression.argument {
+                    self.check_definite_expression(module, argument);
+                }
+            }
+            ExpressionKind::Arrow(_) | ExpressionKind::Function(_) => {}
+            ExpressionKind::Class(class) => {
+                self.check_class_heritage(module, class.extends.as_ref());
+                self.suspensions +=
+                    usize::from(class_contains_top_level_await(None, &class.members));
+            }
+            ExpressionKind::Import(import) => {
+                self.check_definite_expression(module, &import.argument)
+            }
+            ExpressionKind::Quote(_) | ExpressionKind::Annotation(_) => {}
+            ExpressionKind::As { expression, .. } => {
+                self.check_definite_expression(module, expression);
+            }
+            ExpressionKind::Match(match_expression) => {
+                self.check_definite_expression(module, &match_expression.subject);
+                self.suspensions += usize::from(expression_contains_top_level_await(expression));
+            }
+            ExpressionKind::Template(template) => {
+                for expression in &template.expressions {
+                    self.check_definite_expression(module, expression);
+                }
+            }
+        }
+    }
+
+    fn check_definite_call(&mut self, module: usize, expression: &Expression) {
+        let (callee, arguments, trailing_closure) = match &expression.kind {
+            ExpressionKind::Call {
+                callee,
+                arguments,
+                trailing_closure,
+                ..
+            }
+            | ExpressionKind::New {
+                callee,
+                arguments,
+                trailing_closure,
+                ..
+            } => (callee.as_ref(), arguments, trailing_closure.as_ref()),
+            _ => return,
+        };
+        let ExpressionKind::Identifier(identifier) = &callee.kind else {
+            return;
+        };
+        let (target_module, function_name, function) = if let Some(import) = self
+            .imports_for_name(module, &identifier.name)
+            .and_then(|imports| imports.named.get(&identifier.name))
+            .cloned()
+        {
+            let binding = RuntimeBindingKey {
+                module: import.target,
+                name: import.imported.clone(),
+            };
+            self.check_binding_read(module, identifier.span, &binding);
+            let Some(function) = self
+                .local_function_declaration(import.target, &import.imported)
+                .cloned()
+            else {
+                return;
+            };
+            (import.target, import.imported.clone(), function)
+        } else if let Some(function) = self
+            .local_function_declaration(module, &identifier.name)
+            .cloned()
+        {
+            self.check_binding_read(
+                module,
+                identifier.span,
+                &RuntimeBindingKey {
+                    module,
+                    name: identifier.name.clone(),
+                },
+            );
+            (module, identifier.name.clone(), function)
+        } else {
+            return;
+        };
+        let call_key = (target_module, function_name);
+        if self.active_function_calls.insert(call_key.clone()) {
+            let caller_suspensions = self.suspensions;
+            let names = function
+                .parameters
+                .iter()
+                .flat_map(|parameter| binding_names(&parameter.pattern))
+                .map(|(name, _)| name)
+                .collect();
+            let mut imports = self.runtime_imports[target_module].clone();
+            for (name, import) in self
+                .collect_runtime_imports(target_module, &function.body.statements)
+                .named
+            {
+                imports.named.insert(name, import);
+            }
+            self.local_scopes.push((names, imports));
+            for statement in &function.body.statements {
+                self.execute_statement(target_module, statement);
+            }
+            self.suspensions = caller_suspensions;
+            self.local_scopes.pop();
+            self.active_function_calls.remove(&call_key);
+        }
+        for (index, parameter) in function.parameters.iter().enumerate() {
+            let Some(argument) = arguments.get(index) else {
+                continue;
+            };
+            if parameter.default_value.is_some() || parameter.is_rest {
+                continue;
+            }
+            if let CallArgument::Expression(argument) = argument {
+                Self::check_definite_binding_pattern(&parameter.pattern, argument);
+            }
+        }
+        if let Some(closure) = trailing_closure {
+            if let Some(parameter) = function.parameters.last() {
+                if parameter.default_value.is_none() && !parameter.is_rest {
+                    match &closure.body {
+                        ArrowFunctionBody::Block(block) => {
+                            for statement in &block.statements {
+                                self.execute_statement(module, statement);
+                            }
+                        }
+                        ArrowFunctionBody::Expression(expression) => {
+                            self.check_definite_expression(module, expression);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_definite_binding_pattern(pattern: &BindingPattern, argument: &Expression) {
+        match pattern {
+            BindingPattern::Identifier(_) => {}
+            BindingPattern::Array(array) => {
+                let ExpressionKind::ArrayLiteral(elements) = &argument.kind else {
+                    return;
+                };
+                for (binding, element) in array.elements.iter().zip(elements) {
+                    match binding {
+                        ArrayBindingElement::Binding { pattern, .. } => {
+                            let element = match element {
+                                ArrayElement::Expression(expression) => expression,
+                                ArrayElement::Spread(spread) => &spread.argument,
+                                ArrayElement::Hole => continue,
+                            };
+                            Self::check_definite_binding_pattern(pattern, element);
+                        }
+                        ArrayBindingElement::Rest(BindingRestElement { pattern, .. }) => {
+                            for element in
+                                elements.iter().skip(array.elements.len().saturating_sub(1))
+                            {
+                                if let ArrayElement::Expression(expression) = element {
+                                    Self::check_definite_binding_pattern(pattern, expression);
+                                }
+                            }
+                        }
+                        ArrayBindingElement::Hole(_) => {}
+                    }
+                }
+            }
+        }
+    }
+
+    fn local_function_declaration(
+        &self,
+        module: usize,
+        name: &str,
+    ) -> Option<&FunctionDeclaration> {
+        self.modules[module]
+            .ast
+            .statements
+            .iter()
+            .find_map(|statement| {
+                let declaration = match &statement.kind {
+                    StatementKind::Export(export) => match &export.kind {
+                        ExportKind::Declaration(declaration)
+                        | ExportKind::DefaultDeclaration(declaration) => declaration.as_ref(),
+                        _ => return None,
+                    },
+                    _ => statement,
+                };
+                let StatementKind::Function(function) = &declaration.kind else {
+                    return None;
+                };
+                (function.name.name == name).then_some(function)
+            })
+    }
+
+    fn imports_for_name(&self, module: usize, name: &str) -> Option<&ModuleRuntimeImports> {
+        for (locals, imports) in self.local_scopes.iter().rev() {
+            if locals.contains(name) {
+                return None;
+            }
+            if imports.namespaces.contains_key(name) || imports.named.contains_key(name) {
+                return Some(imports);
+            }
+        }
+        Some(&self.runtime_imports[module])
+    }
+
+    fn namespace_import_name<'b>(
+        &self,
+        module: usize,
+        expression: &'b Expression,
+    ) -> Option<&'b str> {
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier)
+                if self
+                    .imports_for_name(module, &identifier.name)
+                    .is_some_and(|imports| imports.namespaces.contains_key(&identifier.name)) =>
+            {
+                Some(&identifier.name)
+            }
+            ExpressionKind::Parenthesized(inner) => self.namespace_import_name(module, inner),
+            _ => None,
+        }
+    }
+
+    fn check_namespace_member(&mut self, module: usize, namespace: &str, member: &str, span: Span) {
+        let Some(target) = self
+            .imports_for_name(module, namespace)
+            .and_then(|imports| imports.namespaces.get(namespace))
+            .copied()
+        else {
+            return;
+        };
+        let mut visiting = HashSet::new();
+        if let Some(binding) = self.resolve_export_binding(target, member, &mut visiting) {
+            self.check_binding_read(module, span, &binding);
+        }
+    }
+
+    fn check_imported_identifier(&mut self, module: usize, identifier: &Identifier, span: Span) {
+        let Some(import) = self
+            .imports_for_name(module, &identifier.name)
+            .and_then(|imports| imports.named.get(&identifier.name))
+        else {
+            return;
+        };
+        if self.evaluation_states[module] == ModuleEvaluationState::NotStarted {
+            self.check_binding_read(
+                module,
+                span,
+                &RuntimeBindingKey {
+                    module: import.target,
+                    name: import.imported.clone(),
+                },
+            );
+            return;
+        }
+        let mut visiting = HashSet::new();
+        if let Some(binding) =
+            self.resolve_export_binding(import.target, &import.imported, &mut visiting)
+        {
+            self.check_binding_read(module, span, &binding);
+        }
+    }
+
+    fn check_binding_read(
+        &mut self,
+        reading_module: usize,
+        span: Span,
+        binding: &RuntimeBindingKey,
+    ) {
+        let binding_module_state = self.evaluation_states[binding.module];
+        let reading_module_state = self.evaluation_states[reading_module];
+        let active = !matches!(binding_module_state, ModuleEvaluationState::Evaluated)
+            && !matches!(reading_module_state, ModuleEvaluationState::Evaluated);
+        if !active {
+            return;
+        }
+        if self.initialized_bindings[binding.module].contains(&binding.name) {
+            return;
+        }
+        // After a possible suspension, DFS order alone cannot prove a TDZ in a
+        // pending dependency cycle.
+        if binding_module_state == ModuleEvaluationState::VisitingDependencies
+            && self.suspensions > 0
+        {
+            return;
+        }
+        let path = self.modules[reading_module].path.clone();
+        let key = ModuleTdzDiagnosticKey {
+            path: path.clone(),
+            span,
+            binding_module: binding.module,
+            binding_name: binding.name.clone(),
+        };
+        if !self.seen.insert(key) {
+            return;
+        }
+        self.diagnostics.push(ProjectDiagnostic {
+            path,
+            diagnostic: Diagnostic::error_with_code(
+                span,
+                "module-tdz",
+                format!(
+                    "imported binding `{}` from `{}` is accessed before its module initialization completes (temporal dead zone)",
+                    binding.name,
+                    self.modules[binding.module].path.display()
+                ),
+            ),
+        });
+    }
+
+    fn resolve_export_binding(
+        &self,
+        module: usize,
+        exported: &str,
+        visiting: &mut HashSet<(usize, String)>,
+    ) -> Option<RuntimeBindingKey> {
+        let visit_key = (module, exported.to_owned());
+        if !visiting.insert(visit_key.clone()) {
+            return None;
+        }
+        let resolved = self.resolve_export_binding_inner(module, exported, visiting);
+        visiting.remove(&visit_key);
+        resolved
+    }
+
+    fn resolve_export_binding_inner(
+        &self,
+        module: usize,
+        exported: &str,
+        visiting: &mut HashSet<(usize, String)>,
+    ) -> Option<RuntimeBindingKey> {
+        let mut explicit = Vec::new();
+        let mut saw_explicit = false;
+        let mut star_sources = Vec::new();
+        for statement in &self.modules[module].ast.statements {
+            let StatementKind::Export(export) = &statement.kind else {
+                continue;
+            };
+            match &export.kind {
+                ExportKind::Declaration(declaration) => {
+                    if exported == "default" {
+                        continue;
+                    }
+                    let Some((name, _, _)) = declaration_export_names(declaration)
+                        .into_iter()
+                        .find(|(name, kinds, _)| name == exported && kinds.has_value())
+                    else {
+                        continue;
+                    };
+                    saw_explicit = true;
+                    explicit.push(RuntimeBindingKey { module, name });
+                }
+                ExportKind::DefaultDeclaration(declaration) => {
+                    if exported != "default" {
+                        continue;
+                    }
+                    saw_explicit = true;
+                    if let Some(name) = default_declaration_binding_name(declaration) {
+                        explicit.push(RuntimeBindingKey { module, name });
+                    }
+                }
+                ExportKind::DefaultExpression(_) => {
+                    if exported != "default" {
+                        continue;
+                    }
+                    saw_explicit = true;
+                    explicit.push(RuntimeBindingKey {
+                        module,
+                        name: "default".to_owned(),
+                    });
+                }
+                ExportKind::Named {
+                    is_type_only,
+                    specifiers,
+                    source,
+                } => {
+                    for specifier in specifiers {
+                        if *is_type_only || specifier.is_type_only {
+                            continue;
+                        }
+                        let exported_name = specifier.exported.as_ref().map_or_else(
+                            || module_export_name(&specifier.local),
+                            module_export_name,
+                        );
+                        if exported_name != exported {
+                            continue;
+                        }
+                        saw_explicit = true;
+                        let imported = module_export_name(&specifier.local);
+                        if let Some(source) = source {
+                            let Some(target) = self.dependency_target(module, &source.value) else {
+                                continue;
+                            };
+                            if let Some(binding) =
+                                self.resolve_export_binding(target, &imported, visiting)
+                            {
+                                explicit.push(binding);
+                            }
+                        } else if let Some(binding) =
+                            self.resolve_local_value_binding(module, &imported, visiting)
+                        {
+                            explicit.push(binding);
+                        }
+                    }
+                }
+                ExportKind::All {
+                    is_type_only,
+                    namespace,
+                    source,
+                } => {
+                    if *is_type_only {
+                        continue;
+                    }
+                    if let Some(namespace) = namespace {
+                        if module_export_name(namespace) == exported {
+                            saw_explicit = true;
+                        }
+                    } else {
+                        star_sources.push(source.value.as_str());
+                    }
+                }
+            }
+        }
+        explicit.sort_by(|left, right| {
+            left.module
+                .cmp(&right.module)
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        explicit.dedup();
+        if saw_explicit {
+            return match explicit.as_slice() {
+                [binding] => Some(binding.clone()),
+                _ => None,
+            };
+        }
+
+        let mut stars = Vec::new();
+        for source in star_sources {
+            let Some(target) = self.dependency_target(module, source) else {
+                continue;
+            };
+            if let Some(binding) = self.resolve_export_binding(target, exported, visiting) {
+                stars.push(binding);
+            }
+        }
+        stars.sort_by(|left, right| {
+            left.module
+                .cmp(&right.module)
+                .then_with(|| left.name.cmp(&right.name))
+        });
+        stars.dedup();
+        match stars.as_slice() {
+            [binding] => Some(binding.clone()),
+            _ => None,
+        }
+    }
+
+    fn resolve_local_value_binding(
+        &self,
+        module: usize,
+        name: &str,
+        visiting: &mut HashSet<(usize, String)>,
+    ) -> Option<RuntimeBindingKey> {
+        if let Some(import) = self.runtime_imports[module].named.get(name) {
+            return self.resolve_export_binding(import.target, &import.imported, visiting);
+        }
+        if self.runtime_imports[module].namespaces.contains_key(name) {
+            return None;
+        }
+        for statement in &self.modules[module].ast.statements {
+            let declaration = match &statement.kind {
+                StatementKind::Export(export) => match &export.kind {
+                    ExportKind::Declaration(declaration)
+                    | ExportKind::DefaultDeclaration(declaration) => declaration.as_ref(),
+                    ExportKind::DefaultExpression(_)
+                    | ExportKind::Named { .. }
+                    | ExportKind::All { .. } => continue,
+                },
+                _ => statement,
+            };
+            if declaration_export_names(declaration)
+                .into_iter()
+                .any(|(declared, kinds, _)| declared == name && kinds.has_value())
+            {
+                return Some(RuntimeBindingKey {
+                    module,
+                    name: name.to_owned(),
+                });
+            }
+        }
+        None
+    }
+}
+
+fn statements_contain_top_level_await(statements: &[Statement]) -> bool {
+    statements.iter().any(statement_contains_top_level_await)
+}
+
+fn definite_boolean(expression: &Expression) -> Option<bool> {
+    match &expression.kind {
+        ExpressionKind::BooleanLiteral(value) => Some(*value),
+        ExpressionKind::Parenthesized(inner) => definite_boolean(inner),
+        ExpressionKind::Unary {
+            operator: UnaryOperator::Not,
+            operand,
+        } => definite_boolean(operand).map(|value| !value),
+        _ => None,
+    }
+}
+
+fn statement_contains_top_level_await(statement: &Statement) -> bool {
+    match &statement.kind {
+        StatementKind::Import(_)
+        | StatementKind::Interface(_)
+        | StatementKind::TypeAlias(_)
+        | StatementKind::Annotation(_)
+        | StatementKind::Macro(_)
+        | StatementKind::DeclareGlobal(_)
+        | StatementKind::Function(_)
+        | StatementKind::Break(_)
+        | StatementKind::Continue(_)
+        | StatementKind::Empty => false,
+        StatementKind::Export(export) => match &export.kind {
+            ExportKind::Declaration(declaration) | ExportKind::DefaultDeclaration(declaration) => {
+                statement_contains_top_level_await(declaration)
+            }
+            ExportKind::DefaultExpression(expression) => {
+                expression_contains_top_level_await(expression)
+            }
+            ExportKind::Named { .. } | ExportKind::All { .. } => false,
+        },
+        StatementKind::Class(class) => {
+            class_contains_top_level_await(class.extends.as_ref(), &class.members)
+        }
+        StatementKind::Enum(enum_declaration) => enum_declaration
+            .members
+            .iter()
+            .filter_map(|member| member.initializer.as_ref())
+            .any(expression_contains_top_level_await),
+        StatementKind::Namespace(namespace) => statements_contain_top_level_await(&namespace.body),
+        StatementKind::Variable(variable) => variable.declarations.iter().any(|declaration| {
+            declaration
+                .initializer
+                .as_ref()
+                .is_some_and(expression_contains_top_level_await)
+                || binding_pattern_contains_top_level_await(&declaration.pattern)
+        }),
+        StatementKind::Return(return_statement) => return_statement
+            .argument
+            .as_ref()
+            .is_some_and(expression_contains_top_level_await),
+        StatementKind::If(if_statement) => {
+            expression_contains_top_level_await(&if_statement.condition)
+                || statement_contains_top_level_await(&if_statement.then_branch)
+                || if_statement
+                    .else_branch
+                    .as_deref()
+                    .is_some_and(statement_contains_top_level_await)
+        }
+        StatementKind::While(while_statement) => {
+            expression_contains_top_level_await(&while_statement.condition)
+                || statement_contains_top_level_await(&while_statement.body)
+        }
+        StatementKind::DoWhile(do_while) => {
+            statement_contains_top_level_await(&do_while.body)
+                || expression_contains_top_level_await(&do_while.condition)
+        }
+        StatementKind::For(for_statement) => {
+            for_statement
+                .initializer
+                .as_ref()
+                .is_some_and(for_initializer_contains_top_level_await)
+                || for_statement
+                    .condition
+                    .as_ref()
+                    .is_some_and(expression_contains_top_level_await)
+                || for_statement
+                    .update
+                    .as_ref()
+                    .is_some_and(expression_contains_top_level_await)
+                || statement_contains_top_level_await(&for_statement.body)
+        }
+        StatementKind::ForIn(for_in) => {
+            for_each_binding_contains_top_level_await(&for_in.binding)
+                || expression_contains_top_level_await(&for_in.expression)
+                || statement_contains_top_level_await(&for_in.body)
+        }
+        StatementKind::ForOf(for_of) => {
+            for_of.is_await
+                || for_each_binding_contains_top_level_await(&for_of.binding)
+                || expression_contains_top_level_await(&for_of.expression)
+                || statement_contains_top_level_await(&for_of.body)
+        }
+        StatementKind::Try(try_statement) => {
+            statements_contain_top_level_await(&try_statement.body.statements)
+                || try_statement.catch_clauses.iter().any(|catch| {
+                    catch
+                        .parameter
+                        .as_ref()
+                        .and_then(|parameter| parameter.guard.as_ref())
+                        .is_some_and(expression_contains_top_level_await)
+                        || statements_contain_top_level_await(&catch.body.statements)
+                })
+                || try_statement
+                    .finally_body
+                    .as_ref()
+                    .is_some_and(|body| statements_contain_top_level_await(&body.statements))
+        }
+        StatementKind::Using(using_statement) => {
+            using_statement.is_await
+                || using_statement.declarations.iter().any(|declaration| {
+                    expression_contains_top_level_await(&declaration.initializer)
+                })
+        }
+        StatementKind::Block(block) => statements_contain_top_level_await(&block.statements),
+        StatementKind::Expression(expression) => {
+            expression_contains_top_level_await(&expression.expression)
+        }
+    }
+}
+
+fn for_initializer_contains_top_level_await(initializer: &ForInitializer) -> bool {
+    match initializer {
+        ForInitializer::Variable(variable) => variable.declarations.iter().any(|declaration| {
+            declaration
+                .initializer
+                .as_ref()
+                .is_some_and(expression_contains_top_level_await)
+                || binding_pattern_contains_top_level_await(&declaration.pattern)
+        }),
+        ForInitializer::Expression(expression) => expression_contains_top_level_await(expression),
+    }
+}
+
+fn for_each_binding_contains_top_level_await(binding: &ForEachBinding) -> bool {
+    match binding {
+        ForEachBinding::Variable(variable) => variable
+            .declarations
+            .iter()
+            .any(|declaration| binding_pattern_contains_top_level_await(&declaration.pattern)),
+        ForEachBinding::Expression(expression) => expression_contains_top_level_await(expression),
+    }
+}
+
+fn binding_pattern_contains_top_level_await(pattern: &BindingPattern) -> bool {
+    match pattern {
+        BindingPattern::Identifier(_) => false,
+        BindingPattern::Array(array) => array.elements.iter().any(|element| match element {
+            ArrayBindingElement::Binding {
+                pattern,
+                default_value,
+                ..
+            } => {
+                default_value
+                    .as_ref()
+                    .is_some_and(expression_contains_top_level_await)
+                    || binding_pattern_contains_top_level_await(pattern)
+            }
+            ArrayBindingElement::Hole(_) => false,
+            ArrayBindingElement::Rest(rest) => {
+                binding_pattern_contains_top_level_await(&rest.pattern)
+            }
+        }),
+    }
+}
+
+fn class_contains_top_level_await(
+    heritage: Option<&ClassHeritage>,
+    members: &[ClassMember],
+) -> bool {
+    heritage.is_some_and(|heritage| match heritage {
+        ClassHeritage::Type(_) => false,
+        ClassHeritage::Expression(expression) => expression_contains_top_level_await(expression),
+    }) || members.iter().any(|member| {
+        member_name_contains_top_level_await(&member.kind)
+            || match &member.kind {
+                ClassMemberKind::Field(field) => {
+                    field.modifiers.is_static
+                        && field
+                            .initializer
+                            .as_ref()
+                            .is_some_and(expression_contains_top_level_await)
+                }
+                ClassMemberKind::StaticBlock(block) => {
+                    statements_contain_top_level_await(&block.body.statements)
+                }
+                ClassMemberKind::Method(_)
+                | ClassMemberKind::Getter(_)
+                | ClassMemberKind::Setter(_)
+                | ClassMemberKind::Constructor(_)
+                | ClassMemberKind::IndexSignature(_) => false,
+            }
+    })
+}
+
+fn member_name_contains_top_level_await(kind: &ClassMemberKind) -> bool {
+    let name = match kind {
+        ClassMemberKind::Field(field) => Some(&field.name),
+        ClassMemberKind::Method(method) => Some(&method.name),
+        ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+            Some(&accessor.name)
+        }
+        ClassMemberKind::Constructor(_)
+        | ClassMemberKind::IndexSignature(_)
+        | ClassMemberKind::StaticBlock(_) => None,
+    };
+    name.is_some_and(|name| match name {
+        MemberName::Computed(expression) => expression_contains_top_level_await(expression),
+        MemberName::Identifier(_) | MemberName::String(_) | MemberName::Number { .. } => false,
+    })
+}
+
+fn expression_contains_top_level_await(expression: &Expression) -> bool {
+    match &expression.kind {
+        ExpressionKind::Await(_) => true,
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::NumberLiteral(_)
+        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::StringLiteral(_)
+        | ExpressionKind::BooleanLiteral(_)
+        | ExpressionKind::NullLiteral
+        | ExpressionKind::UndefinedLiteral
+        | ExpressionKind::This
+        | ExpressionKind::Super => false,
+        ExpressionKind::ArrayLiteral(elements) => elements.iter().any(|element| match element {
+            ArrayElement::Expression(expression) => expression_contains_top_level_await(expression),
+            ArrayElement::Spread(spread) => expression_contains_top_level_await(&spread.argument),
+            ArrayElement::Hole => false,
+        }),
+        ExpressionKind::Parenthesized(inner) => expression_contains_top_level_await(inner),
+        ExpressionKind::Unary { operand, .. } | ExpressionKind::Update { operand, .. } => {
+            expression_contains_top_level_await(operand)
+        }
+        ExpressionKind::Binary { left, right, .. } => {
+            expression_contains_top_level_await(left) || expression_contains_top_level_await(right)
+        }
+        ExpressionKind::InstanceOf { value, .. } => expression_contains_top_level_await(value),
+        ExpressionKind::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            expression_contains_top_level_await(condition)
+                || expression_contains_top_level_await(when_true)
+                || expression_contains_top_level_await(when_false)
+        }
+        ExpressionKind::Assignment { target, value, .. } => {
+            expression_contains_top_level_await(target)
+                || expression_contains_top_level_await(value)
+        }
+        ExpressionKind::Call {
+            callee,
+            arguments,
+            trailing_closure: _,
+            ..
+        }
+        | ExpressionKind::New {
+            callee,
+            arguments,
+            trailing_closure: _,
+            ..
+        } => {
+            expression_contains_top_level_await(callee)
+                || arguments.iter().any(|argument| match argument {
+                    CallArgument::Expression(expression) => {
+                        expression_contains_top_level_await(expression)
+                    }
+                    CallArgument::Spread(spread) => {
+                        expression_contains_top_level_await(&spread.argument)
+                    }
+                })
+        }
+        ExpressionKind::Member { object, .. } => expression_contains_top_level_await(object),
+        ExpressionKind::Index { object, index, .. } => {
+            expression_contains_top_level_await(object)
+                || expression_contains_top_level_await(index)
+        }
+        ExpressionKind::Yield(yield_expression) => yield_expression
+            .argument
+            .as_deref()
+            .is_some_and(expression_contains_top_level_await),
+        ExpressionKind::Arrow(_) | ExpressionKind::Function(_) => false,
+        ExpressionKind::Class(class) => {
+            class_contains_top_level_await(class.extends.as_ref(), &class.members)
+        }
+        ExpressionKind::Import(import) => expression_contains_top_level_await(&import.argument),
+        ExpressionKind::As { expression, .. } => expression_contains_top_level_await(expression),
+        ExpressionKind::Match(match_expression) => {
+            expression_contains_top_level_await(&match_expression.subject)
+                || match_expression.arms.iter().any(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_some_and(expression_contains_top_level_await)
+                        || match &arm.body {
+                            MatchArmBody::Expression(expression) => {
+                                expression_contains_top_level_await(expression)
+                            }
+                            MatchArmBody::Block(block) => {
+                                statements_contain_top_level_await(&block.statements)
+                            }
+                        }
+                })
+        }
+        ExpressionKind::Template(template) => template
+            .expressions
+            .iter()
+            .any(expression_contains_top_level_await),
+        ExpressionKind::Quote(_) | ExpressionKind::Annotation(_) => false,
+    }
+}
+
+fn default_declaration_binding_name(statement: &Statement) -> Option<String> {
+    match &statement.kind {
+        StatementKind::Function(function) => Some(if function.name.name.is_empty() {
+            "default".to_owned()
+        } else {
+            function.name.name.clone()
+        }),
+        StatementKind::Class(class) => Some(if class.name.name.is_empty() {
+            "default".to_owned()
+        } else {
+            class.name.name.clone()
+        }),
+        StatementKind::Enum(enum_declaration) => Some(enum_declaration.name.name.clone()),
+        StatementKind::Variable(variable) => variable
+            .declarations
+            .iter()
+            .flat_map(|declaration| binding_names(&declaration.pattern))
+            .next()
+            .map(|(name, _)| name),
+        _ => None,
+    }
+}
+
+fn diagnose_module_initialization(
+    modules: &[ProjectModuleNode],
+    by_path: &HashMap<PathBuf, usize>,
+    diagnostics: &mut Vec<ProjectDiagnostic>,
+) {
+    let analyzed = ModuleInitializationAnalyzer::new(modules, by_path).analyze();
+    diagnostics.extend(analyzed);
+}
+
 pub fn normalize_project_path(path: &Path) -> PathBuf {
     normalize_path(path)
 }
@@ -438,7 +2629,7 @@ struct ModuleResolver<'a> {
     modules: &'a [ProjectModule],
     by_path: &'a HashMap<PathBuf, usize>,
     diagnostics: &'a mut Vec<ProjectDiagnostic>,
-    export_cache: HashMap<(PathBuf, String, bool), ExportLookup>,
+    exports: &'a [BTreeMap<String, NamespaceCandidate>],
     namespace_imports: HashMap<PathBuf, HashMap<String, NamespaceImportBinding>>,
     public_namespace_imports: HashMap<PathBuf, Vec<ModuleNamespaceImport>>,
     dependencies: HashMap<PathBuf, ModuleDependencies>,
@@ -506,8 +2697,8 @@ impl ModuleResolver<'_> {
         }
     }
 
-    fn check_reexports(&mut self, module: &ProjectModule) {
-        for reexport in &module.index.reexports {
+    fn check_reexports(&mut self, module: &ProjectModule, index: &ModuleIndex) {
+        for reexport in &index.reexports {
             let Some(target) = self.resolve_source(module, &reexport.source, reexport.span) else {
                 continue;
             };
@@ -520,16 +2711,16 @@ impl ModuleResolver<'_> {
                 &format!("re-export `{}`", reexport.exported),
             );
         }
-        for star in &module.index.star_exports {
+        for star in &index.star_exports {
             self.resolve_source(module, &star.source, star.span);
         }
-        for namespace in &module.index.namespace_reexports {
+        for namespace in &index.namespace_reexports {
             self.resolve_source(module, &namespace.source, namespace.span);
         }
     }
 
-    fn collect_static_dependencies(&mut self, module: &ProjectModule) {
-        for import in &module.index.imports {
+    fn collect_static_dependencies(&mut self, module: &ProjectModule, index: &ModuleIndex) {
+        for import in &index.imports {
             let target = self.resolve_dependency(module, &import.source.value, import.source.span);
             self.record_static_dependency(
                 module,
@@ -543,7 +2734,7 @@ impl ModuleResolver<'_> {
                 target,
             );
         }
-        for reexport in &module.index.reexports {
+        for reexport in &index.reexports {
             let target = self.resolve_dependency(module, &reexport.source, reexport.span);
             self.record_static_dependency(
                 module,
@@ -557,7 +2748,7 @@ impl ModuleResolver<'_> {
                 target,
             );
         }
-        for star in &module.index.star_exports {
+        for star in &index.star_exports {
             let target = self.resolve_dependency(module, &star.source, star.span);
             self.record_static_dependency(
                 module,
@@ -571,7 +2762,7 @@ impl ModuleResolver<'_> {
                 target,
             );
         }
-        for namespace in &module.index.namespace_reexports {
+        for namespace in &index.namespace_reexports {
             let target = self.resolve_dependency(module, &namespace.source, namespace.span);
             self.record_static_dependency(
                 module,
@@ -653,29 +2844,20 @@ impl ModuleResolver<'_> {
         span: Span,
     ) -> bool {
         let target_path = self.modules[binding.target].path.clone();
-        match self.lookup_export(binding.target, member, type_only, &mut HashSet::new()) {
-            ExportLookup::Found(found) => {
-                let available = if type_only {
-                    found.kinds.has_type()
-                } else {
-                    found.kinds.has_value()
-                };
-                if available {
-                    if !type_only && !binding.has_value {
-                        self.diagnostics.push(ProjectDiagnostic {
-                            path: from.path.clone(),
-                            diagnostic: Diagnostic::error_with_code(
-                                span,
-                                "module-export-kind",
-                                format!(
-                                    "namespace import `{local}` is type-only and cannot access `{member}` as a value"
-                                ),
-                            ),
-                        });
-                        return false;
-                    }
-                    return true;
+        match self.lookup_export(binding.target, member, type_only) {
+            ExportLookup::Available => {
+                if !type_only && !binding.has_value {
+                    self.diagnostics.push(ProjectDiagnostic {
+                        path: from.path.clone(),
+                        diagnostic: Diagnostic::error_with_code(span, "module-export-kind", format!(
+                            "namespace import `{local}` is type-only and cannot access `{member}` as a value"
+                        )),
+                    });
+                    return false;
                 }
+                true
+            }
+            ExportLookup::WrongKind => {
                 let expected = if type_only { "type" } else { "value" };
                 self.diagnostics.push(ProjectDiagnostic {
                     path: from.path.clone(),
@@ -898,6 +3080,18 @@ impl ModuleResolver<'_> {
             }
             StatementKind::Namespace(namespace) => {
                 self.visit_annotations(module, &namespace.annotations, bindings);
+                let mut index = ModuleIndex::default();
+                for statement in &namespace.body {
+                    match &statement.kind {
+                        StatementKind::Export(export) => {
+                            index_export(&mut index, export, &module.path)
+                        }
+                        StatementKind::Import(import) => index.imports.push(import.clone()),
+                        _ => {}
+                    }
+                }
+                self.check_reexports(module, &index);
+                self.collect_static_dependencies(module, &index);
                 self.visit_statements(module, &namespace.body, bindings);
             }
             StatementKind::Annotation(annotation) => {
@@ -1981,16 +4175,9 @@ impl ModuleResolver<'_> {
         subject: &str,
     ) {
         let target_path = self.modules[target].path.clone();
-        match self.lookup_export(target, name, type_only, &mut HashSet::new()) {
-            ExportLookup::Found(found) => {
-                let available = if type_only {
-                    found.kinds.has_type()
-                } else {
-                    found.kinds.has_value()
-                };
-                if available {
-                    return;
-                }
+        match self.lookup_export(target, name, type_only) {
+            ExportLookup::Available => {}
+            ExportLookup::WrongKind => {
                 let expected = if type_only { "type" } else { "value" };
                 self.diagnostics.push(ProjectDiagnostic {
                     path: from.path.clone(),
@@ -2038,147 +4225,21 @@ impl ModuleResolver<'_> {
         }
     }
 
-    fn lookup_export(
-        &mut self,
-        module_index: usize,
-        name: &str,
-        type_only: bool,
-        visiting: &mut HashSet<(usize, String, bool)>,
-    ) -> ExportLookup {
-        let module = &self.modules[module_index];
-        let key = (module.path.clone(), name.to_owned(), type_only);
-        if let Some(cached) = self.export_cache.get(&key) {
-            return cached.clone();
-        }
-        if !visiting.insert((module_index, name.to_owned(), type_only)) {
+    fn lookup_export(&self, module: usize, name: &str, type_only: bool) -> ExportLookup<'_> {
+        let Some(candidate) = self.exports[module].get(name) else {
             return ExportLookup::Missing;
-        }
-
-        let result = if let Some(entries) = module.index.direct.get(name).cloned() {
-            let relevant = entries
-                .iter()
-                .filter(|entry| {
-                    if type_only {
-                        entry.kinds.has_type()
-                    } else {
-                        entry.kinds.has_value()
-                    }
-                })
-                .collect::<Vec<_>>();
-            match relevant.as_slice() {
-                [entry] => ExportLookup::Found(ExportMatch {
-                    kinds: entry.kinds,
-                    identity: entry.identity.clone(),
-                }),
-                [] => ExportLookup::Found(ExportMatch {
-                    kinds: entries[0].kinds,
-                    identity: entries[0].identity.clone(),
-                }),
-                _ => ExportLookup::Ambiguous(
-                    relevant
-                        .into_iter()
-                        .map(|entry| entry.identity.clone())
-                        .collect(),
-                ),
-            }
-        } else if let Some(reexport) = module
-            .index
-            .reexports
-            .iter()
-            .find(|reexport| reexport.exported == name)
-            .cloned()
-        {
-            let target = self.resolve_source(module, &reexport.source, reexport.span);
-            target
-                .map(|target| {
-                    let result = self.lookup_export(
-                        target,
-                        &reexport.imported,
-                        reexport.type_only || type_only,
-                        visiting,
-                    );
-                    match result {
-                        ExportLookup::Found(mut found) => {
-                            if reexport.type_only {
-                                found.kinds = found.kinds.type_only();
-                            }
-                            ExportLookup::Found(found)
-                        }
-                        other => other,
-                    }
-                })
-                .unwrap_or(ExportLookup::Missing)
-        } else if name == "default" {
-            ExportLookup::Missing
-        } else {
-            let stars = module.index.star_exports.clone();
-            let mut candidates = Vec::<ExportMatch>::new();
-            let mut ambiguous = Vec::<ExportIdentity>::new();
-            for star in stars {
-                let Some(target) = self.resolve_source(module, &star.source, star.span) else {
-                    continue;
-                };
-                match self.lookup_export(target, name, type_only, visiting) {
-                    ExportLookup::Found(found) => {
-                        let kinds = if star.type_only {
-                            found.kinds.type_only()
-                        } else {
-                            found.kinds
-                        };
-                        if kinds == ExportKinds::default() {
-                            continue;
-                        }
-                        merge_export_match(
-                            &mut candidates,
-                            ExportMatch {
-                                kinds,
-                                identity: found.identity,
-                            },
-                        );
-                    }
-                    ExportLookup::Ambiguous(origins) => {
-                        for origin in origins {
-                            if !ambiguous.contains(&origin) {
-                                ambiguous.push(origin);
-                            }
-                        }
-                    }
-                    ExportLookup::Missing => {}
-                }
-            }
-            if !ambiguous.is_empty() {
-                ExportLookup::Ambiguous(ambiguous)
-            } else {
-                let has_requested_kind = |candidate: &ExportMatch| {
-                    if type_only {
-                        candidate.kinds.has_type()
-                    } else {
-                        candidate.kinds.has_value()
-                    }
-                };
-                let relevant = candidates
-                    .iter()
-                    .filter(|candidate| has_requested_kind(candidate))
-                    .collect::<Vec<_>>();
-                match relevant.as_slice() {
-                    [candidate] => ExportLookup::Found((*candidate).clone()),
-                    [] => candidates
-                        .first()
-                        .cloned()
-                        .map(ExportLookup::Found)
-                        .unwrap_or(ExportLookup::Missing),
-                    _ => ExportLookup::Ambiguous(
-                        relevant
-                            .into_iter()
-                            .map(|candidate| candidate.identity.clone())
-                            .collect(),
-                    ),
-                }
-            }
         };
-        visiting.remove(&(module_index, name.to_owned(), type_only));
-        self.export_cache.insert(key, result.clone());
-        result
+        match (if type_only {
+            &candidate.types
+        } else {
+            &candidate.values
+        })
+        .as_slice()
+        {
+            [] => ExportLookup::WrongKind,
+            [_] => ExportLookup::Available,
+            origins => ExportLookup::Ambiguous(origins),
+        }
     }
 }
 
@@ -2259,44 +4320,20 @@ fn namespace_export_from_candidate(name: String, candidate: NamespaceCandidate) 
 fn compute_namespace_exports(
     modules: &[ProjectModule],
     by_path: &HashMap<PathBuf, usize>,
-) -> Vec<Vec<ModuleExport>> {
-    let mut cache = HashMap::new();
-    let mut visiting = HashSet::new();
-    let mut exports = Vec::with_capacity(modules.len());
-    for module_index in 0..modules.len() {
-        let namespace =
-            namespace_exports_for_module(module_index, modules, by_path, &mut cache, &mut visiting);
-        exports.push(
-            namespace
-                .into_iter()
-                .filter(|(_, candidate)| !candidate.is_empty())
-                .map(|(name, candidate)| namespace_export_from_candidate(name, candidate))
-                .collect(),
-        );
-    }
-    exports
+) -> Vec<BTreeMap<String, NamespaceCandidate>> {
+    module_export_maps(modules.len(), |index, load| {
+        namespace_exports_for_module(&modules[index], by_path, load)
+    })
 }
 
 fn namespace_exports_for_module(
-    module_index: usize,
-    modules: &[ProjectModule],
+    module: &ProjectModule,
     by_path: &HashMap<PathBuf, usize>,
-    cache: &mut HashMap<usize, BTreeMap<String, NamespaceCandidate>>,
-    visiting: &mut HashSet<usize>,
+    load: &mut dyn FnMut(usize) -> BTreeMap<String, NamespaceCandidate>,
 ) -> BTreeMap<String, NamespaceCandidate> {
-    if let Some(cached) = cache.get(&module_index) {
-        return cached.clone();
-    }
-    if !visiting.insert(module_index) {
-        return BTreeMap::new();
-    }
-
-    let module = &modules[module_index];
     let mut result = BTreeMap::<String, NamespaceCandidate>::new();
-    let mut explicit_names = HashSet::<String>::new();
 
     for (name, entries) in &module.index.direct {
-        explicit_names.insert(name.clone());
         let candidate = result.entry(name.clone()).or_default();
         for entry in entries {
             candidate.add(entry.kinds, &entry.identity);
@@ -2304,13 +4341,11 @@ fn namespace_exports_for_module(
     }
 
     for reexport in &module.index.reexports {
-        explicit_names.insert(reexport.exported.clone());
-        let Some(target_index) = resolve_module_index(module, &reexport.source, modules, by_path)
+        let Some(target_index) = resolve_module_index(&module.path, &reexport.source, by_path)
         else {
             continue;
         };
-        let target_exports =
-            namespace_exports_for_module(target_index, modules, by_path, cache, visiting);
+        let target_exports = load(target_index);
         let Some(mut candidate) = target_exports.get(&reexport.imported).cloned() else {
             continue;
         };
@@ -2326,19 +4361,33 @@ fn namespace_exports_for_module(
             .merge(candidate);
     }
 
+    let explicit_kinds = result
+        .iter()
+        .map(|(name, candidate)| {
+            (
+                name.clone(),
+                ExportKinds {
+                    value: !candidate.values.is_empty(),
+                    ty: !candidate.types.is_empty(),
+                },
+            )
+        })
+        .collect::<HashMap<_, _>>();
     for star in &module.index.star_exports {
-        let Some(target_index) = resolve_module_index(module, &star.source, modules, by_path)
-        else {
+        let Some(target_index) = resolve_module_index(&module.path, &star.source, by_path) else {
             continue;
         };
-        let target_exports =
-            namespace_exports_for_module(target_index, modules, by_path, cache, visiting);
+        let target_exports = load(target_index);
         for (name, mut candidate) in target_exports {
-            if name == "default" || explicit_names.contains(&name) {
+            if name == "default" {
                 continue;
             }
-            if star.type_only {
-                candidate.retain_types();
+            let explicit = explicit_kinds.get(&name).copied().unwrap_or_default();
+            if star.type_only || explicit.has_value() {
+                candidate.values.clear();
+            }
+            if explicit.has_type() {
+                candidate.types.clear();
             }
             if candidate.is_empty() {
                 continue;
@@ -2347,42 +4396,27 @@ fn namespace_exports_for_module(
         }
     }
 
-    visiting.remove(&module_index);
-    cache.insert(module_index, result.clone());
     result
 }
 
 fn resolve_module_index(
-    from: &ProjectModule,
+    from: &Path,
     specifier: &str,
-    modules: &[ProjectModule],
     by_path: &HashMap<PathBuf, usize>,
 ) -> Option<usize> {
     if !is_relative_specifier(specifier) {
         return None;
     }
-    let candidates = module_candidates(&from.path, specifier);
-    let mut matches = candidates
+    let mut matches = module_candidates(from, specifier)
         .iter()
         .filter_map(|candidate| by_path.get(candidate).copied())
         .collect::<Vec<_>>();
     matches.sort_unstable();
     matches.dedup();
-    let [module_index] = matches.as_slice() else {
+    let [index] = matches.as_slice() else {
         return None;
     };
-    modules.get(*module_index).map(|_| *module_index)
-}
-
-fn merge_export_match(candidates: &mut Vec<ExportMatch>, found: ExportMatch) {
-    if let Some(existing) = candidates
-        .iter_mut()
-        .find(|candidate| candidate.identity == found.identity)
-    {
-        existing.kinds = existing.kinds.merge(found.kinds);
-    } else {
-        candidates.push(found);
-    }
+    Some(*index)
 }
 
 fn namespace_path(
@@ -2436,7 +4470,53 @@ fn build_module_index(file: &SourceFile, module_path: &Path) -> ModuleIndex {
             _ => index_local_declaration(&mut index.local_kinds, statement),
         }
     }
+    merge_namespace_declaration_exports(&mut index, file);
     index
+}
+
+fn merge_namespace_declaration_exports(index: &mut ModuleIndex, file: &SourceFile) {
+    let mut mergeable_values = HashSet::new();
+    let mut namespaces = HashSet::new();
+    for statement in &file.statements {
+        let declaration = match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => declaration.as_ref(),
+                ExportKind::DefaultExpression(_)
+                | ExportKind::Named { .. }
+                | ExportKind::All { .. } => continue,
+            },
+            _ => statement,
+        };
+        match &declaration.kind {
+            StatementKind::Class(class) => {
+                mergeable_values.insert(class.name.name.clone());
+            }
+            StatementKind::Function(function) => {
+                mergeable_values.insert(function.name.name.clone());
+            }
+            StatementKind::Enum(enum_declaration) => {
+                mergeable_values.insert(enum_declaration.name.name.clone());
+            }
+            StatementKind::Namespace(namespace) => {
+                if let Some(segment) = namespace.name.segments.first() {
+                    namespaces.insert(segment.name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    for name in mergeable_values.intersection(&namespaces) {
+        let Some(entries) = index.direct.get_mut(name) else {
+            continue;
+        };
+        let Some(identity) = entries.first().map(|entry| entry.identity.clone()) else {
+            continue;
+        };
+        for entry in entries {
+            entry.identity = identity.clone();
+        }
+    }
 }
 
 fn insert_direct(index: &mut ModuleIndex, name: String, entry: ExportEntry) {
@@ -2725,6 +4805,46 @@ struct GlobalMemberRecord {
     span: Span,
 }
 
+fn module_entries(dependencies: &[Vec<usize>]) -> Vec<usize> {
+    fn finish(
+        module: usize,
+        dependencies: &[Vec<usize>],
+        seen: &mut [bool],
+        order: &mut Vec<usize>,
+    ) {
+        if std::mem::replace(&mut seen[module], true) {
+            return;
+        }
+        for &dependency in &dependencies[module] {
+            finish(dependency, dependencies, seen, order);
+        }
+        order.push(module);
+    }
+    let mut seen = vec![false; dependencies.len()];
+    let mut order = Vec::new();
+    for module in 0..dependencies.len() {
+        finish(module, dependencies, &mut seen, &mut order);
+    }
+
+    seen.fill(false);
+    let mut roots = Vec::new();
+    let mut pending = Vec::new();
+    for root in order.into_iter().rev() {
+        if seen[root] {
+            continue;
+        }
+        roots.push(root);
+        pending.push(root);
+        while let Some(module) = pending.pop() {
+            if !std::mem::replace(&mut seen[module], true) {
+                pending.extend_from_slice(&dependencies[module]);
+            }
+        }
+    }
+    roots.sort_unstable();
+    roots
+}
+
 fn collect_global_extensions(
     modules: &[ProjectModuleNode],
     diagnostics: &mut Vec<ProjectDiagnostic>,
@@ -2734,67 +4854,26 @@ fn collect_global_extensions(
         .enumerate()
         .map(|(index, module)| (module.path.clone(), index))
         .collect::<HashMap<_, _>>();
-    let dynamic_targets = modules
+    let dependencies = modules
         .iter()
-        .flat_map(ProjectModuleNode::dynamic_dependency_paths)
-        .map(Path::to_path_buf)
-        .collect::<HashSet<_>>();
-    let mut incoming = modules
-        .iter()
-        .flat_map(ProjectModuleNode::static_dependency_paths)
-        .map(Path::to_path_buf)
-        .collect::<HashSet<_>>();
-    incoming.extend(dynamic_targets.iter().cloned());
-
-    let mut visited = HashSet::new();
-    let mut stack = modules
-        .iter()
-        .enumerate()
-        .filter_map(|(index, module)| (!incoming.contains(&module.path)).then_some(index))
+        .map(|module| {
+            module
+                .static_dependency_paths()
+                .chain(module.dynamic_dependency_paths())
+                .filter_map(|path| by_path.get(path).copied())
+                .collect()
+        })
         .collect::<Vec<_>>();
-    while let Some(module_index) = stack.pop() {
-        if !visited.insert(module_index) {
-            continue;
+    let mut pending = module_entries(&dependencies);
+    let mut visited = HashSet::new();
+    while let Some(module) = pending.pop() {
+        if visited.insert(module) {
+            pending.extend(
+                modules[module]
+                    .static_dependency_paths()
+                    .filter_map(|path| by_path.get(path).copied()),
+            );
         }
-        for dependency in modules[module_index].static_dependency_paths() {
-            if let Some(target) = by_path.get(dependency) {
-                stack.push(*target);
-            }
-        }
-    }
-
-    let mut static_adjacency = vec![Vec::new(); modules.len()];
-    for (module_index, module) in modules.iter().enumerate() {
-        for dependency in module.static_dependency_paths() {
-            let Some(target) = by_path.get(dependency).copied() else {
-                continue;
-            };
-            static_adjacency[module_index].push(target);
-            static_adjacency[target].push(module_index);
-        }
-    }
-    let mut component_seen = HashSet::new();
-    for module_index in 0..modules.len() {
-        if visited.contains(&module_index) || !component_seen.insert(module_index) {
-            continue;
-        }
-        let mut component = Vec::new();
-        let mut pending = vec![module_index];
-        while let Some(current) = pending.pop() {
-            component.push(current);
-            for next in &static_adjacency[current] {
-                if component_seen.insert(*next) {
-                    pending.push(*next);
-                }
-            }
-        }
-        if component
-            .iter()
-            .any(|index| dynamic_targets.contains(&modules[*index].path))
-        {
-            continue;
-        }
-        visited.extend(component);
     }
 
     let mut extensions = Vec::new();
@@ -2803,7 +4882,6 @@ fn collect_global_extensions(
         if !visited.contains(&module_index) {
             continue;
         }
-        let mut module_extensions = Vec::new();
         for statement in &module.ast.statements {
             let StatementKind::DeclareGlobal(declare_global) = &statement.kind else {
                 continue;
@@ -2812,31 +4890,24 @@ fn collect_global_extensions(
                 let StatementKind::Interface(interface) = &statement.kind else {
                     continue;
                 };
-                module_extensions.push(GlobalInterfaceExtension {
+                extensions.push(GlobalInterfaceExtension {
                     module: module.path.clone(),
                     span: interface.span,
                     interface: interface.clone(),
                 });
             }
         }
-        detect_global_extension_conflicts(
-            &module.path,
-            &module_extensions,
-            &mut conflicts,
-            diagnostics,
-        );
-        extensions.extend(module_extensions);
     }
+    detect_global_extension_conflicts(&extensions, &mut conflicts, diagnostics);
     (extensions, conflicts)
 }
 
 fn detect_global_extension_conflicts(
-    module: &Path,
     extensions: &[GlobalInterfaceExtension],
     conflicts: &mut Vec<GlobalExtensionConflict>,
     diagnostics: &mut Vec<ProjectDiagnostic>,
 ) {
-    let mut members = HashMap::<(String, String), Vec<GlobalMemberRecord>>::new();
+    let mut members = HashMap::<(String, String), Vec<(&Path, GlobalMemberRecord)>>::new();
     for extension in extensions {
         for member in &extension.interface.members {
             let Some((name, record)) = global_member_record(member) else {
@@ -2845,17 +4916,18 @@ fn detect_global_extension_conflicts(
             let records = members
                 .entry((extension.interface.name.name.clone(), name.clone()))
                 .or_default();
-            if let Some(previous) = records
+            if let Some((previous_module, previous)) = records
                 .iter()
-                .find(|previous| global_members_conflict(previous, &record))
+                .find(|(_, previous)| global_members_conflict(previous, &record))
             {
                 let message = format!(
                     "global interface extension `{}.{name}` conflicts with an earlier extension in `{}`",
                     extension.interface.name.name,
-                    module.display()
+                    previous_module.display()
                 );
                 conflicts.push(GlobalExtensionConflict {
-                    module: module.to_path_buf(),
+                    module: extension.module.clone(),
+                    first_module: previous_module.to_path_buf(),
                     interface: extension.interface.name.name.clone(),
                     member: name.clone(),
                     first: previous.span,
@@ -2863,7 +4935,7 @@ fn detect_global_extension_conflicts(
                     message: message.clone(),
                 });
                 diagnostics.push(ProjectDiagnostic {
-                    path: module.to_path_buf(),
+                    path: extension.module.clone(),
                     diagnostic: Diagnostic::error_with_code(
                         record.span,
                         "global-extension-conflict",
@@ -2871,7 +4943,7 @@ fn detect_global_extension_conflicts(
                     ),
                 });
             }
-            records.push(record);
+            records.push((&extension.module, record));
         }
     }
 }

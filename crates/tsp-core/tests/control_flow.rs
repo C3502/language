@@ -257,6 +257,20 @@ import { Promise } from "std/async"
 async function run(): Promise<void> { for await (const value of [1]) {} }
 "#,
     );
+
+    assert_resolve_error_contains(
+        "const values = [1, 2, 3]\nfor (1 + 2 of values) {}",
+        "invalid assignment target",
+    );
+    assert_resolve_error_contains(
+        r#"
+class Box {}
+function call(): Number { return 1 }
+const object = new Box()
+for (call() in object) {}
+"#,
+        "invalid assignment target",
+    );
 }
 
 #[test]
@@ -264,9 +278,10 @@ fn resolves_try_scopes_and_requires_a_trailing_catch_all() {
     resolve_ok(
         r#"
 import { Error } from "std"
+import { Promise } from "std/async"
 
 try {
-  Number("1")
+  await Promise.reject(new Error())
 } catch (error: Error) {
   error
 } finally {
@@ -277,8 +292,11 @@ try {
 
     assert_resolve_error_contains(
         r#"
+import { Error } from "std"
+import { Promise } from "std/async"
+
 try {
-  Number("1")
+  await Promise.reject(new Error())
 } catch (error) {
   error = Error("other")
 }
@@ -287,8 +305,11 @@ try {
     );
     assert_resolve_error_contains(
         r#"
+import { Error } from "std"
+import { Promise } from "std/async"
+
 try {
-  Number("1")
+  await Promise.reject(new Error())
 } catch {
   Number("2")
 } catch (error) {

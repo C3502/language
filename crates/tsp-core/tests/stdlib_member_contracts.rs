@@ -157,15 +157,15 @@ fn exposes_promise_static_and_instance_contracts() {
     );
     assert_eq!(
         member("Promise", "then", false).return_type,
-        Some("Promise<U, E>")
+        Some("Promise<U, Union<E, F>>")
     );
     assert_eq!(
         member("Promise", "catch", false).return_type,
-        Some("Promise<U, E>")
+        Some("Promise<U, F>")
     );
     assert_eq!(
         member("Promise", "finally", false).return_type,
-        Some("Promise<T, E>")
+        Some("Promise<T, Union<E, F>>")
     );
 
     let settled = export("std/async", "PromiseSettledResult").expect("PromiseSettledResult export");

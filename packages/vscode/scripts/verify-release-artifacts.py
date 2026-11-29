@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -148,10 +149,12 @@ TARGETS: dict[str, TargetSpec] = {
     "x86_64-unknown-linux-ohos": TargetSpec(
         "ohos", "elf", ("x86_64",), "openharmony-x64"
     ),
+    "wasm32-wasip1-threads": TargetSpec("wasi", "wasm", ("wasm32",), "wasm32-wasi"),
+    "wasm32-wasip1": TargetSpec("wasi", "wasm", ("wasm32",), "wasm32-wasip1"),
 }
 
 
-CLI_TARGETS = (
+RELEASE_TARGETS = (
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
     "universal-apple-darwin",
@@ -169,8 +172,14 @@ CLI_TARGETS = (
     "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
     "armv7-unknown-linux-musleabihf",
+    "aarch64-linux-android",
+    "armv7-linux-androideabi",
+    "aarch64-unknown-linux-ohos",
+    "x86_64-unknown-linux-ohos",
     "x86_64-unknown-freebsd",
     "aarch64-unknown-freebsd",
+    "wasm32-wasip1-threads",
+    "wasm32-wasip1",
 )
 
 CLI_NATIVE_SMOKE_TARGETS = (
@@ -192,29 +201,6 @@ CLI_CROSS_ONLY_TARGETS = (
     "s390x-unknown-linux-gnu",
     "riscv64gc-unknown-linux-gnu",
     "loongarch64-unknown-linux-gnu",
-    "aarch64-unknown-linux-musl",
-    "armv7-unknown-linux-musleabihf",
-    "x86_64-unknown-freebsd",
-    "aarch64-unknown-freebsd",
-)
-
-
-NAPI_TARGETS = (
-    "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
-    "universal-apple-darwin",
-    "x86_64-pc-windows-msvc",
-    "x86_64-pc-windows-gnu",
-    "aarch64-pc-windows-msvc",
-    "i686-pc-windows-msvc",
-    "x86_64-unknown-linux-gnu",
-    "aarch64-unknown-linux-gnu",
-    "armv7-unknown-linux-gnueabihf",
-    "powerpc64le-unknown-linux-gnu",
-    "s390x-unknown-linux-gnu",
-    "riscv64gc-unknown-linux-gnu",
-    "loongarch64-unknown-linux-gnu",
-    "x86_64-unknown-linux-musl",
     "aarch64-unknown-linux-musl",
     "armv7-unknown-linux-musleabihf",
     "aarch64-linux-android",
@@ -340,8 +326,8 @@ class Verifier:
             )
 
         for kind, expected, prefix in (
-            ("cli", 19, "tsp-cli-"),
-            ("napi", 25, "bindings-"),
+            ("cli", len(RELEASE_TARGETS), "tsp-cli-"),
+            ("napi", len(RELEASE_TARGETS), "bindings-"),
             ("vsix", 9, "vsix-"),
         ):
             value = manifest.get(kind)
@@ -373,13 +359,13 @@ class Verifier:
         if not manifest:
             return
 
-        expected_cli = {f"tsp-cli-{target}" for target in CLI_TARGETS}
-        expected_napi = {f"bindings-{target}" for target in NAPI_TARGETS}
+        expected_cli = {f"tsp-cli-{target}" for target in RELEASE_TARGETS}
+        expected_napi = {f"bindings-{target}" for target in RELEASE_TARGETS}
         expected_vsix = {f"vsix-{target}" for target in VSIX_PLATFORMS}
-        self.require(len(CLI_TARGETS) == 19, "cli target table must contain 19 targets")
+        self.require(len(RELEASE_TARGETS) == 25, "release target table must contain 25 targets")
         self.require(
-            len(set(CLI_TARGETS)) == len(CLI_TARGETS),
-            "cli target table must not contain duplicates",
+            len(set(RELEASE_TARGETS)) == len(RELEASE_TARGETS),
+            "release target table must not contain duplicates",
         )
         native_smoke = set(CLI_NATIVE_SMOKE_TARGETS)
         cross_only = set(CLI_CROSS_ONLY_TARGETS)
@@ -388,33 +374,24 @@ class Verifier:
             "cli native smoke table must contain 9 targets",
         )
         self.require(
-            len(cross_only) == 10,
-            "cli cross-only smoke table must contain 10 targets",
+            len(cross_only) == 16,
+            "cli cross-only smoke table must contain 16 targets",
         )
         self.require(
             not native_smoke & cross_only,
             "cli smoke tables must not overlap",
         )
         self.require(
-            native_smoke | cross_only == set(CLI_TARGETS),
+            native_smoke | cross_only == set(RELEASE_TARGETS),
             "cli smoke tables must cover every CLI target",
         )
         self.require(
-            "universal-apple-darwin" in CLI_TARGETS,
-            "cli target table must include universal-apple-darwin",
-        )
-        self.require(len(NAPI_TARGETS) == 25, "napi target table must contain 25 targets")
-        self.require(
-            len(set(NAPI_TARGETS)) == len(NAPI_TARGETS),
-            "napi target table must not contain duplicates",
+            "universal-apple-darwin" in RELEASE_TARGETS,
+            "release target table must include universal-apple-darwin",
         )
         self.require(
-            "universal-apple-darwin" in NAPI_TARGETS,
-            "napi target table must include universal-apple-darwin",
-        )
-        self.require(
-            {"wasm32-wasip1-threads", "wasm32-wasip1"} <= set(NAPI_TARGETS),
-            "napi target table must include both WASI targets",
+            {"wasm32-wasip1-threads", "wasm32-wasip1"} <= set(RELEASE_TARGETS),
+            "release target table must include both WASI targets",
         )
         self.require(len(VSIX_PLATFORMS) == 9, "vsix target table must contain 9 platforms")
 
@@ -433,14 +410,8 @@ class Verifier:
                     f"{kind}: unexpected artifact names: {', '.join(unexpected)}"
                 )
 
-        for target in CLI_TARGETS:
-            self.require(target in TARGETS, f"cli: no target metadata for {target}")
-        for target in NAPI_TARGETS:
-            if target not in TARGETS and target not in {
-                "wasm32-wasip1-threads",
-                "wasm32-wasip1",
-            }:
-                self.error(f"napi: no target metadata for {target}")
+        for target in RELEASE_TARGETS:
+            self.require(target in TARGETS, f"no target metadata for {target}")
 
     def verify_downloaded(self, root: Path) -> None:
         manifest = self.load_manifest()
@@ -513,21 +484,14 @@ class Verifier:
             return
         self.verify_manifest()
 
-        expected: set[str] = set()
-        for artifact in manifest.get("cli", []):
-            target = artifact.removeprefix("tsp-cli-")
-            expected.add(f"{artifact}{cli_archive_suffix(target)}")
-        expected.update(f"{artifact}.tar.gz" for artifact in manifest.get("napi", []))
-        expected.update(
-            f"tsp-vscode-{artifact.removeprefix('vsix-')}.vsix"
-            for artifact in manifest.get("vsix", [])
-        )
+        expected = staged_release_assets(manifest)
+        expected_files = set(expected)
         if require_checksum:
-            expected.add("SHA256SUMS")
+            expected_files.add("SHA256SUMS")
 
         actual = {entry.name for entry in root.iterdir() if entry.is_file()}
-        missing = sorted(expected - actual)
-        unexpected = sorted(actual - expected)
+        missing = sorted(expected_files - actual)
+        unexpected = sorted(actual - expected_files)
         if missing:
             self.error(f"staged release: missing files: {', '.join(missing)}")
         if unexpected:
@@ -556,6 +520,92 @@ class Verifier:
             if path.is_file():
                 self.verify_vsix(path, target)
 
+        if require_checksum:
+            self.verify_checksum_manifest(root, expected)
+
+    def verify_checksum_manifest(
+        self, root: Path, expected_assets: set[str]
+    ) -> None:
+        path = root / "SHA256SUMS"
+        label = "staged release/SHA256SUMS"
+        if not self.verify_nonempty(path, label):
+            return
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeError) as error:
+            self.error(f"{label}: cannot read: {error}")
+            return
+
+        entries: dict[str, str] = {}
+        for line_number, line in enumerate(lines, 1):
+            if not line:
+                self.error(f"{label}:{line_number}: empty checksum line")
+                continue
+            match = re.fullmatch(r"([0-9a-fA-F]{64}) [ *](.+)", line)
+            if match is None:
+                self.error(f"{label}:{line_number}: malformed checksum line")
+                continue
+            digest, filename = match.groups()
+            if (
+                filename in {".", ".."}
+                or "/" in filename
+                or "\\" in filename
+                or Path(filename).name != filename
+            ):
+                self.error(
+                    f"{label}:{line_number}: unsafe checksum filename "
+                    f"{filename!r}"
+                )
+                continue
+            if filename in entries:
+                self.error(f"{label}:{line_number}: duplicate checksum for {filename}")
+                continue
+            entries[filename] = digest.lower()
+
+        missing = sorted(expected_assets - entries.keys())
+        unknown = sorted(entries.keys() - expected_assets)
+        if missing:
+            self.error(
+                f"{label}: missing checksums for release files: {', '.join(missing)}"
+            )
+        if unknown:
+            self.error(
+                f"{label}: checksums for unknown release files: {', '.join(unknown)}"
+            )
+
+        actual_assets = {
+            entry.name
+            for entry in root.iterdir()
+            if entry.is_file() and entry.name != "SHA256SUMS"
+        }
+        missing_assets = sorted(expected_assets - actual_assets)
+        unknown_assets = sorted(actual_assets - expected_assets)
+        if missing_assets:
+            self.error(
+                "staged release: missing files for checksum manifest: "
+                f"{', '.join(missing_assets)}"
+            )
+        if unknown_assets:
+            self.error(
+                "staged release: unknown files outside checksum manifest: "
+                f"{', '.join(unknown_assets)}"
+            )
+
+        for filename, expected_digest in sorted(entries.items()):
+            if filename not in expected_assets:
+                continue
+            asset = root / filename
+            if not asset.is_file():
+                self.error(f"{label}: checksummed release file is missing: {filename}")
+                continue
+            try:
+                actual_digest = hashlib.sha256(asset.read_bytes()).hexdigest()
+            except OSError as error:
+                self.error(f"{label}: cannot hash {filename}: {error}")
+                continue
+            if actual_digest != expected_digest:
+                self.error(f"{label}: checksum mismatch for {filename}")
+
     def verify_cli_zip(self, path: Path, target: str, label: str) -> None:
         try:
             with zipfile.ZipFile(path) as archive:
@@ -575,37 +625,43 @@ class Verifier:
                         f"{label}/tsp.exe",
                         check_glibc=True,
                         cli=True,
+                        expected_name="tsp.exe",
                     )
         except (OSError, zipfile.BadZipFile) as error:
             self.error(f"{label}: cannot read ZIP: {error}")
 
     def verify_cli_tar(self, path: Path, target: str, label: str) -> None:
+        filename = "tsp" if target == "universal-apple-darwin" else cli_filename(target)
         try:
             with tarfile.open(path, "r:gz") as archive:
                 members = archive.getmembers()
-                if [member.name for member in members] != ["tsp"]:
+                if [member.name for member in members] != [filename]:
                     self.error(
                         f"{label}: unexpected tar contents: "
                         f"{[member.name for member in members]}"
                     )
                     return
                 member = members[0]
-                if not member.isfile() or (member.mode & 0o111) == 0:
-                    self.error(f"{label}: tsp is not an executable regular file")
+                if not member.isfile():
+                    self.error(f"{label}: {filename} is not a regular file")
+                    return
+                if filename != "tsp.wasm" and (member.mode & 0o111) == 0:
+                    self.error(f"{label}: {filename} is not executable")
                     return
                 extracted = archive.extractfile(member)
                 if extracted is None:
-                    self.error(f"{label}: cannot extract tsp")
+                    self.error(f"{label}: cannot extract {filename}")
                     return
                 with tempfile.TemporaryDirectory() as temporary:
-                    binary = Path(temporary) / "tsp"
+                    binary = Path(temporary) / filename
                     binary.write_bytes(extracted.read())
                     self.verify_binary(
                         binary,
                         target,
-                        f"{label}/tsp",
+                        f"{label}/{filename}",
                         check_glibc=True,
                         cli=True,
+                        expected_name=filename,
                     )
         except (OSError, tarfile.TarError) as error:
             self.error(f"{label}: cannot read tar.gz: {error}")
@@ -822,17 +878,21 @@ class Verifier:
         *,
         check_glibc: bool,
         cli: bool = False,
+        expected_name: str | None = None,
     ) -> None:
         spec = TARGETS.get(target)
         if spec is None:
             self.error(f"{label}: unknown target {target}")
             return
-        if cli:
+        if expected_name is None and cli:
             expected_name = cli_filename(target)
-            if path.name != expected_name:
-                self.error(
-                    f"{label}: expected CLI filename {expected_name}, got {path.name}"
-                )
+        if expected_name is not None and path.name != expected_name:
+            self.error(
+                f"{label}: expected CLI filename {expected_name}, got {path.name}"
+            )
+        if spec.format == "wasm":
+            self.verify_wasm(path, label)
+            return
         if not self.verify_nonempty(path, label):
             return
         try:
@@ -1192,11 +1252,26 @@ def cli_filename(target: str) -> str:
         return "tsp-universal-apple-darwin"
     if "windows" in target:
         return "tsp.exe"
+    if target.startswith("wasm32-wasi"):
+        return "tsp.wasm"
     return "tsp"
 
 
 def cli_archive_suffix(target: str) -> str:
     return ".zip" if "windows" in target else ".tar.gz"
+
+
+def staged_release_assets(manifest: dict[str, list[str]]) -> set[str]:
+    expected: set[str] = set()
+    for artifact in manifest.get("cli", []):
+        target = artifact.removeprefix("tsp-cli-")
+        expected.add(f"{artifact}{cli_archive_suffix(target)}")
+    expected.update(f"{artifact}.tar.gz" for artifact in manifest.get("napi", []))
+    expected.update(
+        f"tsp-vscode-{artifact.removeprefix('vsix-')}.vsix"
+        for artifact in manifest.get("vsix", [])
+    )
+    return expected
 
 
 def parse_args() -> argparse.Namespace:
@@ -1225,6 +1300,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="require SHA256SUMS in the staged directory",
     )
+
+    checksums = subparsers.add_parser(
+        "checksums", help="validate SHA256SUMS completeness and hashes"
+    )
+    checksums.add_argument("--root", type=Path, default=Path("release"))
 
     binary = subparsers.add_parser("binary", help="validate one CLI binary")
     binary.add_argument("--artifact", required=True)
@@ -1259,6 +1339,17 @@ def main() -> int:
             verifier.error(f"staged release root is missing: {root}")
         else:
             verifier.verify_staged(root, args.require_checksum)
+    elif args.command == "checksums":
+        root = args.root.resolve()
+        if not root.is_dir():
+            verifier.error(f"staged release root is missing: {root}")
+        else:
+            manifest = verifier.load_manifest()
+            if manifest:
+                verifier.verify_manifest()
+                verifier.verify_checksum_manifest(
+                    root, staged_release_assets(manifest)
+                )
     elif args.command == "binary":
         target = args.artifact.removeprefix("tsp-cli-")
         verifier.verify_binary(

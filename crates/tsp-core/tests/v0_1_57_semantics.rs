@@ -129,6 +129,7 @@ fn normalizes_transparent_intersections_and_generic_constraints() {
     resolve_ok(
         r#"
 import type { Intersection } from "std"
+import { Transparent } from "std/ast"
 
 interface Named {
   name: String
@@ -216,6 +217,8 @@ const value: Intersection<Number, String> = 1
 
     assert_code(
         r#"
+import { Transparent } from "std/ast"
+
 interface Named {
   name: String
 }
@@ -238,6 +241,8 @@ const value: Both<Named, Aged> = new NamedOnly()
 
     assert_code(
         r#"
+import { Transparent } from "std/ast"
+
 interface Named {
   name: String
 }

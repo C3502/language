@@ -115,7 +115,9 @@ it('exposes the evaluation target to the language client', () => {
     'utf8',
   )
   assert.match(extension, /get<string>\('evaluation'\)/u)
-  assert.match(extension, /evaluation: evaluation \|\| undefined/u)
+  assert.match(extension, /findCompilationTarget\(workspaceFolders\)/u)
+  assert.match(extension, /mergeCompilationTargets\(/u)
+  assert.match(extension, /initializationOptions: readCompilationTarget\(\)/u)
 })
 
 it('CI VSIX matrix matches native packages and target binaries', () => {
@@ -178,7 +180,7 @@ it('release artifact manifest matches CI platform matrices', () => {
     .map(entry => `vsix-${entry.target}`)
     .sort()
 
-  assertArtifactSet(releaseArtifacts.cli, expectedCli, 'CLI', 19)
+  assertArtifactSet(releaseArtifacts.cli, expectedCli, 'CLI', 25)
   assertArtifactSet(releaseArtifacts.napi, expectedNapi, 'NAPI', 25)
   assertArtifactSet(releaseArtifacts.vsix, expectedVsix, 'VSIX', 9)
   assert.deepEqual(releaseArtifacts.support, ['tsp-native-loader'])
@@ -215,7 +217,7 @@ it('native platform manifests share the WASI-compatible Node floor', () => {
   })
 
   for (const directory of platformDirectories) {
-    if (!directory.isDirectory()) {
+    if (!directory.isDirectory() || directory.name.startsWith('.')) {
       continue
     }
     const platformPackageJson = readJson(

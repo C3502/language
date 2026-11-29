@@ -143,6 +143,9 @@ export default async function load(): Promise<void> {
 fn parses_annotated_conditional_imports() {
     let source_file = parse_ok(
         r#"
+import { Architecture, Evaluation, Platform } from "std/ast"
+import { ArchitectureTarget, EvaluationTarget, PlatformTarget } from "std"
+
 @Platform(PlatformTarget.Windows)
 import { openFile } from "./native/windows"
 
@@ -154,12 +157,12 @@ function calculate(): Number {
 "#,
     );
 
-    let StatementKind::Import(import) = &source_file.statements[0].kind else {
+    let StatementKind::Import(import) = &source_file.statements[2].kind else {
         panic!("expected an import");
     };
     assert_eq!(import.annotations.len(), 1);
 
-    let StatementKind::Function(function) = &source_file.statements[1].kind else {
+    let StatementKind::Function(function) = &source_file.statements[3].kind else {
         panic!("expected a function");
     };
     assert_eq!(function.annotations.len(), 2);

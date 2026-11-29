@@ -1,16 +1,23 @@
 import type { LanguageClientOptions, ServerOptions } from 'vscode-languageclient/node'
+import type { ResolvedCompilationTarget } from './config'
 import fs from 'node:fs'
 import * as path from 'node:path'
 import process from 'node:process'
 import * as vscode from 'vscode'
+import { Trace } from 'vscode-jsonrpc/node'
 import {
   LanguageClient,
 
   TransportKind,
 } from 'vscode-languageclient/node'
+import {
+  findCompilationTarget,
+  mergeCompilationTargets,
+} from './config'
 
 let activeClient: LanguageClient | undefined
 let outputChannel: vscode.LogOutputChannel | undefined
+let traceOutputChannel: vscode.LogOutputChannel | undefined
 let statusBarItem: vscode.StatusBarItem | undefined
 let restarting = false
 let languageServerState: LanguageServerState = 'stopped'
@@ -39,6 +46,10 @@ export async function activate(
   outputChannel = vscode.window.createOutputChannel('TSP Language Server', {
     log: true,
   })
+  traceOutputChannel = vscode.window.createOutputChannel(
+    'TSP Language Server Trace',
+    { log: true },
+  )
   statusBarItem = vscode.window.createStatusBarItem(
     vscode.StatusBarAlignment.Right,
     90,
@@ -48,6 +59,7 @@ export async function activate(
 
   context.subscriptions.push(
     outputChannel,
+    traceOutputChannel,
     statusBarItem,
     ...watchProjectFiles(),
     vscode.commands.registerCommand('tsp.restartServer', () =>
@@ -57,6 +69,9 @@ export async function activate(
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (event.affectsConfiguration('tsp.server')) {
         void restartServer(context)
+      }
+      if (event.affectsConfiguration('tsp.trace.server')) {
+        void updateTraceLevel(activeClient)
       }
     }),
     vscode.workspace.onDidChangeWorkspaceFolders(() => {
@@ -106,6 +121,9 @@ function notifyWatchedFile(
   ).catch((error: unknown) => {
     log(`Failed to forward watched file ${uri.fsPath}: ${formatError(error)}`)
   })
+  if (isTspConfig(uri)) {
+    void refreshConfiguration(client)
+  }
 }
 
 export async function deactivate(): Promise<void> {
@@ -153,6 +171,7 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
     ],
     initializationOptions: readCompilationTarget(),
     outputChannel,
+    traceOutputChannel,
     synchronize: {
       configurationSection: 'tsp',
     },
@@ -168,6 +187,7 @@ async function startServer(context: vscode.ExtensionContext): Promise<void> {
   try {
     await client.start()
     languageServerState = 'running'
+    await updateTraceLevel(client)
     setStatus('$(check) TSP', 'TSP language server is running')
     log('TSP language server started')
   }
@@ -230,20 +250,61 @@ interface ResolvedServer {
   cwd: string
 }
 
-function readCompilationTarget(): {
-  platform?: string
-  architecture?: string
-  evaluation?: string
-} {
+function readCompilationTarget(): ResolvedCompilationTarget {
   const configuration = vscode.workspace.getConfiguration('tsp')
-  const platform = (configuration.get<string>('platform') ?? '').trim()
-  const architecture = (configuration.get<string>('architecture') ?? '').trim()
-  const evaluation = (configuration.get<string>('evaluation') ?? '').trim()
-  return {
-    platform: platform || undefined,
-    architecture: architecture || undefined,
-    evaluation: evaluation || undefined,
+  const configured = {
+    platform: (configuration.get<string>('platform') ?? '').trim() || undefined,
+    architecture:
+      (configuration.get<string>('architecture') ?? '').trim() || undefined,
+    evaluation:
+      (configuration.get<string>('evaluation') ?? '').trim() || undefined,
   }
+  const workspaceFolders = (vscode.workspace.workspaceFolders ?? [])
+    .map(folder => folder.uri.fsPath)
+  return mergeCompilationTargets(
+    configured,
+    findCompilationTarget(workspaceFolders),
+  )
+}
+
+async function refreshConfiguration(client: LanguageClient): Promise<void> {
+  try {
+    await client.sendNotification('workspace/didChangeConfiguration', {
+      settings: {
+        tsp: readCompilationTarget(),
+      },
+    })
+  }
+  catch (error) {
+    log(`Failed to refresh TSP configuration: ${formatError(error)}`)
+  }
+}
+
+async function updateTraceLevel(
+  client: LanguageClient | undefined,
+): Promise<void> {
+  if (!client) {
+    return
+  }
+  const configured = vscode.workspace
+    .getConfiguration('tsp')
+    .get<string>('trace.server', 'off')
+  const trace = configured === 'verbose'
+    ? Trace.Verbose
+    : configured === 'messages'
+      ? Trace.Messages
+      : Trace.Off
+  try {
+    await client.setTrace(trace)
+  }
+  catch (error) {
+    log(`Failed to update TSP trace level: ${formatError(error)}`)
+  }
+}
+
+function isTspConfig(uri: vscode.Uri): boolean {
+  const name = path.basename(uri.fsPath)
+  return name === 'tspconfig.json' || name === 'tspconfig.jsonc'
 }
 
 function resolveServer(

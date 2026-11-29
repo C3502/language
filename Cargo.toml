@@ -10,4 +10,11 @@ resolver = "2"
 [workspace.package]
 version = "0.1.57"
 edition = "2021"
+rust-version = "1.95"
 publish = false
+
+[workspace.lints.rust]
+unexpected_cfgs = { level = "deny", check-cfg = [
+  'cfg(napi)',
+  'cfg(target_os, values("wasi"))',
+] }
