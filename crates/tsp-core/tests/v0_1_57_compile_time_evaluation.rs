@@ -245,6 +245,230 @@ class Subject {}
 }
 
 #[test]
+fn executes_match_block_yield_in_compile_time_functions() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function classify(value: Number): Number {{
+  return match (value) {{
+    _ => {{
+      yield value + 1
+    }}
+  }}
+}}
+"#
+        ),
+        r#"
+import { classify } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(classify(2))
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn delivers_nested_match_yield_to_the_nearest_match() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function nested(value: Number): Number {{
+  const selected = match (value) {{
+    _ => {{
+      const inner = match (value + 1) {{
+        _ => {{
+          yield 40
+        }}
+      }}
+      yield inner + 1
+    }}
+  }}
+  if (selected != 41) {{
+    return 1 / 0
+  }}
+  return selected
+}}
+"#
+        ),
+        r#"
+import { nested } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(nested(1))
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn propagates_match_yield_through_loops_and_conditionals() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function looped(): Number {{
+  const selected = match (0) {{
+    _ => {{
+      for (let index = 0; index < 2; index = index + 1) {{
+        if (index == 1) {{
+          yield 41
+        }}
+      }}
+      yield 0
+    }}
+  }}
+  if (selected != 41) {{
+    return 1 / 0
+  }}
+  return selected
+}}
+"#
+        ),
+        r#"
+import { looped } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(looped())
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn keeps_runtime_match_yield_rules_unchanged() {
+    let sources = project(
+        "export const lib = 1",
+        r#"
+export function select(value: Number): Number {
+  return match (value) {
+    _ => {
+      yield 1
+    }
+  }
+}
+"#,
+    );
+    assert_clean(&sources);
+
+    let sources = project(
+        "export const lib = 1",
+        r#"
+export function invalidYield(): Number {
+  yield 1
+  return 1
+}
+"#,
+    );
+    let found = diagnostics(&sources);
+    assert!(
+        found.iter().any(|(_, message)| {
+            message.contains("`yield` is only allowed in a generator function or match branch")
+        }),
+        "{found:#?}"
+    );
+
+    let sources = project(
+        "export const lib = 1",
+        r#"
+export function invalidDelegate(): Number {
+  return match (1) {
+    _ => {
+      yield* [1]
+    }
+  }
+}
+"#,
+    );
+    let found = diagnostics(&sources);
+    assert!(
+        found
+            .iter()
+            .any(|(_, message)| message.contains("`yield*` is not allowed in a match branch")),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn rejects_invalid_compile_time_match_yield() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function invalidYield(): Number {{
+  yield 1
+  return 1
+}}
+"#
+        ),
+        r#"
+import { invalidYield } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(invalidYield())
+class Subject {}
+"#,
+    );
+    assert_diagnostic(
+        &sources,
+        "compile-time-evaluation",
+        "compile-time yield must belong to a match branch",
+    );
+
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function invalidDelegate(): Number {{
+  return match (1) {{
+    _ => {{
+      yield* [1]
+    }}
+  }}
+}}
+"#
+        ),
+        r#"
+import { invalidDelegate } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(invalidDelegate())
+class Subject {}
+"#,
+    );
+    assert_diagnostic(
+        &sources,
+        "compile-time-evaluation",
+        "compile-time match cannot delegate yield",
+    );
+}
+
+#[test]
 fn executes_other_compile_time_functions_and_constant_enums() {
     let sources = project(
         &format!(

@@ -36,6 +36,7 @@ enum CalleeKind {
 enum Completion {
     Normal,
     Return(ConstantValue),
+    MatchYield { value: ConstantValue, span: Span },
     Break,
     Continue,
 }
@@ -562,6 +563,12 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             Completion::Normal | Completion::Break | Completion::Continue => {
                 ConstantValue::Undefined
             }
+            Completion::MatchYield { span, .. } => {
+                return Err(EvalError::new(
+                    span,
+                    "compile-time yield must belong to a match branch",
+                ));
+            }
         };
         self.charge_result(&value)?;
         self.cache.push((cache_key, value.clone()));
@@ -697,6 +704,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 Ok(Completion::Normal)
             }
             StatementKind::Expression(expression) => {
+                if let ExpressionKind::Yield(yield_expression) =
+                    &strip_parenthesized(&expression.expression).kind
+                {
+                    return Ok(Completion::MatchYield {
+                        value: self.evaluate_match_yield(yield_expression)?,
+                        span: yield_expression.span,
+                    });
+                }
                 self.evaluate_expression(&expression.expression)?;
                 Ok(Completion::Normal)
             }
@@ -1048,7 +1063,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 object, property, ..
             } => self.evaluate_member(object, property, expression.span),
             ExpressionKind::Await(_)
-            | ExpressionKind::Yield(_)
             | ExpressionKind::Import(_)
             | ExpressionKind::New { .. }
             | ExpressionKind::This
@@ -1061,6 +1075,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             | ExpressionKind::InstanceOf { .. } => Err(EvalError::new(
                 expression.span,
                 "compile-time functions cannot use this expression",
+            )),
+            ExpressionKind::Yield(yield_expression) => Err(EvalError::new(
+                yield_expression.span,
+                "compile-time yield must be a match branch statement or result expression",
             )),
         }
     }
@@ -1203,11 +1221,20 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             }
             self.frames.push(Frame { values: bindings });
             let result = match &arm.body {
-                MatchArmBody::Expression(expression) => self.evaluate_expression(expression),
+                MatchArmBody::Expression(expression) => {
+                    if let ExpressionKind::Yield(yield_expression) =
+                        &strip_parenthesized(expression).kind
+                    {
+                        self.evaluate_match_yield(yield_expression)
+                    } else {
+                        self.evaluate_expression(expression)
+                    }
+                }
                 MatchArmBody::Block(block) => match self.execute_block(block)? {
                     Completion::Return(value) => Ok(value),
+                    Completion::MatchYield { value, .. } => Ok(value),
                     Completion::Normal => Ok(ConstantValue::Undefined),
-                    _ => Err(EvalError::new(
+                    Completion::Break | Completion::Continue => Err(EvalError::new(
                         arm.span,
                         "unsupported compile-time match control flow",
                     )),
@@ -1220,6 +1247,24 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             expression.span,
             "compile-time match has no matching arm",
         ))
+    }
+
+    fn evaluate_match_yield(
+        &mut self,
+        expression: &YieldExpression,
+    ) -> Result<ConstantValue, EvalError> {
+        if expression.delegate {
+            return Err(EvalError::new(
+                expression.span,
+                "compile-time match cannot delegate yield",
+            ));
+        }
+        let value = match &expression.argument {
+            Some(argument) => self.evaluate_expression(argument)?,
+            None => ConstantValue::Undefined,
+        };
+        self.charge_value(&value, expression.span)?;
+        Ok(value)
     }
 
     fn match_pattern(
