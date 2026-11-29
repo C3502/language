@@ -764,7 +764,6 @@ struct Scope {
     unresolved_value_types: HashMap<String, UnresolvedTypeReference>,
     type_aliases: HashMap<String, TypeAliasDeclaration>,
     generic_type_parameters: HashMap<String, Vec<TypeParameter>>,
-    generic_function_parameters: HashMap<String, Vec<TypeParameter>>,
     type_parameters: HashSet<String>,
     function_overloads: HashMap<String, Vec<FunctionSignature>>,
     function_contracts: HashMap<String, Vec<CallableContract>>,
@@ -955,7 +954,6 @@ impl Resolver {
             unresolved_value_types: HashMap::new(),
             type_aliases: HashMap::new(),
             generic_type_parameters: HashMap::new(),
-            generic_function_parameters: HashMap::new(),
             type_parameters: HashSet::new(),
             function_overloads: HashMap::new(),
             function_contracts: HashMap::new(),
@@ -3140,24 +3138,6 @@ impl Resolver {
             .iter()
             .rev()
             .find_map(|scope| scope.generic_type_parameters.get(name).cloned())
-    }
-
-    fn record_generic_function_parameters(&mut self, name: &str, parameters: &[TypeParameter]) {
-        if parameters.is_empty() {
-            return;
-        }
-        let scope = self.scopes.last_mut().expect("scope exists");
-        scope
-            .generic_function_parameters
-            .entry(name.to_owned())
-            .or_insert_with(|| parameters.to_vec());
-    }
-
-    fn lookup_generic_function_parameters(&self, name: &str) -> Option<Vec<TypeParameter>> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.generic_function_parameters.get(name).cloned())
     }
 
     fn record_qualified_type(
@@ -7791,6 +7771,25 @@ impl Resolver {
             .cloned()
     }
 
+    fn constructor_owner_for_static_type(&self, type_id: usize) -> Option<String> {
+        let StaticType::Function { signatures } = self.types.get(type_id)? else {
+            return None;
+        };
+        let owners = signatures
+            .iter()
+            .filter(|signature| signature.is_construct)
+            .filter_map(|signature| signature.constructor_owner.as_deref())
+            .collect::<HashSet<_>>();
+        if owners.len() != 1 {
+            return None;
+        }
+        owners.into_iter().next().map(str::to_owned)
+    }
+
+    fn binding_constructor_owner(&self, binding: Binding) -> Option<String> {
+        self.constructor_owner_for_static_type(binding.type_id?)
+    }
+
     fn function_value_static_type(&mut self, name: &str) -> Option<usize> {
         let contracts = self.lookup_function_contracts(name)?;
         if contracts.is_empty() {
@@ -10906,19 +10905,36 @@ impl Resolver {
         trailing_closure: bool,
     ) -> Option<usize> {
         let Some(identifier) = direct_identifier(callee) else {
-            return self.constructor_value_call_type(callee, arguments, trailing_closure);
+            return self.constructor_value_call_type(
+                callee,
+                type_arguments,
+                arguments,
+                trailing_closure,
+            );
         };
         let Some(class_name) = self.value_class_name(&identifier.name) else {
-            return self.constructor_value_call_type(callee, arguments, trailing_closure);
+            return self.constructor_value_call_type(
+                callee,
+                type_arguments,
+                arguments,
+                trailing_closure,
+            );
         };
-        if !self.classes.contains_key(&class_name) {
-            return Some(self.intern_type(StaticType::Class(class_name)));
+        self.class_constructor_result_type(&class_name, type_arguments, arguments, trailing_closure)
+    }
+
+    fn class_constructor_result_type(
+        &mut self,
+        class_name: &str,
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        trailing_closure: bool,
+    ) -> Option<usize> {
+        if !self.classes.contains_key(class_name) {
+            return Some(self.intern_type(StaticType::Class(class_name.to_owned())));
         }
 
-        let canonical = self
-            .lookup_type_binding(&identifier.name)
-            .and_then(|binding| binding.canonical);
-        if canonical.as_deref() == Some("Promise") {
+        if class_name == "Promise" {
             let value = type_arguments
                 .first()
                 .and_then(|argument| self.static_type_for_annotation(argument))
@@ -10932,22 +10948,13 @@ impl Resolver {
 
         let (parameters, constructors) = self
             .classes
-            .get(&class_name)
+            .get(class_name)
             .map(|info| (info.type_parameters.clone(), info.constructors.clone()))
             .unwrap_or_default();
         if parameters.is_empty() {
-            return Some(self.intern_type(StaticType::Class(class_name)));
+            return Some(self.intern_type(StaticType::Class(class_name.to_owned())));
         }
 
-        let class_generic_names = parameters
-            .iter()
-            .map(|parameter| parameter.name.name.clone())
-            .collect::<HashSet<_>>();
-        let explicit_names = parameters
-            .iter()
-            .zip(type_arguments)
-            .map(|(parameter, _)| parameter.name.name.clone())
-            .collect::<HashSet<_>>();
         let expanded_arguments = self.expanded_argument_types(arguments);
         let argument_count = expanded_arguments
             .as_ref()
@@ -10958,69 +10965,29 @@ impl Resolver {
             if !Self::callable_accepts_argument_count(constructor, argument_count) {
                 continue;
             }
-            let mut generic_names = class_generic_names.clone();
-            generic_names.extend(
-                constructor
-                    .type_parameters
+            let mut inference_parameters = parameters.clone();
+            for parameter in &constructor.type_parameters {
+                if inference_parameters
                     .iter()
-                    .map(|parameter| parameter.name.name.clone()),
-            );
-            let inference_names = generic_names
-                .difference(&explicit_names)
-                .cloned()
-                .collect::<HashSet<_>>();
-            let mut substitutions = HashMap::new();
-            for (parameter, argument) in parameters.iter().zip(type_arguments) {
-                let Some(type_id) = self.static_type_for_annotation(argument) else {
+                    .any(|candidate| candidate.name.name == parameter.name.name)
+                {
                     continue;
-                };
-                substitutions.insert(parameter.name.name.clone(), type_id);
+                }
+                inference_parameters.push(parameter.clone());
             }
-            if self
-                .infer_callable_arguments(
-                    &constructor.parameters,
-                    arguments,
-                    expanded_arguments.as_deref(),
-                    &inference_names,
-                    &mut substitutions,
-                )
-                .is_err()
-            {
+            let mut inference_contract = constructor.clone();
+            inference_contract.type_parameters = inference_parameters.clone();
+            let Ok(substitutions) = self.call_substitutions(
+                &inference_contract,
+                type_arguments,
+                arguments,
+                &HashMap::new(),
+            ) else {
                 continue;
-            }
-            for parameter in &parameters {
-                if substitutions.contains_key(&parameter.name.name) {
-                    continue;
-                }
-                let Some(default) = &parameter.default else {
-                    continue;
-                };
-                if let Some(type_id) = self.static_type_for_annotation_inner(
-                    default,
-                    &substitutions,
-                    &mut HashSet::new(),
-                ) {
-                    substitutions.insert(parameter.name.name.clone(), type_id);
-                }
-            }
-            let constraints_hold = parameters.iter().all(|parameter| {
-                let Some(argument) = substitutions.get(&parameter.name.name).copied() else {
-                    return true;
-                };
-                let Some(constraint) = &parameter.constraint else {
-                    return true;
-                };
-                self.static_type_for_annotation_inner(
-                    constraint,
-                    &substitutions,
-                    &mut HashSet::new(),
-                )
-                .is_none_or(|constraint| self.static_types_compatible(constraint, argument))
-            });
-            if parameters
+            };
+            if inference_parameters
                 .iter()
                 .all(|parameter| substitutions.contains_key(&parameter.name.name))
-                && constraints_hold
             {
                 candidates.push(substitutions);
             }
@@ -11048,7 +11015,7 @@ impl Resolver {
             .map(|parameter| substitutions.get(&parameter.name.name).copied())
             .collect::<Option<Vec<_>>>()?;
         Some(self.intern_type(StaticType::GenericClass {
-            name: class_name,
+            name: class_name.to_owned(),
             arguments,
         }))
     }
@@ -11056,10 +11023,21 @@ impl Resolver {
     fn constructor_value_call_type(
         &mut self,
         callee: &Expression,
+        type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: bool,
     ) -> Option<usize> {
         let type_id = self.static_type_for_expression(callee)?;
+        if let Some(owner) = self.constructor_owner_for_static_type(type_id) {
+            if self.classes.contains_key(&owner) {
+                return self.class_constructor_result_type(
+                    &owner,
+                    type_arguments,
+                    arguments,
+                    trailing_closure,
+                );
+            }
+        }
         let signatures = match self.types.get(type_id).cloned() {
             Some(StaticType::Function { signatures }) => signatures,
             Some(StaticType::Interface(_) | StaticType::GenericInterface { .. }) => {
@@ -12080,6 +12058,14 @@ impl Resolver {
                         return Some(return_type);
                     }
                 }
+            }
+            if let Some(result) = self.constructor_value_call_type(
+                callee,
+                type_arguments,
+                arguments,
+                trailing_closure.is_some(),
+            ) {
+                return Some(result);
             }
             return self.static_function_call_return(
                 callee,
@@ -13584,8 +13570,6 @@ impl Resolver {
         {
             return;
         }
-        self.record_generic_function_parameters(&function.name.name, &function.type_parameters);
-
         let signature = function_signature(&function.parameters);
         let name = function.name.name.clone();
         let duplicate = {
@@ -14384,6 +14368,8 @@ impl Resolver {
             }
             if binding.kind == BindingKind::Class {
                 self.check_constructor_access(&identifier.name, false, identifier.span);
+            } else if let Some(owner) = self.binding_constructor_owner(binding) {
+                self.check_constructor_access(&owner, false, identifier.span);
             }
             return true;
         }
@@ -14437,28 +14423,11 @@ impl Resolver {
         ));
     }
 
-    fn lookup_function_signatures(&self, name: &str) -> Option<Vec<FunctionSignature>> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.function_overloads.get(name).cloned())
-    }
-
     fn lookup_function_contracts(&self, name: &str) -> Option<Vec<CallableContract>> {
         self.scopes
             .iter()
             .rev()
             .find_map(|scope| scope.function_contracts.get(name).cloned())
-    }
-
-    fn has_non_generic_function_contract(&self, name: &str) -> bool {
-        self.scopes.iter().rev().any(|scope| {
-            scope.function_contracts.get(name).is_some_and(|contracts| {
-                contracts
-                    .iter()
-                    .any(|contract| contract.type_parameters.is_empty())
-            })
-        })
     }
 
     fn callable_contracts_for_callee(
@@ -14683,12 +14652,204 @@ impl Resolver {
             return;
         };
         let parameters = match binding.kind {
-            BindingKind::Class => self.lookup_generic_type_parameters(&identifier.name),
-            BindingKind::Function => self.lookup_generic_function_parameters(&identifier.name),
-            _ => None,
+            BindingKind::Class => self
+                .classes
+                .get(&identifier.name)
+                .map(|info| info.type_parameters.clone()),
+            BindingKind::Function => return,
+            _ => self.binding_constructor_owner(binding).and_then(|owner| {
+                self.classes
+                    .get(&owner)
+                    .map(|info| info.type_parameters.clone())
+            }),
         };
-        if let Some(parameters) = parameters {
+        if let Some(parameters) = parameters.filter(|parameters| !parameters.is_empty()) {
             self.check_type_argument_constraints(&identifier.name, &parameters, type_arguments);
+        }
+    }
+
+    fn check_function_call_contracts(
+        &mut self,
+        label: &str,
+        span: Span,
+        contracts: &[CallableContract],
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+        trailing_closure: Option<&ArrowFunctionExpression>,
+    ) {
+        if contracts.is_empty() {
+            return;
+        }
+        if self.has_non_exact_spread(arguments) {
+            self.check_callable_sequence_spread_against_rest(
+                label,
+                contracts,
+                type_arguments,
+                arguments,
+                &HashMap::new(),
+            );
+            let mut accepted = false;
+            let mut first_inference_failure = None;
+            for contract in contracts {
+                match self.call_substitutions(contract, type_arguments, arguments, &HashMap::new())
+                {
+                    Ok(_) => {
+                        accepted = true;
+                        break;
+                    }
+                    Err(
+                        failure @ (CallInferenceFailure::Conflict { .. }
+                        | CallInferenceFailure::Constraint { .. }
+                        | CallInferenceFailure::Unresolved { .. }),
+                    ) => {
+                        if first_inference_failure.is_none() {
+                            first_inference_failure = Some(failure);
+                        }
+                    }
+                    Err(CallInferenceFailure::Argument { .. }) => {}
+                }
+            }
+            if !accepted {
+                if let Some(failure) = first_inference_failure {
+                    self.report_call_inference_failure(span, label, failure);
+                }
+            }
+            return;
+        }
+
+        let argument_count = self
+            .expanded_argument_types(arguments)
+            .as_ref()
+            .map_or(arguments.len(), Vec::len)
+            + usize::from(trailing_closure.is_some());
+        let mut count_matched = false;
+        let mut type_arity_matched = type_arguments.is_empty();
+        let mut explicit_type_arguments_valid = type_arguments.is_empty();
+        let mut first_constraint_failure = None;
+        let mut first_inference_failure = None;
+        let mut candidates = Vec::new();
+
+        for (index, contract) in contracts.iter().enumerate() {
+            if !Self::callable_accepts_argument_count(contract, argument_count) {
+                continue;
+            }
+            count_matched = true;
+            if !type_arguments.is_empty()
+                && !type_parameter_arity(&contract.type_parameters).accepts(type_arguments.len())
+            {
+                continue;
+            }
+            type_arity_matched = true;
+            if !type_arguments.is_empty() {
+                if let Some(failure) = self.contract_type_argument_constraint_failure(
+                    contract,
+                    type_arguments,
+                    &HashMap::new(),
+                ) {
+                    if first_constraint_failure.is_none() {
+                        first_constraint_failure = Some(failure);
+                    }
+                    continue;
+                }
+            }
+            explicit_type_arguments_valid = true;
+            match self.call_substitutions(contract, type_arguments, arguments, &HashMap::new()) {
+                Ok(substitutions) => candidates.push((index, substitutions)),
+                Err(error) => {
+                    if first_inference_failure.is_none() {
+                        first_inference_failure = Some(error);
+                    }
+                }
+            }
+        }
+
+        if !count_matched {
+            let minimum = contracts
+                .iter()
+                .map(required_callable_parameter_count)
+                .min()
+                .unwrap_or(0);
+            let maximum = contracts
+                .iter()
+                .map(maximum_callable_parameter_count)
+                .reduce(|left, right| match (left, right) {
+                    (Some(left), Some(right)) => Some(left.max(right)),
+                    _ => None,
+                })
+                .flatten();
+            let expected = match maximum {
+                Some(maximum) if maximum == minimum => format!("{minimum}"),
+                Some(maximum) => format!("{minimum} to {maximum}"),
+                None => format!("at least {minimum}"),
+            };
+            self.diagnostics.push(Diagnostic::error_with_code(
+                span,
+                "argument-count",
+                format!(
+                    "call to `{label}` expects {expected} argument(s), but {argument_count} were provided"
+                ),
+            ));
+            return;
+        }
+
+        if candidates.is_empty() {
+            if !type_arity_matched {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "type-argument-count",
+                    format!(
+                        "no overload of `{label}` accepts {} explicit type argument(s)",
+                        type_arguments.len()
+                    ),
+                ));
+            } else if !explicit_type_arguments_valid {
+                if let Some((failure_span, actual, constraint, parameter)) =
+                    first_constraint_failure
+                {
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        failure_span,
+                        "type-argument-constraint",
+                        format!(
+                            "type argument `{}` does not satisfy constraint `{}` for type parameter `{parameter}` of `{label}`",
+                            self.display_static_type(actual),
+                            self.display_static_type(constraint)
+                        ),
+                    ));
+                }
+            } else if let Some(failure) = first_inference_failure {
+                self.report_call_inference_failure(span, label, failure);
+            } else {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "argument-type",
+                    format!("arguments do not match any overload of `{label}`"),
+                ));
+            }
+            return;
+        }
+
+        let best = candidates
+            .iter()
+            .filter(|(candidate_index, candidate_substitutions)| {
+                !candidates.iter().any(|(other_index, other_substitutions)| {
+                    other_index != candidate_index
+                        && self.contract_more_specific(
+                            &contracts[*other_index],
+                            other_substitutions,
+                            &contracts[*candidate_index],
+                            candidate_substitutions,
+                        )
+                })
+            })
+            .collect::<Vec<_>>();
+        if best.len() != 1 {
+            self.diagnostics.push(Diagnostic::error_with_code(
+                span,
+                "ambiguous-overload",
+                format!(
+                    "call to `{label}` is ambiguous between multiple equally specific overloads"
+                ),
+            ));
         }
     }
 
@@ -14698,7 +14859,6 @@ impl Resolver {
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
         trailing_closure: bool,
-        is_new: bool,
     ) {
         let Some(identifier) = direct_identifier(callee) else {
             return;
@@ -14707,47 +14867,24 @@ impl Resolver {
             return;
         };
 
-        let (parameters, contracts) = match (binding.kind, is_new) {
-            (BindingKind::Class, _) => {
-                let Some(info) = self.classes.get(&identifier.name) else {
-                    return;
-                };
-                (info.type_parameters.clone(), info.constructors.clone())
-            }
-            (BindingKind::Function, false) => {
-                if self.has_non_generic_function_contract(&identifier.name) {
-                    return;
-                }
-                let Some(parameters) = self.lookup_generic_function_parameters(&identifier.name)
-                else {
-                    return;
-                };
-                let Some(contracts) = self.lookup_function_contracts(&identifier.name) else {
-                    return;
-                };
-                (parameters, contracts)
-            }
-            _ => return,
+        let class_name = if binding.kind == BindingKind::Class {
+            identifier.name.clone()
+        } else {
+            let Some(owner) = self.binding_constructor_owner(binding) else {
+                return;
+            };
+            owner
         };
-
-        let mut generic_parameters = parameters.clone();
-        if binding.kind == BindingKind::Class {
-            for contract in &contracts {
-                for parameter in &contract.type_parameters {
-                    if !generic_parameters
-                        .iter()
-                        .any(|candidate| candidate.name.name == parameter.name.name)
-                    {
-                        generic_parameters.push(parameter.clone());
-                    }
-                }
-            }
-        }
-        if generic_parameters.is_empty() {
+        let Some(info) = self.classes.get(&class_name) else {
+            return;
+        };
+        let parameters = info.type_parameters.clone();
+        let contracts = info.constructors.clone();
+        if contracts.is_empty() {
             return;
         }
         if !type_arguments.is_empty()
-            && !type_parameter_arity(&generic_parameters).accepts(type_arguments.len())
+            && !type_parameter_arity(&parameters).accepts(type_arguments.len())
         {
             if self.reported_call_errors.insert((
                 callee.span.start,
@@ -14760,17 +14897,13 @@ impl Resolver {
                     format!(
                         "call to `{}` expects {} type argument(s), but {} were provided",
                         identifier.name,
-                        generic_parameters.len(),
+                        parameters.len(),
                         type_arguments.len()
                     ),
                 ));
             }
             return;
         }
-        let generic_names = generic_parameters
-            .iter()
-            .map(|parameter| parameter.name.name.clone())
-            .collect::<HashSet<_>>();
         let argument_count = self
             .expanded_argument_types(arguments)
             .as_ref()
@@ -14783,10 +14916,22 @@ impl Resolver {
                 continue;
             }
             count_matched = true;
-            let mut inference_contract = contract.clone();
-            if binding.kind == BindingKind::Class {
-                inference_contract.type_parameters = generic_parameters.clone();
+            let mut generic_parameters = parameters.clone();
+            for parameter in &contract.type_parameters {
+                if generic_parameters
+                    .iter()
+                    .any(|candidate| candidate.name.name == parameter.name.name)
+                {
+                    continue;
+                }
+                generic_parameters.push(parameter.clone());
             }
+            let generic_names = generic_parameters
+                .iter()
+                .map(|parameter| parameter.name.name.clone())
+                .collect::<HashSet<_>>();
+            let mut inference_contract = contract.clone();
+            inference_contract.type_parameters = generic_parameters;
             match self.call_substitutions(
                 &inference_contract,
                 type_arguments,
@@ -14993,8 +15138,23 @@ impl Resolver {
         if is_new && binding.kind == BindingKind::Function {
             return;
         }
+        if binding.kind == BindingKind::Function {
+            if let Some(contracts) = self.lookup_function_contracts(&identifier.name) {
+                self.check_function_call_contracts(
+                    &identifier.name,
+                    identifier.span,
+                    &contracts,
+                    type_arguments,
+                    arguments,
+                    trailing_closure,
+                );
+                return;
+            }
+        }
+        if binding.kind != BindingKind::Class && self.binding_constructor_owner(binding).is_some() {
+            return;
+        }
         let signatures = match binding.kind {
-            BindingKind::Function => self.lookup_function_signatures(&identifier.name),
             BindingKind::Class => self
                 .classes
                 .get(&identifier.name)
@@ -15006,28 +15166,16 @@ impl Resolver {
             self.check_static_function_value_call(identifier, arguments, trailing_closure);
             return;
         };
-        let type_parameter_names = match binding.kind {
-            BindingKind::Function => self
-                .lookup_generic_function_parameters(&identifier.name)
-                .map(|parameters| {
-                    parameters
-                        .into_iter()
-                        .map(|parameter| parameter.name.name)
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-            BindingKind::Class => self
-                .classes
-                .get(&identifier.name)
-                .map(|info| {
-                    info.type_parameters
-                        .iter()
-                        .map(|parameter| parameter.name.name.clone())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        };
+        let type_parameter_names = self
+            .classes
+            .get(&identifier.name)
+            .map(|info| {
+                info.type_parameters
+                    .iter()
+                    .map(|parameter| parameter.name.name.clone())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
         if self.has_non_exact_spread(arguments) {
             self.check_sequence_spread_against_rest(
                 &identifier.name,
@@ -15047,18 +15195,11 @@ impl Resolver {
         let mut unknown = false;
         let mut mismatch = None;
         let mut accepted = Vec::new();
-        let generic_function = binding.kind == BindingKind::Function
-            && self
-                .lookup_generic_function_parameters(&identifier.name)
-                .is_some();
         for (index, signature) in signatures.iter().enumerate() {
             if !signature_accepts_argument_count(signature, argument_count) {
                 continue;
             }
             count_matched = true;
-            if generic_function {
-                continue;
-            }
             match self.signature_compatibility(signature, arguments, trailing_closure) {
                 SignatureCompatibility::Accepted => accepted.push(index),
                 SignatureCompatibility::Unknown => unknown = true,
@@ -21665,7 +21806,6 @@ impl Resolver {
                     type_arguments,
                     arguments,
                     trailing_closure.is_some(),
-                    false,
                 );
                 self.check_method_call_contracts(
                     callee,
@@ -21813,7 +21953,6 @@ impl Resolver {
                     type_arguments,
                     arguments,
                     trailing_closure.is_some(),
-                    true,
                 );
                 self.check_interface_call_contracts(
                     callee,
