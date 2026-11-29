@@ -2457,8 +2457,10 @@ impl Resolver {
         module: &LinkedModule,
         origin: Option<&str>,
     ) -> Option<usize> {
-        if let Some(type_id) = self.linked_semantic_value_type(origin) {
-            return Some(type_id);
+        if !matches!(value, LinkedValue::Class { .. }) {
+            if let Some(type_id) = self.linked_semantic_value_type(origin) {
+                return Some(type_id);
+            }
         }
         match value {
             LinkedValue::Variable {
