@@ -1,4 +1,4 @@
-import buffer from 'node:buffer'
+import * as buffer from 'node:buffer'
 import child_process from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -6,6 +6,7 @@ import url from 'node:url'
 import { describe, expect, it } from 'vite-plus/test'
 
 const NodeBuffer = buffer.Buffer
+type NodeBufferType = InstanceType<typeof NodeBuffer>
 const SERVER_PATH = path.resolve(__dirname, '../dist/bin.cjs')
 const STDLIB_ROOT = path.resolve(__dirname, '../../../stdlib')
 const URI = 'file:///stdlib-definition-test.tsp'
@@ -172,10 +173,10 @@ async function runSession(
   const output: JsonRpcMessage[] = []
   let buffer = NodeBuffer.alloc(0)
   let stderr = ''
-  child.stderr.on('data', (chunk: NodeBuffer) => {
+  child.stderr.on('data', (chunk: NodeBufferType) => {
     stderr += chunk.toString()
   })
-  child.stdout.on('data', (chunk: NodeBuffer) => {
+  child.stdout.on('data', (chunk: NodeBufferType) => {
     buffer = NodeBuffer.concat([buffer, chunk])
     while (true) {
       const headerEnd = buffer.indexOf('\r\n\r\n')
@@ -212,7 +213,7 @@ async function runSession(
   return output
 }
 
-function encode(message: JsonRpcMessage): NodeBuffer {
+function encode(message: JsonRpcMessage): NodeBufferType {
   const body = JSON.stringify(message)
   return NodeBuffer.from(`Content-Length: ${NodeBuffer.byteLength(body)}\r\n\r\n${body}`)
 }
