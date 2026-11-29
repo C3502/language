@@ -504,6 +504,7 @@ struct ClassInfo {
     static_properties: HashMap<String, PropertyContract>,
     instance_methods: HashMap<String, Vec<CallableContract>>,
     static_methods: HashMap<String, Vec<CallableContract>>,
+    installed_default_methods: HashMap<String, Vec<CallableContract>>,
     constructors: Vec<CallableContract>,
     constructor_access: Option<MemberAccess>,
     constructor_signatures: Vec<FunctionSignature>,
@@ -4902,8 +4903,13 @@ impl Resolver {
             .collect::<HashMap<_, _>>();
 
         for (member_name, methods) in contract.default_methods.clone() {
-            if self.find_member(class_name, &member_name, false).is_some() {
-                continue;
+            if let Some((owner, is_static, _)) = self.find_member(class_name, &member_name, false) {
+                if owner != class_name
+                    || is_static
+                    || self.class_has_explicit_instance_member(class_name, &member_name)
+                {
+                    continue;
+                }
             }
             let mut substituted = Vec::new();
             for mut method in methods {
@@ -4924,10 +4930,44 @@ impl Resolver {
             info.instance_access
                 .entry(member_name.clone())
                 .or_insert(MemberAccess::Public);
+            let mut methods = Vec::new();
+            let mut conflict_span = None;
+            {
+                let installed = info
+                    .installed_default_methods
+                    .entry(member_name.clone())
+                    .or_default();
+                for method in substituted {
+                    let signature = callable_contract_signature(&method);
+                    if installed.iter().any(|existing| {
+                        existing.span == method.span
+                            && callable_contract_signature(existing) == signature
+                    }) {
+                        continue;
+                    }
+                    if installed
+                        .iter()
+                        .any(|existing| callable_contract_signature(existing) == signature)
+                    {
+                        conflict_span.get_or_insert(method.span);
+                    }
+                    installed.push(method.clone());
+                    methods.push(method);
+                }
+            }
             info.instance_methods
-                .entry(member_name)
+                .entry(member_name.clone())
                 .or_default()
-                .extend(substituted);
+                .extend(methods);
+            if let Some(span) = conflict_span {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "implements-default-method-conflict",
+                    format!(
+                        "class `{class_name}` must implement `{member_name}` explicitly because its interfaces provide conflicting default method implementations"
+                    ),
+                ));
+            }
         }
 
         for base_type in &contract.base_types {
@@ -4937,6 +4977,26 @@ impl Resolver {
             let base_type = substitute_type_node(base_type, &substitutions);
             self.install_interface_default_methods(class_name, &base_type);
         }
+    }
+
+    fn class_has_explicit_instance_member(&self, class_name: &str, member: &str) -> bool {
+        let Some(info) = self.classes.get(class_name) else {
+            return false;
+        };
+        if info.instance_properties.contains_key(member) {
+            return true;
+        }
+        if let Some(methods) = info.instance_methods.get(member) {
+            let installed = info.installed_default_methods.get(member);
+            return methods.iter().any(|method| {
+                !installed.is_some_and(|installed| {
+                    installed.iter().any(|default| default.span == method.span)
+                })
+            });
+        }
+        info.bases
+            .iter()
+            .any(|base| self.class_has_explicit_instance_member(base, member))
     }
 
     fn check_interface_type_members(
