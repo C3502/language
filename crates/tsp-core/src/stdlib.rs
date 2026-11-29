@@ -4,6 +4,10 @@
 //! type-argument arity to imported standard-library symbols. Runtime
 //! implementations live outside the compiler.
 
+mod ast;
+
+pub(super) use ast::{AST_EXPORTS, AST_NODE_TYPE_NAMES};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StdExportKind {
     Type,
@@ -1130,76 +1134,6 @@ const UTILS_EXPORTS: &[StdExport] = &[
     StdExport::class("Date"),
     StdExport::value("JSON"),
     StdExport::value("console"),
-];
-
-const AST_NODE_TYPE_NAMES: &[&str] = &[
-    "Node",
-    "Declaration",
-    "Expression",
-    "Statement",
-    "TypeNode",
-    "Pattern",
-    "SourceFile",
-    "Diagnostic",
-    "Identifier",
-    "Literal",
-    "Annotation",
-    "ClassDeclaration",
-    "FunctionDeclaration",
-    "MethodDeclaration",
-    "InterfaceDeclaration",
-    "EnumDeclaration",
-    "TypeAliasDeclaration",
-    "NamespaceDeclaration",
-    "AnnotationDeclaration",
-    "MacroDeclaration",
-    "ImportDeclaration",
-    "ExportDeclaration",
-    "TypeReference",
-    "CallExpression",
-    "ArrowFunctionExpression",
-    "ReturnStatement",
-    "BlockStatement",
-];
-
-const AST_EXPORTS: &[StdExport] = &[
-    StdExport::type_only("Node"),
-    StdExport::type_only("Declaration"),
-    StdExport::type_only("Expression"),
-    StdExport::type_only("Statement"),
-    StdExport::type_only("TypeNode"),
-    StdExport::type_only("Pattern"),
-    StdExport::type_only("SourceFile"),
-    StdExport::type_only("Diagnostic"),
-    StdExport::type_only("Identifier"),
-    StdExport::type_only("Literal"),
-    StdExport::type_only("Annotation"),
-    StdExport::type_only("ClassDeclaration"),
-    StdExport::type_only("FunctionDeclaration"),
-    StdExport::type_only("MethodDeclaration"),
-    StdExport::type_only("InterfaceDeclaration"),
-    StdExport::type_only("EnumDeclaration"),
-    StdExport::type_only("TypeAliasDeclaration"),
-    StdExport::type_only("NamespaceDeclaration"),
-    StdExport::type_only("AnnotationDeclaration"),
-    StdExport::type_only("MacroDeclaration"),
-    StdExport::type_only("ImportDeclaration"),
-    StdExport::type_only("ExportDeclaration"),
-    StdExport::type_only("TypeReference"),
-    StdExport::type_only("CallExpression"),
-    StdExport::type_only("ArrowFunctionExpression"),
-    StdExport::type_only("ReturnStatement"),
-    StdExport::type_only("BlockStatement"),
-    StdExport::type_only("TypeChecker"),
-    StdExport::type_only("MacroContext"),
-    StdExport::value("createIdentifier"),
-    StdExport::value("createClassDeclaration"),
-    StdExport::value("createFunctionDeclaration"),
-    StdExport::value("useMacroContext"),
-    StdExport::value("Transparent"),
-    StdExport::value("Evaluation"),
-    StdExport::value("Platform"),
-    StdExport::value("Architecture"),
 ];
 
 pub fn is_ast_node_type_name(name: &str) -> bool {
