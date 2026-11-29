@@ -71,6 +71,30 @@ class Subject {}
 }
 
 #[test]
+fn executes_aliased_imported_compile_time_function() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function value(): Number {{ return 7 }}
+"#
+        ),
+        r#"
+import { value as aliasedValue } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(aliasedValue())
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
 fn recognizes_std_macro_by_semantic_identity_not_spelling() {
     let sources = project(
         &format!(

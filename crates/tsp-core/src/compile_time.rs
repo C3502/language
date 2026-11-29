@@ -15,7 +15,11 @@ const RESULT_SIZE_BUDGET: usize = 1_000;
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum FunctionKey {
     Local(String),
-    Module(PathBuf, String),
+    Module {
+        path: PathBuf,
+        local: String,
+        exported: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -191,10 +195,11 @@ impl<'a> Context<'a> {
                 format!("imported function `{name}` is not marked @Evaluation(CompileTime)"),
             ));
         }
-        Ok(FunctionKey::Module(
-            import.module.path.clone(),
-            name.to_owned(),
-        ))
+        Ok(FunctionKey::Module {
+            path: import.module.path.clone(),
+            local: name.to_owned(),
+            exported: function.name.name.clone(),
+        })
     }
 
     fn function_entry<'b>(
@@ -213,7 +218,11 @@ impl<'a> Context<'a> {
                         format!("unknown compile-time function `{name}`"),
                     )
                 }),
-            FunctionKey::Module(path, name) => {
+            FunctionKey::Module {
+                path,
+                local,
+                exported,
+            } => {
                 let module = self.modules.get(path).ok_or_else(|| {
                     EvalError::new(
                         Span::empty(0),
@@ -225,13 +234,13 @@ impl<'a> Context<'a> {
                 })?;
                 module
                     .functions
-                    .get(name.as_str())
+                    .get(exported.as_str())
                     .map(|entry| (entry, module))
                     .ok_or_else(|| {
                         EvalError::new(
                             Span::empty(0),
                             format!(
-                                "compile-time function `{name}` is not exported by `{}`",
+                                "compile-time function `{local}` is not exported by `{}`",
                                 path.display()
                             ),
                         )
@@ -1349,7 +1358,7 @@ fn value_fingerprint(value: &ConstantValue) -> String {
 fn function_key_name(key: &FunctionKey) -> &str {
     match key {
         FunctionKey::Local(name) => name,
-        FunctionKey::Module(_, name) => name,
+        FunctionKey::Module { local, .. } => local,
     }
 }
 
