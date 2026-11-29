@@ -2,13 +2,14 @@ use crate::annotations::{AnnotationSemantics, BuiltinMacro};
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::project::{
-    LinkedExport, LinkedImport, LinkedImportEnvironment, LinkedModule, LinkedNamespace,
-    LinkedNamespaceImport, LinkedType, LinkedValue,
+    GlobalInterfaceExtension, LinkedExport, LinkedImport, LinkedImportEnvironment, LinkedModule,
+    LinkedNamespace, LinkedNamespaceImport, LinkedType, LinkedValue,
 };
 use crate::span::Span;
 use crate::stdlib;
 use crate::target::{CompilationTarget, FilteredSource};
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 mod type_keys;
 
@@ -55,15 +56,19 @@ pub fn resolve_with_target(source_file: &SourceFile, target: CompilationTarget) 
 }
 
 pub(crate) fn resolve_filtered(filtered: &FilteredSource) -> Resolution {
-    resolve_filtered_with_imports(filtered, None)
+    resolve_filtered_with_imports_and_globals(filtered, None, &[], None)
 }
 
-pub(crate) fn resolve_filtered_with_imports(
+pub(crate) fn resolve_filtered_with_imports_and_globals(
     filtered: &FilteredSource,
     linked_imports: Option<LinkedImportEnvironment>,
+    global_extensions: &[GlobalInterfaceExtension],
+    current_module: Option<&Path>,
 ) -> Resolution {
     let mut resolver = Resolver::new(filtered.unavailable_functions.clone(), filtered.target);
     resolver.linked_imports = linked_imports;
+    resolver.global_extensions = global_extensions.to_vec();
+    resolver.current_module = current_module.map(Path::to_path_buf);
     resolver.diagnostics.extend(filtered.diagnostics.clone());
     resolver.resolve_source_file(&filtered.source_file);
     Resolution {
@@ -352,6 +357,18 @@ impl StaticLiteral {
             Self::Boolean(value) => format!("boolean-literal({value})"),
             Self::BigInt(value) => format!("bigint-literal({value})"),
         }
+    }
+}
+
+fn builtin_member_receiver_name(static_type: &StaticType) -> Option<&'static str> {
+    match static_type {
+        StaticType::Object => Some("Object"),
+        StaticType::Number | StaticType::Literal(StaticLiteral::Number(_)) => Some("Number"),
+        StaticType::String | StaticType::Literal(StaticLiteral::String(_)) => Some("String"),
+        StaticType::Boolean | StaticType::Literal(StaticLiteral::Boolean(_)) => Some("Boolean"),
+        StaticType::BigInt | StaticType::Literal(StaticLiteral::BigInt(_)) => Some("BigInt"),
+        StaticType::Symbol => Some("Symbol"),
+        _ => None,
     }
 }
 
@@ -826,7 +843,10 @@ struct Resolver {
     namespace_members: HashMap<String, HashMap<String, QualifiedValue>>,
     std_namespaces: HashMap<String, StdNamespaceImport>,
     linked_imports: Option<LinkedImportEnvironment>,
-    registered_linked_modules: HashSet<std::path::PathBuf>,
+    global_extensions: Vec<GlobalInterfaceExtension>,
+    current_module: Option<PathBuf>,
+    injected_global_interface_spans: HashSet<Span>,
+    registered_linked_modules: HashSet<PathBuf>,
     type_only_import_names: HashSet<String>,
     type_only_namespaces: HashSet<String>,
     readonly_namespace_roots: HashSet<String>,
@@ -887,6 +907,9 @@ impl Resolver {
             namespace_members: HashMap::new(),
             std_namespaces: HashMap::new(),
             linked_imports: None,
+            global_extensions: Vec::new(),
+            current_module: None,
+            injected_global_interface_spans: HashSet::new(),
             registered_linked_modules: HashSet::new(),
             type_only_import_names: HashSet::new(),
             type_only_namespaces: HashSet::new(),
@@ -921,6 +944,7 @@ impl Resolver {
             AnnotationSemantics::from_source(source_file, self.linked_imports.as_ref());
         self.push_scope();
         self.install_builtins();
+        self.install_global_extensions();
         self.push_scope();
 
         self.predeclare_scope_bindings(&source_file.statements);
@@ -995,6 +1019,39 @@ impl Resolver {
                 },
             );
         }
+    }
+
+    fn install_global_extensions(&mut self) {
+        for extension in self.global_extensions.clone() {
+            if self.current_module.as_deref() == Some(extension.module.as_path()) {
+                self.injected_global_interface_spans.insert(extension.span);
+            }
+            let canonical = self.declaration_canonical_name(&extension.interface.name.name);
+            let mut interface = extension.interface;
+            interface.name.name = canonical.clone();
+            if self.lookup_type_binding(&canonical).is_none() {
+                let name = Identifier {
+                    span: interface.name.span,
+                    name: canonical.clone(),
+                };
+                let arity = Some(type_parameter_arity(&interface.type_parameters));
+                if self.declare_type_name(&name, TypeBindingKind::Interface, arity) {
+                    self.set_type_binding_canonical(&canonical, Some(canonical.clone()));
+                    self.record_generic_type_parameters(&canonical, &interface.type_parameters);
+                }
+            }
+            self.register_interface(&interface);
+        }
+    }
+
+    fn is_injected_global_interface(&self, statement: &Statement) -> bool {
+        matches!(
+            &statement.kind,
+            StatementKind::Interface(interface)
+                if self
+                    .injected_global_interface_spans
+                    .contains(&interface.span)
+        )
     }
 
     fn predeclare_scope_bindings(&mut self, statements: &[Statement]) {
@@ -5964,6 +6021,14 @@ impl Resolver {
     }
 
     fn receiver_from_static_type(&self, type_id: usize) -> Option<KnownReceiver> {
+        if let Some(class_name) = builtin_member_receiver_name(self.types.get(type_id)?) {
+            return Some(KnownReceiver {
+                class_name: class_name.to_owned(),
+                class_arguments: Vec::new(),
+                is_static: false,
+                instance_class: Some(class_name.to_owned()),
+            });
+        }
         match self.types.get(type_id)? {
             StaticType::Function { signatures } => Some(KnownReceiver {
                 class_name: signatures.first()?.constructor_owner.clone()?,
@@ -18306,7 +18371,11 @@ impl Resolver {
             }
             StatementKind::DeclareGlobal(declare_global) => {
                 self.push_scope();
-                self.predeclare_scope_bindings(&declare_global.body);
+                for statement in &declare_global.body {
+                    if !self.is_injected_global_interface(statement) {
+                        self.predeclare_statement_binding(statement);
+                    }
+                }
                 for statement in &declare_global.body {
                     self.resolve_statement(statement, true);
                 }

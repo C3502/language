@@ -82,7 +82,9 @@ pub fn check_project_sources_with_target(
     sources: &[ProjectSource],
     target: CompilationTarget,
 ) -> Vec<ProjectCheckDiagnostic> {
-    let mut diagnostics = build_module_graph_with_target(sources, target)
+    let graph = build_module_graph_with_target(sources, target);
+    let global_extensions = graph.global_extensions().to_vec();
+    let mut diagnostics = graph
         .into_diagnostics()
         .into_iter()
         .filter(|diagnostic| !is_compile_time_export_diagnostic(sources, diagnostic))
@@ -210,7 +212,12 @@ pub fn check_project_sources_with_target(
     );
     for (path, filtered) in &prepared {
         let environment = linked.import_environment(path, &filtered.source_file);
-        let resolution = resolve::resolve_filtered_with_imports(filtered, Some(environment));
+        let resolution = resolve::resolve_filtered_with_imports_and_globals(
+            filtered,
+            Some(environment),
+            &global_extensions,
+            Some(path),
+        );
         diagnostics.extend(resolution.diagnostics.into_iter().map(|diagnostic| {
             ProjectCheckDiagnostic {
                 path: path.clone(),
