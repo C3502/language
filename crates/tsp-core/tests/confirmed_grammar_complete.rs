@@ -153,6 +153,8 @@ fn parses_all_confirmed_function_and_control_flow_forms() {
         "try { execute() } catch (e: IOError) { handle(e) } catch ((e: A) || (e: B)) if (recoverable) { handle(e) } catch (e) { handle(e) } catch { cleanup() } finally { finalize() }",
         "using first = open(), second: Disposable<Promise<void>> = openAsync()",
         "await using first = open(), second = openAsync()",
+        "switch (value) {}",
+        "with (value) {}",
         "return",
         "function f(): void { return; }",
     ] {
@@ -165,8 +167,6 @@ fn parses_all_confirmed_function_and_control_flow_forms() {
         "const f = function* named() {}",
         "const f = async function () {}",
         "const f = async function* named() {}",
-        "switch (value) {}",
-        "with (value) {}",
         "delete value",
         "void value",
         "typeof value",

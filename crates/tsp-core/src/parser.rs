@@ -410,11 +410,13 @@ impl Parser {
             TokenKind::Keyword(Keyword::For) => self.parse_for_statement(),
             TokenKind::Keyword(Keyword::Break) => self.parse_break_statement(),
             TokenKind::Keyword(Keyword::Continue) => self.parse_continue_statement(),
-            TokenKind::Keyword(Keyword::Throw) => Err(Diagnostic::error_with_code(
-                token.span,
-                "removed-syntax",
-                "`throw` is removed; return `Promise.reject(error)` and propagate rejection with `await`",
-            )),
+            TokenKind::Keyword(Keyword::Throw) if self.looks_like_removed_throw_statement() => {
+                Err(Diagnostic::error_with_code(
+                    token.span,
+                    "removed-syntax",
+                    "`throw` is removed; return `Promise.reject(error)` and propagate rejection with `await`",
+                ))
+            }
             TokenKind::Keyword(Keyword::Try) => self.parse_try_statement(),
             TokenKind::Punctuation(Punctuation::LeftBrace) => self.parse_block_statement(),
             TokenKind::Punctuation(Punctuation::Semicolon) => {
@@ -424,21 +426,13 @@ impl Parser {
                     kind: StatementKind::Empty,
                 })
             }
-            TokenKind::Keyword(Keyword::Var) => Err(Diagnostic::error_with_code(
-                token.span,
-                "removed-syntax",
-                "`var` is removed; use `let` or `const`",
-            )),
-            TokenKind::Keyword(Keyword::Switch) => Err(Diagnostic::error_with_code(
-                token.span,
-                "removed-syntax",
-                "`switch` is removed; use `match`",
-            )),
-            TokenKind::Keyword(Keyword::With) => Err(Diagnostic::error_with_code(
-                token.span,
-                "removed-syntax",
-                "`with` is removed",
-            )),
+            TokenKind::Keyword(Keyword::Var) if self.looks_like_removed_var_statement() => {
+                Err(Diagnostic::error_with_code(
+                    token.span,
+                    "removed-syntax",
+                    "`var` is removed; use `let` or `const`",
+                ))
+            }
             TokenKind::Keyword(Keyword::Type) if self.looks_like_type_alias_declaration() => {
                 self.parse_type_alias_statement()
             }
@@ -449,6 +443,60 @@ impl Parser {
             )),
             _ => self.parse_expression_statement(),
         }
+    }
+
+    fn looks_like_removed_throw_statement(&self) -> bool {
+        let next = self.peek(1);
+        !next.line_break_before
+            && matches!(
+                next.kind,
+                TokenKind::Identifier
+                    | TokenKind::Number
+                    | TokenKind::BigInt
+                    | TokenKind::String
+                    | TokenKind::Template
+                    | TokenKind::Keyword(
+                        Keyword::True
+                            | Keyword::False
+                            | Keyword::Null
+                            | Keyword::Undefined
+                            | Keyword::This
+                            | Keyword::Super
+                            | Keyword::New
+                            | Keyword::Function
+                            | Keyword::Class
+                            | Keyword::Match
+                            | Keyword::Quote
+                            | Keyword::Async
+                    )
+            )
+    }
+
+    fn looks_like_removed_var_statement(&self) -> bool {
+        let binding = self.peek(1);
+        if binding.line_break_before {
+            return false;
+        }
+        let starts_binding = match binding.kind {
+            TokenKind::Identifier => true,
+            TokenKind::Keyword(keyword) => !is_forbidden_binding_keyword(keyword),
+            _ => false,
+        };
+        if !starts_binding {
+            return false;
+        }
+
+        let after = self.peek(2);
+        after.line_break_before
+            || matches!(
+                after.kind,
+                TokenKind::Punctuation(
+                    Punctuation::Assign
+                        | Punctuation::Colon
+                        | Punctuation::Comma
+                        | Punctuation::Semicolon
+                ) | TokenKind::Eof
+            )
     }
 
     fn parse_annotated_statement(&mut self) -> ParseResult<Statement> {
@@ -2060,6 +2108,12 @@ impl Parser {
         let optional = self.eat_punct(Punctuation::Question);
 
         if self.check_punct(Punctuation::Less) || self.check_punct(Punctuation::LeftParen) {
+            if optional {
+                return Err(Diagnostic::error(
+                    Span::new(name.span().start, self.previous().span.end),
+                    "class methods cannot be optional",
+                ));
+            }
             let type_parameters = self.parse_type_parameters()?;
             let parameters = self.parse_parameter_list()?;
             let return_type = if self.eat_punct(Punctuation::Colon) {
@@ -2444,7 +2498,9 @@ impl Parser {
             ));
         }
 
-        Ok(BindingPattern::Identifier(self.expect_identifier()?))
+        Ok(BindingPattern::Identifier(
+            self.expect_binding_identifier()?,
+        ))
     }
 
     fn parse_array_binding_pattern(&mut self) -> ParseResult<ArrayBindingPattern> {
@@ -5170,17 +5226,36 @@ impl Parser {
             .start;
         let mut callee = self.parse_primary_expression()?;
 
-        while self.eat_punct(Punctuation::Dot) {
-            let property = self.expect_word_identifier()?;
-            let span = callee.span.cover(property.span);
-            callee = Expression {
-                span,
-                kind: ExpressionKind::Member {
-                    object: Box::new(callee),
-                    property,
-                    optional: false,
-                },
-            };
+        loop {
+            if self.eat_punct(Punctuation::Dot) {
+                let property = self.expect_word_identifier()?;
+                let span = callee.span.cover(property.span);
+                callee = Expression {
+                    span,
+                    kind: ExpressionKind::Member {
+                        object: Box::new(callee),
+                        property,
+                        optional: false,
+                    },
+                };
+            } else if self.eat_punct(Punctuation::LeftBracket) {
+                let index = self.parse_expression()?;
+                let end = self
+                    .expect_punct(Punctuation::RightBracket, "expected `]` after index")?
+                    .span
+                    .end;
+                let span = Span::new(callee.span.start, end);
+                callee = Expression {
+                    span,
+                    kind: ExpressionKind::Index {
+                        object: Box::new(callee),
+                        index: Box::new(index),
+                        optional: false,
+                    },
+                };
+            } else {
+                break;
+            }
         }
 
         let type_arguments = if self.check_punct(Punctuation::Less)
@@ -6837,13 +6912,22 @@ impl Parser {
 
     fn expect_identifier(&mut self) -> ParseResult<Identifier> {
         let token = self.current().clone();
-        let is_identifier = token.kind == TokenKind::Identifier
-            || matches!(token.kind, TokenKind::Keyword(keyword) if is_contextual_identifier_keyword(keyword));
+        let is_identifier = match token.kind {
+            TokenKind::Identifier => !is_forbidden_binding_name(&token.text),
+            TokenKind::Keyword(keyword) => !is_forbidden_binding_keyword(keyword),
+            _ => false,
+        };
         if !is_identifier {
-            return Err(Diagnostic::error(
-                token.span,
-                format!("expected an identifier, found `{}`", token.text),
-            ));
+            let message =
+                if token.kind == TokenKind::Identifier && is_forbidden_binding_name(&token.text) {
+                    format!(
+                        "`{}` is a reserved word and cannot be used as an identifier",
+                        token.text
+                    )
+                } else {
+                    format!("expected an identifier, found `{}`", token.text)
+                };
+            return Err(Diagnostic::error(token.span, message));
         }
         self.bump();
         Ok(Identifier {
@@ -6855,15 +6939,21 @@ impl Parser {
     fn expect_binding_identifier(&mut self) -> ParseResult<Identifier> {
         let token = self.current().clone();
         let is_identifier = match token.kind {
-            TokenKind::Identifier => true,
+            TokenKind::Identifier => !is_forbidden_binding_name(&token.text),
             TokenKind::Keyword(keyword) => !is_forbidden_binding_keyword(keyword),
             _ => false,
         };
         if !is_identifier {
-            return Err(Diagnostic::error(
-                token.span,
-                format!("expected a binding identifier, found `{}`", token.text),
-            ));
+            let message =
+                if token.kind == TokenKind::Identifier && is_forbidden_binding_name(&token.text) {
+                    format!(
+                        "`{}` is a reserved word and cannot be used as a binding identifier",
+                        token.text
+                    )
+                } else {
+                    format!("expected a binding identifier, found `{}`", token.text)
+                };
+            return Err(Diagnostic::error(token.span, message));
         }
         self.bump();
         Ok(Identifier {
@@ -6876,7 +6966,7 @@ impl Parser {
         self.current().kind == TokenKind::Identifier
             || matches!(
                 self.current().kind,
-                TokenKind::Keyword(keyword) if is_contextual_identifier_keyword(keyword)
+                TokenKind::Keyword(keyword) if !is_forbidden_binding_keyword(keyword)
             )
     }
 
@@ -7352,6 +7442,13 @@ fn is_contextual_identifier_keyword(keyword: Keyword) -> bool {
             | Keyword::Of
             | Keyword::Namespace
             | Keyword::Abstract
+            | Keyword::Unknown
+            | Keyword::Never
+            | Keyword::Infer
+            | Keyword::Throw
+            | Keyword::Switch
+            | Keyword::With
+            | Keyword::Var
     )
 }
 

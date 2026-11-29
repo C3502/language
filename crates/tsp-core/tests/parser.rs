@@ -411,12 +411,12 @@ fn spans_cover_the_original_source_text() {
 }
 
 #[test]
-fn rejects_removed_var_and_switch() {
+fn rejects_removed_var_declarations_but_allows_removed_keywords_as_identifiers() {
     let var_error = parse_error_message("var count = 0");
     assert!(var_error.contains("`var` is removed"));
 
-    let switch_error = parse_error_message("switch (value) {}");
-    assert!(switch_error.contains("`switch` is removed"));
+    parse_ok("switch (value) {}");
+    parse_ok("with (value) {}");
 }
 
 #[test]

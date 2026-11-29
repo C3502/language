@@ -114,16 +114,12 @@ impl Keyword {
                 | Self::Return
                 | Self::Static
                 | Self::Super
-                | Self::Switch
                 | Self::This
-                | Self::Throw
                 | Self::True
                 | Self::Try
                 | Self::Typeof
-                | Self::Var
                 | Self::Void
                 | Self::While
-                | Self::With
                 | Self::Yield
         )
     }
