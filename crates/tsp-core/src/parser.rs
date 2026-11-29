@@ -45,6 +45,72 @@ pub fn parse(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
     }
 }
 
+pub(crate) fn parse_expression_fragment(source: &str) -> Result<Expression, Vec<Diagnostic>> {
+    parse_fragment(source, "expression", true, |parser| {
+        parser.parse_expression()
+    })
+}
+
+pub(crate) fn parse_type_fragment(source: &str) -> Result<TypeNode, Vec<Diagnostic>> {
+    parse_fragment(source, "type", true, |parser| parser.parse_type_node())
+}
+
+pub(crate) fn parse_pattern_fragment(source: &str) -> Result<Pattern, Vec<Diagnostic>> {
+    parse_fragment(source, "pattern", false, |parser| parser.parse_pattern())
+}
+
+pub(crate) fn parse_class_member_fragment(source: &str) -> Result<ClassMember, Vec<Diagnostic>> {
+    parse_fragment(source, "class member", false, |parser| {
+        parser.parse_class_member()
+    })
+}
+
+pub(crate) fn parse_interface_member_fragment(
+    source: &str,
+) -> Result<InterfaceMember, Vec<Diagnostic>> {
+    parse_fragment(source, "interface member", false, |parser| {
+        parser.parse_interface_member()
+    })
+}
+
+pub(crate) fn parse_parameter_fragment(source: &str) -> Result<Parameter, Vec<Diagnostic>> {
+    parse_fragment(source, "parameter", false, |parser| {
+        parser.parse_parameter(false)
+    })
+}
+
+pub(crate) fn parse_annotation_fragment(source: &str) -> Result<Annotation, Vec<Diagnostic>> {
+    parse_fragment(source, "annotation", false, |parser| {
+        parser.parse_annotation()
+    })
+}
+
+fn parse_fragment<T>(
+    source: &str,
+    description: &str,
+    allow_trailing_semicolon: bool,
+    parse: impl FnOnce(&mut Parser) -> ParseResult<T>,
+) -> Result<T, Vec<Diagnostic>> {
+    let tokens = lexer::tokenize(source)?;
+    let mut parser = Parser::new(
+        tokens,
+        source.to_owned(),
+        source.len(),
+        QuoteTypeEnvironment::default(),
+        false,
+    );
+    let value = parse(&mut parser).map_err(|diagnostic| vec![diagnostic])?;
+    if allow_trailing_semicolon {
+        parser.eat_punct(Punctuation::Semicolon);
+    }
+    if !parser.at_eof() {
+        return Err(vec![parser.error_current(format!(
+            "unexpected token after the parsed {description}"
+        ))]);
+    }
+    Ok(value)
+}
+
 #[derive(Clone, Default)]
 struct QuoteTypeEnvironment {
     aliases: HashMap<String, TypeNode>,
@@ -1580,7 +1646,10 @@ impl Parser {
         if self.eat_punct(Punctuation::Semicolon) || self.eat_punct(Punctuation::Comma) {
             return Ok(());
         }
-        if self.check_punct(Punctuation::RightBrace) || self.current().line_break_before {
+        if self.at_eof()
+            || self.check_punct(Punctuation::RightBrace)
+            || self.current().line_break_before
+        {
             return Ok(());
         }
         Err(self.error_current("expected `;` or a line break after the member"))

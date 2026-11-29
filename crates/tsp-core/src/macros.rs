@@ -170,7 +170,7 @@ pub(crate) struct MacroDiagnostic {
 }
 
 impl MacroNode {
-    fn kind_name(&self) -> &'static str {
+    pub(crate) fn kind_name(&self) -> &'static str {
         match self {
             Self::SourceFile(_) => "SourceFile",
             Self::Statement(statement) => statement_kind_name(&statement.kind),
@@ -2388,132 +2388,189 @@ fn macro_value_matches_named_type(
     }
 }
 
-fn node_matches_type_name(node: &MacroNode, expected: &str) -> bool {
-    if let MacroNode::SourceFile(_) = node {
-        return expected == "SourceFile";
-    }
+pub(crate) fn node_matches_type_name(node: &MacroNode, expected: &str) -> bool {
     let actual = node.kind_name();
     actual == expected
-        || matches!(
-            (expected, actual),
-            ("Node", _)
-                | ("SourceFile", "SourceFile")
-                | ("SourceFileNode", "SourceFile")
-                | (
-                    "Declaration",
-                    "ImportDeclaration"
-                        | "ExportDeclaration"
-                        | "ClassDeclaration"
-                        | "FunctionDeclaration"
-                )
-                | ("Declaration", "InterfaceDeclaration" | "EnumDeclaration")
-                | (
-                    "Declaration",
-                    "TypeAliasDeclaration" | "NamespaceDeclaration"
-                )
-                | ("Declaration", "AnnotationDeclaration" | "MacroDeclaration")
-                | (
-                    "Statement",
-                    "ImportDeclaration"
-                        | "ExportDeclaration"
-                        | "VariableStatement"
-                        | "ReturnStatement"
-                )
-                | (
-                    "Statement",
-                    "IfStatement" | "WhileStatement" | "DoWhileStatement" | "ForStatement"
-                )
-                | (
-                    "Statement",
-                    "ForInStatement" | "ForOfStatement" | "BreakStatement" | "ContinueStatement"
-                )
-                | (
-                    "Statement",
-                    "TryStatement" | "UsingStatement" | "BlockStatement" | "ExpressionStatement"
-                )
-                | (
-                    "Expression",
-                    "Identifier"
-                        | "NumberLiteral"
-                        | "BigIntLiteral"
-                        | "StringLiteral"
-                        | "BooleanLiteral"
-                )
-                | (
-                    "Expression",
-                    "NullLiteral" | "UndefinedLiteral" | "ArrayLiteral" | "CallExpression"
-                )
-                | (
-                    "Literal",
-                    "NumberLiteral"
-                        | "BigIntLiteral"
-                        | "StringLiteral"
-                        | "BooleanLiteral"
-                        | "NullLiteral"
-                        | "UndefinedLiteral"
-                )
-                | (
-                    "Expression",
-                    "MemberExpression"
-                        | "IndexExpression"
-                        | "ArrowFunctionExpression"
-                        | "FunctionExpression"
-                )
-                | (
-                    "Expression",
-                    "ClassExpression" | "QuoteExpression" | "MatchExpression"
-                )
-                | (
-                    "Expression",
-                    "TemplateLiteral" | "ParenthesizedExpression" | "Expression"
-                )
-                | ("Identifier", "Identifier")
-                | ("TypeNode", "TypeReference" | "TypeNode")
-                | ("TypeNode", "ArrayType" | "TupleType" | "LiteralType")
-                | ("TypeNode", "TypeQuery" | "ConditionalType" | "MappedType")
-                | (
-                    "TypeNode",
-                    "TemplateLiteralType" | "FunctionType" | "ObjectType" | "TypeMatchExpression"
-                )
-                | ("TypeNode", "IndexedAccessType")
-                | (
-                    "ClassMember",
-                    "MethodDeclaration"
-                        | "ClassFieldDeclaration"
-                        | "ClassGetterDeclaration"
-                        | "ClassSetterDeclaration"
-                )
-                | (
-                    "ClassMember",
-                    "ClassConstructorDeclaration"
-                        | "IndexSignatureDeclaration"
-                        | "StaticBlockDeclaration"
-                )
-                | (
-                    "InterfaceMember",
-                    "InterfaceFieldDeclaration"
-                        | "InterfaceMethodDeclaration"
-                        | "InterfaceGetterDeclaration"
-                        | "InterfaceSetterDeclaration"
-                )
-                | (
-                    "InterfaceMember",
-                    "IndexSignatureDeclaration"
-                        | "InterfaceCallSignature"
-                        | "InterfaceConstructSignature"
-                        | "InterfaceReturnDeclaration"
-                        | "TypeAliasDeclaration"
-                )
-                | (
-                    "Declaration",
-                    "InterfaceFieldDeclaration"
-                        | "InterfaceMethodDeclaration"
-                        | "InterfaceGetterDeclaration"
-                        | "InterfaceSetterDeclaration"
-                )
-                | ("Parameter", "Parameter")
-                | ("Annotation", "Annotation")
-        )
+        || type_name_alias_matches(actual, expected)
+        || match expected {
+            "Node" => true,
+            "SourceFile" | "SourceFileNode" => actual == "SourceFile",
+            "Statement" | "StatementNode" => is_statement_type_name(actual),
+            "Declaration" | "DeclarationNode" => is_declaration_type_name(actual),
+            "Expression" | "ExpressionNode" => is_expression_type_name(actual),
+            "Literal" => is_literal_type_name(actual),
+            "TypeNode" | "Type" => is_type_node_type_name(actual),
+            "Pattern" | "PatternNode" => actual == "Pattern",
+            "ClassMember" => is_class_member_type_name(actual),
+            "InterfaceMember" => is_interface_member_type_name(actual),
+            "Parameter" => actual == "Parameter",
+            "Identifier" => actual == "Identifier",
+            "Annotation" => actual == "Annotation",
+            _ => false,
+        }
+}
+
+fn type_name_alias_matches(actual: &str, expected: &str) -> bool {
+    matches!(
+        (expected, actual),
+        ("NumericLiteral", "NumberLiteral")
+            | ("IdentifierExpression", "Identifier")
+            | ("ArrayLiteralExpression" | "ArrayExpression", "ArrayLiteral")
+            | ("TemplateExpression", "TemplateLiteral")
+            | ("TypeofType", "TypeQuery")
+            | ("ArrayTypeNode", "ArrayType")
+            | ("TupleTypeNode", "TupleType")
+            | ("ArrowExpression", "ArrowFunctionExpression")
+            | ("VariableDeclaration", "VariableStatement")
+    )
+}
+
+fn is_statement_type_name(actual: &str) -> bool {
+    matches!(
+        actual,
+        "ImportDeclaration"
+            | "ExportDeclaration"
+            | "FunctionDeclaration"
+            | "ClassDeclaration"
+            | "EnumDeclaration"
+            | "InterfaceDeclaration"
+            | "TypeAliasDeclaration"
+            | "NamespaceDeclaration"
+            | "AnnotationDeclaration"
+            | "MacroDeclaration"
+            | "DeclareGlobalDeclaration"
+            | "VariableStatement"
+            | "ReturnStatement"
+            | "IfStatement"
+            | "WhileStatement"
+            | "DoWhileStatement"
+            | "ForStatement"
+            | "ForInStatement"
+            | "ForOfStatement"
+            | "BreakStatement"
+            | "ContinueStatement"
+            | "TryStatement"
+            | "UsingStatement"
+            | "BlockStatement"
+            | "ExpressionStatement"
+            | "EmptyStatement"
+    )
+}
+
+fn is_declaration_type_name(actual: &str) -> bool {
+    matches!(
+        actual,
+        "ImportDeclaration"
+            | "ExportDeclaration"
+            | "FunctionDeclaration"
+            | "ClassDeclaration"
+            | "EnumDeclaration"
+            | "InterfaceDeclaration"
+            | "TypeAliasDeclaration"
+            | "NamespaceDeclaration"
+            | "AnnotationDeclaration"
+            | "MacroDeclaration"
+            | "DeclareGlobalDeclaration"
+            | "MethodDeclaration"
+    )
+}
+
+fn is_expression_type_name(actual: &str) -> bool {
+    matches!(
+        actual,
+        "Expression"
+            | "Identifier"
+            | "NumberLiteral"
+            | "BigIntLiteral"
+            | "StringLiteral"
+            | "BooleanLiteral"
+            | "NullLiteral"
+            | "UndefinedLiteral"
+            | "ThisExpression"
+            | "SuperExpression"
+            | "ArrayLiteral"
+            | "ParenthesizedExpression"
+            | "UnaryExpression"
+            | "UpdateExpression"
+            | "BinaryExpression"
+            | "InstanceOfExpression"
+            | "ConditionalExpression"
+            | "AssignmentExpression"
+            | "CallExpression"
+            | "MemberExpression"
+            | "IndexExpression"
+            | "NewExpression"
+            | "AwaitExpression"
+            | "YieldExpression"
+            | "ArrowFunctionExpression"
+            | "FunctionExpression"
+            | "ClassExpression"
+            | "ImportExpression"
+            | "AsExpression"
+            | "MatchExpression"
+            | "TemplateLiteral"
+            | "QuoteExpression"
+            | "AnnotationExpression"
+    )
+}
+
+fn is_literal_type_name(actual: &str) -> bool {
+    matches!(
+        actual,
+        "NumberLiteral"
+            | "BigIntLiteral"
+            | "StringLiteral"
+            | "BooleanLiteral"
+            | "NullLiteral"
+            | "UndefinedLiteral"
+    )
+}
+
+fn is_type_node_type_name(actual: &str) -> bool {
+    matches!(
+        actual,
+        "TypeNode"
+            | "TypeReference"
+            | "ArrayType"
+            | "TupleType"
+            | "LiteralType"
+            | "TypeQuery"
+            | "ConditionalType"
+            | "MappedType"
+            | "TemplateLiteralType"
+            | "TypeMatchExpression"
+            | "FunctionType"
+            | "ObjectType"
+            | "IndexedAccessType"
+    )
+}
+
+fn is_class_member_type_name(actual: &str) -> bool {
+    matches!(
+        actual,
+        "MethodDeclaration"
+            | "ClassFieldDeclaration"
+            | "ClassGetterDeclaration"
+            | "ClassSetterDeclaration"
+            | "ClassConstructorDeclaration"
+            | "IndexSignatureDeclaration"
+            | "StaticBlockDeclaration"
+    )
+}
+
+fn is_interface_member_type_name(actual: &str) -> bool {
+    matches!(
+        actual,
+        "InterfaceFieldDeclaration"
+            | "InterfaceMethodDeclaration"
+            | "InterfaceGetterDeclaration"
+            | "InterfaceSetterDeclaration"
+            | "IndexSignatureDeclaration"
+            | "InterfaceCallSignature"
+            | "InterfaceConstructSignature"
+            | "InterfaceReturnDeclaration"
+            | "TypeAliasDeclaration"
+    )
 }
 
 fn annotation_type_name(type_node: &TypeNode) -> Option<&str> {
@@ -2532,12 +2589,22 @@ fn macro_value_to_statements(value: MacroValue, span: Span) -> MacroResult<Vec<S
     match value {
         MacroValue::Void | MacroValue::Undefined => Ok(Vec::new()),
         MacroValue::Node(MacroNode::Statement(statement)) => Ok(vec![*statement]),
+        MacroValue::Node(MacroNode::Import(import)) => Ok(vec![Statement {
+            span: import.span,
+            kind: StatementKind::Import(*import),
+        }]),
         MacroValue::Array(values) => {
             let mut statements = Vec::with_capacity(values.len());
             for value in values {
                 match value {
                     MacroValue::Node(MacroNode::Statement(statement)) => {
                         statements.push(*statement);
+                    }
+                    MacroValue::Node(MacroNode::Import(import)) => {
+                        statements.push(Statement {
+                            span: import.span,
+                            kind: StatementKind::Import(*import),
+                        });
                     }
                     other => {
                         return Err(MacroError::new(
@@ -3531,9 +3598,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 self.state.diagnostics.push(diagnostic);
             }
         });
-        Ok(node
-            .map(quote_node_to_macro_value)
-            .unwrap_or(MacroValue::Undefined))
+        Ok(node.map(MacroValue::Node).unwrap_or(MacroValue::Undefined))
     }
 
     fn call_context_method(
@@ -3793,6 +3858,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             }
             MacroValue::Node(MacroNode::Statement(statement)) => {
                 read_statement_member(span, &statement, name)
+            }
+            MacroValue::Node(MacroNode::Import(import)) if name == "source" => {
+                Ok(MacroValue::String(import.source.value))
             }
             MacroValue::Node(MacroNode::ClassMember(member)) => {
                 read_class_member(span, &member, name)
@@ -5823,18 +5891,6 @@ fn substitute_quote_node(
     };
     ensure_interpolations_consumed(interpolations)?;
     Ok(result)
-}
-
-fn quote_node_to_macro_value(node: QuoteNode) -> MacroValue {
-    match node {
-        QuoteNode::SourceFile(source_file) => MacroValue::Node(MacroNode::SourceFile(source_file)),
-        QuoteNode::Type(type_node) => MacroValue::Node(MacroNode::Type(Box::new(type_node))),
-        QuoteNode::Statement(statement) => MacroValue::Node(MacroNode::Statement(statement)),
-        QuoteNode::Expression(expression) => MacroValue::Node(MacroNode::Expression(expression)),
-        QuoteNode::Pattern(pattern) => MacroValue::Node(MacroNode::Pattern(pattern)),
-        QuoteNode::Identifier(identifier) => MacroValue::Node(MacroNode::Identifier(identifier)),
-        QuoteNode::Annotation(annotation) => MacroValue::Node(MacroNode::Annotation(annotation)),
-    }
 }
 
 fn substitute_statement_list(
