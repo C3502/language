@@ -25,6 +25,9 @@ export interface TypeNode extends Node {}
 /** Syntax node representing a binding pattern. */
 export interface Pattern extends Node {}
 
+/** Binding pattern node. */
+export interface BindingPattern extends Pattern {}
+
 /** Root syntax node representing a parsed source file. */
 export interface SourceFile extends Node {}
 
@@ -46,8 +49,8 @@ export interface ClassDeclaration extends Declaration {}
 /** Function declaration node. */
 export interface FunctionDeclaration extends Declaration {}
 
-/** Method declaration node. */
-export interface MethodDeclaration extends Declaration {}
+/** Class method declaration node. */
+export interface MethodDeclaration extends ClassMember {}
 
 /** Interface declaration node. */
 export interface InterfaceDeclaration extends Declaration {}
@@ -66,6 +69,9 @@ export interface AnnotationDeclaration extends Declaration {}
 
 /** Macro declaration node. */
 export interface MacroDeclaration extends Declaration {}
+
+/** Global declaration node. */
+export interface DeclareGlobalDeclaration extends Declaration {}
 
 /** Import declaration node. */
 export interface ImportDeclaration extends Statement {}
@@ -87,6 +93,243 @@ export interface ReturnStatement extends Statement {}
 
 /** Block statement node. */
 export interface BlockStatement extends Statement {}
+
+/** Parsed source-file node category used by `parseAst`. */
+export interface SourceFileNode extends Node {}
+
+/** Shared category for class member nodes. */
+export interface ClassMember extends Node {}
+
+/** Shared category for interface member nodes. */
+export interface InterfaceMember extends Node {}
+
+/** Parameter node category. */
+export interface Parameter extends Node {}
+
+/** Array type node. */
+export interface ArrayType extends TypeNode {}
+
+/** Tuple type node. */
+export interface TupleType extends TypeNode {}
+
+/** Literal type node. */
+export interface LiteralType extends TypeNode {}
+
+/** Type query node. */
+export interface TypeQuery extends TypeNode {}
+
+/** Conditional type node. */
+export interface ConditionalType extends TypeNode {}
+
+/** Mapped type node. */
+export interface MappedType extends TypeNode {}
+
+/** Template literal type node. */
+export interface TemplateLiteralType extends TypeNode {}
+
+/** Function type node. */
+export interface FunctionType extends TypeNode {}
+
+/** Object type node. */
+export interface ObjectType extends TypeNode {}
+
+/** Indexed access type node. */
+export interface IndexedAccessType extends TypeNode {}
+
+/** Type match expression node. */
+export interface TypeMatchExpression extends TypeNode {}
+
+/** Variable statement node. */
+export interface VariableStatement extends Statement {}
+
+/** If statement node. */
+export interface IfStatement extends Statement {}
+
+/** While statement node. */
+export interface WhileStatement extends Statement {}
+
+/** Do-while statement node. */
+export interface DoWhileStatement extends Statement {}
+
+/** For statement node. */
+export interface ForStatement extends Statement {}
+
+/** For-in statement node. */
+export interface ForInStatement extends Statement {}
+
+/** For-of statement node. */
+export interface ForOfStatement extends Statement {}
+
+/** Break statement node. */
+export interface BreakStatement extends Statement {}
+
+/** Continue statement node. */
+export interface ContinueStatement extends Statement {}
+
+/** Try statement node. */
+export interface TryStatement extends Statement {}
+
+/** Using statement node. */
+export interface UsingStatement extends Statement {}
+
+/** Expression statement node. */
+export interface ExpressionStatement extends Statement {}
+
+/** Empty statement node. */
+export interface EmptyStatement extends Statement {}
+
+/** Class field declaration node. */
+export interface ClassFieldDeclaration extends ClassMember {}
+
+/** Class getter declaration node. */
+export interface ClassGetterDeclaration extends ClassMember {}
+
+/** Class setter declaration node. */
+export interface ClassSetterDeclaration extends ClassMember {}
+
+/** Class constructor declaration node. */
+export interface ClassConstructorDeclaration extends ClassMember {}
+
+/** Index signature declaration node. */
+export interface IndexSignatureDeclaration extends ClassMember {}
+
+/** Static block declaration node. */
+export interface StaticBlockDeclaration extends ClassMember {}
+
+/** Interface field declaration node. */
+export interface InterfaceFieldDeclaration extends InterfaceMember {}
+
+/** Interface method declaration node. */
+export interface InterfaceMethodDeclaration extends InterfaceMember {}
+
+/** Interface getter declaration node. */
+export interface InterfaceGetterDeclaration extends InterfaceMember {}
+
+/** Interface setter declaration node. */
+export interface InterfaceSetterDeclaration extends InterfaceMember {}
+
+/** Interface call signature node. */
+export interface InterfaceCallSignature extends InterfaceMember {}
+
+/** Interface construct signature node. */
+export interface InterfaceConstructSignature extends InterfaceMember {}
+
+/** Interface return declaration node. */
+export interface InterfaceReturnDeclaration extends InterfaceMember {}
+
+/** Type pattern node. */
+export interface TypePattern extends Pattern {}
+
+/** Alternative pattern node. */
+export interface OrPattern extends Pattern {}
+
+/** Array pattern node. */
+export interface ArrayPattern extends Pattern {}
+
+/** Enum variant pattern node. */
+export interface EnumPattern extends Pattern {}
+
+/** Wildcard pattern node. */
+export interface WildcardPattern extends Pattern {}
+
+/** Array hole pattern node. */
+export interface HolePattern extends Pattern {}
+
+/** Rest pattern node. */
+export interface RestPattern extends Pattern {}
+
+/** Literal pattern node. */
+export interface LiteralPattern extends Pattern {}
+
+/** Special constant pattern node. */
+export interface SpecialConstantPattern extends Pattern {}
+
+/** Number literal expression node. */
+export interface NumberLiteral extends Literal {}
+
+/** String literal expression node. */
+export interface StringLiteral extends Literal {}
+
+/** Boolean literal expression node. */
+export interface BooleanLiteral extends Literal {}
+
+/** BigInt literal expression node. */
+export interface BigIntLiteral extends Literal {}
+
+/** Null literal expression node. */
+export interface NullLiteral extends Literal {}
+
+/** Undefined literal expression node. */
+export interface UndefinedLiteral extends Literal {}
+
+/** `this` expression node. */
+export interface ThisExpression extends Expression {}
+
+/** `super` expression node. */
+export interface SuperExpression extends Expression {}
+
+/** Unary expression node. */
+export interface UnaryExpression extends Expression {}
+
+/** Update expression node. */
+export interface UpdateExpression extends Expression {}
+
+/** Binary expression node. */
+export interface BinaryExpression extends Expression {}
+
+/** `instanceof` expression node. */
+export interface InstanceOfExpression extends Expression {}
+
+/** Conditional expression node. */
+export interface ConditionalExpression extends Expression {}
+
+/** Assignment expression node. */
+export interface AssignmentExpression extends Expression {}
+
+/** Constructor call expression node. */
+export interface NewExpression extends Expression {}
+
+/** Await expression node. */
+export interface AwaitExpression extends Expression {}
+
+/** Yield expression node. */
+export interface YieldExpression extends Expression {}
+
+/** Dynamic import expression node. */
+export interface ImportExpression extends Expression {}
+
+/** Type assertion expression node. */
+export interface AsExpression extends Expression {}
+
+/** Annotation expression node. */
+export interface AnnotationExpression extends Expression {}
+
+/** Array literal expression node. */
+export interface ArrayLiteral extends Expression {}
+
+/** Member access expression node. */
+export interface MemberExpression extends Expression {}
+
+/** Index access expression node. */
+export interface IndexExpression extends Expression {}
+
+/** Function expression node. */
+export interface FunctionExpression extends Expression {}
+
+/** Class expression node. */
+export interface ClassExpression extends Expression {}
+
+/** Quote expression node. */
+export interface QuoteExpression extends Expression {}
+
+/** Match expression node. */
+export interface MatchExpression extends Expression {}
+
+/** Template literal expression node. */
+export interface TemplateLiteral extends Expression {}
+
+/** Parenthesized expression node. */
+export interface ParenthesizedExpression extends Expression {}
 
 /** Minimal type-checker interface exposed to macros. */
 export interface TypeChecker {}

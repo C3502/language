@@ -1,63 +1,10 @@
 use super::StdExport;
+use std::sync::OnceLock;
 
-pub const AST_NODE_TYPE_NAMES: &[&str] = &[
-    "Node",
-    "Declaration",
-    "Expression",
-    "Statement",
-    "TypeNode",
-    "Pattern",
-    "SourceFile",
-    "Diagnostic",
-    "Identifier",
-    "Literal",
-    "Annotation",
-    "ClassDeclaration",
-    "FunctionDeclaration",
-    "MethodDeclaration",
-    "InterfaceDeclaration",
-    "EnumDeclaration",
-    "TypeAliasDeclaration",
-    "NamespaceDeclaration",
-    "AnnotationDeclaration",
-    "MacroDeclaration",
-    "ImportDeclaration",
-    "ExportDeclaration",
-    "TypeReference",
-    "CallExpression",
-    "ArrowFunctionExpression",
-    "ReturnStatement",
-    "BlockStatement",
-];
+pub const AST_NODE_TYPE_NAMES: &[&str] = crate::ast::AST_NODE_TYPE_NAMES;
 
-pub const AST_EXPORTS: &[StdExport] = &[
-    StdExport::type_only("Node"),
-    StdExport::type_only("Declaration"),
-    StdExport::type_only("Expression"),
-    StdExport::type_only("Statement"),
-    StdExport::type_only("TypeNode"),
-    StdExport::type_only("Pattern"),
-    StdExport::type_only("SourceFile"),
+const AST_AUXILIARY_EXPORTS: &[StdExport] = &[
     StdExport::type_only("Diagnostic"),
-    StdExport::type_only("Identifier"),
-    StdExport::type_only("Literal"),
-    StdExport::type_only("Annotation"),
-    StdExport::type_only("ClassDeclaration"),
-    StdExport::type_only("FunctionDeclaration"),
-    StdExport::type_only("MethodDeclaration"),
-    StdExport::type_only("InterfaceDeclaration"),
-    StdExport::type_only("EnumDeclaration"),
-    StdExport::type_only("TypeAliasDeclaration"),
-    StdExport::type_only("NamespaceDeclaration"),
-    StdExport::type_only("AnnotationDeclaration"),
-    StdExport::type_only("MacroDeclaration"),
-    StdExport::type_only("ImportDeclaration"),
-    StdExport::type_only("ExportDeclaration"),
-    StdExport::type_only("TypeReference"),
-    StdExport::type_only("CallExpression"),
-    StdExport::type_only("ArrowFunctionExpression"),
-    StdExport::type_only("ReturnStatement"),
-    StdExport::type_only("BlockStatement"),
     StdExport::type_only("TypeChecker"),
     StdExport::type_only("MacroContext"),
     StdExport::value("createIdentifier"),
@@ -82,3 +29,19 @@ pub const AST_EXPORTS: &[StdExport] = &[
     StdExport::builtin_macro("Platform", "std/ast:BuiltinMacro.Platform"),
     StdExport::builtin_macro("Architecture", "std/ast:BuiltinMacro.Architecture"),
 ];
+
+pub(crate) fn exports() -> &'static [StdExport] {
+    static EXPORTS: OnceLock<Vec<StdExport>> = OnceLock::new();
+    EXPORTS.get_or_init(|| {
+        let mut exports =
+            Vec::with_capacity(AST_NODE_TYPE_NAMES.len() + AST_AUXILIARY_EXPORTS.len());
+        exports.extend(
+            AST_NODE_TYPE_NAMES
+                .iter()
+                .copied()
+                .map(StdExport::type_only),
+        );
+        exports.extend_from_slice(AST_AUXILIARY_EXPORTS);
+        exports
+    })
+}

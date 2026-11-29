@@ -2471,7 +2471,6 @@ fn is_declaration_type_name(actual: &str) -> bool {
             | "AnnotationDeclaration"
             | "MacroDeclaration"
             | "DeclareGlobalDeclaration"
-            | "MethodDeclaration"
     )
 }
 

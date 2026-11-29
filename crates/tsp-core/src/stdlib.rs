@@ -6,7 +6,7 @@
 
 mod ast;
 
-pub(super) use ast::{AST_EXPORTS, AST_NODE_TYPE_NAMES};
+pub(super) use ast::{exports as ast_exports, AST_NODE_TYPE_NAMES};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StdExportKind {
@@ -1220,7 +1220,7 @@ pub fn module_exports(specifier: &str) -> Option<&'static [StdExport]> {
         "std/async" => Some(ASYNC_EXPORTS),
         "std/binary" => Some(BINARY_EXPORTS),
         "std/utils" => Some(UTILS_EXPORTS),
-        "std/ast" => Some(AST_EXPORTS),
+        "std/ast" => Some(ast_exports()),
         _ => None,
     }
 }
@@ -1237,18 +1237,17 @@ pub fn export(specifier: &str, name: &str) -> Option<StdExport> {
 }
 
 pub fn export_by_name(name: &str) -> Option<StdExport> {
-    [
+    let core = [
         STD_EXPORTS,
         COLLECTION_EXPORTS,
         ASYNC_EXPORTS,
         BINARY_EXPORTS,
         UTILS_EXPORTS,
-        AST_EXPORTS,
     ]
     .into_iter()
     .flatten()
-    .copied()
-    .find(|export| export.name == name)
+    .chain(ast_exports());
+    core.copied().find(|export| export.name == name)
 }
 
 pub fn export_has_value(specifier: &str, name: &str) -> Option<bool> {
@@ -1275,17 +1274,17 @@ pub fn has_enum_member(specifier: &str, name: &str, member: &str) -> bool {
 }
 
 pub fn is_constructor(name: &str) -> bool {
-    [
+    let mut core = [
         STD_EXPORTS,
         COLLECTION_EXPORTS,
         ASYNC_EXPORTS,
         BINARY_EXPORTS,
         UTILS_EXPORTS,
-        AST_EXPORTS,
     ]
     .into_iter()
     .flatten()
-    .any(|export| export.name == name && export.constructible)
+    .chain(ast_exports());
+    core.any(|export| export.name == name && export.constructible)
 }
 
 pub fn operator_protocols() -> &'static [&'static str] {
