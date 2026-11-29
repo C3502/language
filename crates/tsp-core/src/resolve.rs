@@ -3816,6 +3816,38 @@ impl Resolver {
             .find_map(|scope| scope.generic_type_parameters.get(name).cloned())
     }
 
+    fn standard_type_contract_for_binding(&self, name: &str) -> Option<stdlib::StdTypeContract> {
+        let binding = self.lookup_type_binding(name)?;
+        if binding.kind != TypeBindingKind::Import {
+            return None;
+        }
+        stdlib::type_contract(binding.canonical.as_deref()?)
+    }
+
+    fn standard_type_contract_for_callee(
+        &self,
+        expression: &Expression,
+    ) -> Option<stdlib::StdTypeContract> {
+        if let Some(identifier) = direct_identifier(expression) {
+            return self.standard_type_contract_for_binding(&identifier.name);
+        }
+        let ExpressionKind::Member {
+            object, property, ..
+        } = &expression.kind
+        else {
+            return None;
+        };
+        let ExpressionKind::Identifier(namespace) = &object.kind else {
+            return None;
+        };
+        let namespace = self.std_namespaces.get(&namespace.name)?;
+        let export = namespace
+            .exports
+            .iter()
+            .find(|export| export.name == property.name && export.has_type())?;
+        stdlib::type_contract_for_export(&namespace.specifier, export.name)
+    }
+
     fn record_qualified_type(
         &mut self,
         name: &Identifier,
@@ -15915,11 +15947,7 @@ impl Resolver {
                     .collect::<Vec<_>>()
                     .join(".");
                 if let Some(namespace) = self.std_namespaces.get(&first.name).cloned() {
-                    self.check_std_namespace_type_access(
-                        &namespace,
-                        &name.segments,
-                        arguments.len(),
-                    );
+                    self.check_std_namespace_type_access(&namespace, &name.segments, arguments);
                     return;
                 }
                 if let Some(binding) = self.qualified_types.get(&qualified).cloned() {
@@ -16209,6 +16237,9 @@ impl Resolver {
         }
         if let Some(parameters) = self.lookup_generic_type_parameters(&name.name) {
             self.check_type_argument_constraints(&name.name, &parameters, arguments);
+        } else if let Some(contract) = self.standard_type_contract_for_binding(&name.name) {
+            let parameters = standard_contract_type_parameters(contract);
+            self.check_type_argument_constraints(&name.name, &parameters, arguments);
         }
     }
 
@@ -16248,7 +16279,7 @@ impl Resolver {
         &mut self,
         namespace: &StdNamespaceImport,
         segments: &[Identifier],
-        argument_count: usize,
+        arguments: &[TypeNode],
     ) {
         let Some(first) = segments.first() else {
             return;
@@ -16301,7 +16332,13 @@ impl Resolver {
                 required: 0,
                 total: 0,
             });
-        if arity.accepts(argument_count) {
+        if arity.accepts(arguments.len()) {
+            if let Some(contract) =
+                stdlib::type_contract_for_export(&namespace.specifier, export.name)
+            {
+                let parameters = standard_contract_type_parameters(contract);
+                self.check_type_argument_constraints(&qualified, &parameters, arguments);
+            }
             return;
         }
         let expected = if arity.required == arity.total {
@@ -16313,7 +16350,8 @@ impl Resolver {
             member.span,
             "type-argument-count",
             format!(
-                "type `{qualified}` expects {expected} type argument(s), but {argument_count} were provided"
+                "type `{qualified}` expects {expected} type argument(s), but {} were provided",
+                arguments.len()
             ),
         ));
     }
@@ -16808,26 +16846,122 @@ impl Resolver {
         if type_arguments.is_empty() {
             return;
         }
-        let Some(identifier) = direct_identifier(callee) else {
+        if let Some(identifier) = direct_identifier(callee) {
+            if let Some(binding) = self.lookup(&identifier.name) {
+                let parameters = match binding.kind {
+                    BindingKind::Class => self
+                        .classes
+                        .get(&identifier.name)
+                        .map(|info| info.type_parameters.clone()),
+                    BindingKind::Function => return,
+                    _ => self.binding_constructor_owner(binding).and_then(|owner| {
+                        self.classes
+                            .get(&owner)
+                            .map(|info| info.type_parameters.clone())
+                    }),
+                };
+                if let Some(parameters) = parameters.filter(|parameters| !parameters.is_empty()) {
+                    self.check_type_argument_constraints(
+                        &identifier.name,
+                        &parameters,
+                        type_arguments,
+                    );
+                    return;
+                }
+            }
+        }
+        if let Some(contract) = self.standard_type_contract_for_callee(callee) {
+            let parameters = standard_contract_type_parameters(contract);
+            self.check_type_argument_constraints(contract.name, &parameters, type_arguments);
+        }
+    }
+
+    fn check_std_constructor_type_arguments(
+        &mut self,
+        callee: &Expression,
+        type_arguments: &[TypeNode],
+        arguments: &[CallArgument],
+    ) {
+        if !type_arguments.is_empty() {
+            return;
+        }
+        let Some(contract) = self.standard_type_contract_for_callee(callee) else {
             return;
         };
-        let Some(binding) = self.lookup(&identifier.name) else {
+        let parameters = standard_contract_type_parameters(contract);
+        if parameters.is_empty() {
+            return;
+        }
+        let Some((_, constructor)) = stdlib::contract_member(contract, "constructor", false) else {
             return;
         };
-        let parameters = match binding.kind {
-            BindingKind::Class => self
-                .classes
-                .get(&identifier.name)
-                .map(|info| info.type_parameters.clone()),
-            BindingKind::Function => return,
-            _ => self.binding_constructor_owner(binding).and_then(|owner| {
-                self.classes
-                    .get(&owner)
-                    .map(|info| info.type_parameters.clone())
-            }),
-        };
-        if let Some(parameters) = parameters.filter(|parameters| !parameters.is_empty()) {
-            self.check_type_argument_constraints(&identifier.name, &parameters, type_arguments);
+        let infer_substitutions = parameters
+            .iter()
+            .map(|parameter| {
+                (
+                    parameter.name.name.clone(),
+                    TypeNode {
+                        span: Span::empty(0),
+                        kind: TypeNodeKind::Infer {
+                            name: parameter.name.clone(),
+                            constraint: None,
+                        },
+                    },
+                )
+            })
+            .collect::<HashMap<_, _>>();
+        let mut bindings = HashMap::new();
+        for (argument, parameter) in arguments.iter().zip(constructor.parameters) {
+            let CallArgument::Expression(expression) = argument else {
+                continue;
+            };
+            let Some(actual_type) = self.static_type_for_expression(expression) else {
+                continue;
+            };
+            let Some(expected_type) = standard_member_parameter_type_node(parameter)
+                .map(|type_node| substitute_type_node(&type_node, &infer_substitutions))
+            else {
+                continue;
+            };
+            let Some(inferred) = self.match_type_pattern(
+                &expected_type,
+                actual_type,
+                &HashMap::new(),
+                &mut HashSet::new(),
+            ) else {
+                continue;
+            };
+            merge_infer_bindings(&mut bindings, inferred);
+        }
+        for parameter in &parameters {
+            let Some(constraint) = &parameter.constraint else {
+                continue;
+            };
+            let Some(argument_type) = bindings.get(&parameter.name.name).copied() else {
+                continue;
+            };
+            let Some(constraint_type) = self.static_type_for_annotation(constraint) else {
+                continue;
+            };
+            if self.static_types_compatible(constraint_type, argument_type) {
+                continue;
+            }
+            self.diagnostics.push(Diagnostic::error_with_code(
+                arguments
+                    .first()
+                    .map_or(callee.span, |argument| match argument {
+                        CallArgument::Expression(expression) => expression.span,
+                        CallArgument::Spread(spread) => spread.span,
+                    }),
+                "type-argument-constraint",
+                format!(
+                    "inferred type argument `{}` does not satisfy constraint `{}` for type parameter `{}` of `{}`",
+                    self.display_static_type(argument_type),
+                    self.display_static_type(constraint_type),
+                    parameter.name.name,
+                    contract.name
+                ),
+            ));
         }
     }
 
@@ -24887,6 +25021,7 @@ impl Resolver {
                     self.resolve_type_node(type_argument);
                 }
                 self.check_generic_call_arguments(callee, type_arguments);
+                self.check_std_constructor_type_arguments(callee, type_arguments, arguments);
                 for (index, argument) in arguments.iter().enumerate() {
                     self.resolve_call_argument_with_context(
                         callee,
@@ -26293,6 +26428,43 @@ fn type_parameter_arity(type_parameters: &[TypeParameter]) -> TypeArity {
         required,
         total: type_parameters.len(),
     }
+}
+
+fn standard_contract_type_parameters(contract: stdlib::StdTypeContract) -> Vec<TypeParameter> {
+    contract
+        .type_parameters
+        .iter()
+        .filter_map(|declaration| {
+            let (declaration, default) = declaration
+                .split_once('=')
+                .map_or((*declaration, None), |(left, right)| {
+                    (left.trim(), Some(right.trim()))
+                });
+            let (name, constraint) = declaration
+                .split_once(" extends ")
+                .map_or((declaration.trim(), None), |(left, right)| {
+                    (left.trim(), Some(right.trim()))
+                });
+            if name.is_empty() {
+                return None;
+            }
+            Some(TypeParameter {
+                span: Span::empty(0),
+                name: Identifier {
+                    span: Span::empty(0),
+                    name: name.to_owned(),
+                },
+                constraint: constraint.and_then(std_type_node),
+                default: default.and_then(std_type_node),
+            })
+        })
+        .collect()
+}
+
+fn standard_member_parameter_type_node(parameter: &str) -> Option<TypeNode> {
+    let (_, type_node) = parameter.split_once(':')?;
+    let type_node = type_node.trim();
+    std_type_node(type_node.strip_prefix("...").unwrap_or(type_node))
 }
 
 fn pattern_is_irrefutable(pattern: &Pattern) -> bool {

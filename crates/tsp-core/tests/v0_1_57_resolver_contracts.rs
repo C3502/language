@@ -96,6 +96,44 @@ const maybeBoxed = boxed.deref()
 }
 
 #[test]
+fn enforces_standard_library_generic_constraints() {
+    for source in [
+        r#"
+import type { WeakRef } from "std"
+let weak: WeakRef<Number>
+"#,
+        r#"
+import { WeakRef } from "std"
+const weak = new WeakRef(1)
+"#,
+        r#"
+import { WeakRef } from "std"
+const weak = new WeakRef<Number>(1)
+"#,
+        r#"
+import type { Promise } from "std/async"
+let promise: Promise<Number, String>
+"#,
+    ] {
+        assert_code(source, "type-argument-constraint");
+    }
+
+    resolve_ok(
+        r#"
+import { Error, WeakRef } from "std"
+import type { Promise } from "std/async"
+
+class Token {}
+
+const token = new Token()
+let weak: WeakRef<Token>
+const ref = new WeakRef(token)
+let promise: Promise<Number, Error>
+"#,
+    );
+}
+
+#[test]
 fn string_traversal_methods_have_distinct_iteration_types() {
     resolve_ok(
         r#"
