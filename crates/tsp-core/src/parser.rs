@@ -675,7 +675,13 @@ impl Parser {
             .start;
         let name = self.expect_identifier()?;
         let type_parameters = self.parse_type_parameters()?;
-        let parameters = self.parse_parameter_list()?;
+        let parameters = if self.check_punct(Punctuation::LeftParen) {
+            self.parse_parameter_list()?
+        } else if self.in_ambient_declaration {
+            Vec::new()
+        } else {
+            self.parse_parameter_list()?
+        };
         let return_type = if self.eat_punct(Punctuation::Colon) {
             Some(self.parse_type_node()?)
         } else {

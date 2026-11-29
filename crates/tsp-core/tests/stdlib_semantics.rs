@@ -301,9 +301,11 @@ fn standard_library_table_matches_v0_1_57_exports() {
         assert_eq!(export.type_arguments, Some((0, 0)));
     }
 
-    for name in ["Evaluation", "Platform", "Architecture"] {
+    for name in ["Transparent", "Evaluation", "Platform", "Architecture"] {
         let export = stdlib::export("std/ast", name).expect("AST macro export exists");
-        assert_eq!(export.kind, StdExportKind::Value);
+        assert_eq!(export.kind, StdExportKind::BuiltinMacro);
+        assert!(export.has_value());
+        assert!(!export.has_type());
         assert!(!export.constructible);
     }
 
@@ -387,10 +389,6 @@ fn std_ast_and_async_exports_match_v0_1_57_identities() {
         "createClassDeclaration",
         "createFunctionDeclaration",
         "useMacroContext",
-        "Transparent",
-        "Evaluation",
-        "Platform",
-        "Architecture",
     ] {
         let export = stdlib::export("std/ast", name).expect("AST value export exists");
         assert_eq!(export.kind, StdExportKind::Value);
@@ -398,6 +396,16 @@ fn std_ast_and_async_exports_match_v0_1_57_identities() {
         assert!(!export.has_type());
         assert!(export.has_value());
         assert!(!export.constructible);
+    }
+
+    for name in ["Transparent", "Evaluation", "Platform", "Architecture"] {
+        let export = stdlib::export("std/ast", name).expect("AST builtin macro export exists");
+        assert_eq!(export.kind, StdExportKind::BuiltinMacro);
+        assert_eq!(export.type_arguments, None);
+        assert!(!export.has_type());
+        assert!(export.has_value());
+        assert!(!export.constructible);
+        assert!(export.identity.starts_with("std/ast:BuiltinMacro."));
     }
 
     for name in ["Awaited", "AwaitedError"] {

@@ -87,6 +87,7 @@ fn exported_names(text: &str) -> HashSet<&str> {
             .trim_start_matches("class ")
             .trim_start_matches("enum ")
             .trim_start_matches("annotation ")
+            .trim_start_matches("macro ")
             .trim_start_matches("function ")
             .trim_start_matches("const ")
             .trim_start_matches("let ")

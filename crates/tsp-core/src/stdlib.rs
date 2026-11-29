@@ -13,6 +13,7 @@ pub enum StdExportKind {
     Type,
     Value,
     TypeAndValue,
+    BuiltinMacro,
 }
 
 impl StdExportKind {
@@ -21,7 +22,11 @@ impl StdExportKind {
     }
 
     pub const fn has_value(self) -> bool {
-        matches!(self, Self::Value | Self::TypeAndValue)
+        matches!(self, Self::Value | Self::TypeAndValue | Self::BuiltinMacro)
+    }
+
+    pub const fn is_builtin_macro(self) -> bool {
+        matches!(self, Self::BuiltinMacro)
     }
 }
 
@@ -208,6 +213,7 @@ pub struct StdTypeContract {
 pub struct StdExport {
     pub name: &'static str,
     pub kind: StdExportKind,
+    pub identity: &'static str,
     pub type_arguments: Option<(usize, usize)>,
     pub type_parameter_names: &'static [&'static str],
     pub constructible: bool,
@@ -227,6 +233,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::Type,
+            identity: name,
             type_arguments: Some((0, 0)),
             type_parameter_names: &[],
             constructible: false,
@@ -238,6 +245,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::Type,
+            identity: name,
             type_arguments: Some((required, total)),
             type_parameter_names: &[],
             constructible: false,
@@ -249,7 +257,20 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::Value,
+            identity: name,
             type_arguments: Some((0, 0)),
+            type_parameter_names: &[],
+            constructible: false,
+            enum_members: None,
+        }
+    }
+
+    pub const fn builtin_macro(name: &'static str, identity: &'static str) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::BuiltinMacro,
+            identity,
+            type_arguments: None,
             type_parameter_names: &[],
             constructible: false,
             enum_members: None,
@@ -260,6 +281,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::TypeAndValue,
+            identity: name,
             type_arguments: Some((0, 0)),
             type_parameter_names: &[],
             constructible: false,
@@ -271,6 +293,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::TypeAndValue,
+            identity: name,
             type_arguments: Some((0, 0)),
             type_parameter_names: &[],
             constructible: true,
@@ -282,6 +305,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::TypeAndValue,
+            identity: name,
             type_arguments: Some((required, total)),
             type_parameter_names: &[],
             constructible: true,
@@ -308,6 +332,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::TypeAndValue,
+            identity: name,
             type_arguments: Some((required, total)),
             type_parameter_names,
             constructible: false,

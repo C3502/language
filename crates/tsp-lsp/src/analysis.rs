@@ -2126,6 +2126,7 @@ pub fn std_export_completion_kind(export: &tsp_stdlib::StdExport) -> u8 {
         tsp_stdlib::StdExportKind::Type => 8,
         tsp_stdlib::StdExportKind::Value => 6,
         tsp_stdlib::StdExportKind::TypeAndValue => 7,
+        tsp_stdlib::StdExportKind::BuiltinMacro => 15,
     }
 }
 
@@ -2134,6 +2135,7 @@ pub fn std_export_kind_label(export: &tsp_stdlib::StdExport) -> &'static str {
         tsp_stdlib::StdExportKind::Type => "type",
         tsp_stdlib::StdExportKind::Value => "value",
         tsp_stdlib::StdExportKind::TypeAndValue => "type and value",
+        tsp_stdlib::StdExportKind::BuiltinMacro => "built-in macro",
     }
 }
 
@@ -2782,6 +2784,7 @@ fn std_export_semantic_token_type(
             }
         }
         tsp_stdlib::StdExportKind::TypeAndValue => SemanticTokenType::Type,
+        tsp_stdlib::StdExportKind::BuiltinMacro => SemanticTokenType::Macro,
     }
 }
 

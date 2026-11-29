@@ -1135,6 +1135,8 @@ pub fn build_module_graph_with_target(
     sources: &[ProjectSource],
     target: CompilationTarget,
 ) -> ProjectModuleGraph {
+    let import_macro_pass = crate::macro_imports::apply_import_macros(sources, target);
+    let sources = &import_macro_pass.sources;
     let mut modules = Vec::new();
     let mut by_path = HashMap::new();
     let mut parse_failures = Vec::new();
@@ -1212,7 +1214,18 @@ pub fn build_module_graph_with_target(
 
     ProjectModuleGraph {
         modules,
-        diagnostics,
+        diagnostics: {
+            let mut combined = import_macro_pass
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| ProjectDiagnostic {
+                    path: PathBuf::from("<import-macro>"),
+                    diagnostic,
+                })
+                .collect::<Vec<_>>();
+            combined.extend(diagnostics);
+            combined
+        },
         parse_failures,
         global_extensions,
         global_extension_conflicts,

@@ -130,23 +130,14 @@ pub(crate) enum BuiltinMacro {
 }
 
 impl BuiltinMacro {
-    pub(crate) fn from_std_ast_export(name: &str) -> Option<Self> {
-        Some(match name {
-            "Transparent" => Self::Transparent,
-            "Evaluation" => Self::Evaluation,
-            "Platform" => Self::Platform,
-            "Architecture" => Self::Architecture,
+    fn from_std_identity(identity: &str) -> Option<Self> {
+        Some(match identity {
+            "std/ast:BuiltinMacro.Transparent" => Self::Transparent,
+            "std/ast:BuiltinMacro.Evaluation" => Self::Evaluation,
+            "std/ast:BuiltinMacro.Platform" => Self::Platform,
+            "std/ast:BuiltinMacro.Architecture" => Self::Architecture,
             _ => return None,
         })
-    }
-
-    pub(crate) fn from_std_ast_export_name(value: Self) -> &'static str {
-        match value {
-            Self::Transparent => "Transparent",
-            Self::Evaluation => "Evaluation",
-            Self::Platform => "Platform",
-            Self::Architecture => "Architecture",
-        }
     }
 
     fn display_name(self) -> &'static str {
@@ -192,14 +183,14 @@ impl StdEnum {
 }
 
 #[derive(Debug, Clone)]
-enum AnnotationNamespace {
+pub(crate) enum AnnotationNamespace {
     Std(&'static str),
     Project(LinkedNamespace),
     Local(HashMap<String, AnnotationSymbol>),
 }
 
 #[derive(Debug, Clone)]
-enum AnnotationSymbol {
+pub(crate) enum AnnotationSymbol {
     UserAnnotation(UserAnnotationRule),
     Macro,
     BuiltinMacro(BuiltinMacro),
@@ -269,7 +260,7 @@ impl AnnotationSemantics {
         imported: &ModuleExportName,
         builtin: BuiltinMacro,
     ) -> bool {
-        module_export_name(imported) == BuiltinMacro::from_std_ast_export_name(builtin)
+        std_builtin_macro_export(&module_export_name(imported)) == Some(builtin)
     }
 
     pub(crate) fn macro_context_binding<'a>(&self, callee: &'a Expression) -> Option<&'a str> {
@@ -297,7 +288,7 @@ impl AnnotationSemantics {
         }
     }
 
-    fn resolve_annotation(&self, name: &EntityName) -> AnnotationSymbol {
+    pub(crate) fn resolve_annotation(&self, name: &EntityName) -> AnnotationSymbol {
         let Some((first, rest)) = name.segments.split_first() else {
             return AnnotationSymbol::Unknown;
         };
@@ -370,7 +361,7 @@ impl AnnotationSemantics {
                     return AnnotationSymbol::Unknown;
                 }
                 match *module {
-                    "std/ast" => BuiltinMacro::from_std_ast_export(&first.name)
+                    "std/ast" => std_builtin_macro_export(&first.name)
                         .map(AnnotationSymbol::BuiltinMacro)
                         .or_else(|| {
                             (first.name == "Diagnostic").then_some(AnnotationSymbol::Diagnostic)
@@ -501,7 +492,7 @@ impl AnnotationSemantics {
                             else {
                                 continue;
                             };
-                            if let Some(builtin) = BuiltinMacro::from_std_ast_export(&imported) {
+                            if let Some(builtin) = std_builtin_macro_export(&imported) {
                                 self.builtin_macros.insert(local.name.clone(), builtin);
                             }
                             if imported == "useMacroContext"
@@ -643,6 +634,12 @@ impl AnnotationSemantics {
             }
         }
     }
+}
+
+fn std_builtin_macro_export(name: &str) -> Option<BuiltinMacro> {
+    stdlib::export("std/ast", name)
+        .filter(|export| export.kind.is_builtin_macro())
+        .and_then(|export| BuiltinMacro::from_std_identity(export.identity))
 }
 
 fn symbol_from_linked_export(export: &crate::project::LinkedExport) -> AnnotationSymbol {

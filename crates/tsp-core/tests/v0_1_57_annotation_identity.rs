@@ -265,6 +265,55 @@ function platformName(): Number {
 }
 
 #[test]
+fn local_same_name_declarations_cannot_forge_builtin_macros() {
+    let local_macro = r#"
+macro Transparent(declaration: unknown): void {}
+
+@Transparent
+interface Subject {}
+"#;
+    assert_eq!(
+        codes(check_with_target(local_macro, target(Platform::Linux))),
+        ["macro-target-type"]
+    );
+
+    let local_annotation = r#"
+annotation Transparent {}
+
+@Transparent
+interface Subject {}
+"#;
+    let diagnostics = codes(check_with_target(local_annotation, target(Platform::Linux)));
+    assert!(
+        diagnostics
+            .iter()
+            .all(|code| code != "transparent-interface-violation"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
+fn std_module_different_named_export_cannot_forge_builtin_macro() {
+    let source = r#"
+import { Annotation as Transparent } from "std/ast"
+
+@Transparent
+class Subject {}
+"#;
+    let diagnostics = codes(check_with_target(source, target(Platform::Linux)));
+    assert!(
+        diagnostics.iter().any(|code| code == "unknown-annotation"),
+        "{diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .iter()
+            .all(|code| code != "transparent-interface-violation"),
+        "{diagnostics:?}"
+    );
+}
+
+#[test]
 fn invalid_conditional_arguments_are_diagnosed_before_filtering() {
     let source = r#"
 import { Platform } from "std/ast"

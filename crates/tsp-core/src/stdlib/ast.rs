@@ -77,8 +77,8 @@ pub const AST_EXPORTS: &[StdExport] = &[
     StdExport::value("createBlockStatement"),
     StdExport::value("parseAst"),
     StdExport::value("useMacroContext"),
-    StdExport::value("Transparent"),
-    StdExport::value("Evaluation"),
-    StdExport::value("Platform"),
-    StdExport::value("Architecture"),
+    StdExport::builtin_macro("Transparent", "std/ast:BuiltinMacro.Transparent"),
+    StdExport::builtin_macro("Evaluation", "std/ast:BuiltinMacro.Evaluation"),
+    StdExport::builtin_macro("Platform", "std/ast:BuiltinMacro.Platform"),
+    StdExport::builtin_macro("Architecture", "std/ast:BuiltinMacro.Architecture"),
 ];

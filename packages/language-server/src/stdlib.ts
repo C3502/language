@@ -1,4 +1,4 @@
-export type StdExportKind = 'type' | 'value' | 'type-and-value'
+export type StdExportKind = 'type' | 'value' | 'type-and-value' | 'builtin-macro'
 
 export type StdEnumMemberKind = 'constant' | 'transparent' | 'tagged'
 
@@ -758,10 +758,10 @@ const AST_EXPORTS: readonly StdExport[] = [
   valueExport('createBlockStatement'),
   valueExport('parseAst'),
   valueExport('useMacroContext'),
-  valueExport('Transparent'),
-  valueExport('Evaluation'),
-  valueExport('Platform'),
-  valueExport('Architecture'),
+  builtinMacroExport('Transparent'),
+  builtinMacroExport('Evaluation'),
+  builtinMacroExport('Platform'),
+  builtinMacroExport('Architecture'),
 ]
 
 export const STD_MODULES: readonly StdModule[] = [
@@ -793,7 +793,7 @@ export function stdExport(
 }
 
 export function stdExportKindHasValue(kind: StdExportKind): boolean {
-  return kind === 'value' || kind === 'type-and-value'
+  return kind === 'value' || kind === 'type-and-value' || kind === 'builtin-macro'
 }
 
 export function stdExportKindHasType(kind: StdExportKind): boolean {
@@ -1058,7 +1058,10 @@ function stdExportDetail(
 }
 
 function stdExportClassification(kind: StdExportKind): string {
-  return kind === 'type-and-value' ? 'type and value' : kind
+  if (kind === 'type-and-value') {
+    return 'type and value'
+  }
+  return kind === 'builtin-macro' ? 'built-in macro' : kind
 }
 
 export function stdTypeContract(
@@ -1202,6 +1205,10 @@ function typeExport(
 
 function valueExport(name: string): StdExport {
   return { name, kind: 'value' }
+}
+
+function builtinMacroExport(name: string): StdExport {
+  return { name, kind: 'builtin-macro' }
 }
 
 function typeAndValue(name: string): StdExport {

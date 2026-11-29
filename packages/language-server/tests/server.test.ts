@@ -3986,7 +3986,7 @@ describe('tsp language server', () => {
     ).toEqual(rustAstExports(rustAstSource))
 
     expect(stdExport('std/ast', 'Transparent')).toMatchObject({
-      kind: 'value',
+      kind: 'builtin-macro',
     })
     expect(stdExportHasValue('std/ast', 'Transparent')).toBe(true)
     expect(stdExportHasType('std/ast', 'Transparent')).toBe(false)
@@ -5949,13 +5949,13 @@ function rustEnumMembers(
 
 function rustAstExports(
   source: string,
-): Array<{ name: string, kind: 'type' | 'value' }> {
+): Array<{ name: string, kind: 'type' | 'value' | 'builtin-macro' }> {
   const body = /const AST_EXPORTS: &\[StdExport\] = &\[([\s\S]*?)\n\];/.exec(source)?.[1]
   if (body === undefined) {
     throw new Error('missing Rust AST export table')
   }
 
-  const exports: Array<{ name: string, kind: 'type' | 'value' }> = []
+  const exports: Array<{ name: string, kind: 'type' | 'value' | 'builtin-macro' }> = []
   for (const rawLine of body.split('\n')) {
     const line = rawLine.trim()
     if (!line) {
@@ -5971,6 +5971,13 @@ function rustAstExports(
     const value = /^StdExport::value\("([^"]+)"\),?$/.exec(line)
     if (value) {
       exports.push({ name: value[1]!, kind: 'value' })
+      continue
+    }
+
+    const builtinMacro = /^StdExport::builtin_macro\("([^"]+)", "([^"]+)"\),?$/.exec(line)
+    if (builtinMacro) {
+      expect(builtinMacro[2]).toMatch(/^std\/ast:BuiltinMacro\./)
+      exports.push({ name: builtinMacro[1]!, kind: 'builtin-macro' })
       continue
     }
 

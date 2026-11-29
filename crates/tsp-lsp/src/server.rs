@@ -3478,10 +3478,9 @@ impl SemanticWorkspace {
             analysis::std_enum_member_definition(&info.module, enum_name, &member)
         } else if let (Some(contract), Some(member)) = (info.contract, info.member) {
             analysis::std_contract_member_definition(contract, &member)
-        } else if let Some(export) = info.export {
-            analysis::std_export_definition(&info.module, &export)
         } else {
-            return None;
+            let export = info.export?;
+            analysis::std_export_definition(&info.module, &export)
         };
         Some(SemanticTarget::Std(target))
     }

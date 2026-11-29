@@ -158,14 +158,26 @@ export declare function parseAst(...args): Node
 /** Returns the macro context for the currently executing macro. */
 export declare function useMacroContext(): MacroContext
 
-/** Built-in macro that marks a declaration as transparent. */
-export declare annotation Transparent {}
+/**
+ * Built-in macro that marks a declaration as transparent.
+ * Recognized by compiler declaration identity, not by source name.
+ */
+export declare macro Transparent
 
-/** Built-in macro that controls compile-time/runtime evaluation. */
-export declare annotation Evaluation {}
+/**
+ * Built-in macro that controls compile-time/runtime evaluation.
+ * Recognized by compiler declaration identity, not by source name.
+ */
+export declare macro Evaluation
 
-/** Built-in macro that selects a target platform. */
-export declare annotation Platform {}
+/**
+ * Built-in macro that selects a target platform.
+ * Recognized by compiler declaration identity, not by source name.
+ */
+export declare macro Platform
 
-/** Built-in macro that selects a target architecture. */
-export declare annotation Architecture {}
+/**
+ * Built-in macro that selects a target architecture.
+ * Recognized by compiler declaration identity, not by source name.
+ */
+export declare macro Architecture

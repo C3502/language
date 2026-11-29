@@ -124,7 +124,7 @@ pub struct MacroExpansion {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct MacroReference {
+pub(crate) struct MacroReference {
     module: usize,
     name: usize,
 }
@@ -221,15 +221,16 @@ struct ModuleInfo {
 }
 
 #[derive(Debug)]
-struct World {
+pub(crate) struct World {
     modules: Vec<ModuleInfo>,
 }
 
 #[derive(Debug, Clone)]
-enum MacroNode {
+pub(crate) enum MacroNode {
     #[allow(dead_code)]
     SourceFile(Box<SourceFile>),
     Statement(Box<Statement>),
+    Import(Box<ImportDeclaration>),
     Type(Box<TypeNode>),
     Expression(Box<Expression>),
     Pattern(Pattern),
@@ -241,7 +242,7 @@ enum MacroNode {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct MacroDiagnostic {
+pub(crate) struct MacroDiagnostic {
     message: String,
     code: Option<String>,
 }
@@ -251,6 +252,7 @@ impl MacroNode {
         match self {
             Self::SourceFile(_) => "SourceFile",
             Self::Statement(statement) => statement_kind_name(&statement.kind),
+            Self::Import(_) => "ImportDeclaration",
             Self::Type(type_node) => type_kind_name(&type_node.kind),
             Self::Expression(expression) => expression_kind_name(&expression.kind),
             Self::Pattern(_) => "Pattern",
@@ -265,7 +267,7 @@ impl MacroNode {
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
-enum MacroValue {
+pub(crate) enum MacroValue {
     Undefined,
     Void,
     Null,
@@ -304,7 +306,7 @@ impl MacroValue {
 }
 
 #[derive(Debug, Clone)]
-struct MacroError {
+pub(crate) struct MacroError {
     span: Span,
     code: &'static str,
     message: String,
@@ -324,17 +326,17 @@ impl MacroError {
     }
 }
 
-type MacroResult<T> = Result<T, MacroError>;
+pub(crate) type MacroResult<T> = Result<T, MacroError>;
 
 #[derive(Debug)]
-struct ExpansionState {
+pub(crate) struct ExpansionState {
     diagnostics: Vec<Diagnostic>,
     steps: usize,
     next_hygiene_id: usize,
 }
 
 impl ExpansionState {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             diagnostics: Vec::new(),
             steps: 0,
@@ -342,7 +344,7 @@ impl ExpansionState {
         }
     }
 
-    fn tick(&mut self, span: Span) -> MacroResult<()> {
+    pub(crate) fn tick(&mut self, span: Span) -> MacroResult<()> {
         self.steps += 1;
         if self.steps > MAX_EXECUTION_STEPS {
             return Err(MacroError::new(
@@ -356,22 +358,75 @@ impl ExpansionState {
         Ok(())
     }
 
-    fn push_error(&mut self, error: MacroError) {
+    pub(crate) fn push_error(&mut self, error: MacroError) {
         let diagnostic = error.diagnostic();
         if !self.diagnostics.contains(&diagnostic) {
             self.diagnostics.push(diagnostic);
         }
     }
 
-    fn next_hygiene_id(&mut self) -> usize {
+    pub(crate) fn next_hygiene_id(&mut self) -> usize {
         let id = self.next_hygiene_id;
         self.next_hygiene_id += 1;
         id
+    }
+
+    pub(crate) fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
+        std::mem::take(&mut self.diagnostics)
     }
 }
 
 pub(crate) fn expand_file(source_file: &SourceFile, modules: &[MacroModule]) -> MacroExpansion {
     expand_file_with_source(source_file, "", None, modules)
+}
+
+pub(crate) fn build_import_macro_world(
+    root: SourceFile,
+    root_source: String,
+    root_path: Option<&Path>,
+    explicit_modules: &[MacroModule],
+) -> World {
+    let mut loader = ModuleLoader::new(
+        root,
+        root_source,
+        root_path.map(normalized_absolute_path),
+        explicit_modules,
+    );
+    loader.discover();
+    let diagnostics = std::mem::take(&mut loader.diagnostics);
+    let world = build_world(std::mem::take(&mut loader.modules));
+    let mut state = ExpansionState::new();
+    state.diagnostics.extend(diagnostics);
+    world
+}
+
+pub(crate) fn resolve_import_annotation_macro<'a>(
+    world: &'a World,
+    module: usize,
+    annotation: &Annotation,
+) -> Option<(MacroReference, &'a MacroDeclaration)> {
+    resolve_annotation_macro(world, module, annotation)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute_import_macro_value(
+    world: &World,
+    calling_module: usize,
+    reference: MacroReference,
+    declaration: &MacroDeclaration,
+    annotation: &Annotation,
+    target: MacroValue,
+    state: &mut ExpansionState,
+) -> MacroResult<MacroValue> {
+    execute_macro(
+        world,
+        calling_module,
+        reference,
+        declaration,
+        annotation,
+        target,
+        state,
+    )
 }
 
 pub(crate) fn expand_file_with_source(
@@ -4829,6 +4884,7 @@ fn macro_nodes_equal(left: &MacroNode, right: &MacroNode) -> bool {
         (MacroNode::Identifier(left), MacroNode::Identifier(right)) => left == right,
         (MacroNode::Type(left), MacroNode::Type(right)) => left == right,
         (MacroNode::Statement(left), MacroNode::Statement(right)) => left == right,
+        (MacroNode::Import(left), MacroNode::Import(right)) => left == right,
         (MacroNode::Expression(left), MacroNode::Expression(right)) => left == right,
         _ => false,
     }

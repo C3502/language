@@ -7,6 +7,7 @@ pub mod check;
 mod compile_time;
 pub mod diagnostic;
 pub mod lexer;
+mod macro_imports;
 mod macros;
 pub mod operator;
 pub mod parser;
