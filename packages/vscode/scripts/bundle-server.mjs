@@ -155,6 +155,8 @@ while (queue.length > 0) {
         relative === ''
         || (
           !segments.includes('node_modules')
+          && !segments.some(segment =>
+            segment.startsWith('.napi-rs-filesystem-transaction'))
           && !candidate.endsWith('.debug.wasm')
         )
       )

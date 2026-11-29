@@ -1030,6 +1030,16 @@ jobs:
           unzip -l "$vsix" | grep -Fq "server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasm32-wasip1.wasm"
           native_count="$(unzip -l "$vsix" | grep -Ec 'server/native/node_modules/tsp-native-[^/]+/[^/]+\.node$')"
           test "$native_count" -eq 1
+          server_chunks="$(unzip -Z1 "$vsix" | grep -E '^extension/server/language-server/server-[^/]+\.cjs$' || true)"
+          test "$(printf '%s\n' "$server_chunks" | sed '/^$/d' | wc -l)" -eq 1
+          if unzip -p "$vsix" "$server_chunks" | grep -Fq '@tsp/stdlib'; then
+            echo "VSIX language-server chunk still requires @tsp/stdlib" >&2
+            exit 1
+          fi
+          if unzip -Z1 "$vsix" | grep -Fq '.napi-rs-filesystem-transaction'; then
+            echo "VSIX contains incomplete napi filesystem transaction files" >&2
+            exit 1
+          fi
 
       - name: Upload VSIX
         uses: actions/upload-artifact@v7

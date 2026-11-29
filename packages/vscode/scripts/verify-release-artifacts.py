@@ -773,6 +773,36 @@ class Verifier:
                     self.error(f"{path}: corrupt ZIP payload")
                     return
                 names = set(archive.namelist())
+                transaction_files = sorted(
+                    name
+                    for name in names
+                    if ".napi-rs-filesystem-transaction" in name
+                )
+                if transaction_files:
+                    self.error(
+                        f"{path}: contains napi filesystem transaction files: "
+                        f"{', '.join(transaction_files)}"
+                    )
+
+                server_chunks = sorted(
+                    name
+                    for name in names
+                    if re.fullmatch(
+                        r"extension/server/language-server/server-[^/]+\.cjs",
+                        name,
+                    )
+                )
+                if len(server_chunks) != 1:
+                    self.error(
+                        f"{path}: expected exactly one language-server chunk, "
+                        f"got {server_chunks}"
+                    )
+                elif b"@tsp/stdlib" in archive.read(server_chunks[0]):
+                    self.error(
+                        f"{path}: {server_chunks[0]} still requires "
+                        "@tsp/stdlib at runtime"
+                    )
+
                 required = {
                     "extension.vsixmanifest",
                     "[Content_Types].xml",
