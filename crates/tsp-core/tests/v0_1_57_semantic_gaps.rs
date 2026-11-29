@@ -83,6 +83,37 @@ function tagged(value: [Number, Boolean]): Number {
 }
 
 #[test]
+fn rejects_non_exhaustive_open_tuple_matches() {
+    assert_code(
+        r#"
+function choose(value: [Number, Boolean]): Number {
+  return match (value) {
+    [_, true] => 1,
+  }
+}
+"#,
+        "non-exhaustive-match",
+    );
+
+    assert_ok(
+        r#"
+function choose(value: [Number, Boolean]): Number {
+  return match (value) {
+    [_, true] => 1,
+    [_, false] => 2,
+  }
+}
+
+function ignore(value: [Number, String]): Number {
+  return match (value) {
+    [_, _] => 1,
+  }
+}
+"#,
+    );
+}
+
+#[test]
 fn promise_reject_requires_an_error_subtype() {
     assert_code(
         r#"

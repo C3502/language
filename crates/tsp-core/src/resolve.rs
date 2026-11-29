@@ -587,7 +587,6 @@ enum MatchDomain {
         members: HashSet<String>,
     },
     Tuple {
-        label: String,
         elements: Vec<MatchDomain>,
     },
     Open {
@@ -7527,35 +7526,22 @@ impl Resolver {
                             }),
                     );
                 }
-                if element_domains
-                    .iter()
-                    .all(|domain| matches!(domain, MatchDomain::Open { .. }))
-                {
-                    return Some(MatchDomain::Tuple {
-                        label: self.display_static_type(type_id),
-                        elements: element_domains,
-                    });
-                }
-                if element_domains
-                    .iter()
-                    .any(|domain| structured_match_domain_size(domain).is_none_or(|size| size == 0))
-                {
-                    return Some(MatchDomain::Empty);
-                }
-                let Some(size) = element_domains.iter().try_fold(1usize, |total, domain| {
-                    total.checked_mul(structured_match_domain_size(domain)?)
-                }) else {
-                    return Some(MatchDomain::Open {
-                        label: self.display_static_type(type_id),
-                    });
-                };
-                if size > 256 {
-                    return Some(MatchDomain::Open {
-                        label: self.display_static_type(type_id),
-                    });
+                let mut finite_combinations = 1usize;
+                for element_domain in &element_domains {
+                    match structured_match_domain_size(element_domain) {
+                        Some(0) => return Some(MatchDomain::Empty),
+                        Some(size) => {
+                            finite_combinations = finite_combinations.saturating_mul(size);
+                            if finite_combinations > 256 {
+                                return Some(MatchDomain::Open {
+                                    label: self.display_static_type(type_id),
+                                });
+                            }
+                        }
+                        None => {}
+                    }
                 }
                 Some(MatchDomain::Tuple {
-                    label: self.display_static_type(type_id),
                     elements: element_domains,
                 })
             }
@@ -7576,8 +7562,7 @@ impl Resolver {
                 .any(|arm| arm.guard.is_none() && pattern_is_irrefutable(&arm.pattern));
         let mut covered = HashSet::new();
         let mut payload_missing = HashMap::new();
-        let mut catch_all = matches!(&domain, MatchDomain::Tuple { elements, .. }
-            if elements.iter().any(|element| matches!(element, MatchDomain::Open { .. })));
+        let mut catch_all = false;
         let mut uncertain = false;
         for arm in &match_expression.arms {
             if arm.guard.is_some() {
@@ -7823,12 +7808,14 @@ impl Resolver {
                     .collect::<Vec<_>>();
                 (name.as_str(), missing)
             }
-            MatchDomain::Tuple { label, .. } => {
-                let mut missing = Vec::new();
-                if let Some(values) = payload_missing.get("tuple") {
-                    missing.extend(values.iter().cloned());
-                }
-                (label.as_str(), missing)
+            MatchDomain::Tuple { .. } => {
+                let missing = payload_missing
+                    .get("tuple")
+                    .into_iter()
+                    .flatten()
+                    .map(|values| format!("[{values}]"))
+                    .collect::<Vec<_>>();
+                ("", missing)
             }
             MatchDomain::Open { label } => {
                 self.diagnostics.push(Diagnostic::error_with_code(
@@ -26477,7 +26464,7 @@ fn match_domain_combinations(domain: &MatchDomain) -> Option<Vec<Vec<String>>> {
                         .collect::<Vec<_>>(),
                 )
             }),
-        MatchDomain::Open { .. } => None,
+        MatchDomain::Open { label } => Some(vec![vec![label.clone()]]),
     }
 }
 
@@ -26620,18 +26607,10 @@ fn collect_runtime_pattern_coverage(
                 *uncertain = true;
                 return;
             }
-            if array
-                .elements
-                .iter()
-                .any(|element| !pattern_is_irrefutable(element))
-            {
-                *uncertain = true;
-            }
-            if elements
-                .iter()
-                .any(|element| matches!(element, MatchDomain::Open { .. }))
-            {
+            if array.elements.iter().all(pattern_is_irrefutable) {
                 *catch_all = true;
+            } else {
+                *uncertain = true;
             }
         }
     }
