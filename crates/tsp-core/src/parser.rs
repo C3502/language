@@ -2765,6 +2765,16 @@ impl Parser {
                         "for...in and for...of declarations require exactly one binding declarator",
                     ));
                 }
+                if let Some(declaration) = variable
+                    .declarations
+                    .iter()
+                    .find(|declaration| declaration.initializer.is_some())
+                {
+                    return Err(Diagnostic::error(
+                        declaration.span,
+                        "for...in and for...of declarations cannot have an initializer",
+                    ));
+                }
             }
         }
         if self.eat_keyword(Keyword::In) {
@@ -2866,7 +2876,11 @@ impl Parser {
         if self.check_keyword(Keyword::Let) || self.check_keyword(Keyword::Const) {
             let start = self.current().span.start;
             let kind = variable_kind(&self.bump().kind);
-            let declarations = self.parse_variable_declarations()?;
+            let previous = self.stop_before_in;
+            self.stop_before_in = true;
+            let declarations = self.parse_variable_declarations();
+            self.stop_before_in = previous;
+            let declarations = declarations?;
             let end = declarations
                 .last()
                 .map(|declaration| declaration.span.end)
@@ -3289,11 +3303,14 @@ impl Parser {
             };
             let right = self.parse_binary_expression(next_precedence)?;
             if operator == BinaryOperator::Exponent
-                && matches!(left.kind, ExpressionKind::Unary { .. })
+                && matches!(
+                    left.kind,
+                    ExpressionKind::Unary { .. } | ExpressionKind::Await(_)
+                )
             {
                 return Err(Diagnostic::error(
                     operator_span,
-                    "a unary expression must be parenthesized before `**`",
+                    "a unary or await expression must be parenthesized before `**`",
                 ));
             }
             if logical_nullish_conflict(&left, operator, &right) {

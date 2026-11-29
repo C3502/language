@@ -117,6 +117,37 @@ function update(): void {
 }
 
 #[test]
+fn rejects_immutable_targets_inside_destructuring_assignments() {
+    assert_resolve_error_contains(
+        "const value = 1;\n[value] = [2]",
+        "cannot assign to `value`",
+    );
+    assert_resolve_error_contains(
+        "const [value] = [1];\n[value] = [2]",
+        "cannot assign to `value`",
+    );
+    assert_resolve_error_contains(
+        r#"
+class Box {
+  readonly value: Number = 1
+}
+const box = new Box();
+[box.value] = [2]
+"#,
+        "cannot assign to readonly field",
+    );
+
+    resolve_ok(
+        r#"
+import { Array } from "std/collections"
+let value = 1
+let rest: Array<Number> = [];
+[value, ...rest] = [2, 3]
+"#,
+    );
+}
+
+#[test]
 fn rejects_updates_to_const_bindings() {
     assert_resolve_error_contains("const value = 1\nvalue++", "cannot assign to `value`");
     assert_resolve_error_contains("const value = 1\n++value", "cannot assign to `value`");

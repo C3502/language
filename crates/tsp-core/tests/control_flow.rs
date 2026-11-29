@@ -274,6 +274,22 @@ for (call() in object) {}
 }
 
 #[test]
+fn rejects_for_each_declaration_initializers_during_parsing() {
+    for source in [
+        "for (let value = 1 of [1]) {}",
+        "for (const value = 1 of [1]) {}",
+        "for (let key = 1 in object) {}",
+        "for (const key = 1 in object) {}",
+    ] {
+        let message = parse_error_message(source);
+        assert!(
+            message.contains("cannot have an initializer"),
+            "expected an initializer diagnostic for `{source}`, got: {message}"
+        );
+    }
+}
+
+#[test]
 fn resolves_try_scopes_and_requires_a_trailing_catch_all() {
     resolve_ok(
         r#"

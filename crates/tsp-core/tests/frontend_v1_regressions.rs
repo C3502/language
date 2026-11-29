@@ -330,10 +330,27 @@ fn rejects_invalid_assignment_update_and_operator_forms() {
     for source in [
         "const value = 1 = 2",
         "const value = run() = 1",
+        "const value = (1) = 2",
+        "const value = (a + b) = 2",
+        "const value = (a + b)++",
+        "const value = [1] = values",
+        "const value = ([a]) = values",
+        "const value = [([a])] = values",
+        "const value = [a, ...rest, b] = values",
+        "const value = [...first, ...second] = values",
+        "const value = [a] += values",
         "const value = object?.field = 1",
+        "const value = (object?.field) = 1",
+        "const value = object?.field.value = 1",
+        "const value = object?.field[0] = 1",
+        "const value = object?.method().value = 1",
         "const value = object?.field++",
+        "const value = (object?.field)++",
+        "const value = object?.field.value++",
+        "const value = object?.method().value++",
         "const value = 1++",
         "const value = -left ** right",
+        "async function run() { return await 2 ** 3 }",
         "const value = left ?? middle || right",
         "const value = left && middle ?? right",
     ] {
@@ -346,10 +363,35 @@ fn rejects_invalid_assignment_update_and_operator_forms() {
     parse_ok(
         r#"
 const first = (-left) ** right
-const second = (left ?? middle) || right
-const third = left ?? (middle || right)
+async function run() {
+  const awaited = (await 2) ** 3
+}
+const second = (left ?? middle) || right;
+const third = left ?? (middle || right);
+(a) = 2;
+((a)) = 2;
+(object.field) = 2;
+((object?.field).value) = 2;
+(object?.field)[0] = 2;
+[a, ...rest] = values;
+[(a)] = values;
+[...[a]] = [[1]];
 "#,
     );
+}
+
+#[test]
+fn rejects_for_each_declaration_initializers() {
+    for source in [
+        "for (let item = 1 of values) {}",
+        "for (const item = 1 of values) {}",
+        "for (let key = 1 in object) {}",
+        "for (const key = 1 in object) {}",
+    ] {
+        parse_error_contains(source, "cannot have an initializer");
+    }
+
+    parse_ok("for (let index = 0; index < 1; index = index + 1) {}");
 }
 
 #[test]

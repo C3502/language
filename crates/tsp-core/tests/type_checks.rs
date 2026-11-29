@@ -53,6 +53,136 @@ const converted = 1 as Number
 }
 
 #[test]
+fn checks_array_destructuring_assignment_element_types() {
+    resolve_ok(
+        r#"
+let text: String = "before"
+let count: Number = 0;
+[text, count] = ["after", 1]
+"#,
+    );
+
+    assert_code(
+        r#"
+let text: String = "before";
+[text] = [1]
+"#,
+        "assignment-type-mismatch",
+    );
+    assert_code(
+        r#"
+let text: String = "before";
+let count: Number = 0;
+[text, count] = [1, "wrong"]
+"#,
+        "assignment-type-mismatch",
+    );
+    assert_code(
+        r#"
+let text: String = "before";
+let count: Number = 0;
+[[text], [count]] = [["after"], ["wrong"]]
+"#,
+        "assignment-type-mismatch",
+    );
+    assert_code(
+        r#"
+import type { ReadonlyArray } from "std/collections"
+const values: ReadonlyArray<Number> = [1];
+let target: Number = 0;
+[values[0]] = [2]
+"#,
+        "operator-protocol",
+    );
+    assert_code(
+        r#"
+const values: readonly [Number] = [1];
+let target: Number = 0;
+[values[0]] = [2]
+"#,
+        "operator-protocol",
+    );
+}
+
+#[test]
+fn infers_destructured_variable_and_parameter_types() {
+    resolve_ok(
+        r#"
+import { Array } from "std/collections"
+
+function pairText([first, second]: [Number, String]): String {
+  return second
+}
+
+const values: Array<Number> = [1]
+const [value, ...rest] = values
+const numeric: Number = value
+const tail: Array<Number> = rest
+const [defaulted = 1] = []
+const alsoNumeric: Number = defaulted
+const [ignoredDefault = "text"] = [1]
+const stillNumeric: Number = ignoredDefault
+const [first, ...fresh] = [1, 2]
+const firstNumber: Number = first
+const freshNumbers: Array<Number> = fresh
+"#,
+    );
+
+    assert_code(
+        r#"
+const [first, second] = [1, "text"]
+const text: String = first
+"#,
+        "initializer-type-mismatch",
+    );
+    assert_code(
+        r#"
+import { Array } from "std/collections"
+const values: Array<Number> = [1]
+const [value] = values
+const text: String = value
+"#,
+        "initializer-type-mismatch",
+    );
+    assert_code(
+        r#"
+function read([first]: [Number]): String {
+  return first
+}
+"#,
+        "return-type-mismatch",
+    );
+}
+
+#[test]
+fn checks_assignment_targets_in_for_each_expression_bindings() {
+    resolve_ok(
+        r#"
+let value: Number = 0
+const values: [Number, Number] = [1, 2]
+for (value of values) {}
+"#,
+    );
+
+    assert_code(
+        r#"
+let value: String = ""
+const values: [Number] = [1]
+for (value of values) {}
+"#,
+        "assignment-type-mismatch",
+    );
+    assert_code(
+        r#"
+let text: String = ""
+const values: [Number] = [1]
+for ([text] of [values]) {}
+"#,
+        "assignment-type-mismatch",
+    );
+}
+
+#[test]
 fn skips_checks_when_the_static_type_is_unknown() {
     resolve_ok(
         r#"

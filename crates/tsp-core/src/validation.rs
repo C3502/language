@@ -4202,9 +4202,21 @@ impl Validator {
                 self.expression(when_true, context, in_trailing_closure);
                 self.expression(when_false, context, in_trailing_closure);
             }
-            ExpressionKind::Assignment { target, value, .. } => {
+            ExpressionKind::Assignment {
+                target,
+                operator,
+                value,
+            } => {
                 if !is_valid_assignment_target(target) {
                     self.error(target.span, "invalid assignment target");
+                }
+                if *operator != AssignmentOperator::Assign
+                    && matches!(target.kind, ExpressionKind::ArrayLiteral(_))
+                {
+                    self.error(
+                        target.span,
+                        "destructuring assignment only supports the `=` operator",
+                    );
                 }
                 self.expression(target, context, in_trailing_closure);
                 self.expression(value, context, in_trailing_closure);
@@ -5199,22 +5211,58 @@ fn validation_child_statements(statement: &Statement) -> Vec<&Statement> {
 
 fn is_valid_assignment_target(expression: &Expression) -> bool {
     match &expression.kind {
-        ExpressionKind::Identifier(_)
-        | ExpressionKind::ArrayLiteral(_)
-        | ExpressionKind::Parenthesized(_) => true,
-        ExpressionKind::Member { optional, .. } | ExpressionKind::Index { optional, .. } => {
-            !optional
+        ExpressionKind::Identifier(_) => true,
+        ExpressionKind::Member { .. } | ExpressionKind::Index { .. } => {
+            is_valid_simple_assignment_target(expression)
+        }
+        ExpressionKind::Parenthesized(inner) => is_valid_simple_assignment_target(inner),
+        ExpressionKind::ArrayLiteral(elements) => {
+            let rest = elements
+                .iter()
+                .position(|element| matches!(element, ArrayElement::Spread(_)));
+            if rest.is_some_and(|index| index + 1 != elements.len()) {
+                return false;
+            }
+            elements.iter().all(|element| match element {
+                ArrayElement::Expression(expression) => is_valid_assignment_target(expression),
+                ArrayElement::Spread(spread) => is_valid_assignment_target(&spread.argument),
+                ArrayElement::Hole => true,
+            })
         }
         _ => false,
     }
 }
 
 fn is_valid_update_target(expression: &Expression) -> bool {
+    is_valid_simple_assignment_target(expression)
+}
+
+fn is_valid_simple_assignment_target(expression: &Expression) -> bool {
     match &expression.kind {
-        ExpressionKind::Identifier(_) | ExpressionKind::Parenthesized(_) => true,
-        ExpressionKind::Member { optional, .. } | ExpressionKind::Index { optional, .. } => {
-            !optional
+        ExpressionKind::Identifier(_) => true,
+        ExpressionKind::Member {
+            object, optional, ..
         }
+        | ExpressionKind::Index {
+            object, optional, ..
+        } => !optional && !target_path_contains_optional_chain(object),
+        ExpressionKind::Parenthesized(inner) => is_valid_simple_assignment_target(inner),
+        _ => false,
+    }
+}
+
+fn target_path_contains_optional_chain(expression: &Expression) -> bool {
+    match &expression.kind {
+        ExpressionKind::Member {
+            object, optional, ..
+        }
+        | ExpressionKind::Index {
+            object, optional, ..
+        } => *optional || target_path_contains_optional_chain(object),
+        ExpressionKind::Call {
+            callee, optional, ..
+        } => *optional || target_path_contains_optional_chain(callee),
+        ExpressionKind::New { callee, .. } => target_path_contains_optional_chain(callee),
         _ => false,
     }
 }

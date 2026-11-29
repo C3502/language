@@ -358,6 +358,12 @@ enum StaticType {
 }
 
 #[derive(Debug, Clone)]
+enum DestructuringSource {
+    Tuple(Vec<usize>),
+    Array(usize),
+}
+
+#[derive(Debug, Clone)]
 struct StaticFunctionSignature {
     parameters: Vec<StaticFunctionParameter>,
     return_type: usize,
@@ -15446,6 +15452,295 @@ impl Resolver {
         }
     }
 
+    fn destructuring_source_for_expression(
+        &mut self,
+        expression: &Expression,
+    ) -> Option<DestructuringSource> {
+        if let ExpressionKind::ArrayLiteral(elements) = &expression.kind {
+            return match self.array_literal_spread_expansion(elements) {
+                SpreadExpansion::Exact(elements) => Some(DestructuringSource::Tuple(elements)),
+                SpreadExpansion::Sequence(element) => Some(DestructuringSource::Array(element)),
+                SpreadExpansion::Unknown | SpreadExpansion::Invalid(_) => None,
+            };
+        }
+        let type_id = self.static_type_for_expression(expression)?;
+        self.destructuring_source_for_type(type_id)
+    }
+
+    fn destructuring_source_for_type(&mut self, type_id: usize) -> Option<DestructuringSource> {
+        match self.types.get(type_id).cloned()? {
+            StaticType::Tuple(elements) | StaticType::ReadonlyTuple(elements) => {
+                Some(DestructuringSource::Tuple(elements))
+            }
+            StaticType::Array(element) | StaticType::ReadonlyArray(element) => {
+                Some(DestructuringSource::Array(element))
+            }
+            _ => None,
+        }
+    }
+
+    fn check_destructuring_assignment(&mut self, target: &Expression, value: &Expression) {
+        let Some(source) = self.destructuring_source_for_expression(value) else {
+            return;
+        };
+        self.check_array_destructuring_elements(target, &source);
+    }
+
+    fn check_array_destructuring_elements(
+        &mut self,
+        target: &Expression,
+        source: &DestructuringSource,
+    ) {
+        let ExpressionKind::ArrayLiteral(elements) = &target.kind else {
+            return;
+        };
+        for (index, element) in elements.iter().enumerate() {
+            match element {
+                ArrayElement::Expression(expression) => {
+                    let expected = self.destructuring_element_type(source, index);
+                    self.check_destructuring_element_target(expression, expected);
+                }
+                ArrayElement::Spread(spread) => {
+                    let expected = self.destructuring_rest_type(source, index, true);
+                    self.check_destructuring_element_target(&spread.argument, expected);
+                }
+                ArrayElement::Hole => {}
+            }
+        }
+    }
+
+    fn destructuring_element_type(
+        &mut self,
+        source: &DestructuringSource,
+        index: usize,
+    ) -> Option<usize> {
+        match source {
+            DestructuringSource::Tuple(elements) => Some(
+                elements
+                    .get(index)
+                    .copied()
+                    .unwrap_or_else(|| self.intern_type(StaticType::Undefined)),
+            ),
+            DestructuringSource::Array(element) => Some(*element),
+        }
+    }
+
+    fn destructuring_rest_type(
+        &mut self,
+        source: &DestructuringSource,
+        index: usize,
+        widen_literals: bool,
+    ) -> Option<usize> {
+        match source {
+            DestructuringSource::Tuple(elements) => {
+                let remaining = elements
+                    .iter()
+                    .skip(index)
+                    .map(|element| {
+                        if widen_literals {
+                            self.widen_literal_type(*element)
+                        } else {
+                            *element
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let element = if remaining.is_empty() {
+                    self.intern_type(StaticType::Never)
+                } else {
+                    self.intern_union(remaining)
+                };
+                Some(self.intern_type(StaticType::Array(element)))
+            }
+            DestructuringSource::Array(element) => {
+                let element = if widen_literals {
+                    self.widen_literal_type(*element)
+                } else {
+                    *element
+                };
+                Some(self.intern_type(StaticType::Array(element)))
+            }
+        }
+    }
+
+    fn remove_undefined_type(&mut self, type_id: usize) -> Option<usize> {
+        match self.types.get(type_id).cloned()? {
+            StaticType::Undefined => None,
+            StaticType::Union(members) => {
+                let remaining = members
+                    .into_iter()
+                    .filter(|member| {
+                        !matches!(self.types.get(*member), Some(StaticType::Undefined))
+                    })
+                    .collect::<Vec<_>>();
+                if remaining.is_empty() {
+                    None
+                } else {
+                    Some(self.intern_union(remaining))
+                }
+            }
+            _ => Some(type_id),
+        }
+    }
+
+    fn apply_binding_pattern_type(
+        &mut self,
+        pattern: &BindingPattern,
+        type_id: Option<usize>,
+        widen_literals: bool,
+    ) {
+        let Some(type_id) = type_id else {
+            return;
+        };
+        match pattern {
+            BindingPattern::Identifier(identifier) => {
+                let type_id = if widen_literals {
+                    self.widen_literal_type(type_id)
+                } else {
+                    type_id
+                };
+                self.set_binding_type(&identifier.name, Some(type_id));
+            }
+            BindingPattern::Array(array) => {
+                let Some(source) = self.destructuring_source_for_type(type_id) else {
+                    return;
+                };
+                self.apply_array_binding_pattern_types(array, &source, widen_literals);
+            }
+        }
+    }
+
+    fn apply_array_binding_pattern_types(
+        &mut self,
+        pattern: &ArrayBindingPattern,
+        source: &DestructuringSource,
+        widen_literals: bool,
+    ) {
+        for (index, element) in pattern.elements.iter().enumerate() {
+            match element {
+                ArrayBindingElement::Binding {
+                    pattern,
+                    default_value,
+                    ..
+                } => {
+                    let mut type_id = self.destructuring_element_type(source, index);
+                    if let Some(default_value) = default_value {
+                        if let Some(default_type) = self.static_type_for_expression(default_value) {
+                            type_id = match type_id {
+                                Some(source_type) => {
+                                    let undefined = self.intern_type(StaticType::Undefined);
+                                    if self.static_types_compatible(undefined, source_type) {
+                                        match self.remove_undefined_type(source_type) {
+                                            Some(source_type) => {
+                                                Some(self.intern_union([source_type, default_type]))
+                                            }
+                                            None => Some(default_type),
+                                        }
+                                    } else {
+                                        Some(source_type)
+                                    }
+                                }
+                                None => Some(default_type),
+                            };
+                        }
+                    }
+                    if widen_literals {
+                        type_id = type_id.map(|type_id| self.widen_literal_type(type_id));
+                    }
+                    self.apply_binding_pattern_type(pattern, type_id, false);
+                }
+                ArrayBindingElement::Rest(rest) => {
+                    let type_id = self.destructuring_rest_type(source, index, true);
+                    self.apply_binding_pattern_type(&rest.pattern, type_id, false);
+                }
+                ArrayBindingElement::Hole(_) => {}
+            }
+        }
+    }
+
+    fn check_destructuring_element_target(&mut self, target: &Expression, expected: Option<usize>) {
+        match &target.kind {
+            ExpressionKind::ArrayLiteral(_) => {
+                let Some(expected) = expected else {
+                    return;
+                };
+                let Some(source) = self.destructuring_source_for_type(expected) else {
+                    return;
+                };
+                self.check_array_destructuring_elements(target, &source);
+            }
+            ExpressionKind::Parenthesized(inner) => {
+                self.check_destructuring_element_target(inner, expected);
+            }
+            _ => {
+                if matches!(target.kind, ExpressionKind::Index { .. }) {
+                    self.check_destructuring_index_write(target);
+                }
+                let Some(expected) = expected else {
+                    return;
+                };
+                let Some(target_type) = self.assignment_target_type(target) else {
+                    return;
+                };
+                if self.static_types_compatible(target_type, expected) {
+                    return;
+                }
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    target.span,
+                    "assignment-type-mismatch",
+                    format!(
+                        "destructured assignment receives `{}`, but target accepts `{}`",
+                        self.display_static_type(expected),
+                        self.display_static_type(target_type)
+                    ),
+                ));
+            }
+        }
+    }
+
+    fn check_destructuring_index_write(&mut self, target: &Expression) {
+        let ExpressionKind::Index { object, index, .. } = &target.kind else {
+            return;
+        };
+        let Some(object_type) = self.static_type_for_expression(object) else {
+            return;
+        };
+        match self.types.get(object_type).cloned() {
+            Some(
+                StaticType::ReadonlyArray(_) | StaticType::ReadonlyTuple(_) | StaticType::String,
+            ) => {
+                self.report_operator_protocol(target.span, "IndexWritable", "set");
+            }
+            Some(
+                StaticType::Unknown
+                | StaticType::Never
+                | StaticType::Array(_)
+                | StaticType::Tuple(_),
+            )
+            | None => {}
+            Some(_) => {
+                if !self.protocol_method_available(object_type, "IndexWritable", "set") {
+                    self.report_operator_protocol(target.span, "IndexWritable", "set");
+                    return;
+                }
+                if !self.protocol_method_returns_void(object_type, "IndexWritable", "set") {
+                    self.report_operator_protocol(target.span, "IndexWritable", "set");
+                    return;
+                }
+                if let Some(expected) =
+                    self.protocol_method_parameter_type(object_type, "IndexWritable", "set", 0)
+                {
+                    self.check_expression_assignable(
+                        Some(expected),
+                        index,
+                        index.span,
+                        "argument-type",
+                        "index",
+                    );
+                }
+            }
+        }
+    }
+
     fn check_index_write(&mut self, target: &Expression, value: Option<&Expression>, span: Span) {
         let ExpressionKind::Index { object, index, .. } = &target.kind else {
             return;
@@ -21576,6 +21871,19 @@ impl Resolver {
                     }
                 }
             }
+            if let BindingPattern::Array(array) = &declaration.pattern {
+                if let Some(type_id) = declared_type {
+                    self.apply_binding_pattern_type(&declaration.pattern, Some(type_id), false);
+                } else if let Some(initializer) = &declaration.initializer {
+                    if let Some(source) = self.destructuring_source_for_expression(initializer) {
+                        self.apply_array_binding_pattern_types(
+                            array,
+                            &source,
+                            variable.kind == VariableKind::Let,
+                        );
+                    }
+                }
+            }
             self.resolve_binding_pattern_defaults(&declaration.pattern);
         }
     }
@@ -21617,7 +21925,8 @@ impl Resolver {
             }
             ForEachBinding::Expression(expression) => {
                 self.check_assignment_target(expression);
-                self.resolve_expression(expression);
+                self.resolve_assignment_target_expression(expression);
+                self.check_destructuring_element_target(expression, inferred_element_type);
             }
         }
     }
@@ -23608,10 +23917,18 @@ impl Resolver {
                     if type_id.is_none() && !parameter.optional {
                         self.record_unresolved_value_type(identifier, type_node);
                     }
+                } else {
+                    self.apply_binding_pattern_type(&parameter.pattern, type_id, false);
                 }
             } else if let Some(type_id) = contextual.and_then(|parameters| parameters.get(index)) {
                 if let Some(identifier) = parameter.pattern.as_identifier() {
                     self.set_binding_type(&identifier.name, Some(type_id.type_id));
+                } else {
+                    self.apply_binding_pattern_type(
+                        &parameter.pattern,
+                        Some(type_id.type_id),
+                        false,
+                    );
                 }
             }
             if let Some(default_value) = &parameter.default_value {
@@ -24129,6 +24446,19 @@ impl Resolver {
                     }
                 }
             }
+            ExpressionKind::ArrayLiteral(elements) => {
+                for element in elements {
+                    match element {
+                        ArrayElement::Expression(expression) => {
+                            self.check_assignment_target(expression);
+                        }
+                        ArrayElement::Spread(spread) => {
+                            self.check_assignment_target(&spread.argument);
+                        }
+                        ArrayElement::Hole => {}
+                    }
+                }
+            }
             ExpressionKind::Member {
                 object, property, ..
             } => {
@@ -24154,6 +24484,19 @@ impl Resolver {
 
     fn resolve_assignment_target_expression(&mut self, target: &Expression) {
         match &target.kind {
+            ExpressionKind::ArrayLiteral(elements) => {
+                for element in elements {
+                    match element {
+                        ArrayElement::Expression(expression) => {
+                            self.resolve_assignment_target_expression(expression);
+                        }
+                        ArrayElement::Spread(spread) => {
+                            self.resolve_assignment_target_expression(&spread.argument);
+                        }
+                        ArrayElement::Hole => {}
+                    }
+                }
+            }
             ExpressionKind::Index { object, index, .. } => {
                 self.resolve_expression(object);
                 if let ExpressionKind::StringLiteral(property) = &index.kind {
@@ -25006,7 +25349,9 @@ impl Resolver {
                 let expected = self.assignment_target_type(target);
                 self.resolve_expression_with_expected(value, expected);
                 if *operator == AssignmentOperator::Assign {
-                    if matches!(
+                    if matches!(target.kind, ExpressionKind::ArrayLiteral(_)) {
+                        self.check_destructuring_assignment(target, value);
+                    } else if matches!(
                         &target.kind,
                         ExpressionKind::Index { index, .. }
                             if !matches!(index.kind, ExpressionKind::StringLiteral(_))
