@@ -7605,11 +7605,7 @@ type Missing = Models.Hidden;
         assert_eq!(
             labels
                 .iter()
-                .filter(|label| [
-                    "getTypeChecker",
-                    "getSourceFile",
-                    "report",
-                ]
+                .filter(|label| ["getTypeChecker", "getSourceFile", "report",]
                     .iter()
                     .any(|name| label == name))
                 .count(),
