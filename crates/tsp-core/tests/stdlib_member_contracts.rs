@@ -28,6 +28,7 @@ fn exposes_required_collection_and_string_members() {
     let array = contract("Array");
     assert_eq!(array.specifier, "std/collections");
     assert_eq!(array.index_read, Some("T"));
+    assert_eq!(array.bases, &["IndexReadable", "IndexWritable"]);
     assert_eq!(
         member_names("Array", false),
         vec!["at", "length", "iterator"]
@@ -38,6 +39,21 @@ fn exposes_required_collection_and_string_members() {
         "at(index: Number): Optional<T>"
     );
     assert_eq!(member("Array", "length", false).return_type, Some("Number"));
+    assert!(member("Array", "length", false).readonly);
+    assert_eq!(
+        contract_member(array, "get", false)
+            .expect("Array inherits IndexReadable.get")
+            .1
+            .signature,
+        "get(index: Index): Output"
+    );
+    assert_eq!(
+        contract_member(array, "set", false)
+            .expect("Array inherits IndexWritable.set")
+            .1
+            .signature,
+        "set(index: Index, value: Value): void"
+    );
     assert_eq!(
         member("Array", "iterator", false).return_type,
         Some("Iterator<T>")
@@ -203,7 +219,18 @@ fn exposes_iterator_resource_and_copy_protocols() {
         "iterator(): Iterator<T, R, Output>"
     );
     assert_eq!(contract("Generator").specifier, "std/collections");
-    assert!(contract("Generator").type_parameters.is_empty());
+    assert_eq!(
+        contract("Generator").type_parameters,
+        contract("Iterator").type_parameters
+    );
+    assert_eq!(
+        contract("Generator").type_parameters,
+        &[
+            "T",
+            "R = void",
+            "Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>",
+        ]
+    );
     assert_eq!(
         contract("Generator").bases,
         &["Iterator", "Iterable", "Disposable"]
@@ -260,6 +287,41 @@ fn exposes_iterator_resource_and_copy_protocols() {
 }
 
 #[test]
+fn exposes_abort_controller_as_a_disposable_contract() {
+    let controller = contract("AbortController");
+    assert_eq!(controller.specifier, "std/async");
+    assert_eq!(controller.bases, &["Disposable"]);
+    assert_eq!(
+        member_names("AbortController", false),
+        vec!["constructor", "signal", "abort", "dispose"]
+    );
+    assert_eq!(
+        member("AbortController", "constructor", false).kind,
+        StdMemberKind::Constructor
+    );
+    assert_eq!(
+        member("AbortController", "signal", false).signature,
+        "readonly signal: AbortSignal"
+    );
+    assert!(member("AbortController", "signal", false).readonly);
+    assert_eq!(
+        member("AbortController", "abort", false).signature,
+        "abort(): void"
+    );
+    assert_eq!(
+        member("AbortController", "dispose", false).signature,
+        "dispose(): void"
+    );
+    assert_eq!(
+        contract_member(controller, "dispose", false)
+            .expect("AbortController declares dispose")
+            .0
+            .name,
+        "AbortController"
+    );
+}
+
+#[test]
 fn assigns_required_contracts_to_their_standard_modules() {
     for (name, specifier) in [
         ("Array", "std/collections"),
@@ -267,6 +329,7 @@ fn assigns_required_contracts_to_their_standard_modules() {
         ("Object", "std"),
         ("WeakRef", "std"),
         ("SuppressedError", "std"),
+        ("AbortController", "std/async"),
         ("AbortSignal", "std/async"),
         ("Promise", "std/async"),
         ("Iterator", "std/collections"),

@@ -1,28 +1,23 @@
 use crate::ast::{ImportDeclaration, SourceFile, StatementKind};
 use crate::diagnostic::Diagnostic;
 use crate::project::{build_linked_project_from_asts, normalize_project_path, ProjectSource};
+use crate::span::Span;
 use crate::target::CompilationTarget;
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub(crate) struct ImportMacroPass {
     pub(crate) sources: Vec<ProjectSource>,
-    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) source_files: Vec<Option<SourceFile>>,
+    pub(crate) diagnostics: Vec<(PathBuf, Diagnostic)>,
 }
 
 pub(crate) fn apply_import_macros(
     sources: &[ProjectSource],
     target: CompilationTarget,
 ) -> ImportMacroPass {
-    let mut pass = ImportMacroPass {
-        sources: sources.to_vec(),
-        diagnostics: Vec::new(),
-    };
-    let mut deleted = Vec::new();
-    let mut rewrites = Vec::new();
-    let mut annotation_diagnostics = Vec::new();
-    let parsed = pass
-        .sources
+    let parsed = sources
         .iter()
         .map(|source| {
             (
@@ -31,6 +26,16 @@ pub(crate) fn apply_import_macros(
             )
         })
         .collect::<Vec<_>>();
+    let mut pass = ImportMacroPass {
+        sources: sources.to_vec(),
+        source_files: parsed
+            .iter()
+            .map(|(_, source_file)| source_file.clone())
+            .collect(),
+        diagnostics: Vec::new(),
+    };
+    let mut edits = vec![Vec::<SourceEdit>::new(); sources.len()];
+    let mut reported_load_diagnostics = HashSet::new();
     let ast_files = parsed
         .iter()
         .filter_map(|(path, file)| file.as_ref().map(|file| (path.clone(), file.clone())))
@@ -49,7 +54,7 @@ pub(crate) fn apply_import_macros(
         );
         let filtered =
             crate::target::filter_source_file_with_semantics(&source_file, target, &semantics);
-        annotation_diagnostics.extend(
+        pass.diagnostics.extend(
             crate::annotations::validate_with_semantics(&source_file, &semantics)
                 .diagnostics
                 .into_iter()
@@ -89,65 +94,60 @@ pub(crate) fn apply_import_macros(
                     ImportMacroOutcome::Delete => should_delete = true,
                     ImportMacroOutcome::Rewrite(rewritten) => current = rewritten,
                     ImportMacroOutcome::Diagnostics(diagnostics) => {
-                        pass.diagnostics.extend(diagnostics);
+                        pass.diagnostics.extend(
+                            diagnostics
+                                .into_iter()
+                                .map(|diagnostic| (path.clone(), diagnostic)),
+                        );
                         break;
                     }
                 }
             }
-            if !should_delete && current.source.value != import.source.value {
-                rewrites.push((module_index, import.span, current.source.value));
-            }
             if should_delete {
-                deleted.push((module_index, current.span));
+                apply_import_ast_edit(&mut pass.source_files[module_index], import.span, None);
+                edits[module_index].push(SourceEdit {
+                    span: import_deletion_span(import),
+                    replacement: blank_source(&source.source, import_deletion_span(import)),
+                });
+            } else if current.source.value != import.source.value {
+                apply_import_ast_edit(
+                    &mut pass.source_files[module_index],
+                    import.span,
+                    Some(&current.source.value),
+                );
+                edits[module_index].push(SourceEdit {
+                    span: import.source.span,
+                    replacement: stable_string_replacement(
+                        &current.source.value,
+                        import.source.span,
+                    ),
+                });
+            }
+        }
+        let expansion = crate::macros::expand_file_with_source(
+            &filtered.source_file,
+            &source.source,
+            Some(&path),
+            &[],
+        );
+        for diagnostic in expansion.diagnostics {
+            if diagnostic.code.as_deref() != Some("macro-import-cycle") {
+                continue;
+            }
+            if reported_load_diagnostics.insert((path.clone(), diagnostic.message.clone())) {
+                pass.diagnostics.push((path.clone(), diagnostic));
             }
         }
     }
 
-    for (module_index, source_span) in deleted {
-        let original = parsed[module_index]
-            .1
-            .as_ref()
-            .expect("deleted imports came from a parsed source");
-        let statements = original
-            .statements
-            .iter()
-            .filter(|statement| statement.span != source_span)
-            .cloned()
-            .collect();
-        pass.sources[module_index].source = render_source_file(&SourceFile {
-            span: original.span,
-            statements,
-        });
+    for (module_index, module_edits) in edits.into_iter().enumerate() {
+        if module_edits.is_empty() {
+            continue;
+        }
+        pass.sources[module_index].source =
+            apply_source_edits(&pass.sources[module_index].source, module_edits);
     }
 
-    for (module_index, source_span, source) in rewrites {
-        let source_file = match crate::parse_syntax(&pass.sources[module_index].source) {
-            Ok(source_file) => source_file,
-            Err(_) => continue,
-        };
-        let statements = source_file
-            .statements
-            .into_iter()
-            .map(|mut statement| {
-                if statement.span == source_span {
-                    if let StatementKind::Import(import) = &mut statement.kind {
-                        import.source.value = source.clone();
-                    }
-                }
-                statement
-            })
-            .collect();
-        pass.sources[module_index].source = render_source_file(&SourceFile {
-            span: source_file.span,
-            statements,
-        });
-    }
-
-    pass.diagnostics.extend(
-        annotation_diagnostics
-            .into_iter()
-            .map(|(_, diagnostic)| diagnostic),
-    );
     pass
 }
 
@@ -281,57 +281,160 @@ fn type_node_accepts_import(type_node: &crate::ast::TypeNode) -> bool {
     )
 }
 
-fn render_source_file(source_file: &SourceFile) -> String {
-    let mut lines = Vec::new();
-    for statement in &source_file.statements {
-        if let StatementKind::Import(import) = &statement.kind {
-            let mut line = String::from("import ");
-            if import.is_type_only {
-                line.push_str("type ");
+#[derive(Clone)]
+struct SourceEdit {
+    span: Span,
+    replacement: String,
+}
+
+fn apply_import_ast_edit(
+    source_file: &mut Option<SourceFile>,
+    import_span: Span,
+    replacement: Option<&str>,
+) {
+    let Some(source_file) = source_file else {
+        return;
+    };
+    if let Some(replacement) = replacement {
+        if let Some(statement) = source_file
+            .statements
+            .iter_mut()
+            .find(|statement| statement.span == import_span)
+        {
+            if let StatementKind::Import(import) = &mut statement.kind {
+                import.source.value = replacement.to_owned();
             }
-            if let Some(default) = &import.default_import {
-                line.push_str(&default.name);
-                if import.namespace_import.is_some() || !import.named_imports.is_empty() {
-                    line.push_str(", ");
-                }
-            }
-            if let Some(namespace) = &import.namespace_import {
-                line.push_str("* as ");
-                line.push_str(&namespace.name);
-                if !import.named_imports.is_empty() {
-                    line.push_str(", ");
-                }
-            }
-            if !import.named_imports.is_empty() {
-                line.push('{');
-                for (index, specifier) in import.named_imports.iter().enumerate() {
-                    if index > 0 {
-                        line.push_str(", ");
-                    }
-                    if specifier.is_type_only {
-                        line.push_str("type ");
-                    }
-                    match &specifier.imported {
-                        crate::ast::ModuleExportName::Identifier(identifier) => {
-                            line.push_str(&identifier.name);
-                        }
-                        crate::ast::ModuleExportName::String(string) => {
-                            line.push_str(&format!("{:?}", string.value));
-                        }
-                    }
-                    if let Some(local) = &specifier.local {
-                        line.push_str(" as ");
-                        line.push_str(&local.name);
-                    }
-                }
-                line.push('}');
-            } else if import.default_import.is_none() && import.namespace_import.is_none() {
-                line.push_str("{}");
-            }
-            line.push_str(" from ");
-            line.push_str(&format!("{:?}", import.source.value));
-            lines.push(line);
+        }
+    } else {
+        source_file
+            .statements
+            .retain(|statement| statement.span != import_span);
+    }
+}
+
+fn import_deletion_span(import: &ImportDeclaration) -> Span {
+    let start = import
+        .annotations
+        .iter()
+        .map(|annotation| annotation.span.start)
+        .min()
+        .unwrap_or(import.span.start);
+    Span::new(start, import.span.end)
+}
+
+fn stable_string_replacement(value: &str, span: Span) -> String {
+    let mut replacement = format!("{value:?}");
+    let original_len = span.len();
+    if replacement.len() < original_len {
+        replacement.push_str(&" ".repeat(original_len - replacement.len()));
+    }
+    replacement
+}
+
+fn blank_source(source: &str, span: Span) -> String {
+    let start = span.start.min(source.len());
+    let end = span.end.min(source.len());
+    let mut bytes = source.as_bytes()[start..end].to_vec();
+    for byte in &mut bytes {
+        if !matches!(*byte, b'\n' | b'\r') {
+            *byte = b' ';
         }
     }
-    lines.join("\n")
+    String::from_utf8(bytes).expect("replacing source bytes with ASCII preserves UTF-8")
+}
+
+fn apply_source_edits(source: &str, mut edits: Vec<SourceEdit>) -> String {
+    edits.sort_by_key(|edit| std::cmp::Reverse(edit.span.start));
+    let mut source = source.to_owned();
+    for edit in edits {
+        let start = edit.span.start.min(source.len());
+        let end = edit.span.end.min(source.len());
+        if start > end || !source.is_char_boundary(start) || !source.is_char_boundary(end) {
+            continue;
+        }
+        source.replace_range(start..end, &edit.replacement);
+    }
+    source
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::StatementKind;
+    use crate::project::ProjectSource;
+    use crate::target::{Architecture, CompilationTarget, EvaluationPhase, Platform};
+
+    fn target() -> CompilationTarget {
+        CompilationTarget {
+            platform: Platform::Linux,
+            architecture: Architecture::X64,
+            evaluation: EvaluationPhase::Runtime,
+        }
+    }
+
+    fn statement_spans(source: &str) -> Vec<(usize, usize)> {
+        crate::parse_syntax(source)
+            .expect("source should parse")
+            .statements
+            .iter()
+            .filter(|statement| {
+                matches!(
+                    statement.kind,
+                    StatementKind::Variable(_) | StatementKind::Function(_)
+                )
+            })
+            .map(|statement| (statement.span.start, statement.span.end))
+            .collect()
+    }
+
+    #[test]
+    fn import_macro_rewrite_preserves_surrounding_source_comments_and_spans() {
+        let source = r#"// header
+import type { ImportDeclaration } from "std/ast"
+
+macro Redirect(target: ImportDeclaration): ImportDeclaration {
+  return quote { import "./bbbb" }
+}
+
+const before = 1
+// keep me
+@Redirect
+import "./aaaa"
+const after = 2
+// footer
+"#;
+        let pass = apply_import_macros(&[ProjectSource::new("src/main.tsp", source)], target());
+        let rewritten = &pass.sources[0].source;
+        assert!(rewritten.contains("// header"), "{rewritten}");
+        assert!(rewritten.contains("const before = 1"), "{rewritten}");
+        assert!(rewritten.contains("// keep me"), "{rewritten}");
+        assert!(rewritten.contains("const after = 2"), "{rewritten}");
+        assert!(rewritten.contains("// footer"), "{rewritten}");
+        assert!(rewritten.contains("\"./bbbb\""), "{rewritten}");
+        assert!(!rewritten.contains("\"./aaaa\""), "{rewritten}");
+        assert_eq!(statement_spans(source), statement_spans(rewritten));
+    }
+
+    #[test]
+    fn deleted_import_preserves_surrounding_source_and_line_structure() {
+        let source = r#"// header
+import type { ImportDeclaration } from "std/ast"
+
+macro Skip(target: ImportDeclaration): void {}
+
+const before = 1
+@Skip
+import "./missing"
+const after = 2
+"#;
+        let pass = apply_import_macros(&[ProjectSource::new("src/main.tsp", source)], target());
+        let rewritten = &pass.sources[0].source;
+        assert!(rewritten.contains("// header"), "{rewritten}");
+        assert!(rewritten.contains("const before = 1"), "{rewritten}");
+        assert!(rewritten.contains("const after = 2"), "{rewritten}");
+        assert!(!rewritten.contains("./missing"), "{rewritten}");
+        assert_eq!(source.len(), rewritten.len());
+        assert_eq!(source.lines().count(), rewritten.lines().count());
+        assert_eq!(statement_spans(source), statement_spans(rewritten));
+    }
 }

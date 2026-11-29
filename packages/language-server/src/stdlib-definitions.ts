@@ -3,10 +3,6 @@ import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
 import url from 'node:url'
-import {
-  resolveStdlibPath,
-  resolveStdlibSpecifier,
-} from '@tsp/stdlib'
 import { TextDocument } from 'vscode-languageserver-textdocument'
 
 export interface StdDefinitionTarget {
@@ -62,11 +58,14 @@ export function stdlibDirectory(): string {
   if (fs.existsSync(path.join(bundledDirectory, 'std', 'index.tsp'))) {
     return bundledDirectory
   }
-  const packageDirectory = resolveStdlibPath('std')
-  if (!packageDirectory) {
-    throw new Error('@tsp/stdlib does not expose std/index.tsp')
+  const discovered = discoverStdlibDirectory()
+  if (discovered) {
+    return discovered
   }
-  return path.dirname(packageDirectory)
+  throw new Error(
+    'Unable to locate TSP standard library files. '
+    + 'Pass --stdlib-dir or set TSP_STDLIB_DIR.',
+  )
 }
 
 export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
@@ -232,4 +231,35 @@ function declarationRegions(
     regions.push({ name, start: match.index })
   }
   return regions.sort((left, right) => left.start - right.start)
+}
+
+function discoverStdlibDirectory(): string | undefined {
+  const candidates = [
+    path.join(process.cwd(), 'stdlib'),
+    path.resolve(__dirname, '..', '..', '..', 'stdlib'),
+    path.resolve(__dirname, '..', '..', 'stdlib'),
+  ]
+  return candidates.find(candidate =>
+    fs.existsSync(path.join(candidate, 'std', 'index.tsp')),
+  )
+}
+
+function resolveStdlibSpecifier(specifier: string): string | undefined {
+  if (specifier === 'std') {
+    return 'std/index.tsp'
+  }
+  const prefix = 'std/'
+  if (!specifier.startsWith(prefix)) {
+    return undefined
+  }
+  const relative = specifier.slice(prefix.length)
+  if (
+    relative.length === 0
+    || relative.split('/').some(segment =>
+      segment === '' || segment === '.' || segment === '..',
+    )
+  ) {
+    return undefined
+  }
+  return `${specifier}.tsp`
 }

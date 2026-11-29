@@ -677,13 +677,416 @@ fn alpha_normalize_signature_type_node(
     }
 }
 
-fn collect_pattern_coverage(
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MatchTypeCoverage {
+    Number,
+    String,
+    Boolean,
+    BigInt,
+    Enum { name: String },
+    EnumMember { owner: String, member: String },
+    Other(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MatchEnumPayloadCoverage {
+    Unspecified,
+    Elements(Vec<MatchCoverage>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct MatchArrayCoverage {
+    prefix: Vec<MatchCoverage>,
+    tail: MatchArrayTailCoverage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MatchArrayTailCoverage {
+    Empty,
+    Any,
+    Elements(Box<MatchCoverage>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MatchRestCoverage {
+    Any,
+    Elements(MatchCoverage),
+    Array(MatchArrayCoverage),
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum MatchCoverage {
+    Any,
+    Or(Vec<MatchCoverage>),
+    Literal(String),
+    Type(MatchTypeCoverage),
+    OrType(MatchTypeCoverage),
+    Enum {
+        owner: String,
+        member: String,
+        payload: MatchEnumPayloadCoverage,
+    },
+    Array(MatchArrayCoverage),
+    Unknown,
+}
+
+fn pattern_coverage_alternatives(
     pattern: &Pattern,
-    keys: &mut Vec<(String, Span)>,
-    catch_all: &mut bool,
-) {
+    enums: &HashMap<String, MatchEnumDomain>,
+) -> Vec<(Span, MatchCoverage)> {
     match &pattern.kind {
-        PatternKind::Wildcard | PatternKind::Binding(_) => *catch_all = true,
+        PatternKind::Or(alternatives) => alternatives
+            .iter()
+            .flat_map(|alternative| {
+                pattern_coverage_alternatives(alternative, enums)
+                    .into_iter()
+                    .map(|(span, coverage)| (span, or_alternative_coverage(coverage)))
+                    .collect::<Vec<_>>()
+            })
+            .collect(),
+        _ => vec![(pattern.span, pattern_coverage(pattern, enums))],
+    }
+}
+
+fn or_alternative_coverage(coverage: MatchCoverage) -> MatchCoverage {
+    match coverage {
+        MatchCoverage::Type(type_coverage) => MatchCoverage::OrType(type_coverage),
+        coverage => coverage,
+    }
+}
+
+fn pattern_coverage(pattern: &Pattern, enums: &HashMap<String, MatchEnumDomain>) -> MatchCoverage {
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Binding(_) => MatchCoverage::Any,
+        PatternKind::Hole => MatchCoverage::Unknown,
+        PatternKind::Literal(literal) => MatchCoverage::Literal(pattern_literal_key(literal)),
+        PatternKind::SpecialConstant(identifier) => {
+            MatchCoverage::Literal(format!("special:{}", identifier.name))
+        }
+        PatternKind::Type { type_node, .. } => runtime_type_pattern_coverage(type_node, enums),
+        PatternKind::Or(alternatives) => MatchCoverage::Or(
+            alternatives
+                .iter()
+                .map(|alternative| or_alternative_coverage(pattern_coverage(alternative, enums)))
+                .collect(),
+        ),
+        PatternKind::Array(array) => array_pattern_coverage(array, enums),
+        PatternKind::Enum {
+            name,
+            member,
+            payload,
+        } => {
+            let payload = match payload {
+                None => MatchEnumPayloadCoverage::Unspecified,
+                Some(elements) if elements.is_empty() => MatchEnumPayloadCoverage::Unspecified,
+                Some(elements) => MatchEnumPayloadCoverage::Elements(
+                    elements
+                        .iter()
+                        .map(|element| pattern_coverage(element, enums))
+                        .collect(),
+                ),
+            };
+            MatchCoverage::Enum {
+                owner: entity_name_key(name),
+                member: member.name.clone(),
+                payload,
+            }
+        }
+        PatternKind::Rest(inner) => pattern_coverage(inner, enums),
+    }
+}
+
+fn array_pattern_coverage(
+    array: &ArrayPattern,
+    enums: &HashMap<String, MatchEnumDomain>,
+) -> MatchCoverage {
+    let mut prefix = Vec::new();
+    let mut tail = MatchArrayTailCoverage::Empty;
+    for (index, element) in array.elements.iter().enumerate() {
+        match &element.kind {
+            PatternKind::Rest(inner) => {
+                if index + 1 != array.elements.len()
+                    || !matches!(tail, MatchArrayTailCoverage::Empty)
+                {
+                    return MatchCoverage::Unknown;
+                }
+                match rest_pattern_coverage(inner, enums) {
+                    MatchRestCoverage::Any => tail = MatchArrayTailCoverage::Any,
+                    MatchRestCoverage::Elements(coverage) => {
+                        tail = array_tail_elements(coverage);
+                    }
+                    MatchRestCoverage::Array(coverage) => {
+                        prefix.extend(coverage.prefix);
+                        tail = coverage.tail;
+                    }
+                    MatchRestCoverage::Unknown => return MatchCoverage::Unknown,
+                }
+            }
+            PatternKind::Hole => prefix.push(MatchCoverage::Any),
+            _ => {
+                let coverage = pattern_coverage(element, enums);
+                if matches!(coverage, MatchCoverage::Unknown) {
+                    return MatchCoverage::Unknown;
+                }
+                prefix.push(coverage);
+            }
+        }
+    }
+    MatchCoverage::Array(MatchArrayCoverage { prefix, tail })
+}
+
+fn array_tail_elements(coverage: MatchCoverage) -> MatchArrayTailCoverage {
+    if matches!(coverage, MatchCoverage::Any) {
+        MatchArrayTailCoverage::Any
+    } else {
+        MatchArrayTailCoverage::Elements(Box::new(coverage))
+    }
+}
+
+fn rest_pattern_coverage(
+    pattern: &Pattern,
+    enums: &HashMap<String, MatchEnumDomain>,
+) -> MatchRestCoverage {
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Binding(_) | PatternKind::Hole => {
+            MatchRestCoverage::Any
+        }
+        PatternKind::Or(alternatives) => {
+            let mut coverages = Vec::with_capacity(alternatives.len());
+            for alternative in alternatives {
+                match rest_pattern_coverage(alternative, enums) {
+                    MatchRestCoverage::Any => return MatchRestCoverage::Any,
+                    MatchRestCoverage::Unknown => return MatchRestCoverage::Unknown,
+                    coverage => coverages.push(coverage),
+                }
+            }
+            if coverages.is_empty() {
+                return MatchRestCoverage::Unknown;
+            }
+            let mut elements = Vec::with_capacity(coverages.len());
+            let mut all_elements = true;
+            for coverage in &coverages {
+                if let MatchRestCoverage::Elements(element) = coverage {
+                    elements.push(element.clone());
+                } else {
+                    all_elements = false;
+                    break;
+                }
+            }
+            if all_elements {
+                MatchRestCoverage::Elements(MatchCoverage::Or(elements))
+            } else if coverages.iter().all(|coverage| coverage == &coverages[0]) {
+                coverages
+                    .into_iter()
+                    .next()
+                    .unwrap_or(MatchRestCoverage::Unknown)
+            } else {
+                MatchRestCoverage::Unknown
+            }
+        }
+        PatternKind::Type { type_node, .. } => rest_type_coverage(type_node, enums),
+        PatternKind::Array(array) => match array_pattern_coverage(array, enums) {
+            MatchCoverage::Array(coverage) => MatchRestCoverage::Array(coverage),
+            _ => MatchRestCoverage::Unknown,
+        },
+        PatternKind::Literal(_) | PatternKind::SpecialConstant(_) | PatternKind::Enum { .. } => {
+            match pattern_coverage(pattern, enums) {
+                MatchCoverage::Unknown => MatchRestCoverage::Unknown,
+                coverage => MatchRestCoverage::Elements(coverage),
+            }
+        }
+        PatternKind::Rest(_) => MatchRestCoverage::Unknown,
+    }
+}
+
+fn rest_type_coverage(
+    type_node: &TypeNode,
+    enums: &HashMap<String, MatchEnumDomain>,
+) -> MatchRestCoverage {
+    match &type_node.kind {
+        TypeNodeKind::Wildcard => MatchRestCoverage::Any,
+        TypeNodeKind::Parenthesized(inner) | TypeNodeKind::Readonly(inner) => {
+            rest_type_coverage(inner, enums)
+        }
+        TypeNodeKind::Array(element) => rest_array_element_coverage(element, enums),
+        TypeNodeKind::Tuple(elements) => tuple_type_array_coverage(elements, enums)
+            .map(MatchRestCoverage::Array)
+            .unwrap_or(MatchRestCoverage::Unknown),
+        TypeNodeKind::Named { name, arguments }
+            if arguments.len() == 1 && matches!(name.name.as_str(), "Array" | "ReadonlyArray") =>
+        {
+            rest_array_element_coverage(&arguments[0], enums)
+        }
+        TypeNodeKind::Qualified { name, arguments }
+            if arguments.len() == 1
+                && matches!(
+                    entity_name_key(name).rsplit('.').next(),
+                    Some("Array" | "ReadonlyArray")
+                ) =>
+        {
+            rest_array_element_coverage(&arguments[0], enums)
+        }
+        _ => deterministic_rest_elements(runtime_type_pattern_coverage(type_node, enums)),
+    }
+}
+
+fn rest_array_element_coverage(
+    element: &TypeNode,
+    enums: &HashMap<String, MatchEnumDomain>,
+) -> MatchRestCoverage {
+    deterministic_rest_elements(runtime_type_pattern_coverage(element, enums))
+}
+
+fn deterministic_rest_elements(coverage: MatchCoverage) -> MatchRestCoverage {
+    match &coverage {
+        MatchCoverage::Any => MatchRestCoverage::Any,
+        MatchCoverage::Unknown
+        | MatchCoverage::Or(_)
+        | MatchCoverage::OrType(_)
+        | MatchCoverage::Array(_)
+        | MatchCoverage::Enum { .. }
+        | MatchCoverage::Type(MatchTypeCoverage::Other(_)) => MatchRestCoverage::Unknown,
+        MatchCoverage::Literal(_) | MatchCoverage::Type(_) => MatchRestCoverage::Elements(coverage),
+    }
+}
+
+fn tuple_type_array_coverage(
+    elements: &[TypeNode],
+    enums: &HashMap<String, MatchEnumDomain>,
+) -> Option<MatchArrayCoverage> {
+    let mut prefix = Vec::new();
+    let mut tail = MatchArrayTailCoverage::Empty;
+    for (index, element) in elements.iter().enumerate() {
+        match &element.kind {
+            TypeNodeKind::Rest(inner) => {
+                if index + 1 != elements.len() || !matches!(tail, MatchArrayTailCoverage::Empty) {
+                    return None;
+                }
+                let inner = tuple_element_type(inner)?;
+                match rest_type_coverage(inner, enums) {
+                    MatchRestCoverage::Any => tail = MatchArrayTailCoverage::Any,
+                    MatchRestCoverage::Elements(coverage) => {
+                        tail = array_tail_elements(coverage);
+                    }
+                    MatchRestCoverage::Array(coverage) => {
+                        prefix.extend(coverage.prefix);
+                        tail = coverage.tail;
+                    }
+                    MatchRestCoverage::Unknown => return None,
+                }
+            }
+            TypeNodeKind::NamedTupleElement {
+                optional: false,
+                type_node,
+                ..
+            } => {
+                let coverage = runtime_type_pattern_coverage(type_node, enums);
+                if matches!(coverage, MatchCoverage::Unknown) {
+                    return None;
+                }
+                prefix.push(coverage);
+            }
+            TypeNodeKind::NamedTupleElement { optional: true, .. } | TypeNodeKind::Optional(_) => {
+                return None
+            }
+            _ => {
+                let coverage = runtime_type_pattern_coverage(element, enums);
+                if matches!(coverage, MatchCoverage::Unknown) {
+                    return None;
+                }
+                prefix.push(coverage);
+            }
+        }
+    }
+    Some(MatchArrayCoverage { prefix, tail })
+}
+
+fn tuple_element_type(type_node: &TypeNode) -> Option<&TypeNode> {
+    match &type_node.kind {
+        TypeNodeKind::NamedTupleElement {
+            optional: false,
+            type_node,
+            ..
+        } => Some(type_node),
+        TypeNodeKind::NamedTupleElement { optional: true, .. } | TypeNodeKind::Optional(_) => None,
+        _ => Some(type_node),
+    }
+}
+
+fn runtime_type_pattern_coverage(
+    type_node: &TypeNode,
+    enums: &HashMap<String, MatchEnumDomain>,
+) -> MatchCoverage {
+    match &type_node.kind {
+        TypeNodeKind::Wildcard => MatchCoverage::Any,
+        TypeNodeKind::Infer { constraint, .. } => match constraint {
+            None => MatchCoverage::Unknown,
+            Some(constraint) => MatchCoverage::Type(MatchTypeCoverage::Other(format!(
+                "infer({})",
+                type_key(constraint)
+            ))),
+        },
+        TypeNodeKind::Literal(literal) => MatchCoverage::Literal(type_literal_match_key(literal)),
+        TypeNodeKind::Named { name, arguments } if arguments.is_empty() => {
+            match name.name.as_str() {
+                "Number" => MatchCoverage::Type(MatchTypeCoverage::Number),
+                "String" => MatchCoverage::Type(MatchTypeCoverage::String),
+                "Boolean" => MatchCoverage::Type(MatchTypeCoverage::Boolean),
+                "BigInt" => MatchCoverage::Type(MatchTypeCoverage::BigInt),
+                _ if enums.contains_key(&name.name) => {
+                    MatchCoverage::Type(MatchTypeCoverage::Enum {
+                        name: name.name.clone(),
+                    })
+                }
+                _ => MatchCoverage::Type(MatchTypeCoverage::Other(format!("type:{}", name.name))),
+            }
+        }
+        TypeNodeKind::Qualified { name, arguments } if arguments.is_empty() => {
+            let path = entity_name_key(name);
+            if enums.contains_key(&path) {
+                MatchCoverage::Type(MatchTypeCoverage::Enum { name: path })
+            } else if let Some((owner, member)) = path.rsplit_once('.') {
+                if enums.contains_key(owner) {
+                    MatchCoverage::Type(MatchTypeCoverage::EnumMember {
+                        owner: owner.to_owned(),
+                        member: member.to_owned(),
+                    })
+                } else {
+                    MatchCoverage::Type(MatchTypeCoverage::Other(format!("type:{path}")))
+                }
+            } else {
+                MatchCoverage::Type(MatchTypeCoverage::Other(format!("type:{path}")))
+            }
+        }
+        TypeNodeKind::Parenthesized(inner) => runtime_type_pattern_coverage(inner, enums),
+        _ => MatchCoverage::Type(MatchTypeCoverage::Other(format!(
+            "type:{}",
+            type_key(type_node)
+        ))),
+    }
+}
+
+fn type_literal_match_key(literal: &TypeLiteral) -> String {
+    match literal {
+        TypeLiteral::String(string) => format!("string:{}", string.value),
+        TypeLiteral::Number(text) => format!("number:{}", canonical_number(text)),
+        TypeLiteral::BigInt(text) => {
+            format!("bigint:{}", text.replace('_', "").trim_end_matches('n'))
+        }
+        TypeLiteral::Boolean(value) => format!("boolean:{value}"),
+        TypeLiteral::Null => "null".to_owned(),
+        TypeLiteral::Undefined => "undefined".to_owned(),
+    }
+}
+
+fn collect_pattern_duplicate_keys(pattern: &Pattern, keys: &mut Vec<(String, Span)>) {
+    match &pattern.kind {
+        PatternKind::Wildcard
+        | PatternKind::Hole
+        | PatternKind::Binding(_)
+        | PatternKind::Type { .. }
+        | PatternKind::Array(_) => {}
         PatternKind::Literal(literal) => {
             keys.push((pattern_literal_key(literal), pattern.span));
         }
@@ -697,7 +1100,7 @@ fn collect_pattern_coverage(
         } => {
             let prefix = format!("enum:{}.{}", entity_name_key(name), member.name);
             if let Some(payload) = payload.as_ref().filter(|payload| !payload.is_empty()) {
-                for signature in pattern_payload_signatures(payload) {
+                for signature in pattern_duplicate_payload_signatures(payload) {
                     keys.push((format!("{prefix}({signature})"), pattern.span));
                 }
             } else {
@@ -706,18 +1109,17 @@ fn collect_pattern_coverage(
         }
         PatternKind::Or(alternatives) => {
             for alternative in alternatives {
-                collect_pattern_coverage(alternative, keys, catch_all);
+                collect_pattern_duplicate_keys(alternative, keys);
             }
         }
-        PatternKind::Rest(inner) => collect_pattern_coverage(inner, keys, catch_all),
-        PatternKind::Hole | PatternKind::Type { .. } | PatternKind::Array(_) => {}
+        PatternKind::Rest(inner) => collect_pattern_duplicate_keys(inner, keys),
     }
 }
 
-fn pattern_payload_signatures(patterns: &[Pattern]) -> Vec<String> {
+fn pattern_duplicate_payload_signatures(patterns: &[Pattern]) -> Vec<String> {
     let mut signatures = vec![Vec::new()];
     for pattern in patterns {
-        let options = pattern_payload_keys(pattern);
+        let options = pattern_duplicate_payload_keys(pattern);
         let mut next = Vec::new();
         for signature in &signatures {
             for option in &options {
@@ -734,7 +1136,7 @@ fn pattern_payload_signatures(patterns: &[Pattern]) -> Vec<String> {
         .collect()
 }
 
-fn pattern_payload_keys(pattern: &Pattern) -> Vec<String> {
+fn pattern_duplicate_payload_keys(pattern: &Pattern) -> Vec<String> {
     match &pattern.kind {
         PatternKind::Wildcard | PatternKind::Hole | PatternKind::Binding(_) => {
             vec!["*".to_owned()]
@@ -750,7 +1152,7 @@ fn pattern_payload_keys(pattern: &Pattern) -> Vec<String> {
         } => {
             let prefix = format!("enum:{}.{}", entity_name_key(name), member.name);
             if let Some(payload) = payload.as_ref().filter(|payload| !payload.is_empty()) {
-                pattern_payload_signatures(payload)
+                pattern_duplicate_payload_signatures(payload)
                     .into_iter()
                     .map(|signature| format!("{prefix}({signature})"))
                     .collect()
@@ -758,15 +1160,218 @@ fn pattern_payload_keys(pattern: &Pattern) -> Vec<String> {
                 vec![prefix]
             }
         }
-        PatternKind::Or(alternatives) => {
-            alternatives.iter().flat_map(pattern_payload_keys).collect()
-        }
-        PatternKind::Rest(inner) => pattern_payload_keys(inner),
+        PatternKind::Or(alternatives) => alternatives
+            .iter()
+            .flat_map(pattern_duplicate_payload_keys)
+            .collect(),
+        PatternKind::Rest(inner) => pattern_duplicate_payload_keys(inner),
         PatternKind::Type { type_node, .. } => match &type_node.kind {
             TypeNodeKind::Wildcard => vec!["*".to_owned()],
             _ => vec![format!("type:{}", type_key(type_node))],
         },
         PatternKind::Array(_) => vec![format!("array:{}", pattern.span.start)],
+    }
+}
+
+fn coverage_covered_by_previous(previous: &[MatchCoverage], later: &MatchCoverage) -> bool {
+    match later {
+        MatchCoverage::Or(alternatives) => {
+            !alternatives.is_empty()
+                && alternatives
+                    .iter()
+                    .all(|alternative| coverage_covered_by_previous(previous, alternative))
+        }
+        MatchCoverage::Unknown => false,
+        _ => previous
+            .iter()
+            .any(|earlier| coverage_covers(earlier, later)),
+    }
+}
+
+fn coverage_covers(earlier: &MatchCoverage, later: &MatchCoverage) -> bool {
+    if matches!(earlier, MatchCoverage::Any) {
+        return true;
+    }
+    if matches!(later, MatchCoverage::Unknown) {
+        return false;
+    }
+    match (earlier, later) {
+        (MatchCoverage::Or(alternatives), later) => alternatives
+            .iter()
+            .any(|alternative| coverage_covers(alternative, later)),
+        (earlier, MatchCoverage::Or(alternatives)) => {
+            !alternatives.is_empty()
+                && alternatives
+                    .iter()
+                    .all(|alternative| coverage_covers(earlier, alternative))
+        }
+        (MatchCoverage::Literal(earlier), MatchCoverage::Literal(later)) => earlier == later,
+        (
+            MatchCoverage::Type(earlier) | MatchCoverage::OrType(earlier),
+            MatchCoverage::Type(later) | MatchCoverage::OrType(later),
+        ) => type_coverage_covers(earlier, later),
+        (MatchCoverage::Type(earlier), MatchCoverage::Literal(later)) => {
+            type_coverage_covers_literal(earlier, later)
+        }
+        (
+            MatchCoverage::Enum {
+                owner: earlier_owner,
+                member: earlier_member,
+                payload: earlier_payload,
+            },
+            MatchCoverage::Enum {
+                owner: later_owner,
+                member: later_member,
+                payload: later_payload,
+            },
+        ) => {
+            earlier_owner == later_owner
+                && earlier_member == later_member
+                && enum_payload_covers(earlier_payload, later_payload)
+        }
+        (
+            MatchCoverage::Type(type_coverage),
+            MatchCoverage::Enum {
+                owner,
+                member,
+                payload: _,
+            },
+        ) => type_coverage_covers_enum(type_coverage, owner, member),
+        (MatchCoverage::Array(earlier), MatchCoverage::Array(later)) => {
+            array_coverage_covers(earlier, later)
+        }
+        _ => false,
+    }
+}
+
+fn type_coverage_covers(earlier: &MatchTypeCoverage, later: &MatchTypeCoverage) -> bool {
+    match (earlier, later) {
+        (MatchTypeCoverage::Number, MatchTypeCoverage::Number)
+        | (MatchTypeCoverage::String, MatchTypeCoverage::String)
+        | (MatchTypeCoverage::Boolean, MatchTypeCoverage::Boolean)
+        | (MatchTypeCoverage::BigInt, MatchTypeCoverage::BigInt) => true,
+        (MatchTypeCoverage::Enum { name: earlier }, MatchTypeCoverage::Enum { name: later }) => {
+            earlier == later
+        }
+        (MatchTypeCoverage::Enum { name }, MatchTypeCoverage::EnumMember { owner, .. }) => {
+            name == owner
+        }
+        (
+            MatchTypeCoverage::EnumMember {
+                owner: earlier_owner,
+                member: earlier_member,
+            },
+            MatchTypeCoverage::EnumMember {
+                owner: later_owner,
+                member: later_member,
+            },
+        ) => earlier_owner == later_owner && earlier_member == later_member,
+        (MatchTypeCoverage::Other(earlier), MatchTypeCoverage::Other(later)) => earlier == later,
+        _ => false,
+    }
+}
+
+fn type_coverage_covers_literal(type_coverage: &MatchTypeCoverage, literal: &str) -> bool {
+    match type_coverage {
+        MatchTypeCoverage::Number => {
+            literal.starts_with("number:")
+                || matches!(
+                    literal,
+                    "special:NaN" | "special:Infinity" | "special:-Infinity"
+                )
+        }
+        MatchTypeCoverage::String => literal.starts_with("string:"),
+        MatchTypeCoverage::Boolean => literal.starts_with("boolean:"),
+        MatchTypeCoverage::BigInt => literal.starts_with("bigint:"),
+        MatchTypeCoverage::Enum { .. }
+        | MatchTypeCoverage::EnumMember { .. }
+        | MatchTypeCoverage::Other(_) => false,
+    }
+}
+
+fn type_coverage_covers_enum(type_coverage: &MatchTypeCoverage, owner: &str, member: &str) -> bool {
+    match type_coverage {
+        MatchTypeCoverage::Enum { name } => name == owner,
+        MatchTypeCoverage::EnumMember {
+            owner: type_owner,
+            member: type_member,
+        } => type_owner == owner && type_member == member,
+        _ => false,
+    }
+}
+
+fn enum_payload_covers(
+    earlier: &MatchEnumPayloadCoverage,
+    later: &MatchEnumPayloadCoverage,
+) -> bool {
+    match (earlier, later) {
+        (MatchEnumPayloadCoverage::Unspecified, _) => true,
+        (MatchEnumPayloadCoverage::Elements(_), MatchEnumPayloadCoverage::Unspecified) => false,
+        (
+            MatchEnumPayloadCoverage::Elements(earlier),
+            MatchEnumPayloadCoverage::Elements(later),
+        ) => {
+            earlier.len() == later.len()
+                && earlier
+                    .iter()
+                    .zip(later)
+                    .all(|(earlier, later)| coverage_covers(earlier, later))
+        }
+    }
+}
+
+fn array_coverage_covers(earlier: &MatchArrayCoverage, later: &MatchArrayCoverage) -> bool {
+    let earlier_min = earlier.prefix.len();
+    let later_min = later.prefix.len();
+    match &earlier.tail {
+        MatchArrayTailCoverage::Empty => {
+            if !matches!(&later.tail, MatchArrayTailCoverage::Empty) || later_min != earlier_min {
+                return false;
+            }
+        }
+        MatchArrayTailCoverage::Any | MatchArrayTailCoverage::Elements(_) => {
+            if later_min < earlier_min {
+                return false;
+            }
+        }
+    }
+
+    for (index, earlier_element) in earlier.prefix.iter().enumerate() {
+        if index < later.prefix.len() {
+            if !coverage_covers(earlier_element, &later.prefix[index]) {
+                return false;
+            }
+        } else {
+            match &later.tail {
+                MatchArrayTailCoverage::Any => {
+                    if !coverage_covers(earlier_element, &MatchCoverage::Any) {
+                        return false;
+                    }
+                }
+                MatchArrayTailCoverage::Elements(later_element) => {
+                    if !coverage_covers(earlier_element, later_element) {
+                        return false;
+                    }
+                }
+                MatchArrayTailCoverage::Empty => return false,
+            }
+        }
+    }
+
+    let MatchArrayTailCoverage::Elements(earlier_element) = &earlier.tail else {
+        return true;
+    };
+    for later_element in later.prefix.iter().skip(earlier_min) {
+        if !coverage_covers(earlier_element, later_element) {
+            return false;
+        }
+    }
+    match &later.tail {
+        MatchArrayTailCoverage::Empty => true,
+        MatchArrayTailCoverage::Any => coverage_covers(earlier_element, &MatchCoverage::Any),
+        MatchArrayTailCoverage::Elements(later_element) => {
+            coverage_covers(earlier_element, later_element)
+        }
     }
 }
 
@@ -2213,7 +2818,7 @@ impl Validator {
         match_expression: &MatchExpression,
         subject_domain: Option<&MatchSubjectDomain>,
     ) {
-        let mut covered = HashSet::new();
+        let mut covered = Vec::new();
         let mut covered_all = false;
         for arm in &match_expression.arms {
             if covered_all {
@@ -2231,27 +2836,36 @@ impl Validator {
                 }
             }
 
-            let mut keys = Vec::new();
-            let mut catch_all = false;
-            collect_pattern_coverage(&arm.pattern, &mut keys, &mut catch_all);
+            let mut duplicate_keys = Vec::new();
+            collect_pattern_duplicate_keys(&arm.pattern, &mut duplicate_keys);
             let mut seen_in_arm = HashSet::new();
-            for (key, span) in keys {
-                if !seen_in_arm.insert(key.clone()) {
+            for (key, span) in duplicate_keys {
+                if !seen_in_arm.insert(key) {
                     self.diagnostics.push(Diagnostic::error_with_code(
                         span,
                         "duplicate-match-pattern",
                         "duplicate match pattern in the same arm",
                     ));
-                } else if arm.guard.is_none() && !covered.insert(key) {
-                    self.diagnostics.push(Diagnostic::error_with_code(
-                        span,
-                        "duplicate-match-pattern",
-                        "match pattern is already covered by an earlier arm",
-                    ));
                 }
             }
-            if arm.guard.is_none() && catch_all {
-                covered_all = true;
+            let alternatives = pattern_coverage_alternatives(&arm.pattern, &self.match_enums);
+            if arm.guard.is_none() {
+                for (span, coverage) in &alternatives {
+                    if coverage_covered_by_previous(&covered, coverage) {
+                        self.diagnostics.push(Diagnostic::error_with_code(
+                            *span,
+                            "duplicate-match-pattern",
+                            "match pattern is already covered by an earlier arm",
+                        ));
+                    }
+                }
+                let catch_all = alternatives
+                    .iter()
+                    .any(|(_, coverage)| matches!(coverage, MatchCoverage::Any));
+                covered.extend(alternatives.into_iter().map(|(_, coverage)| coverage));
+                if catch_all {
+                    covered_all = true;
+                }
             }
         }
     }

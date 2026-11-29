@@ -21,7 +21,7 @@ fn parses_match_patterns_guards_and_blocks() {
 const result = match (value) {
   200 => "ok",
   (name: Number) if (name > 0) => name,
-  ((value: Number) || (value: String)) => value,
+  ((value: Error) || (value: String)) => value,
   [first, second, ...rest] => first,
   Result.Ok(value) => value,
   Result.None() => 0,

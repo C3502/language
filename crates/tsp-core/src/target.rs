@@ -206,12 +206,15 @@ struct ConditionalSet {
 }
 
 impl ConditionalSet {
-    fn matches(&self, target: CompilationTarget) -> bool {
-        self.matches_import(target)
-            && (self.evaluations.is_some() || target.evaluation == EvaluationPhase::Runtime)
+    fn matches_import(&self, target: CompilationTarget) -> bool {
+        self.matches_dimensions(target)
+            && self
+                .evaluations
+                .as_ref()
+                .is_none_or(|evaluations| evaluations.contains(&target.evaluation))
     }
 
-    fn matches_import(&self, target: CompilationTarget) -> bool {
+    fn matches_dimensions(&self, target: CompilationTarget) -> bool {
         self.platforms
             .as_ref()
             .is_none_or(|platforms| platforms.contains(&target.platform))
@@ -219,10 +222,10 @@ impl ConditionalSet {
                 .architectures
                 .as_ref()
                 .is_none_or(|architectures| architectures.contains(&target.architecture))
-            && self
-                .evaluations
-                .as_ref()
-                .is_none_or(|evaluations| evaluations.contains(&target.evaluation))
+    }
+
+    fn matches_phase(&self, target: CompilationTarget) -> bool {
+        self.effective_evaluations().contains(&target.evaluation)
     }
 
     fn strictly_more_specific_than(&self, other: &Self) -> bool {
@@ -364,6 +367,7 @@ fn filter_statements(
     removed_spans: &mut Vec<Span>,
 ) -> Vec<Statement> {
     let mut removed = vec![false; statements.len()];
+    let mut declaration_only = HashSet::new();
     let mut groups = Vec::<ConditionalGroup>::new();
     for (index, statement) in statements.iter().enumerate() {
         validate_conditional_annotations(statement, semantics, diagnostics);
@@ -453,8 +457,17 @@ fn filter_statements(
         let has_conditional_implementation = candidates
             .iter()
             .any(|candidate| candidate.condition.explicit);
-        // Ordinary runtime overloads are checked by the overload resolver.
-        if !has_conditional_implementation && target.evaluation == EvaluationPhase::Runtime {
+        if !has_conditional_implementation {
+            // Ordinary runtime overloads are checked by the overload resolver.
+            if target.evaluation == EvaluationPhase::Runtime {
+                continue;
+            }
+            // A compile-time view still needs the runtime declarations, but it
+            // must not resolve their bodies or allow calls to them.
+            if !group.signature.name.is_empty() {
+                unavailable_functions.insert(qualified_name(namespace_path, &group.signature.name));
+            }
+            declaration_only.extend(group.indices.iter().copied());
             continue;
         }
         let default_count = candidates
@@ -543,11 +556,22 @@ fn filter_statements(
             continue;
         }
         match select_implementation(&candidates, target) {
-            ConditionalSelection::Selected(selected) => {
+            ConditionalSelection::Callable(selected) => {
                 for candidate in &candidates {
                     if candidate.index != selected {
                         removed[candidate.index] = true;
                         push_statement_mask_spans(&statements[candidate.index], removed_spans);
+                    }
+                }
+            }
+            ConditionalSelection::DeclarationOnly(selected) => {
+                unavailable_functions.insert(name);
+                for candidate in &candidates {
+                    if candidate.index != selected {
+                        removed[candidate.index] = true;
+                        push_statement_mask_spans(&statements[candidate.index], removed_spans);
+                    } else {
+                        declaration_only.insert(selected);
                     }
                 }
             }
@@ -588,8 +612,12 @@ fn filter_statements(
                 continue;
             }
         }
+        let mut statement = statement.clone();
+        if declaration_only.contains(&index) {
+            convert_non_callable_declaration(&mut statement, removed_spans);
+        }
         if let Some(statement) = filter_nested_statement(
-            statement,
+            &statement,
             namespace_path,
             target,
             semantics,
@@ -628,42 +656,118 @@ fn filter_nested_statement(
     removed_spans: &mut Vec<Span>,
 ) -> Option<Statement> {
     let mut statement = statement.clone();
-    let mut filter_body = |body: &mut BlockStatement| {
-        body.statements = filter_statements(
-            &body.statements,
+    match &mut statement.kind {
+        StatementKind::Import(import) => filter_annotations(
+            &mut import.annotations,
             namespace_path,
             target,
             semantics,
             diagnostics,
             unavailable_functions,
             removed_spans,
-        );
-    };
-    match &mut statement.kind {
-        StatementKind::Function(function) => filter_body(&mut function.body),
+        ),
+        StatementKind::Function(function) => {
+            filter_annotations(
+                &mut function.annotations,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_parameters(
+                &mut function.parameters,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_block(
+                &mut function.body,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
         StatementKind::Class(class) => {
-            for member in &mut class.members {
-                match &mut member.kind {
-                    ClassMemberKind::Method(method) => filter_body(&mut method.body),
-                    ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
-                        if let Some(body) = &mut accessor.body {
-                            filter_body(body);
-                        }
-                    }
-                    ClassMemberKind::Constructor(constructor) => filter_body(&mut constructor.body),
-                    ClassMemberKind::StaticBlock(block) => filter_body(&mut block.body),
-                    _ => {}
-                }
-            }
+            filter_annotations(
+                &mut class.annotations,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_class_parts(
+                &mut class.extends,
+                &mut class.members,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
         }
         StatementKind::Interface(interface) => {
+            filter_annotations(
+                &mut interface.annotations,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
             for member in &mut interface.members {
+                filter_annotations(
+                    &mut member.annotations,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
                 if let InterfaceMemberKind::Method(method)
                 | InterfaceMemberKind::Getter(method)
                 | InterfaceMemberKind::Setter(method) = &mut member.kind
                 {
+                    filter_member_name(
+                        &mut method.name,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    );
+                    filter_parameters(
+                        &mut method.parameters,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    );
                     if let Some(body) = &mut method.body {
-                        filter_body(body);
+                        filter_block(
+                            body,
+                            namespace_path,
+                            target,
+                            semantics,
+                            diagnostics,
+                            unavailable_functions,
+                            removed_spans,
+                        );
                     }
                 }
             }
@@ -698,6 +802,143 @@ fn filter_nested_statement(
                 removed_spans,
             );
         }
+        StatementKind::Annotation(annotation) => {
+            filter_annotations(
+                &mut annotation.annotations,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            if let Some(constructor) = &mut annotation.constructor {
+                filter_parameters(
+                    &mut constructor.parameters,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+                filter_block(
+                    &mut constructor.body,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+        }
+        StatementKind::Macro(macro_declaration) => {
+            filter_annotations(
+                &mut macro_declaration.annotations,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_parameters(
+                &mut macro_declaration.parameters,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_block(
+                &mut macro_declaration.body,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+        StatementKind::Variable(variable) => filter_variable(
+            variable,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        StatementKind::Enum(enum_declaration) => {
+            filter_annotations(
+                &mut enum_declaration.annotations,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            for member in &mut enum_declaration.members {
+                if let Some(initializer) = &mut member.initializer {
+                    filter_expression(
+                        initializer,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    );
+                }
+            }
+        }
+        StatementKind::TypeAlias(type_alias) => filter_annotations(
+            &mut type_alias.annotations,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        StatementKind::Return(return_statement) => {
+            if let Some(argument) = &mut return_statement.argument {
+                filter_expression(
+                    argument,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+        }
+        StatementKind::Using(using) => {
+            for declaration in &mut using.declarations {
+                filter_expression(
+                    &mut declaration.initializer,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+        }
+        StatementKind::Expression(expression) => filter_expression(
+            &mut expression.expression,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
         StatementKind::Block(block) => {
             block.statements = filter_statements(
                 &block.statements,
@@ -710,6 +951,15 @@ fn filter_nested_statement(
             );
         }
         StatementKind::If(if_statement) => {
+            filter_expression(
+                &mut if_statement.condition,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
             if_statement.then_branch = filter_nested_statement_box(
                 &if_statement.then_branch,
                 namespace_path,
@@ -732,6 +982,15 @@ fn filter_nested_statement(
             }
         }
         StatementKind::While(while_statement) => {
+            filter_expression(
+                &mut while_statement.condition,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
             while_statement.body = filter_nested_statement_box(
                 &while_statement.body,
                 namespace_path,
@@ -743,6 +1002,15 @@ fn filter_nested_statement(
             );
         }
         StatementKind::DoWhile(do_while) => {
+            filter_expression(
+                &mut do_while.condition,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
             do_while.body = filter_nested_statement_box(
                 &do_while.body,
                 namespace_path,
@@ -754,6 +1022,49 @@ fn filter_nested_statement(
             );
         }
         StatementKind::For(for_statement) => {
+            match &mut for_statement.initializer {
+                Some(ForInitializer::Variable(variable)) => filter_variable(
+                    variable,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                ),
+                Some(ForInitializer::Expression(expression)) => filter_expression(
+                    expression,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                ),
+                None => {}
+            }
+            if let Some(condition) = &mut for_statement.condition {
+                filter_expression(
+                    condition,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+            if let Some(update) = &mut for_statement.update {
+                filter_expression(
+                    update,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
             for_statement.body = filter_nested_statement_box(
                 &for_statement.body,
                 namespace_path,
@@ -765,6 +1076,24 @@ fn filter_nested_statement(
             );
         }
         StatementKind::ForIn(for_in) => {
+            filter_for_each_binding(
+                &mut for_in.binding,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_expression(
+                &mut for_in.expression,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
             for_in.body = filter_nested_statement_box(
                 &for_in.body,
                 namespace_path,
@@ -776,6 +1105,24 @@ fn filter_nested_statement(
             );
         }
         StatementKind::ForOf(for_of) => {
+            filter_for_each_binding(
+                &mut for_of.binding,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_expression(
+                &mut for_of.expression,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
             for_of.body = filter_nested_statement_box(
                 &for_of.body,
                 namespace_path,
@@ -797,6 +1144,19 @@ fn filter_nested_statement(
                 removed_spans,
             );
             for clause in &mut try_statement.catch_clauses {
+                if let Some(parameter) = &mut clause.parameter {
+                    if let Some(guard) = &mut parameter.guard {
+                        filter_expression(
+                            guard,
+                            namespace_path,
+                            target,
+                            semantics,
+                            diagnostics,
+                            unavailable_functions,
+                            removed_spans,
+                        );
+                    }
+                }
                 clause.body.statements = filter_statements(
                     &clause.body.statements,
                     namespace_path,
@@ -833,11 +1193,900 @@ fn filter_nested_statement(
                     **inner = filtered;
                 }
             }
-            _ => {}
+            ExportKind::DefaultExpression(expression) => filter_expression(
+                expression,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            ),
+            ExportKind::Named { .. } | ExportKind::All { .. } => {}
         },
-        _ => {}
+        StatementKind::Break(_) | StatementKind::Continue(_) | StatementKind::Empty => {}
     }
     Some(statement)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_block(
+    block: &mut BlockStatement,
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    block.statements = filter_statements(
+        &block.statements,
+        namespace_path,
+        target,
+        semantics,
+        diagnostics,
+        unavailable_functions,
+        removed_spans,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_variable(
+    variable: &mut VariableStatement,
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    for declaration in &mut variable.declarations {
+        if let Some(initializer) = &mut declaration.initializer {
+            filter_expression(
+                initializer,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_for_each_binding(
+    binding: &mut ForEachBinding,
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    match binding {
+        ForEachBinding::Variable(variable) => filter_variable(
+            variable,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ForEachBinding::Expression(expression) => filter_expression(
+            expression,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_annotations(
+    annotations: &mut [Annotation],
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    for annotation in annotations {
+        for argument in &mut annotation.arguments {
+            match argument {
+                AnnotationArgument::Expression(expression) => filter_expression(
+                    expression,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                ),
+                AnnotationArgument::Spread(spread) => filter_expression(
+                    &mut spread.argument,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                ),
+                AnnotationArgument::Type(_) => {}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_parameters(
+    parameters: &mut [Parameter],
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    for parameter in parameters {
+        filter_annotations(
+            &mut parameter.annotations,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        );
+        filter_binding_pattern_defaults(
+            &mut parameter.pattern,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        );
+        if let Some(default_value) = &mut parameter.default_value {
+            filter_expression(
+                default_value,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_binding_pattern_defaults(
+    pattern: &mut BindingPattern,
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    let BindingPattern::Array(array) = pattern else {
+        return;
+    };
+    for element in &mut array.elements {
+        match element {
+            ArrayBindingElement::Binding {
+                pattern,
+                default_value,
+                ..
+            } => {
+                if let Some(default_value) = default_value {
+                    filter_expression(
+                        default_value,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    );
+                }
+                filter_binding_pattern_defaults(
+                    pattern,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+            ArrayBindingElement::Rest(rest) => filter_binding_pattern_defaults(
+                &mut rest.pattern,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            ),
+            ArrayBindingElement::Hole(_) => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_member_name(
+    name: &mut MemberName,
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    if let MemberName::Computed(expression) = name {
+        filter_expression(
+            expression,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_class_parts(
+    extends: &mut Option<ClassHeritage>,
+    members: &mut [ClassMember],
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    if let Some(ClassHeritage::Expression(expression)) = extends {
+        filter_expression(
+            expression,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        );
+    }
+    for member in members {
+        filter_annotations(
+            &mut member.annotations,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        );
+        match &mut member.kind {
+            ClassMemberKind::Field(field) => {
+                filter_member_name(
+                    &mut field.name,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+                if let Some(initializer) = &mut field.initializer {
+                    filter_expression(
+                        initializer,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    );
+                }
+            }
+            ClassMemberKind::Method(method) => {
+                filter_member_name(
+                    &mut method.name,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+                filter_parameters(
+                    &mut method.parameters,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+                filter_block(
+                    &mut method.body,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+            ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+                filter_member_name(
+                    &mut accessor.name,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+                filter_parameters(
+                    &mut accessor.parameters,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+                if let Some(body) = &mut accessor.body {
+                    filter_block(
+                        body,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    );
+                }
+            }
+            ClassMemberKind::Constructor(constructor) => {
+                filter_parameters(
+                    &mut constructor.parameters,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+                filter_block(
+                    &mut constructor.body,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+            ClassMemberKind::StaticBlock(block) => filter_block(
+                &mut block.body,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            ),
+            ClassMemberKind::IndexSignature(_) => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_expression(
+    expression: &mut Expression,
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    match &mut expression.kind {
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::NumberLiteral(_)
+        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::StringLiteral(_)
+        | ExpressionKind::BooleanLiteral(_)
+        | ExpressionKind::NullLiteral
+        | ExpressionKind::UndefinedLiteral
+        | ExpressionKind::This
+        | ExpressionKind::Super => {}
+        ExpressionKind::ArrayLiteral(elements) => {
+            for element in elements {
+                match element {
+                    ArrayElement::Expression(expression) => filter_expression(
+                        expression,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    ),
+                    ArrayElement::Spread(spread) => filter_expression(
+                        &mut spread.argument,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    ),
+                    ArrayElement::Hole => {}
+                }
+            }
+        }
+        ExpressionKind::Parenthesized(inner) => filter_expression(
+            inner,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ExpressionKind::Unary { operand, .. } => filter_expression(
+            operand,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ExpressionKind::Update { operand, .. } => filter_expression(
+            operand,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ExpressionKind::Binary { left, right, .. } => {
+            filter_expression(
+                left,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_expression(
+                right,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+        ExpressionKind::InstanceOf { value, .. } => filter_expression(
+            value,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ExpressionKind::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            filter_expression(
+                condition,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_expression(
+                when_true,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_expression(
+                when_false,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+        ExpressionKind::Assignment {
+            target: assignment_target,
+            value,
+            ..
+        } => {
+            filter_expression(
+                assignment_target,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_expression(
+                value,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+        ExpressionKind::Call {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        } => {
+            filter_expression(
+                callee,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            for argument in arguments {
+                match argument {
+                    CallArgument::Expression(expression) => filter_expression(
+                        expression,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    ),
+                    CallArgument::Spread(spread) => filter_expression(
+                        &mut spread.argument,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    ),
+                }
+            }
+            if let Some(closure) = trailing_closure {
+                filter_arrow(
+                    closure,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+        }
+        ExpressionKind::Member { object, .. } => filter_expression(
+            object,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ExpressionKind::Index { object, index, .. } => {
+            filter_expression(
+                object,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_expression(
+                index,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+        ExpressionKind::New {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        } => {
+            filter_expression(
+                callee,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            for argument in arguments {
+                match argument {
+                    CallArgument::Expression(expression) => filter_expression(
+                        expression,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    ),
+                    CallArgument::Spread(spread) => filter_expression(
+                        &mut spread.argument,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    ),
+                }
+            }
+            if let Some(closure) = trailing_closure {
+                filter_arrow(
+                    closure,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+        }
+        ExpressionKind::Await(inner) => filter_expression(
+            inner,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ExpressionKind::Yield(yield_expression) => {
+            if let Some(argument) = &mut yield_expression.argument {
+                filter_expression(
+                    argument,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+        }
+        ExpressionKind::Arrow(arrow) => filter_arrow(
+            arrow,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ExpressionKind::Function(function) => {
+            filter_parameters(
+                &mut function.parameters,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            filter_block(
+                &mut function.body,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+        ExpressionKind::Class(class) => {
+            filter_class_parts(
+                &mut class.extends,
+                &mut class.members,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+        ExpressionKind::Import(import) => filter_expression(
+            &mut import.argument,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ExpressionKind::As {
+            expression: inner, ..
+        } => filter_expression(
+            inner,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ExpressionKind::Match(match_expression) => {
+            filter_expression(
+                &mut match_expression.subject,
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+            for arm in &mut match_expression.arms {
+                if let Some(guard) = &mut arm.guard {
+                    filter_expression(
+                        guard,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    );
+                }
+                match &mut arm.body {
+                    MatchArmBody::Expression(expression) => filter_expression(
+                        expression,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    ),
+                    MatchArmBody::Block(block) => filter_block(
+                        block,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    ),
+                }
+            }
+        }
+        ExpressionKind::Template(template) => {
+            for expression in &mut template.expressions {
+                filter_expression(
+                    expression,
+                    namespace_path,
+                    target,
+                    semantics,
+                    diagnostics,
+                    unavailable_functions,
+                    removed_spans,
+                );
+            }
+        }
+        ExpressionKind::Quote(quote) => {
+            for item in &mut quote.body.items {
+                if let QuoteItem::Interpolation(interpolation) = item {
+                    filter_expression(
+                        &mut interpolation.expression,
+                        namespace_path,
+                        target,
+                        semantics,
+                        diagnostics,
+                        unavailable_functions,
+                        removed_spans,
+                    );
+                }
+            }
+        }
+        ExpressionKind::Annotation(annotation) => {
+            filter_annotations(
+                std::slice::from_mut(annotation.as_mut()),
+                namespace_path,
+                target,
+                semantics,
+                diagnostics,
+                unavailable_functions,
+                removed_spans,
+            );
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn filter_arrow(
+    arrow: &mut ArrowFunctionExpression,
+    namespace_path: &[String],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+    diagnostics: &mut Vec<Diagnostic>,
+    unavailable_functions: &mut HashSet<String>,
+    removed_spans: &mut Vec<Span>,
+) {
+    filter_parameters(
+        &mut arrow.parameters,
+        namespace_path,
+        target,
+        semantics,
+        diagnostics,
+        unavailable_functions,
+        removed_spans,
+    );
+    match &mut arrow.body {
+        ArrowFunctionBody::Block(block) => filter_block(
+            block,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+        ArrowFunctionBody::Expression(expression) => filter_expression(
+            expression,
+            namespace_path,
+            target,
+            semantics,
+            diagnostics,
+            unavailable_functions,
+            removed_spans,
+        ),
+    }
 }
 
 fn filter_nested_statement_box(
@@ -919,8 +2168,135 @@ fn push_statement_mask_spans(statement: &Statement, spans: &mut Vec<Span>) {
     }
 }
 
+fn convert_non_callable_declaration(statement: &mut Statement, removed_spans: &mut Vec<Span>) {
+    match &mut statement.kind {
+        StatementKind::Function(function) => {
+            let replacement = non_callable_function_declaration(function, removed_spans);
+            if let Some(replacement) = replacement {
+                statement.kind = replacement;
+            }
+        }
+        StatementKind::Export(export) => match &mut export.kind {
+            ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                convert_non_callable_declaration(inner, removed_spans);
+            }
+            ExportKind::DefaultExpression(_)
+            | ExportKind::Named { .. }
+            | ExportKind::All { .. } => {}
+        },
+        _ => {}
+    }
+}
+
+fn non_callable_function_declaration(
+    function: &mut FunctionDeclaration,
+    removed_spans: &mut Vec<Span>,
+) -> Option<StatementKind> {
+    removed_spans.push(function.body.span);
+    function.body.statements.clear();
+    for parameter in &mut function.parameters {
+        parameter.default_value = None;
+    }
+    if function.name.name.is_empty() {
+        if !function.is_generator
+            && function
+                .return_type
+                .as_ref()
+                .is_some_and(type_node_requires_value)
+        {
+            function
+                .body
+                .statements
+                .push(synthetic_unknown_return(function.body.span));
+        }
+        return None;
+    }
+
+    let span = function.span;
+    let parameters = function
+        .parameters
+        .iter()
+        .cloned()
+        .map(|mut parameter| {
+            parameter.annotations.clear();
+            parameter.default_value = None;
+            parameter.modifiers.clear();
+            parameter
+        })
+        .collect::<Vec<_>>();
+    let return_type = function
+        .return_type
+        .clone()
+        .unwrap_or_else(|| void_type_node(function.name.span));
+    Some(StatementKind::Interface(InterfaceDeclaration {
+        span,
+        annotations: Vec::new(),
+        name: function.name.clone(),
+        type_parameters: Vec::new(),
+        extends: Vec::new(),
+        members: vec![InterfaceMember {
+            span,
+            annotations: Vec::new(),
+            kind: InterfaceMemberKind::CallSignature(InterfaceCallSignature {
+                span,
+                type_parameters: function.type_parameters.clone(),
+                parameters,
+                return_type,
+            }),
+        }],
+        type_computation: None,
+    }))
+}
+
+fn synthetic_unknown_return(span: Span) -> Statement {
+    Statement {
+        span,
+        kind: StatementKind::Return(ReturnStatement {
+            span,
+            argument: Some(Expression {
+                span,
+                kind: ExpressionKind::Quote(QuoteExpression {
+                    span,
+                    category: QuoteCategory::Statement,
+                    body: QuoteBody {
+                        span,
+                        items: Vec::new(),
+                        node: None,
+                    },
+                }),
+            }),
+        }),
+    }
+}
+
+fn void_type_node(span: Span) -> TypeNode {
+    TypeNode {
+        span,
+        kind: TypeNodeKind::Named {
+            name: Identifier {
+                span,
+                name: "void".to_owned(),
+            },
+            arguments: Vec::new(),
+        },
+    }
+}
+
+fn type_node_requires_value(type_node: &TypeNode) -> bool {
+    match &type_node.kind {
+        TypeNodeKind::Named { name, .. }
+            if matches!(name.name.as_str(), "void" | "undefined" | "never") =>
+        {
+            false
+        }
+        TypeNodeKind::Parenthesized(inner) => type_node_requires_value(inner),
+        _ => true,
+    }
+}
+
 enum ConditionalSelection {
-    Selected(usize),
+    Callable(usize),
+    DeclarationOnly(usize),
     Ambiguous,
     Unavailable,
 }
@@ -929,11 +2305,11 @@ fn select_implementation(
     candidates: &[FunctionCandidate],
     target: CompilationTarget,
 ) -> ConditionalSelection {
-    let active = candidates
+    let dimension_candidates = candidates
         .iter()
-        .filter(|candidate| candidate.condition.matches(target))
+        .filter(|candidate| candidate.condition.matches_dimensions(target))
         .collect::<Vec<_>>();
-    if active
+    if dimension_candidates
         .iter()
         .filter(|candidate| !candidate.condition.explicit)
         .count()
@@ -941,41 +2317,46 @@ fn select_implementation(
     {
         return ConditionalSelection::Ambiguous;
     }
-    let conditional = active
+
+    let callable = dimension_candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.condition.explicit)
+        .filter(|candidate| candidate.condition.matches_phase(target))
         .collect::<Vec<_>>();
-
-    if !conditional.is_empty() {
-        let most_specific = conditional
-            .iter()
-            .copied()
-            .filter(|candidate| {
-                !conditional.iter().any(|other| {
-                    other.index != candidate.index
-                        && other
-                            .condition
-                            .strictly_more_specific_than(&candidate.condition)
-                })
-            })
-            .collect::<Vec<_>>();
-        return if most_specific.len() == 1 {
-            ConditionalSelection::Selected(most_specific[0].index)
-        } else {
-            ConditionalSelection::Ambiguous
-        };
+    if !callable.is_empty() {
+        return select_most_specific(&callable)
+            .map_or(ConditionalSelection::Ambiguous, |selected| {
+                ConditionalSelection::Callable(selected)
+            });
     }
 
-    let defaults = active
+    if target.evaluation == EvaluationPhase::CompileTime && !dimension_candidates.is_empty() {
+        return select_most_specific(&dimension_candidates).map_or(
+            ConditionalSelection::Ambiguous,
+            ConditionalSelection::DeclarationOnly,
+        );
+    }
+
+    ConditionalSelection::Unavailable
+}
+
+fn select_most_specific(candidates: &[&FunctionCandidate]) -> Option<usize> {
+    let most_specific = candidates
         .iter()
         .copied()
-        .filter(|candidate| !candidate.condition.explicit)
+        .filter(|candidate| {
+            !candidates.iter().any(|other| {
+                other.index != candidate.index
+                    && other
+                        .condition
+                        .strictly_more_specific_than(&candidate.condition)
+            })
+        })
         .collect::<Vec<_>>();
-    match defaults.as_slice() {
-        [default] => ConditionalSelection::Selected(default.index),
-        [] => ConditionalSelection::Unavailable,
-        _ => ConditionalSelection::Ambiguous,
+    if most_specific.len() == 1 {
+        Some(most_specific[0].index)
+    } else {
+        None
     }
 }
 

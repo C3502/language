@@ -35,9 +35,6 @@ importers:
 
   packages/language-server:
     dependencies:
-      '@tsp/stdlib':
-        specifier: workspace:*
-        version: link:../stdlib
       tsp-native:
         specifier: workspace:*
         version: link:../native

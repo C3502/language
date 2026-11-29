@@ -3,7 +3,8 @@
 //! This file is an ambient declaration surface. Every exported entity is a
 //! signature only; runtime behavior is supplied by the compiler/runtime.
 
-import type { Optional, Hashable, IndexReadable, IndexWritable } from "std"
+import type { Disposable, Hashable, IndexReadable, IndexWritable, Optional } from "std"
+import type { Awaitable } from "std/async"
 
 /** Mutable indexed sequence. Out-of-bounds direct indexing traps. */
 export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable<Number, T> {
@@ -45,13 +46,13 @@ export interface Iterable<T, R = void, Output extends Awaitable<IteratorResult<T
 }
 
 /** Iterator that is also iterable and disposable. */
-export interface Generator<T, R = void, Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>> extends Iterator<T, R, Output>, Iterable<T, R, Output> {
+export interface Generator<T, R = void, Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>> extends Iterator<T, R, Output>, Iterable<T, R, Output>, Disposable<void> {
   /** Releases resources held by the generator. */
   dispose(): void
 }
 
 /** Result of advancing an iterator. */
-export enum IteratorResult<T, R> {
+export enum IteratorResult<T, R = void> {
   /** A yielded value of type `T`. */
   Yield(value: T),
   /** A completion value of type `R`. */

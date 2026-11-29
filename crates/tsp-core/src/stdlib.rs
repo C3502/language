@@ -403,6 +403,22 @@ const UNION_MEMBERS: &[StdEnumMember] = &[
     StdEnumMember::transparent("B", "B"),
 ];
 
+const OPTIONAL_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::transparent("T", "T"),
+    StdEnumMember::transparent("Undefined", "undefined"),
+];
+
+const NULLABLE_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::transparent("T", "T"),
+    StdEnumMember::transparent("Null", "null"),
+];
+
+const NULLISH_MEMBERS: &[StdEnumMember] = &[
+    StdEnumMember::transparent("T", "T"),
+    StdEnumMember::transparent("Null", "null"),
+    StdEnumMember::transparent("Undefined", "undefined"),
+];
+
 const ITERATOR_RESULT_MEMBERS: &[StdEnumMember] = &[
     StdEnumMember::tagged("Yield", &[StdEnumField::new("value", "T")]),
     StdEnumMember::tagged("Done", &[StdEnumField::new("value", "R")]),
@@ -465,7 +481,7 @@ const ARRAY_MEMBERS: &[StdMember] = &[
         &["index: Number"],
         "Optional<T>",
     ),
-    StdMember::property("length", "length: Number", "Number", false),
+    StdMember::property("length", "readonly length: Number", "Number", true),
     StdMember::method("iterator", "iterator(): Iterator<T>", &[], "Iterator<T>"),
 ];
 
@@ -474,7 +490,7 @@ const ARRAY_CONTRACT: StdTypeContract = StdTypeContract {
     name: "Array",
     type_parameters: &["T"],
     index_read: Some("T"),
-    bases: &[],
+    bases: &["IndexReadable", "IndexWritable"],
     members: ARRAY_MEMBERS,
 };
 
@@ -582,6 +598,27 @@ const ABORT_SIGNAL_CONTRACT: StdTypeContract = StdTypeContract {
     members: ABORT_SIGNAL_MEMBERS,
 };
 
+const ABORT_CONTROLLER_MEMBERS: &[StdMember] = &[
+    StdMember::constructor("constructor()", &[]),
+    StdMember::property(
+        "signal",
+        "readonly signal: AbortSignal",
+        "AbortSignal",
+        true,
+    ),
+    StdMember::method("abort", "abort(): void", &[], "void"),
+    StdMember::method("dispose", "dispose(): void", &[], "void"),
+];
+
+const ABORT_CONTROLLER_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/async",
+    name: "AbortController",
+    type_parameters: &[],
+    index_read: None,
+    bases: &["Disposable"],
+    members: ABORT_CONTROLLER_MEMBERS,
+};
+
 const PROMISE_MEMBERS: &[StdMember] = &[
     StdMember::static_method(
         "resolve",
@@ -685,7 +722,11 @@ const ITERABLE_CONTRACT: StdTypeContract = StdTypeContract {
 const GENERATOR_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std/collections",
     name: "Generator",
-    type_parameters: &[],
+    type_parameters: &[
+        "T",
+        "R = void",
+        "Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>",
+    ],
     index_read: None,
     bases: &["Iterator", "Iterable", "Disposable"],
     members: &[StdMember::method("dispose", "dispose(): void", &[], "void")],
@@ -1004,6 +1045,7 @@ pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
     OBJECT_CONTRACT,
     WEAK_REF_CONTRACT,
     SUPPRESSED_ERROR_CONTRACT,
+    ABORT_CONTROLLER_CONTRACT,
     ABORT_SIGNAL_CONTRACT,
     PROMISE_CONTRACT,
     ITERATOR_CONTRACT,
@@ -1055,9 +1097,9 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::generic_class("WeakRef", 1, 1),
     StdExport::enumeration_with_parameters("Union", 2, 2, UNION_MEMBERS, &["A", "B"]),
     StdExport::type_only_with_arity("Intersection", 2, 2),
-    StdExport::type_only_with_arity("Optional", 1, 1),
-    StdExport::type_only_with_arity("Nullable", 1, 1),
-    StdExport::type_only_with_arity("Nullish", 1, 1),
+    StdExport::enumeration_with_parameters("Optional", 1, 1, OPTIONAL_MEMBERS, &["T"]),
+    StdExport::enumeration_with_parameters("Nullable", 1, 1, NULLABLE_MEMBERS, &["T"]),
+    StdExport::enumeration_with_parameters("Nullish", 1, 1, NULLISH_MEMBERS, &["T"]),
     StdExport::type_only_with_arity("Constructor", 1, 2),
     StdExport::type_only_with_arity("InstanceType", 1, 1),
     StdExport::type_only_with_arity("ConstructorParameters", 1, 1),
@@ -1107,13 +1149,19 @@ const COLLECTION_EXPORTS: &[StdExport] = &[
         1,
         2,
         ITERATOR_RESULT_MEMBERS,
-        &["T", "R"],
+        &["T", "R = void"],
     ),
 ];
 
 const ASYNC_EXPORTS: &[StdExport] = &[
     StdExport::generic_class("Promise", 1, 2),
-    StdExport::enumeration_with_parameters("Awaitable", 1, 2, AWAITABLE_MEMBERS, &["T", "E"]),
+    StdExport::enumeration_with_parameters(
+        "Awaitable",
+        1,
+        2,
+        AWAITABLE_MEMBERS,
+        &["T", "E extends Error = never"],
+    ),
     StdExport::enumeration_with_parameters(
         "PromiseSettledResult",
         1,

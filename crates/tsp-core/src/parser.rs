@@ -260,6 +260,8 @@ struct Parser {
     macro_type_parameters: HashMap<String, Vec<bool>>,
     quote_types: QuoteTypeEnvironment,
     defer_quote_validation: bool,
+    quote_interpolation_depth: usize,
+    return_type_contexts: Vec<Option<TypeNode>>,
     in_ambient_declaration: bool,
 }
 
@@ -283,6 +285,8 @@ impl Parser {
             macro_type_parameters,
             quote_types,
             defer_quote_validation,
+            quote_interpolation_depth: 0,
+            return_type_contexts: Vec::new(),
             in_ambient_declaration: false,
         }
     }
@@ -688,7 +692,7 @@ impl Parser {
             None
         };
         let body = if self.check_punct(Punctuation::LeftBrace) {
-            self.parse_block()?
+            self.parse_block_with_return_type(return_type.as_ref())?
         } else if self.in_ambient_declaration {
             let empty = BlockStatement {
                 span: Span::empty(self.current().span.start),
@@ -1083,7 +1087,7 @@ impl Parser {
             None
         };
         let body = if self.check_punct(Punctuation::LeftBrace) {
-            self.parse_block()?
+            self.parse_block_with_return_type(return_type.as_ref())?
         } else if self.in_ambient_declaration {
             let empty = BlockStatement {
                 span: Span::empty(self.current().span.start),
@@ -1453,7 +1457,7 @@ impl Parser {
                 None
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
-                Some(self.parse_block()?)
+                Some(self.parse_block_with_return_type(return_type.as_ref())?)
             } else {
                 self.finish_member()?;
                 None
@@ -1512,7 +1516,7 @@ impl Parser {
                 None
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
-                Some(self.parse_block()?)
+                Some(self.parse_block_with_return_type(return_type.as_ref())?)
             } else {
                 self.finish_member()?;
                 None
@@ -1950,7 +1954,7 @@ impl Parser {
                 None
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
-                Some(self.parse_block()?)
+                Some(self.parse_block_with_return_type(return_type.as_ref())?)
             } else if self.in_ambient_declaration || modifiers.is_abstract {
                 self.finish_statement()?;
                 None
@@ -1995,7 +1999,7 @@ impl Parser {
                 None
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
-                self.parse_block()?
+                self.parse_block_with_return_type(return_type.as_ref())?
             } else if self.in_ambient_declaration || modifiers.is_abstract {
                 let empty = BlockStatement {
                     span: Span::empty(self.current().span.start),
@@ -2044,11 +2048,16 @@ impl Parser {
         } else {
             None
         };
-        let initializer = if self.eat_punct(Punctuation::Assign) {
+        let mut initializer = if self.eat_punct(Punctuation::Assign) {
             Some(self.parse_expression()?)
         } else {
             None
         };
+        if !self.defer_quote_validation {
+            if let (Some(initializer), Some(type_node)) = (initializer.as_mut(), &type_node) {
+                self.apply_quote_category(initializer, type_node)?;
+            }
+        }
         self.finish_statement()?;
         let span = Span::new(start, self.previous().span.end);
 
@@ -2235,11 +2244,16 @@ impl Parser {
         } else {
             None
         };
-        let default_value = if self.eat_punct(Punctuation::Assign) {
+        let mut default_value = if self.eat_punct(Punctuation::Assign) {
             Some(self.parse_expression()?)
         } else {
             None
         };
+        if !self.defer_quote_validation {
+            if let (Some(default_value), Some(type_node)) = (default_value.as_mut(), &type_node) {
+                self.apply_quote_category(default_value, type_node)?;
+            }
+        }
         if is_rest && (optional || default_value.is_some()) {
             return Err(Diagnostic::error(
                 Span::new(start, self.previous().span.end),
@@ -2554,7 +2568,7 @@ impl Parser {
             .span
             .start;
 
-        let argument = if self.at_eof()
+        let mut argument = if self.at_eof()
             || self.check_punct(Punctuation::Semicolon)
             || self.check_punct(Punctuation::RightBrace)
             || self.current().line_break_before
@@ -2563,6 +2577,14 @@ impl Parser {
         } else {
             Some(self.parse_expression()?)
         };
+
+        if !self.defer_quote_validation {
+            if let (Some(argument), Some(Some(return_type))) =
+                (argument.as_mut(), self.return_type_contexts.last().cloned())
+            {
+                self.apply_quote_category(argument, &return_type)?;
+            }
+        }
 
         self.finish_statement()?;
         let span = Span::new(start, self.previous().span.end);
@@ -2942,7 +2964,12 @@ impl Parser {
                 Punctuation::Assign,
                 "`using` declarations must be initialized",
             )?;
-            let initializer = self.parse_expression()?;
+            let mut initializer = self.parse_expression()?;
+            if !self.defer_quote_validation {
+                if let Some(type_node) = &type_node {
+                    self.apply_quote_category(&mut initializer, type_node)?;
+                }
+            }
             let declaration_end = self.previous().span.end;
             declarations.push(UsingDeclarator {
                 span: Span::new(declaration_start, declaration_end),
@@ -3008,6 +3035,16 @@ impl Parser {
             .end;
         let span = Span::new(start, end);
         Ok(BlockStatement { span, statements })
+    }
+
+    fn parse_block_with_return_type(
+        &mut self,
+        return_type: Option<&TypeNode>,
+    ) -> ParseResult<BlockStatement> {
+        self.return_type_contexts.push(return_type.cloned());
+        let result = self.parse_block();
+        self.return_type_contexts.pop();
+        result
     }
 
     fn parse_expression_statement(&mut self) -> ParseResult<Statement> {
@@ -3605,6 +3642,9 @@ impl Parser {
                     ));
                 }
                 let type_node = self.parse_type_node()?;
+                if !self.defer_quote_validation {
+                    self.apply_quote_category(&mut expression, &type_node)?;
+                }
                 let span = expression.span.cover(type_node.span);
                 expression = Expression {
                     span,
@@ -3864,7 +3904,7 @@ impl Parser {
         } else {
             None
         };
-        let body = self.parse_block()?;
+        let body = self.parse_block_with_return_type(return_type.as_ref())?;
         let span = Span::new(start, body.span.end);
         Ok(Expression {
             span,
@@ -4343,21 +4383,40 @@ impl Parser {
                 let end = self.bump().span.end;
                 let body_span = Span::new(body_open.span.end, end);
                 let span = Span::new(start, end);
-                let node = if self.defer_quote_validation {
-                    None
-                } else {
-                    Some(Box::new(self.validate_quote_body(
-                        category,
-                        expected_type_name,
+                let (resolved_category, node) = if self.defer_quote_validation {
+                    (category.unwrap_or(QuoteCategory::Generic), None)
+                } else if category.is_none() && self.quote_interpolation_depth > 0 {
+                    match self.validate_quote_body(
+                        Some(QuoteCategory::Expression),
+                        None,
                         &items,
                         body_span,
-                    )?))
+                    ) {
+                        Ok(node) => (QuoteCategory::Expression, Some(Box::new(node))),
+                        Err(_) => (
+                            QuoteCategory::Generic,
+                            Some(Box::new(
+                                self.validate_quote_body(None, None, &items, body_span)?,
+                            )),
+                        ),
+                    }
+                } else {
+                    let resolved_category = category.unwrap_or(QuoteCategory::Generic);
+                    (
+                        resolved_category,
+                        Some(Box::new(self.validate_quote_body(
+                            category,
+                            expected_type_name,
+                            &items,
+                            body_span,
+                        )?)),
+                    )
                 };
                 return Ok(Expression {
                     span,
                     kind: ExpressionKind::Quote(QuoteExpression {
                         span,
-                        category: category.unwrap_or(QuoteCategory::Generic),
+                        category: resolved_category,
                         body: QuoteBody {
                             span: body_span,
                             items,
@@ -4381,7 +4440,10 @@ impl Parser {
                 let interpolation_start = self.bump().span.start;
                 self.expect_punct(Punctuation::LeftBrace, "expected `{` after `$`")?;
                 let is_spread = self.eat_punct(Punctuation::Ellipsis);
-                let expression = self.parse_expression()?;
+                self.quote_interpolation_depth += 1;
+                let expression = self.parse_expression();
+                self.quote_interpolation_depth -= 1;
+                let expression = expression?;
                 let end = self
                     .expect_punct(
                         Punctuation::RightBrace,
@@ -4390,12 +4452,6 @@ impl Parser {
                     .span
                     .end;
                 let span = Span::new(interpolation_start, end);
-                if !is_spread && !is_quote_interpolatable(&expression) {
-                    return Err(Diagnostic::error(
-                        span,
-                        "a quote interpolation must insert an AST node or expression, not a literal value",
-                    ));
-                }
                 items.push(QuoteItem::Interpolation(QuoteInterpolation {
                     span,
                     is_spread,
@@ -4619,6 +4675,29 @@ impl Parser {
                 Ok(QuoteNode::Statement(Box::new(statement)))
             }
             QuoteCategory::Declaration => {
+                if expected_type_name == Some("MethodDeclaration") {
+                    let member = self.parse_class_member()?;
+                    if !matches!(&member.kind, ClassMemberKind::Method(_)) {
+                        return Err(Diagnostic::error(
+                            member.span,
+                            "expected a class method for the `MethodDeclaration` quote category",
+                        ));
+                    }
+                    let span = member.span;
+                    let expression = Expression {
+                        span,
+                        kind: ExpressionKind::Class(Box::new(ClassExpression {
+                            span,
+                            name: None,
+                            is_abstract: false,
+                            type_parameters: Vec::new(),
+                            extends: None,
+                            implements: Vec::new(),
+                            members: vec![member],
+                        })),
+                    };
+                    return Ok(QuoteNode::Expression(Box::new(expression)));
+                }
                 let statement = self.parse_statement()?;
                 if !is_declaration_statement(&statement.kind) {
                     return Err(Diagnostic::error(
@@ -4659,6 +4738,25 @@ impl Parser {
                 if let Ok(statement) = self.parse_statement() {
                     if self.at_eof() {
                         return Ok(QuoteNode::Statement(Box::new(statement)));
+                    }
+                }
+                self.index = saved_index;
+                if let Ok(member) = self.parse_class_member() {
+                    if self.at_eof() {
+                        let span = member.span;
+                        let expression = Expression {
+                            span,
+                            kind: ExpressionKind::Class(Box::new(ClassExpression {
+                                span,
+                                name: None,
+                                is_abstract: false,
+                                type_parameters: Vec::new(),
+                                extends: None,
+                                implements: Vec::new(),
+                                members: vec![member],
+                            })),
+                        };
+                        return Ok(QuoteNode::Expression(Box::new(expression)));
                     }
                 }
                 self.index = saved_index;
@@ -4809,7 +4907,7 @@ impl Parser {
             modifiers: Vec::new(),
         };
         self.expect_punct(Punctuation::Arrow, "expected `=>`")?;
-        let body = self.parse_arrow_body()?;
+        let body = self.parse_arrow_body(None)?;
         let end = arrow_body_end(&body);
         let span = Span::new(start, end);
 
@@ -4857,7 +4955,7 @@ impl Parser {
             None
         };
         self.expect_punct(Punctuation::Arrow, "expected `=>`")?;
-        let body = self.parse_arrow_body()?;
+        let body = self.parse_arrow_body(return_type.as_ref())?;
         let end = arrow_body_end(&body);
         let span = Span::new(start, end);
 
@@ -4874,14 +4972,21 @@ impl Parser {
         })
     }
 
-    fn parse_arrow_body(&mut self) -> ParseResult<ArrowFunctionBody> {
+    fn parse_arrow_body(
+        &mut self,
+        return_type: Option<&TypeNode>,
+    ) -> ParseResult<ArrowFunctionBody> {
         if self.check_punct(Punctuation::LeftBrace) {
-            let block = self.parse_block()?;
+            let block = self.parse_block_with_return_type(return_type)?;
             Ok(ArrowFunctionBody::Block(block))
         } else {
-            Ok(ArrowFunctionBody::Expression(Box::new(
-                self.parse_expression()?,
-            )))
+            let mut expression = self.parse_expression()?;
+            if !self.defer_quote_validation {
+                if let Some(return_type) = return_type {
+                    self.apply_quote_category(&mut expression, return_type)?;
+                }
+            }
+            Ok(ArrowFunctionBody::Expression(Box::new(expression)))
         }
     }
 
@@ -6896,20 +7001,6 @@ fn quote_spread_placeholder(index: usize, length: usize) -> String {
     placeholder.truncate(length);
     placeholder.push_str(&"_".repeat(length.saturating_sub(placeholder.len())));
     placeholder
-}
-
-fn is_quote_interpolatable(expression: &Expression) -> bool {
-    !matches!(
-        expression.kind,
-        ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
-            | ExpressionKind::StringLiteral(_)
-            | ExpressionKind::BooleanLiteral(_)
-            | ExpressionKind::NullLiteral
-            | ExpressionKind::UndefinedLiteral
-            | ExpressionKind::ArrayLiteral(_)
-            | ExpressionKind::Template(_)
-    )
 }
 
 pub(crate) fn quote_category_for_name(name: &str) -> QuoteCategory {

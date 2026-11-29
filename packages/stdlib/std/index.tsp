@@ -10,12 +10,17 @@
 //! import aliases the same canonical declarations.
 
 import { Transparent } from "std/ast"
+import type { Awaitable } from "std/async"
+import type { Iterable, Iterator } from "std/collections"
 
 /** The primitive numeric type. Its runtime representation is implementation detail. */
-export interface Number {}
+export interface Number {
+  /** Converts `value` to a primitive Number without creating a wrapper object. */
+  (value?: unknown): Number
+}
 
-/** The immutable textual type. Indexing uses UTF-16 code units. */
-export interface String {
+/** Members shared by the callable textual type declaration. */
+interface StringMembers {
   /** Number of UTF-16 code units in the string. */
   readonly length: Number
 
@@ -32,8 +37,17 @@ export interface String {
   iterator(): Iterator<String>
 }
 
+/** The immutable textual type. Indexing uses UTF-16 code units. */
+export interface String extends StringMembers {
+  /** Converts `value` to a primitive String without creating a wrapper object. */
+  (value?: unknown): String
+}
+
 /** The primitive boolean type. */
-export interface Boolean {}
+export interface Boolean {
+  /** Converts `value` to a primitive Boolean without creating a wrapper object. */
+  (value?: unknown): Boolean
+}
 
 /** The primitive arbitrary-precision integer type. */
 export interface BigInt {}

@@ -280,6 +280,9 @@ fn standard_library_table_matches_v0_1_57_exports() {
         ("std", "EvaluationTarget", (0, 0)),
         ("std", "PlatformTarget", (0, 0)),
         ("std", "ArchitectureTarget", (0, 0)),
+        ("std", "Optional", (1, 1)),
+        ("std", "Nullable", (1, 1)),
+        ("std", "Nullish", (1, 1)),
         ("std/async", "Awaitable", (1, 2)),
         ("std/collections", "IteratorResult", (1, 2)),
     ] {
@@ -321,14 +324,15 @@ fn standard_library_table_matches_v0_1_57_exports() {
             .collect::<Vec<_>>(),
         vec!["Source", "Binary", "Runtime"]
     );
-    assert_eq!(
-        stdlib::export("std", "Number")
-            .expect("Number export exists")
-            .type_arguments,
-        Some((0, 0))
-    );
+    for name in ["Number", "String", "Boolean"] {
+        let export = stdlib::export("std", name).expect("primitive export exists");
+        assert_eq!(export.kind, StdExportKind::TypeAndValue);
+        assert_eq!(export.type_arguments, Some((0, 0)));
+        assert!(export.has_type());
+        assert!(export.has_value());
+    }
 
-    assert_eq!(stdlib::export_has_value("std", "Optional"), Some(false));
+    assert_eq!(stdlib::export_has_value("std", "Optional"), Some(true));
     assert_eq!(stdlib::export_has_type("std", "Optional"), Some(true));
     assert_eq!(
         stdlib::export_has_value("std/async", "setTimeout"),
@@ -340,7 +344,31 @@ fn standard_library_table_matches_v0_1_57_exports() {
     );
     assert_eq!(stdlib::export_has_value("std", "Missing"), None);
     assert_eq!(stdlib::export_has_type("std", "Missing"), None);
-    assert!(stdlib::enum_members("std", "Optional").is_none());
+    for (name, expected) in [
+        ("Optional", vec![("T", "T"), ("Undefined", "undefined")]),
+        ("Nullable", vec![("T", "T"), ("Null", "null")]),
+        (
+            "Nullish",
+            vec![("T", "T"), ("Null", "null"), ("Undefined", "undefined")],
+        ),
+    ] {
+        let export = stdlib::export("std", name).expect("transparent enum export");
+        assert_eq!(export.kind, StdExportKind::TypeAndValue);
+        assert_eq!(export.type_parameter_names, &["T"]);
+        let members = stdlib::enum_members("std", name).expect("transparent enum members");
+        assert_eq!(
+            members
+                .iter()
+                .map(|member| (member.name, member.type_name.unwrap_or_default()))
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(members
+            .iter()
+            .all(|member| member.kind == StdEnumMemberKind::Transparent
+                && member.value.is_none()
+                && member.fields.is_empty()));
+    }
 }
 
 #[test]

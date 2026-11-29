@@ -1135,22 +1135,28 @@ pub fn build_module_graph_with_target(
     sources: &[ProjectSource],
     target: CompilationTarget,
 ) -> ProjectModuleGraph {
-    let import_macro_pass = crate::macro_imports::apply_import_macros(sources, target);
-    let sources = &import_macro_pass.sources;
+    let crate::macro_imports::ImportMacroPass {
+        sources,
+        source_files,
+        diagnostics: import_macro_diagnostics,
+    } = crate::macro_imports::apply_import_macros(sources, target);
     let mut modules = Vec::new();
     let mut by_path = HashMap::new();
     let mut parse_failures = Vec::new();
 
-    for source in sources {
-        let file = match crate::parse_syntax(&source.source) {
-            Ok(file) => file,
-            Err(diagnostics) => {
-                parse_failures.push(ProjectParseFailure {
-                    path: normalize_path(&source.path),
-                    diagnostics,
-                });
-                continue;
-            }
+    for (source, source_file) in sources.iter().zip(source_files) {
+        let file = match source_file {
+            Some(file) => file,
+            None => match crate::parse_syntax(&source.source) {
+                Ok(file) => file,
+                Err(diagnostics) => {
+                    parse_failures.push(ProjectParseFailure {
+                        path: normalize_path(&source.path),
+                        diagnostics,
+                    });
+                    continue;
+                }
+            },
         };
         let filtered = crate::target::filter_source_file(&file, target);
         let path = normalize_path(&source.path);
@@ -1215,13 +1221,9 @@ pub fn build_module_graph_with_target(
     ProjectModuleGraph {
         modules,
         diagnostics: {
-            let mut combined = import_macro_pass
-                .diagnostics
+            let mut combined = import_macro_diagnostics
                 .into_iter()
-                .map(|diagnostic| ProjectDiagnostic {
-                    path: PathBuf::from("<import-macro>"),
-                    diagnostic,
-                })
+                .map(|(path, diagnostic)| ProjectDiagnostic { path, diagnostic })
                 .collect::<Vec<_>>();
             combined.extend(diagnostics);
             combined

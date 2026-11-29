@@ -4998,7 +4998,7 @@ fn is_builtin_constant_enum(name: &str) -> bool {
 }
 
 fn is_ast_node_name(name: &str) -> bool {
-    stdlib::is_ast_node_type_name(name)
+    is_ast_node_type_name(name)
 }
 
 fn is_known_std_non_ast_type(name: &str) -> bool {

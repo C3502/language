@@ -8,84 +8,6 @@ const MAX_EXPANSION_DEPTH: usize = 64;
 const MAX_EXECUTION_STEPS: usize = 100_000;
 const MAX_MACRO_CALL_DEPTH: usize = 64;
 
-const AST_TYPE_NAMES: &[&str] = &[
-    "Node",
-    "Declaration",
-    "Statement",
-    "Expression",
-    "TypeNode",
-    "Identifier",
-    "Literal",
-    "Annotation",
-    "Pattern",
-    "MacroContext",
-    "TypeChecker",
-    "SourceFile",
-    "SourceFileNode",
-    "Diagnostic",
-    "ClassMember",
-    "Parameter",
-    "TypeReference",
-    "ArrayType",
-    "TupleType",
-    "LiteralType",
-    "TypeQuery",
-    "ConditionalType",
-    "MappedType",
-    "TemplateLiteralType",
-    "FunctionType",
-    "ObjectType",
-    "IndexedAccessType",
-    "ImportDeclaration",
-    "ExportDeclaration",
-    "FunctionDeclaration",
-    "ClassDeclaration",
-    "EnumDeclaration",
-    "InterfaceDeclaration",
-    "TypeAliasDeclaration",
-    "NamespaceDeclaration",
-    "AnnotationDeclaration",
-    "MacroDeclaration",
-    "VariableStatement",
-    "ReturnStatement",
-    "IfStatement",
-    "WhileStatement",
-    "DoWhileStatement",
-    "ForStatement",
-    "ForInStatement",
-    "ForOfStatement",
-    "BreakStatement",
-    "ContinueStatement",
-    "TryStatement",
-    "UsingStatement",
-    "BlockStatement",
-    "ExpressionStatement",
-    "MethodDeclaration",
-    "ClassFieldDeclaration",
-    "ClassGetterDeclaration",
-    "ClassSetterDeclaration",
-    "ClassConstructorDeclaration",
-    "IndexSignatureDeclaration",
-    "StaticBlockDeclaration",
-    "NumberLiteral",
-    "StringLiteral",
-    "BooleanLiteral",
-    "BigIntLiteral",
-    "NullLiteral",
-    "UndefinedLiteral",
-    "ArrayLiteral",
-    "CallExpression",
-    "MemberExpression",
-    "IndexExpression",
-    "ArrowFunctionExpression",
-    "FunctionExpression",
-    "ClassExpression",
-    "QuoteExpression",
-    "MatchExpression",
-    "TemplateLiteral",
-    "ParenthesizedExpression",
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MacroModule {
     pub specifier: String,
@@ -1170,10 +1092,6 @@ fn collect_ast_type_bindings_in(
             _ => {}
         }
     }
-}
-
-fn is_ast_type_name(name: &str) -> bool {
-    AST_TYPE_NAMES.contains(&name)
 }
 
 fn resolve_ast_type_name(world: &World, module: usize, type_node: &TypeNode) -> Option<String> {
@@ -4093,7 +4011,21 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 value: Some(value),
             });
         }
-        let node = hygienize_quote_node((**node).clone(), self.hygiene_id);
+        let mut node = hygienize_quote_node((**node).clone(), self.hygiene_id);
+        if quote.category == QuoteCategory::Declaration {
+            if let QuoteNode::Expression(expression) = &mut node {
+                if let ExpressionKind::Class(class) = &mut expression.kind {
+                    if class.name.is_none()
+                        && class.members.len() == 1
+                        && matches!(&class.members[0].kind, ClassMemberKind::Method(_))
+                    {
+                        let member = class.members.remove(0);
+                        return substitute_class_member(member, &mut interpolations)
+                            .map(|member| MacroValue::Node(MacroNode::ClassMember(member)));
+                    }
+                }
+            }
+        }
         substitute_quote_node(node, &mut interpolations).map(MacroValue::Node)
     }
 }
@@ -6050,6 +5982,27 @@ fn value_to_expression(value: MacroValue, span: Span) -> MacroResult<Expression>
             span: identifier.span,
             kind: ExpressionKind::Identifier(identifier),
         }),
+        MacroValue::Node(MacroNode::Type(type_node)) => {
+            let TypeNodeKind::Literal(literal) = type_node.kind else {
+                return Err(MacroError::new(
+                    span,
+                    "macro-quote-interpolation",
+                    "an expression interpolation cannot contain a non-literal type node",
+                ));
+            };
+            let kind = match literal {
+                TypeLiteral::String(string) => ExpressionKind::StringLiteral(string),
+                TypeLiteral::Number(number) => ExpressionKind::NumberLiteral(number),
+                TypeLiteral::BigInt(bigint) => ExpressionKind::BigIntLiteral(bigint),
+                TypeLiteral::Boolean(boolean) => ExpressionKind::BooleanLiteral(boolean),
+                TypeLiteral::Null => ExpressionKind::NullLiteral,
+                TypeLiteral::Undefined => ExpressionKind::UndefinedLiteral,
+            };
+            Ok(Expression {
+                span: type_node.span,
+                kind,
+            })
+        }
         other => Err(MacroError::new(
             span,
             "macro-quote-interpolation",
@@ -6078,6 +6031,27 @@ fn value_to_identifier(value: MacroValue, span: Span) -> MacroResult<Identifier>
 fn value_to_type_node(value: MacroValue, span: Span) -> MacroResult<TypeNode> {
     match value {
         MacroValue::Node(MacroNode::Type(type_node)) => Ok(*type_node),
+        MacroValue::Node(MacroNode::Expression(expression)) => {
+            let literal = match expression.kind {
+                ExpressionKind::StringLiteral(string) => TypeLiteral::String(string),
+                ExpressionKind::NumberLiteral(number) => TypeLiteral::Number(number),
+                ExpressionKind::BigIntLiteral(bigint) => TypeLiteral::BigInt(bigint),
+                ExpressionKind::BooleanLiteral(boolean) => TypeLiteral::Boolean(boolean),
+                ExpressionKind::NullLiteral => TypeLiteral::Null,
+                ExpressionKind::UndefinedLiteral => TypeLiteral::Undefined,
+                _ => {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-quote-interpolation",
+                        "a type interpolation cannot contain a non-literal expression",
+                    ));
+                }
+            };
+            Ok(TypeNode {
+                span: expression.span,
+                kind: TypeNodeKind::Literal(literal),
+            })
+        }
         other => Err(MacroError::new(
             span,
             "macro-quote-interpolation",

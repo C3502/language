@@ -428,3 +428,160 @@ native()
     assert!(masked.contains("linuxOnly"));
     assert!(masked.contains("PlatformTarget.Linux"));
 }
+
+#[test]
+fn unmatched_conditional_implementations_do_not_create_ambiguity() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+@Architecture(ArchitectureTarget.ARM64)
+function native(): Number {
+  return "arm64"
+}
+
+@Platform(PlatformTarget.Windows)
+function native(): Number {
+  return 1
+}
+
+native()
+"#;
+
+    let x64 = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
+    assert!(x64.is_empty(), "{x64:?}");
+
+    let arm64 = diagnostic_codes(source, target(Platform::Windows, Architecture::ARM64));
+    assert_eq!(arm64, ["return-type-mismatch"]);
+}
+
+#[test]
+fn compile_time_keeps_runtime_declarations_but_rejects_calls() {
+    let source = with_builtin_imports(
+        r#"
+function runtimeOnly(): Number {
+  return missing
+}
+"#,
+    );
+    let parsed = parse_syntax(&source).expect("parse source");
+    let filtered = filter_source_file(
+        &parsed,
+        CompilationTarget {
+            evaluation: EvaluationPhase::CompileTime,
+            ..target(Platform::Linux, Architecture::X64)
+        },
+    );
+    let declarations = filtered
+        .source_file
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.kind {
+            tsp::ast::StatementKind::Interface(interface) => Some(interface),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        declarations.len(),
+        1,
+        "runtime declaration must remain visible"
+    );
+    assert_eq!(declarations[0].name.name, "runtimeOnly");
+    let masked = filtered.masked_source(&source);
+    assert!(!masked.contains("missing"));
+    assert!(masked.contains("runtimeOnly"));
+
+    let called = with_builtin_imports(
+        r#"
+function runtimeOnly(): Number {
+  return 1
+}
+
+runtimeOnly()
+"#,
+    );
+    let result = check_with_target(
+        &called,
+        CompilationTarget {
+            evaluation: EvaluationPhase::CompileTime,
+            ..target(Platform::Linux, Architecture::X64)
+        },
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|diagnostic| { diagnostic.code() == "conditional-implementation-unavailable" }),
+        "{:?}",
+        result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.diagnostic.to_string())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn hidden_conditional_code_inside_nested_blocks_skips_macros() {
+    let source = r#"
+import type { ImportDeclaration } from "std/ast"
+
+macro WrongTarget(target: ImportDeclaration): ImportDeclaration {
+  return target
+}
+
+function active(): void {
+  @Platform(PlatformTarget.Windows)
+  function hidden(): void {
+    if (true) {
+      @WrongTarget
+      class Hidden {}
+    }
+  }
+}
+"#;
+
+    let linux = diagnostic_codes(source, target(Platform::Linux, Architecture::X64));
+    assert!(linux.is_empty(), "{linux:?}");
+
+    let windows = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
+    assert!(
+        windows.iter().any(|code| code == "macro-target-mismatch"),
+        "{windows:?}"
+    );
+}
+
+#[test]
+fn hidden_conditional_code_inside_arrow_and_match_bodies_skips_name_resolution() {
+    let source = r#"
+@Platform(PlatformTarget.Windows)
+function hidden(): Number {
+  const callback = () => {
+    const value: MissingType = missingValue
+  }
+
+  return match (1) {
+    1 => {
+      class MatchHidden {}
+      missingValue
+    }
+    _ => 2
+  }
+}
+"#;
+
+    let linux = diagnostic_codes(source, target(Platform::Linux, Architecture::X64));
+    assert!(linux.is_empty(), "{linux:?}");
+
+    let windows = diagnostic_codes(source, target(Platform::Windows, Architecture::X64));
+    assert!(
+        windows.iter().any(|code| code == "unknown-type"),
+        "{windows:?}"
+    );
+    assert!(
+        windows
+            .iter()
+            .filter(|code| *code == "semantic-error")
+            .count()
+            >= 2,
+        "{windows:?}"
+    );
+}

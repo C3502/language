@@ -161,11 +161,26 @@ fn confirmed_generic_export_arities_are_stable() {
     assert_export("std", "Cloneable", StdExportKind::Type, Some((0, 1)));
     assert_export("std", "Hashable", StdExportKind::Type, Some((0, 0)));
     assert_export("std", "LogicalNot", StdExportKind::Type, Some((0, 0)));
+    assert_export("std", "Optional", StdExportKind::TypeAndValue, Some((1, 1)));
+    assert_export("std", "Nullable", StdExportKind::TypeAndValue, Some((1, 1)));
+    assert_export("std", "Nullish", StdExportKind::TypeAndValue, Some((1, 1)));
     assert_export(
         "std/collections",
         "Generator",
         StdExportKind::Type,
         Some((1, 3)),
+    );
+    assert_export(
+        "std/collections",
+        "IteratorResult",
+        StdExportKind::TypeAndValue,
+        Some((1, 2)),
+    );
+    assert_export(
+        "std/async",
+        "Awaitable",
+        StdExportKind::TypeAndValue,
+        Some((1, 2)),
     );
 
     let suppressed = export("std", "SuppressedError").unwrap();
@@ -198,6 +213,32 @@ fn confirmed_enum_members_and_values_match_the_spec() {
         assert_eq!(member.kind, StdEnumMemberKind::Tagged);
         assert_eq!(member.fields.len(), 1);
         assert_eq!(member.fields[0].name, "value");
+    }
+
+    for (name, expected) in [
+        ("Optional", vec![("T", "T"), ("Undefined", "undefined")]),
+        ("Nullable", vec![("T", "T"), ("Null", "null")]),
+        (
+            "Nullish",
+            vec![("T", "T"), ("Null", "null"), ("Undefined", "undefined")],
+        ),
+    ] {
+        let export = export("std", name).expect("transparent enum export");
+        assert_eq!(export.type_parameter_names, ["T"]);
+        assert_eq!(
+            enum_member_names("std", name),
+            expected
+                .iter()
+                .map(|(member_name, _)| *member_name)
+                .collect::<Vec<_>>()
+        );
+        for (member_name, type_name) in expected {
+            let member = tsp::stdlib::enum_member("std", name, member_name).unwrap();
+            assert_eq!(member.kind, StdEnumMemberKind::Transparent);
+            assert_eq!(member.value, None);
+            assert_eq!(member.type_name, Some(type_name));
+            assert!(member.fields.is_empty());
+        }
     }
 
     assert!(!tsp::stdlib::has_enum_member(
@@ -256,6 +297,14 @@ fn confirmed_contract_signatures_match_the_spec() {
     assert_method_signature("LogicalNot", "not", false, "not(): Boolean");
 
     let generator = type_contract_for_export("std/collections", "Generator").unwrap();
+    assert_eq!(
+        generator.type_parameters,
+        [
+            "T",
+            "R = void",
+            "Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>",
+        ]
+    );
     assert_eq!(generator.bases, ["Iterator", "Iterable", "Disposable"]);
     assert_method_signature("Generator", "dispose", false, "dispose(): void");
     assert_method_signature("Iterator", "next", false, "next(): Output");
@@ -266,6 +315,40 @@ fn confirmed_contract_signatures_match_the_spec() {
         "iterator(): Iterator<T, R, Output>",
     );
     assert_method_signature("Disposable", "dispose", false, "dispose(): R");
+
+    let array = type_contract_for_export("std/collections", "Array").unwrap();
+    assert_eq!(array.bases, ["IndexReadable", "IndexWritable"]);
+    assert_eq!(array.index_read, Some("T"));
+    let length = contract_member(array, "length", false).unwrap().1;
+    assert_eq!(length.signature, "readonly length: Number");
+    assert!(length.readonly);
+    assert_method_signature("Array", "get", false, "get(index: Index): Output");
+    assert_method_signature(
+        "Array",
+        "set",
+        false,
+        "set(index: Index, value: Value): void",
+    );
+
+    let awaitable = export("std/async", "Awaitable").unwrap();
+    assert_eq!(
+        awaitable.type_parameter_names,
+        ["T", "E extends Error = never"]
+    );
+    let iterator_result = export("std/collections", "IteratorResult").unwrap();
+    assert_eq!(iterator_result.type_parameter_names, ["T", "R = void"]);
+
+    let controller = type_contract_for_export("std/async", "AbortController").unwrap();
+    assert_eq!(controller.bases, ["Disposable"]);
+    assert_method_signature("AbortController", "abort", false, "abort(): void");
+    assert_method_signature("AbortController", "dispose", false, "dispose(): void");
+    assert_member_signature(
+        "AbortController",
+        "signal",
+        false,
+        "readonly signal: AbortSignal",
+    );
+    assert_constructor_signature("AbortController", "constructor()");
 }
 
 #[test]

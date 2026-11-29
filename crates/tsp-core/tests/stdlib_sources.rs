@@ -276,3 +276,42 @@ fn source_lookup_uses_reserved_specifiers() {
     }
     assert_eq!(source("std/missing"), None);
 }
+
+#[test]
+fn sources_express_confirmed_cross_module_and_protocol_contracts() {
+    let index = source("std").expect("std source");
+    assert!(index.contains("import type { Awaitable } from \"std/async\""));
+    assert!(index.contains("import type { Iterable, Iterator } from \"std/collections\""));
+    for name in ["Number", "Boolean"] {
+        assert!(
+            index.contains(&format!("export interface {name} {{")),
+            "{name} must expose its conversion entry on the declaration"
+        );
+        assert!(
+            index.contains(&format!("(value?: unknown): {name}")),
+            "{name} must declare its conversion call signature"
+        );
+    }
+    assert!(index.contains("interface StringMembers {"));
+    assert!(index.contains("export interface String extends StringMembers {"));
+    assert!(index.contains("(value?: unknown): String"));
+
+    let collections = source("std/collections").expect("std/collections source");
+    assert!(collections.contains(
+        "import type { Disposable, Hashable, IndexReadable, IndexWritable, Optional } from \"std\""
+    ));
+    assert!(collections.contains("import type { Awaitable } from \"std/async\""));
+    assert!(collections
+        .contains("extends Iterator<T, R, Output>, Iterable<T, R, Output>, Disposable<void>"));
+    assert!(collections.contains("export enum IteratorResult<T, R = void>"));
+
+    let async_source = source("std/async").expect("std/async source");
+    assert!(
+        async_source.contains("import type { Disposable, Error, Optional, Union } from \"std\"")
+    );
+    assert!(async_source.contains("export enum Awaitable<T, E extends Error = never>"));
+    assert!(
+        async_source.contains("export declare class AbortController implements Disposable<void>")
+    );
+    assert!(async_source.contains("dispose(): void"));
+}

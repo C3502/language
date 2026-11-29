@@ -1,5 +1,90 @@
 use crate::span::Span;
 
+pub(crate) const AST_API_TYPE_NAMES: &[&str] = &["Diagnostic", "MacroContext", "TypeChecker"];
+
+pub(crate) const AST_NODE_TYPE_NAMES: &[&str] = &[
+    "Node",
+    "Declaration",
+    "Statement",
+    "Expression",
+    "TypeNode",
+    "Identifier",
+    "Literal",
+    "Annotation",
+    "Pattern",
+    "SourceFile",
+    "SourceFileNode",
+    "ClassMember",
+    "Parameter",
+    "TypeReference",
+    "ArrayType",
+    "TupleType",
+    "LiteralType",
+    "TypeQuery",
+    "ConditionalType",
+    "MappedType",
+    "TemplateLiteralType",
+    "FunctionType",
+    "ObjectType",
+    "IndexedAccessType",
+    "ImportDeclaration",
+    "ExportDeclaration",
+    "FunctionDeclaration",
+    "ClassDeclaration",
+    "EnumDeclaration",
+    "InterfaceDeclaration",
+    "TypeAliasDeclaration",
+    "NamespaceDeclaration",
+    "AnnotationDeclaration",
+    "MacroDeclaration",
+    "VariableStatement",
+    "ReturnStatement",
+    "IfStatement",
+    "WhileStatement",
+    "DoWhileStatement",
+    "ForStatement",
+    "ForInStatement",
+    "ForOfStatement",
+    "BreakStatement",
+    "ContinueStatement",
+    "TryStatement",
+    "UsingStatement",
+    "BlockStatement",
+    "ExpressionStatement",
+    "MethodDeclaration",
+    "ClassFieldDeclaration",
+    "ClassGetterDeclaration",
+    "ClassSetterDeclaration",
+    "ClassConstructorDeclaration",
+    "IndexSignatureDeclaration",
+    "StaticBlockDeclaration",
+    "NumberLiteral",
+    "StringLiteral",
+    "BooleanLiteral",
+    "BigIntLiteral",
+    "NullLiteral",
+    "UndefinedLiteral",
+    "ArrayLiteral",
+    "CallExpression",
+    "MemberExpression",
+    "IndexExpression",
+    "ArrowFunctionExpression",
+    "FunctionExpression",
+    "ClassExpression",
+    "QuoteExpression",
+    "MatchExpression",
+    "TemplateLiteral",
+    "ParenthesizedExpression",
+];
+
+pub(crate) fn is_ast_node_type_name(name: &str) -> bool {
+    AST_NODE_TYPE_NAMES.contains(&name)
+}
+
+pub(crate) fn is_ast_type_name(name: &str) -> bool {
+    is_ast_node_type_name(name) || AST_API_TYPE_NAMES.contains(&name)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
     pub span: Span,

@@ -4,7 +4,7 @@
 //! signature only; runtime scheduling and cancellation are supplied by the
 //! compiler/runtime.
 
-import type { Error, Union } from "std"
+import type { Disposable, Error, Optional, Union } from "std"
 import type { Array } from "std/collections"
 
 /** Result of an asynchronous computation that may reject with `E`. */
@@ -38,7 +38,7 @@ export declare class Promise<T, E extends Error = never> {
 }
 
 /** Transparent union of an immediate value and a promise producing it. */
-export enum Awaitable<T, E> {
+export enum Awaitable<T, E extends Error = never> {
   T,
   Promise<T, E>,
 }
@@ -58,7 +58,7 @@ export type Awaited<T> = T
 export type AwaitedError<T> = T
 
 /** Controller used to cancel cooperative asynchronous work. */
-export declare class AbortController {
+export declare class AbortController implements Disposable<void> {
   /** Creates a controller with a fresh signal. */
   constructor()
 
@@ -67,6 +67,9 @@ export declare class AbortController {
 
   /** Requests cancellation of the associated work. */
   abort(): void
+
+  /** Requests cancellation and releases the controller. */
+  dispose(): void
 }
 
 /** Signal that reports cooperative cancellation state. */

@@ -3958,9 +3958,12 @@ describe('tsp language server', () => {
     expect(stdHasEnumMember('std', 'Ordering', 'Less')).toBe(true)
     expect(stdHasEnumMember('std', 'Ordering', 'Ascending')).toBe(false)
     expect(stdEnumMember('std', 'Ordering', 'Ascending')).toBeUndefined()
-    expect(stdEnumMembers('std', 'Optional')).toBeUndefined()
+    expect(stdEnumMembers('std', 'Optional')).toEqual([
+      { name: 'T', kind: 'transparent', typeName: 'T' },
+      { name: 'Undefined', kind: 'transparent', typeName: 'undefined' },
+    ])
 
-    expect(stdExportHasValue('std', 'Optional')).toBe(false)
+    expect(stdExportHasValue('std', 'Optional')).toBe(true)
     expect(stdExportHasType('std', 'Optional')).toBe(true)
     expect(stdExportHasValue('std/async', 'setTimeout')).toBe(true)
     expect(stdExportHasType('std/async', 'setTimeout')).toBe(false)

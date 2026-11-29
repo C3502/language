@@ -30,6 +30,7 @@ const CONTRACT_CONSTANTS: Readonly<Record<string, string>> = {
   WeakRef: 'WEAK_REF_CONTRACT',
   SuppressedError: 'SUPPRESSED_ERROR_CONTRACT',
   AbortSignal: 'ABORT_SIGNAL_CONTRACT',
+  AbortController: 'ABORT_CONTROLLER_CONTRACT',
   Promise: 'PROMISE_CONTRACT',
   Iterator: 'ITERATOR_CONTRACT',
   Iterable: 'ITERABLE_CONTRACT',
@@ -110,6 +111,13 @@ describe('standard library member contracts', () => {
     expect(stdContractMember(contract('Array'), 'at', false)?.member.signature)
       .toBe('at(index: Number): Optional<T>')
     expect(stdTypeContract('Array')?.indexRead).toBe('T')
+    expect(contract('Array').bases).toEqual([
+      'IndexReadable',
+      'IndexWritable',
+    ])
+    expect(
+      stdContractMember(contract('Array'), 'length', false)?.member.readonly,
+    ).toBe(true)
     expect(stdTypeContract('String')?.indexRead).toBe('String')
     for (const name of [
       'length',
@@ -210,7 +218,9 @@ describe('standard library member contracts', () => {
       .toBeDefined()
     expect(stdContractMember(contract('Iterable'), 'iterator', false))
       .toBeDefined()
-    expect(contract('Generator').typeParameters).toEqual([])
+    expect(contract('Generator').typeParameters).toEqual(
+      contract('Iterator').typeParameters,
+    )
     expect(contract('Generator').members.map(member => member.name)).toEqual([
       'dispose',
     ])
@@ -266,6 +276,14 @@ describe('standard library member contracts', () => {
     expect(stdContractMember(signal, 'reason', false)?.member.signature)
       .toBe('readonly reason: Optional<Error>')
     expect(stdContractMember(signal, 'throwIfAborted', false)).toBeUndefined()
+    const controller = contract('AbortController')
+    expect(controller.bases).toEqual(['Disposable'])
+    expect(stdContractMember(controller, 'signal', false)?.member.signature)
+      .toBe('readonly signal: AbortSignal')
+    expect(stdContractMember(controller, 'abort', false)?.member.signature)
+      .toBe('abort(): void')
+    expect(stdContractMember(controller, 'dispose', false)?.member.signature)
+      .toBe('dispose(): void')
   })
 
   it('assigns required contracts to their standard modules', () => {
@@ -276,6 +294,7 @@ describe('standard library member contracts', () => {
       ['WeakRef', 'std'],
       ['SuppressedError', 'std'],
       ['AbortSignal', 'std/async'],
+      ['AbortController', 'std/async'],
       ['Promise', 'std/async'],
       ['Iterator', 'std/collections'],
       ['Iterable', 'std/collections'],

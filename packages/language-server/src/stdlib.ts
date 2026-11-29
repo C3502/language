@@ -75,6 +75,22 @@ const UNION_MEMBERS: readonly StdEnumMember[] = [
   transparentMember('B', 'B'),
 ]
 
+const OPTIONAL_MEMBERS: readonly StdEnumMember[] = [
+  transparentMember('T', 'T'),
+  transparentMember('Undefined', 'undefined'),
+]
+
+const NULLABLE_MEMBERS: readonly StdEnumMember[] = [
+  transparentMember('T', 'T'),
+  transparentMember('Null', 'null'),
+]
+
+const NULLISH_MEMBERS: readonly StdEnumMember[] = [
+  transparentMember('T', 'T'),
+  transparentMember('Null', 'null'),
+  transparentMember('Undefined', 'undefined'),
+]
+
 const ITERATOR_RESULT_MEMBERS: readonly StdEnumMember[] = [
   taggedMember('Yield', [{ name: 'value', typeName: 'T' }]),
   taggedMember('Done', [{ name: 'value', typeName: 'R' }]),
@@ -140,7 +156,7 @@ const ARRAY_CONTRACT: StdTypeContract = {
   name: 'Array',
   typeParameters: ['T'],
   indexRead: 'T',
-  bases: [],
+  bases: ['IndexReadable', 'IndexWritable'],
   members: [
     method(
       'at',
@@ -148,7 +164,7 @@ const ARRAY_CONTRACT: StdTypeContract = {
       ['index: Number'],
       'Optional<T>',
     ),
-    property('length', 'length: Number', 'Number'),
+    readonlyProperty('length', 'readonly length: Number', 'Number'),
     method(
       'iterator',
       'iterator(): Iterator<T>',
@@ -249,6 +265,19 @@ const ABORT_SIGNAL_CONTRACT: StdTypeContract = {
       'readonly reason: Optional<Error>',
       'Optional<Error>',
     ),
+  ],
+}
+
+const ABORT_CONTROLLER_CONTRACT: StdTypeContract = {
+  specifier: 'std/async',
+  name: 'AbortController',
+  typeParameters: [],
+  bases: ['Disposable'],
+  members: [
+    constructorMember('constructor()', []),
+    readonlyProperty('signal', 'readonly signal: AbortSignal', 'AbortSignal'),
+    method('abort', 'abort(): void', [], 'void'),
+    method('dispose', 'dispose(): void', [], 'void'),
   ],
 }
 
@@ -379,7 +408,11 @@ const ITERABLE_CONTRACT: StdTypeContract = {
 const GENERATOR_CONTRACT: StdTypeContract = {
   specifier: 'std/collections',
   name: 'Generator',
-  typeParameters: [],
+  typeParameters: [
+    'T',
+    'R = void',
+    'Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>',
+  ],
   bases: ['Iterator', 'Iterable', 'Disposable'],
   members: [method('dispose', 'dispose(): void', [], 'void')],
 }
@@ -553,6 +586,7 @@ export const STD_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
   WEAK_REF_CONTRACT,
   SUPPRESSED_ERROR_CONTRACT,
   ABORT_SIGNAL_CONTRACT,
+  ABORT_CONTROLLER_CONTRACT,
   PROMISE_CONTRACT,
   ITERATOR_CONTRACT,
   ITERABLE_CONTRACT,
@@ -612,9 +646,9 @@ const STD_EXPORTS: readonly StdExport[] = [
   classExport('WeakRef', 1, 1),
   enumExport('Union', 2, 2, UNION_MEMBERS),
   typeExport('Intersection', 2, 2),
-  typeExport('Optional', 1, 1),
-  typeExport('Nullable', 1, 1),
-  typeExport('Nullish', 1, 1),
+  enumExport('Optional', 1, 1, OPTIONAL_MEMBERS),
+  enumExport('Nullable', 1, 1, NULLABLE_MEMBERS),
+  enumExport('Nullish', 1, 1, NULLISH_MEMBERS),
   typeExport('Constructor', 1, 2),
   typeExport('InstanceType', 1, 1),
   typeExport('ConstructorParameters', 1, 1),
@@ -1287,14 +1321,6 @@ function staticMethod(
   returnType: string,
 ): StdMember {
   return member(name, 'method', true, signature, parameters, returnType)
-}
-
-function property(
-  name: string,
-  signature: string,
-  returnType: string,
-): StdMember {
-  return member(name, 'property', false, signature, [], returnType)
 }
 
 function readonlyProperty(

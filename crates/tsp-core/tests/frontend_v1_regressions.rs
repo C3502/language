@@ -215,10 +215,7 @@ const nested: Statement = quote {
         "const value: ClassDeclaration = (quote { Array<String> })",
         "invalid quoted syntax",
     );
-    parse_error_contains(
-        "const value: ClassDeclaration = quote { class ${\"User\"} {} }",
-        "literal value",
-    );
+    parse_ok("const value: ClassDeclaration = quote { class ${\"User\"} {} }");
 }
 
 #[test]
