@@ -6209,12 +6209,13 @@ impl Resolver {
 
     fn receiver_from_static_type(&self, type_id: usize) -> Option<KnownReceiver> {
         if let Some(class_name) = builtin_member_receiver_name(self.types.get(type_id)?) {
-            return Some(KnownReceiver {
+            return Some(KnownReceiver::named(KnownReceiverMember {
                 class_name: class_name.to_owned(),
                 class_arguments: Vec::new(),
                 is_static: false,
                 instance_class: Some(class_name.to_owned()),
-            });
+                type_id: Some(type_id),
+            }));
         }
         match self.types.get(type_id)? {
             StaticType::Function { signatures } => {
