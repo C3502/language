@@ -2851,7 +2851,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     ) -> MacroResult<()> {
         let mut values = vec![target];
         for argument in &annotation.arguments {
-            values.push(self.annotation_argument_value(argument)?);
+            values.extend(self.annotation_argument_values(argument)?);
         }
         self.bind_parameters(
             &declaration.parameters,
@@ -2861,20 +2861,30 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         )
     }
 
-    fn annotation_argument_value(
+    fn annotation_argument_values(
         &mut self,
         argument: &AnnotationArgument,
-    ) -> MacroResult<MacroValue> {
+    ) -> MacroResult<Vec<MacroValue>> {
         match argument {
-            AnnotationArgument::Expression(expression) => self.evaluate_expression(expression),
-            AnnotationArgument::Type(type_node) => Ok(MacroValue::Node(MacroNode::Type(Box::new(
-                type_node.clone(),
-            )))),
-            AnnotationArgument::Spread(spread) => Err(MacroError::new(
-                spread.span,
-                "macro-unsupported",
-                "spread annotation arguments are not supported by macro V1",
-            )),
+            AnnotationArgument::Expression(expression) => {
+                Ok(vec![self.evaluate_expression(expression)?])
+            }
+            AnnotationArgument::Type(type_node) => Ok(vec![MacroValue::Node(MacroNode::Type(
+                Box::new(type_node.clone()),
+            ))]),
+            AnnotationArgument::Spread(spread) => {
+                match self.evaluate_expression(&spread.argument)? {
+                    MacroValue::Array(values) => Ok(values),
+                    other => Err(MacroError::new(
+                        spread.span,
+                        "macro-argument-type",
+                        format!(
+                            "annotation spread arguments must be compile-time constant arrays, got {}",
+                            other.type_description()
+                        ),
+                    )),
+                }
+            }
         }
     }
 

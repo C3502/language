@@ -432,3 +432,114 @@ class BeforeResolve {}
         .iter()
         .any(|statement| class_name(statement) == Some("BeforeResolve")));
 }
+
+#[test]
+fn annotation_argument_spread_populates_rest_parameters() {
+    let source = r#"
+import { ClassDeclaration, createClassDeclaration } from "std/ast"
+
+macro Values(target: ClassDeclaration, ...values: Number[]): ClassDeclaration {
+  if (values.length != 3) {
+    return createClassDeclaration("WrongLength")
+  }
+  if (values[0] != 1 || values[1] != 2 || values[2] != 3) {
+    return createClassDeclaration("WrongValues")
+  }
+  return target
+}
+
+@Values(...[1, 2, 3])
+class Example {}
+"#;
+
+    let expanded = expand(source).expect("constant annotation spreads must expand");
+    let names = expanded
+        .statements
+        .iter()
+        .filter_map(class_name)
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"Example"), "expanded classes: {names:?}");
+    assert!(
+        !names.contains(&"WrongLength"),
+        "expanded classes: {names:?}"
+    );
+    assert!(
+        !names.contains(&"WrongValues"),
+        "expanded classes: {names:?}"
+    );
+}
+
+#[test]
+fn annotation_argument_spread_combines_with_ordinary_default_and_optional_parameters() {
+    let source = r#"
+import { ClassDeclaration, createClassDeclaration } from "std/ast"
+
+macro Mixed(
+  target: ClassDeclaration,
+  first: Number,
+  label: String = "fallback",
+  enabled?: Boolean,
+  ...values: Number[],
+): ClassDeclaration {
+  if (first != 1) {
+    return createClassDeclaration("WrongFirst")
+  }
+  if (label == "fallback" && (enabled != undefined || values.length != 0)) {
+    return createClassDeclaration("WrongDefaults")
+  }
+  if (label == "ok" && (enabled != true || values.length != 2)) {
+    return createClassDeclaration("WrongMixed")
+  }
+  if (label == "ok" && (values[0] != 2 || values[1] != 3)) {
+    return createClassDeclaration("WrongRest")
+  }
+  return target
+}
+
+@Mixed(...[1])
+class Defaults {}
+
+@Mixed(...[1], "ok", true, ...[2, 3])
+class MixedArgs {}
+"#;
+
+    let expanded = expand(source).expect("mixed annotation spreads must expand");
+    let names = expanded
+        .statements
+        .iter()
+        .filter_map(class_name)
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"Defaults"), "expanded classes: {names:?}");
+    assert!(names.contains(&"MixedArgs"), "expanded classes: {names:?}");
+    for unexpected in ["WrongFirst", "WrongDefaults", "WrongMixed", "WrongRest"] {
+        assert!(
+            !names.contains(&unexpected),
+            "unexpected `{unexpected}` in expanded classes: {names:?}"
+        );
+    }
+}
+
+#[test]
+fn annotation_argument_spread_rejects_runtime_variables() {
+    let source = r#"
+import { ClassDeclaration } from "std/ast"
+
+macro Values(target: ClassDeclaration, ...values: Number[]): ClassDeclaration {
+  return target
+}
+
+const values = [1, 2, 3]
+
+@Values(...values)
+class RuntimeSpread {}
+"#;
+
+    let diagnostics = expand(source).expect_err("runtime annotation spreads must be rejected");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("macro-execution")
+                && diagnostic.message.contains("unknown macro value `values`")
+        }),
+        "unexpected diagnostics: {diagnostics:?}"
+    );
+}
