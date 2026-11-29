@@ -3979,6 +3979,13 @@ describe('tsp language server', () => {
       ),
       'utf8',
     )
+    const rustCanonicalAstSource = fs.readFileSync(
+      path.resolve(
+        __dirname,
+        '../../../crates/tsp-core/src/ast.rs',
+      ),
+      'utf8',
+    )
     const astModule = stdModule('std/ast')
     expect(astModule).toBeDefined()
     expect(
@@ -3986,7 +3993,7 @@ describe('tsp language server', () => {
         name: exportInfo.name,
         kind: exportInfo.kind,
       })),
-    ).toEqual(rustAstExports(rustAstSource))
+    ).toEqual(rustAstExports(rustAstSource, rustCanonicalAstSource))
 
     expect(stdExport('std/ast', 'Transparent')).toMatchObject({
       kind: 'builtin-macro',
@@ -5952,13 +5959,31 @@ function rustEnumMembers(
 
 function rustAstExports(
   source: string,
+  canonicalSource: string,
 ): Array<{ name: string, kind: 'type' | 'value' | 'builtin-macro' }> {
-  const body = /const AST_EXPORTS: &\[StdExport\] = &\[([\s\S]*?)\n\];/.exec(source)?.[1]
+  const canonicalBody = /const AST_NODE_TYPE_NAMES: &\[&str\] = &\[([\s\S]*?)\n\];/
+    .exec(canonicalSource)?.[1]
+  if (canonicalBody === undefined) {
+    throw new Error('missing Rust canonical AST type table')
+  }
+  const body = /const AST_AUXILIARY_EXPORTS: &\[StdExport\] = &\[([\s\S]*?)\n\];/
+    .exec(source)?.[1]
   if (body === undefined) {
-    throw new Error('missing Rust AST export table')
+    throw new Error('missing Rust AST auxiliary export table')
   }
 
-  const exports: Array<{ name: string, kind: 'type' | 'value' | 'builtin-macro' }> = []
+  const exports: Array<{ name: string, kind: 'type' | 'value' | 'builtin-macro' }>
+    = canonicalBody
+      .split('\n')
+      .map(rawLine => rawLine.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const name = /^"([^"]+)",?$/.exec(line)?.[1]
+        if (name === undefined) {
+          throw new Error(`unrecognized Rust canonical AST type: ${line}`)
+        }
+        return { name, kind: 'type' as const }
+      })
   for (const rawLine of body.split('\n')) {
     const line = rawLine.trim()
     if (!line) {
