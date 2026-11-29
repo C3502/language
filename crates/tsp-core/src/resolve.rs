@@ -10762,7 +10762,18 @@ impl Resolver {
                 }
                 property_type
             }
-            Some(ClassMemberContract::Method(_)) => Some(self.intern_type(StaticType::Unknown)),
+            Some(ClassMemberContract::Method(methods)) => {
+                let signatures = methods
+                    .iter()
+                    .map(|method| {
+                        self.static_function_signature_for_contract_with_substitutions(
+                            method,
+                            &substitutions,
+                        )
+                    })
+                    .collect();
+                Some(self.intern_type(StaticType::Function { signatures }))
+            }
             None => {
                 self.report_indexed_access_error(
                     span,

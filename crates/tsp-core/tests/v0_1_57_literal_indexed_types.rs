@@ -171,6 +171,84 @@ const leak: Leak = 1"#,
 }
 
 #[test]
+fn evaluates_method_indexed_access_as_a_callable_type() {
+    resolve_ok(
+        r#"
+interface Formatter {
+  format(value: Number): String
+}
+
+class Node {
+  value(): Number { return 1 }
+  format(value: Number): String { return "ok" }
+}
+
+class Box<T> {
+  get(): T { return this.get() }
+}
+
+function read(): Number { return 1 }
+
+const nodeValue: Node["value"] = () => 1
+const nodeReader: Node["value"] = read
+const nodeFormat: Node["format"] = (value: Number): String => "ok"
+const interfaceFormat: Formatter["format"] = (value: Number): String => "ok"
+const boxedNumber: Box<Number>["get"] = () => 1
+"#,
+    );
+
+    for (source, expected) in [
+        (
+            r#"
+class Node {
+  value(): Number { return 1 }
+}
+const wrong: Node["value"] = 1
+"#,
+            "initializer-type-mismatch",
+        ),
+        (
+            r#"
+interface Formatter {
+  format(value: Number): String
+}
+const wrong: Formatter["format"] = 1
+"#,
+            "initializer-type-mismatch",
+        ),
+        (
+            r#"
+class Box<T> {
+  get(): T { return this.get() }
+}
+const wrong: Box<Number>["get"] = "wrong"
+"#,
+            "initializer-type-mismatch",
+        ),
+        (
+            r#"
+class Node {
+  private value(): Number { return 1 }
+}
+type Value = Node["value"]
+"#,
+            "indexed-access-private-member",
+        ),
+        (
+            r#"
+class Node {
+  protected value(): Number { return 1 }
+}
+type Value = Node["value"]
+"#,
+            "indexed-access-protected-member",
+        ),
+    ] {
+        assert_code(source, expected);
+    }
+}
+
+#[test]
 fn evaluates_tuple_array_union_and_literal_key_indexed_access() {
     resolve_ok(
         r#"
