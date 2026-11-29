@@ -133,7 +133,7 @@ fn validate_member_conflicts(
             StatementKind::Class(class) => {
                 let mut members: HashMap<(bool, String), ClassMemberShape> = HashMap::new();
                 let mut constructor_access: Option<u8> = None;
-                let mut constructor_signatures = Vec::new();
+                let mut constructor_signatures: Vec<(SignatureShape, bool)> = Vec::new();
                 for member in &class.members {
                     let (shape, name) = match &member.kind {
                         ClassMemberKind::Field(field) => {
@@ -165,10 +165,18 @@ fn validate_member_conflicts(
                                 &constructor.type_parameters,
                                 &constructor.parameters,
                             );
-                            let is_generic = !signature.type_parameters.is_empty();
-                            if register_signature(&mut constructor_signatures, signature)
-                                && is_generic
-                            {
+                            let is_conditional = has_conditional_implementation_annotations(
+                                &member.annotations,
+                                semantics,
+                            );
+                            let duplicate = constructor_signatures.iter().any(
+                                |(existing, existing_conditional)| {
+                                    existing == &signature
+                                        && !*existing_conditional
+                                        && !is_conditional
+                                },
+                            );
+                            if duplicate {
                                 let class_name = if class.name.name.is_empty() {
                                     "anonymous class"
                                 } else {
@@ -181,6 +189,8 @@ fn validate_member_conflicts(
                                         "duplicate constructor in class `{class_name}` with the same parameter signature"
                                     ),
                                 ));
+                            } else {
+                                constructor_signatures.push((signature, is_conditional));
                             }
                             continue;
                         }
@@ -327,6 +337,38 @@ fn validate_member_conflicts(
                     }
                 }
             }
+            StatementKind::Enum(enum_declaration) => {
+                let mut member_names = HashSet::new();
+                for member in &enum_declaration.members {
+                    if !member_names.insert(member.name.name.clone()) {
+                        diagnostics.push(Diagnostic::error_with_code(
+                            member.span,
+                            "duplicate-member",
+                            format!(
+                                "duplicate enum member `{}` in enum `{}`",
+                                member.name.name, enum_declaration.name.name
+                            ),
+                        ));
+                    }
+
+                    let Some(fields) = &member.fields else {
+                        continue;
+                    };
+                    let mut field_names = HashSet::new();
+                    for field in fields {
+                        if !field_names.insert(field.name.name.clone()) {
+                            diagnostics.push(Diagnostic::error_with_code(
+                                field.span,
+                                "duplicate-member",
+                                format!(
+                                    "duplicate enum member field `{}` in enum member `{}`",
+                                    field.name.name, member.name.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
             _ => {}
         }
 
@@ -398,7 +440,14 @@ fn has_conditional_implementation_annotation(
     function: &FunctionDeclaration,
     semantics: &AnnotationSemantics,
 ) -> bool {
-    function.annotations.iter().any(|annotation| {
+    has_conditional_implementation_annotations(&function.annotations, semantics)
+}
+
+fn has_conditional_implementation_annotations(
+    annotations: &[Annotation],
+    semantics: &AnnotationSemantics,
+) -> bool {
+    annotations.iter().any(|annotation| {
         matches!(
             semantics.builtin_macro_for_annotation(annotation),
             Some(BuiltinMacro::Platform | BuiltinMacro::Architecture | BuiltinMacro::Evaluation)

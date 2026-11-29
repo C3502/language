@@ -1702,9 +1702,8 @@ impl Resolver {
             }
 
             if let Some(namespace_import) = &import.namespace_import {
-                self.declare_type_name(namespace_import, TypeBindingKind::Namespace, None);
-                if !import.is_type_only {
-                    self.declare(namespace_import, BindingKind::Namespace, true);
+                if !self.declare_import_namespace(namespace_import, !import.is_type_only) {
+                    return;
                 }
                 self.std_namespaces.insert(
                     namespace_import.name.clone(),
@@ -1829,6 +1828,24 @@ impl Resolver {
         }
     }
 
+    fn declare_import_namespace(&mut self, namespace: &Identifier, has_value: bool) -> bool {
+        let duplicate = self.scopes.last().is_some_and(|scope| {
+            scope.values.contains_key(&namespace.name) || scope.types.contains_key(&namespace.name)
+        });
+        if duplicate {
+            self.diagnostics.push(Diagnostic::error(
+                namespace.span,
+                format!("duplicate binding `{}`", namespace.name),
+            ));
+            return false;
+        }
+        self.declare_type_name(namespace, TypeBindingKind::Namespace, None);
+        if has_value {
+            self.declare(namespace, BindingKind::Import, true);
+        }
+        true
+    }
+
     fn initialize_import(&mut self, import: &ImportDeclaration) {
         if stdlib::is_std_specifier(&import.source.value) {
             return;
@@ -1900,13 +1917,14 @@ impl Resolver {
             import.module.path.to_string_lossy().into_owned(),
             local.name.clone(),
         );
+        if !self.declare_import_namespace(local, !import.type_only) {
+            return;
+        }
         self.register_linked_module_types(&import.module);
-        self.declare_type_name(local, TypeBindingKind::Namespace, None);
         if import.type_only {
             self.type_only_import_names.insert(local.name.clone());
             self.type_only_namespaces.insert(local.name.clone());
         } else {
-            self.declare(local, BindingKind::Namespace, true);
             self.readonly_namespace_roots.insert(local.name.clone());
         }
         let namespace = LinkedNamespace {
@@ -1938,8 +1956,10 @@ impl Resolver {
             Some(LinkedValue::Function(function)) => {
                 let mut function = self.rewrite_linked_function(&function, &import.module);
                 function.name = local.clone();
-                self.declare_function(&function);
-                self.apply_linked_function_returns(&local.name, origin.as_deref());
+                if self.declare_linked_function_import(&function) {
+                    self.apply_linked_function_returns(&local.name, origin.as_deref());
+                    self.refresh_function_import_type(&local.name);
+                }
             }
             Some(LinkedValue::Class { canonical, .. }) => {
                 self.declare(local, BindingKind::Import, true);
@@ -9635,7 +9655,8 @@ impl Resolver {
             ExpressionKind::Parenthesized(inner) => self.namespace_path_key(inner),
             ExpressionKind::Identifier(identifier) => {
                 let binding = self.lookup(&identifier.name);
-                if self.namespace_members.contains_key(&identifier.name)
+                if self.std_namespaces.contains_key(&identifier.name)
+                    || self.namespace_members.contains_key(&identifier.name)
                     || binding.is_some_and(|binding| binding.kind == BindingKind::Namespace)
                 {
                     return Some(identifier.name.clone());
@@ -16022,6 +16043,34 @@ impl Resolver {
                 ),
             ));
         }
+    }
+
+    fn declare_linked_function_import(&mut self, function: &FunctionDeclaration) -> bool {
+        if !self.declare(&function.name, BindingKind::Import, true) {
+            return false;
+        }
+        self.scopes
+            .last_mut()
+            .expect("scope exists")
+            .function_contracts
+            .entry(function.name.name.clone())
+            .or_default()
+            .push(callable_contract(
+                function.span,
+                MemberAccess::Public,
+                &function.type_parameters,
+                &function.parameters,
+                function.return_type.as_ref(),
+                false,
+                function.is_async,
+                false,
+            ));
+        true
+    }
+
+    fn refresh_function_import_type(&mut self, name: &str) {
+        let type_id = self.function_value_static_type(name);
+        self.set_binding_type(name, type_id);
     }
 
     fn declare_binding_pattern(
@@ -25757,7 +25806,8 @@ impl Resolver {
             ExpressionKind::Parenthesized(inner) => self.resolve_namespace_path(inner),
             ExpressionKind::Identifier(identifier) => {
                 let binding = self.lookup(&identifier.name);
-                if self.namespace_members.contains_key(&identifier.name)
+                if self.std_namespaces.contains_key(&identifier.name)
+                    || self.namespace_members.contains_key(&identifier.name)
                     || binding.is_some_and(|binding| binding.kind == BindingKind::Namespace)
                 {
                     return Some(identifier.name.clone());
