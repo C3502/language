@@ -12934,7 +12934,8 @@ impl Resolver {
             .static_type_for_expression(object)
             .and_then(|object_type| self.module_namespace_types.get(&object_type).cloned())
         {
-            let member_type = self.module_value_path_static_type(&module, &[property.name.clone()]);
+            let member_type =
+                self.module_value_path_static_type(&module, std::slice::from_ref(&property.name));
             if member_type.is_some_and(|member_type| {
                 matches!(
                     self.types.get(member_type),
@@ -13188,7 +13189,10 @@ impl Resolver {
                     .static_type_for_expression(object)
                     .and_then(|object_type| self.module_namespace_types.get(&object_type).cloned())
                 {
-                    return self.module_value_path_static_type(&module, &[property.name.clone()]);
+                    return self.module_value_path_static_type(
+                        &module,
+                        std::slice::from_ref(&property.name),
+                    );
                 }
                 if let Some(type_id) = self.namespace_member_expression_type(expression) {
                     return Some(type_id);
@@ -13217,8 +13221,10 @@ impl Resolver {
                                 self.module_namespace_types.get(&object_type).cloned()
                             })
                     {
-                        return self
-                            .module_value_path_static_type(&module, &[property.value.clone()]);
+                        return self.module_value_path_static_type(
+                            &module,
+                            std::slice::from_ref(&property.value),
+                        );
                     }
                 }
                 let object_type = self.static_type_for_expression(object)?;
@@ -15371,8 +15377,7 @@ impl Resolver {
             }
             let substitutions = self.contextual_callback_substitutions(
                 callee,
-                &instance.contract,
-                &instance.substitutions,
+                &instance,
                 is_new,
                 argument_index,
                 arguments,
@@ -15395,19 +15400,19 @@ impl Resolver {
     fn contextual_callback_substitutions(
         &mut self,
         callee: &Expression,
-        contract: &CallableContract,
-        base_substitutions: &HashMap<String, usize>,
+        instance: &CallableContractInstance,
         is_new: bool,
         argument_index: usize,
         arguments: &[CallArgument],
         type_arguments: &[TypeNode],
     ) -> HashMap<String, usize> {
+        let contract = &instance.contract;
         let mut parameters = if is_new {
             Vec::new()
         } else {
             contract.type_parameters.clone()
         };
-        let base_substitutions = base_substitutions.clone();
+        let base_substitutions = instance.substitutions.clone();
         if is_new {
             if let Some(identifier) = direct_identifier(callee) {
                 if let Some(info) = self.classes.get(&identifier.name) {

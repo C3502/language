@@ -514,9 +514,7 @@ mod tests {
             assert_kind(
                 source,
                 category,
-                if category == "Literal" {
-                    "NumberLiteral"
-                } else if category == "NumericLiteral" {
+                if category == "Literal" || category == "NumericLiteral" {
                     "NumberLiteral"
                 } else {
                     category
