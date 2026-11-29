@@ -138,6 +138,15 @@ impl BuiltinMacro {
         })
     }
 
+    pub(crate) fn from_std_ast_export_name(value: Self) -> &'static str {
+        match value {
+            Self::Transparent => "Transparent",
+            Self::Evaluation => "Evaluation",
+            Self::Platform => "Platform",
+            Self::Architecture => "Architecture",
+        }
+    }
+
     fn display_name(self) -> &'static str {
         match self {
             Self::Transparent => "Transparent",
@@ -244,6 +253,14 @@ impl AnnotationSemantics {
         builtin: BuiltinMacro,
     ) -> bool {
         self.builtin_macro_for_annotation(annotation) == Some(builtin)
+    }
+
+    pub(crate) fn is_builtin_macro_import(
+        &self,
+        imported: &ModuleExportName,
+        builtin: BuiltinMacro,
+    ) -> bool {
+        module_export_name(imported) == BuiltinMacro::from_std_ast_export_name(builtin)
     }
 
     pub(crate) fn macro_context_binding<'a>(&self, callee: &'a Expression) -> Option<&'a str> {
@@ -721,7 +738,7 @@ fn module_export_name(name: &ModuleExportName) -> String {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum ConstantValue {
+pub(crate) enum ConstantValue {
     Number(f64),
     BigInt(i128),
     String(String),
@@ -762,9 +779,9 @@ struct EvaluatedConstant {
 }
 
 #[derive(Debug, Clone)]
-struct ConstantEvaluationError {
-    span: Span,
-    message: String,
+pub(crate) struct ConstantEvaluationError {
+    pub(crate) span: Span,
+    pub(crate) message: String,
 }
 
 impl ConstantEvaluationError {
@@ -772,6 +789,17 @@ impl ConstantEvaluationError {
         Self {
             span,
             message: message.into(),
+        }
+    }
+
+    pub(crate) fn new_with_code(
+        span: Span,
+        code: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            span,
+            message: format!("[{code}] {}", message.into()),
         }
     }
 }
@@ -786,17 +814,17 @@ pub(crate) fn validate(source_file: &SourceFile) -> AnnotationValidation {
     validate_with_semantics(source_file, &semantics)
 }
 
-pub(crate) fn validate_with_imports(
-    source_file: &SourceFile,
-    imports: Option<&LinkedImportEnvironment>,
-) -> AnnotationValidation {
-    let semantics = AnnotationSemantics::from_source(source_file, imports);
-    validate_with_semantics(source_file, &semantics)
-}
-
 pub(crate) fn validate_with_semantics(
     source_file: &SourceFile,
     semantics: &AnnotationSemantics,
+) -> AnnotationValidation {
+    validate_with_semantics_and_compile_time(source_file, semantics, None)
+}
+
+pub(crate) fn validate_with_semantics_and_compile_time(
+    source_file: &SourceFile,
+    semantics: &AnnotationSemantics,
+    compile_time: Option<crate::compile_time::Context<'_>>,
 ) -> AnnotationValidation {
     let environment = TypeEnvironment::collect(&source_file.statements, semantics);
     let mut validator = AnnotationValidator {
@@ -805,6 +833,7 @@ pub(crate) fn validate_with_semantics(
         diagnostics: Vec::new(),
         constant_scopes: Vec::new(),
         evaluating_initializers: Vec::new(),
+        compile_time,
     };
     validator.check_statements(&source_file.statements);
     AnnotationValidation {
@@ -1295,6 +1324,7 @@ struct AnnotationValidator<'a> {
     diagnostics: Vec<Diagnostic>,
     constant_scopes: Vec<ConstantScope<'a>>,
     evaluating_initializers: Vec<&'a Expression>,
+    compile_time: Option<crate::compile_time::Context<'a>>,
 }
 
 impl<'a> AnnotationValidator<'a> {
@@ -2902,7 +2932,9 @@ impl<'a> AnnotationValidator<'a> {
     }
 
     fn report_constant_error(&mut self, error: ConstantEvaluationError) {
-        self.error_with_code(error.span, ANNOTATION_PARAMETER_TYPE_CODE, error.message);
+        let span = error.span;
+        let (code, message) = split_constant_error(error);
+        self.error_with_code(span, code, message);
     }
 
     fn evaluate_annotation_call_with_rule(
@@ -3171,14 +3203,23 @@ impl<'a> AnnotationValidator<'a> {
                 arguments,
                 trailing_closure,
                 optional,
-            } => self.evaluate_conversion_call(
-                callee,
-                type_arguments,
-                arguments,
-                trailing_closure.as_deref(),
-                *optional,
-                expression.span,
-            ),
+            } => {
+                if let Some(compile_time) = &mut self.compile_time {
+                    if let Some(callee_name) = compile_time.compile_time_callee_name(callee) {
+                        return compile_time
+                            .call_named(&callee_name, arguments, type_arguments, expression.span)
+                            .map_err(crate::compile_time::into_constant_error);
+                    }
+                }
+                self.evaluate_conversion_call(
+                    callee,
+                    type_arguments,
+                    arguments,
+                    trailing_closure.as_deref(),
+                    *optional,
+                    expression.span,
+                )
+            }
             ExpressionKind::Member {
                 object, property, ..
             } => self.evaluate_constant_member(object, property, expression.span),
@@ -3390,6 +3431,15 @@ impl<'a> AnnotationValidator<'a> {
         value: &ConstantValue,
         scope: &mut ConstantScope<'_>,
     ) -> Result<bool, ConstantEvaluationError> {
+        self.constant_pattern_matches_inner(pattern, value, scope)
+    }
+
+    fn constant_pattern_matches_inner(
+        &self,
+        pattern: &Pattern,
+        value: &ConstantValue,
+        scope: &mut ConstantScope<'_>,
+    ) -> Result<bool, ConstantEvaluationError> {
         match &pattern.kind {
             PatternKind::Wildcard | PatternKind::Hole => Ok(true),
             PatternKind::Binding(name) => {
@@ -3420,7 +3470,7 @@ impl<'a> AnnotationValidator<'a> {
             PatternKind::Or(patterns) => {
                 for pattern in patterns {
                     let mut bindings = ConstantScope::new();
-                    if self.constant_pattern_matches(pattern, value, &mut bindings)? {
+                    if self.constant_pattern_matches_inner(pattern, value, &mut bindings)? {
                         scope.extend(bindings);
                         return Ok(true);
                     }
@@ -3447,12 +3497,12 @@ impl<'a> AnnotationValidator<'a> {
                     return Ok(false);
                 }
                 for (element, value) in elements.iter().zip(values.iter()) {
-                    if !self.constant_pattern_matches(element, value, scope)? {
+                    if !self.constant_pattern_matches_inner(element, value, scope)? {
                         return Ok(false);
                     }
                 }
                 match rest {
-                    Some(rest) => self.constant_pattern_matches(
+                    Some(rest) => self.constant_pattern_matches_inner(
                         rest,
                         &ConstantValue::Array(values[elements.len()..].into()),
                         scope,
@@ -3470,7 +3520,7 @@ impl<'a> AnnotationValidator<'a> {
                 Ok(constant_strict_equal(value, &expected))
             }
             PatternKind::Enum { .. } => Ok(false),
-            PatternKind::Rest(inner) => self.constant_pattern_matches(inner, value, scope),
+            PatternKind::Rest(inner) => self.constant_pattern_matches_inner(inner, value, scope),
         }
     }
 
@@ -3541,6 +3591,17 @@ impl<'a> AnnotationValidator<'a> {
             return Err(ConstantEvaluationError::new(
                 span,
                 "annotation values cannot contain Symbol values",
+            ));
+        }
+        if self
+            .environment
+            .imports
+            .get(&identifier.name)
+            .is_some_and(|imported| imported.module != "std")
+        {
+            return Err(ConstantEvaluationError::new(
+                span,
+                "annotation values cannot contain ordinary function calls or Promise values",
             ));
         }
         if !matches!(
@@ -3887,11 +3948,25 @@ impl<'a> AnnotationValidator<'a> {
     }
 }
 
-fn parse_number_literal(text: &str) -> Option<f64> {
+pub(crate) fn parse_number_literal(text: &str) -> Option<f64> {
     parse_numeric_text(text, true)
 }
 
-fn parse_bigint_literal(text: &str) -> Option<i128> {
+fn split_constant_error(error: ConstantEvaluationError) -> (&'static str, String) {
+    let message = error.message;
+    match message.strip_prefix('[') {
+        Some(rest) => match rest.split_once("] ") {
+            Some((code, message)) if code == crate::compile_time::COMPILE_TIME_DIAGNOSTIC_CODE => (
+                crate::compile_time::COMPILE_TIME_DIAGNOSTIC_CODE,
+                message.to_owned(),
+            ),
+            _ => (ANNOTATION_PARAMETER_TYPE_CODE, message),
+        },
+        None => (ANNOTATION_PARAMETER_TYPE_CODE, message),
+    }
+}
+
+pub(crate) fn parse_bigint_literal(text: &str) -> Option<i128> {
     parse_bigint_text(text.strip_suffix('n').unwrap_or(text), true)
 }
 
@@ -3971,7 +4046,7 @@ fn finite_number(value: f64, span: Span) -> Result<ConstantValue, ConstantEvalua
     }
 }
 
-fn constant_is_truthy(value: &ConstantValue) -> bool {
+pub(crate) fn constant_is_truthy(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Number(value) => *value != 0.0 && !value.is_nan(),
         ConstantValue::BigInt(value) => *value != 0,
@@ -3984,7 +4059,7 @@ fn constant_is_truthy(value: &ConstantValue) -> bool {
     }
 }
 
-fn constant_to_string(value: &ConstantValue) -> Option<String> {
+pub(crate) fn constant_to_string(value: &ConstantValue) -> Option<String> {
     match value {
         ConstantValue::Number(value) => Some(number_to_string(*value)),
         ConstantValue::BigInt(value) => Some(value.to_string()),
@@ -4038,7 +4113,7 @@ fn number_to_int32(value: f64) -> i32 {
     number_to_uint32(value) as i32
 }
 
-fn apply_constant_unary(
+pub(crate) fn apply_constant_unary(
     operator: UnaryOperator,
     value: ConstantValue,
     span: Span,
@@ -4109,7 +4184,7 @@ fn apply_constant_unary(
     }
 }
 
-fn apply_constant_binary(
+pub(crate) fn apply_constant_binary(
     operator: BinaryOperator,
     left: ConstantValue,
     right: ConstantValue,
@@ -4416,7 +4491,7 @@ fn apply_bitwise_binary(
     }
 }
 
-fn apply_constant_conversion(
+pub(crate) fn apply_constant_conversion(
     name: &str,
     value: ConstantValue,
     span: Span,
@@ -4517,7 +4592,7 @@ fn apply_constant_conversion(
     }
 }
 
-fn evaluate_constant_index(
+pub(crate) fn evaluate_constant_index(
     object: &ConstantValue,
     index: &ConstantValue,
     span: Span,
@@ -4585,7 +4660,10 @@ fn constant_matches_literal(value: &ConstantValue, literal: &TypeLiteral) -> boo
     }
 }
 
-fn constant_matches_pattern_literal(value: &ConstantValue, literal: &PatternLiteral) -> bool {
+pub(crate) fn constant_matches_pattern_literal(
+    value: &ConstantValue,
+    literal: &PatternLiteral,
+) -> bool {
     match (value, literal) {
         (ConstantValue::Number(value), PatternLiteral::Number(text)) => parse_number_literal(text)
             .is_some_and(|literal| *value == literal || (value.is_nan() && literal.is_nan())),
@@ -4600,7 +4678,7 @@ fn constant_matches_pattern_literal(value: &ConstantValue, literal: &PatternLite
     }
 }
 
-fn cook_template_quasi(raw: &str) -> String {
+pub(crate) fn cook_template_quasi(raw: &str) -> String {
     let mut result = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
     while let Some(character) = chars.next() {

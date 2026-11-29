@@ -2162,6 +2162,22 @@ impl Validator {
         }
     }
 
+    fn binding_pattern_names(pattern: &BindingPattern) -> Vec<String> {
+        let mut names = Vec::new();
+        binding_pattern_names(pattern, &mut names);
+        names
+    }
+
+    fn initializer_directly_references(expression: &Expression, name: &str) -> bool {
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier) => identifier.name == name,
+            ExpressionKind::Parenthesized(inner) => {
+                Self::initializer_directly_references(inner, name)
+            }
+            _ => false,
+        }
+    }
+
     fn check_match_literal_domains(&mut self, pattern: &Pattern, domain: &MatchSubjectDomain) {
         match &pattern.kind {
             PatternKind::Literal(literal) if !literal_intersects_domain(domain, literal) => {
@@ -2389,6 +2405,27 @@ impl Validator {
                     span,
                     "`@Transparent` is only allowed on interface declarations",
                 );
+            }
+        }
+
+        if let StatementKind::Variable(variable) = &statement.kind {
+            for declaration in &variable.declarations {
+                if let Some(initializer) = &declaration.initializer {
+                    let mut reported = HashSet::new();
+                    for name in Self::binding_pattern_names(&declaration.pattern) {
+                        if Self::initializer_directly_references(initializer, &name)
+                            && reported.insert(name.clone())
+                        {
+                            self.error_with_code(
+                                initializer.span,
+                                "uninitialized-binding-trap",
+                                format!(
+                                    "reading `{name}` before its initializer completes is a Trap"
+                                ),
+                            );
+                        }
+                    }
+                }
             }
         }
 

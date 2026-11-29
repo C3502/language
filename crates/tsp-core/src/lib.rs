@@ -3,6 +3,7 @@
 mod annotations;
 pub mod ast;
 pub mod check;
+mod compile_time;
 pub mod diagnostic;
 pub mod lexer;
 mod macros;

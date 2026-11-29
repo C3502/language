@@ -1,0 +1,396 @@
+use tsp::project::ProjectSource;
+use tsp::{check_project_sources, CheckPhase};
+
+fn diagnostics(sources: &[ProjectSource]) -> Vec<(String, String)> {
+    check_project_sources(sources)
+        .into_iter()
+        .map(|diagnostic| {
+            (
+                diagnostic
+                    .diagnostic
+                    .code
+                    .unwrap_or_else(|| diagnostic.phase.label().to_owned()),
+                diagnostic.diagnostic.message,
+            )
+        })
+        .collect()
+}
+
+fn assert_clean(sources: &[ProjectSource]) {
+    let found = diagnostics(sources);
+    assert!(found.is_empty(), "expected no diagnostics: {found:#?}");
+}
+
+fn assert_diagnostic(sources: &[ProjectSource], code: &str, message: &str) {
+    let found = diagnostics(sources);
+    assert!(
+        found.iter().any(|(found_code, found_message)| {
+            found_code == code && found_message.contains(message)
+        }),
+        "expected [{code}] {message:?}: {found:#?}"
+    );
+}
+
+fn project(lib: &str, main: &str) -> Vec<ProjectSource> {
+    vec![
+        ProjectSource::new("lib.tsp", lib),
+        ProjectSource::new("main.tsp", main),
+    ]
+}
+
+const CT: &str = "@Evaluation(EvaluationTarget.CompileTime)";
+const IMPL: &str =
+    "import { Evaluation } from \"std/ast\"\nimport { EvaluationTarget } from \"std\"\n";
+
+#[test]
+fn executes_named_imported_compile_time_function_without_module_toplevel() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function twice(value: Number): Number {{
+  return value * 2
+}}
+
+let sideEffect = 1 / 0
+"#
+        ),
+        r#"
+import { twice } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(twice(21))
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn recognizes_std_macro_by_semantic_identity_not_spelling() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function value(): Number {{ return 7 }}
+"#
+        ),
+        r#"
+import { value } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(value())
+class Subject {}
+"#,
+    );
+    assert_clean(&sources);
+
+    let sources = project(
+        r#"
+annotation Evaluation {
+  constructor(public value: Number) {}
+}
+
+@Evaluation(0)
+export function value(): Number { return 7 }
+"#,
+        r#"
+import { value } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(value())
+class Subject {}
+"#,
+    );
+    assert_diagnostic(
+        &sources,
+        "annotation-parameter-type",
+        "ordinary function calls",
+    );
+}
+
+#[test]
+fn executes_local_control_flow_loops_and_recursion() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function fibonacci(value: Number): Number {{
+  if (value <= 1) {{ return value }}
+  let previous = 0
+  let current = 1
+  for (let index = 1; index < value; index = index + 1) {{
+    const next = previous + current
+    previous = current
+    current = next
+  }}
+  return current
+}}
+
+{CT}
+export function recursive(value: Number): Number {{
+  if (value == 0) {{ return 0 }}
+  return 1 + recursive(value - 1)
+}}
+"#
+        ),
+        r#"
+import { fibonacci, recursive } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(fibonacci(10))
+class Loop {}
+
+@Marker(recursive(5))
+class Recursion {}
+"#,
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn executes_other_compile_time_functions_and_constant_enums() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+enum Scale {{ Small, Large }}
+
+{CT}
+export function inner(value: Number): Number {{ return value + 1 }}
+
+{CT}
+export function outer(value: Number): Number {{
+  const offset = Scale.Large
+  return inner(value) + offset
+}}
+"#
+        ),
+        r#"
+import { outer } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(outer(10))
+class Subject {}
+"#,
+    );
+    assert_diagnostic(&sources, "compile-time-evaluation", "constant enum");
+}
+
+#[test]
+fn rejects_unmarked_imported_runtime_functions() {
+    let sources = project(
+        "export function runtime(): Number { return 1 }",
+        r#"
+import { runtime } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(runtime())
+class Subject {}
+"#,
+    );
+    assert_diagnostic(
+        &sources,
+        "annotation-parameter-type",
+        "ordinary function calls",
+    );
+}
+
+#[test]
+fn rejects_cross_module_compile_time_dependency_cycles() {
+    let sources = vec![
+        ProjectSource::new(
+            "a.tsp",
+            format!(
+                r#"
+{IMPL}
+import {{ b }} from "./b"
+{CT}
+export function a(): Number {{ return b() }}
+"#
+            ),
+        ),
+        ProjectSource::new(
+            "b.tsp",
+            format!(
+                r#"
+{IMPL}
+import {{ a }} from "./a"
+{CT}
+export function b(): Number {{ return a() }}
+"#
+            ),
+        ),
+        ProjectSource::new(
+            "main.tsp",
+            r#"
+import { a } from "./a"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(a())
+class Subject {}
+"#,
+        ),
+    ];
+    assert_diagnostic(
+        &sources,
+        "compile-time-evaluation",
+        "recursive dependency cycle",
+    );
+}
+
+#[test]
+fn reports_instruction_and_result_size_budgets() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function endless(): Number {{
+  let value = 0
+  while (true) {{ value = value + 1 }}
+  return value
+}}
+
+{CT}
+export function oversized(): Array<Number> {{
+  let values = [0]
+  let index = 0
+  while (index < 200) {{
+    values = [...values, index]
+    index = index + 1
+  }}
+  return values
+}}
+"#
+        ),
+        r#"
+import { endless, oversized } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(endless())
+class Loop {}
+
+@Marker(oversized())
+class Large {}
+"#,
+    );
+    let found = diagnostics(&sources);
+    assert!(
+        found
+            .iter()
+            .any(|(_, message)| message.contains("instruction budget")),
+        "{found:#?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|(_, message)| message.contains("memory budget")),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn rejects_side_effects_and_forbidden_expressions() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export async function asynchronous(): Number {{ return 1 }}
+
+{CT}
+export function allocates(): Number {{
+  const value = new Object()
+  return 1
+}}
+"#
+        ),
+        r#"
+import { asynchronous, allocates } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(asynchronous())
+class Async {}
+
+@Marker(allocates())
+class Allocation {}
+"#,
+    );
+    let found = diagnostics(&sources);
+    assert!(
+        found.iter().any(|(_, message)| message.contains("async")),
+        "{found:#?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|(_, message)| message.contains("cannot use this expression")),
+        "{found:#?}"
+    );
+}
+
+#[test]
+fn compile_time_diagnostics_use_stable_code_and_validate_phase() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+{CT}
+export function missing(): Number {{ return unknownValue }}
+"#
+        ),
+        r#"
+import { missing } from "./lib"
+
+annotation Marker {
+  constructor(public value: Number) {}
+}
+
+@Marker(missing())
+class Subject {}
+"#,
+    );
+    let found = tsp::check_project_sources(&sources);
+    assert!(
+        found.iter().any(|diagnostic| {
+            diagnostic.phase == CheckPhase::Validate
+                && diagnostic.diagnostic.code.as_deref() == Some("compile-time-evaluation")
+                && diagnostic
+                    .diagnostic
+                    .message
+                    .contains("unknown compile-time binding")
+        }),
+        "{found:#?}"
+    );
+}

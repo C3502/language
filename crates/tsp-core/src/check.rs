@@ -85,6 +85,7 @@ pub fn check_project_sources_with_target(
     let mut diagnostics = build_module_graph_with_target(sources, target)
         .into_diagnostics()
         .into_iter()
+        .filter(|diagnostic| !is_compile_time_export_diagnostic(sources, diagnostic))
         .map(|diagnostic| ProjectCheckDiagnostic {
             path: diagnostic.path,
             phase: CheckPhase::Project,
@@ -115,6 +116,12 @@ pub fn check_project_sources_with_target(
             .map(|(path, _, source_file)| (path.clone(), source_file.clone()))
             .collect::<Vec<_>>(),
     );
+    let raw_compile_time_modules = parsed
+        .iter()
+        .map(|(path, _, source_file)| (path.clone(), source_file.clone()))
+        .collect::<Vec<_>>();
+    let raw_compile_time =
+        crate::compile_time::Context::new(&raw_compile_time_modules, raw_linked.clone());
 
     let mut prepared = Vec::new();
     for (path, source, source_file) in parsed {
@@ -139,20 +146,19 @@ pub fn check_project_sources_with_target(
             &filtered.source_file,
             Some(&import_environment),
         );
-        let validation = validate_with_namespace_merges_and_semantics(
+        let validation = crate::annotations::validate_with_semantics_and_compile_time(
             &filtered.source_file,
             &filtered_semantics,
+            Some(raw_compile_time.clone_context().with_current_module(&path)),
         );
-        if !validation.is_empty() {
-            diagnostics.extend(
-                validation
-                    .into_iter()
-                    .map(|diagnostic| ProjectCheckDiagnostic {
-                        path: path.clone(),
-                        phase: CheckPhase::Validate,
-                        diagnostic,
-                    }),
-            );
+        if !validation.diagnostics.is_empty() {
+            diagnostics.extend(validation.diagnostics.into_iter().map(|diagnostic| {
+                ProjectCheckDiagnostic {
+                    path: path.clone(),
+                    phase: CheckPhase::Validate,
+                    diagnostic,
+                }
+            }));
             continue;
         }
         let expansion =
@@ -167,34 +173,23 @@ pub fn check_project_sources_with_target(
             }));
             continue;
         }
-        let expanded_annotation_validation = crate::annotations::validate_with_imports(
+        let expanded_semantics = crate::annotations::AnnotationSemantics::from_source(
             &expansion.source_file,
             Some(&import_environment),
         );
-        if !expanded_annotation_validation.diagnostics.is_empty() {
-            diagnostics.extend(expanded_annotation_validation.diagnostics.into_iter().map(
-                |diagnostic| ProjectCheckDiagnostic {
+        let validation = crate::annotations::validate_with_semantics_and_compile_time(
+            &expansion.source_file,
+            &expanded_semantics,
+            Some(raw_compile_time.clone_context().with_current_module(&path)),
+        );
+        if !validation.diagnostics.is_empty() {
+            diagnostics.extend(validation.diagnostics.into_iter().map(|diagnostic| {
+                ProjectCheckDiagnostic {
                     path: path.clone(),
                     phase: CheckPhase::Validate,
                     diagnostic,
-                },
-            ));
-            continue;
-        }
-        let validation = validate_with_namespace_merges_and_semantics(
-            &expansion.source_file,
-            &expanded_annotation_validation.semantics,
-        );
-        if !validation.is_empty() {
-            diagnostics.extend(
-                validation
-                    .into_iter()
-                    .map(|diagnostic| ProjectCheckDiagnostic {
-                        path: path.clone(),
-                        phase: CheckPhase::Validate,
-                        diagnostic,
-                    }),
-            );
+                }
+            }));
             continue;
         }
         let filtered = crate::target::FilteredSource {
@@ -342,30 +337,13 @@ fn check_source_text(
     let validation =
         validate_with_namespace_merges_and_semantics(&filtered.source_file, &filtered_semantics);
     if !validation.is_empty() {
-        return CheckResult {
-            diagnostics: validation
-                .into_iter()
-                .map(|diagnostic| CheckDiagnostic {
-                    phase: CheckPhase::Validate,
-                    diagnostic,
-                })
-                .collect(),
-        };
+        return check_result(CheckPhase::Validate, validation);
     }
 
     let expansion =
         crate::macros::expand_file_with_source(&filtered.source_file, source, path, modules);
     if !expansion.diagnostics.is_empty() {
-        return CheckResult {
-            diagnostics: expansion
-                .diagnostics
-                .into_iter()
-                .map(|diagnostic| CheckDiagnostic {
-                    phase: CheckPhase::Expand,
-                    diagnostic,
-                })
-                .collect(),
-        };
+        return check_result(CheckPhase::Expand, expansion.diagnostics);
     }
 
     let expanded_annotation_validation = crate::annotations::validate(&expansion.source_file);
@@ -380,15 +358,7 @@ fn check_source_text(
         &expanded_annotation_validation.semantics,
     );
     if !validation.is_empty() {
-        return CheckResult {
-            diagnostics: validation
-                .into_iter()
-                .map(|diagnostic| CheckDiagnostic {
-                    phase: CheckPhase::Validate,
-                    diagnostic,
-                })
-                .collect(),
-        };
+        return check_result(CheckPhase::Validate, validation);
     }
 
     let filtered = crate::target::FilteredSource {
@@ -417,6 +387,73 @@ fn check_result(phase: CheckPhase, diagnostics: Vec<Diagnostic>) -> CheckResult 
             .map(|diagnostic| CheckDiagnostic { phase, diagnostic })
             .collect(),
     }
+}
+
+fn is_compile_time_export_diagnostic(
+    sources: &[ProjectSource],
+    diagnostic: &crate::project::ProjectDiagnostic,
+) -> bool {
+    if diagnostic.diagnostic.code.as_deref() != Some("module-export-missing") {
+        return false;
+    }
+    let message = diagnostic.diagnostic.message.as_str();
+    let Some(name_start) = message.find("does not export `") else {
+        return false;
+    };
+    let rest = &message[name_start + "does not export `".len()..];
+    let Some(name_end) = rest.find('`') else {
+        return false;
+    };
+    let name = &rest[..name_end];
+    sources.iter().any(|source| {
+        let Ok(source_file) = crate::parse_syntax(&source.source) else {
+            return false;
+        };
+        let semantics = crate::annotations::AnnotationSemantics::from_source(&source_file, None);
+        let imports_std_evaluation = source_file.statements.iter().any(|statement| {
+            let ast::StatementKind::Import(import) = &statement.kind else {
+                return false;
+            };
+            crate::stdlib::is_std_specifier(&import.source.value)
+                && import.named_imports.iter().any(|specifier| {
+                    semantics.is_builtin_macro_import(
+                        &specifier.imported,
+                        crate::annotations::BuiltinMacro::Evaluation,
+                    )
+                })
+        });
+        if !imports_std_evaluation {
+            return false;
+        }
+        source_file.statements.iter().any(|statement| {
+            let declaration = match &statement.kind {
+                ast::StatementKind::Function(function) => function,
+                ast::StatementKind::Export(export) => match &export.kind {
+                    ast::ExportKind::Declaration(inner)
+                    | ast::ExportKind::DefaultDeclaration(inner) => match &inner.kind {
+                        ast::StatementKind::Function(function) => function,
+                        _ => return false,
+                    },
+                    _ => return false,
+                },
+                _ => return false,
+            };
+            declaration.name.name == name
+                && declaration.annotations.iter().any(|annotation| {
+                    semantics.builtin_macro_for_annotation(annotation)
+                        == Some(crate::annotations::BuiltinMacro::Evaluation)
+                        && annotation.arguments.iter().any(|argument| {
+                            let ast::AnnotationArgument::Expression(expression) = argument else {
+                                return false;
+                            };
+                            semantics.std_enum_member(
+                                expression,
+                                crate::annotations::StdEnum::EvaluationTarget,
+                            ) == Some("CompileTime")
+                        })
+                })
+        })
+    })
 }
 
 fn validate_with_namespace_merges(source_file: &ast::SourceFile) -> Vec<Diagnostic> {

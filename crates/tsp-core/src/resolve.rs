@@ -776,6 +776,9 @@ struct PromiseEffectFrame {
     span: Span,
     declared_error: Option<usize>,
     inferred_errors: Vec<usize>,
+    caught_errors: Vec<usize>,
+    pending_release_errors: Vec<usize>,
+    caught_release_errors: Vec<usize>,
 }
 
 #[derive(Debug, Clone)]
@@ -5123,15 +5126,17 @@ impl Resolver {
     }
 
     fn using_release_error_type(&mut self, declaration: &UsingDeclarator) -> Option<usize> {
-        let type_id = self
-            .static_type_for_expression(&declaration.initializer)
-            .or_else(|| {
-                declaration
-                    .type_node
-                    .as_ref()
-                    .and_then(|type_node| self.static_type_for_annotation(type_node))
-            })?;
-        let errors = self.dispose_errors_for_static_type(type_id, &mut HashSet::new());
+        let annotation_type = declaration
+            .type_node
+            .as_ref()
+            .and_then(|type_node| self.static_type_for_annotation(type_node));
+        let mut errors = Vec::new();
+        for type_id in annotation_type
+            .into_iter()
+            .chain(self.static_type_for_expression(&declaration.initializer))
+        {
+            errors.extend(self.dispose_errors_for_static_type(type_id, &mut HashSet::new()));
+        }
         self.union_non_never_types(errors)
     }
 
@@ -12181,7 +12186,7 @@ impl Resolver {
                 return self.static_type_for_annotation(type_node);
             }
             ExpressionKind::InstanceOf { .. } => {
-                return Some(self.intern_type(StaticType::Boolean))
+                return Some(self.intern_type(StaticType::Boolean));
             }
             ExpressionKind::Assignment {
                 target,
@@ -12223,7 +12228,7 @@ impl Resolver {
                     &function.parameters,
                     function.return_type.as_ref(),
                     function.is_async,
-                )
+                );
             }
             _ => {}
         }
@@ -12850,6 +12855,16 @@ impl Resolver {
     }
 
     fn check_unary_operator(&mut self, operand: &Expression, operator: UnaryOperator, span: Span) {
+        if operator == UnaryOperator::Not && self.std_value_name(operand) == Some("LogicalNot") {
+            if self.reported_operator_errors.insert((span.start, span.end)) {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "operator-protocol",
+                    "`LogicalNot.not()` is a static protocol operation and cannot be used as a unary `!` operator",
+                ));
+            }
+            return;
+        }
         if self.unary_operator_resolution(operand, operator) != OperatorTypeResolution::Unsupported
         {
             return;
@@ -13508,6 +13523,16 @@ impl Resolver {
             }
             _ => None,
         }
+    }
+
+    fn std_value_name(&self, expression: &Expression) -> Option<&'static str> {
+        let identifier = direct_identifier(expression)?;
+        let canonical = self
+            .lookup_type_binding(&identifier.name)
+            .and_then(|binding| binding.canonical)?;
+        stdlib::export_by_name(&canonical)
+            .filter(|export| export.has_value())
+            .map(|export| export.name)
     }
 
     fn lookup_type_name(&self, name: &str) -> bool {
@@ -16300,6 +16325,24 @@ impl Resolver {
         else {
             return true;
         };
+        if let (
+            StaticType::GenericClass {
+                name: expected_name,
+                arguments: _expected_arguments,
+            },
+            StaticType::GenericClass {
+                name: actual_name,
+                arguments: _,
+            },
+        ) = (expected, actual)
+        {
+            if expected_name == actual_name
+                && stdlib::export_by_name(expected_name)
+                    .is_some_and(|export| export.name == "SuppressedError")
+            {
+                return true;
+            }
+        }
         match (expected, actual) {
             (StaticType::Union(expected_members), StaticType::Union(actual_members)) => {
                 actual_members.iter().all(|actual| {
@@ -16500,6 +16543,9 @@ impl Resolver {
         expected_arguments: &[usize],
         actual_arguments: &[usize],
     ) -> bool {
+        if expected_arguments == actual_arguments {
+            return true;
+        }
         let Some(contract) = self.interfaces.get(name) else {
             return false;
         };
@@ -16745,12 +16791,12 @@ impl Resolver {
             TypeNodeKind::Tuple(elements) => {
                 return elements.iter().all(|element| {
                     self.has_runtime_descriptor(element, scope_limit, parameters, expanding)
-                })
+                });
             }
             _ => {
                 return self
                     .static_type_for_annotation(target)
-                    .is_some_and(|type_id| self.static_type_has_descriptor(type_id))
+                    .is_some_and(|type_id| self.static_type_has_descriptor(type_id));
             }
         };
         let mut declaration_limit = scope_limit;
@@ -17926,9 +17972,7 @@ impl Resolver {
                     self.check_using_resource(declaration, using_statement.is_await);
                     if using_statement.is_await {
                         if let Some(error) = self.using_release_error_type(declaration) {
-                            let value = self.intern_type(StaticType::Void);
-                            let promise = self.intern_type(StaticType::Promise { value, error });
-                            self.record_promise_errors(promise, true);
+                            self.record_await_using_release_error(error);
                         }
                     }
                 }
@@ -18818,15 +18862,22 @@ impl Resolver {
             span,
             declared_error,
             inferred_errors: Vec::new(),
+            caught_errors: Vec::new(),
+            pending_release_errors: Vec::new(),
+            caught_release_errors: Vec::new(),
         });
         true
     }
 
     fn finish_promise_effects(&mut self) -> Option<usize> {
         let frame = self.promise_effects.pop()?;
+        let mut errors = frame.inferred_errors;
+        errors.extend(frame.caught_errors);
+        for release_error in frame.pending_release_errors {
+            errors = self.merge_rejection_errors(errors, release_error);
+        }
         let mut seen = HashSet::new();
-        let errors = frame
-            .inferred_errors
+        let errors = errors
             .into_iter()
             .filter(|error| {
                 seen.insert(*error)
@@ -18843,6 +18894,9 @@ impl Resolver {
         let Some(declared_error) = frame.declared_error else {
             return Some(inferred_error);
         };
+        if self.is_suppressed_error_widening(declared_error, inferred_error) {
+            return None;
+        }
         if self.static_types_compatible(declared_error, inferred_error) {
             return None;
         }
@@ -18958,7 +19012,7 @@ impl Resolver {
             errors = uncaught;
         }
         if let Some(frame) = self.promise_effects.last_mut() {
-            frame.inferred_errors.extend(errors);
+            frame.caught_errors.extend(errors);
         }
     }
 
@@ -18968,6 +19022,143 @@ impl Resolver {
         for scope in &mut self.catch_scopes[start..] {
             scope.unknown_errors = true;
         }
+    }
+
+    fn record_await_using_release_error(&mut self, error: usize) {
+        let value = self.intern_type(StaticType::Void);
+        let promise = self.intern_type(StaticType::Promise { value, error });
+        let depth = self.context().catch_depth.min(self.catch_scopes.len());
+        let start = self.catch_scopes.len().saturating_sub(depth);
+        for index in start..self.catch_scopes.len() {
+            self.catch_scopes[index].seen_errors.push(error);
+        }
+        self.record_promise_errors(promise, true);
+        if let Some(frame) = self.promise_effects.last_mut() {
+            frame.pending_release_errors.clear();
+            frame.pending_release_errors.push(error);
+        }
+    }
+
+    fn merge_rejection_errors(&mut self, errors: Vec<usize>, release_error: usize) -> Vec<usize> {
+        if errors.is_empty() || errors == vec![release_error] {
+            return vec![release_error];
+        }
+        if errors.contains(&release_error) {
+            return errors;
+        }
+        let error_base = self.error_base_type();
+        let suppressed = error_base;
+        let error = error_base;
+        let suppressed_type = self.generic_class_type(
+            stdlib::export_by_name("SuppressedError")
+                .map_or("SuppressedError", |export| export.name),
+            [error, suppressed],
+        );
+        if self.is_std_class_type(suppressed_type, "SuppressedError") {
+            vec![suppressed_type]
+        } else {
+            vec![error_base]
+        }
+    }
+
+    fn error_base_type(&mut self) -> usize {
+        self.annotation_type_from_std("Error")
+            .unwrap_or_else(|| self.intern_type(StaticType::Class("Error".to_owned())))
+    }
+
+    fn is_std_class_type(&self, type_id: usize, name: &str) -> bool {
+        match self.types.get(type_id) {
+            Some(StaticType::Class(actual) | StaticType::Interface(actual))
+            | Some(StaticType::GenericClass { name: actual, .. })
+            | Some(StaticType::GenericInterface { name: actual, .. }) => {
+                stdlib::export_by_name(actual).is_some_and(|export| export.name == name)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_suppressed_error_widening(&self, declared: usize, inferred: usize) -> bool {
+        let declared = match self.types.get(declared) {
+            Some(StaticType::GenericClass { name, arguments })
+                if stdlib::export_by_name(name)
+                    .is_some_and(|export| export.name == "SuppressedError")
+                    && arguments.len() == 2 =>
+            {
+                arguments
+            }
+            _ => return false,
+        };
+        let members = match self.types.get(inferred) {
+            Some(StaticType::Union(members)) => members.clone(),
+            None | Some(StaticType::Never | StaticType::Unknown) => return false,
+            Some(_) => vec![inferred],
+        };
+        let is_error_member = |type_id: usize| {
+            matches!(self.types.get(type_id), Some(StaticType::Class(name) | StaticType::GenericClass { name, .. }) if self.class_derives_from(name, "Error"))
+                || stdlib::export_by_name(match self.types.get(type_id) {
+                    Some(StaticType::Class(name)) => name.as_str(),
+                    Some(StaticType::GenericClass { name, .. }) => name.as_str(),
+                    _ => return false,
+                })
+                .is_some_and(|export| export.name == "Error")
+        };
+        declared.iter().all(|argument| is_error_member(*argument))
+            && members.iter().all(|member| is_error_member(*member))
+    }
+
+    fn annotation_type_from_std(&mut self, name: &str) -> Option<usize> {
+        let type_node = TypeNode {
+            span: Span::new(0, 0),
+            kind: TypeNodeKind::Named {
+                name: Identifier {
+                    span: Span::new(0, 0),
+                    name: name.to_owned(),
+                },
+                arguments: Vec::new(),
+            },
+        };
+        let type_id = self.static_type_for_annotation(&type_node)?;
+        match self.types.get(type_id) {
+            Some(StaticType::Class(actual) | StaticType::Interface(actual))
+                if stdlib::export_by_name(actual).is_some_and(|export| export.name == name) =>
+            {
+                Some(type_id)
+            }
+            Some(
+                StaticType::GenericClass { name: actual, .. }
+                | StaticType::GenericInterface { name: actual, .. },
+            ) if stdlib::export_by_name(actual).is_some_and(|export| export.name == name) => {
+                Some(type_id)
+            }
+            _ => None,
+        }
+    }
+
+    fn generic_class_type(
+        &mut self,
+        name: impl Into<String>,
+        arguments: impl IntoIterator<Item = usize>,
+    ) -> usize {
+        let name = name.into();
+        let arguments = arguments.into_iter().collect::<Vec<_>>();
+        if arguments.is_empty() {
+            return self.intern_type(StaticType::Class(name));
+        }
+        self.intern_type(StaticType::GenericClass { name, arguments })
+    }
+
+    fn standard_generic_interface_type(
+        &mut self,
+        name: &str,
+        arguments: impl IntoIterator<Item = usize>,
+    ) -> Option<usize> {
+        let export = stdlib::export_by_name(name)?;
+        let canonical = export.name;
+        let arguments = arguments.into_iter().collect::<Vec<_>>();
+        Some(self.intern_type(StaticType::GenericInterface {
+            name: canonical.to_owned(),
+            arguments,
+        }))
     }
 
     fn canonical_type_name(&self, name: &str) -> Option<&str> {
@@ -19061,6 +19252,24 @@ impl Resolver {
                     .collect::<Vec<_>>()
             };
             let inferred_catch_error = self.inferred_catch_error_type(&matched_errors);
+            let remove_caught_errors = self
+                .promise_effects
+                .last()
+                .map(|frame| {
+                    frame
+                        .inferred_errors
+                        .iter()
+                        .filter(|error| matched_errors.contains(error))
+                        .copied()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            if let Some(frame) = self.promise_effects.last_mut() {
+                frame
+                    .inferred_errors
+                    .retain(|error| !remove_caught_errors.contains(error));
+                frame.caught_errors.extend(remove_caught_errors);
+            }
 
             self.push_scope();
             if let Some(parameter) = &catch_clause.parameter {
@@ -19090,6 +19299,34 @@ impl Resolver {
             }
             self.resolve_block(&catch_clause.body);
             self.pop_scope();
+
+            let caught_release_errors = self
+                .promise_effects
+                .last()
+                .map(|frame| {
+                    frame
+                        .pending_release_errors
+                        .iter()
+                        .filter(|error| matched_errors.contains(error))
+                        .copied()
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let already_caught = self
+                .promise_effects
+                .last()
+                .map(|frame| frame.caught_release_errors.clone())
+                .unwrap_or_default();
+            let newly_caught = caught_release_errors
+                .into_iter()
+                .filter(|error| !already_caught.contains(error))
+                .collect::<Vec<_>>();
+            if let Some(frame) = self.promise_effects.last_mut() {
+                frame
+                    .pending_release_errors
+                    .retain(|error| !newly_caught.contains(error));
+                frame.caught_release_errors.extend(newly_caught);
+            }
         }
 
         if let Some(finally_body) = &try_statement.finally_body {
@@ -19509,7 +19746,11 @@ impl Resolver {
         });
         self.pop_scope();
         self.pop_context();
-        inferred_return
+        if is_generator {
+            self.infer_generator_return_type(body)
+        } else {
+            inferred_return
+        }
     }
 
     fn set_function_inferred_return(&mut self, name: &str, span: Span, inferred: usize) {
@@ -19644,6 +19885,22 @@ impl Resolver {
         } else {
             Some(success_type)
         }
+    }
+
+    fn infer_generator_return_type(&mut self, body: &[Statement]) -> Option<usize> {
+        let mut values = Vec::new();
+        collect_yield_values(body, &mut values);
+        let mut yielded = Vec::new();
+        for expression in values {
+            if let Some(type_id) = self.static_type_for_expression(expression) {
+                yielded.push(self.widen_literal_type(type_id));
+            }
+        }
+        let element = yielded
+            .first()
+            .copied()
+            .unwrap_or_else(|| self.intern_type(StaticType::Never));
+        self.standard_generic_interface_type("Generator", [element])
     }
 
     fn check_return_paths(
@@ -20389,6 +20646,27 @@ impl Resolver {
                 Some(elements.len())
             }
             Some(StaticType::Array(_) | StaticType::ReadonlyArray(_)) => None,
+            Some(StaticType::Literal(StaticLiteral::String(text))) => {
+                let length = text.encode_utf16().count();
+                if let Some(integer) = sequence_index_literal(index) {
+                    match integer {
+                        Some(integer) if integer >= 0 && integer < length as i128 => {}
+                        Some(integer) => self.report_indexed_access_error(
+                            index.span,
+                            "indexed-access-out-of-bounds",
+                            format!(
+                                "string index {integer} is out of bounds; the string has {length} UTF-16 code unit(s)"
+                            ),
+                        ),
+                        None => self.report_indexed_access_error(
+                            index.span,
+                            "invalid-index-type",
+                            "string indices must be finite non-negative integers",
+                        ),
+                    }
+                }
+                return;
+            }
             _ => return,
         };
         if let Some(integer) = sequence_index_literal(index) {
@@ -20406,11 +20684,11 @@ impl Resolver {
         let key_type = self.static_type_for_expression(index);
         let keys = match key_type.and_then(|key| self.types.get(key)) {
             Some(StaticType::Literal(StaticLiteral::Number(value))) => {
-                return element_at(literal_number_index(value)?)
+                return element_at(literal_number_index(value)?);
             }
             Some(StaticType::Union(members)) => members.clone(),
             None | Some(StaticType::Number) => {
-                return Some(self.intern_union(elements.iter().copied()))
+                return Some(self.intern_union(elements.iter().copied()));
             }
             _ => return None,
         };
@@ -21299,7 +21577,7 @@ impl Resolver {
         if !matches!(property.name.as_str(), "call" | "apply" | "bind") {
             return;
         }
-        if self.is_function_value(object) {
+        if self.is_function_value(object) || self.is_std_value(object, "Function") {
             self.diagnostics.push(Diagnostic::error_with_code(
                 property.span,
                 "function-prototype-api",
@@ -21311,15 +21589,28 @@ impl Resolver {
         }
     }
 
-    fn is_function_value(&self, expression: &Expression) -> bool {
-        match &expression.kind {
-            ExpressionKind::Parenthesized(inner) => self.is_function_value(inner),
+    fn is_function_value(&mut self, expression: &Expression) -> bool {
+        let direct = match &expression.kind {
+            ExpressionKind::Parenthesized(inner) => return self.is_function_value(inner),
             ExpressionKind::Arrow(_) | ExpressionKind::Function(_) => true,
-            ExpressionKind::Identifier(identifier) => self
-                .lookup(&identifier.name)
-                .is_some_and(|binding| binding.kind == BindingKind::Function),
             _ => false,
+        };
+        if direct {
+            return true;
         }
+        self.static_type_for_expression(expression)
+            .and_then(|type_id| self.types.get(type_id).cloned())
+            .is_some_and(|static_type| matches!(static_type, StaticType::Function { .. }))
+            || match &expression.kind {
+                ExpressionKind::Identifier(identifier) => self
+                    .lookup(&identifier.name)
+                    .is_some_and(|binding| binding.kind == BindingKind::Function),
+                _ => false,
+            }
+    }
+
+    fn is_std_value(&self, expression: &Expression, name: &str) -> bool {
+        self.std_value_name(expression) == Some(name)
     }
 
     fn check_callable_expression(&mut self, callee: &Expression) {
@@ -21886,6 +22177,54 @@ fn collect_return_values<'a>(
             | StatementKind::Continue(_)
             | StatementKind::Using(_)
             | StatementKind::Empty => {}
+        }
+    }
+}
+
+fn collect_yield_values<'a>(statements: &'a [Statement], values: &mut Vec<&'a Expression>) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Expression(expression_statement) => {
+                if let ExpressionKind::Yield(yield_expression) =
+                    &expression_statement.expression.kind
+                {
+                    if let Some(argument) = &yield_expression.argument {
+                        values.push(argument);
+                    }
+                }
+            }
+            StatementKind::Block(block) => collect_yield_values(&block.statements, values),
+            StatementKind::If(if_statement) => {
+                collect_yield_values(std::slice::from_ref(&if_statement.then_branch), values);
+                if let Some(else_branch) = &if_statement.else_branch {
+                    collect_yield_values(std::slice::from_ref(else_branch), values);
+                }
+            }
+            StatementKind::While(while_statement) => {
+                collect_yield_values(std::slice::from_ref(&while_statement.body), values)
+            }
+            StatementKind::DoWhile(do_while_statement) => {
+                collect_yield_values(std::slice::from_ref(&do_while_statement.body), values)
+            }
+            StatementKind::For(for_statement) => {
+                collect_yield_values(std::slice::from_ref(&for_statement.body), values)
+            }
+            StatementKind::ForIn(for_in_statement) => {
+                collect_yield_values(std::slice::from_ref(&for_in_statement.body), values)
+            }
+            StatementKind::ForOf(for_of_statement) => {
+                collect_yield_values(std::slice::from_ref(&for_of_statement.body), values)
+            }
+            StatementKind::Try(try_statement) => {
+                collect_yield_values(&try_statement.body.statements, values);
+                for catch_clause in &try_statement.catch_clauses {
+                    collect_yield_values(&catch_clause.body.statements, values);
+                }
+                if let Some(finally_body) = &try_statement.finally_body {
+                    collect_yield_values(&finally_body.statements, values);
+                }
+            }
+            _ => {}
         }
     }
 }
