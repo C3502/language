@@ -6456,6 +6456,14 @@ impl Resolver {
             return false;
         }
 
+        if stdlib::standard_type_bases(canonical).iter().any(|base| {
+            std_type_node(base).is_some_and(|base| {
+                self.type_node_satisfies_static_type(&base, &HashMap::new(), expected_id, visited)
+            })
+        }) {
+            return true;
+        }
+
         if let Some(contract) = self.interfaces.get(name).or_else(|| {
             (canonical != name)
                 .then(|| self.interfaces.get(canonical))

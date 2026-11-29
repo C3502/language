@@ -28,30 +28,31 @@ fn assert_code(source: &str, expected: &str) {
 fn awaited_types_flatten_nested_promises_and_transparent_unions() {
     resolve_ok(
         r#"
-import { TypeError, Union } from "std"
+import { RangeError, SyntaxError, TypeError, Union } from "std"
 import { Awaitable, Promise } from "std/async"
 import type { Awaited as Unwrap, AwaitedError as UnwrapError } from "std/async"
 
-type Nested = Promise<Promise<Union<Number, Boolean>, String>, BigInt>
-type Transparent = Awaitable<Promise<Union<Number, Boolean>, String>, TypeError>
+type Nested = Promise<Promise<Union<Number, Boolean>, TypeError>, RangeError>
+type Transparent = Awaitable<Promise<Union<Number, Boolean>, SyntaxError>, TypeError>
 
 const nestedNumber: Unwrap<Nested> = 1
 const nestedBoolean: Unwrap<Nested> = true
-const nestedInnerError: UnwrapError<Nested> = "inner"
-const nestedOuterError: UnwrapError<Nested> = 1n
+const nestedInnerError: UnwrapError<Nested> = new TypeError()
+const nestedOuterError: UnwrapError<Nested> = new RangeError()
 
 const transparentNumber: Unwrap<Transparent> = 1
 const transparentBoolean: Unwrap<Transparent> = true
-const transparentInnerError: UnwrapError<Transparent> = "inner"
-const transparentOuterError: UnwrapError<Transparent> = new TypeError("outer")
+const transparentInnerError: UnwrapError<Transparent> = new SyntaxError()
+const transparentOuterError: UnwrapError<Transparent> = new TypeError()
 "#,
     );
 
     assert_code(
         r#"
 import { Promise } from "std/async"
+import { TypeError } from "std"
 import type { AwaitedError } from "std/async"
-const wrong: AwaitedError<Promise<Number, String>> = true
+const wrong: AwaitedError<Promise<Number, TypeError>> = true
 "#,
         "initializer-type-mismatch",
     );
@@ -83,6 +84,7 @@ import * as Async from "std/async"
 import * as Standard from "std"
 import type * as TypeStandard from "std"
 import { Promise } from "std/async"
+import { TypeError } from "std"
 import type {
   Awaited as Unwrap,
   AwaitedError as UnwrapError,
@@ -97,8 +99,8 @@ class Model {
   constructor(public name: String) {}
 }
 
-type AliasedValue = Unwrap<Promise<Number, String>>
-type NamespacedValue = Async.Awaited<Promise<Number, String>>
+type AliasedValue = Unwrap<Promise<Number, TypeError>>
+type NamespacedValue = Async.Awaited<Promise<Number, TypeError>>
 type AliasedInstance = Instance<typeof Model>
 type NamespacedInstance = Standard.InstanceType<typeof Model>
 type TypeNamespacedInstance = TypeStandard.InstanceType<typeof Model>
@@ -109,8 +111,8 @@ type NamespacedArguments = Standard.ConstructorParameters<typeof Model>
 
 const aliasedValue: AliasedValue = 1
 const namespacedValue: NamespacedValue = 1
-const aliasedError: UnwrapError<Promise<Number, String>> = "error"
-const namespacedError: Async.AwaitedError<Promise<Number, String>> = "error"
+const aliasedError: UnwrapError<Promise<Number, TypeError>> = new TypeError()
+const namespacedError: Async.AwaitedError<Promise<Number, TypeError>> = new TypeError()
 const aliasedInstance: AliasedInstance = new Model("aliased")
 const namespacedInstance: NamespacedInstance = new Model("namespaced")
 const typeNamespacedInstance: TypeNamespacedInstance = new Model("type-namespaced")

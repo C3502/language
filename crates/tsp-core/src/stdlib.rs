@@ -1299,6 +1299,16 @@ pub fn type_contract(name: &str) -> Option<StdTypeContract> {
         .find(|contract| contract.name == name)
 }
 
+pub fn standard_type_bases(name: &str) -> &'static [&'static str] {
+    match name {
+        "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError" | "TypeError"
+        | "URIError" | "ModuleLoadError" | "AggregateError" => &["Error"],
+        _ => type_contract(name)
+            .map(|contract| contract.bases)
+            .unwrap_or(&[]),
+    }
+}
+
 pub fn type_contract_for_export(specifier: &str, name: &str) -> Option<StdTypeContract> {
     type_contract(name).filter(|contract| contract.specifier == specifier)
 }

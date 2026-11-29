@@ -29,51 +29,53 @@ fn computes_deeply_nested_and_union_awaited_types() {
     resolve_ok(
         r#"
 import { Promise } from "std/async"
-import { Union } from "std"
+import { RangeError, SyntaxError, TypeError, Union } from "std"
 import type { Awaited, AwaitedError } from "std/async"
 
-type Deep = Promise<Promise<Promise<Number, String>, Boolean>, BigInt>
+type Deep = Promise<Promise<Promise<Number, TypeError>, SyntaxError>, RangeError>
 
 const deeplyAwaited: Awaited<Deep> = 1
-const outerError: AwaitedError<Deep> = 1n
-const middleError: AwaitedError<Deep> = true
-const innerError: AwaitedError<Deep> = "inner"
+const outerError: AwaitedError<Deep> = new RangeError()
+const middleError: AwaitedError<Deep> = new SyntaxError()
+const innerError: AwaitedError<Deep> = new TypeError()
 
-type Mixed = Promise<Union<Promise<Number, String>, Boolean>, BigInt>
+type Mixed = Promise<Union<Promise<Number, TypeError>, Boolean>, RangeError>
 
 const mixedNumber: Awaited<Mixed> = 1
 const mixedBoolean: Awaited<Mixed> = true
-const mixedPromiseError: AwaitedError<Mixed> = "inner"
-const mixedOuterError: AwaitedError<Mixed> = 1n
+const mixedPromiseError: AwaitedError<Mixed> = new TypeError()
+const mixedOuterError: AwaitedError<Mixed> = new RangeError()
 
 const plain: Awaited<String> = "plain"
-const plainBranch: Awaited<Union<Promise<Number, String>, Boolean>> = false
-const deduplicatedError: AwaitedError<Union<Promise<Number, String>, Boolean>> = "error"
+const plainBranch: Awaited<Union<Promise<Number, TypeError>, Boolean>> = false
+const deduplicatedError: AwaitedError<Union<Promise<Number, TypeError>, Boolean>> = new TypeError()
 "#,
     );
 
     assert_code(
         r#"
 import { Promise } from "std/async"
+import { TypeError } from "std"
 import type { Awaited } from "std/async"
-const wrong: Awaited<Promise<Number, String>> = "one"
+const wrong: Awaited<Promise<Number, TypeError>> = "one"
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
 import { Promise } from "std/async"
+import { TypeError } from "std"
 import type { AwaitedError } from "std/async"
-const wrong: AwaitedError<Promise<Number, String>> = true
+const wrong: AwaitedError<Promise<Number, TypeError>> = true
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
-import { Union } from "std"
+import { TypeError, Union } from "std"
 import { Promise } from "std/async"
 import type { AwaitedError } from "std/async"
-const wrong: AwaitedError<Union<Promise<Number, String>, Boolean>> = true
+const wrong: AwaitedError<Union<Promise<Number, TypeError>, Boolean>> = true
 "#,
         "initializer-type-mismatch",
     );
@@ -105,9 +107,10 @@ fn computes_awaited_types_through_standard_namespace_imports() {
         r#"
 import { Promise } from "std/async"
 import * as stdAsync from "std/async"
+import { TypeError } from "std"
 
-const value: stdAsync.Awaited<Promise<Number, String>> = 1
-const rejection: stdAsync.AwaitedError<Promise<Number, String>> = "error"
+const value: stdAsync.Awaited<Promise<Number, TypeError>> = 1
+const rejection: stdAsync.AwaitedError<Promise<Number, TypeError>> = new TypeError()
 "#,
     );
 }
@@ -117,21 +120,23 @@ fn distributes_awaited_types_over_transparent_enum_members() {
     resolve_ok(
         r#"
 import { Awaitable, Promise } from "std/async"
+import { RangeError, SyntaxError } from "std"
 import type { Awaited, AwaitedError } from "std/async"
 
-type Nested = Awaitable<Promise<Number, String>, Boolean>
+type Nested = Awaitable<Promise<Number, SyntaxError>, RangeError>
 
 const value: Awaited<Nested> = 1
-const innerError: AwaitedError<Nested> = "inner"
-const outerError: AwaitedError<Nested> = true
+const innerError: AwaitedError<Nested> = new SyntaxError()
+const outerError: AwaitedError<Nested> = new RangeError()
 "#,
     );
 
     assert_code(
         r#"
 import { Awaitable } from "std/async"
+import { TypeError } from "std"
 import type { AwaitedError } from "std/async"
-const wrong: AwaitedError<Awaitable<Number, String>> = true
+const wrong: AwaitedError<Awaitable<Number, TypeError>> = true
 "#,
         "initializer-type-mismatch",
     );
