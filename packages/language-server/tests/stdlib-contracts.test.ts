@@ -16,6 +16,7 @@ import {
   stdExport,
   stdExportSemanticTokenType,
   stdTypeContract,
+  usesStdMemberDeclarations,
 } from '../src/stdlib'
 
 const RUST_SOURCE = fs.readFileSync(
@@ -25,7 +26,6 @@ const RUST_SOURCE = fs.readFileSync(
 
 const CONTRACT_CONSTANTS: Readonly<Record<string, string>> = {
   Array: 'ARRAY_CONTRACT',
-  String: 'STRING_CONTRACT',
   Object: 'OBJECT_CONTRACT',
   WeakRef: 'WEAK_REF_CONTRACT',
   SuppressedError: 'SUPPRESSED_ERROR_CONTRACT',
@@ -61,9 +61,10 @@ const CONTRACT_CONSTANTS: Readonly<Record<string, string>> = {
 }
 
 describe('standard library member contracts', () => {
-  it('mirrors every Rust contract entry exactly once', () => {
+  it('mirrors the Rust contracts that are not read from declarations', () => {
     const rustNames = rustContractConstantNames()
       .map(constant => rustContract(constant).name)
+      .filter(name => !usesStdMemberDeclarations(name))
     expect(rustNames).toHaveLength(new Set(rustNames).size)
     expect(new Set(rustNames)).toEqual(
       new Set(STD_MEMBER_CONTRACTS.map(contract => contract.name)),
@@ -118,16 +119,6 @@ describe('standard library member contracts', () => {
     expect(
       stdContractMember(contract('Array'), 'length', false)?.member.readonly,
     ).toBe(true)
-    expect(stdTypeContract('String')?.indexRead).toBe('String')
-    for (const name of [
-      'length',
-      'codeUnits',
-      'codePoints',
-      'graphemes',
-    ]) {
-      expect(stdContractMember(contract('String'), name, false)?.member.name)
-        .toBe(name)
-    }
     expect(stdContractMember(contract('Object'), 'is', true)?.member.signature)
       .toBe('is(a: unknown, b: unknown): Boolean')
     expect(stdContractMember(contract('WeakRef'), 'constructor', false)?.member.parameters)
@@ -300,7 +291,6 @@ describe('standard library member contracts', () => {
   it('assigns required contracts to their standard modules', () => {
     const expected = [
       ['Array', 'std/collections'],
-      ['String', 'std'],
       ['Object', 'std'],
       ['WeakRef', 'std'],
       ['SuppressedError', 'std'],
@@ -414,7 +404,6 @@ describe('standard library member contracts', () => {
       'import { AbortSignal, Promise } from "std/async";',
       'import { Cloneable, Disposable, Hashable, SuppressedError, WeakRef } from "std";',
       'const values: Array<Number> = [];',
-      'const text: String = "";',
       'const pending: Promise<Number> = Promise.resolve(1);',
       'const weak: WeakRef<Resource> = new WeakRef(resource);',
       'const signal: AbortSignal = controller.signal;',
@@ -423,7 +412,7 @@ describe('standard library member contracts', () => {
       'const hashable: Hashable = key;',
       'const cloneable: Cloneable = value;',
       'const error: SuppressedError = new SuppressedError(cause, previous);',
-      'const selected = [values.at, text.codeUnits, pending.then];',
+      'const selected = [values.at, pending.then];',
       'const deref = weak.deref;',
       'const state = [signal.aborted, signal.reason];',
       'const iteration = [generator.next, generator.iterator, generator.dispose];',
@@ -447,11 +436,6 @@ describe('standard library member contracts', () => {
       'at',
       'length',
       'iterator',
-    ]))
-    expect(labelsAt('text')).toEqual(expect.arrayContaining([
-      'codeUnits',
-      'codePoints',
-      'graphemes',
     ]))
     expect(labelsAt('pending')).toEqual(expect.arrayContaining([
       'then',
@@ -479,7 +463,6 @@ describe('standard library member contracts', () => {
 
     for (const [needle, owner, signature] of [
       ['values.at', 'Array', 'at(index: Number): Optional<T>'],
-      ['text.codeUnits', 'String', 'codeUnits(): Iterable<Number>'],
       [
         'pending.then',
         'Promise',

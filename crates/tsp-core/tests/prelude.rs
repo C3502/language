@@ -100,6 +100,50 @@ let pending: Promise<Number> = Promise.resolve(1)
 }
 
 #[test]
+fn primitive_classes_provide_real_instance_and_static_member_signatures() {
+    resolve_ok(
+        r#"
+import { String as Text } from "std"
+import * as Std from "std"
+import type { Iterable } from "std/collections"
+
+const value: Text = Std.String(42)
+const character: String = value.charAt(0)
+const length: Number = "abc".length
+const indexed: String = "abc"[0]
+const units: Iterable<Number> = value.codeUnits()
+const decoded: String = Text.fromCharCode(65)
+const decodedInNamespace: String = Std.String.fromCodePoint(65)
+const formatted: String = (1.25).toFixed(1)
+"#,
+    );
+
+    let result = check(
+        r#"
+import * as Std from "std"
+
+const badCharacter: Number = "abc".charAt(0)
+const badCodePoint: Number = Std.String.fromCodePoint(65)
+const badFormat: Number = (1.25).toFixed(1)
+"#,
+    );
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .map(|diagnostic| diagnostic.code())
+            .collect::<Vec<_>>(),
+        [
+            "initializer-type-mismatch",
+            "initializer-type-mismatch",
+            "initializer-type-mismatch"
+        ],
+        "{:#?}",
+        result.diagnostics
+    );
+}
+
+#[test]
 fn rejects_constructing_prelude_conversion_functions() {
     for (source, expected) in [
         ("new Number(1)", "`new Number` is not allowed"),

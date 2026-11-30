@@ -2,10 +2,11 @@ use crate::annotations::{AnnotationSemantics, BuiltinMacro};
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::project::{
-    linked_origin, GlobalInterfaceExtension, LinkedExport, LinkedExportSemantic, LinkedImport,
-    LinkedImportEnvironment, LinkedModule, LinkedNamespace, LinkedNamespaceImport,
-    LinkedSemanticFunctionParameter, LinkedSemanticFunctionSignature, LinkedSemanticLiteral,
-    LinkedSemanticType, LinkedSemanticTypeParameter, LinkedType, LinkedValue,
+    global_interface_declarations, linked_origin, GlobalInterfaceExtension, LinkedExport,
+    LinkedExportSemantic, LinkedImport, LinkedImportEnvironment, LinkedModule, LinkedNamespace,
+    LinkedNamespaceImport, LinkedSemanticFunctionParameter, LinkedSemanticFunctionSignature,
+    LinkedSemanticLiteral, LinkedSemanticType, LinkedSemanticTypeParameter, LinkedType,
+    LinkedValue, CORE_STD_DECLARATION_PATH,
 };
 use crate::span::Span;
 use crate::stdlib;
@@ -466,6 +467,17 @@ fn builtin_member_receiver_name(static_type: &StaticType) -> Option<&'static str
     }
 }
 
+fn conversion_result_type(name: &str) -> Option<StaticType> {
+    Some(match name {
+        "Number" => StaticType::Number,
+        "String" => StaticType::String,
+        "Boolean" => StaticType::Boolean,
+        "BigInt" => StaticType::BigInt,
+        "Symbol" => StaticType::Symbol,
+        _ => return None,
+    })
+}
+
 fn normalized_number_literal(value: &str) -> String {
     let normalized = value.replace('_', "");
     normalized
@@ -487,7 +499,18 @@ fn normalized_bigint_literal(value: &str) -> String {
 }
 
 fn number_match_value(value: &str) -> String {
-    format!("number:{}", normalized_number_literal(value))
+    let (sign, digits) = value
+        .strip_prefix('-')
+        .map_or(("", value), |digits| ("-", digits));
+    let normalized = crate::annotations::parse_number_literal(digits).map_or_else(
+        || normalized_number_literal(value),
+        |number| match number {
+            0.0 => "0.0".to_owned(),
+            f64::INFINITY => format!("{sign}Infinity"),
+            _ => format!("{sign}{number:?}"),
+        },
+    );
+    format!("number:{normalized}")
 }
 
 fn string_match_value(value: &str) -> String {
@@ -500,6 +523,26 @@ fn bigint_match_value(value: &str) -> String {
 
 fn boolean_match_value(value: bool) -> String {
     format!("bool:{value}")
+}
+
+fn static_literal_match_value(literal: &StaticLiteral) -> String {
+    match literal {
+        StaticLiteral::Number(value) => number_match_value(value),
+        StaticLiteral::String(value) => string_match_value(value),
+        StaticLiteral::Boolean(value) => boolean_match_value(*value),
+        StaticLiteral::BigInt(value) => bigint_match_value(value),
+    }
+}
+
+fn pattern_literal_match_value(literal: &PatternLiteral) -> String {
+    match literal {
+        PatternLiteral::Number(value) => number_match_value(value),
+        PatternLiteral::String(value) => string_match_value(&value.value),
+        PatternLiteral::Boolean(value) => boolean_match_value(*value),
+        PatternLiteral::BigInt(value) => bigint_match_value(value),
+        PatternLiteral::Null => "null".to_owned(),
+        PatternLiteral::Undefined => "undefined".to_owned(),
+    }
 }
 
 fn match_value_key_covers(signature: &str, value: &str) -> bool {
@@ -1272,7 +1315,7 @@ impl Resolver {
         }
         self.push_scope();
         self.install_builtins();
-        self.install_global_extensions();
+        self.install_global_extensions(source_file);
         self.push_scope();
 
         self.collect_namespace_bindings(&source_file.statements, "");
@@ -1320,7 +1363,7 @@ impl Resolver {
     }
 
     fn install_builtins(&mut self) {
-        for name in ["Number", "String", "Boolean", "BigInt", "Symbol", "Object"] {
+        for &name in stdlib::PRELUDE_VALUES {
             let scope = self.scopes.last_mut().expect("scope exists");
             let scope_id = scope.id;
             scope.values.insert(
@@ -1341,7 +1384,11 @@ impl Resolver {
                 (*name).to_owned(),
                 TypeBinding {
                     span: Span::new(0, 0),
-                    kind: TypeBindingKind::TypeAlias,
+                    kind: if stdlib::PRELUDE_TYPES.contains(name) {
+                        TypeBindingKind::Class
+                    } else {
+                        TypeBindingKind::TypeAlias
+                    },
                     arity: Some(TypeArity {
                         required: *required,
                         total: *total,
@@ -1350,28 +1397,53 @@ impl Resolver {
                 },
             );
         }
+
+        if let Some(module) = crate::project::standard_declaration_module("std") {
+            self.register_linked_module_types(&module);
+        }
     }
 
-    fn install_global_extensions(&mut self) {
+    fn install_global_extensions(&mut self, source_file: &SourceFile) {
+        if self.current_module.is_none() {
+            for interface in global_interface_declarations(source_file) {
+                self.injected_global_interface_spans.insert(interface.span);
+                self.install_global_interface(interface.clone());
+            }
+            return;
+        }
         for extension in self.global_extensions.clone() {
             if self.current_module.as_deref() == Some(extension.module.as_path()) {
                 self.injected_global_interface_spans.insert(extension.span);
             }
-            let canonical = self.declaration_canonical_name(&extension.interface.name.name);
-            let mut interface = extension.interface;
-            interface.name.name = canonical.clone();
-            if self.lookup_type_binding(&canonical).is_none() {
-                let name = Identifier {
-                    span: interface.name.span,
-                    name: canonical.clone(),
-                };
-                let arity = Some(type_parameter_arity(&interface.type_parameters));
-                if self.declare_type_name(&name, TypeBindingKind::Interface, arity) {
-                    self.set_type_binding_canonical(&canonical, Some(canonical.clone()));
-                    self.record_generic_type_parameters(&canonical, &interface.type_parameters);
-                }
+            self.install_global_interface(extension.interface);
+        }
+    }
+
+    fn install_global_interface(&mut self, mut interface: InterfaceDeclaration) {
+        let canonical = self.declaration_canonical_name(&interface.name.name);
+        interface.name.name = canonical.clone();
+        if self.lookup_type_binding(&canonical).is_none() {
+            let arity = Some(type_parameter_arity(&interface.type_parameters));
+            if self.declare_type_name(&interface.name, TypeBindingKind::Interface, arity) {
+                self.set_type_binding_canonical(&canonical, Some(canonical.clone()));
+                self.record_generic_type_parameters(&canonical, &interface.type_parameters);
             }
-            self.register_interface(&interface);
+        }
+        self.register_interface(&interface);
+        if stdlib::PRELUDE_TYPES.contains(&canonical.as_str()) {
+            let class_name = format!("{CORE_STD_DECLARATION_PATH}::{canonical}");
+            let extension_type = TypeNode {
+                span: interface.name.span,
+                kind: TypeNodeKind::Named {
+                    name: interface.name,
+                    arguments: Vec::new(),
+                },
+            };
+            self.install_interface_default_methods(
+                &class_name,
+                &extension_type,
+                &mut HashSet::new(),
+            );
         }
     }
 
@@ -1891,8 +1963,9 @@ impl Resolver {
             );
         }
         if let Some(exports) = stdlib::module_exports(&import.source.value) {
-            let declaration_module =
-                crate::project::standard_declaration_module(&import.source.value);
+            let declaration_module = (import.source.value != "std")
+                .then(|| crate::project::standard_declaration_module(&import.source.value))
+                .flatten();
             if let Some(default_import) = &import.default_import {
                 self.diagnostics.push(Diagnostic::error_with_code(
                     default_import.span,
@@ -2021,6 +2094,10 @@ impl Resolver {
                         .map(|(required, total)| TypeArity { required, total });
                     let kind = if self.annotation_semantics.is_annotation_name(export.name) {
                         TypeBindingKind::Annotation
+                    } else if import.source.value == "std"
+                        && stdlib::PRELUDE_TYPES.contains(&export.name)
+                    {
+                        TypeBindingKind::Class
                     } else {
                         TypeBindingKind::Import
                     };
@@ -5259,7 +5336,7 @@ impl Resolver {
             arguments,
             &HashMap::new(),
         );
-        self.install_interface_default_methods(class_name, interface_type);
+        self.install_interface_default_methods(class_name, interface_type, &mut HashSet::new());
         self.check_interface_type_members(
             class_name,
             &interface_name,
@@ -5269,13 +5346,21 @@ impl Resolver {
         );
     }
 
-    fn install_interface_default_methods(&mut self, class_name: &str, interface_type: &TypeNode) {
+    fn install_interface_default_methods(
+        &mut self,
+        class_name: &str,
+        interface_type: &TypeNode,
+        visiting: &mut HashSet<String>,
+    ) {
         let Some(interface_name) = self.canonical_type_node_name(interface_type) else {
             return;
         };
         let Some(contract) = self.interfaces.get(&interface_name).cloned() else {
             return;
         };
+        if !visiting.insert(interface_name.clone()) {
+            return;
+        }
         let arguments = type_node_arguments(interface_type);
         let substitutions = contract
             .type_parameters
@@ -5363,8 +5448,9 @@ impl Resolver {
                 continue;
             }
             let base_type = substitute_type_node(base_type, &substitutions);
-            self.install_interface_default_methods(class_name, &base_type);
+            self.install_interface_default_methods(class_name, &base_type, visiting);
         }
+        visiting.remove(&interface_name);
     }
 
     fn class_has_explicit_instance_member(&self, class_name: &str, member: &str) -> bool {
@@ -7267,6 +7353,15 @@ impl Resolver {
     }
 
     fn known_receiver(&mut self, expression: &Expression) -> Option<KnownReceiver> {
+        if let Some(name) = self.prelude_value_name(expression) {
+            return Some(KnownReceiver::named(KnownReceiverMember {
+                class_name: format!("{CORE_STD_DECLARATION_PATH}::{name}"),
+                class_arguments: Vec::new(),
+                is_static: true,
+                instance_class: None,
+                type_id: None,
+            }));
+        }
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
                 let binding = self.lookup(&identifier.name)?;
@@ -7313,7 +7408,13 @@ impl Resolver {
             ExpressionKind::As { type_node, .. } => self
                 .static_type_for_annotation(type_node)
                 .and_then(|type_id| self.receiver_from_static_type(type_id)),
-            ExpressionKind::Member { .. } | ExpressionKind::Index { .. } => self
+            ExpressionKind::Member { .. }
+            | ExpressionKind::Index { .. }
+            | ExpressionKind::NumberLiteral(_)
+            | ExpressionKind::BigIntLiteral(_)
+            | ExpressionKind::BooleanLiteral(_)
+            | ExpressionKind::StringLiteral(_)
+            | ExpressionKind::Template(_) => self
                 .static_type_for_expression(expression)
                 .and_then(|type_id| self.receiver_from_static_type(type_id)),
             _ => None,
@@ -7322,11 +7423,12 @@ impl Resolver {
 
     fn receiver_from_static_type(&self, type_id: usize) -> Option<KnownReceiver> {
         if let Some(class_name) = builtin_member_receiver_name(self.types.get(type_id)?) {
+            let class_name = format!("{CORE_STD_DECLARATION_PATH}::{class_name}");
             return Some(KnownReceiver::named(KnownReceiverMember {
-                class_name: class_name.to_owned(),
+                class_name: class_name.clone(),
                 class_arguments: Vec::new(),
                 is_static: false,
-                instance_class: Some(class_name.to_owned()),
+                instance_class: Some(class_name),
                 type_id: None,
             }));
         }
@@ -8386,6 +8488,13 @@ impl Resolver {
         match static_type {
             StaticType::Never => Some(MatchDomain::Empty),
             StaticType::Boolean => Some(MatchDomain::Boolean),
+            StaticType::Literal(
+                literal @ (StaticLiteral::Boolean(_)
+                | StaticLiteral::Number(_)
+                | StaticLiteral::String(_)),
+            ) if !open_unsupported => Some(MatchDomain::Values(HashSet::from([
+                static_literal_match_value(literal),
+            ]))),
             StaticType::Literal(StaticLiteral::Boolean(_)) => Some(MatchDomain::Boolean),
             StaticType::Enum(name) | StaticType::GenericEnum { name, .. } => {
                 let canonical = self
@@ -8459,16 +8568,10 @@ impl Resolver {
             };
         };
         match static_type {
-            StaticType::Literal(StaticLiteral::Number(value)) => {
-                MatchDomain::Values(HashSet::from([number_match_value(value)]))
-            }
-            StaticType::Literal(StaticLiteral::String(value)) => {
-                MatchDomain::Values(HashSet::from([string_match_value(value)]))
-            }
-            StaticType::Literal(StaticLiteral::BigInt(value)) => {
-                MatchDomain::Values(HashSet::from([bigint_match_value(value)]))
-            }
             StaticType::Literal(StaticLiteral::Boolean(_)) => MatchDomain::Boolean,
+            StaticType::Literal(literal) => {
+                MatchDomain::Values(HashSet::from([static_literal_match_value(literal)]))
+            }
             StaticType::Null => MatchDomain::Values(HashSet::from(["null".to_owned()])),
             StaticType::Undefined => MatchDomain::Values(HashSet::from(["undefined".to_owned()])),
             StaticType::Union(members) => {
@@ -8517,6 +8620,7 @@ impl Resolver {
                 continue;
             }
             collect_runtime_pattern_coverage(
+                self,
                 &arm.pattern,
                 &domain,
                 &mut covered,
@@ -8556,6 +8660,23 @@ impl Resolver {
             uncertain,
             match_expression.span,
         );
+    }
+
+    fn runtime_match_value_satisfies_type(&self, value: &str, type_id: usize) -> bool {
+        match self.types.get(type_id) {
+            Some(StaticType::Unknown) => true,
+            Some(StaticType::Literal(literal)) => static_literal_match_value(literal) == value,
+            Some(StaticType::Boolean) => match_value_key_covers("bool:*", value),
+            Some(StaticType::Number) => match_value_key_covers("number:*", value),
+            Some(StaticType::String) => match_value_key_covers("string:*", value),
+            Some(StaticType::Union(members)) => members
+                .iter()
+                .any(|member| self.runtime_match_value_satisfies_type(value, *member)),
+            Some(StaticType::Intersection(members)) => members
+                .iter()
+                .all(|member| self.runtime_match_value_satisfies_type(value, *member)),
+            _ => false,
+        }
     }
 
     fn check_type_match_exhaustiveness(&mut self, match_expression: &TypeMatchExpression) {
@@ -8726,8 +8847,7 @@ impl Resolver {
         span: Span,
     ) {
         if catch_all
-            || (uncertain
-                && !matches!(domain, MatchDomain::Open { .. } | MatchDomain::Tuple { .. }))
+            || (uncertain && matches!(domain, MatchDomain::Boolean | MatchDomain::Enum { .. }))
         {
             return;
         }
@@ -8737,7 +8857,7 @@ impl Resolver {
                 let missing = values
                     .iter()
                     .filter(|value| !covered.contains(value.as_str()))
-                    .cloned()
+                    .map(|value| display_match_value(value))
                     .collect::<Vec<_>>();
                 ("", missing)
             }
@@ -11414,7 +11534,17 @@ impl Resolver {
                 let canonical = self
                     .lookup_type_binding(&name.name)
                     .and_then(|binding| binding.canonical);
-                match canonical.as_deref().unwrap_or(&name.name) {
+                let canonical = canonical.as_deref().unwrap_or(&name.name);
+                let type_name = match canonical.split_once("::") {
+                    Some((CORE_STD_DECLARATION_PATH, name))
+                        if stdlib::PRELUDE_TYPES.contains(&name)
+                            || matches!(name, "Optional" | "Nullable" | "Nullish" | "Union") =>
+                    {
+                        name
+                    }
+                    _ => canonical,
+                };
+                match type_name {
                     "Number" => StaticType::Number,
                     "String" => StaticType::String,
                     "Boolean" => StaticType::Boolean,
@@ -11488,7 +11618,7 @@ impl Resolver {
                             .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
                         let null = self.intern_type(StaticType::Null);
                         let undefined = self.intern_type(StaticType::Undefined);
-                        return Some(match canonical.as_deref().unwrap_or(&name.name) {
+                        return Some(match type_name {
                             "Nullable" => self.intern_union([inner, null]),
                             "Nullish" => self.intern_union([inner, null, undefined]),
                             _ => self.intern_union([inner, undefined]),
@@ -16131,10 +16261,13 @@ impl Resolver {
         trailing_closure: Option<&ArrowFunctionExpression>,
         contextual_return_type: Option<usize>,
     ) -> Option<usize> {
+        if let Some(primitive) = self
+            .prelude_value_name(callee)
+            .and_then(conversion_result_type)
+        {
+            return Some(self.intern_type(primitive));
+        }
         if let Some(identifier) = direct_identifier(callee) {
-            if let Some(primitive) = self.conversion_result_type(&identifier.name) {
-                return Some(self.intern_type(primitive));
-            }
             if let Some(class_name) = self.value_class_name(&identifier.name) {
                 return self
                     .constructor_call_type(
@@ -16372,11 +16505,10 @@ impl Resolver {
         match &expression.kind {
             ExpressionKind::Parenthesized(inner) => return self.static_type_for_expression(inner),
             ExpressionKind::Import(import) => {
-                let module = if let ExpressionKind::StringLiteral(source) = &import.argument.kind {
-                    self.linked_module_for_specifier(&source.value)
-                } else {
-                    None
-                };
+                let module = self
+                    .linked_imports
+                    .as_ref()
+                    .and_then(|environment| environment.resolve_dynamic_import(import));
                 let value = match &module {
                     Some(module) => self.module_namespace_type(module),
                     None => self.intern_type(StaticType::Unknown),
@@ -18234,21 +18366,6 @@ impl Resolver {
         self.check_index_write(operand, None, span);
     }
 
-    fn conversion_result_type(&self, name: &str) -> Option<StaticType> {
-        let canonical = self
-            .lookup_type_binding(name)
-            .and_then(|binding| binding.canonical)
-            .unwrap_or_else(|| name.to_owned());
-        Some(match canonical.as_str() {
-            "Number" => StaticType::Number,
-            "String" => StaticType::String,
-            "Boolean" => StaticType::Boolean,
-            "BigInt" => StaticType::BigInt,
-            "Symbol" => StaticType::Symbol,
-            _ => return None,
-        })
-    }
-
     fn value_class_name(&self, name: &str) -> Option<String> {
         if self.class_definitions.contains(name) {
             return Some(name.to_owned());
@@ -18492,6 +18609,24 @@ impl Resolver {
         stdlib::export_by_name(&canonical)
             .filter(|export| export.has_value())
             .map(|export| export.name)
+    }
+
+    fn prelude_value_name(&self, expression: &Expression) -> Option<&'static str> {
+        let name = if let Some(identifier) = direct_identifier(expression) {
+            let binding = self.lookup(&identifier.name)?;
+            if !matches!(binding.kind, BindingKind::Builtin | BindingKind::Import) {
+                return None;
+            }
+            self.std_value_name(expression)?
+        } else {
+            let (namespace, member) = self.namespace_member_access(expression)?;
+            let namespace = self.std_namespaces.get(&namespace)?;
+            if !namespace.has_value || namespace.specifier != "std" {
+                return None;
+            }
+            stdlib::export("std", &member)?.name
+        };
+        stdlib::PRELUDE_VALUES.contains(&name).then_some(name)
     }
 
     fn lookup_type_name(&self, name: &str) -> bool {
@@ -25815,20 +25950,10 @@ impl Resolver {
         let mut seen = HashSet::new();
         while let Some(type_id) = pending.pop() {
             match self.types.get(type_id) {
-                Some(StaticType::Promise { error, .. })
-                    if !matches!(
-                        self.types.get(*error),
-                        Some(StaticType::Never | StaticType::Unknown)
-                    ) =>
-                {
-                    if seen.insert(*error) {
-                        errors.push(*error);
-                    }
-                    if let Some(StaticType::Promise { value, .. }) = self.types.get(type_id) {
-                        pending.push(*value);
-                    }
+                Some(StaticType::Promise { value, error }) => {
+                    self.collect_promise_error_members(*error, &mut errors, &mut seen);
+                    pending.push(*value);
                 }
-                Some(StaticType::Promise { value, .. }) => pending.push(*value),
                 Some(StaticType::Union(members)) => pending.extend(members.iter().copied()),
                 _ => {}
             }
@@ -30150,20 +30275,7 @@ fn pattern_combinations(pattern: &Pattern) -> Option<Vec<Vec<String>>> {
             Some(vec![vec!["*".to_owned()]])
         }
         PatternKind::Rest(inner) => pattern_combinations(inner),
-        PatternKind::Literal(PatternLiteral::Number(value)) => {
-            Some(vec![vec![number_match_value(value)]])
-        }
-        PatternKind::Literal(PatternLiteral::BigInt(value)) => {
-            Some(vec![vec![bigint_match_value(value)]])
-        }
-        PatternKind::Literal(PatternLiteral::String(value)) => {
-            Some(vec![vec![string_match_value(&value.value)]])
-        }
-        PatternKind::Literal(PatternLiteral::Boolean(value)) => {
-            Some(vec![vec![boolean_match_value(*value)]])
-        }
-        PatternKind::Literal(PatternLiteral::Null) => Some(vec![vec!["null".to_owned()]]),
-        PatternKind::Literal(PatternLiteral::Undefined) => Some(vec![vec!["undefined".to_owned()]]),
+        PatternKind::Literal(literal) => Some(vec![vec![pattern_literal_match_value(literal)]]),
         PatternKind::SpecialConstant(identifier) => match identifier.name.as_str() {
             "NaN" | "Infinity" | "-Infinity" => {
                 Some(vec![vec![number_match_value(&identifier.name)]])
@@ -30216,6 +30328,7 @@ fn pattern_combinations(pattern: &Pattern) -> Option<Vec<Vec<String>>> {
 }
 
 fn collect_runtime_pattern_coverage(
+    resolver: &mut Resolver,
     pattern: &Pattern,
     domain: &MatchDomain,
     covered: &mut HashSet<String>,
@@ -30224,12 +30337,19 @@ fn collect_runtime_pattern_coverage(
 ) {
     match &pattern.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => *catch_all = true,
-        PatternKind::Literal(PatternLiteral::Boolean(value)) => {
-            if matches!(domain, MatchDomain::Boolean) {
-                covered.insert(value.to_string());
-            } else {
-                *uncertain = true;
-            }
+        PatternKind::Literal(PatternLiteral::Boolean(value))
+            if matches!(domain, MatchDomain::Boolean) =>
+        {
+            covered.insert(value.to_string());
+        }
+        PatternKind::Literal(literal) if matches!(domain, MatchDomain::Values(_)) => {
+            covered.insert(pattern_literal_match_value(literal));
+        }
+        PatternKind::SpecialConstant(identifier)
+            if matches!(domain, MatchDomain::Values(_))
+                && matches!(identifier.name.as_str(), "NaN" | "Infinity" | "-Infinity") =>
+        {
+            covered.insert(number_match_value(&identifier.name));
         }
         PatternKind::Enum {
             name,
@@ -30252,43 +30372,13 @@ fn collect_runtime_pattern_coverage(
                 _ => *uncertain = true,
             }
         }
-        PatternKind::Type { type_node, .. } => match &type_node.kind {
-            TypeNodeKind::Wildcard => *catch_all = true,
-            TypeNodeKind::Named { name, .. } => match domain {
-                MatchDomain::Boolean if name.name == "Boolean" => *catch_all = true,
-                MatchDomain::Enum { name: expected, .. } if &name.name == expected => {
-                    *catch_all = true
-                }
-                _ => *uncertain = true,
-            },
-            TypeNodeKind::Qualified { name, .. } => {
-                let path = entity_name_key(name);
-                match domain {
-                    MatchDomain::Enum {
-                        name: expected,
-                        members,
-                    } if path == *expected => *catch_all = true,
-                    MatchDomain::Enum {
-                        name: expected,
-                        members,
-                    } if members
-                        .iter()
-                        .any(|member| path == format!("{expected}.{member}")) =>
-                    {
-                        let member = path.rsplit('.').next().unwrap_or(path.as_str());
-                        covered.insert(member.to_owned());
-                    }
-                    _ => *uncertain = true,
-                }
-            }
-            TypeNodeKind::Parenthesized(inner) => {
-                collect_runtime_type_pattern_coverage(inner, domain, covered, catch_all, uncertain);
-            }
-            _ => *uncertain = true,
-        },
+        PatternKind::Type { type_node, .. } => collect_runtime_type_pattern_coverage(
+            resolver, type_node, domain, covered, catch_all, uncertain,
+        ),
         PatternKind::Or(alternatives) => {
             for alternative in alternatives {
                 collect_runtime_pattern_coverage(
+                    resolver,
                     alternative,
                     domain,
                     covered,
@@ -30335,12 +30425,26 @@ fn structured_match_domain_size(domain: &MatchDomain) -> Option<usize> {
 }
 
 fn collect_runtime_type_pattern_coverage(
+    resolver: &mut Resolver,
     type_node: &TypeNode,
     domain: &MatchDomain,
     covered: &mut HashSet<String>,
     catch_all: &mut bool,
     uncertain: &mut bool,
 ) {
+    if let MatchDomain::Values(values) = domain {
+        if let Some(pattern_type) = resolver.static_type_for_annotation(type_node) {
+            covered.extend(
+                values
+                    .iter()
+                    .filter(|value| {
+                        resolver.runtime_match_value_satisfies_type(value, pattern_type)
+                    })
+                    .cloned(),
+            );
+            return;
+        }
+    }
     match &type_node.kind {
         TypeNodeKind::Wildcard => *catch_all = true,
         TypeNodeKind::Named { name, .. } => match domain {
@@ -30369,7 +30473,9 @@ fn collect_runtime_type_pattern_coverage(
             }
         }
         TypeNodeKind::Parenthesized(inner) => {
-            collect_runtime_type_pattern_coverage(inner, domain, covered, catch_all, uncertain);
+            collect_runtime_type_pattern_coverage(
+                resolver, inner, domain, covered, catch_all, uncertain,
+            );
         }
         _ => *uncertain = true,
     }

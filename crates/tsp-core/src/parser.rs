@@ -22,6 +22,14 @@ pub fn parse_syntax_with_kind(
     source: &str,
     kind: SourceFileKind,
 ) -> Result<SourceFile, Vec<Diagnostic>> {
+    let std_index = crate::stdlib_sources::STD_INDEX;
+    let kind = if kind == SourceFileKind::Declaration
+        && (source == std_index || source.lines().eq(std_index.lines()))
+    {
+        SourceFileKind::StandardLibrary
+    } else {
+        kind
+    };
     let tokens = lexer::tokenize(source)?;
     let quote_types = if tokens
         .iter()
@@ -390,7 +398,7 @@ impl Parser {
             quote_member_placeholders: HashSet::new(),
             quote_interpolation_depth: 0,
             return_type_contexts: Vec::new(),
-            in_ambient_declaration: kind == SourceFileKind::Declaration,
+            in_ambient_declaration: kind.is_declaration(),
             kind,
             ambient_spans: Vec::new(),
         }

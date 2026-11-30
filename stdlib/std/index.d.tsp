@@ -9,16 +9,183 @@
 //! Prelude members. They are available without an import, but an explicit
 //! import aliases the same canonical declarations.
 
-import { Transparent as TransparentContract } from "std"
 import type { InterfaceDeclaration, Node } from "std/ast"
 import type { Awaitable } from "std/async"
 import type { Iterable, Iterator } from "std/collections"
 import type { Array, IndexedArraySource, IteratorObject, ReadonlyArray } from "std/collections"
 
-/** The primitive numeric type. Its runtime representation is implementation detail. */
-export interface Number {
-  /** Converts `value` to a primitive Number without creating a wrapper object. */
-  (value?: unknown): Number
+/**
+ * A primitive number with IEEE 754 binary64 semantics, including signed
+ * zeros, infinities, and `NaN`. Methods operate directly on the value.
+ *
+ * Call `Number(value?)` for explicit conversion. Omission yields `+0`.
+ * Conversion reads a numeric string in full and yields `NaN` for invalid
+ * numeric text. Converting a large `BigInt` can lose precision.
+ * @trap If the supplied value has no supported conversion to `Number`.
+ * @example `Number("18") + 2` yields `20`.
+ * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-number-objects
+ */
+export declare class Number {
+  /** Blocks construction with `new` and keeps numeric values primitive. */
+  private constructor()
+
+  /** The gap from `1` to the next representable value, exactly `2 ** -52`. */
+  static readonly EPSILON: Number
+
+  /** Upper bound for safe integers, `9007199254740991` (`2 ** 53 - 1`). */
+  static readonly MAX_SAFE_INTEGER: Number
+
+  /** Largest finite positive value, approximately `1.7976931348623157e308`. */
+  static readonly MAX_VALUE: Number
+
+  /** Lower bound for safe integers, `-9007199254740991` (`-(2 ** 53 - 1)`). */
+  static readonly MIN_SAFE_INTEGER: Number
+
+  /**
+   * Smallest positive representable value. With binary64 subnormal values
+   * this is `2 ** -1074`, approximately `5e-324`.
+   */
+  static readonly MIN_VALUE: Number
+
+  /** The numeric result of an invalid operation such as `0 / 0`. Test with `Number.isNaN`. */
+  static readonly NaN: Number
+
+  /** Negative infinity, below every finite number. Negative overflow can produce it. */
+  static readonly NEGATIVE_INFINITY: Number
+
+  /** Positive infinity, above every finite number. Positive overflow can produce it. */
+  static readonly POSITIVE_INFINITY: Number
+
+  /**
+   * Tests finiteness without converting the input.
+   * @param value The value to inspect.
+   * @returns `true` for any finite `Number`, including both signed zeros.
+   * Non-numbers, infinities, and `NaN` return `false`.
+   * @example `Number.isFinite("42")` is `false`, while `Number.isFinite(42)` is `true`.
+   */
+  static isFinite(value: unknown): Boolean
+
+  /**
+   * Tests whether the stored numeric value is integral, without conversion.
+   * @param value The value to inspect.
+   * @returns `true` for a finite `Number` with no fractional part, including
+   * either zero. Rounding before the call can make an input integral.
+   * @example `Number.isInteger(2.5)` is `false`, while `Number.isInteger(2)` is `true`.
+   */
+  static isInteger(value: unknown): Boolean
+
+  /**
+   * Recognizes the `NaN` value without converting the input.
+   * @param value The value to inspect.
+   * @returns `true` only when `value` is numeric `NaN`.
+   * @example `Number.isNaN(Number.NaN)` is `true` and `Number.isNaN("NaN")` is `false`.
+   */
+  static isNaN(value: unknown): Boolean
+
+  /**
+   * Tests whether a value is a `Number` that represents a distinct integer
+   * within the safe range. The input is used without conversion.
+   * @param value The value to inspect.
+   * @returns `true` for integral numbers from `MIN_SAFE_INTEGER` through
+   * `MAX_SAFE_INTEGER`, inclusive.
+   * @example `Number.isSafeInteger(Number.MAX_SAFE_INTEGER + 1)` is `false`.
+   */
+  static isSafeInteger(value: unknown): Boolean
+
+  /**
+   * Reads the longest decimal numeric prefix after leading whitespace.
+   * The prefix may have a sign, decimal point, exponent, or the literal
+   * `Infinity`. Trailing text after the valid prefix is ignored.
+   * @param text The string to scan.
+   * @returns The parsed number, or `NaN` if no prefix is valid. Overflow
+   * can yield an infinity and underflow can yield signed zero.
+   * @example `Number.parseFloat(" -1.25e2ms")` yields `-125`.
+   * @see https://tc39.es/ecma262/2026/multipage/global-object.html#sec-parsefloat-string
+   */
+  static parseFloat(text: String): Number
+
+  /**
+   * Reads integer digits after leading whitespace and an optional sign.
+   * Stops at the first digit or character outside the selected base.
+   * @param text The string to scan. Letter digits are case-insensitive.
+   * @param radix Converted to a signed 32-bit integer by truncating and
+   * wrapping modulo `2 ** 32`, with nonfinite inputs treated as zero.
+   * Omission or zero selects base 10 unless `0x` or `0X` follows the sign,
+   * in which case base 16 is selected. Base 16 also accepts that prefix
+   * when specified explicitly.
+   * @returns The parsed number, preserving the sign of zero. Large values
+   * can round or overflow. Bases other than `2`, `4`, `8`, `10`, `16`, and
+   * `32` may approximate the integer, and decimal inputs may discard
+   * precision beyond 20 significant digits. Returns `NaN` if no digits
+   * are read or a nonzero converted radix is outside `2` through `36`.
+   * @example `Number.parseInt(" -0x10")` yields `-16` and `Number.parseInt("101", 2)` yields `5`.
+   * @see https://tc39.es/ecma262/2026/multipage/global-object.html#sec-parseint-string-radix
+   */
+  static parseInt(text: String, radix?: Number): Number
+
+  /**
+   * Formats a finite value with one leading digit and a signed `e` exponent.
+   * When digits are specified, rounds to the nearest result, choosing the
+   * larger magnitude on ties.
+   * @param fractionDigits Digits after the decimal point, truncated toward
+   * zero. `NaN` counts as zero. Omission or explicit `undefined` uses the
+   * fewest digits needed to reproduce the original number.
+   * @returns The exponential string. Nonfinite values use their ordinary
+   * `toString()` spellings and bypass the digit range check.
+   * @trap If the receiver is finite and the converted digit count is outside `0` through `100`.
+   * @example `(125).toExponential(1)` yields `"1.3e+2"`.
+   */
+  toExponential(fractionDigits?: Number): String
+
+  /**
+   * Formats decimal fixed-point text and pads with trailing zeros to the
+   * requested width. Rounds the stored value to the nearest result,
+   * choosing the larger magnitude on ties.
+   * @param fractionDigits Digits after the decimal point, truncated toward
+   * zero. Omission and `NaN` use zero.
+   * @returns Fixed-point text. Values with magnitude at least `1e21` and
+   * nonfinite values use ordinary `toString()` formatting.
+   * @trap If the converted digit count is outside `0` through `100`, including for nonfinite receivers.
+   * @example `(1.25).toFixed(1)` yields `"1.3"` and `(1.25).toFixed(3)` yields `"1.250"`.
+   */
+  toFixed(fractionDigits?: Number): String
+
+  /**
+   * Formats this value using the host's current locale. The host chooses
+   * grouping, separators, and spellings for nonfinite numbers.
+   * @returns Locale-dependent display text, which may coincide with `toString()`.
+   * @example In a host using en-US conventions, `(1234.5).toLocaleString()` may yield `"1,234.5"`.
+   */
+  toLocaleString(): String
+
+  /**
+   * Rounds to a specified number of significant digits, choosing the
+   * larger magnitude on ties. Uses exponential notation when the rounded
+   * decimal exponent is below `-6` or at least `precision`.
+   * @param precision Significant digits, truncated toward zero.
+   * @returns The formatted string. Omission, explicit `undefined`, and
+   * nonfinite receivers use ordinary `toString()` formatting.
+   * @trap If a precision is supplied for a finite value and converts outside `1` through `100`.
+   * `NaN` converts to zero and therefore traps for a finite receiver.
+   * @example `(123.45).toPrecision(3)` yields `"123"` and `(123.45).toPrecision(2)` yields `"1.2e+2"`.
+   */
+  toPrecision(precision?: Number): String
+
+  /**
+   * Formats the number in a positional base with lowercase letter digits.
+   * Base 10 uses exponential notation when the decimal exponent is below
+   * `-6` or at least `21`.
+   * @param radix The base, truncated toward zero, with omission and
+   * explicit `undefined` selecting base 10.
+   * @returns Text with enough digits to identify the numeric value. Both zeros
+   * give `"0"`. Nonfinite values give `"NaN"`, `"Infinity"`, or `"-Infinity"`.
+   * @trap If the converted base is outside `2` through `36`, including for nonfinite receivers.
+   * @example `(255).toString(16)` yields `"ff"`.
+   */
+  toString(radix?: Number): String
+
+  /** Returns the receiver unchanged, preserving signed zero, infinities, and `NaN`. */
+  valueOf(): Number
 }
 
 /** Strings read in order from an array or an indexed source. */
@@ -101,12 +268,20 @@ export interface RegExpReplacementCallback {
 }
 
 /**
- * Operations on immutable UTF-16 text. Positions are zero-based code-unit
- * indices. Unless documented otherwise, methods truncate fractional
- * positions toward zero and treat `NaN` as zero.
+ * Immutable primitive UTF-16 text. A direct `text[index]` read returns one
+ * code unit and traps unless the index is a nonnegative finite integer
+ * within the string. Default iteration walks code points.
+ *
+ * Unless documented otherwise, methods truncate fractional positions
+ * toward zero and treat `NaN` as zero.
+ *
+ * Call `String(value?)` to convert a value to text. Omission yields `""`
+ * and explicit `undefined` yields `"undefined"`. Unsupported conversions trap.
  * @see https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-string-objects
  */
-interface StringMembers {
+export declare class String {
+  private constructor()
+
   /** Number of UTF-16 code units. A supplementary code point contributes two units. */
   readonly length: Number
 
@@ -488,29 +663,7 @@ interface StringMembers {
 
   /** Returns this primitive string value unchanged. */
   valueOf(): String
-}
 
-/**
- * Immutable primitive text. A direct `text[index]` read returns one UTF-16
- * code unit as a string. An index outside the string or other than a
- * nonnegative finite integer traps. Default iteration walks code points.
- */
-interface String extends StringMembers {}
-
-/** The primitive conversion provided by the Prelude `String` value. */
-interface StringConversion {
-  /**
-   * Converts a value to primitive text.
-   * @param value The value to convert. Omission yields `""`. Explicit
-   * `undefined` yields `"undefined"`.
-   * @returns The converted string.
-   * @trap If the value cannot be converted according to TSP's conversion rules.
-   */
-  (value?: unknown): String
-}
-
-/** Factory operations on the Prelude `String` value. */
-interface StringStatics {
   /**
    * Builds a string from UTF-16 code units. Inputs are truncated toward
    * zero and reduced modulo `65536`. Nonfinite inputs become zero.
@@ -518,7 +671,7 @@ interface StringStatics {
    * @returns The combined units, possibly containing lone surrogates. With no arguments returns `""`.
    * @example `String.fromCharCode(0xD83D, 0xDE00)` produces `"😀"`.
    */
-  fromCharCode(...codeUnits: Number[]): String
+  static fromCharCode(...codeUnits: Number[]): String
 
   /**
    * Builds a string from Unicode code points. A supplementary code point
@@ -528,7 +681,7 @@ interface StringStatics {
    * @trap If any code point is nonfinite, fractional, or outside that range.
    * @example `String.fromCodePoint(0x1F600)` produces `"😀"`.
    */
-  fromCodePoint(...codePoints: Number[]): String
+  static fromCodePoint(...codePoints: Number[]): String
 
   /**
    * Interleaves raw segments with converted substitutions, preserving the
@@ -539,24 +692,23 @@ interface StringStatics {
    * @returns The joined text, or `""` when there are no raw segments.
    * @trap If a required substitution cannot be converted to text.
    */
-  raw(template: StringRawTemplate, ...substitutions: unknown[]): String
+  static raw(template: StringRawTemplate, ...substitutions: unknown[]): String
 }
 
-/** Prelude value for primitive conversion and string factories. */
-declare const String: Intersection<StringConversion, StringStatics>
-export { String }
-
-/** The primitive boolean type. */
-export interface Boolean {
-  /** Converts `value` to a primitive Boolean without creating a wrapper object. */
-  (value?: unknown): Boolean
+/** The primitive boolean type. Call `Boolean(value?)` for an explicit conversion. */
+export declare class Boolean {
+  private constructor()
 }
 
-/** The primitive arbitrary-precision integer type. */
-export interface BigInt {}
+/** The primitive arbitrary-precision integer type. Call `BigInt(value)` for a conversion. */
+export declare class BigInt {
+  private constructor()
+}
 
-/** The primitive unique identity type. */
-export interface Symbol {}
+/** The primitive unique identity type. Call `Symbol(description?)` to create an identity. */
+export declare class Symbol {
+  private constructor()
+}
 
 /** The common object type. `is` performs identity/SameValue comparison. */
 export declare class Object {
@@ -904,30 +1056,39 @@ export declare class WeakRef<T extends Object> {
 
 /** Transparent union of `A` and `B`. */
 export enum Union<A, B> {
+  /** The `A` alternative of the transparent union. */
   A,
+  /** The `B` alternative of the transparent union. */
   B,
 }
 
 /** Transparent intersection of `A` and `B`. */
-@TransparentContract
+@Transparent
 export interface Intersection<A, B> extends A, B {}
 
 /** Transparent union of `T` and `undefined`. */
 export enum Optional<T> {
+  /** Keeps the value of `T`. */
   T,
+  /** Represents an omitted or explicitly undefined value. */
   Undefined,
 }
 
 /** Transparent union of `T` and `null`. */
 export enum Nullable<T> {
+  /** Keeps the value of `T`. */
   T,
+  /** Represents `null`. */
   Null,
 }
 
 /** Transparent union of `T`, `null`, and `undefined`. */
 export enum Nullish<T> {
+  /** Keeps the value of `T`. */
   T,
+  /** Represents `null`. */
   Null,
+  /** Represents an omitted or explicitly undefined value. */
   Undefined,
 }
 
@@ -1080,27 +1241,45 @@ export interface Comparable<Operand = this> {
 
 /** Declaration kinds that may carry a runtime annotation. */
 export enum AnnotationTarget {
+  /** Allows the annotation on a class declaration. */
   ClassDeclaration,
+  /** Allows the annotation on a class method declaration. */
   ClassMethodDeclaration,
+  /** Allows the annotation on a parameter of a class method. */
   ClassMethodParameterDeclaration,
+  /** Allows the annotation on a class getter declaration. */
   ClassGetterDeclaration,
+  /** Allows the annotation on a class setter declaration. */
   ClassSetterDeclaration,
+  /** Allows the annotation on a class field declaration. */
   ClassFieldDeclaration,
+  /** Allows the annotation on an interface declaration. */
   InterfaceDeclaration,
+  /** Allows the annotation on an interface method declaration. */
   InterfaceMethodDeclaration,
+  /** Allows the annotation on a parameter of an interface method. */
   InterfaceMethodParameterDeclaration,
+  /** Allows the annotation on an interface getter declaration. */
   InterfaceGetterDeclaration,
+  /** Allows the annotation on an interface setter declaration. */
   InterfaceSetterDeclaration,
+  /** Allows the annotation on an interface field declaration. */
   InterfaceFieldDeclaration,
+  /** Allows the annotation on an enum declaration. */
   EnumDeclaration,
+  /** Allows the annotation on a function declaration. */
   FunctionDeclaration,
+  /** Allows the annotation on a parameter of a function declaration. */
   FunctionParameterDeclaration,
 }
 
 /** Whether an annotation is retained in source, binary metadata, or at runtime. */
 export enum RetentionPolicy {
+  /** Retains the annotation only in source text. */
   Source = "source",
+  /** Retains the annotation in compiled binary metadata. */
   Binary = "binary",
+  /** Retains the annotation for runtime reflection. */
   Runtime = "runtime",
 }
 
@@ -1145,30 +1324,47 @@ export annotation Inherited {}
 
 /** Phase in which an evaluation annotation is valid. */
 export enum EvaluationTarget {
+  /** Evaluates the annotated declaration or static import at compile time. */
   CompileTime = "compile-time",
+  /** Activates the annotated declaration or static import in the runtime target. */
   Runtime = "runtime",
 }
 
 /** Platforms recognized by built-in conditional macros. */
 export enum PlatformTarget {
+  /** The Microsoft Windows platform. */
   Windows = "windows",
+  /** The Apple macOS platform. */
   MacOS = "macos",
+  /** The Linux platform. */
   Linux = "linux",
+  /** The Android platform. */
   Android = "android",
+  /** The Apple iOS platform. */
   IOS = "ios",
+  /** The HarmonyOS platform. */
   HarmonyOS = "harmonyos",
+  /** The OpenHarmony platform. */
   OpenHarmony = "openharmony",
+  /** The FreeBSD platform. */
   FreeBSD = "freebsd",
 }
 
 /** Architectures recognized by built-in conditional macros. */
 export enum ArchitectureTarget {
+  /** The 64-bit x86 (x86-64) architecture. */
   X64 = "x64",
+  /** The 64-bit ARM (AArch64) architecture. */
   ARM64 = "arm64",
+  /** The 32-bit x86 architecture. */
   X86 = "x86",
+  /** The 32-bit ARM architecture. */
   ARM = "arm",
+  /** The 64-bit RISC-V architecture. */
   RISCV64 = "riscv64",
+  /** The 32-bit WebAssembly target. */
   WASM32 = "wasm32",
+  /** The 64-bit WebAssembly target. */
   WASM64 = "wasm64",
 }
 
@@ -1219,8 +1415,12 @@ export macro Architecture<T extends Node>(declaration: T, ...architectures: Arch
 
 /** Result of a total-order comparison. */
 export enum Ordering {
+  /** The left operand sorts before the right operand. */
   Less = 0,
+  /** The operands have equal rank. */
   Equal = 1,
+  /** The left operand sorts after the right operand. */
   Greater = 2,
+  /** The operands are not ordered relative to each other. */
   Unordered = 3,
 }

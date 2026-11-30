@@ -1,3 +1,4 @@
+use crate::annotations::BuiltinMacro;
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
@@ -819,6 +820,11 @@ impl ModuleInfo {
         let mut macros = Vec::new();
         let mut functions = Vec::new();
         collect_module_declarations(&module.source_file.statements, &mut macros, &mut functions);
+        if module.source_file.is_standard_library() {
+            macros.retain(|declaration| {
+                BuiltinMacro::std_declaration(&declaration.name.name).is_none()
+            });
+        }
         let macro_names = macros
             .iter()
             .enumerate()

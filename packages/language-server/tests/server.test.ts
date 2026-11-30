@@ -1054,7 +1054,7 @@ describe('tsp language server', () => {
       '  }',
       '}',
       'const item: Model = new Model();',
-      'const plain = 1;',
+      'const plain = true;',
       '',
     ].join('\n')
     const output = await runSession([

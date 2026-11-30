@@ -129,6 +129,10 @@ pub(crate) enum BuiltinMacro {
 }
 
 impl BuiltinMacro {
+    pub(crate) fn std_declaration(name: &str) -> Option<Self> {
+        stdlib::export("std", name).and_then(|export| Self::from_std_identity(export.identity))
+    }
+
     fn from_std_identity(identity: &str) -> Option<Self> {
         Some(match identity {
             "std:BuiltinMacro.Transparent" => Self::Transparent,
@@ -270,6 +274,7 @@ impl AnnotationSemantics {
             &source_file.statements,
             &source_file.statements,
             imports,
+            source_file.is_standard_library(),
         );
         semantics.collect_local_namespaces(
             &source_file.statements,
@@ -580,6 +585,7 @@ impl AnnotationSemantics {
         statements: &[Statement],
         root_statements: &[Statement],
         imports: Option<&LinkedImportEnvironment>,
+        standard_library: bool,
     ) {
         for statement in statements {
             match &statement.kind {
@@ -590,7 +596,15 @@ impl AnnotationSemantics {
                     );
                 }
                 StatementKind::Macro(macro_declaration) => {
-                    self.macros.insert(macro_declaration.name.name.clone());
+                    let builtin = standard_library
+                        .then(|| BuiltinMacro::std_declaration(&macro_declaration.name.name))
+                        .flatten();
+                    if let Some(builtin) = builtin {
+                        self.builtin_macros
+                            .insert(macro_declaration.name.name.clone(), builtin);
+                    } else {
+                        self.macros.insert(macro_declaration.name.name.clone());
+                    }
                 }
                 _ => {}
             }
@@ -599,6 +613,7 @@ impl AnnotationSemantics {
                     std::slice::from_ref(child),
                     root_statements,
                     imports,
+                    standard_library,
                 );
             }
         }

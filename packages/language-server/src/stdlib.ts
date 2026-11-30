@@ -174,41 +174,6 @@ const ARRAY_CONTRACT: StdTypeContract = {
   ],
 }
 
-const STRING_CONTRACT: StdTypeContract = {
-  specifier: 'std',
-  name: 'String',
-  typeParameters: [],
-  indexRead: 'String',
-  bases: [],
-  members: [
-    readonlyProperty('length', 'readonly length: Number', 'Number'),
-    method(
-      'codeUnits',
-      'codeUnits(): Iterable<Number>',
-      [],
-      'Iterable<Number>',
-    ),
-    method(
-      'codePoints',
-      'codePoints(): Iterable<String>',
-      [],
-      'Iterable<String>',
-    ),
-    method(
-      'graphemes',
-      'graphemes(): Iterable<String>',
-      [],
-      'Iterable<String>',
-    ),
-    method(
-      'iterator',
-      'iterator(): Iterator<String>',
-      [],
-      'Iterator<String>',
-    ),
-  ],
-}
-
 const OBJECT_CONTRACT: StdTypeContract = {
   specifier: 'std',
   name: 'Object',
@@ -602,7 +567,6 @@ const INDEX_WRITABLE_CONTRACT: StdTypeContract = {
 
 export const STD_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
   ARRAY_CONTRACT,
-  STRING_CONTRACT,
   OBJECT_CONTRACT,
   WEAK_REF_CONTRACT,
   SUPPRESSED_ERROR_CONTRACT,
@@ -962,6 +926,10 @@ const MODULES_BY_SPECIFIER = new Map(
 
 export function isStdSpecifier(specifier: string): boolean {
   return specifier === 'std' || specifier.startsWith('std/')
+}
+
+export function usesStdMemberDeclarations(name: string): boolean {
+  return name === 'String' || name === 'Number'
 }
 
 export function stdModule(specifier: string): StdModule | undefined {

@@ -1,10 +1,40 @@
 use crate::ast::{
-    BinaryOperator, BindingPattern, ExportKind, Expression, ExpressionKind, Statement,
-    StatementKind, VariableKind,
+    BinaryOperator, BindingPattern, ExportKind, Expression, ExpressionKind, ImportExpression,
+    Statement, StatementKind, VariableKind,
 };
+use crate::span::Span;
 use std::collections::HashMap;
 
 const MAX_CONSTANT_DEPTH: usize = 64;
+
+#[derive(Debug, Default)]
+pub(crate) struct DynamicImportPaths {
+    by_span: HashMap<Span, Vec<(*const ImportExpression, String)>>,
+}
+
+impl DynamicImportPaths {
+    pub(crate) fn record(&mut self, import: &ImportExpression, specifier: String) {
+        self.by_span
+            .entry(import.span)
+            .or_default()
+            .push((std::ptr::from_ref(import), specifier));
+    }
+
+    pub(crate) fn specifier(&self, import: &ImportExpression) -> Option<&str> {
+        let entries = self.by_span.get(&import.span)?;
+        let ((_, first_specifier), remaining) = entries.split_first()?;
+        if remaining
+            .iter()
+            .all(|(_, specifier)| specifier == first_specifier)
+        {
+            return Some(first_specifier);
+        }
+        entries
+            .iter()
+            .find(|(candidate, _)| std::ptr::eq(*candidate, import))
+            .map(|(_, specifier)| specifier.as_str())
+    }
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct StaticModulePathResolver {
@@ -52,11 +82,11 @@ impl StaticModulePathResolver {
     }
 
     pub(crate) fn resolve(&self, expression: &Expression) -> Option<String> {
-        self.evaluate(expression, &mut Vec::new(), 0)
+        Self::evaluate(&self.scopes, expression, &mut Vec::new(), 0)
     }
 
     fn evaluate(
-        &self,
+        scopes: &[StaticScope],
         expression: &Expression,
         initializers: &mut Vec<usize>,
         depth: usize,
@@ -66,44 +96,56 @@ impl StaticModulePathResolver {
         }
         match &expression.kind {
             ExpressionKind::StringLiteral(string) => Some(string.value.clone()),
-            ExpressionKind::Template(template) if template.expressions.is_empty() => {
-                let [quasi] = template.quasis.as_slice() else {
+            ExpressionKind::Template(template) => {
+                let (first, remaining) = template.quasis.split_first()?;
+                if remaining.len() != template.expressions.len() {
+                    return None;
+                }
+                let mut value = crate::annotations::cook_template_quasi(&first.raw);
+                for (expression, quasi) in template.expressions.iter().zip(remaining) {
+                    let interpolation =
+                        Self::evaluate(scopes, expression, initializers, depth + 1)?;
+                    value.push_str(&interpolation);
+                    value.push_str(&crate::annotations::cook_template_quasi(&quasi.raw));
+                }
+                Some(value)
+            }
+            ExpressionKind::Parenthesized(inner) => {
+                Self::evaluate(scopes, inner, initializers, depth + 1)
+            }
+            ExpressionKind::Identifier(identifier) => {
+                let (scope_index, binding) =
+                    scopes.iter().enumerate().rev().find_map(|(index, scope)| {
+                        scope
+                            .bindings
+                            .get(&identifier.name)
+                            .map(|binding| (index, binding))
+                    })?;
+                let StaticBinding::Constant(initializer) = binding else {
                     return None;
                 };
-                Some(crate::annotations::cook_template_quasi(&quasi.raw))
-            }
-            ExpressionKind::Parenthesized(inner) => self.evaluate(inner, initializers, depth + 1),
-            ExpressionKind::Identifier(identifier) => match self.lookup(&identifier.name)? {
-                StaticBinding::Runtime => None,
-                StaticBinding::Constant(initializer) => {
-                    let key = initializer.span.start;
-                    if initializers.contains(&key) {
-                        return None;
-                    }
-                    initializers.push(key);
-                    let value = self.evaluate(initializer, initializers, depth + 1);
-                    initializers.pop();
-                    value
+                let key = initializer.span.start;
+                if initializers.contains(&key) {
+                    return None;
                 }
-            },
+                initializers.push(key);
+                let initializer_scopes = &scopes[..=scope_index];
+                let value =
+                    Self::evaluate(initializer_scopes, initializer, initializers, depth + 1);
+                initializers.pop();
+                value
+            }
             ExpressionKind::Binary {
                 left,
                 operator: BinaryOperator::Add,
                 right,
             } => {
-                let left = self.evaluate(left, initializers, depth + 1)?;
-                let right = self.evaluate(right, initializers, depth + 1)?;
+                let left = Self::evaluate(scopes, left, initializers, depth + 1)?;
+                let right = Self::evaluate(scopes, right, initializers, depth + 1)?;
                 Some(left + &right)
             }
             _ => None,
         }
-    }
-
-    fn lookup(&self, name: &str) -> Option<&StaticBinding> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.bindings.get(name))
     }
 }
 

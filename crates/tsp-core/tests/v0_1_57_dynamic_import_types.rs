@@ -170,6 +170,98 @@ const notNumber: Number = loading
 }
 
 #[test]
+fn dynamic_import_infers_namespace_and_rejections_for_static_paths() {
+    let diagnostics = check(&[
+        (
+            "src/init.tsp",
+            r#"
+import { Error } from "std"
+import type { Promise } from "std/async"
+
+export class InitError extends Error {}
+declare function initialize(): Promise<void, InitError>
+await initialize()
+"#,
+        ),
+        (
+            "src/dep.tsp",
+            "import \"./init\"\nexport const count: Number = 1",
+        ),
+        ("src/other.tsp", "export const count: String = \"other\""),
+        (
+            "src/forward.tsp",
+            "const path = \"./dep\"\nawait import(path)",
+        ),
+        (
+            "src/main.tsp",
+            r#"
+import { ModuleLoadError } from "std"
+import type { AwaitedError } from "std/async"
+import { InitError } from "./init"
+
+const literal = import("./dep")
+const path: String = "./dep"
+const fromConst = import(path)
+const constPromise: typeof literal = fromConst
+const literalForConst: typeof fromConst = literal
+const constCount: Number = (await fromConst).count
+const constError: AwaitedError<typeof fromConst> = new InitError()
+const constLoadError: AwaitedError<typeof fromConst> = new ModuleLoadError()
+
+const stem = "dep"
+const templateStem = stem
+{
+  const stem = "other"
+  const fromTemplate = import(`./${templateStem}`)
+  const templatePromise: typeof literal = fromTemplate
+  const literalForTemplate: typeof fromTemplate = literal
+  const templateCount: Number = (await fromTemplate).count
+  const templateError: AwaitedError<typeof fromTemplate> = new InitError()
+  const templateLoadError: AwaitedError<typeof fromTemplate> = new ModuleLoadError()
+}
+
+const forwarded = import("./forward")
+const forwardedError: AwaitedError<typeof forwarded> = new InitError()
+"#,
+        ),
+    ]);
+
+    assert!(diagnostics.is_empty(), "{:#?}", messages(&diagnostics));
+}
+
+#[test]
+fn dynamic_import_paths_distinguish_expanded_calls_with_the_same_span() {
+    let diagnostics = check(&[
+        ("src/aa.tsp", "export const marker: Number = 1"),
+        ("src/bb.tsp", "export const marker: Number = 2"),
+        (
+            "src/main.tsp",
+            r#"
+import { ModuleLoadError } from "std"
+import type { Promise } from "std/async"
+import type { FunctionDeclaration } from "std/ast"
+import { parseAst } from "std/ast"
+
+macro Load(target: FunctionDeclaration, path: String, name: String): FunctionDeclaration {
+  return parseAst(
+    "function " + name + "(): Promise<typeof import(\"" + path + "\"), ModuleLoadError> { const path = \"" + path + "\"; return import(path) }",
+    "FunctionDeclaration"
+  )
+}
+
+@Load("./aa", "loadA")
+function loadA() {}
+
+@Load("./bb", "loadB")
+function loadB() {}
+"#,
+        ),
+    ]);
+
+    assert!(diagnostics.is_empty(), "{:#?}", messages(&diagnostics));
+}
+
+#[test]
 fn dynamic_import_error_union_includes_target_and_static_dependency_initialization_errors() {
     let diagnostics = check(&[
         (
@@ -412,6 +504,59 @@ const handled: AwaitedError<typeof loading> = new HandledError()
         mismatches[0].1.contains("HandledError"),
         "the handled exception must remain outside the rejection union: {found:#?}"
     );
+}
+
+#[test]
+fn dynamic_import_excludes_caught_members_of_an_awaited_rejection_union() {
+    let diagnostics = check(&[
+        (
+            "src/init.tsp",
+            r#"
+import { Error, Union } from "std"
+import type { Promise } from "std/async"
+
+export class HandledError extends Error {}
+export class UnhandledError extends Error {}
+export class CleanupError extends Error {}
+
+declare function initialize(): Promise<void, Union<HandledError, UnhandledError>>
+declare function cleanup(): Promise<void, CleanupError>
+
+try {
+  await initialize()
+} catch (error: HandledError) {
+} finally {
+  await cleanup()
+}
+"#,
+        ),
+        ("src/lib.tsp", r#"import "./init""#),
+        (
+            "src/main.tsp",
+            r#"
+import { ModuleLoadError } from "std"
+import type { AwaitedError } from "std/async"
+import type { CleanupError, HandledError, UnhandledError } from "./init"
+
+declare const handled: HandledError
+declare const unhandled: UnhandledError
+declare const cleanup: CleanupError
+
+const loading = import("./lib")
+const propagated: AwaitedError<typeof loading> = unhandled
+const release: AwaitedError<typeof loading> = cleanup
+const load: AwaitedError<typeof loading> = new ModuleLoadError()
+const caught: AwaitedError<typeof loading> = handled
+"#,
+        ),
+    ]);
+
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "expected only the caught member to be rejected: {diagnostics:#?}"
+    );
+    assert_code_message(&diagnostics, "initializer-type-mismatch", "::HandledError`");
 }
 
 #[test]

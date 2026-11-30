@@ -1,7 +1,7 @@
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
-use crate::static_module_path::StaticModulePathResolver;
+use crate::static_module_path::{DynamicImportPaths, StaticModulePathResolver};
 use crate::target::{CompilationTarget, FilteredSource};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -349,9 +349,18 @@ impl LinkedModule {
 pub(crate) struct LinkedProject {
     modules: BTreeMap<PathBuf, Rc<LinkedModule>>,
     semantics: Rc<RefCell<LinkedSemanticTable>>,
+    dynamic_import_paths: Rc<HashMap<PathBuf, DynamicImportPaths>>,
 }
 
 impl LinkedProject {
+    pub(crate) fn with_dynamic_import_paths(
+        mut self,
+        paths: HashMap<PathBuf, DynamicImportPaths>,
+    ) -> Self {
+        self.dynamic_import_paths = Rc::new(paths);
+        self
+    }
+
     pub(crate) fn modules(&self) -> impl Iterator<Item = &Rc<LinkedModule>> {
         self.modules.values()
     }
@@ -578,6 +587,21 @@ pub(crate) struct LinkedImportEnvironment {
 impl LinkedImportEnvironment {
     pub(crate) fn resolve_module(&self, specifier: &str) -> Option<Rc<LinkedModule>> {
         self.project.resolve_module(&self.current, specifier)
+    }
+
+    pub(crate) fn resolve_dynamic_import(
+        &self,
+        import: &ImportExpression,
+    ) -> Option<Rc<LinkedModule>> {
+        let specifier = match &import.argument.kind {
+            ExpressionKind::StringLiteral(source) => source.value.as_str(),
+            _ => self
+                .project
+                .dynamic_import_paths
+                .get(&self.current)?
+                .specifier(import)?,
+        };
+        self.resolve_module(specifier)
     }
 }
 
@@ -1227,12 +1251,16 @@ fn build_linked_locals(
     locals
 }
 
+pub(crate) const CORE_STD_DECLARATION_PATH: &str = "<std:std>";
+
 pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedModule>> {
     thread_local! {
+        static CORE: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
         static BINARY: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
         static UTILS: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
     }
     let slot = match specifier {
+        "std" => &CORE,
         "std/binary" => &BINARY,
         "std/utils" => &UTILS,
         _ => return None,
@@ -1243,7 +1271,11 @@ pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedMo
                 let source = crate::stdlib_sources::source(specifier)?;
                 let file =
                     crate::parse_syntax_with_kind(source, SourceFileKind::Declaration).ok()?;
-                let path = PathBuf::from(format!("<std:{specifier}>"));
+                let path = if specifier == "std" {
+                    PathBuf::from(CORE_STD_DECLARATION_PATH)
+                } else {
+                    PathBuf::from(format!("<std:{specifier}>"))
+                };
                 let exports = build_linked_locals(
                     &file.statements,
                     &path,
@@ -1614,7 +1646,7 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
     }
     let mut project = LinkedProject {
         modules: linked_modules,
-        semantics: Rc::new(RefCell::new(LinkedSemanticTable::default())),
+        ..LinkedProject::default()
     };
     let contexts = files
         .iter()
@@ -5736,24 +5768,33 @@ fn collect_global_extensions(
         if !visited.contains(&module_index) {
             continue;
         }
-        for statement in &module.ast.statements {
-            let StatementKind::DeclareGlobal(declare_global) = &statement.kind else {
-                continue;
-            };
-            for statement in &declare_global.body {
-                let StatementKind::Interface(interface) = &statement.kind else {
-                    continue;
-                };
-                extensions.push(GlobalInterfaceExtension {
-                    module: module.path.clone(),
-                    span: interface.span,
-                    interface: interface.clone(),
-                });
+        extensions.extend(global_interface_declarations(&module.ast).map(|interface| {
+            GlobalInterfaceExtension {
+                module: module.path.clone(),
+                span: interface.span,
+                interface: interface.clone(),
             }
-        }
+        }));
     }
     detect_global_extension_conflicts(&extensions, &mut conflicts, diagnostics);
     (extensions, conflicts)
+}
+
+pub(crate) fn global_interface_declarations(
+    source_file: &SourceFile,
+) -> impl Iterator<Item = &InterfaceDeclaration> {
+    source_file
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::DeclareGlobal(declaration) => Some(&declaration.body),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Interface(interface) => Some(interface),
+            _ => None,
+        })
 }
 
 fn detect_global_extension_conflicts(

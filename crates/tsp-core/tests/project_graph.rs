@@ -178,6 +178,49 @@ function local(runtimePath: String) {
 }
 
 #[test]
+fn resolves_static_template_interpolations_in_dynamic_import_paths() {
+    let graph = build(&[
+        (
+            "src/main.tsp",
+            r#"
+const stem = "de"
+const templatePath = `./${stem}p`
+const fromTemplate = import(`\x2e/${stem}${"p"}`)
+
+let runtimeStem = "runtime"
+const runtimePath = `./${runtimeStem}`
+function load(stem: String) {
+  const runtimeStem = "other"
+  const fromConstant = import(templatePath)
+  const fromRuntime = import(runtimePath)
+}
+
+const cycle = `./${cycle}`
+const fromCycle = import(cycle)
+"#,
+        ),
+        ("src/dep.tsp", "export const value = 1"),
+    ]);
+
+    let main = module(&graph, "src/main.tsp");
+    assert_eq!(
+        dependency_specifiers(&main.dynamic_dependencies),
+        ["./dep", "./dep"],
+        "{:?}",
+        graph.diagnostics()
+    );
+    assert!(main.dynamic_dependencies.iter().all(|dependency| {
+        dependency.target == ModuleDependencyTarget::Project(PathBuf::from("src/dep.tsp"))
+    }));
+    let codes = graph
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| diagnostic.diagnostic.code.as_deref())
+        .collect::<Vec<_>>();
+    assert_eq!(codes, [Some("unsupported-dynamic-import-path"); 2]);
+}
+
+#[test]
 fn exposes_namespace_import_targets() {
     let graph = build(&[
         (

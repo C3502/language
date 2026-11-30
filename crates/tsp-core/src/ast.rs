@@ -159,11 +159,15 @@ pub struct SourceFile {
 
 impl SourceFile {
     pub fn is_declaration_file(&self) -> bool {
-        self.kind == SourceFileKind::Declaration
+        self.kind.is_declaration()
+    }
+
+    pub(crate) fn is_standard_library(&self) -> bool {
+        self.kind == SourceFileKind::StandardLibrary
     }
 
     pub fn is_ambient_span(&self, span: Span) -> bool {
-        self.kind == SourceFileKind::Declaration
+        self.kind.is_declaration()
             || self
                 .ambient_spans
                 .iter()
@@ -176,9 +180,14 @@ pub enum SourceFileKind {
     #[default]
     Source,
     Declaration,
+    StandardLibrary,
 }
 
 impl SourceFileKind {
+    pub(crate) const fn is_declaration(self) -> bool {
+        matches!(self, Self::Declaration | Self::StandardLibrary)
+    }
+
     pub fn detect(path: impl AsRef<std::path::Path>) -> Self {
         let path = path.as_ref();
         if path

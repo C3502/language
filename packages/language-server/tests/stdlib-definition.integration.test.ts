@@ -58,7 +58,11 @@ describe('std definitions over LSP', () => {
     })
     expect(result(output, 3)).toMatchObject({
       uri: fileUri('index.d.tsp'),
-      range: rangeOf(fs.readFileSync(file('index.d.tsp'), 'utf8'), 'Windows'),
+      range: rangeWithin(
+        fs.readFileSync(file('index.d.tsp'), 'utf8'),
+        'Windows = "windows"',
+        'Windows',
+      ),
     })
     expect(result(output, 4)).toMatchObject({
       uri: fileUri('std/collections.d.tsp'),
@@ -83,6 +87,91 @@ describe('std definitions over LSP', () => {
         end: { line: 0, character: 0 },
       },
     })
+  }, 15_000)
+
+  it('uses std class declarations for primitive completion, hover and definition', async () => {
+    const source = [
+      'import { String as Text } from "std";',
+      'import * as Std from "std";',
+      'const text: Text = "abc";',
+      'const amount = 1.25;',
+      'const letter = text.charAt(0);',
+      'const size = text.length;',
+      'const units = text.codeUnits();',
+      'const fromAlias = Text.fromCharCode(65);',
+      'const fromPrelude = String.fromCharCode(66);',
+      'const formatted = amount.toFixed(2);',
+      'const finite = Number.isFinite(amount);',
+      'const epsilon = Std.Number.EPSILON;',
+    ].join('\n')
+    const members = [
+      ['text.charAt', 'charAt(index: Number): String', 2],
+      ['text.length', 'readonly length: Number', 5],
+      ['text.codeUnits', 'codeUnits(): Iterable<Number>', 2],
+      ['Text.fromCharCode', 'static fromCharCode(...codeUnits: Number[]): String', 2],
+      ['String.fromCharCode', 'static fromCharCode(...codeUnits: Number[]): String', 2],
+      ['amount.toFixed', 'toFixed(fractionDigits?: Number): String', 2],
+      ['Number.isFinite', 'static isFinite(value: unknown): Boolean', 2],
+      ['Std.Number.EPSILON', 'static readonly EPSILON: Number', 5],
+    ] as const
+    const memberRequests = members.flatMap(([expression], index) => {
+      const memberStart = source.indexOf(expression) + expression.lastIndexOf('.') + 1
+      const textDocument = { uri: URI }
+      const position = positionAtOffset(source, memberStart + 1)
+      const id = 2 + index * 3
+      return [
+        request(id, 'textDocument/completion', {
+          textDocument,
+          position: positionAtOffset(source, memberStart),
+        }),
+        request(id + 1, 'textDocument/hover', { textDocument, position }),
+        request(id + 2, 'textDocument/definition', { textDocument, position }),
+      ]
+    })
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, source]]),
+      ...memberRequests,
+      request(99, 'textDocument/typeDefinition', {
+        textDocument: { uri: URI },
+        position: positionOf(source, 'amount ='),
+      }),
+      request(100, 'shutdown'),
+      notification('exit', {}),
+    ], STDLIB_ROOT)
+
+    const stdSource = fs.readFileSync(file('index.d.tsp'), 'utf8')
+    for (const [index, [expression, signature, kind]] of members.entries()) {
+      const id = 2 + index * 3
+      const name = expression.slice(expression.lastIndexOf('.') + 1)
+      expect(result(output, id), expression).toMatchObject({
+        items: expect.arrayContaining([{ label: name, kind, detail: signature }]),
+      })
+      expect(result(output, id + 1), expression).toMatchObject({
+        contents: { value: expect.stringContaining(`\`\`\`tsp\n${signature}\n\`\`\``) },
+      })
+      expect(result(output, id + 2), expression).toEqual({
+        uri: fileUri('index.d.tsp'),
+        range: rangeWithin(stdSource, signature, name),
+      })
+    }
+    expect(result(output, 99)).toEqual({
+      uri: fileUri('index.d.tsp'),
+      range: rangeWithin(stdSource, 'export declare class Number', 'Number'),
+    })
+
+    for (const [index, forbidden] of [
+      [0, ['fromCharCode', 'constructor']],
+      [3, ['charAt', 'constructor']],
+      [5, ['isFinite', 'EPSILON', 'constructor']],
+      [6, ['toFixed', 'constructor']],
+    ] as const) {
+      const completion = result(output, 2 + index * 3) as { items: Array<{ label: string }> }
+      for (const label of forbidden) {
+        expect(completion.items.map(item => item.label)).not.toContain(label)
+      }
+    }
   }, 15_000)
 })
 

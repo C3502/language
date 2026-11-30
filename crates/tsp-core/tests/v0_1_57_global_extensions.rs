@@ -30,6 +30,8 @@ declare global {
 
 const value: Number = 4
 const even: Boolean = value.isEven()
+const literal: Boolean = (4).isEven()
+const formatted: String = value.toFixed()
 "#,
     )]);
 
@@ -81,6 +83,35 @@ declare global {
     assert!(
         has_code(&diagnostics, "initializer-type-mismatch"),
         "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn standalone_check_installs_default_methods_on_primitive_classes() {
+    let result = tsp::check(
+        r#"
+const even: Boolean = (4).isEven()
+const wrong: Number = (4).isEven()
+
+declare global {
+  interface Number {
+    isEven(): Boolean {
+      return this % 2 == 0
+    }
+  }
+}
+"#,
+    );
+
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .map(|entry| entry.code())
+            .collect::<Vec<_>>(),
+        ["initializer-type-mismatch"],
+        "{:#?}",
+        result.diagnostics
     );
 }
 

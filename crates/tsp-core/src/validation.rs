@@ -3,8 +3,13 @@ use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::resolve::type_key;
 use crate::span::Span;
-use crate::static_module_path::StaticModulePathResolver;
+use crate::static_module_path::{DynamicImportPaths, StaticModulePathResolver};
 use std::collections::{HashMap, HashSet};
+
+pub(crate) struct SourceValidation {
+    pub(crate) diagnostics: Vec<Diagnostic>,
+    pub(crate) dynamic_import_paths: DynamicImportPaths,
+}
 
 pub(crate) fn validate(source_file: &SourceFile) -> Vec<Diagnostic> {
     let annotation_validation = crate::annotations::validate(source_file);
@@ -13,20 +18,21 @@ pub(crate) fn validate(source_file: &SourceFile) -> Vec<Diagnostic> {
         &annotation_validation.semantics,
         annotation_validation.diagnostics,
     )
+    .diagnostics
 }
 
 pub(crate) fn validate_with_semantics(
     source_file: &SourceFile,
     semantics: &AnnotationSemantics,
 ) -> Vec<Diagnostic> {
-    validate_with_semantics_and_compile_time(source_file, semantics, None)
+    validate_with_semantics_and_compile_time(source_file, semantics, None).diagnostics
 }
 
 pub(crate) fn validate_with_semantics_and_compile_time(
     source_file: &SourceFile,
     semantics: &AnnotationSemantics,
     compile_time: Option<crate::compile_time::Context<'_>>,
-) -> Vec<Diagnostic> {
+) -> SourceValidation {
     let annotation_validation = crate::annotations::validate_with_semantics_and_compile_time(
         source_file,
         semantics,
@@ -43,7 +49,7 @@ fn validate_with_annotation_validation(
     source_file: &SourceFile,
     semantics: &AnnotationSemantics,
     annotation_diagnostics: Vec<Diagnostic>,
-) -> Vec<Diagnostic> {
+) -> SourceValidation {
     let mut match_enums = HashMap::new();
     collect_match_enums(&source_file.statements, "", &mut match_enums);
     let mut validator = Validator {
@@ -73,7 +79,10 @@ fn validate_with_annotation_validation(
     let mut diagnostics = validator.diagnostics;
     diagnostics.extend(annotation_diagnostics);
     diagnostics.extend(declare_global_diagnostics);
-    diagnostics
+    SourceValidation {
+        diagnostics,
+        dynamic_import_paths: validator.dynamic_import_paths,
+    }
 }
 
 pub(crate) fn validate_statement_fragment(statement: &Statement) -> Vec<Diagnostic> {
@@ -3053,6 +3062,7 @@ struct Validator {
     match_subject_scopes: Vec<HashMap<String, Option<MatchSubjectDomain>>>,
     match_enums: HashMap<String, MatchEnumDomain>,
     static_paths: StaticModulePathResolver,
+    dynamic_import_paths: DynamicImportPaths,
 }
 
 impl Validator {
@@ -4712,7 +4722,9 @@ impl Validator {
                 );
             }
             ExpressionKind::Import(import) => {
-                if self.static_paths.resolve(&import.argument).is_none() {
+                if let Some(path) = self.static_paths.resolve(&import.argument) {
+                    self.dynamic_import_paths.record(import, path);
+                } else {
                     self.error(
                         import.argument.span,
                         "dynamic import requires a compile-time determinable module path",

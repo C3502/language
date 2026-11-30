@@ -87,6 +87,7 @@ import {
   stdExportSemanticTokenType,
   stdModule,
   stdModuleHoverMarkdown,
+  usesStdMemberDeclarations,
 } from './stdlib'
 import {
   createStdDefinitionResolver,
@@ -417,7 +418,7 @@ export function startServer(): void {
       return {
         contents: {
           kind: MarkupKind.Markdown,
-          value: `${crossDeclaration.declaration.kind} \`${crossDeclaration.declaration.name}\`\n\n\`\`\`tsp\n${crossDeclaration.declaration.detail}\n\`\`\``,
+          value: `${crossDeclaration.declaration.kind} \`${crossDeclaration.declaration.name}\`\n\n\`\`\`tsp\n${crossDeclaration.detail}\n\`\`\``,
         },
         range: spanRange(
           document,
@@ -2419,7 +2420,8 @@ function createCrossFileSymbols(
         word,
         logical: typeMemberTarget,
         localAlias: false,
-        renamable: !isReservedWord(word.text),
+        renamable: !isReservedWord(word.text)
+          && !isStdPrimitiveMember(typeMemberTarget.uri, typeMemberTarget.declaration),
         role: 'source',
       }
     }
@@ -3334,7 +3336,7 @@ function createCrossFileSymbols(
     snapshot: OpenDocument,
     word: Word,
     offset: number,
-  ): GlobalTarget | undefined {
+  ): DeclarationTarget | undefined {
     if (!word.member || !word.receiver) {
       return undefined
     }
@@ -3366,6 +3368,12 @@ function createCrossFileSymbols(
       )
     }
     return undefined
+  }
+
+  function isStdPrimitiveMember(uri: string, declaration: Declaration): boolean {
+    return declaration.member
+      && usesStdMemberDeclarations(declaration.container ?? '')
+      && uri === stdDefinitions.resolveModuleUri('std')
   }
 
   function resolveReceiverTarget(
@@ -3949,6 +3957,9 @@ function createCrossFileSymbols(
       seen.delete(key)
       return []
     }
+    const usesStdDeclarations = declaration.kind === 'class'
+      && usesStdMemberDeclarations(declaration.name)
+      && target.uri === stdDefinitions.resolveModuleUri('std')
     const result: WorkspaceMember[] = []
     for (const [index, candidate] of snapshot.analysis.declarations.entries()) {
       if (
@@ -3956,7 +3967,20 @@ function createCrossFileSymbols(
         || candidate.container !== declaration.name
         || candidate.kind === 'constructor'
         || ['constructor', 'new', 'call'].includes(candidate.name)
+        || (usesStdDeclarations && (
+          !candidate.containerSpan
+          || !sameSpan(candidate.containerSpan, declaration.fullSpan)
+        ))
       ) {
+        continue
+      }
+      const modifiers = usesStdDeclarations
+        ? codeActionTokens(snapshot.document.getText().slice(
+            candidate.fullSpan.start,
+            candidate.span.start,
+          ))
+        : undefined
+      if (modifiers?.some(token => token.text === 'private' || token.text === 'protected')) {
         continue
       }
       const typeName = candidate.typeName
@@ -3971,12 +3995,15 @@ function createCrossFileSymbols(
         name: candidate.name,
         kind: candidate.kind,
         completionKind: candidate.completionKind,
-        detail: candidate.detail,
+        detail: usesStdDeclarations
+          ? memberDeclarationSignature(snapshot.document, candidate)
+          : candidate.detail,
         typeName,
         span: candidate.span,
-        isStatic:
-          declaration.kind === 'enum'
-          || candidate.detail.trimStart().startsWith('static '),
+        isStatic: modifiers
+          ? modifiers.some(token => token.text === 'static')
+          : declaration.kind === 'enum'
+            || candidate.detail.trimStart().startsWith('static '),
       })
     }
     for (const base of baseTypesForDeclaration(snapshot, declaration)) {
@@ -4023,7 +4050,7 @@ function createCrossFileSymbols(
       snapshot,
       reference.name,
       offset,
-    )
+    ) ?? stdPrimitiveTypeDeclaration(reference.name)
     if (!resolution) {
       return []
     }
@@ -4285,6 +4312,19 @@ function createCrossFileSymbols(
     return undefined
   }
 
+  function stdPrimitiveTypeDeclaration(
+    name: string,
+  ): { snapshot: OpenDocument, index: number } | undefined {
+    if (!usesStdMemberDeclarations(name)) {
+      return undefined
+    }
+    const uri = stdDefinitions.resolveModuleUri('std')
+    const resolved = uri ? lookupExport(uri, name, new Set()).target : undefined
+    return resolved?.kind === 'declaration' && resolved.declaration.kind === 'class'
+      ? { snapshot: resolved.snapshot, index: resolved.declarationIndex }
+      : undefined
+  }
+
   function resolveNamespaceRelativeDeclaration(
     snapshot: OpenDocument,
     segments: string[],
@@ -4530,7 +4570,7 @@ function createCrossFileSymbols(
   function declarationAt(
     snapshot: OpenDocument,
     offset: number,
-  ): { document: TextDocument, declaration: Declaration } | undefined {
+  ): { document: TextDocument, declaration: Declaration, detail: string } | undefined {
     const word = wordAt(snapshot.analysis, offset)
     const occurrence = word
       ? occurrenceForWord(snapshot, word)
@@ -4542,9 +4582,13 @@ function createCrossFileSymbols(
       return undefined
     }
     const document = documentForUri(declaration.uri)
-    return document
-      ? { document: document.document, declaration: declaration.declaration }
-      : undefined
+    if (!document) {
+      return undefined
+    }
+    const detail = isStdPrimitiveMember(declaration.uri, declaration.declaration)
+      ? memberDeclarationSignature(document.document, declaration.declaration)
+      : declaration.declaration.detail
+    return { document: document.document, declaration: declaration.declaration, detail }
   }
 
   function definitionAt(
@@ -5245,6 +5289,13 @@ function compareHierarchyTargets(left: DeclarationTarget, right: DeclarationTarg
 
 function sameSpan(left: SourceSpan, right: SourceSpan): boolean {
   return left.start === right.start && left.end === right.end
+}
+
+function memberDeclarationSignature(document: TextDocument, declaration: Declaration): string {
+  return document.getText()
+    .slice(declaration.fullSpan.start, declaration.fullSpan.end)
+    .trim()
+    .replace(/\s*;$/u, '')
 }
 
 function spanContains(span: SourceSpan, offset: number): boolean {

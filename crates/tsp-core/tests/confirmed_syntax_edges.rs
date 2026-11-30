@@ -167,6 +167,8 @@ const parenthesized = import(("./models"))
 const path = "./models"
 const constant = import(path)
 const concatenated = import("./" + "models")
+const name = "models"
+const interpolated = import(`./${name}`)
 "#,
     );
 

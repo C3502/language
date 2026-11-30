@@ -384,6 +384,36 @@ async function inspect(flag: Boolean): Promise<void, never> {
 }
 
 #[test]
+fn typed_catches_filter_members_of_an_awaited_rejection_union() {
+    assert_ok(&source(
+        r#"
+import type { Union } from "std"
+
+declare function requestEither(): Promise<Number, Union<NetworkError, ProtocolError>>
+
+async function partiallyRecover(): Promise<Number, ProtocolError> {
+  try {
+    return await requestEither()
+  } catch (error: NetworkError) {
+    return 0
+  }
+}
+
+async function fullyRecover(): Promise<Number, never> {
+  try {
+    return await requestEither()
+  } catch (error: NetworkError) {
+    return 0
+  } catch (error) {
+    const protocol: ProtocolError = error
+    return 1
+  }
+}
+"#,
+    ));
+}
+
+#[test]
 fn accepts_disposable_intersections_and_transparent_resources() {
     assert_ok(&source(
         r#"

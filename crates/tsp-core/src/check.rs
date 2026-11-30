@@ -193,6 +193,7 @@ pub fn check_project_sources_with_target(
         crate::compile_time::Context::new(&raw_compile_time_modules, raw_linked.clone());
 
     let mut prepared = Vec::new();
+    let mut dynamic_import_paths = HashMap::new();
     for (path, source, source_file) in parsed {
         let import_environment = raw_linked.import_environment(&path, &source_file);
         let semantics = crate::annotations::AnnotationSemantics::from_source(
@@ -219,7 +220,8 @@ pub fn check_project_sources_with_target(
             &filtered.source_file,
             &filtered_semantics,
             raw_compile_time.clone_context().with_current_module(&path),
-        );
+        )
+        .diagnostics;
         if !validation.is_empty() {
             diagnostics.extend(
                 validation
@@ -255,7 +257,10 @@ pub fn check_project_sources_with_target(
             &expansion.source_file,
             Some(&import_environment),
         );
-        let validation = validate_project_with_namespace_merges(
+        let crate::validation::SourceValidation {
+            diagnostics: validation,
+            dynamic_import_paths: validated_paths,
+        } = validate_project_with_namespace_merges(
             &expansion.source_file,
             &expanded_semantics,
             raw_compile_time.clone_context().with_current_module(&path),
@@ -279,6 +284,7 @@ pub fn check_project_sources_with_target(
             target: filtered.target,
             removed_spans: filtered.removed_spans,
         };
+        dynamic_import_paths.insert(path.clone(), validated_paths);
         prepared.push((path, filtered));
     }
 
@@ -287,7 +293,8 @@ pub fn check_project_sources_with_target(
             .iter()
             .map(|(path, filtered)| (path.clone(), filtered.source_file.clone()))
             .collect::<Vec<_>>(),
-    );
+    )
+    .with_dynamic_import_paths(dynamic_import_paths);
     prepared.sort_by_key(|(path, _)| resolution_order.get(path).copied().unwrap_or(usize::MAX));
     linked.populate_module_initialization_errors(
         &prepared,
@@ -830,16 +837,17 @@ fn validate_project_with_namespace_merges(
     source_file: &ast::SourceFile,
     semantics: &crate::annotations::AnnotationSemantics,
     compile_time: crate::compile_time::Context<'_>,
-) -> Vec<Diagnostic> {
+) -> crate::validation::SourceValidation {
     let legal_merges = legal_namespace_merge_exports(source_file);
-    crate::validation::validate_with_semantics_and_compile_time(
+    let mut validation = crate::validation::validate_with_semantics_and_compile_time(
         source_file,
         semantics,
         Some(compile_time),
-    )
-    .into_iter()
-    .filter(|diagnostic| !is_legal_namespace_duplicate(diagnostic, &legal_merges))
-    .collect()
+    );
+    validation
+        .diagnostics
+        .retain(|diagnostic| !is_legal_namespace_duplicate(diagnostic, &legal_merges));
+    validation
 }
 
 fn legal_namespace_merge_exports(

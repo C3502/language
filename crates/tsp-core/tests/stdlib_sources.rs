@@ -141,26 +141,53 @@ fn source_lookup_uses_reserved_specifiers() {
 }
 
 #[test]
+fn same_named_declaration_file_cannot_define_the_builtin_transparent_macro() {
+    let source = r#"
+import type { InterfaceDeclaration } from "std/ast"
+
+@Transparent
+export interface Subject {
+  value: Number
+}
+
+export macro Transparent(declaration: InterfaceDeclaration): InterfaceDeclaration
+"#;
+    let diagnostics =
+        tsp::check_project_sources(&[ProjectSource::new(declaration_path("std"), source)]);
+    assert!(
+        diagnostics
+            .iter()
+            .any(|entry| entry.diagnostic.code.as_deref() == Some("macro-return-type")),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
 fn sources_express_confirmed_cross_module_and_protocol_contracts() {
     let index = source("std").expect("std source");
     assert!(index.contains("import type { Awaitable } from \"std/async\""));
     assert!(index.contains("import type { Iterable, Iterator } from \"std/collections\""));
-    for name in ["Number", "Boolean"] {
+    assert!(!index.contains("from \"std\""));
+    assert!(index.contains("@Transparent\nexport interface Intersection"));
+    for name in ["Number", "Boolean", "BigInt", "Symbol"] {
         assert!(
-            index.contains(&format!("export interface {name} {{")),
-            "{name} must expose its conversion entry on the declaration"
-        );
-        assert!(
-            index.contains(&format!("(value?: unknown): {name}")),
-            "{name} must declare its conversion call signature"
+            index.contains(&format!("export declare class {name} {{")),
+            "{name} must be declared as a class"
         );
     }
-    assert!(index.contains("interface StringMembers {"));
-    assert!(index.contains("interface String extends StringMembers {}"));
-    assert!(index.contains("interface StringConversion {"));
-    assert!(index.contains("(value?: unknown): String"));
-    assert!(index.contains("declare const String: Intersection<StringConversion, StringStatics>"));
-    assert!(index.contains("export { String }"));
+    assert!(index.contains("export declare class String {"));
+    assert!(index.contains("static fromCharCode("));
+    for legacy in [
+        "interface StringMembers",
+        "interface StringConversion",
+        "interface StringStatics",
+        "declare const String:",
+    ] {
+        assert!(
+            !index.contains(legacy),
+            "standard string type must not use `{legacy}`"
+        );
+    }
 
     let collections = source("std/collections").expect("std/collections source");
     assert!(collections
