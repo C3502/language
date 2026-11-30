@@ -304,3 +304,72 @@ annotation Expected { constructor(x: true) {} }
 class C {}"#;
     assert_eq!(ct_diagnostics(source), []);
 }
+
+#[test]
+fn local_array_cycles_keep_identity_across_helper_calls() {
+    let helpers = r#"
+function link(first: unknown[], other: unknown[]): unknown[] {
+  first[0] = other
+  other[0] = first
+  return first
+}
+function check(unlink: Boolean): Boolean {
+  const first: unknown[] = [0]
+  const other: unknown[] = [0]
+  const alias = link(first, other)
+  const same = alias === first && alias[0] === other && other[0] === first && first !== other
+  if (unlink) { other[0] = 7; return same && other[0] === 7 }
+  return same
+}"#;
+    let expression = "check(true) && check(false)";
+    let source = macro_source(
+        helpers,
+        &format!(r#"if ({expression}) {{ return createClassDeclaration("Verified", []) }}"#),
+    );
+    for _ in 0..3 {
+        assert_macro_value(&source);
+    }
+    let helpers = helpers.replace(
+        "function ",
+        "@Evaluation(EvaluationTarget.CompileTime)\nfunction ",
+    );
+    assert_eq!(
+        ct_diagnostics(&ct_source(&helpers, &format!("return {expression}"))),
+        []
+    );
+}
+
+#[test]
+fn annotation_materialization_rejects_only_cycles_in_the_final_value() {
+    let source = r#"
+import { Evaluation, EvaluationTarget } from "std"
+@Evaluation(EvaluationTarget.CompileTime)
+function build(cut: Boolean): Number[] {
+  const result: Number[] = [7]
+  const alias: unknown[] = result
+  alias[0] = result
+  if (cut) { alias[0] = 7 }
+  return result
+}
+annotation Flag { constructor(x: true) {} }
+annotation Values { constructor(xs: Number[]) {} }
+annotation Matrix { constructor(xs: Number[][]) {} }
+@Flag(build(false).length === 1)
+@Values(build(true))
+class Good {}
+const shared = [7]
+@Matrix([shared, shared])
+class Shared {}
+"#;
+    assert_eq!(ct_diagnostics(source), []);
+    let invalid = format!("{source}\n@Values(build(false))\nclass Bad {{}}");
+    let diagnostics = ct_diagnostics(&invalid);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_error_at(
+        &invalid,
+        &diagnostics,
+        "compile-time-evaluation",
+        "build(false)",
+        "cyclic array cannot be materialized as an annotation constant",
+    );
+}

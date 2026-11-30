@@ -2,7 +2,7 @@ use crate::annotations::{
     collect_binding_names, declared_value_bindings, ConstantConversion, ConstantValue, Utf16String,
 };
 use crate::ast::*;
-use crate::evaluation::{iteration_values, EvalArray};
+use crate::evaluation::{iteration_values, ArrayWrites, EvalArray};
 use crate::project::{
     normalize_project_path, LinkedExport, LinkedImportEnvironment, LinkedProject, LinkedValue,
 };
@@ -65,9 +65,9 @@ struct Budget {
 
 #[derive(Debug, Clone)]
 struct ModuleState<'a> {
-    cast_types: crate::macros::MacroTypeBindings,
+    cast_types: crate::evaluation::CastBindings,
     path: PathBuf,
-    statements: &'a [Statement],
+    source_file: &'a SourceFile,
     imports: LinkedImportEnvironment,
     semantics: crate::annotations::AnnotationSemantics,
     value_bindings: HashSet<String>,
@@ -102,6 +102,7 @@ impl ModuleState<'_> {
 
 #[derive(Debug)]
 pub(crate) struct Context<'a> {
+    array_writes: std::rc::Rc<std::cell::RefCell<ArrayWrites<ConstantValue>>>,
     modules: std::rc::Rc<HashMap<PathBuf, ModuleState<'a>>>,
     linked: LinkedProject,
     current_path: PathBuf,
@@ -110,6 +111,7 @@ pub(crate) struct Context<'a> {
 impl Clone for Context<'_> {
     fn clone(&self) -> Self {
         Self {
+            array_writes: self.array_writes.clone(),
             modules: self.modules.clone(),
             linked: self.linked.clone(),
             current_path: self.current_path.clone(),
@@ -117,7 +119,45 @@ impl Clone for Context<'_> {
     }
 }
 
+/// Keeps the target-selected syntax alive for the duration of standalone validation/expansion.
+pub(crate) fn with_program<R>(
+    files: &[(PathBuf, SourceFile)],
+    entry: &Path,
+    target: crate::CompilationTarget,
+    run: impl FnOnce(Context<'_>, &LinkedImportEnvironment) -> Result<R, Vec<crate::Diagnostic>>,
+) -> Result<R, Vec<crate::Diagnostic>> {
+    let linked = crate::project::build_linked_project_from_asts(files);
+    let target = crate::CompilationTarget {
+        evaluation: crate::EvaluationPhase::CompileTime,
+        ..target
+    };
+    let mut selected = Vec::new();
+    let mut unavailable = HashMap::new();
+    let mut entry_imports = None;
+    for (path, file) in files {
+        let imports = linked.import_environment(path, file);
+        let semantics = crate::annotations::AnnotationSemantics::from_source(file, Some(&imports));
+        let filtered = crate::target::filter_source_file_with_semantics(file, target, &semantics);
+        if !filtered.diagnostics.is_empty() {
+            return Err(filtered.diagnostics);
+        }
+        selected.push((path.clone(), filtered.source_file));
+        unavailable.insert(path.clone(), filtered.unavailable_functions);
+        if path == entry {
+            entry_imports = Some(imports);
+        }
+    }
+    let imports = entry_imports.expect("entry is included in the evaluation program");
+    let linked = crate::project::build_linked_project_from_asts(&selected);
+    let context = Context::new(&selected, linked, unavailable).with_current_module(entry);
+    run(context, &imports)
+}
+
 impl<'a> Context<'a> {
+    pub(crate) fn cast_types(&self) -> Option<&crate::evaluation::CastBindings> {
+        Some(&self.modules.get(&self.current_path)?.cast_types)
+    }
+
     pub(crate) fn clone_context(&self) -> Self {
         self.clone()
     }
@@ -127,9 +167,33 @@ impl<'a> Context<'a> {
         linked: LinkedProject,
         mut unavailable_functions: HashMap<PathBuf, HashSet<String>>,
     ) -> Self {
+        let indices: HashMap<_, _> = modules
+            .iter()
+            .enumerate()
+            .map(|(i, (p, _))| (normalize_project_path(p), i))
+            .collect();
+        let edges = modules
+            .iter()
+            .map(|(path, file)| {
+                crate::macros::static_type_module_edges(file)
+                    .into_iter()
+                    .filter_map(|source| {
+                        let target = linked.resolve_module(path, &source)?;
+                        Some((source, *indices.get(&target.path)?))
+                    })
+                    .collect::<HashMap<_, _>>()
+            })
+            .collect::<Vec<_>>();
+        let graph = modules
+            .iter()
+            .zip(&edges)
+            .map(|((path, file), edges)| (path.as_path(), file, edges))
+            .collect::<Vec<_>>();
+        let cast_types = crate::evaluation::CastBindings::for_modules(&graph);
         let module_states = modules
             .iter()
-            .map(|(path, source_file)| {
+            .zip(cast_types)
+            .map(|((path, source_file), cast_types)| {
                 let path = normalize_project_path(path);
                 let imports = linked.import_environment(&path, source_file);
                 let semantics = crate::annotations::AnnotationSemantics::from_source(
@@ -137,12 +201,10 @@ impl<'a> Context<'a> {
                     Some(&imports),
                 );
                 let mut state = ModuleState {
-                    cast_types: crate::macros::MacroTypeBindings::from_statements(
-                        &source_file.statements,
-                    ),
+                    cast_types,
                     unavailable_functions: unavailable_functions.remove(&path).unwrap_or_default(),
                     path,
-                    statements: &source_file.statements,
+                    source_file,
                     imports,
                     semantics,
                     value_bindings: declared_value_bindings(&source_file.statements),
@@ -157,9 +219,41 @@ impl<'a> Context<'a> {
             })
             .collect();
         Self {
+            array_writes: std::rc::Rc::new(std::cell::RefCell::new(ArrayWrites::new(
+                ConstantValue::as_array,
+                || ConstantValue::Undefined,
+            ))),
             modules: std::rc::Rc::new(module_states),
             linked,
             current_path: PathBuf::new(),
+        }
+    }
+
+    /// Check annotation defaults and dynamic import operands against their compile-time declarations.
+    pub(crate) fn resolve_constant_operands(
+        &self,
+        target: crate::CompilationTarget,
+        extensions: &[crate::project::GlobalInterfaceExtension],
+        import_operands: &[Span],
+    ) -> Vec<crate::Diagnostic> {
+        let module = &self.modules[&self.current_path];
+        crate::resolve::constant_operand_diagnostics(
+            module.source_file,
+            &module.imports,
+            &module.unavailable_functions,
+            crate::CompilationTarget {
+                evaluation: crate::EvaluationPhase::CompileTime,
+                ..target
+            },
+            extensions,
+            import_operands,
+        )
+    }
+
+    pub(crate) fn declaration_scope(&self) -> crate::annotations::nominal::DeclarationScope<'_> {
+        crate::annotations::nominal::DeclarationScope {
+            project: &self.linked,
+            path: &self.current_path,
         }
     }
 
@@ -215,7 +309,7 @@ impl<'a> Context<'a> {
         }
         Some(
             crate::annotations::evaluate_module_initializer(
-                owner.statements,
+                &owner.source_file.statements,
                 &owner.semantics,
                 self.clone_context().with_current_module(&owner.path),
                 name,
@@ -269,7 +363,7 @@ impl<'a> Context<'a> {
             .map_or(self.current_path.as_path(), |(path, _)| Path::new(path));
         let owner = self.modules.get(path)?;
         Some(crate::annotations::evaluate_module_initializer(
-            owner.statements,
+            &owner.source_file.statements,
             &owner.semantics,
             self.clone_context().with_current_module(&owner.path),
             identity,
@@ -790,7 +884,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         if let Some(cache_key) = &cache_key {
             if let Some((_, value)) = self.cache.iter().find(|(cached, _)| cached == cache_key) {
                 let value = value.clone();
-                self.charge_result(&value)?;
+                self.charge_result(&value, span)?;
                 return Ok(value);
             }
             if self
@@ -837,7 +931,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 ));
             }
         };
-        self.charge_result(&value)?;
+        self.charge_result(&value, span)?;
         if let Some(cache_key) = cache_key {
             if !matches!(
                 value,
@@ -932,10 +1026,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         Ok(())
     }
 
-    fn charge_result(&mut self, value: &ConstantValue) -> Result<(), EvalError> {
+    fn charge_result(&mut self, value: &ConstantValue, span: Span) -> Result<(), EvalError> {
         if value_size(value) > RESULT_SIZE_BUDGET {
             return Err(EvalError::new(
-                value_span(value),
+                span,
                 "compile-time evaluation result-size budget exceeded",
             ));
         }
@@ -1645,8 +1739,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     format!("unknown compile-time binding `{}`", id.name),
                 ))
             }
-            Place::Element(array, index) => array
-                .set(index, value, ConstantValue::as_array)
+            Place::Element(array, index) => self
+                .context
+                .array_writes
+                .borrow_mut()
+                .set(&array, index, value)
                 .map_err(|msg| EvalError::new(span, msg)),
         }
     }
@@ -1952,6 +2049,27 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 else {
                     return Ok(false);
                 };
+                let scope = crate::annotations::nominal::DeclarationScope {
+                    project: &self.context.linked,
+                    path: &self.module.path,
+                };
+                if let Some(crate::project::LinkedType::Enum {
+                    declaration,
+                    canonical,
+                }) = scope.lookup(&name.segments, name.span, true)
+                {
+                    return Ok(payload.is_none()
+                        && *actual_name
+                            == crate::annotations::nominal::enum_identity(
+                                &canonical,
+                                &declaration,
+                            )
+                        && crate::pattern_values::same_enum_member(
+                            &declaration,
+                            actual_member,
+                            &member.name,
+                        ));
+                }
                 let expected_name = name
                     .segments
                     .iter()
@@ -1994,6 +2112,27 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         optional: bool,
         span: Span,
     ) -> Result<ChainValue, EvalError> {
+        if let Some(path) = crate::annotations::nominal::member_path(object) {
+            if path[0].quote_origin.is_some() || !self.has_frame_binding(&path[0].name) {
+                let scope = crate::annotations::nominal::DeclarationScope {
+                    project: &self.context.linked,
+                    path: &self.module.path,
+                };
+                if let Some(crate::project::LinkedType::Enum {
+                    declaration,
+                    canonical,
+                }) = scope.lookup(&path, object.span, true)
+                {
+                    return crate::annotations::nominal::enum_constant(
+                        &declaration,
+                        &canonical,
+                        property,
+                    )
+                    .map(Some)
+                    .map_err(annotated_eval_error);
+                }
+            }
+        }
         let binding = match &strip_parenthesized(object).kind {
             ExpressionKind::Identifier(identifier)
                 if identifier.quote_origin.is_some()
@@ -2192,25 +2331,50 @@ fn type_node_name(node: &TypeNode) -> String {
     }
 }
 
-fn capped_size(values: &[ConstantValue]) -> usize {
+fn value_size(value: &ConstantValue) -> usize {
+    fn shallow_size(value: &ConstantValue) -> usize {
+        match value {
+            ConstantValue::String(text) => 1 + text.len(),
+            ConstantValue::UnpairedString(text) => 1 + std::mem::size_of_val(text.units()),
+            _ => 1,
+        }
+    }
+
+    let (first, owner) = match value {
+        ConstantValue::Array(array) => (array.snapshot(), Some(array.id())),
+        ConstantValue::Annotation { arguments, .. } => (arguments.as_slice().into(), None),
+        value => return shallow_size(value),
+    };
     let mut size = 1;
-    for value in values {
-        size += value_size(value);
+    let mut active = HashSet::new();
+    active.extend(owner);
+    let mut stack = vec![(first, 0, owner)];
+    while let Some((values, index, owner)) = stack.last_mut() {
+        let Some(value) = values.get(*index) else {
+            if let Some(owner) = owner {
+                active.remove(owner);
+            }
+            stack.pop();
+            continue;
+        };
+        *index += 1;
+        size += shallow_size(value);
+        match value {
+            ConstantValue::Array(array) if active.insert(array.id()) => {
+                let children = (array.snapshot(), 0, Some(array.id()));
+                stack.push(children);
+            }
+            ConstantValue::Annotation { arguments, .. } => {
+                let children = (arguments.as_slice().into(), 0, None);
+                stack.push(children);
+            }
+            _ => {}
+        }
         if size > VALUE_BUDGET {
             break;
         }
     }
     size
-}
-
-fn value_size(value: &ConstantValue) -> usize {
-    match value {
-        ConstantValue::String(value) => value.len() + 1,
-        ConstantValue::UnpairedString(value) => std::mem::size_of_val(value.units()) + 1,
-        ConstantValue::Array(values) => capped_size(&values.snapshot()),
-        ConstantValue::Annotation { arguments, .. } => capped_size(arguments),
-        _ => 1,
-    }
 }
 
 fn scalar_key(value: &ConstantValue) -> Option<ScalarKey> {
@@ -2253,16 +2417,5 @@ fn arm_pattern_span(pattern: &PatternKind) -> Span {
         PatternKind::Enum { name, .. } => name.span,
         PatternKind::Rest(pattern) => arm_pattern_span(&pattern.kind),
         PatternKind::Wildcard | PatternKind::Hole => Span::empty(0),
-    }
-}
-
-fn value_span(value: &ConstantValue) -> Span {
-    match value {
-        ConstantValue::Array(values) => values
-            .snapshot()
-            .first()
-            .map(value_span)
-            .unwrap_or(Span::empty(0)),
-        _ => Span::empty(0),
     }
 }

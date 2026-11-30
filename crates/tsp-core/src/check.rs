@@ -1,3 +1,7 @@
+pub use crate::annotations::{
+    metadata::{AnnotationSite, EffectiveAnnotation},
+    AnnotationRetention, AnnotationTarget,
+};
 use crate::ast;
 use crate::diagnostic::Diagnostic;
 use crate::project::{
@@ -69,6 +73,7 @@ pub struct ProjectCheckDiagnostic {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectAnalysis {
+    pub effective_annotations: Vec<EffectiveAnnotation>,
     pub diagnostics: Vec<ProjectCheckDiagnostic>,
     pub runtime_descriptor_requirements: Vec<resolve::RuntimeDescriptorRequirement>,
 }
@@ -249,41 +254,57 @@ pub fn analyze_project_sources_with_target(
         }
         filtered_modules.push((path, source, filtered, import_environment));
     }
+    let compile_time_linked = build_linked_project_from_asts(&compile_time_asts);
     let compile_time = crate::compile_time::Context::new(
         &compile_time_asts,
-        build_linked_project_from_asts(&compile_time_asts),
+        compile_time_linked,
         unavailable_functions,
     );
 
+    let mut metadata = crate::annotations::metadata::ModuleAnnotations::default();
     let mut prepared = Vec::new();
-    let mut dynamic_import_paths = HashMap::new();
+    let mut module_expression_strings = HashMap::new();
     for (path, source, filtered, import_environment) in filtered_modules {
         let filtered_semantics = crate::annotations::AnnotationSemantics::from_source(
             &filtered.source_file,
             Some(&import_environment),
         );
+        let module_context = compile_time.clone_context().with_current_module(&path);
         let validation = validate_project_with_namespace_merges(
             &filtered.source_file,
             &filtered_semantics,
-            compile_time.clone_context().with_current_module(&path),
-        )
-        .diagnostics;
-        if !validation.is_empty() {
+            module_context.clone_context(),
+        );
+        if !validation.diagnostics.is_empty() {
+            diagnostics.extend(validation.diagnostics.into_iter().map(|diagnostic| {
+                ProjectCheckDiagnostic {
+                    path: path.clone(),
+                    phase: CheckPhase::Validate,
+                    diagnostic,
+                }
+            }));
+            continue;
+        }
+        if target != compile_time_target {
             diagnostics.extend(
-                validation
+                module_context
+                    .resolve_constant_operands(
+                        target,
+                        &global_extensions,
+                        &validation.module_expression_strings.computed_imports,
+                    )
                     .into_iter()
                     .map(|diagnostic| ProjectCheckDiagnostic {
                         path: path.clone(),
-                        phase: CheckPhase::Validate,
+                        phase: CheckPhase::Resolve,
                         diagnostic,
                     }),
             );
-            continue;
         }
         let macro_modules =
             crate::macro_imports::macro_modules_for_project_root(&rewritten_sources, &path);
         let macro_path = (!macro_modules.is_empty()).then_some(path.as_path());
-        let expansion = crate::macros::expand_file_with_source(
+        let expansion = crate::macros::expand_checked_project_module(
             &filtered.source_file,
             &source,
             macro_path,
@@ -304,12 +325,13 @@ pub fn analyze_project_sources_with_target(
             Some(&import_environment),
         );
         let crate::validation::SourceValidation {
+            annotation_metadata,
             diagnostics: validation,
-            dynamic_import_paths: validated_paths,
+            module_expression_strings: validated_paths,
         } = validate_project_with_namespace_merges(
             &expansion.source_file,
             &expanded_semantics,
-            compile_time.clone_context().with_current_module(&path),
+            module_context,
         );
         if !validation.is_empty() {
             diagnostics.extend(
@@ -330,7 +352,8 @@ pub fn analyze_project_sources_with_target(
             target: filtered.target,
             removed_spans: filtered.removed_spans,
         };
-        dynamic_import_paths.insert(path.clone(), validated_paths);
+        module_expression_strings.insert(path.clone(), validated_paths);
+        metadata.extend(annotation_metadata);
         prepared.push((path, filtered));
     }
 
@@ -340,7 +363,7 @@ pub fn analyze_project_sources_with_target(
             .map(|(path, filtered)| (path.clone(), filtered.source_file.clone()))
             .collect::<Vec<_>>(),
     )
-    .with_dynamic_import_paths(dynamic_import_paths);
+    .with_module_expression_strings(module_expression_strings);
     prepared.sort_by_key(|(path, _)| resolution_order.get(path).copied().unwrap_or(usize::MAX));
     linked.populate_module_initialization_errors(
         &prepared,
@@ -356,6 +379,7 @@ pub fn analyze_project_sources_with_target(
                 Some(environment),
                 &global_extensions,
                 Some(path),
+                None,
             );
         descriptors.extend(module_descriptors);
         diagnostics.extend(module_diagnostics.into_iter().map(|diagnostic| {
@@ -377,6 +401,7 @@ pub fn analyze_project_sources_with_target(
             }),
     );
     ProjectAnalysis {
+        effective_annotations: metadata.effective(),
         diagnostics,
         runtime_descriptor_requirements,
     }
@@ -640,9 +665,10 @@ fn check_source_ast(
         };
     let main = PathBuf::from("source.tsp");
     let compile_time_modules = [(main.clone(), compile_time_file)];
+    let compile_time_linked = build_linked_project_from_asts(&compile_time_modules);
     let compile_time = crate::compile_time::Context::new(
         &compile_time_modules,
-        build_linked_project_from_asts(&compile_time_modules),
+        compile_time_linked,
         HashMap::from([(main.clone(), unavailable_functions)]),
     )
     .with_current_module(&main);
@@ -653,10 +679,20 @@ fn check_source_ast(
         &filtered.source_file,
         &filtered_semantics,
         compile_time.clone_context(),
-    )
-    .diagnostics;
-    if !validation.is_empty() {
-        return check_result(CheckPhase::Validate, validation);
+    );
+    if !validation.diagnostics.is_empty() {
+        return check_result(CheckPhase::Validate, validation.diagnostics);
+    }
+
+    if target.evaluation == EvaluationPhase::Runtime {
+        let diagnostics = compile_time.resolve_constant_operands(
+            target,
+            &[],
+            &validation.module_expression_strings.computed_imports,
+        );
+        if !diagnostics.is_empty() {
+            return check_result(CheckPhase::Resolve, diagnostics);
+        }
     }
 
     let expansion =
@@ -671,10 +707,9 @@ fn check_source_ast(
         &expansion.source_file,
         &expanded_semantics,
         compile_time,
-    )
-    .diagnostics;
-    if !validation.is_empty() {
-        return check_result(CheckPhase::Validate, validation);
+    );
+    if !validation.diagnostics.is_empty() {
+        return check_result(CheckPhase::Validate, validation.diagnostics);
     }
 
     let filtered = crate::target::FilteredSource {
@@ -685,14 +720,17 @@ fn check_source_ast(
         removed_spans: filtered.removed_spans,
     };
     CheckResult {
-        diagnostics: resolve::resolve_filtered(&filtered)
-            .diagnostics
-            .into_iter()
-            .map(|diagnostic| CheckDiagnostic {
-                phase: CheckPhase::Resolve,
-                diagnostic,
-            })
-            .collect(),
+        diagnostics: resolve::resolve_filtered_with_strings(
+            &filtered,
+            validation.module_expression_strings,
+        )
+        .diagnostics
+        .into_iter()
+        .map(|diagnostic| CheckDiagnostic {
+            phase: CheckPhase::Resolve,
+            diagnostic,
+        })
+        .collect(),
     }
 }
 

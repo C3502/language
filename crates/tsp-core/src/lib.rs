@@ -23,7 +23,7 @@ pub mod stdlib_sources;
 pub mod target;
 mod validation;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub use check::{
     check, check_path, check_project, check_project_sources, check_project_sources_with_target,
@@ -69,33 +69,17 @@ pub fn expand_with_modules(
     modules: &[MacroModule],
 ) -> Result<ast::SourceFile, Vec<Diagnostic>> {
     let source_file = parse_syntax(source)?;
-    let annotation_validation = annotations::validate(&source_file);
-    if !annotation_validation.diagnostics.is_empty() {
-        return Err(annotation_validation.diagnostics);
-    }
-    let validation =
-        validation::validate_with_semantics(&source_file, &annotation_validation.semantics);
-    if !validation.is_empty() {
-        return Err(validation);
-    }
-
-    let expansion = macros::expand_file_with_source(&source_file, source, None, modules);
-    if !expansion.diagnostics.is_empty() {
-        return Err(expansion.diagnostics);
-    }
-
-    let expanded_annotation_validation = annotations::validate(&expansion.source_file);
-    if !expanded_annotation_validation.diagnostics.is_empty() {
-        return Err(expanded_annotation_validation.diagnostics);
-    }
-    let validation = validation::validate_with_semantics(
-        &expansion.source_file,
-        &expanded_annotation_validation.semantics,
-    );
-    if !validation.is_empty() {
-        return Err(validation);
-    }
-    Ok(expansion.source_file)
+    let main = PathBuf::from("source.tsp");
+    let files = [(main.clone(), source_file)];
+    compile_time::with_program(&files, &main, CompilationTarget::default(), |context, _| {
+        validate_expansion(
+            &files[0].1,
+            None,
+            context,
+            CompilationTarget::default(),
+            || macros::expand_file_with_source(&files[0].1, source, None, modules),
+        )
+    })
 }
 
 /// Parses and macro-expands a file-backed project entry.
@@ -132,38 +116,55 @@ pub fn expand_project_with_target(
         }
     };
     let source_file = parse_syntax_for_path(&source, &path)?;
-    let imports = macros::expansion_import_environment(&source_file, &path);
-    let semantics = annotations::AnnotationSemantics::from_source(&source_file, Some(&imports));
-    let filtered = target::filter_source_file_with_semantics(&source_file, target, &semantics);
-    if !filtered.diagnostics.is_empty() {
-        return Err(filtered.diagnostics);
+    let files = macros::expansion_source_files(&source_file, &path);
+    let entry = &files[0].0;
+    compile_time::with_program(&files, entry, target, |context, imports| {
+        let semantics = annotations::AnnotationSemantics::from_source(&source_file, Some(imports));
+        let filtered = target::filter_source_file_with_semantics(&source_file, target, &semantics);
+        if !filtered.diagnostics.is_empty() {
+            return Err(filtered.diagnostics);
+        }
+        validate_expansion(
+            &filtered.source_file,
+            Some(imports),
+            context,
+            target,
+            || macros::expand_project_file(&filtered.source_file, &source, &path),
+        )
+    })
+}
+
+fn validate_expansion(
+    file: &ast::SourceFile,
+    imports: Option<&project::LinkedImportEnvironment>,
+    context: compile_time::Context<'_>,
+    target: CompilationTarget,
+    expand: impl FnOnce() -> MacroExpansion,
+) -> Result<ast::SourceFile, Vec<Diagnostic>> {
+    let validate = |file: &ast::SourceFile| {
+        let semantics = annotations::AnnotationSemantics::from_source(file, imports);
+        let result = validation::validate_with_semantics_and_compile_time(
+            file,
+            &semantics,
+            Some(context.clone_context()),
+        );
+        if result.diagnostics.is_empty() {
+            Ok(result.module_expression_strings)
+        } else {
+            Err(result.diagnostics)
+        }
+    };
+    let strings = validate(file)?;
+    let diagnostics = context.resolve_constant_operands(target, &[], &strings.computed_imports);
+    if !diagnostics.is_empty() {
+        return Err(diagnostics);
     }
-    let filtered_semantics =
-        annotations::AnnotationSemantics::from_source(&filtered.source_file, Some(&imports));
-    let validation =
-        validation::validate_with_semantics(&filtered.source_file, &filtered_semantics);
-    if !validation.is_empty() {
-        return Err(validation);
+    let expanded = expand();
+    if !expanded.diagnostics.is_empty() {
+        return Err(expanded.diagnostics);
     }
-    let expansion = macros::expand_project_file(&filtered.source_file, &source, &path);
-    if !expansion.diagnostics.is_empty() {
-        return Err(expansion.diagnostics);
-    }
-    let expanded_semantics =
-        annotations::AnnotationSemantics::from_source(&expansion.source_file, Some(&imports));
-    let expanded_annotation_validation =
-        annotations::validate_with_semantics(&expansion.source_file, &expanded_semantics);
-    if !expanded_annotation_validation.diagnostics.is_empty() {
-        return Err(expanded_annotation_validation.diagnostics);
-    }
-    let validation = validation::validate_with_semantics(
-        &expansion.source_file,
-        &expanded_annotation_validation.semantics,
-    );
-    if !validation.is_empty() {
-        return Err(validation);
-    }
-    Ok(expansion.source_file)
+    validate(&expanded.source_file)?;
+    Ok(expanded.source_file)
 }
 
 pub fn resolve_source_with_target(
@@ -185,32 +186,15 @@ pub fn resolve_source_with_kind_and_target(
     if !filtered.diagnostics.is_empty() {
         return Err(filtered.diagnostics);
     }
-    let filtered_semantics =
-        annotations::AnnotationSemantics::from_source(&filtered.source_file, None);
-    let validation =
-        validation::validate_with_semantics(&filtered.source_file, &filtered_semantics);
-    if !validation.is_empty() {
-        return Err(validation);
-    }
-
-    let expansion = macros::expand_file_with_source(&filtered.source_file, source, None, &[]);
-    if !expansion.diagnostics.is_empty() {
-        return Err(expansion.diagnostics);
-    }
-    let expanded_annotation_validation = annotations::validate(&expansion.source_file);
-    if !expanded_annotation_validation.diagnostics.is_empty() {
-        return Err(expanded_annotation_validation.diagnostics);
-    }
-    let validation = validation::validate_with_semantics(
-        &expansion.source_file,
-        &expanded_annotation_validation.semantics,
-    );
-    if !validation.is_empty() {
-        return Err(validation);
-    }
-
+    let main = PathBuf::from("source.tsp");
+    let files = [(main.clone(), source_file)];
+    let expanded = compile_time::with_program(&files, &main, target, |context, _| {
+        validate_expansion(&filtered.source_file, None, context, target, || {
+            macros::expand_file_with_source(&filtered.source_file, source, None, &[])
+        })
+    })?;
     let filtered = target::FilteredSource {
-        source_file: expansion.source_file,
+        source_file: expanded,
         diagnostics: filtered.diagnostics,
         unavailable_functions: filtered.unavailable_functions,
         target: filtered.target,

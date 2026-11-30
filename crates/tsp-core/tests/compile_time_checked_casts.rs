@@ -1,0 +1,225 @@
+use tsp::project::ProjectSource;
+use tsp::{check_project_sources, CheckPhase};
+
+#[derive(Clone, Copy)]
+enum Entry {
+    Macro,
+    Evaluation,
+}
+
+fn check_cast(
+    entry: Entry,
+    types: &str,
+    body: &str,
+    extra: &[(&str, &str)],
+    expected: Option<(&str, &str)>,
+) {
+    let main = match entry {
+        Entry::Macro => format!(
+            r#"
+import type {{ ClassDeclaration }} from "std/ast"
+import {{ createClassDeclaration }} from "std/ast"
+{types}
+macro Probe(c: ClassDeclaration): ClassDeclaration {{
+    {body}
+    if (ok) {{ return createClassDeclaration("Verified", []) }}
+    return c
+}}
+@Probe class Original {{}}
+const verified = new Verified()
+"#
+        ),
+        Entry::Evaluation => format!(
+            r#"
+import {{ Evaluation, EvaluationTarget }} from "std"
+{types}
+@Evaluation(EvaluationTarget.CompileTime)
+function probe(): Boolean {{ {body}
+    return ok
+}}
+annotation Expected {{ constructor(value: true) {{}} }}
+@Expected(probe()) class Original {{}}
+"#
+        ),
+    };
+    let mut sources = vec![ProjectSource::new("main.tsp", &main)];
+    sources.extend(
+        extra
+            .iter()
+            .map(|(path, src)| ProjectSource::new(*path, *src)),
+    );
+    let errors = check_project_sources(&sources);
+    match expected {
+        None => assert!(errors.is_empty(), "{main}\n{errors:#?}"),
+        Some((span, message)) => {
+            assert_eq!(errors.len(), 1, "{main}\n{errors:#?}");
+            let error = &errors[0];
+            let (phase, code) = match entry {
+                Entry::Macro => (CheckPhase::Expand, "macro-execution"),
+                Entry::Evaluation => (CheckPhase::Validate, "compile-time-evaluation"),
+            };
+            assert_eq!(error.phase, phase, "{errors:#?}");
+            assert_eq!(error.diagnostic.code.as_deref(), Some(code));
+            assert!(error.diagnostic.message.contains(message), "{errors:#?}");
+            let range = error.diagnostic.span;
+            assert_eq!(&main[range.start..range.end], span);
+        }
+    }
+}
+
+#[test]
+fn reexported_aliases_use_definition_bindings_and_use_site_arguments() {
+    let files = [
+        (
+            "library.tsp",
+            r#"
+import type { Union as Or, Optional } from "std"
+type Private = String
+export enum Either<A, B> { A, B }
+export type Choice<T = Number> = Either<Private, Optional<T>>
+export type Pair<T> = [Private, Or<T, Boolean>]
+"#,
+        ),
+        (
+            "barrel.tsp",
+            r#"export type { Choice as Maybe, Pair as Record } from "./library""#,
+        ),
+        ("bridge.tsp", r#"export * from "./barrel""#),
+    ];
+    let types = r#"import type * as API from "./bridge"
+import type { Maybe as Alternative } from "./bridge"
+type Private = Boolean
+type Local = Number
+"#;
+    for entry in [Entry::Macro, Entry::Evaluation] {
+        check_cast(
+            entry,
+            types,
+            r#"
+const pair = ["v", 7]
+const alias = pair as API.Record<Local>
+const text = 'ok' as Alternative
+const absent = undefined as API.Maybe
+const n = 7 as API.Maybe
+const ok = pair === alias && text === 'ok' && absent === undefined && n === 7"#,
+            &files,
+            None,
+        );
+        check_cast(
+            entry,
+            types,
+            "const invalid = true as Alternative\nconst ok = true",
+            &files,
+            Some(("true as Alternative", "failed")),
+        );
+    }
+}
+
+#[test]
+fn runtime_cast_after_macro_still_requires_a_runtime_descriptor() {
+    let main = r#"
+import type { ClassDeclaration } from "std/ast"
+import type { Scalar } from "./barrel"
+macro Probe(c: ClassDeclaration): ClassDeclaration {
+    const value = 1 as Scalar
+    return c
+}
+@Probe class Original {}
+function narrow(raw: unknown): Scalar { return raw as Scalar }
+"#;
+    let errors = check_project_sources(&[
+        ProjectSource::new("main.tsp", main),
+        ProjectSource::new(
+            "barrel.tsp",
+            r#"export type { N as Scalar } from "./types""#,
+        ),
+        ProjectSource::new("types.tsp", "export type N = Number"),
+    ]);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    let error = &errors[0];
+    assert_eq!(error.phase, CheckPhase::Resolve);
+    assert_eq!(
+        error.diagnostic.code.as_deref(),
+        Some("runtime-check-unavailable")
+    );
+    let start = main.rfind("Scalar").unwrap();
+    assert_eq!(
+        error.diagnostic.span.start..error.diagnostic.span.end,
+        start..start + "Scalar".len()
+    );
+}
+
+#[test]
+fn impossible_cast_in_an_unexpanded_macro_is_a_static_error() {
+    let main = r#"
+import type { ClassDeclaration } from "std/ast"
+macro Unused(c: ClassDeclaration): ClassDeclaration {
+    const value = 1 as String
+    return c
+}
+"#;
+    let errors = check_project_sources(&[ProjectSource::new("main.tsp", main)]);
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    assert_eq!(errors[0].phase, CheckPhase::Resolve);
+    assert_eq!(
+        errors[0].diagnostic.code.as_deref(),
+        Some("impossible-cast")
+    );
+}
+
+#[test]
+fn arrays_and_tuples_check_shape_elements_and_keep_identity() {
+    let types = r#"import type { ReadonlyArray as List } from "std/collections"
+type N = Number
+type Row = readonly [first: N, tail?: String]
+type Rows = List<Row>
+type Variadic = [head: Number, ...rest: String[]]"#;
+    for entry in [Entry::Macro, Entry::Evaluation] {
+        check_cast(
+            entry,
+            types,
+            r#"const rows = [[1], [2, "a"]]
+const result = rows as Rows
+const tail = [1, "a", "b"]
+const ok = result === rows && (tail as Variadic) === tail"#,
+            &[],
+            None,
+        );
+        for expr in [
+            r#"[[1], ["bad"]] as Rows"#,
+            "[] as Row",
+            "[1, true] as Row",
+            r#"[1, "ok", 3] as Row"#,
+            "[1, 2] as Variadic",
+            "1 as N[]",
+        ] {
+            check_cast(
+                entry,
+                types,
+                &format!("const invalid = {expr}\nconst ok = true"),
+                &[],
+                Some((expr, "failed")),
+            );
+        }
+    }
+}
+
+#[test]
+fn uncheckable_targets_are_rejected_even_for_empty_arrays_or_matching_union_arms() {
+    let types = r#"import type { Union } from "std"
+class Hidden {}
+type Opaque = Hidden
+type Ambiguous = Union<Number, Opaque>
+type Cycle = Cycle"#;
+    for entry in [Entry::Macro, Entry::Evaluation] {
+        for expr in ["[] as Opaque[]", "1 as Ambiguous", "1 as Cycle"] {
+            check_cast(
+                entry,
+                types,
+                &format!("const invalid = {expr}\nconst ok = true"),
+                &[],
+                Some((expr, "cannot verify")),
+            );
+        }
+    }
+}

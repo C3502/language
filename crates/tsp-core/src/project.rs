@@ -1,13 +1,16 @@
+use crate::annotations::ConstantStrings;
 use crate::ast::*;
 use crate::control_flow::CompletionSet as InitializationFlow;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
-use crate::static_module_path::{DynamicImportPaths, StaticModulePathResolver};
+use crate::static_module_path::ModuleExpressionStrings;
 use crate::target::{CompilationTarget, FilteredSource};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
+
+mod extension_initialization;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSource {
@@ -290,6 +293,10 @@ struct LinkedSemanticTable {
 
 #[derive(Debug, Clone)]
 pub(crate) enum LinkedType {
+    Annotation {
+        declaration: AnnotationDeclaration,
+        canonical: String,
+    },
     Class {
         declaration: ClassDeclaration,
         canonical: String,
@@ -312,7 +319,8 @@ pub(crate) enum LinkedType {
 impl LinkedType {
     pub(crate) fn canonical(&self) -> Option<&str> {
         match self {
-            Self::Class { canonical, .. }
+            Self::Annotation { canonical, .. }
+            | Self::Class { canonical, .. }
             | Self::Interface { canonical, .. }
             | Self::Enum { canonical, .. }
             | Self::TypeAlias { canonical, .. } => Some(canonical),
@@ -322,6 +330,7 @@ impl LinkedType {
 
     pub(crate) fn arity(&self) -> Option<(usize, usize)> {
         let parameters = match self {
+            Self::Annotation { .. } => return Some((0, 0)),
             Self::Class { declaration, .. } => &declaration.type_parameters,
             Self::Interface { declaration, .. } => &declaration.type_parameters,
             Self::Enum { declaration, .. } => &declaration.type_parameters,
@@ -430,15 +439,15 @@ impl LinkedModule {
 pub(crate) struct LinkedProject {
     modules: BTreeMap<PathBuf, Rc<LinkedModule>>,
     semantics: Rc<RefCell<LinkedSemanticTable>>,
-    dynamic_import_paths: Rc<HashMap<PathBuf, DynamicImportPaths>>,
+    module_expression_strings: Rc<HashMap<PathBuf, ModuleExpressionStrings>>,
 }
 
 impl LinkedProject {
-    pub(crate) fn with_dynamic_import_paths(
+    pub(crate) fn with_module_expression_strings(
         mut self,
-        paths: HashMap<PathBuf, DynamicImportPaths>,
+        paths: HashMap<PathBuf, ModuleExpressionStrings>,
     ) -> Self {
-        self.dynamic_import_paths = Rc::new(paths);
+        self.module_expression_strings = Rc::new(paths);
         self
     }
 
@@ -740,17 +749,20 @@ impl LinkedImportEnvironment {
         self.project.resolve_module(&self.current, specifier)
     }
 
+    pub(crate) fn expression_string(&self, expression: &Expression) -> Option<&str> {
+        self.project
+            .module_expression_strings
+            .get(&self.current)?
+            .get(expression)
+    }
+
     pub(crate) fn resolve_dynamic_import(
         &self,
         import: &ImportExpression,
     ) -> Option<Rc<LinkedModule>> {
         let specifier = match &import.argument.kind {
             ExpressionKind::StringLiteral(source) => source.value.as_str(),
-            _ => self
-                .project
-                .dynamic_import_paths
-                .get(&self.current)?
-                .specifier(import)?,
+            _ => self.expression_string(&import.argument)?,
         };
         self.resolve_module(specifier)
     }
@@ -899,6 +911,18 @@ pub struct ProjectModuleGraph {
 impl ProjectModuleGraph {
     pub fn modules(&self) -> &[ProjectModuleNode] {
         &self.modules
+    }
+
+    /// Paths a source host can probe, including candidates for still-unresolved imports.
+    pub fn dependency_candidates(&self) -> impl Iterator<Item = PathBuf> + '_ {
+        self.modules.iter().flat_map(|module| {
+            module
+                .static_dependencies
+                .iter()
+                .chain(&module.dynamic_dependencies)
+                .filter(|dep| is_relative_specifier(&dep.specifier))
+                .flat_map(|dep| module_candidates(&module.path, &dep.specifier))
+        })
     }
 
     pub fn module(&self, path: impl AsRef<Path>) -> Option<&ProjectModuleNode> {
@@ -1384,7 +1408,10 @@ fn linked_export_for_declaration(
                     rule,
                 }
             })),
-            ty: None,
+            ty: Some(LinkedType::Annotation {
+                declaration: annotation.clone(),
+                canonical: canonical.clone(),
+            }),
             namespace: None,
             origin: Some(canonical),
         }),
@@ -2148,10 +2175,23 @@ pub(crate) fn build_module_graph_from_rewritten_sources(
         files.push((normalize_path(&source.path), file));
     }
     let linked = build_linked_project_from_asts(&files);
+    let mut compile_time_files = Vec::new();
+    let mut unavailable = HashMap::new();
     for (path, file) in files {
         let imports = linked.import_bindings(&path, &file);
         let semantics = crate::annotations::AnnotationSemantics::from_source(&file, Some(&imports));
         let filtered = crate::target::filter_source_file_with_semantics(&file, target, &semantics);
+        let compile_time_target = CompilationTarget {
+            evaluation: crate::target::EvaluationPhase::CompileTime,
+            ..target
+        };
+        let compile_time = crate::target::filter_source_file_with_semantics(
+            &file,
+            compile_time_target,
+            &semantics,
+        );
+        compile_time_files.push((path.clone(), compile_time.source_file));
+        unavailable.insert(path.clone(), compile_time.unavailable_functions);
         let index = build_module_index(&filtered.source_file, &path);
         by_path.insert(path.clone(), modules.len());
         modules.push(ProjectModule {
@@ -2163,6 +2203,11 @@ pub(crate) fn build_module_graph_from_rewritten_sources(
 
     let mut diagnostics = Vec::new();
     let export_candidates = compute_namespace_exports(&modules, &by_path);
+    let compile_time = crate::compile_time::Context::new(
+        &compile_time_files,
+        build_linked_project_from_asts(&compile_time_files),
+        unavailable,
+    );
     let mut resolver = ModuleResolver {
         modules: &modules,
         by_path: &by_path,
@@ -2176,12 +2221,24 @@ pub(crate) fn build_module_graph_from_rewritten_sources(
         public_namespace_imports: HashMap::new(),
         dependencies: HashMap::new(),
         source_cache: HashMap::new(),
-        static_paths: StaticModulePathResolver::default(),
+        static_paths: ConstantStrings::default(),
     };
     for module in &modules {
         resolver.check_imports(module);
         resolver.check_reexports(module, &module.index);
         resolver.collect_static_dependencies(module, &module.index);
+        let imports = linked.import_environment(&module.path, &module.file);
+        let semantics =
+            crate::annotations::AnnotationSemantics::from_source(&module.file, Some(&imports));
+        resolver.static_paths = ConstantStrings::new(
+            &module.file.statements,
+            &semantics,
+            Some(
+                compile_time
+                    .clone_context()
+                    .with_current_module(&module.path),
+            ),
+        );
         resolver.check_module_expressions(module);
     }
     let dependencies = std::mem::take(&mut resolver.dependencies);
@@ -2211,9 +2268,10 @@ pub(crate) fn build_module_graph_from_rewritten_sources(
             }
         })
         .collect::<Vec<_>>();
-    diagnose_module_initialization(&modules, &by_path, &export_candidates, &mut diagnostics);
+    let initialization = ModuleInitializationAnalyzer::new(&modules, &by_path, &export_candidates);
     let (global_extensions, global_extension_conflicts) =
-        collect_global_extensions(&modules, &mut diagnostics);
+        collect_global_extensions(&initialization, &mut diagnostics);
+    diagnostics.extend(initialization.analyze());
 
     ProjectModuleGraph {
         modules,
@@ -3955,16 +4013,6 @@ fn default_declaration_binding_name(statement: &Statement) -> Option<String> {
     }
 }
 
-fn diagnose_module_initialization(
-    modules: &[ProjectModuleNode],
-    by_path: &HashMap<PathBuf, usize>,
-    exports: &[BTreeMap<String, NamespaceCandidate>],
-    diagnostics: &mut Vec<ProjectDiagnostic>,
-) {
-    let analyzed = ModuleInitializationAnalyzer::new(modules, by_path, exports).analyze();
-    diagnostics.extend(analyzed);
-}
-
 pub fn normalize_project_path(path: &Path) -> PathBuf {
     normalize_path(path)
 }
@@ -3979,7 +4027,7 @@ struct ModuleResolver<'a> {
     public_namespace_imports: HashMap<PathBuf, Vec<ModuleNamespaceImport>>,
     dependencies: HashMap<PathBuf, ModuleDependencies>,
     source_cache: HashMap<(PathBuf, String, Span), ModuleDependencyTarget>,
-    static_paths: StaticModulePathResolver,
+    static_paths: ConstantStrings<'a>,
 }
 
 impl ModuleResolver<'_> {
@@ -4204,7 +4252,6 @@ impl ModuleResolver<'_> {
     }
 
     fn check_module_expressions(&mut self, module: &ProjectModule) {
-        self.static_paths.clear();
         let bindings = self
             .namespace_imports
             .get(&module.path)
@@ -4331,20 +4378,13 @@ impl ModuleResolver<'_> {
         false
     }
 
-    fn namespace_path_is_readonly(
+    fn namespace_receiver_is_module(
         &mut self,
-        _module: &ProjectModule,
         binding: &NamespaceImportBinding,
         path: &[String],
     ) -> bool {
-        if path.is_empty() {
-            return false;
-        }
         let mut target = binding.target;
-        for (index, member) in path.iter().enumerate() {
-            if index + 1 == path.len() {
-                return true;
-            }
+        for member in path {
             let Some(reexport) = self.modules[target]
                 .index
                 .namespace_reexports
@@ -4361,7 +4401,7 @@ impl ModuleResolver<'_> {
             };
             target = next;
         }
-        false
+        true
     }
 
     fn visit_statements(
@@ -4535,6 +4575,8 @@ impl ModuleResolver<'_> {
                 self.visit_expression(module, &do_while.condition, bindings, false);
             }
             StatementKind::For(for_statement) => {
+                self.static_paths
+                    .push_for_scope(for_statement.initializer.as_ref());
                 if let Some(initializer) = &for_statement.initializer {
                     match initializer {
                         ForInitializer::Variable(variable) => {
@@ -4559,20 +4601,26 @@ impl ModuleResolver<'_> {
                     self.visit_expression(module, update, bindings, false);
                 }
                 self.visit_statement(module, &for_statement.body, bindings);
+                self.static_paths.pop_scope();
             }
             StatementKind::ForIn(for_in) => {
+                self.static_paths.push_iteration_scope(&for_in.binding);
                 self.visit_for_each_binding(module, &for_in.binding, bindings);
                 self.visit_expression(module, &for_in.expression, bindings, false);
                 self.visit_statement(module, &for_in.body, bindings);
+                self.static_paths.pop_scope();
             }
             StatementKind::ForOf(for_of) => {
+                self.static_paths.push_iteration_scope(&for_of.binding);
                 self.visit_for_each_binding(module, &for_of.binding, bindings);
                 self.visit_expression(module, &for_of.expression, bindings, false);
                 self.visit_statement(module, &for_of.body, bindings);
+                self.static_paths.pop_scope();
             }
             StatementKind::Try(try_statement) => {
                 self.visit_block(module, &try_statement.body, bindings);
                 for catch in &try_statement.catch_clauses {
+                    self.static_paths.push_catch_scope(catch.parameter.as_ref());
                     if let Some(parameter) = &catch.parameter {
                         if let Some(type_node) = &parameter.type_node {
                             self.visit_type_node(module, type_node, bindings);
@@ -4585,6 +4633,7 @@ impl ModuleResolver<'_> {
                         }
                     }
                     self.visit_block(module, &catch.body, bindings);
+                    self.static_paths.pop_scope();
                 }
                 if let Some(finally_body) = &try_statement.finally_body {
                     self.visit_block(module, finally_body, bindings);
@@ -4623,7 +4672,7 @@ impl ModuleResolver<'_> {
                 );
             }
             ForEachBinding::Expression(expression) => {
-                self.visit_expression(module, expression, bindings, false);
+                self.visit_expression(module, expression, bindings, true);
             }
         }
     }
@@ -5155,7 +5204,10 @@ impl ModuleResolver<'_> {
     ) {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
-                if let Some(binding) = bindings.get(&identifier.name) {
+                if let Some(binding) = bindings
+                    .get(&identifier.name)
+                    .filter(|_| !self.static_paths.shadows_import(&identifier.name))
+                {
                     if assignment_target {
                         self.diagnostics.push(ProjectDiagnostic {
                             path: module.path.clone(),
@@ -5188,7 +5240,8 @@ impl ModuleResolver<'_> {
             ExpressionKind::Member {
                 object, property, ..
             } => {
-                if let Some((root, path)) = namespace_path(expression, bindings) {
+                if let Some((root, path)) = namespace_path(expression, bindings, &self.static_paths)
+                {
                     let binding = &bindings[&root];
                     let valid = self.check_namespace_path(
                         module,
@@ -5198,10 +5251,7 @@ impl ModuleResolver<'_> {
                         false,
                         property.span,
                     );
-                    if valid
-                        && assignment_target
-                        && self.namespace_path_is_readonly(module, binding, &path)
-                    {
+                    if valid && assignment_target {
                         self.diagnostics.push(ProjectDiagnostic {
                             path: module.path.clone(),
                             diagnostic: Diagnostic::error_with_code(
@@ -5216,15 +5266,13 @@ impl ModuleResolver<'_> {
                 }
             }
             ExpressionKind::Index { object, index, .. } => {
-                if let Some((root, path)) = namespace_path(expression, bindings) {
+                if let Some((root, path)) = namespace_path(expression, bindings, &self.static_paths)
+                {
                     let binding = &bindings[&root];
                     let span = index.span;
                     let valid =
                         self.check_namespace_path(module, binding, &root, &path, false, span);
-                    if valid
-                        && assignment_target
-                        && self.namespace_path_is_readonly(module, binding, &path)
-                    {
+                    if valid && assignment_target {
                         self.diagnostics.push(ProjectDiagnostic {
                             path: module.path.clone(),
                             diagnostic: Diagnostic::error_with_code(
@@ -5236,17 +5284,36 @@ impl ModuleResolver<'_> {
                     }
                 } else {
                     self.visit_expression(module, object, bindings, false);
-                    self.visit_expression(module, index, bindings, false);
+                    if assignment_target {
+                        if let Some((root, path)) =
+                            namespace_path(object, bindings, &self.static_paths)
+                        {
+                            let binding = &bindings[&root];
+                            // Only the receiver must identify a module. Every export is read-only.
+                            if self.namespace_receiver_is_module(binding, &path) {
+                                self.diagnostics.push(ProjectDiagnostic {
+                                    path: module.path.clone(),
+                                    diagnostic: Diagnostic::error_with_code(index.span, "readonly-assignment", format!("cannot assign through read-only module namespace `{root}`")),
+                                });
+                            }
+                        }
+                    }
                 }
+                self.visit_expression(module, index, bindings, false);
             }
             ExpressionKind::ArrayLiteral(elements) => {
                 for element in elements {
                     match element {
                         ArrayElement::Expression(expression) => {
-                            self.visit_expression(module, expression, bindings, false);
+                            self.visit_expression(module, expression, bindings, assignment_target);
                         }
                         ArrayElement::Spread(spread) => {
-                            self.visit_expression(module, &spread.argument, bindings, false);
+                            self.visit_expression(
+                                module,
+                                &spread.argument,
+                                bindings,
+                                assignment_target,
+                            );
                         }
                         ArrayElement::Hole => {}
                     }
@@ -5364,7 +5431,7 @@ impl ModuleResolver<'_> {
                         diagnostic: Diagnostic::error_with_code(
                             import.span,
                             "unsupported-dynamic-import-path",
-                            "dynamic import paths must be string literals that are statically determinable",
+                            "dynamic import paths must evaluate to a compile-time string",
                         ),
                     });
                     self.visit_expression(module, &import.argument, bindings, false);
@@ -5752,17 +5819,34 @@ fn compute_namespace_exports(
     })
 }
 
-/// Resolve type identities using the macro loader's already-linked graph, including
-/// explicit in-memory modules whose specifiers need not be filesystem paths.
-pub(crate) fn standard_type_reexports(
+/// The declaration selected by the module linker for a compile-time type reference.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum EvaluatorTypeOrigin {
+    Standard(&'static str),
+    Declaration { module: usize, span: Span },
+}
+
+pub(crate) fn evaluator_type_exports(
     modules: &[(&Path, &SourceFile, &HashMap<String, usize>)],
-    requested: &[(&str, &str)],
-) -> Vec<HashMap<String, &'static str>> {
-    let identities: HashMap<_, _> = requested
+) -> Vec<HashMap<String, EvaluatorTypeOrigin>> {
+    let paths: HashMap<_, _> = modules
         .iter()
-        .filter_map(|(source, name)| {
-            let export = crate::stdlib::export(source, name)?;
-            Some((std_export_identity(source, &export), export.name))
+        .enumerate()
+        .map(|(i, (path, _, _))| (*path, i))
+        .collect();
+    let identities: HashMap<_, _> = ["std", "std/collections", "std/ast"]
+        .into_iter()
+        .flat_map(|source| {
+            crate::stdlib::module_exports(source)
+                .into_iter()
+                .flatten()
+                .filter_map(move |export| {
+                    let name = crate::macros::standard_macro_type_name(source, export.name)?;
+                    Some((
+                        std_export_identity(source, export),
+                        EvaluatorTypeOrigin::Standard(name),
+                    ))
+                })
         })
         .collect();
     let indices: Vec<_> = modules
@@ -5784,7 +5868,15 @@ pub(crate) fn standard_type_reexports(
         exports
             .into_iter()
             .filter_map(|(name, candidate)| match candidate.types.as_slice() {
-                [origin] => Some((name, *identities.get(origin)?)),
+                [origin] => {
+                    let ty = identities.get(origin).copied().or_else(|| {
+                        Some(EvaluatorTypeOrigin::Declaration {
+                            module: *paths.get(origin.module.as_path())?,
+                            span: origin.span,
+                        })
+                    })?;
+                    Some((name, ty))
+                }
                 _ => None,
             })
             .collect()
@@ -5948,25 +6040,23 @@ fn resolve_module_path(
 fn namespace_path(
     expression: &Expression,
     bindings: &HashMap<String, NamespaceImportBinding>,
+    strings: &ConstantStrings,
 ) -> Option<(String, Vec<String>)> {
     match &expression.kind {
-        ExpressionKind::Identifier(identifier) => bindings
-            .contains_key(&identifier.name)
-            .then(|| (identifier.name.clone(), Vec::new())),
-        ExpressionKind::Parenthesized(inner) => namespace_path(inner, bindings),
+        ExpressionKind::Identifier(identifier) => (bindings.contains_key(&identifier.name)
+            && !strings.shadows_import(&identifier.name))
+        .then(|| (identifier.name.clone(), Vec::new())),
+        ExpressionKind::Parenthesized(inner) => namespace_path(inner, bindings, strings),
         ExpressionKind::Member {
             object, property, ..
         } => {
-            let (root, mut path) = namespace_path(object, bindings)?;
+            let (root, mut path) = namespace_path(object, bindings, strings)?;
             path.push(property.name.clone());
             Some((root, path))
         }
         ExpressionKind::Index { object, index, .. } => {
-            let ExpressionKind::StringLiteral(property) = &index.kind else {
-                return None;
-            };
-            let (root, mut path) = namespace_path(object, bindings)?;
-            path.push(property.value.clone());
+            let (root, mut path) = namespace_path(object, bindings, strings)?;
+            path.push(strings.property_key(index)?);
             Some((root, path))
         }
         _ => None,
@@ -6332,7 +6422,7 @@ fn declaration_export_names(statement: &Statement) -> Vec<(String, ExportKinds, 
             .collect(),
         StatementKind::Annotation(annotation) => vec![(
             annotation.name.name.clone(),
-            ExportKinds::VALUE,
+            ExportKinds::BOTH,
             annotation.name.span,
         )],
         StatementKind::Macro(macro_declaration) => vec![(
@@ -6528,14 +6618,11 @@ fn module_entries(dependencies: &[Vec<usize>]) -> Vec<usize> {
 }
 
 fn collect_global_extensions(
-    modules: &[ProjectModuleNode],
+    initialization: &ModuleInitializationAnalyzer<'_>,
     diagnostics: &mut Vec<ProjectDiagnostic>,
 ) -> (Vec<GlobalInterfaceExtension>, Vec<GlobalExtensionConflict>) {
-    let by_path = modules
-        .iter()
-        .enumerate()
-        .map(|(index, module)| (module.path.clone(), index))
-        .collect::<HashMap<_, _>>();
+    let modules = initialization.modules;
+    let by_path = initialization.by_path;
     let dependencies = modules
         .iter()
         .map(|module| {
@@ -6546,7 +6633,8 @@ fn collect_global_extensions(
                 .collect()
         })
         .collect::<Vec<_>>();
-    let mut pending = module_entries(&dependencies);
+    let entries = module_entries(&dependencies);
+    let mut pending = entries.clone();
     let mut visited = HashSet::new();
     while let Some(module) = pending.pop() {
         if visited.insert(module) {
@@ -6573,6 +6661,7 @@ fn collect_global_extensions(
         }));
     }
     detect_global_extension_conflicts(&extensions, &mut conflicts, diagnostics);
+    initialization.check_extension_initialization(&entries, &extensions, diagnostics);
     (extensions, conflicts)
 }
 

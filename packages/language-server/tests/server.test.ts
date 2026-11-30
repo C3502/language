@@ -5504,6 +5504,44 @@ describe('tsp language server', () => {
     }
   }, 15_000)
 
+  it.each([
+    { target: 'valid', text: 'export const value = 1' },
+    { target: 'invalid', text: 'export const =' },
+  ])('loads an unopened computed import with a $target target through an imported constant', async ({ target, text }) => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-computed-import-'))
+    const uri = (name: string) => url.pathToFileURL(path.join(directory, name)).href
+    const main = 'import { path } from "./paths"\nconst loaded = await import(path)'
+    try {
+      fs.writeFileSync(path.join(directory, 'main.tsp'), main)
+      fs.writeFileSync(path.join(directory, 'paths.tsp'), 'export const path = "./dep"')
+      fs.writeFileSync(path.join(directory, 'dep.tsp'), text)
+      fs.writeFileSync(path.join(directory, 'unrelated.tsp'), 'const =')
+      const output = await runSession([
+        request(1, 'initialize', { capabilities: {}, rootUri: null, workspaceFolders: null }),
+        notification('initialized', {}),
+        ...openDocuments([[uri('main.tsp'), main]]),
+        request(2, 'shutdown'),
+        notification('exit', {}),
+      ])
+      const diagnostics = (name: string) => output.find(message =>
+        message.method === 'textDocument/publishDiagnostics' && message.params?.uri === uri(name),
+      )?.params?.diagnostics
+      expect(diagnostics('unrelated.tsp')).toBeUndefined()
+      if (target === 'invalid') {
+        expect(diagnostics('dep.tsp')).toEqual(expect.arrayContaining([
+          expect.objectContaining({ data: { phase: 'parse' } }),
+        ]))
+      }
+      else {
+        expect(diagnostics('dep.tsp')).toBeUndefined()
+      }
+      expect(diagnostics('main.tsp')).toEqual([])
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  })
+
   it('indexes relative dependencies and deduplicates workspace symbols', async () => {
     const directory = fs.mkdtempSync(
       path.join(os.tmpdir(), 'tsp-lsp-workspace-symbols-'),

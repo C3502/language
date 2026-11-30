@@ -446,6 +446,7 @@ import type { ClassDeclaration } from "std/ast"
 import { fromB } from "./b"
 
 export macro FromA(target: ClassDeclaration): ClassDeclaration {
+  fromB("expand")
   return target
 }
 "#,
@@ -454,6 +455,9 @@ export macro FromA(target: ClassDeclaration): ClassDeclaration {
         "b.tsp",
         r#"
 import { FromA } from "./a"
+
+@FromA
+class RequiresExpansion {}
 
 export function fromB(value: String): String {
   return value

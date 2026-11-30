@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tsp_lsp::protocol::{read_message, write_message};
@@ -10,11 +11,14 @@ use tsp_lsp::protocol::{read_message, write_message};
 const URI: &str = "file:///stdio-test.tsp";
 
 fn temporary_directory(label: &str) -> PathBuf {
+    static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(0);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock")
         .as_nanos();
-    let path = std::env::temp_dir().join(format!("{label}-{}-{nanos}", std::process::id()));
+    let sequence = NEXT_DIRECTORY.fetch_add(1, Ordering::Relaxed);
+    let path =
+        std::env::temp_dir().join(format!("{label}-{}-{nanos}-{sequence}", std::process::id()));
     fs::create_dir_all(&path).expect("create temporary directory");
     path
 }
@@ -1129,6 +1133,63 @@ fn loads_unopened_disk_dependencies_for_project_diagnostics() {
     assert_eq!(diagnostic.pointer("/data/phase"), Some(&json!("project")));
 
     let _ = fs::remove_dir_all(directory);
+}
+
+fn computed_import_session(dep_text: &str) -> (Value, Option<Value>) {
+    let directory = temporary_directory("tsp-lsp-computed-import");
+    let main_uri = file_uri(&directory.join("main.tsp"));
+    let dep_uri = file_uri(&directory.join("dep.tsp"));
+    let text = "import { path } from \"./paths\"\nconst loaded = await import(path)";
+    fs::write(directory.join("main.tsp"), text).unwrap();
+    fs::write(directory.join("paths.tsp"), "export const path = \"./dep\"").unwrap();
+    fs::write(directory.join("dep.tsp"), dep_text).unwrap();
+    fs::write(directory.join("unrelated.tsp"), "const =").unwrap();
+
+    let output = run_session(vec![
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"rootUri":null,"capabilities":{}}}),
+        json!({"jsonrpc":"2.0","method":"initialized","params":{}}),
+        json!({"jsonrpc":"2.0","method":"textDocument/didOpen","params":{
+            "textDocument":{"uri":main_uri,"languageId":"tsp","version":1,"text":text}
+        }}),
+        json!({"jsonrpc":"2.0","id":2,"method":"shutdown"}),
+        json!({"jsonrpc":"2.0","method":"exit"}),
+    ]);
+    fs::remove_dir_all(&directory).unwrap();
+    let diagnostics = |uri: &str| {
+        output
+            .iter()
+            .find(|message| {
+                message["method"] == "textDocument/publishDiagnostics"
+                    && message["params"]["uri"] == uri
+            })
+            .map(|message| message["params"]["diagnostics"].clone())
+    };
+    assert!(diagnostics(&file_uri(&directory.join("unrelated.tsp"))).is_none());
+    (
+        diagnostics(&main_uri).expect("main diagnostics"),
+        diagnostics(&dep_uri),
+    )
+}
+
+#[test]
+fn computed_import_loads_valid_unopened_target() {
+    let (main, dep) = computed_import_session("export const value = 1");
+    assert_eq!(main, json!([]));
+    assert!(dep.is_none());
+}
+
+#[test]
+fn computed_import_reports_unopened_target_parse_error() {
+    let (main, dep) = computed_import_session("export const =");
+    let dep = dep.expect("diagnostics on the unopened target");
+    assert!(
+        dep.as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["data"]["phase"] == "parse"),
+        "{dep}"
+    );
+    assert_eq!(main, json!([]));
 }
 
 fn completion_labels(response: &Value) -> Vec<&str> {

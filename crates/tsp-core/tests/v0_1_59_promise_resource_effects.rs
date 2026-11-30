@@ -45,6 +45,79 @@ fn async_return_annotations_require_a_promise() {
 }
 
 #[test]
+fn only_reachable_awaits_contribute_rejections() {
+    expect(
+        r#"
+async function done(): Promise<Number> { return 1; await request() }
+async function skipped(): Promise<Number> {
+  if (false) { await request() }
+  while (false) { await request() }
+  false && (await request() === 0)
+  return true ? 1 : await request()
+}
+const inferred = async (flag: Boolean) => {
+  if (flag) { return 1 } else { return 2 }
+  await request()
+}
+const ok: Promise<Number> = inferred(true)
+"#,
+        &[],
+    );
+    expect(
+        "async function live(flag: Boolean): Promise<Number> { if (flag) { return 1 }; return await request() }",
+        &["promise-error-mismatch"],
+    );
+    expect(
+        "async function done(): Promise<void> { try { return; await request() } catch {} }",
+        &["catch-without-rejection"],
+    );
+    expect(
+        "async function done(): Promise<void> { return; async function inner(): Promise<void> { await request() } }",
+        &["promise-error-mismatch"],
+    );
+}
+
+#[test]
+fn catching_one_release_does_not_catch_two_failures() {
+    let run = |registrations: &str, catches: &str, error: &str| {
+        format!(
+        "type R = Disposable<Promise<void, CloseError>>\nasync function run(a: R, b: R): Promise<void, {error}> {{ try {{ {registrations} }} {catches} }}"
+    )
+    };
+    let both = "await using first = a; await using second = b";
+    let single = "catch (err: CloseError) {}";
+    let aggregate = "catch (err: SuppressedError<Error, Error>) {}";
+    expect(&run(both, single, "never"), &["promise-error-mismatch"]);
+    expect(&run(both, single, "SuppressedError<Error, Error>"), &[]);
+    expect(&run(both, aggregate, "never"), &["promise-error-mismatch"]);
+    expect(&run(both, &format!("{aggregate} {single}"), "never"), &[]);
+    expect(&run(both, "catch {}", "never"), &[]);
+    expect(
+        &run(
+            "await using first = a; return; await using second = b",
+            single,
+            "never",
+        ),
+        &[],
+    );
+    expect(
+        r#"
+type R = Disposable<Promise<void, CloseError>>
+async function recover(a: R, b: R) {
+  try { await using first = a; await using second = b }
+  catch (err: CloseError) {}
+  catch (err: SuppressedError<Error, Error>) { return request() }
+  return 0
+}
+declare const resource: R
+const ok: Promise<Number, ReadError> = recover(resource, resource)
+const wrong: Promise<Number> = recover(resource, resource)
+"#,
+        &["initializer-type-mismatch"],
+    );
+}
+
+#[test]
 fn nested_synchronous_callables_own_their_returns() {
     expect(
         r#"

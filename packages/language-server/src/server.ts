@@ -1195,19 +1195,36 @@ export function startServer(): void {
   }
 
   function publishAllDiagnostics(): void {
-    const collection = collectProjectSources()
-    const result = binding.checkProject(
-      JSON.stringify(
-        collection.sources.map(source => ({
-          path: source.path,
-          source: source.source,
-        })),
-      ),
+    const sources = new Map<string, { uri: string, source: string }>()
+    for (const document of documents.all()) {
+      const filePath = fileUriPath(document.uri)
+      if (filePath) {
+        sources.set(normalizeProjectPath(filePath), { uri: document.uri, source: document.getText() })
+      }
+    }
+    const diagnostics = binding.checkEditorProject(
+      JSON.stringify(Array.from(sources, ([filePath, { source }]) => ({
+        path: filePath.split(path.sep).join('/'),
+        source,
+      }))),
+      (candidate) => {
+        const filePath = normalizeProjectPath(candidate)
+        try {
+          if (fs.statSync(filePath).isFile()) {
+            const source = fs.readFileSync(filePath, 'utf8')
+            sources.set(filePath, { uri: url.pathToFileURL(filePath).href, source })
+            return source
+          }
+        }
+        catch {
+          // Missing candidates are handled by the project resolver.
+        }
+        return undefined
+      },
       compilationTarget.platform,
       compilationTarget.architecture,
       compilationTarget.evaluation,
     )
-    const diagnostics = [...result, ...collection.diagnostics]
     const byPath = new Map<string, ProjectDiagnostic[]>()
     for (const diagnostic of diagnostics) {
       const key = normalizeProjectPath(diagnostic.path)
@@ -1219,30 +1236,19 @@ export function startServer(): void {
     const published = new Set<string>()
     for (const document of documents.all()) {
       const path = fileUriPath(document.uri)
-      const project = path ? byPath.get(normalizeProjectPath(path)) ?? [] : []
-      const local = documentAnalyses.get(document.uri)?.diagnostics ?? []
-      const combined = [
-        ...local,
-        ...project.filter(issue =>
-          issue.phase !== 'parse' || !local.some(diagnostic =>
-            diagnostic.phase === 'parse'
-            && diagnostic.code === issue.code
-            && diagnostic.message === issue.message
-            && diagnostic.span.start === issue.span.start
-            && diagnostic.span.end === issue.span.end,
-          ),
-        ),
-      ]
+      const issues = path
+        ? byPath.get(normalizeProjectPath(path)) ?? []
+        : documentAnalyses.get(document.uri)?.diagnostics ?? []
       published.add(document.uri)
       void connection.sendDiagnostics({
         uri: document.uri,
         version: document.version,
-        diagnostics: combined.map(issue => lspDiagnostic(document, issue)),
+        diagnostics: issues.map(issue => lspDiagnostic(document, issue)),
       })
     }
 
-    for (const { uri, path, source } of collection.sources) {
-      const issues = byPath.get(normalizeProjectPath(path))
+    for (const [filePath, { uri, source }] of sources) {
+      const issues = byPath.get(filePath)
       if (published.has(uri) || !issues?.length) {
         continue
       }
@@ -1259,120 +1265,6 @@ export function startServer(): void {
       }
     }
     publishedDiagnosticUris = published
-  }
-
-  function collectProjectSources(): {
-    sources: Array<{
-      path: string
-      source: string
-      uri: string
-    }>
-    diagnostics: ProjectDiagnostic[]
-  } {
-    const sources = new Map<string, {
-      path: string
-      source: string
-      uri: string
-    }>()
-    const openByPath = new Map<string, {
-      path: string
-      source: string
-      uri: string
-    }>()
-    const pending: Array<{
-      path: string
-      source: string
-      uri: string
-    }> = []
-    const diagnostics: ProjectDiagnostic[] = []
-    const diagnosedMissing = new Set<string>()
-
-    for (const document of documents.all()) {
-      const path = fileUriPath(document.uri)
-      if (!path) {
-        continue
-      }
-      const entry = {
-        path,
-        source: document.getText(),
-        uri: document.uri,
-      }
-      openByPath.set(normalizeProjectPath(path), entry)
-      pending.push(entry)
-    }
-
-    const visited = new Set<string>()
-    while (pending.length > 0) {
-      const current = pending.pop()!
-      const currentPath = normalizeProjectPath(current.path)
-      if (!visited.add(currentPath)) {
-        continue
-      }
-      sources.set(currentPath, current)
-      const analysis = documentAnalyses.get(current.uri)
-        ?? analyzeSource(current.source, current.uri)
-      for (const reference of moduleReferencesForAnalysis(analysis)) {
-        const candidates = relativeModuleCandidates(
-          current.uri,
-          reference.source,
-        )
-        let found = false
-        for (const candidate of candidates) {
-          const candidatePath = fileUriPath(candidate)
-          if (!candidatePath) {
-            continue
-          }
-          const candidateKey = normalizeProjectPath(candidatePath)
-          if (visited.has(candidateKey) || sources.has(candidateKey)) {
-            found = true
-            continue
-          }
-          const open = openByPath.get(candidateKey)
-          if (open) {
-            found = true
-            pending.push(open)
-            continue
-          }
-          try {
-            if (fs.statSync(candidatePath).isFile()) {
-              found = true
-              pending.push({
-                path: candidatePath,
-                source: fs.readFileSync(candidatePath, 'utf8'),
-                uri: candidate,
-              })
-            }
-          }
-          catch {
-            // A missing dependency is diagnosed by checkProject.
-          }
-        }
-        if (
-          reference.isDynamic
-          && !found
-          && candidates.length > 0
-          && !diagnosedMissing.has(
-            `${current.path}:${reference.span.start}:${reference.span.end}`,
-          )
-        ) {
-          diagnosedMissing.add(
-            `${current.path}:${reference.span.start}:${reference.span.end}`,
-          )
-          diagnostics.push({
-            path: current.path,
-            message: `cannot resolve module \`${reference.source}\` from \`${current.path}\``,
-            span: reference.span,
-            code: 'module-not-found',
-            phase: 'project',
-          })
-        }
-      }
-    }
-
-    return {
-      sources: [...sources.values()],
-      diagnostics,
-    }
   }
 
   function analyzeForCompletion(

@@ -1,3 +1,11 @@
+mod constant_strings;
+pub(crate) mod metadata;
+pub(crate) mod nominal;
+use crate::project::LinkedType;
+pub(crate) use constant_strings::ConstantStrings;
+use metadata::{AnnotationSite, EffectiveAnnotation, ModuleAnnotations};
+use nominal::DeclarationScope;
+
 use crate::ast::*;
 use crate::compile_time::{
     callee_contains_optional_link, chain_receiver, evaluate_call_arguments, ChainValue,
@@ -19,7 +27,7 @@ const MACRO_RETURN_TYPE_CODE: &str = "macro-return-type";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[allow(clippy::enum_variant_names)]
-pub(crate) enum AnnotationTarget {
+pub enum AnnotationTarget {
     ClassDeclaration,
     ClassMethodDeclaration,
     ClassMethodParameterDeclaration,
@@ -84,9 +92,7 @@ impl AnnotationTarget {
 pub(crate) struct UserAnnotationRule {
     pub(crate) identity: String,
     pub(crate) targets: Option<HashSet<AnnotationTarget>>,
-    #[allow(dead_code)]
     pub(crate) retention: AnnotationRetention,
-    #[allow(dead_code)]
     pub(crate) inherited: bool,
     pub(crate) repeatable: bool,
     pub(crate) required_parameters: usize,
@@ -95,7 +101,7 @@ pub(crate) struct UserAnnotationRule {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AnnotationRetention {
+pub enum AnnotationRetention {
     Source,
     Binary,
     Runtime,
@@ -341,6 +347,7 @@ pub(crate) struct AnnotationSemantics {
     unresolved_relative_imports: HashSet<String>,
     constant_imports: HashMap<String, ConstantImport>,
     quote_project: Option<LinkedProject>,
+    module_path: std::path::PathBuf,
 }
 
 impl AnnotationSemantics {
@@ -356,8 +363,9 @@ impl AnnotationSemantics {
         imports: Option<&LinkedImportEnvironment>,
     ) -> Self {
         let mut semantics = Self::default();
-        if !source_file.quote_modules.is_empty() {
-            semantics.quote_project = imports.map(|imports| imports.project.clone());
+        if let Some(imports) = imports {
+            semantics.quote_project = Some(imports.project.clone());
+            semantics.module_path = imports.current.clone();
         }
         semantics.collect_constant_imports(&source_file.statements, imports);
         semantics.collect_import_bindings(&source_file.statements, imports);
@@ -1091,6 +1099,9 @@ impl FromIterator<u16> for Utf16String {
 }
 
 impl crate::evaluation::CastValue for ConstantValue {
+    fn array(&self) -> Option<&EvalArray<Self>> {
+        self.as_array()
+    }
     fn category(&self) -> &'static str {
         self.category()
     }
@@ -1182,6 +1193,7 @@ impl ConstantEvaluationError {
 }
 
 pub(crate) struct AnnotationValidation {
+    pub metadata: ModuleAnnotations,
     pub diagnostics: Vec<Diagnostic>,
     pub semantics: AnnotationSemantics,
 }
@@ -1205,6 +1217,7 @@ pub(crate) fn validate_with_semantics_and_compile_time(
 ) -> AnnotationValidation {
     let environment = TypeEnvironment::collect(&source_file.statements, semantics);
     let mut validator = AnnotationValidator {
+        metadata: ModuleAnnotations::default(),
         semantics,
         environment: &environment,
         diagnostics: Vec::new(),
@@ -1214,6 +1227,7 @@ pub(crate) fn validate_with_semantics_and_compile_time(
     };
     validator.check_statements(&source_file.statements);
     AnnotationValidation {
+        metadata: validator.metadata,
         diagnostics: validator.diagnostics,
         semantics: semantics.clone(),
     }
@@ -1229,6 +1243,7 @@ pub(crate) fn evaluate_module_initializer(
 ) -> Result<ConstantValue, ConstantEvaluationError> {
     let environment = TypeEnvironment::collect(statements, semantics);
     let mut validator = AnnotationValidator {
+        metadata: ModuleAnnotations::default(),
         semantics,
         environment: &environment,
         diagnostics: Vec::new(),
@@ -1237,6 +1252,44 @@ pub(crate) fn evaluate_module_initializer(
         compile_time: Some(context),
     };
     validator.evaluate_constant_binding(name, initializer.span, 0, initializer)
+}
+
+/// Scalar module constants that can be linked without evaluating top-level
+/// statements. References and mutable bindings remain opaque while folding.
+pub(crate) fn link_time_scalar_constants(file: &SourceFile) -> HashSet<String> {
+    let mut scope = constant_scope_for_statements(&file.statements);
+    let mut initializers = Vec::new();
+    for (name, binding) in &mut scope {
+        if let ConstantBinding::Initializer(expr) = binding {
+            initializers.push((expr.span.start, name.clone(), *expr));
+            *binding = ConstantBinding::Runtime;
+        }
+    }
+    initializers.sort_by_key(|(start, _, _)| *start);
+    let semantics = AnnotationSemantics::from_source(file, None);
+    let environment = TypeEnvironment::collect(&file.statements, &semantics);
+    let mut evaluator = AnnotationValidator {
+        semantics: &semantics,
+        environment: &environment,
+        diagnostics: Vec::new(),
+        constant_scopes: vec![scope],
+        evaluating_initializers: Vec::new(),
+        compile_time: None,
+        metadata: Default::default(),
+    };
+    let mut constants = HashSet::new();
+    for (_, name, expr) in initializers {
+        if let Ok(value) = evaluator.evaluate_constant(expr) {
+            if !matches!(
+                value,
+                ConstantValue::Array(_) | ConstantValue::Annotation { .. }
+            ) {
+                constants.insert(name.clone());
+                evaluator.constant_scopes[0].insert(name, ConstantBinding::Value(value));
+            }
+        }
+    }
+    constants
 }
 
 pub(crate) fn conditional_macro_argument_diagnostics(
@@ -1333,7 +1386,7 @@ fn collect_local_names_from_statement(statement: &Statement, names: &mut HashSet
 
 #[derive(Debug, Default)]
 struct TypeEnvironment {
-    cast_types: crate::macros::MacroTypeBindings,
+    cast_types: crate::evaluation::CastBindings,
     annotations: HashSet<String>,
     enums: HashMap<String, EnumInfo>,
     classes: HashSet<String>,
@@ -1373,7 +1426,7 @@ struct ImportedType {
 impl TypeEnvironment {
     fn collect(statements: &[Statement], semantics: &AnnotationSemantics) -> Self {
         let mut environment = Self {
-            cast_types: crate::macros::MacroTypeBindings::from_statements(statements),
+            cast_types: crate::evaluation::CastBindings::from_statements(statements),
             ..Self::default()
         };
         for statement in statements {
@@ -1576,6 +1629,7 @@ pub(crate) fn annotation_rule_from_declaration(
     if let Some(constructor) = &annotation.constructor {
         let environment = TypeEnvironment::collect(statements, &import_semantics);
         let mut validator = AnnotationValidator {
+            metadata: ModuleAnnotations::default(),
             semantics: &import_semantics,
             environment: &environment,
             diagnostics: Vec::new(),
@@ -1595,7 +1649,10 @@ pub(crate) fn annotation_rule_from_declaration(
     }
 
     UserAnnotationRule {
-        identity: format!("local:{}", annotation.name.name),
+        identity: format!(
+            "local:{}@{}",
+            annotation.name.name, annotation.name.span.start
+        ),
         targets,
         retention,
         inherited,
@@ -1645,6 +1702,7 @@ enum ConstantBinding<'a> {
     Initializer(&'a Expression),
     Value(ConstantValue),
     Enum(&'a EnumDeclaration),
+    Class(Span),
     Runtime,
 }
 
@@ -1694,7 +1752,13 @@ fn collect_constant_bindings<'a>(statement: &'a Statement, scope: &mut ConstantS
             );
             return;
         }
-        StatementKind::Class(class) => Some(&class.name),
+        StatementKind::Class(class) => {
+            scope.insert(
+                class.name.name.clone(),
+                ConstantBinding::Class(class.name.span),
+            );
+            return;
+        }
         StatementKind::Function(function) => Some(&function.name),
         StatementKind::Namespace(namespace) => namespace.name.segments.first(),
         StatementKind::Annotation(annotation) => Some(&annotation.name),
@@ -1758,6 +1822,7 @@ fn collect_runtime_pattern_bindings(pattern: &Pattern, scope: &mut ConstantScope
 }
 
 struct AnnotationValidator<'a> {
+    metadata: ModuleAnnotations,
     semantics: &'a AnnotationSemantics,
     environment: &'a TypeEnvironment,
     diagnostics: Vec<Diagnostic>,
@@ -1767,6 +1832,21 @@ struct AnnotationValidator<'a> {
 }
 
 impl<'a> AnnotationValidator<'a> {
+    fn declaration_scope(&self) -> Option<DeclarationScope<'_>> {
+        self.semantics
+            .quote_project
+            .as_ref()
+            .map(|project| DeclarationScope {
+                project,
+                path: &self.semantics.module_path,
+            })
+            .or_else(|| {
+                self.compile_time
+                    .as_ref()
+                    .map(crate::compile_time::Context::declaration_scope)
+            })
+    }
+
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(span, message));
     }
@@ -1820,7 +1900,7 @@ impl<'a> AnnotationValidator<'a> {
             StatementKind::Function(function) => {
                 self.check_annotations(
                     Some(AnnotationTarget::FunctionDeclaration),
-                    true,
+                    function.span,
                     &function.annotations,
                 );
                 self.check_parameters(
@@ -1830,9 +1910,10 @@ impl<'a> AnnotationValidator<'a> {
                 self.check_body(&function.parameters, &function.body);
             }
             StatementKind::Class(class) => {
+                self.record_class_parent(class);
                 self.check_annotations(
                     Some(AnnotationTarget::ClassDeclaration),
-                    false,
+                    class.name.span,
                     &class.annotations,
                 );
                 self.check_class_members(&class.members);
@@ -1843,7 +1924,7 @@ impl<'a> AnnotationValidator<'a> {
             StatementKind::Enum(enum_declaration) => {
                 self.check_annotations(
                     Some(AnnotationTarget::EnumDeclaration),
-                    false,
+                    enum_declaration.span,
                     &enum_declaration.annotations,
                 );
                 for member in &enum_declaration.members {
@@ -1855,16 +1936,16 @@ impl<'a> AnnotationValidator<'a> {
             StatementKind::Interface(interface) => {
                 self.check_annotations(
                     Some(AnnotationTarget::InterfaceDeclaration),
-                    false,
+                    interface.span,
                     &interface.annotations,
                 );
                 self.check_interface_members(&interface.members);
             }
             StatementKind::TypeAlias(type_alias) => {
-                self.check_annotations(None, false, &type_alias.annotations);
+                self.check_annotations(None, type_alias.span, &type_alias.annotations);
             }
             StatementKind::Namespace(namespace) => {
-                self.check_annotations(None, false, &namespace.annotations);
+                self.check_annotations(None, namespace.span, &namespace.annotations);
                 self.check_statements(&namespace.body);
             }
             StatementKind::Annotation(annotation) => {
@@ -2183,13 +2264,63 @@ impl<'a> AnnotationValidator<'a> {
         });
     }
 
+    fn record_class_parent(&mut self, class: &ClassDeclaration) {
+        let Some(scope) = self.declaration_scope() else {
+            return;
+        };
+        let names = match &class.extends {
+            Some(ClassHeritage::Type(ty)) => match &ty.kind {
+                TypeNodeKind::Named { name, .. } => vec![name.clone()],
+                TypeNodeKind::Qualified { name, .. } => name.segments.clone(),
+                _ => return,
+            },
+            Some(ClassHeritage::Expression(expr)) => match nominal::member_path(expr) {
+                Some(names) => names,
+                None => return,
+            },
+            None => return,
+        };
+        let local = if let [name] = names.as_slice() {
+            match self.identifier_constant_binding(name) {
+                Some((_, ConstantBinding::Class(span))) => Some(AnnotationSite {
+                    path: scope.path.to_owned(),
+                    span: *span,
+                }),
+                Some(_) => return,
+                None => None,
+            }
+        } else {
+            None
+        };
+        let base = local.or_else(|| {
+            let LinkedType::Class {
+                canonical,
+                declaration,
+            } = scope.lookup(&names, class.name.span, false)?
+            else {
+                return None;
+            };
+            Some(AnnotationSite {
+                path: scope.for_identity(&canonical).path.to_owned(),
+                span: declaration.name.span,
+            })
+        });
+        if let Some(base) = base {
+            let subject = AnnotationSite {
+                path: scope.path.to_owned(),
+                span: class.name.span,
+            };
+            self.metadata.parents.push((subject, base));
+        }
+    }
+
     fn check_class_members(&mut self, members: &'a [ClassMember]) {
         for member in members {
             match &member.kind {
                 ClassMemberKind::Field(field) => {
                     self.check_annotations(
                         Some(AnnotationTarget::ClassFieldDeclaration),
-                        false,
+                        member.span,
                         &member.annotations,
                     );
                     if let Some(initializer) = &field.initializer {
@@ -2199,7 +2330,7 @@ impl<'a> AnnotationValidator<'a> {
                 ClassMemberKind::Method(method) => {
                     self.check_annotations(
                         Some(AnnotationTarget::ClassMethodDeclaration),
-                        true,
+                        member.span,
                         &member.annotations,
                     );
                     self.check_parameters(
@@ -2211,7 +2342,7 @@ impl<'a> AnnotationValidator<'a> {
                 ClassMemberKind::Getter(accessor) => {
                     self.check_annotations(
                         Some(AnnotationTarget::ClassGetterDeclaration),
-                        true,
+                        member.span,
                         &member.annotations,
                     );
                     self.check_parameters(&accessor.parameters, None);
@@ -2222,7 +2353,7 @@ impl<'a> AnnotationValidator<'a> {
                 ClassMemberKind::Setter(accessor) => {
                     self.check_annotations(
                         Some(AnnotationTarget::ClassSetterDeclaration),
-                        true,
+                        member.span,
                         &member.annotations,
                     );
                     self.check_parameters(&accessor.parameters, None);
@@ -2231,16 +2362,16 @@ impl<'a> AnnotationValidator<'a> {
                     }
                 }
                 ClassMemberKind::Constructor(constructor) => {
-                    self.check_annotations(None, true, &member.annotations);
+                    self.check_annotations(None, member.span, &member.annotations);
                     self.check_parameters(&constructor.parameters, None);
                     self.check_body(&constructor.parameters, &constructor.body);
                 }
                 ClassMemberKind::StaticBlock(block) => {
-                    self.check_annotations(None, false, &member.annotations);
+                    self.check_annotations(None, member.span, &member.annotations);
                     self.check_statements(&block.body.statements);
                 }
                 ClassMemberKind::IndexSignature(_) => {
-                    self.check_annotations(None, false, &member.annotations);
+                    self.check_annotations(None, member.span, &member.annotations);
                 }
             }
         }
@@ -2252,14 +2383,14 @@ impl<'a> AnnotationValidator<'a> {
                 InterfaceMemberKind::Field(_) => {
                     self.check_annotations(
                         Some(AnnotationTarget::InterfaceFieldDeclaration),
-                        false,
+                        member.span,
                         &member.annotations,
                     );
                 }
                 InterfaceMemberKind::Method(method) => {
                     self.check_annotations(
                         Some(AnnotationTarget::InterfaceMethodDeclaration),
-                        true,
+                        member.span,
                         &member.annotations,
                     );
                     self.check_parameters(
@@ -2270,7 +2401,7 @@ impl<'a> AnnotationValidator<'a> {
                 InterfaceMemberKind::Getter(method) => {
                     self.check_annotations(
                         Some(AnnotationTarget::InterfaceGetterDeclaration),
-                        true,
+                        member.span,
                         &member.annotations,
                     );
                     self.check_parameters(&method.parameters, None);
@@ -2278,24 +2409,24 @@ impl<'a> AnnotationValidator<'a> {
                 InterfaceMemberKind::Setter(method) => {
                     self.check_annotations(
                         Some(AnnotationTarget::InterfaceSetterDeclaration),
-                        true,
+                        member.span,
                         &member.annotations,
                     );
                     self.check_parameters(&method.parameters, None);
                 }
                 InterfaceMemberKind::CallSignature(signature)
                 | InterfaceMemberKind::ConstructSignature(signature) => {
-                    self.check_annotations(None, true, &member.annotations);
+                    self.check_annotations(None, member.span, &member.annotations);
                     self.check_parameters(&signature.parameters, None);
                 }
                 InterfaceMemberKind::Return(_) => {
-                    self.check_annotations(None, false, &member.annotations);
+                    self.check_annotations(None, member.span, &member.annotations);
                 }
                 InterfaceMemberKind::TypeAlias(type_alias) => {
-                    self.check_annotations(None, false, &type_alias.annotations);
+                    self.check_annotations(None, type_alias.span, &type_alias.annotations);
                 }
                 InterfaceMemberKind::IndexSignature(_) => {
-                    self.check_annotations(None, false, &member.annotations);
+                    self.check_annotations(None, member.span, &member.annotations);
                 }
             }
             if let InterfaceMemberKind::Method(method)
@@ -2311,7 +2442,7 @@ impl<'a> AnnotationValidator<'a> {
 
     fn check_parameters(&mut self, parameters: &'a [Parameter], target: Option<AnnotationTarget>) {
         for parameter in parameters {
-            self.check_annotations(target, false, &parameter.annotations);
+            self.check_annotations(target, parameter.span, &parameter.annotations);
             if let Some(default_value) = &parameter.default_value {
                 self.check_expression(default_value);
             }
@@ -2497,6 +2628,21 @@ impl<'a> AnnotationValidator<'a> {
         substitutions: &HashMap<String, TypeNode>,
         seen: &mut HashSet<String>,
     ) -> bool {
+        if let Some(ty) = self
+            .declaration_scope()
+            .and_then(|scope| scope.nominal_type(type_node))
+        {
+            match ty {
+                LinkedType::Annotation { .. } => return true,
+                LinkedType::Enum { declaration, .. } => {
+                    return declaration
+                        .members
+                        .iter()
+                        .all(|member| member.fields.is_none())
+                }
+                _ => {}
+            }
+        }
         match &type_node.kind {
             TypeNodeKind::Named { name, arguments } => {
                 if let Some(substituted) = substitutions.get(&name.name) {
@@ -3079,7 +3225,7 @@ impl<'a> AnnotationValidator<'a> {
     fn check_annotations(
         &mut self,
         target: Option<AnnotationTarget>,
-        _throws_allowed: bool,
+        target_span: Span,
         annotations: &'a [Annotation],
     ) {
         if let Some(interface) =
@@ -3088,7 +3234,7 @@ impl<'a> AnnotationValidator<'a> {
             let _ = interface;
             self.check_transparent_interface_annotations(annotations);
         }
-        self.check_annotations_impl(target, annotations);
+        self.check_annotations_impl(target, target_span, annotations);
     }
 
     fn check_transparent_interface_annotations(&mut self, annotations: &'a [Annotation]) {
@@ -3192,12 +3338,13 @@ impl<'a> AnnotationValidator<'a> {
     }
 
     fn check_macro_annotations(&mut self, annotations: &'a [Annotation]) {
-        self.check_annotations_impl(None, annotations);
+        self.check_annotations_impl(None, Span::empty(0), annotations);
     }
 
     fn check_annotations_impl(
         &mut self,
         target: Option<AnnotationTarget>,
+        target_span: Span,
         annotations: &'a [Annotation],
     ) {
         let mut counts: HashMap<String, usize> = HashMap::new();
@@ -3226,7 +3373,9 @@ impl<'a> AnnotationValidator<'a> {
                         );
                     }
 
-                    let count = counts.entry(rule.identity.clone()).or_insert(0);
+                    let count = counts
+                        .entry(self.annotation_identity(annotation, &rule))
+                        .or_insert(0);
                     *count += 1;
                     if *count > 1 && !rule.repeatable {
                         self.error(
@@ -3234,7 +3383,31 @@ impl<'a> AnnotationValidator<'a> {
                             format!("annotation `@{name}` is not repeatable"),
                         );
                     }
-                    self.validate_annotation_call(annotation, &rule);
+                    match self.evaluate_annotation_call_with_rule(annotation, &rule) {
+                        Ok(ConstantValue::Annotation { name: identity, .. }) => {
+                            if let (Some(target), Some(scope)) = (target, self.declaration_scope())
+                            {
+                                let site = AnnotationSite {
+                                    path: scope.path.to_owned(),
+                                    span: target_span,
+                                };
+                                self.metadata.declarations.push((
+                                    EffectiveAnnotation {
+                                        identity,
+                                        retention: rule.retention,
+                                        target,
+                                        declared_on: site.clone(),
+                                        effective_on: site,
+                                        application_span: annotation.span,
+                                    },
+                                    rule.inherited,
+                                    rule.repeatable,
+                                ));
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(error) => self.report_constant_error(error),
+                    }
                 }
                 AnnotationSymbol::Macro | AnnotationSymbol::External => {}
                 AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent) => {
@@ -3293,13 +3466,14 @@ impl<'a> AnnotationValidator<'a> {
     }
 
     fn validate_annotation_default(&mut self, expression: &'a Expression, type_node: &TypeNode) {
-        match self.evaluate_constant(expression) {
+        match self.evaluate_annotation_constant(expression) {
             Ok(value) => {
                 if !self.constant_matches_type(
                     &value,
                     type_node,
                     &HashMap::new(),
                     &mut HashSet::new(),
+                    self.declaration_scope(),
                 ) {
                     self.error_with_code(
                         expression.span,
@@ -3328,6 +3502,16 @@ impl<'a> AnnotationValidator<'a> {
         self.error_with_code(span, code, message);
     }
 
+    fn annotation_identity(&self, annotation: &Annotation, rule: &UserAnnotationRule) -> String {
+        match self
+            .declaration_scope()
+            .and_then(|scope| scope.lookup(&annotation.name.segments, annotation.span, true))
+        {
+            Some(LinkedType::Annotation { canonical, .. }) => canonical,
+            _ => rule.identity.clone(),
+        }
+    }
+
     fn evaluate_annotation_call_with_rule(
         &mut self,
         annotation: &'a Annotation,
@@ -3335,6 +3519,10 @@ impl<'a> AnnotationValidator<'a> {
     ) -> Result<ConstantValue, ConstantEvaluationError> {
         let name = annotation_name(annotation);
         let arguments = self.evaluate_annotation_arguments(annotation)?;
+        let identity = self.annotation_identity(annotation, rule);
+        let parameter_scope = self
+            .declaration_scope()
+            .map(|scope| scope.for_identity(&identity));
         let rest_index = rule
             .parameters
             .iter()
@@ -3386,7 +3574,7 @@ impl<'a> AnnotationValidator<'a> {
                             .as_ref()
                             .and_then(|context| {
                                 context.annotation_default(
-                                    &rule.identity,
+                                    &identity,
                                     expression,
                                     &self.evaluating_initializers,
                                 )
@@ -3402,7 +3590,7 @@ impl<'a> AnnotationValidator<'a> {
                                 error
                             })?,
                     };
-                    bound_arguments.push(value);
+                    bound_arguments.push(annotation_constant(value, annotation.span)?);
                     continue;
                 }
                 if parameter.is_optional {
@@ -3421,6 +3609,7 @@ impl<'a> AnnotationValidator<'a> {
                 type_node,
                 &HashMap::new(),
                 &mut HashSet::new(),
+                parameter_scope,
             ) {
                 return Err(ConstantEvaluationError::new(
                     argument.span,
@@ -3453,6 +3642,7 @@ impl<'a> AnnotationValidator<'a> {
                     element_type,
                     &HashMap::new(),
                     &mut HashSet::new(),
+                    parameter_scope,
                 ) {
                     return Err(ConstantEvaluationError::new(
                         argument.span,
@@ -3476,7 +3666,7 @@ impl<'a> AnnotationValidator<'a> {
         }
 
         Ok(ConstantValue::Annotation {
-            name,
+            name: identity,
             arguments: bound_arguments,
         })
     }
@@ -3497,11 +3687,11 @@ impl<'a> AnnotationValidator<'a> {
                 AnnotationArgument::Expression(expression) => {
                     values.push(EvaluatedConstant {
                         span: expression.span,
-                        value: self.evaluate_constant(expression)?,
+                        value: self.evaluate_annotation_constant(expression)?,
                     });
                 }
                 AnnotationArgument::Spread(spread) => {
-                    let value = self.evaluate_constant(&spread.argument)?;
+                    let value = self.evaluate_annotation_constant(&spread.argument)?;
                     let ConstantValue::Array(elements) = value else {
                         return Err(ConstantEvaluationError::new(
                             spread.span,
@@ -3518,6 +3708,13 @@ impl<'a> AnnotationValidator<'a> {
             }
         }
         Ok(values)
+    }
+
+    fn evaluate_annotation_constant(
+        &mut self,
+        expression: &'a Expression,
+    ) -> Result<ConstantValue, ConstantEvaluationError> {
+        annotation_constant(self.evaluate_constant(expression)?, expression.span)
     }
 
     fn constant_binding(&self, name: &str) -> Option<(usize, &ConstantBinding<'a>)> {
@@ -3688,7 +3885,10 @@ impl<'a> AnnotationValidator<'a> {
                 crate::evaluation::checked_cast(
                     value,
                     type_node,
-                    &self.environment.cast_types,
+                    self.compile_time
+                        .as_ref()
+                        .and_then(|context| context.cast_types())
+                        .unwrap_or(&self.environment.cast_types),
                     |_| false,
                 )
                 .map_err(|message| ConstantEvaluationError::new(expression.span, message))
@@ -3992,6 +4192,7 @@ impl<'a> AnnotationValidator<'a> {
                     type_node,
                     &HashMap::new(),
                     &mut HashSet::new(),
+                    self.declaration_scope(),
                 );
                 if matches {
                     if let Some(name) = binding {
@@ -4047,25 +4248,34 @@ impl<'a> AnnotationValidator<'a> {
                 name,
                 member,
                 payload: None,
-            } if name.segments.len() == 1 => {
-                let expected =
-                    self.constant_enum_member(&name.segments[0], member, pattern.span)?;
-                if let ConstantValue::Enum {
-                    name: owner,
-                    member: actual,
-                } = value
+            } => {
+                if let Some(LinkedType::Enum {
+                    declaration,
+                    canonical,
+                }) = self
+                    .declaration_scope()
+                    .and_then(|scope| scope.lookup(&name.segments, name.span, true))
                 {
-                    if *owner == name.segments[0].name {
-                        if let Some((_, ConstantBinding::Enum(decl))) =
-                            self.identifier_constant_binding(&name.segments[0])
-                        {
-                            return Ok(crate::pattern_values::same_enum_member(
-                                decl,
-                                actual,
-                                &member.name,
-                            ));
-                        }
-                    }
+                    nominal::enum_constant(&declaration, &canonical, member)?;
+                    return Ok(
+                        matches!(value, ConstantValue::Enum { name: owner, member: actual }
+                        if *owner == nominal::enum_identity(&canonical, &declaration) && crate::pattern_values::same_enum_member(&declaration, actual, &member.name)),
+                    );
+                }
+                let [identifier] = name.segments.as_slice() else {
+                    return Ok(false);
+                };
+                let expected = self.constant_enum_member(identifier, member, pattern.span)?;
+                if let (
+                    ConstantValue::Enum {
+                        name: owner,
+                        member: actual,
+                    },
+                    Some((_, ConstantBinding::Enum(decl))),
+                ) = (value, self.identifier_constant_binding(identifier))
+                {
+                    return Ok(*owner == identifier.name
+                        && crate::pattern_values::same_enum_member(decl, actual, &member.name));
                 }
                 Ok(constant_strict_equal(value, &expected))
             }
@@ -4245,6 +4455,23 @@ impl<'a> AnnotationValidator<'a> {
         optional: bool,
         span: Span,
     ) -> Result<ChainValue, ConstantEvaluationError> {
+        if let Some(path) = nominal::member_path(object) {
+            let root = &path[0];
+            if matches!(
+                self.identifier_constant_binding(root),
+                None | Some((_, ConstantBinding::Enum(_)))
+            ) {
+                if let Some(LinkedType::Enum {
+                    declaration,
+                    canonical,
+                }) = self
+                    .declaration_scope()
+                    .and_then(|scope| scope.lookup(&path, object.span, true))
+                {
+                    return nominal::enum_constant(&declaration, &canonical, property).map(Some);
+                }
+            }
+        }
         if let ExpressionKind::Identifier(identifier) = &strip_parenthesized(object).kind {
             let binding = self.identifier_constant_binding(identifier);
             let imported_value = binding.is_none()
@@ -4424,7 +4651,22 @@ impl<'a> AnnotationValidator<'a> {
         type_node: &TypeNode,
         substitutions: &HashMap<String, TypeNode>,
         seen: &mut HashSet<String>,
+        scope: Option<DeclarationScope<'_>>,
     ) -> bool {
+        if let Some(ty) = scope.and_then(|scope| scope.nominal_type(type_node)) {
+            match ty {
+                LinkedType::Annotation { canonical, .. } => {
+                    return matches!(value, ConstantValue::Annotation { name, .. } if *name == canonical)
+                }
+                LinkedType::Enum {
+                    declaration,
+                    canonical,
+                } => {
+                    return matches!(value, ConstantValue::Enum { name, .. } if *name == nominal::enum_identity(&canonical, &declaration))
+                }
+                _ => {}
+            }
+        }
         match &type_node.kind {
             TypeNodeKind::Named { name, arguments } => {
                 if let Some(substituted) = substitutions.get(&name.name) {
@@ -4433,7 +4675,7 @@ impl<'a> AnnotationValidator<'a> {
                         return true;
                     }
                     let matches =
-                        self.constant_matches_type(value, substituted, substitutions, seen);
+                        self.constant_matches_type(value, substituted, substitutions, seen, scope);
                     seen.remove(&key);
                     return matches;
                 }
@@ -4443,7 +4685,7 @@ impl<'a> AnnotationValidator<'a> {
                         ConstantValue::Annotation {
                             name: value_name,
                             ..
-                        } if value_name == &name.name
+                        } if self.semantics.rules.get(&name.name).is_some_and(|rule| rule.identity == *value_name)
                     );
                 }
                 if let Some(enum_info) = self.environment.enums.get(&name.name) {
@@ -4466,7 +4708,8 @@ impl<'a> AnnotationValidator<'a> {
                         arguments,
                         substitutions,
                     );
-                    let matches = self.constant_matches_type(value, &alias.target, &merged, seen);
+                    let matches =
+                        self.constant_matches_type(value, &alias.target, &merged, seen, scope);
                     seen.remove(&key);
                     return matches;
                 }
@@ -4486,7 +4729,7 @@ impl<'a> AnnotationValidator<'a> {
                         substitutions,
                     );
                     return interface.extends.iter().any(|extended| {
-                        self.constant_matches_type(value, extended, &merged, seen)
+                        self.constant_matches_type(value, extended, &merged, seen, scope)
                     });
                 }
 
@@ -4510,6 +4753,7 @@ impl<'a> AnnotationValidator<'a> {
                                         &arguments[0],
                                         substitutions,
                                         seen,
+                                        scope,
                                     )
                                 })
                         )
@@ -4555,6 +4799,7 @@ impl<'a> AnnotationValidator<'a> {
                                         &arguments[0],
                                         substitutions,
                                         seen,
+                                        scope,
                                     )
                                 })
                         )
@@ -4570,17 +4815,16 @@ impl<'a> AnnotationValidator<'a> {
                 }
             }
             TypeNodeKind::Array(inner) => match value {
-                ConstantValue::Array(elements) => elements
-                    .snapshot()
-                    .iter()
-                    .all(|element| self.constant_matches_type(element, inner, substitutions, seen)),
+                ConstantValue::Array(elements) => elements.snapshot().iter().all(|element| {
+                    self.constant_matches_type(element, inner, substitutions, seen, scope)
+                }),
                 _ => false,
             },
             TypeNodeKind::Readonly(inner)
             | TypeNodeKind::Optional(inner)
             | TypeNodeKind::Rest(inner)
             | TypeNodeKind::Parenthesized(inner) => {
-                self.constant_matches_type(value, inner, substitutions, seen)
+                self.constant_matches_type(value, inner, substitutions, seen, scope)
             }
             TypeNodeKind::Tuple(elements) => match value {
                 ConstantValue::Array(values) => {
@@ -4590,14 +4834,20 @@ impl<'a> AnnotationValidator<'a> {
                             .iter()
                             .zip(elements)
                             .all(|(value, element)| {
-                                self.constant_matches_type(value, element, substitutions, seen)
+                                self.constant_matches_type(
+                                    value,
+                                    element,
+                                    substitutions,
+                                    seen,
+                                    scope,
+                                )
                             })
                 }
                 _ => false,
             },
             TypeNodeKind::NamedTupleElement {
                 type_node: inner, ..
-            } => self.constant_matches_type(value, inner, substitutions, seen),
+            } => self.constant_matches_type(value, inner, substitutions, seen, scope),
             TypeNodeKind::Literal(literal) => constant_matches_literal(value, literal),
             _ => false,
         }
@@ -4716,7 +4966,34 @@ pub(crate) fn constant_is_truthy(value: &ConstantValue) -> bool {
     }
 }
 
+fn annotation_constant(
+    value: ConstantValue,
+    span: Span,
+) -> Result<ConstantValue, ConstantEvaluationError> {
+    if let ConstantValue::Array(array) = &value {
+        if !crate::evaluation::array_is_finite(array, ConstantValue::as_array) {
+            return Err(ConstantEvaluationError::new_with_code(
+                span,
+                crate::compile_time::COMPILE_TIME_DIAGNOSTIC_CODE,
+                "cyclic array cannot be materialized as an annotation constant",
+            ));
+        }
+        array.freeze(ConstantValue::as_array);
+    }
+    Ok(value)
+}
+
 pub(crate) fn constant_to_string(value: &ConstantValue) -> Option<Utf16String> {
+    if value
+        .as_array()
+        .is_some_and(|array| !crate::evaluation::array_is_finite(array, ConstantValue::as_array))
+    {
+        return None;
+    }
+    finite_constant_to_string(value)
+}
+
+fn finite_constant_to_string(value: &ConstantValue) -> Option<Utf16String> {
     match value {
         ConstantValue::Number(value) => Some(number_to_string(*value).into()),
         ConstantValue::BigInt(value) => Some(value.to_string().into()),
@@ -4732,7 +5009,7 @@ pub(crate) fn constant_to_string(value: &ConstantValue) -> Option<Utf16String> {
                     value.push_str(",");
                 }
                 if !matches!(element, ConstantValue::Null | ConstantValue::Undefined) {
-                    value.push_string(&constant_to_string(element)?);
+                    value.push_string(&finite_constant_to_string(element)?);
                 }
             }
             Some(value)
@@ -5393,16 +5670,6 @@ pub(crate) fn constant_matches_pattern_literal(
     }
 }
 
-pub(crate) fn cook_template_quasi(raw: &str) -> String {
-    let mut result = String::with_capacity(raw.len());
-    cook_template_quasi_with(raw, |value| {
-        if let Some(character) = char::from_u32(value) {
-            result.push(character);
-        }
-    });
-    result
-}
-
 pub(crate) fn push_cooked_utf16_quasi(result: &mut Utf16String, raw: &str) {
     cook_template_quasi_with(raw, |value| {
         if let Ok(unit) = u16::try_from(value) {
@@ -5609,6 +5876,28 @@ fn annotation_name(annotation: &Annotation) -> String {
         .map(|segment| segment.name.as_str())
         .collect::<Vec<_>>()
         .join(".")
+}
+
+pub(crate) fn default_expression_spans(statements: &[Statement]) -> Vec<Span> {
+    fn visit(statement: &Statement, spans: &mut Vec<Span>) {
+        if let StatementKind::Annotation(declaration) = &statement.kind {
+            for parameter in declaration
+                .constructor
+                .iter()
+                .flat_map(|ctor| &ctor.parameters)
+            {
+                spans.extend(parameter.default_value.iter().map(|expr| expr.span));
+            }
+        }
+        for child in statement_child_statements(statement) {
+            visit(child, spans);
+        }
+    }
+    let mut spans = Vec::new();
+    for statement in statements {
+        visit(statement, &mut spans);
+    }
+    spans
 }
 
 fn statement_child_statements(statement: &Statement) -> Vec<&Statement> {

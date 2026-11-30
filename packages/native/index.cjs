@@ -8,10 +8,11 @@ if (
   || typeof implementation.semanticTokens !== 'function'
   || typeof implementation.semanticTokenTypes !== 'function'
   || typeof implementation.checkProject !== 'function'
+  || typeof implementation.checkEditorProject !== 'function'
   || typeof implementation.signatureHelp !== 'function'
 ) {
   throw new TypeError(
-    'The TSP napi binding does not expose parse/analyze/semanticTokens/semanticTokenTypes/checkProject/signatureHelp',
+    'The TSP napi binding does not expose parse/analyze/semanticTokens/semanticTokenTypes/checkProject/checkEditorProject/signatureHelp',
   )
 }
 
@@ -52,6 +53,9 @@ module.exports = {
         evaluation,
       ),
     )
+  },
+  checkEditorProject(sourcesJson, readSource, platform, architecture, evaluation) {
+    return JSON.parse(implementation.checkEditorProject(sourcesJson, readSource, platform, architecture, evaluation))
   },
   signatureHelp(source, offset, sourcePath) {
     const result = implementation.signatureHelp(source, offset, sourcePath)

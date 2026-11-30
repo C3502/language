@@ -1,3 +1,4 @@
+use napi::bindgen_prelude::Function;
 use napi_derive::napi;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -161,33 +162,69 @@ pub fn check_project(
     architecture: Option<String>,
     evaluation: Option<String>,
 ) -> String {
-    let Ok(Value::Array(inputs)) = serde_json::from_str::<Value>(&sources_json) else {
-        return "[]".to_owned();
-    };
+    let sources = project_sources(&sources_json);
     let target = compilation_target(
         platform.as_deref(),
         architecture.as_deref(),
         evaluation.as_deref(),
     );
-
-    let mut source_texts = HashMap::new();
-    let mut sources = Vec::new();
-    for input in inputs {
-        let (Some(path), Some(source)) = (
-            input.get("path").and_then(Value::as_str),
-            input.get("source").and_then(Value::as_str),
-        ) else {
-            continue;
-        };
-        let path = normalize_project_path(Path::new(path));
-        source_texts.insert(path.clone(), source.to_owned());
-        sources.push(ProjectSource::new(path, source));
-    }
-
     let graph = build_module_graph_with_target(&sources, target);
-    let diagnostics = graph.diagnostics_with_phase()
-        .map(|(path, phase, diagnostic)| {
-            let source = source_texts.get(path).map(String::as_str).unwrap_or_default();
+    project_diagnostics_json(&sources, graph.diagnostics_with_phase())
+}
+
+#[napi]
+pub fn check_editor_project(
+    sources_json: String,
+    read_source: Function<'_, String, Option<String>>,
+    platform: Option<String>,
+    architecture: Option<String>,
+    evaluation: Option<String>,
+) -> napi::Result<String> {
+    let mut sources = project_sources(&sources_json);
+    let target = compilation_target(
+        platform.as_deref(),
+        architecture.as_deref(),
+        evaluation.as_deref(),
+    );
+    tsp_lsp::load_project_dependencies(&mut sources, target, |path| {
+        read_source.call(path.to_string_lossy().into_owned())
+    })?;
+    let diagnostics = tsp::check_project_sources_with_target(&sources, target);
+    Ok(project_diagnostics_json(
+        &sources,
+        diagnostics
+            .iter()
+            .map(|issue| (issue.path.as_path(), issue.phase, &issue.diagnostic)),
+    ))
+}
+
+fn project_sources(sources_json: &str) -> Vec<ProjectSource> {
+    let Ok(Value::Array(inputs)) = serde_json::from_str::<Value>(sources_json) else {
+        return Vec::new();
+    };
+    inputs
+        .iter()
+        .filter_map(|input| {
+            let path = input.get("path")?.as_str()?;
+            let source = input.get("source")?.as_str()?;
+            Some(ProjectSource::new(
+                normalize_project_path(Path::new(path)),
+                source,
+            ))
+        })
+        .collect()
+}
+
+fn project_diagnostics_json<'a>(
+    sources: &[ProjectSource],
+    diagnostics: impl Iterator<Item = (&'a Path, CheckPhase, &'a Diagnostic)>,
+) -> String {
+    let source_texts: HashMap<_, _> = sources
+        .iter()
+        .map(|source| (source.path.as_path(), source.source.as_str()))
+        .collect();
+    let diagnostics = diagnostics.map(|(path, phase, diagnostic)| {
+            let source = source_texts.get(path).copied().unwrap_or_default();
             json!({
                 "path": path.to_string_lossy(),
                 "message": diagnostic.message,

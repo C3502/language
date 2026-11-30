@@ -38,34 +38,44 @@ pub(crate) fn apply_import_macros(
         diagnostics: Vec::new(),
     };
     let mut edits = vec![Vec::<SourceEdit>::new(); sources.len()];
-    let mut reported_load_diagnostics = HashSet::new();
     let ast_files = parsed
         .iter()
         .filter_map(|(path, file)| file.as_ref().map(|file| (path.clone(), file.clone())))
         .collect::<Vec<_>>();
     let linked_project = build_linked_project_from_asts(&ast_files);
 
-    for (module_index, source) in pass.sources.iter().enumerate() {
-        let path = normalize_project_path(&source.path);
-        let Some(source_file) = parsed[module_index].1.clone() else {
-            continue;
-        };
+    let mut prepared = Vec::new();
+    for (index, (path, file)) in parsed.iter().enumerate() {
+        let Some(file) = file else { continue };
+        let imports = linked_project.import_environment(path, file);
+        let semantics = crate::annotations::AnnotationSemantics::from_source(file, Some(&imports));
+        let filtered = crate::target::filter_source_file_with_semantics(file, target, &semantics);
+        prepared.push((index, path, file, semantics, filtered.source_file));
+    }
+    pass.diagnostics = crate::macros::project_macro_cycles(
+        prepared
+            .iter()
+            .map(|(_, path, _, _, file)| ((*path).clone(), file.clone()))
+            .collect(),
+    );
+    let cyclic_applications = pass
+        .diagnostics
+        .iter()
+        .map(|(path, d)| (path.clone(), d.span))
+        .collect::<HashSet<_>>();
+
+    let mut rewritten_modules = Vec::new();
+    for (module_index, path, source_file, semantics, filtered) in prepared {
+        let source = &sources[module_index];
         let mut macro_modules = None;
-        let linked_imports = linked_project.import_environment(&path, &source_file);
-        let semantics = crate::annotations::AnnotationSemantics::from_source(
-            &source_file,
-            Some(&linked_imports),
-        );
-        let filtered =
-            crate::target::filter_source_file_with_semantics(&source_file, target, &semantics);
         pass.diagnostics.extend(
-            crate::annotations::validate_with_semantics(&source_file, &semantics)
+            crate::annotations::validate_with_semantics(source_file, &semantics)
                 .diagnostics
                 .into_iter()
                 .filter(|diagnostic| diagnostic.message.contains("cannot modify an import"))
                 .map(|diagnostic| (path.clone(), diagnostic)),
         );
-        for statement in &filtered.source_file.statements {
+        for statement in &filtered.statements {
             let StatementKind::Import(import) = &statement.kind else {
                 continue;
             };
@@ -83,16 +93,22 @@ pub(crate) fn apply_import_macros(
                 continue;
             }
             let macro_modules =
-                macro_modules.get_or_insert_with(|| macro_modules_for_project_root(sources, &path));
+                macro_modules.get_or_insert_with(|| macro_modules_for_project_root(sources, path));
             let mut current = import.clone();
             let mut should_delete = false;
             let mut consumed_annotations = Vec::new();
             for annotation in macro_annotations {
                 let annotation_span = annotation.span;
+                if cyclic_applications.contains(&(path.clone(), annotation_span)) {
+                    // The diagnostic is already attached to this application. Its
+                    // target binding is unavailable until the import is rewritten.
+                    consumed_annotations.push(annotation_span);
+                    break;
+                }
                 let outcome = execute_import_macro(
-                    &path,
+                    path,
                     &source.source,
-                    &source_file,
+                    source_file,
                     &current,
                     annotation,
                     macro_modules,
@@ -170,22 +186,22 @@ pub(crate) fn apply_import_macros(
                 }
             }
         }
-        let expansion = crate::macros::expand_file_with_source(
-            &filtered.source_file,
-            &source.source,
-            Some(&path),
-            &[],
-        );
-        for diagnostic in expansion.diagnostics {
-            if diagnostic.code.as_deref() != Some("macro-import-cycle") {
-                continue;
+        let filtered = match pass.source_files[module_index].as_ref() {
+            Some(file) if !edits[module_index].is_empty() => {
+                crate::target::filter_source_file_with_semantics(file, target, &semantics)
+                    .source_file
             }
-            if reported_load_diagnostics.insert((path.clone(), diagnostic.message.clone())) {
-                pass.diagnostics.push((path.clone(), diagnostic));
+            _ => filtered,
+        };
+        rewritten_modules.push((path.clone(), filtered));
+    }
+    if edits.iter().any(|changes| !changes.is_empty()) {
+        for issue in crate::macros::project_macro_cycles(rewritten_modules) {
+            if !pass.diagnostics.contains(&issue) {
+                pass.diagnostics.push(issue);
             }
         }
     }
-
     for (module_index, module_edits) in edits.into_iter().enumerate() {
         if module_edits.is_empty() {
             continue;

@@ -1,31 +1,43 @@
+use crate::annotations::ConstantStrings;
 use crate::annotations::{AnnotationSemantics, BuiltinMacro};
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::resolve::type_key;
 use crate::span::Span;
-use crate::static_module_path::{DynamicImportPaths, StaticModulePathResolver};
+use crate::static_module_path::ModuleExpressionStrings;
 use std::collections::{HashMap, HashSet};
 
 pub(crate) struct SourceValidation {
+    pub(crate) annotation_metadata: crate::annotations::metadata::ModuleAnnotations,
     pub(crate) diagnostics: Vec<Diagnostic>,
-    pub(crate) dynamic_import_paths: DynamicImportPaths,
+    pub(crate) module_expression_strings: ModuleExpressionStrings,
 }
 
 pub(crate) fn validate(source_file: &SourceFile) -> Vec<Diagnostic> {
+    // An annotation declaration can depend on compile-time helpers even in an unapplied default.
+    if !crate::annotations::default_expression_spans(&source_file.statements).is_empty() {
+        let main = std::path::PathBuf::from("source.tsp");
+        let files = [(main.clone(), source_file.clone())];
+        return crate::compile_time::with_program(
+            &files,
+            &main,
+            Default::default(),
+            |context, _| {
+                let semantics = AnnotationSemantics::from_source(source_file, None);
+                Ok(
+                    validate_with_semantics_and_compile_time(
+                        source_file,
+                        &semantics,
+                        Some(context),
+                    )
+                    .diagnostics,
+                )
+            },
+        )
+        .unwrap_or_else(|diagnostics| diagnostics);
+    }
     let annotation_validation = crate::annotations::validate(source_file);
-    validate_with_annotation_validation(
-        source_file,
-        &annotation_validation.semantics,
-        annotation_validation.diagnostics,
-    )
-    .diagnostics
-}
-
-pub(crate) fn validate_with_semantics(
-    source_file: &SourceFile,
-    semantics: &AnnotationSemantics,
-) -> Vec<Diagnostic> {
-    validate_with_semantics_and_compile_time(source_file, semantics, None).diagnostics
+    validate_with_annotation_validation(source_file, annotation_validation, None).diagnostics
 }
 
 pub(crate) fn validate_with_semantics_and_compile_time(
@@ -36,23 +48,21 @@ pub(crate) fn validate_with_semantics_and_compile_time(
     let annotation_validation = crate::annotations::validate_with_semantics_and_compile_time(
         source_file,
         semantics,
-        compile_time,
+        compile_time.clone(),
     );
-    validate_with_annotation_validation(
-        source_file,
-        &annotation_validation.semantics,
-        annotation_validation.diagnostics,
-    )
+    validate_with_annotation_validation(source_file, annotation_validation, compile_time)
 }
 
 fn validate_with_annotation_validation(
     source_file: &SourceFile,
-    semantics: &AnnotationSemantics,
-    annotation_diagnostics: Vec<Diagnostic>,
+    annotation_validation: crate::annotations::AnnotationValidation,
+    compile_time: Option<crate::compile_time::Context<'_>>,
 ) -> SourceValidation {
+    let semantics = &annotation_validation.semantics;
     let mut match_enums = HashMap::new();
     collect_match_enums(&source_file.statements, "", &mut match_enums);
     let mut validator = Validator {
+        static_paths: ConstantStrings::new(&source_file.statements, semantics, compile_time),
         semantics: semantics.clone(),
         match_subject_scopes: vec![HashMap::new()],
         match_enums,
@@ -77,11 +87,12 @@ fn validate_with_annotation_validation(
         &mut declare_global_diagnostics,
     );
     let mut diagnostics = validator.diagnostics;
-    diagnostics.extend(annotation_diagnostics);
+    diagnostics.extend(annotation_validation.diagnostics);
     diagnostics.extend(declare_global_diagnostics);
     SourceValidation {
+        annotation_metadata: annotation_validation.metadata,
         diagnostics,
-        dynamic_import_paths: validator.dynamic_import_paths,
+        module_expression_strings: validator.module_expression_strings,
     }
 }
 
@@ -3061,7 +3072,7 @@ enum TypeComputationFlow {
 }
 
 #[derive(Default)]
-struct Validator {
+struct Validator<'a> {
     diagnostics: Vec<Diagnostic>,
     interface_depth: usize,
     infer_allowed: usize,
@@ -3071,11 +3082,11 @@ struct Validator {
     semantics: AnnotationSemantics,
     match_subject_scopes: Vec<HashMap<String, Option<MatchSubjectDomain>>>,
     match_enums: HashMap<String, MatchEnumDomain>,
-    static_paths: StaticModulePathResolver,
-    dynamic_import_paths: DynamicImportPaths,
+    static_paths: ConstantStrings<'a>,
+    module_expression_strings: ModuleExpressionStrings,
 }
 
-impl Validator {
+impl Validator<'_> {
     fn error(&mut self, span: Span, message: impl Into<String>) {
         self.diagnostics.push(Diagnostic::error(span, message));
     }
@@ -3544,6 +3555,8 @@ impl Validator {
                 self.expression(&do_while_statement.condition, context, in_trailing_closure);
             }
             StatementKind::For(for_statement) => {
+                self.static_paths
+                    .push_for_scope(for_statement.initializer.as_ref());
                 self.push_match_subject_scope();
                 if let Some(initializer) = &for_statement.initializer {
                     match initializer {
@@ -3563,20 +3576,27 @@ impl Validator {
                 }
                 self.statement(&for_statement.body, context, in_trailing_closure);
                 self.pop_match_subject_scope();
+                self.static_paths.pop_scope();
             }
             StatementKind::ForIn(for_in_statement) => {
+                self.static_paths
+                    .push_iteration_scope(&for_in_statement.binding);
                 self.push_match_subject_scope();
                 self.for_each_binding(&for_in_statement.binding, context, in_trailing_closure);
                 self.expression(&for_in_statement.expression, context, in_trailing_closure);
                 self.statement(&for_in_statement.body, context, in_trailing_closure);
                 self.pop_match_subject_scope();
+                self.static_paths.pop_scope();
             }
             StatementKind::ForOf(for_of_statement) => {
+                self.static_paths
+                    .push_iteration_scope(&for_of_statement.binding);
                 if for_of_statement.is_await && in_trailing_closure {
                     self.error(
                         for_of_statement.span,
                         "`for await` is not allowed in a trailing closure; use an explicit async arrow function",
                     );
+                    self.static_paths.pop_scope();
                 }
                 self.push_match_subject_scope();
                 self.for_each_binding(&for_of_statement.binding, context, in_trailing_closure);
@@ -3588,6 +3608,8 @@ impl Validator {
             StatementKind::Try(try_statement) => {
                 self.block(&try_statement.body, context, in_trailing_closure);
                 for (index, clause) in try_statement.catch_clauses.iter().enumerate() {
+                    self.static_paths
+                        .push_catch_scope(clause.parameter.as_ref());
                     self.push_match_subject_scope();
                     if clause.parameter.is_none() && index + 1 != try_statement.catch_clauses.len()
                     {
@@ -3613,6 +3635,7 @@ impl Validator {
                         self.declare_match_name(parameter.name.name.clone(), domain);
                     }
                     self.block(&clause.body, context, in_trailing_closure);
+                    self.static_paths.pop_scope();
                     self.pop_match_subject_scope();
                 }
                 if let Some(finally_body) = &try_statement.finally_body {
@@ -4637,6 +4660,8 @@ impl Validator {
             } => {
                 self.expression(object, context, in_trailing_closure);
                 self.expression(index, context, in_trailing_closure);
+                self.module_expression_strings
+                    .record(index, self.static_paths.property_key(index));
             }
             ExpressionKind::New {
                 callee,
@@ -4716,7 +4741,13 @@ impl Validator {
             }
             ExpressionKind::Import(import) => {
                 if let Some(path) = self.static_paths.resolve(&import.argument) {
-                    self.dynamic_import_paths.record(import, path);
+                    if !matches!(import.argument.kind, ExpressionKind::StringLiteral(_)) {
+                        self.module_expression_strings
+                            .computed_imports
+                            .push(import.argument.span);
+                    }
+                    self.module_expression_strings
+                        .record(&import.argument, Some(path));
                 } else {
                     self.error(
                         import.argument.span,

@@ -157,6 +157,13 @@ export declare function checkProject(
   architecture?: string | null,
   evaluation?: string | null,
 ): ProjectDiagnostic[];
+export declare function checkEditorProject(
+  sourcesJson: string,
+  readSource: (path: string) => string | undefined,
+  platform?: string | null,
+  architecture?: string | null,
+  evaluation?: string | null,
+): ProjectDiagnostic[];
 export declare function signatureHelp(
   source: string,
   utf16Offset: number,

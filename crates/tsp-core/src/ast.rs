@@ -617,6 +617,18 @@ pub struct EnumMember {
     pub initializer: Option<Expression>,
 }
 
+impl EnumMember {
+    pub(crate) fn transparent_type(&self) -> Option<TypeNode> {
+        (self.fields.is_none() && self.initializer.is_none()).then(|| TypeNode {
+            span: self.span,
+            kind: TypeNodeKind::Named {
+                name: self.name.clone(),
+                arguments: self.type_arguments.clone(),
+            },
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumMemberField {
     pub span: Span,

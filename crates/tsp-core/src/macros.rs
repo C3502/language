@@ -4,10 +4,11 @@ use crate::annotations::{
 };
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
-use crate::evaluation::EvalArray;
+use crate::evaluation::{CastBindings, EvalArray};
+use crate::project::EvaluatorTypeOrigin;
 use crate::span::Span;
 use std::borrow::Cow;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -78,7 +79,7 @@ pub struct MacroExpansion {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) struct MacroReference {
     module: usize,
     name: usize,
@@ -152,7 +153,7 @@ struct ModuleInfo {
     functions: Vec<FunctionDeclaration>,
     function_names: HashMap<String, usize>,
     value_bindings: HashSet<String>,
-    types: MacroTypeBindings,
+    types: CastBindings,
     resolved_imports: HashMap<String, usize>,
     exports: HashMap<String, ImportBinding>,
     imports: HashMap<String, ImportBinding>,
@@ -163,10 +164,15 @@ pub(crate) struct MacroTypeBindings {
     named: HashMap<String, Option<&'static str>>,
     aliases: HashMap<String, TypeAliasDeclaration>,
     namespaces: HashMap<String, String>,
-    reexports: HashMap<String, HashMap<String, &'static str>>,
+    reexports: HashMap<String, std::rc::Rc<HashMap<String, EvaluatorTypeOrigin>>>,
+    imported: HashMap<String, EvaluatorTypeOrigin>,
+    declarations: HashMap<Span, String>,
+    enums: HashMap<String, (Vec<TypeParameter>, Vec<TypeNode>)>,
 }
 
-enum MacroTypeBinding<'a> {
+pub(crate) enum MacroTypeBinding<'a> {
+    Enum(&'a str, &'a [TypeParameter], &'a [TypeNode]),
+    External(usize, Span),
     Standard(&'static str),
     Alias(&'a str, &'a TypeAliasDeclaration),
 }
@@ -261,6 +267,9 @@ pub(crate) enum MacroValue {
 }
 
 impl crate::evaluation::CastValue for MacroValue {
+    fn array(&self) -> Option<&EvalArray<Self>> {
+        self.as_array()
+    }
     fn category(&self) -> &'static str {
         self.type_description()
     }
@@ -382,6 +391,7 @@ pub(crate) type MacroResult<T> = Result<T, MacroError>;
 
 #[derive(Debug)]
 pub(crate) struct ExpansionState {
+    array_writes: crate::evaluation::ArrayWrites<MacroValue>,
     diagnostics: Vec<Diagnostic>,
     steps: usize,
     next_hygiene_id: usize,
@@ -391,6 +401,9 @@ pub(crate) struct ExpansionState {
 impl ExpansionState {
     pub(crate) fn new() -> Self {
         Self {
+            array_writes: crate::evaluation::ArrayWrites::new(MacroValue::as_array, || {
+                MacroValue::Undefined
+            }),
             diagnostics: Vec::new(),
             steps: 0,
             next_hygiene_id: 0,
@@ -508,6 +521,24 @@ pub(crate) fn expand_file_with_source(
         source.to_owned(),
         path.map(normalized_absolute_path),
         modules,
+        true,
+    )
+}
+
+/// Project checking validates the linked expansion graph before expanding
+/// individual modules, so dependency errors already have their owning paths.
+pub(crate) fn expand_checked_project_module(
+    file: &SourceFile,
+    source: &str,
+    path: Option<&Path>,
+    modules: &[MacroModule],
+) -> MacroExpansion {
+    expand_loaded_source(
+        file.clone(),
+        source.to_owned(),
+        path.map(normalized_absolute_path),
+        modules,
+        false,
     )
 }
 
@@ -521,22 +552,22 @@ pub(crate) fn expand_project_file(
         source.to_owned(),
         Some(normalized_absolute_path(path)),
         &[],
+        true,
     )
 }
 
-pub(crate) fn expansion_import_environment(
+pub(crate) fn expansion_source_files(
     source_file: &SourceFile,
     path: &Path,
-) -> crate::project::LinkedImportEnvironment {
+) -> Vec<(PathBuf, SourceFile)> {
     let path = normalized_absolute_path(path);
     let mut loader = ModuleLoader::new(source_file.clone(), String::new(), Some(path.clone()), &[]);
     loader.discover();
-    let files = loader
+    loader
         .modules
         .into_iter()
         .filter_map(|module| Some((module.path?, module.source_file)))
-        .collect::<Vec<_>>();
-    crate::project::build_linked_project_from_asts(&files).import_environment(&path, source_file)
+        .collect()
 }
 
 fn expand_loaded_source(
@@ -544,6 +575,7 @@ fn expand_loaded_source(
     root_source: String,
     root_path: Option<PathBuf>,
     explicit_modules: &[MacroModule],
+    check_cycles: bool,
 ) -> MacroExpansion {
     let mut loader = ModuleLoader::new(root, root_source, root_path, explicit_modules);
     loader.discover();
@@ -551,6 +583,13 @@ fn expand_loaded_source(
     let world = build_world(std::mem::take(&mut loader.modules));
     let mut state = ExpansionState::new();
     state.diagnostics.extend(diagnostics);
+    if check_cycles {
+        state.diagnostics.extend(
+            macro_dependency_cycles(&world)
+                .into_iter()
+                .map(|(_, issue)| issue),
+        );
+    }
     let root = world.modules[0].source_file.clone();
     let statements = expand_statement_list(&world, 0, root.statements, 0, &mut state);
     state.quote_modules.extend(root.quote_modules);
@@ -566,13 +605,6 @@ fn expand_loaded_source(
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LoadVisit {
-    New,
-    Visiting,
-    Done,
-}
-
 struct ModuleLoader<'a> {
     explicit_modules: &'a [MacroModule],
     modules: Vec<LoadedModule>,
@@ -580,10 +612,7 @@ struct ModuleLoader<'a> {
     explicit_specifiers: HashMap<String, usize>,
     explicit_imports: HashMap<PathBuf, HashMap<String, usize>>,
     suppress_missing_root_edges: bool,
-    states: Vec<LoadVisit>,
-    stack: Vec<usize>,
     diagnostics: Vec<Diagnostic>,
-    reported_cycles: HashSet<String>,
 }
 
 impl<'a> ModuleLoader<'a> {
@@ -618,10 +647,7 @@ impl<'a> ModuleLoader<'a> {
             suppress_missing_root_edges: explicit_modules
                 .iter()
                 .any(|module| module.importer_path.is_some()),
-            states: vec![LoadVisit::New],
-            stack: Vec::new(),
             diagnostics: Vec::new(),
-            reported_cycles: HashSet::new(),
         };
         loader.load_explicit_modules();
         loader
@@ -737,7 +763,6 @@ impl<'a> ModuleLoader<'a> {
             resolved_imports: HashMap::new(),
             report_load_errors: true,
         });
-        self.states.push(LoadVisit::New);
         Some(index)
     }
 
@@ -745,7 +770,7 @@ impl<'a> ModuleLoader<'a> {
         // Link every static edge, including back edges. Ordinary ESM cycles are legal.
         let mut index = 0;
         while index < self.modules.len() {
-            for edge in collect_static_module_edges(&self.modules[index].source_file, false) {
+            for edge in collect_static_module_edges(&self.modules[index].source_file) {
                 if is_standard_library_specifier(&edge.specifier) {
                     continue;
                 }
@@ -757,34 +782,6 @@ impl<'a> ModuleLoader<'a> {
             }
             index += 1;
         }
-
-        for index in 0..self.modules.len() {
-            if crate::macro_imports::contains_macro_declaration(
-                &self.modules[index].source_file.statements,
-            ) {
-                self.check_macro_cycles(index);
-            }
-        }
-    }
-
-    fn check_macro_cycles(&mut self, index: usize) {
-        if self.states[index] != LoadVisit::New {
-            return;
-        }
-        self.states[index] = LoadVisit::Visiting;
-        self.stack.push(index);
-        for edge in collect_static_module_edges(&self.modules[index].source_file, true) {
-            let Some(&target) = self.modules[index].resolved_imports.get(&edge.specifier) else {
-                continue;
-            };
-            if self.states[target] == LoadVisit::Visiting {
-                self.report_cycle(target, &edge);
-            } else {
-                self.check_macro_cycles(target);
-            }
-        }
-        self.stack.pop();
-        self.states[index] = LoadVisit::Done;
     }
 
     fn resolve_edge(&mut self, module_index: usize, edge: &StaticModuleEdge) -> Option<usize> {
@@ -882,38 +879,8 @@ impl<'a> ModuleLoader<'a> {
             resolved_imports: HashMap::new(),
             report_load_errors: true,
         });
-        self.states.push(LoadVisit::New);
         self.loaded_paths.insert(path, target);
         Some(target)
-    }
-
-    fn report_cycle(&mut self, target: usize, edge: &StaticModuleEdge) {
-        let start = self
-            .stack
-            .iter()
-            .position(|index| *index == target)
-            .unwrap_or(0);
-        if !self.stack[start..].iter().any(|&index| {
-            crate::macro_imports::contains_macro_declaration(
-                &self.modules[index].source_file.statements,
-            )
-        }) {
-            return;
-        }
-        let names = self.stack[start..]
-            .iter()
-            .chain(std::iter::once(&target))
-            .map(|index| self.modules[*index].specifier.clone())
-            .collect::<Vec<_>>();
-        let cycle = names.join(" -> ");
-        if !self.reported_cycles.insert(cycle.clone()) {
-            return;
-        }
-        self.push_diagnostic(Diagnostic::error_with_code(
-            edge.span,
-            "macro-import-cycle",
-            format!("macro module import cycle: {cycle}"),
-        ));
     }
 
     fn push_diagnostic(&mut self, diagnostic: Diagnostic) {
@@ -928,42 +895,27 @@ impl<'a> ModuleLoader<'a> {
 }
 
 fn build_world(loaded_modules: Vec<LoadedModule>) -> World {
+    let graph = loaded_modules
+        .iter()
+        .map(|module| {
+            (
+                module
+                    .path
+                    .as_deref()
+                    .unwrap_or_else(|| Path::new(&module.specifier)),
+                &module.source_file,
+                &module.resolved_imports,
+            )
+        })
+        .collect::<Vec<_>>();
+    let bindings = CastBindings::for_modules(&graph);
     let mut modules = loaded_modules
         .into_iter()
-        .map(ModuleInfo::new)
+        .zip(bindings)
+        .map(|(module, types)| ModuleInfo::new(module, types))
         .collect::<Vec<_>>();
     let exports = compute_module_exports(&modules);
-    let type_exports = if modules.iter().any(|m| !m.resolved_imports.is_empty()) {
-        let graph = modules
-            .iter()
-            .map(|m| {
-                (
-                    m.path.as_deref().unwrap_or_else(|| Path::new(&m.specifier)),
-                    &m.source_file,
-                    &m.resolved_imports,
-                )
-            })
-            .collect::<Vec<_>>();
-        crate::project::standard_type_reexports(
-            &graph,
-            &[
-                ("std/collections", "Array"),
-                ("std/collections", "ReadonlyArray"),
-            ],
-        )
-    } else {
-        Vec::new()
-    };
     for (index, module) in modules.iter_mut().enumerate() {
-        for (source, target) in &module.resolved_imports {
-            if let Some(exports) = type_exports.get(*target).filter(|e| !e.is_empty()) {
-                module
-                    .types
-                    .reexports
-                    .insert(source.clone(), exports.clone());
-            }
-        }
-        module.types.collect(&module.source_file.statements, "");
         module.exports = exports.get(index).cloned().unwrap_or_default();
         let mut imports = HashMap::new();
         collect_imports(
@@ -977,8 +929,179 @@ fn build_world(loaded_modules: Vec<LoadedModule>) -> World {
     World { modules }
 }
 
+pub(crate) fn project_macro_cycles(
+    files: Vec<(PathBuf, SourceFile)>,
+) -> Vec<(PathBuf, Diagnostic)> {
+    if !files
+        .iter()
+        .any(|(_, file)| crate::macro_imports::contains_macro_declaration(&file.statements))
+    {
+        return Vec::new();
+    }
+    let by_path: HashMap<_, _> = files
+        .iter()
+        .enumerate()
+        .map(|(i, (path, _))| (path.clone(), i))
+        .collect();
+    let world = build_world(
+        files
+            .into_iter()
+            .map(|(path, source_file)| {
+                let mut resolved_imports = HashMap::new();
+                for edge in collect_static_module_edges(&source_file) {
+                    if !is_relative_specifier(&edge.specifier) {
+                        continue;
+                    }
+                    let mut matches = crate::project::module_candidates(&path, &edge.specifier)
+                        .into_iter()
+                        .filter_map(|path| by_path.get(&path));
+                    if let (Some(&index), None) = (matches.next(), matches.next()) {
+                        resolved_imports.insert(edge.specifier, index);
+                    }
+                }
+                LoadedModule {
+                    specifier: display_path(&path),
+                    path: Some(path),
+                    source: String::new(),
+                    source_file,
+                    resolved_imports,
+                    report_load_errors: false,
+                }
+            })
+            .collect(),
+    );
+    macro_dependency_cycles(&world)
+        .into_iter()
+        .map(|(i, diagnostic)| (world.modules[i].path.clone().unwrap(), diagnostic))
+        .collect()
+}
+
+fn macro_required_modules(world: &World, reference: MacroReference) -> BTreeSet<usize> {
+    let declaration = &world.modules[reference.module].macros[reference.name];
+    let mut required = BTreeSet::from([reference.module]);
+    let mut helpers = vec![(reference.module, &declaration.parameters, &declaration.body)];
+    let mut visited_helpers = HashSet::new();
+    while let Some((module, parameters, body)) = helpers.pop() {
+        let info = &world.modules[module];
+        for path in callable_value_references(parameters, body) {
+            let mut binding = local_declaration_binding(module, info, &path[0])
+                .or_else(|| info.imports.get(&path[0]).copied());
+            for member in &path[1..] {
+                binding = match binding {
+                    Some(ImportBinding::Namespace(target)) => {
+                        world.modules[target].exports.get(member).copied()
+                    }
+                    _ => None,
+                };
+            }
+            if let Some(ImportBinding::Function(helper)) = binding {
+                if visited_helpers.insert(helper) {
+                    required.insert(helper.module);
+                    let function = &world.modules[helper.module].functions[helper.name];
+                    helpers.push((helper.module, &function.parameters, &function.body));
+                }
+            }
+        }
+    }
+    required
+}
+
+fn macro_dependency_cycles(world: &World) -> Vec<(usize, Diagnostic)> {
+    if world.modules.len() < 2 || world.modules.iter().all(|module| module.macros.is_empty()) {
+        return Vec::new();
+    }
+    // Each application waits for its own definition and reachable helpers.
+    // Other exports of those modules do not participate in its scheduling.
+    let mut required = HashMap::new();
+    let mut dependencies = vec![BTreeMap::new(); world.modules.len()];
+    for (index, module) in world.modules.iter().enumerate() {
+        if module.macros.is_empty()
+            && !module.imports.values().any(|binding| {
+                matches!(
+                    binding,
+                    ImportBinding::Macro(_) | ImportBinding::Namespace(_)
+                )
+            })
+        {
+            continue;
+        }
+        let mut collect = |annotation: &Annotation| {
+            let Some((reference, _)) = resolve_annotation_macro(world, index, annotation) else {
+                return;
+            };
+            for &target in required
+                .entry(reference)
+                .or_insert_with(|| macro_required_modules(world, reference))
+                .iter()
+            {
+                if target != index || reference.module != index {
+                    dependencies[index]
+                        .entry(target)
+                        .or_insert((reference.module, annotation.span));
+                }
+            }
+        };
+        let mut ignore = |_: &mut Identifier, _: bool| {};
+        let mut walker = Hygienizer::new(None, HashSet::new(), &mut ignore);
+        walker.visit_annotation = Some(&mut collect);
+        walker.statement_list(&mut module.source_file.statements.clone(), true);
+    }
+
+    fn visit(
+        index: usize,
+        world: &World,
+        dependencies: &[BTreeMap<usize, (usize, Span)>],
+        visited: &mut HashSet<usize>,
+        stack: &mut Vec<usize>,
+        diagnostics: &mut Vec<(usize, Diagnostic)>,
+    ) {
+        if !visited.insert(index) {
+            return;
+        }
+        stack.push(index);
+        for (&target, &(definition, span)) in &dependencies[index] {
+            if let Some(start) = stack.iter().position(|&module| module == target) {
+                let mut cycle = stack[start..].to_vec();
+                if definition != index && definition != target {
+                    cycle.push(definition);
+                }
+                cycle.push(target);
+                let names = cycle
+                    .iter()
+                    .map(|i| world.modules[*i].specifier.as_str())
+                    .collect::<Vec<_>>();
+                diagnostics.push((
+                    index,
+                    Diagnostic::error_with_code(
+                        span,
+                        "macro-import-cycle",
+                        format!("macro module import cycle: {}", names.join(" -> ")),
+                    ),
+                ));
+            } else {
+                visit(target, world, dependencies, visited, stack, diagnostics);
+            }
+        }
+        stack.pop();
+    }
+    let mut diagnostics = Vec::new();
+    let mut visited = HashSet::new();
+    let mut stack = Vec::new();
+    for index in 0..world.modules.len() {
+        visit(
+            index,
+            world,
+            &dependencies,
+            &mut visited,
+            &mut stack,
+            &mut diagnostics,
+        );
+    }
+    diagnostics
+}
+
 impl ModuleInfo {
-    fn new(module: LoadedModule) -> Self {
+    fn new(module: LoadedModule, types: CastBindings) -> Self {
         let mut macros = Vec::new();
         let mut functions = Vec::new();
         collect_module_declarations(&module.source_file.statements, &mut macros, &mut functions);
@@ -1008,7 +1131,7 @@ impl ModuleInfo {
             functions,
             function_names,
             value_bindings,
-            types: MacroTypeBindings::default(),
+            types,
             resolved_imports: module.resolved_imports,
             exports: HashMap::new(),
             imports: HashMap::new(),
@@ -1420,6 +1543,22 @@ impl MacroTypeBindings {
         types
     }
 
+    pub(crate) fn for_imports(
+        statements: &[Statement],
+        reexports: HashMap<String, std::rc::Rc<HashMap<String, EvaluatorTypeOrigin>>>,
+    ) -> Self {
+        let mut types = Self {
+            reexports,
+            ..Self::default()
+        };
+        types.collect(statements, "");
+        types
+    }
+
+    pub(crate) fn declared_name(&self, span: Span) -> Option<&str> {
+        self.declarations.get(&span).map(String::as_str)
+    }
+
     fn collect(&mut self, statements: &[Statement], prefix: &str) {
         for statement in statements {
             match &statement.kind {
@@ -1432,11 +1571,26 @@ impl MacroTypeBindings {
                 }
                 StatementKind::Enum(declaration) => {
                     self.collect_local(prefix, &declaration.name.name);
+                    let name = qualify_type_binding_name(prefix, &declaration.name.name);
+                    if let Some(members) = declaration
+                        .members
+                        .iter()
+                        .map(EnumMember::transparent_type)
+                        .collect::<Option<Vec<_>>>()
+                        .filter(|v| !v.is_empty())
+                    {
+                        self.declarations
+                            .insert(declaration.name.span, name.clone());
+                        self.declarations.insert(statement.span, name.clone());
+                        self.enums
+                            .insert(name, (declaration.type_parameters.clone(), members));
+                    }
                 }
                 StatementKind::TypeAlias(alias) => {
-                    self.aliases
-                        .entry(qualify_type_binding_name(prefix, &alias.name.name))
-                        .or_insert_with(|| alias.clone());
+                    let name = qualify_type_binding_name(prefix, &alias.name.name);
+                    self.declarations.insert(alias.name.span, name.clone());
+                    self.declarations.insert(statement.span, name.clone());
+                    self.aliases.entry(name).or_insert_with(|| alias.clone());
                 }
                 StatementKind::Namespace(namespace) => {
                     let name = entity_name_path(&namespace.name);
@@ -1473,21 +1627,40 @@ impl MacroTypeBindings {
         }
         if let Some(default) = &import.default_import {
             self.collect_local(prefix, &default.name);
+            if let Some(origin) = self
+                .reexports
+                .get(source)
+                .and_then(|exports| exports.get("default"))
+            {
+                self.imported
+                    .insert(qualify_type_binding_name(prefix, &default.name), *origin);
+            }
         }
         for specifier in &import.named_imports {
             let name = module_export_name(&specifier.imported);
             let canonical = self.imported_type(source, &name);
             if canonical.is_some() || crate::stdlib::export_has_type(source, &name) != Some(false) {
                 let local = specifier.local.as_ref().map_or(&name, |local| &local.name);
-                self.named
-                    .insert(qualify_type_binding_name(prefix, local), canonical);
+                let local = qualify_type_binding_name(prefix, local);
+                if let Some(origin) = self
+                    .reexports
+                    .get(source)
+                    .and_then(|exports| exports.get(&name))
+                {
+                    self.imported.insert(local.clone(), *origin);
+                }
+                self.named.insert(local, canonical);
             }
         }
     }
 
     fn imported_type(&self, source: &str, name: &str) -> Option<&'static str> {
-        standard_macro_type_name(source, name)
-            .or_else(|| self.reexports.get(source)?.get(name).copied())
+        standard_macro_type_name(source, name).or_else(|| {
+            match self.reexports.get(source)?.get(name)? {
+                EvaluatorTypeOrigin::Standard(name) => Some(*name),
+                _ => None,
+            }
+        })
     }
 
     pub(crate) fn resolve(&self, type_node: &TypeNode) -> Option<&'static str> {
@@ -1521,17 +1694,31 @@ impl MacroTypeBindings {
             MacroTypeBinding::Alias(qualified, alias) => {
                 self.resolve_alias(qualified, &alias.type_node, visiting)
             }
+            _ => None,
         }
     }
 
-    fn lookup(&self, name: &str, mut scope: &str) -> Option<MacroTypeBinding<'_>> {
+    pub(crate) fn lookup(&self, name: &str, mut scope: &str) -> Option<MacroTypeBinding<'_>> {
         loop {
             let qualified = qualify_type_binding_name(scope, name);
             if let Some((qualified, alias)) = self.aliases.get_key_value(&qualified) {
                 return Some(MacroTypeBinding::Alias(qualified, alias));
             }
+            if let Some((name, (parameters, members))) = self.enums.get_key_value(&qualified) {
+                return Some(MacroTypeBinding::Enum(name, parameters, members));
+            }
+            if let Some(origin) = self.imported.get(&qualified) {
+                return Some((*origin).into());
+            }
             if let Some((namespace, export)) = qualified.rsplit_once('.') {
                 if let Some(source) = self.namespaces.get(namespace) {
+                    if let Some(origin) = self
+                        .reexports
+                        .get(source)
+                        .and_then(|exports| exports.get(export))
+                    {
+                        return Some((*origin).into());
+                    }
                     return self
                         .imported_type(source, export)
                         .map(MacroTypeBinding::Standard);
@@ -1563,9 +1750,25 @@ impl MacroTypeBindings {
     }
 }
 
-fn standard_macro_type_name(source: &str, name: &str) -> Option<&'static str> {
+impl From<EvaluatorTypeOrigin> for MacroTypeBinding<'_> {
+    fn from(origin: EvaluatorTypeOrigin) -> Self {
+        match origin {
+            EvaluatorTypeOrigin::Standard(name) => Self::Standard(name),
+            EvaluatorTypeOrigin::Declaration { module, span } => Self::External(module, span),
+        }
+    }
+}
+
+pub(crate) fn standard_macro_type_name(source: &str, name: &str) -> Option<&'static str> {
     match source {
-        "std" => canonical_prelude_type_name(name),
+        "std" => canonical_prelude_type_name(name).or_else(|| {
+            let export = crate::stdlib::export(source, name)?;
+            export
+                .enum_members?
+                .iter()
+                .all(|member| member.kind == crate::stdlib::StdEnumMemberKind::Transparent)
+                .then_some(export.name)
+        }),
         "std/collections" if matches!(name, "Array" | "ReadonlyArray") => {
             crate::stdlib::export(source, name).map(|export| export.name)
         }
@@ -1605,17 +1808,19 @@ fn entity_name_path(name: &EntityName) -> String {
         .join(".")
 }
 
-fn collect_static_module_edges(
-    source_file: &SourceFile,
-    value_bindings_only: bool,
-) -> Vec<StaticModuleEdge> {
+pub(crate) fn static_type_module_edges(file: &SourceFile) -> Vec<String> {
+    collect_static_module_edges(file)
+        .into_iter()
+        .map(|edge| edge.specifier)
+        .collect()
+}
+
+fn collect_static_module_edges(source_file: &SourceFile) -> Vec<StaticModuleEdge> {
     let mut edges = Vec::new();
-    let mut seen = HashSet::new();
     collect_static_module_edges_from_statements(
         &source_file.statements,
         &mut edges,
-        &mut seen,
-        value_bindings_only,
+        &mut HashSet::new(),
     );
     edges
 }
@@ -1624,66 +1829,31 @@ fn collect_static_module_edges_from_statements(
     statements: &[Statement],
     edges: &mut Vec<StaticModuleEdge>,
     seen: &mut HashSet<String>,
-    value_bindings_only: bool,
 ) {
     for statement in statements {
         match &statement.kind {
-            StatementKind::Import(import)
-                if !value_bindings_only
-                    || (!import.is_type_only
-                        && (import.namespace_import.is_some()
-                            || import.default_import.is_some()
-                            || import
-                                .named_imports
-                                .iter()
-                                .any(|binding| !binding.is_type_only))) =>
-            {
-                push_static_module_edge(&import.source, edges, seen);
-            }
+            StatementKind::Import(import) => push_static_module_edge(&import.source, edges, seen),
             StatementKind::Export(export) => match &export.kind {
                 ExportKind::Named {
                     source: Some(source),
-                    is_type_only,
-                    specifiers,
-                } if !value_bindings_only
-                    || (!is_type_only
-                        && specifiers.iter().any(|binding| !binding.is_type_only)) =>
-                {
-                    push_static_module_edge(source, edges, seen);
-                }
-                ExportKind::All {
-                    source,
-                    is_type_only,
                     ..
-                } if !value_bindings_only || !is_type_only => {
-                    push_static_module_edge(source, edges, seen);
                 }
+                | ExportKind::All { source, .. } => push_static_module_edge(source, edges, seen),
                 ExportKind::Declaration(declaration)
                 | ExportKind::DefaultDeclaration(declaration) => {
                     collect_static_module_edges_from_statements(
                         std::slice::from_ref(declaration),
                         edges,
                         seen,
-                        value_bindings_only,
-                    );
+                    )
                 }
                 _ => {}
             },
             StatementKind::Namespace(namespace) => {
-                collect_static_module_edges_from_statements(
-                    &namespace.body,
-                    edges,
-                    seen,
-                    value_bindings_only,
-                );
+                collect_static_module_edges_from_statements(&namespace.body, edges, seen)
             }
             StatementKind::DeclareGlobal(global) => {
-                collect_static_module_edges_from_statements(
-                    &global.body,
-                    edges,
-                    seen,
-                    value_bindings_only,
-                );
+                collect_static_module_edges_from_statements(&global.body, edges, seen)
             }
             _ => {}
         }
@@ -2736,7 +2906,7 @@ fn macro_value_matches_type(
 }
 
 struct MacroParameterTypes<'a> {
-    bindings: &'a MacroTypeBindings,
+    bindings: &'a CastBindings,
     namespace: &'a str,
     parameters: HashMap<&'a str, Option<&'a TypeNode>>,
     defaults: &'a [TypeParameter],
@@ -2835,6 +3005,10 @@ impl MacroParameterTypes<'_> {
                     }
                 }
                 scope.matches(value, &alias.type_node, depth)
+            }
+            Some(MacroTypeBinding::External(..) | MacroTypeBinding::Enum(..)) => {
+                crate::evaluation::matches_cast(value, ty, self.bindings, |_| false)
+                    .unwrap_or(false)
             }
             None => match name.as_ref() {
                 "void" => matches!(value, MacroValue::Void | MacroValue::Undefined),
@@ -3260,6 +3434,7 @@ fn execute_macro(
     target: MacroNode,
     state: &mut ExpansionState,
 ) -> MacroResult<MacroValue> {
+    state.array_writes.release_cycles();
     if declaration.body.span.is_empty()
         && world.modules[reference.module]
             .source_file
@@ -3435,8 +3610,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     ) -> MacroResult<()> {
         match place {
             MacroPlace::Binding(id) => self.assign(&id.name, value),
-            MacroPlace::Element(array, index) => array
-                .set(index, value, MacroValue::as_array)
+            MacroPlace::Element(array, index) => self
+                .state
+                .array_writes
+                .set(&array, index, value)
                 .map_err(|message| MacroError::new(span, "macro-execution", message)),
         }
     }
@@ -5016,6 +5193,50 @@ pub(crate) fn visit_quote_references(
     Hygienizer::new(None, HashSet::new(), &mut visit).statement_list(&mut source.statements, true);
 }
 
+/// Value references outside a callable's lexical scopes, including defaults.
+/// Keep static member paths so consumers can resolve namespace imports.
+pub(crate) fn callable_value_references(
+    parameters: &[Parameter],
+    body: &BlockStatement,
+) -> Vec<Vec<String>> {
+    let mut references = Vec::new();
+    let mut ignore = |_: &mut Identifier, _: bool| {};
+    let mut walker = Hygienizer::new(None, HashSet::new(), &mut ignore);
+    walker.free_values = Some(&mut references);
+    walker.parameters(&mut parameters.to_vec(), true);
+    walker.block(&mut body.clone());
+    references
+}
+
+fn value_path(expression: &Expression) -> Option<Vec<String>> {
+    let mut path = Vec::new();
+    let mut current = expression;
+    loop {
+        match &current.kind {
+            ExpressionKind::Identifier(id) => {
+                path.push(id.name.clone());
+                path.reverse();
+                return Some(path);
+            }
+            ExpressionKind::Parenthesized(inner) => current = inner,
+            ExpressionKind::Member {
+                object, property, ..
+            } => {
+                path.push(property.name.clone());
+                current = object;
+            }
+            ExpressionKind::Index { object, index, .. } => {
+                let ExpressionKind::StringLiteral(key) = &index.kind else {
+                    return None;
+                };
+                path.push(key.value.clone());
+                current = object;
+            }
+            _ => return None,
+        }
+    }
+}
+
 #[derive(Default)]
 struct QuoteLexicalScope {
     values: HashMap<String, String>,
@@ -5024,6 +5245,8 @@ struct QuoteLexicalScope {
 }
 
 struct Hygienizer<'a> {
+    visit_annotation: Option<&'a mut dyn FnMut(&Annotation)>,
+    free_values: Option<&'a mut Vec<Vec<String>>>,
     scopes: Vec<QuoteLexicalScope>,
     hygiene_id: Option<usize>,
     next_binding: usize,
@@ -5039,6 +5262,8 @@ impl<'a> Hygienizer<'a> {
     ) -> Self {
         Self {
             scopes: vec![QuoteLexicalScope::default()],
+            free_values: None,
+            visit_annotation: None,
             hygiene_id,
             next_binding: 0,
             placeholders,
@@ -5074,9 +5299,9 @@ impl<'a> Hygienizer<'a> {
     }
 
     fn declare_value(&mut self, identifier: &Identifier, preserve: bool) {
-        let Some(hygiene_id) = self.hygiene_id else {
+        if self.hygiene_id.is_none() && self.free_values.is_none() {
             return;
-        };
+        }
         if self.placeholders.contains(&identifier.span) {
             return;
         }
@@ -5085,12 +5310,12 @@ impl<'a> Hygienizer<'a> {
         if scope.values.contains_key(name) {
             return;
         }
-        let replacement = if preserve {
-            name.clone()
-        } else {
+        let replacement = if let Some(hygiene_id) = self.hygiene_id.filter(|_| !preserve) {
             let replacement = format!("{name}__tsp_hygiene_{hygiene_id}_{}", self.next_binding);
             self.next_binding += 1;
             replacement
+        } else {
+            name.clone()
         };
         scope.values.insert(name.clone(), replacement);
     }
@@ -5229,7 +5454,7 @@ impl<'a> Hygienizer<'a> {
     }
 
     fn statement_list(&mut self, statements: &mut [Statement], preserve: bool) {
-        if self.hygiene_id.is_some() {
+        if self.hygiene_id.is_some() || self.free_values.is_some() {
             for statement in statements.iter() {
                 self.declare_statement(statement, preserve);
             }
@@ -5611,6 +5836,18 @@ impl<'a> Hygienizer<'a> {
     }
 
     fn expression(&mut self, expression: &mut Expression) {
+        if let Some(free) = &mut self.free_values {
+            if let Some(path) = value_path(expression) {
+                if !self
+                    .scopes
+                    .iter()
+                    .any(|scope| scope.values.contains_key(&path[0]))
+                {
+                    free.push(path);
+                }
+                return;
+            }
+        }
         match &mut expression.kind {
             ExpressionKind::Identifier(identifier) => self.identifier(identifier),
             ExpressionKind::NumberLiteral(_)
@@ -5811,6 +6048,12 @@ impl<'a> Hygienizer<'a> {
     }
 
     fn annotation(&mut self, annotation: &mut Annotation) {
+        if let Some(visit) = &mut self.visit_annotation {
+            visit(annotation);
+        }
+        if self.free_values.is_some() {
+            return;
+        }
         if self.hygiene_id.is_some() {
             if let Some(root) = annotation.name.segments.first_mut() {
                 if !self.placeholders.contains(&root.span)
@@ -5874,6 +6117,9 @@ impl<'a> Hygienizer<'a> {
     }
 
     fn type_node(&mut self, type_node: &mut TypeNode) {
+        if self.free_values.is_some() {
+            return;
+        }
         match &mut type_node.kind {
             TypeNodeKind::Named { name, arguments } => {
                 self.type_identifier(name);

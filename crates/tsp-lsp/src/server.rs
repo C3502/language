@@ -14,6 +14,7 @@ use tsp::ast::{
     ImportDeclaration, ImportSpecifier, InterfaceMember, InterfaceMemberKind, MatchArmBody,
     ModuleExportName, SourceFile, Statement, StatementKind, VariableStatement,
 };
+use tsp::project::ProjectSource;
 use tsp::{
     check_source_file, check_with_target, filter_source_file, parse_syntax_for_path, Architecture,
     CheckPhase, CompilationTarget, Diagnostic, EvaluationPhase, Platform, Span,
@@ -413,29 +414,51 @@ impl Server {
     }
 
     fn publish_all_diagnostics(&mut self) -> Vec<Value> {
-        let sources = self.project_sources();
-        let graph = tsp::project::build_module_graph_with_target(&sources, self.compilation_target);
+        let mut sources: BTreeMap<_, _> = BTreeMap::new();
+        for document in self
+            .workspace_documents
+            .values()
+            .chain(self.documents.values())
+        {
+            if let Some(path) = file_uri_path(&document.uri) {
+                sources.insert(normalize_path(&path), document.text.clone());
+            }
+        }
+        let mut sources: Vec<_> = sources
+            .into_iter()
+            .map(|(path, text)| ProjectSource::new(path, text))
+            .collect();
+        crate::load_project_dependencies(&mut sources, self.compilation_target, |path| {
+            let source = if path.is_file() {
+                std::fs::read_to_string(path).ok()
+            } else {
+                None
+            };
+            Ok::<_, std::convert::Infallible>(source)
+        })
+        .unwrap();
+        let project = tsp::check_project_sources_with_target(&sources, self.compilation_target);
         let mut by_path = HashMap::<_, Vec<_>>::new();
-        for (path, phase, diagnostic) in graph.diagnostics_with_phase() {
-            by_path.entry(path).or_default().push((diagnostic, phase));
+        for issue in &project {
+            by_path
+                .entry(issue.path.as_path())
+                .or_default()
+                .push((&issue.diagnostic, issue.phase));
         }
         let mut notifications = Vec::new();
         let mut published = HashSet::new();
         for document in self.documents.values() {
-            let mut issues: Vec<_> = document
-                .diagnostics
-                .iter()
-                .map(|(d, phase)| (d, *phase))
-                .collect();
-            if let Some(project) = by_path.remove(normalize_path(&document.source_path).as_path()) {
-                issues.extend(project.into_iter().filter(|(d, phase)| {
-                    *phase != CheckPhase::Parse
-                        || !document
-                            .diagnostics
-                            .iter()
-                            .any(|(local, p)| p == phase && local == *d)
-                }));
-            }
+            let issues = if file_uri_path(&document.uri).is_some() {
+                by_path
+                    .remove(normalize_path(&document.source_path).as_path())
+                    .unwrap_or_default()
+            } else {
+                document
+                    .diagnostics
+                    .iter()
+                    .map(|(d, phase)| (d, *phase))
+                    .collect()
+            };
             let diagnostics = issues
                 .into_iter()
                 .map(|(d, phase)| lsp_diagnostic(&document.line_index, &document.text, d, phase))
@@ -472,71 +495,6 @@ impl Server {
         }
         self.published_diagnostic_uris = published;
         notifications
-    }
-
-    fn project_sources(&self) -> Vec<tsp::project::ProjectSource> {
-        let mut open_by_path = HashMap::new();
-        let mut pending = Vec::new();
-        for document in self.documents.values() {
-            let Some(path) = file_uri_path(&document.uri) else {
-                continue;
-            };
-            let path = normalize_path(&path);
-            open_by_path.insert(path.clone(), (document.uri.clone(), document.text.clone()));
-            pending.push((path, document.uri.clone(), document.text.clone()));
-        }
-
-        for document in self.workspace_documents.values() {
-            if let Some(path) = file_uri_path(&document.uri) {
-                if !open_by_path.contains_key(&path) {
-                    pending.push((path, document.uri.clone(), document.text.clone()));
-                }
-            }
-        }
-        let mut sources = BTreeMap::new();
-        let mut visited = HashSet::new();
-        while let Some((path, uri, text)) = pending.pop() {
-            if !visited.insert(path.clone()) {
-                continue;
-            }
-            let analysis = target_analysis(&text, &path, self.compilation_target);
-            sources.insert(path, text);
-            let Some((_, analysis)) = analysis else {
-                continue;
-            };
-            for reference in analysis.module_references {
-                let Some(candidates) = relative_module_candidates(&uri, &reference.source) else {
-                    continue;
-                };
-                for candidate in candidates {
-                    let Some(candidate_path) = file_uri_path(&candidate) else {
-                        continue;
-                    };
-                    let candidate_path = normalize_path(&candidate_path);
-                    if visited.contains(&candidate_path) || sources.contains_key(&candidate_path) {
-                        continue;
-                    }
-                    if let Some((open_uri, open_text)) = open_by_path.get(&candidate_path) {
-                        pending.push((candidate_path, open_uri.clone(), open_text.clone()));
-                        continue;
-                    }
-                    if candidate_path.is_file() {
-                        if let Ok(candidate_text) = std::fs::read_to_string(&candidate_path) {
-                            pending.push((
-                                candidate_path.clone(),
-                                path_to_file_uri(&candidate_path),
-                                candidate_text,
-                            ));
-                        }
-                    }
-                }
-            }
-        }
-
-        sources
-            .into_iter()
-            .map(|(path, source)| tsp::project::ProjectSource::new(path, source))
-            .collect()
     }
 
     fn semantic_tokens(&self, params: Value) -> Result<Value, String> {
