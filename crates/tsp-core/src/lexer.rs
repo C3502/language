@@ -420,18 +420,45 @@ pub struct Token {
 }
 
 pub fn tokenize(source: &str) -> Result<Vec<Token>, Vec<Diagnostic>> {
-    Lexer::new(source).tokenize()
+    let mut tokens = Vec::new();
+    Lexer::new(source).tokenize(&mut tokens)?;
+    Ok(tokens)
 }
 
-pub(crate) fn tokenize_with_offset(
-    source: &str,
-    offset: usize,
-) -> Result<Vec<Token>, Vec<Diagnostic>> {
-    let mut tokens = Lexer::new(source).tokenize()?;
-    for token in &mut tokens {
-        token.span = Span::new(token.span.start + offset, token.span.end + offset);
+#[derive(Clone)]
+pub(crate) struct LexedTokens {
+    pub tokens: Vec<Token>,
+    pub error: Option<Diagnostic>,
+}
+
+pub(crate) fn tokenize_for_parser(source: &str, offset: usize) -> LexedTokens {
+    let mut tokens = Vec::new();
+    let mut error = Lexer::new(source)
+        .tokenize(&mut tokens)
+        .err()
+        .map(|mut errors| {
+            // Scanning stops at the first ill-formed token or comment.
+            errors.remove(0)
+        });
+    if error.is_some() {
+        let end = tokens.last().map_or(0, |token| token.span.end);
+        tokens.push(Token {
+            kind: TokenKind::Eof,
+            text: String::new(),
+            span: Span::empty(end),
+            line_break_before: false,
+        });
     }
-    Ok(tokens)
+    if offset != 0 {
+        for span in tokens
+            .iter_mut()
+            .map(|token| &mut token.span)
+            .chain(error.iter_mut().map(|diagnostic| &mut diagnostic.span))
+        {
+            *span = Span::new(span.start + offset, span.end + offset);
+        }
+    }
+    LexedTokens { tokens, error }
 }
 
 struct Lexer<'source> {
@@ -454,9 +481,7 @@ impl<'source> Lexer<'source> {
         }
     }
 
-    fn tokenize(mut self) -> Result<Vec<Token>, Vec<Diagnostic>> {
-        let mut tokens = Vec::new();
-
+    fn tokenize(mut self, tokens: &mut Vec<Token>) -> Result<(), Vec<Diagnostic>> {
         loop {
             let line_break_before = self.skip_trivia()?;
             let start = self.position;
@@ -468,7 +493,7 @@ impl<'source> Lexer<'source> {
                     span: Span::empty(start),
                     line_break_before,
                 });
-                return Ok(tokens);
+                return Ok(());
             };
 
             let token = if is_identifier_start(character) || character == '\\' {

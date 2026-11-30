@@ -8,20 +8,21 @@ assert.equal(parsed.ok, true)
 assert.equal(parsed.statements[0].kind, 'VariableStatement')
 assert.equal(parsed.statements[0].name, 'answer')
 
-const objectLiteral = 'const value = { field: 1 }'
-const openingBrace = objectLiteral.indexOf('{')
-const objectLiteralDiagnostics = [{
-  code: 'parse-error',
-  message: 'expected an expression, found `{`',
-  phase: 'parse',
-  span: { start: openingBrace, end: openingBrace + 1 },
-}]
-assert.deepEqual(tsp.parse(objectLiteral), {
-  ok: false,
-  diagnostics: objectLiteralDiagnostics,
-  statements: [],
-})
-assert.deepEqual(tsp.analyze(objectLiteral).diagnostics, objectLiteralDiagnostics)
+for (const source of [
+  'const value = { field: 1 }',
+  'const value = { field: "unfinished',
+  'const value = { field: 1e! }',
+]) {
+  const brace = source.indexOf('{')
+  const diagnostics = [{
+    code: 'parse-error',
+    message: 'expected an expression, found `{`',
+    phase: 'parse',
+    span: { start: brace, end: brace + 1 },
+  }]
+  assert.deepEqual(tsp.parse(source), { ok: false, diagnostics, statements: [] })
+  assert.deepEqual(tsp.analyze(source).diagnostics, diagnostics)
+}
 
 const source = 'const emoji = "😀";\nconst copy = emoji;\n'
 const analysis = tsp.analyze(source)

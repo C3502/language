@@ -2,6 +2,7 @@ use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Keyword, Punctuation, Token, TokenKind};
 use crate::span::Span;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
@@ -30,36 +31,38 @@ pub fn parse_syntax_with_kind(
     } else {
         kind
     };
-    let tokens = lexer::tokenize(source)?;
+    let tokens = lexer::tokenize_for_parser(source, 0);
     let quote_types = if tokens
+        .tokens
         .iter()
         .any(|token| token.kind == TokenKind::Keyword(Keyword::Quote))
     {
-        let probe = Parser::new(
+        let mut probe = Parser::new(
             tokens.clone(),
             source.to_owned(),
             source.len(),
             QuoteTypeEnvironment::default(),
             true,
             kind,
-        )
-        .parse_source_file()
-        .map_err(|diagnostic| vec![diagnostic])?;
-        QuoteTypeEnvironment::from_source_file(&probe)
+        );
+        match probe.parse_source_file() {
+            Ok(file) => QuoteTypeEnvironment::from_source_file(&file),
+            Err(error) => return probe.finish(Err(error)).map_err(|error| vec![error]),
+        }
     } else {
         QuoteTypeEnvironment::default()
     };
 
-    Parser::new(
+    let mut parser = Parser::new(
         tokens,
         source.to_owned(),
         source.len(),
         quote_types,
         false,
         kind,
-    )
-    .parse_source_file()
-    .map_err(|diagnostic| vec![diagnostic])
+    );
+    let result = parser.parse_source_file();
+    parser.finish(result).map_err(|error| vec![error])
 }
 
 pub fn validate_source(source_file: &SourceFile) -> Vec<Diagnostic> {
@@ -130,25 +133,19 @@ fn parse_fragment<T>(
     allow_trailing_semicolon: bool,
     parse: impl FnOnce(&mut Parser) -> ParseResult<T>,
 ) -> Result<T, Vec<Diagnostic>> {
-    let tokens = lexer::tokenize(source)?;
-    let mut parser = Parser::new(
-        tokens,
+    let parser = Parser::new(
+        lexer::tokenize_for_parser(source, 0),
         source.to_owned(),
         source.len(),
         QuoteTypeEnvironment::default(),
         false,
         SourceFileKind::Source,
     );
-    let value = parse(&mut parser).map_err(|diagnostic| vec![diagnostic])?;
-    if allow_trailing_semicolon {
-        parser.eat_punct(Punctuation::Semicolon);
-    }
-    if !parser.at_eof() {
-        return Err(vec![parser.error_current(format!(
-            "unexpected token after the parsed {description}"
-        ))]);
-    }
-    Ok(value)
+    parser
+        .parse_delimited(parse, allow_trailing_semicolon, || {
+            format!("unexpected token after the parsed {description}")
+        })
+        .map_err(|error| vec![error])
 }
 
 #[derive(Clone, Default)]
@@ -371,6 +368,8 @@ enum ParameterContext {
 
 struct Parser {
     tokens: Vec<Token>,
+    lexical_error: Option<Diagnostic>,
+    observed_truncated_eof: Cell<bool>,
     source: String,
     index: usize,
     source_length: usize,
@@ -391,16 +390,18 @@ struct Parser {
 
 impl Parser {
     fn new(
-        tokens: Vec<Token>,
+        lexed: lexer::LexedTokens,
         source: String,
         source_length: usize,
         quote_types: QuoteTypeEnvironment,
         defer_quote_validation: bool,
         kind: SourceFileKind,
     ) -> Self {
-        let macro_type_parameters = scan_local_macro_signatures(&tokens);
+        let macro_type_parameters = scan_local_macro_signatures(&lexed.tokens);
         Self {
-            tokens,
+            tokens: lexed.tokens,
+            lexical_error: lexed.error,
+            observed_truncated_eof: Cell::new(false),
             source,
             index: 0,
             source_length,
@@ -420,7 +421,38 @@ impl Parser {
         }
     }
 
-    fn parse_source_file(mut self) -> ParseResult<SourceFile> {
+    // Lookahead can choose a different grammar at EOF (e.g. a parenthesized
+    // expression versus arrow parameters). A diagnostic is conclusive only
+    // if parsing the prefix failed without consulting the artificial EOF.
+    fn finish<T>(self, result: ParseResult<T>) -> ParseResult<T> {
+        if result.is_ok() || self.observed_truncated_eof.get() {
+            if let Some(error) = self.lexical_error {
+                return Err(error);
+            }
+        }
+        result
+    }
+
+    fn parse_delimited<T>(
+        mut self,
+        parse: impl FnOnce(&mut Self) -> ParseResult<T>,
+        allow_trailing_semicolon: bool,
+        trailing_error: impl FnOnce() -> String,
+    ) -> ParseResult<T> {
+        let result = parse(&mut self).and_then(|value| {
+            if allow_trailing_semicolon {
+                self.eat_punct(Punctuation::Semicolon);
+            }
+            if self.at_eof() {
+                Ok(value)
+            } else {
+                Err(self.error_current(trailing_error()))
+            }
+        });
+        self.finish(result)
+    }
+
+    fn parse_source_file(&mut self) -> ParseResult<SourceFile> {
         let mut statements = Vec::new();
         while !self.at_eof() {
             statements.push(self.parse_statement()?);
@@ -430,7 +462,7 @@ impl Parser {
             Span::new(0, self.source_length),
             statements,
             self.kind,
-            self.ambient_spans,
+            std::mem::take(&mut self.ambient_spans),
         ))
     }
 
@@ -3587,20 +3619,21 @@ impl Parser {
         Ok(left)
     }
 
-    fn shift_operator(&self) -> Option<(BinaryOperator, u8, usize)> {
-        let current = self.current();
+    fn at_adjacent_pair(&self, punctuation: Punctuation) -> bool {
+        let first = self.current();
+        if first.kind != TokenKind::Punctuation(punctuation) {
+            return false;
+        }
         let next = self.peek(1);
-        if current.kind != TokenKind::Punctuation(Punctuation::Less)
-            || next.kind != TokenKind::Punctuation(Punctuation::Less)
-            || current.span.end != next.span.start
-        {
-            if current.kind != TokenKind::Punctuation(Punctuation::Greater)
-                || next.kind != TokenKind::Punctuation(Punctuation::Greater)
-                || current.span.end != next.span.start
-            {
+        next.kind == first.kind && first.span.end == next.span.start
+    }
+
+    fn shift_operator(&self) -> Option<(BinaryOperator, u8, usize)> {
+        if !self.at_adjacent_pair(Punctuation::Less) {
+            if !self.at_adjacent_pair(Punctuation::Greater) {
                 return None;
             }
-
+            let next = self.peek(1);
             let third = self.peek(2);
             if third.kind == TokenKind::Punctuation(Punctuation::Assign)
                 && next.span.end == third.span.start
@@ -3621,6 +3654,7 @@ impl Parser {
             return Some((BinaryOperator::ShiftRight, 8, 2));
         }
 
+        let next = self.peek(1);
         let third = self.peek(2);
         if third.kind == TokenKind::Punctuation(Punctuation::Assign)
             && next.span.end == third.span.start
@@ -3631,12 +3665,8 @@ impl Parser {
     }
 
     fn assignment_operator(&self) -> Option<(AssignmentOperator, usize)> {
-        let current = self.current();
-        let next = self.peek(1);
-        if current.kind == TokenKind::Punctuation(Punctuation::Less)
-            && next.kind == TokenKind::Punctuation(Punctuation::Less)
-            && current.span.end == next.span.start
-        {
+        if self.at_adjacent_pair(Punctuation::Less) {
+            let next = self.peek(1);
             let third = self.peek(2);
             if third.kind == TokenKind::Punctuation(Punctuation::Assign)
                 && next.span.end == third.span.start
@@ -3644,10 +3674,8 @@ impl Parser {
                 return Some((AssignmentOperator::ShiftLeftAssign, 3));
             }
         }
-        if current.kind == TokenKind::Punctuation(Punctuation::Greater)
-            && next.kind == TokenKind::Punctuation(Punctuation::Greater)
-            && current.span.end == next.span.start
-        {
+        if self.at_adjacent_pair(Punctuation::Greater) {
+            let next = self.peek(1);
             let third = self.peek(2);
             if third.kind == TokenKind::Punctuation(Punctuation::Assign)
                 && next.span.end == third.span.start
@@ -3666,7 +3694,7 @@ impl Parser {
             }
         }
 
-        let operator = match &current.kind {
+        let operator = match &self.current().kind {
             TokenKind::Punctuation(Punctuation::Assign) => AssignmentOperator::Assign,
             TokenKind::Punctuation(Punctuation::PlusAssign) => AssignmentOperator::AddAssign,
             TokenKind::Punctuation(Punctuation::MinusAssign) => AssignmentOperator::SubtractAssign,
@@ -4807,16 +4835,25 @@ impl Parser {
             ));
         }
 
-        let tokens = lexer::tokenize_with_offset(&normalized, span.start)
-            .map_err(|mut diagnostics| diagnostics.remove(0))?;
         let mut parser = Parser::new(
-            tokens,
+            lexer::tokenize_for_parser(&normalized, span.start),
             self.source.clone(),
             self.source.len(),
             self.quote_types.clone(),
             self.defer_quote_validation,
             self.kind,
         );
+        let result = parser.parse_normalized_quote(category, expected_type_name, items, span);
+        parser.finish(result)
+    }
+
+    fn parse_normalized_quote(
+        &mut self,
+        category: Option<QuoteCategory>,
+        expected_type_name: Option<&str>,
+        items: &[QuoteItem],
+        span: Span,
+    ) -> ParseResult<QuoteNode> {
         let interpolation_items = items.iter().filter_map(|item| match item {
             QuoteItem::Interpolation(interpolation) => Some(interpolation),
             QuoteItem::Syntax(_) => None,
@@ -4824,22 +4861,22 @@ impl Parser {
         for interpolation in interpolation_items.clone() {
             let span = interpolation.span;
             if interpolation.is_spread {
-                let is_list_position = parser
+                let is_list_position = self
                     .tokens
                     .binary_search_by_key(&span.start, |token| token.span.start)
                     .is_ok_and(|index| {
-                        parser.tokens[index].span == span
-                            && quote_spread_is_in_list_position(&parser.tokens, index)
+                        self.tokens[index].span == span
+                            && quote_spread_is_in_list_position(&self.tokens, index)
                     });
-                parser.quote_spread_positions.insert(span, is_list_position);
+                self.quote_spread_positions.insert(span, is_list_position);
             } else {
-                parser.quote_member_placeholders.insert(span);
+                self.quote_member_placeholders.insert(span);
             }
         }
         let category = category.unwrap_or(QuoteCategory::Generic);
-        let node = parser.parse_quote_category(category, expected_type_name);
+        let node = self.parse_quote_category(category, expected_type_name);
         for interpolation in interpolation_items {
-            if parser.quote_spread_positions.get(&interpolation.span) == Some(&false) {
+            if self.quote_spread_positions.get(&interpolation.span) == Some(&false) {
                 return Err(Diagnostic::error(
                     interpolation.span,
                     "a spread quote interpolation is only allowed in a node list position",
@@ -4852,7 +4889,7 @@ impl Parser {
                 format!("invalid quoted syntax: {}", diagnostic.message),
             )
         })?;
-        if !parser.at_eof() {
+        if !self.at_eof() {
             return Err(Diagnostic::error(
                 span,
                 "unexpected trailing token in the quoted syntax",
@@ -5271,10 +5308,16 @@ impl Parser {
     }
 
     fn parse_embedded_expression(&self, source: &str, offset: usize) -> ParseResult<Expression> {
-        let tokens = lexer::tokenize_with_offset(source, offset)
-            .map_err(|mut diagnostics| diagnostics.remove(0))?;
+        self.embedded_parser(source, offset).parse_delimited(
+            Parser::parse_expression,
+            false,
+            || "unexpected token in the template interpolation".into(),
+        )
+    }
+
+    fn embedded_parser(&self, source: &str, offset: usize) -> Self {
         let mut parser = Parser::new(
-            tokens,
+            lexer::tokenize_for_parser(source, offset),
             self.source.clone(),
             self.source.len(),
             self.quote_types.clone(),
@@ -5282,14 +5325,7 @@ impl Parser {
             self.kind,
         );
         parser.type_position = self.type_position;
-        let expression = parser.parse_expression()?;
-        if !parser.at_eof() {
-            return Err(Diagnostic::error(
-                parser.current().span,
-                "unexpected token in the template interpolation",
-            ));
-        }
-        Ok(expression)
+        parser
     }
 
     fn parse_async_arrow_expression(&mut self) -> ParseResult<Expression> {
@@ -6303,25 +6339,10 @@ impl Parser {
     }
 
     fn parse_embedded_type(&self, source: &str, offset: usize) -> ParseResult<TypeNode> {
-        let tokens = lexer::tokenize_with_offset(source, offset)
-            .map_err(|mut diagnostics| diagnostics.remove(0))?;
-        let mut parser = Parser::new(
-            tokens,
-            self.source.clone(),
-            self.source.len(),
-            self.quote_types.clone(),
-            self.defer_quote_validation,
-            self.kind,
-        );
-        parser.type_position = self.type_position;
-        let type_node = parser.parse_type_node()?;
-        if !parser.at_eof() {
-            return Err(Diagnostic::error(
-                parser.current().span,
-                "unexpected token in the template literal type",
-            ));
-        }
-        Ok(type_node)
+        self.embedded_parser(source, offset)
+            .parse_delimited(Parser::parse_type_node, false, || {
+                "unexpected token in the template literal type".into()
+            })
     }
 
     fn parse_mapped_type(&mut self) -> ParseResult<TypeNode> {
@@ -7127,7 +7148,14 @@ impl Parser {
     }
 
     fn token_at(&self, index: usize) -> &Token {
-        &self.tokens[index.min(self.tokens.len() - 1)]
+        let last = self.tokens.len() - 1;
+        if index >= last {
+            if self.lexical_error.is_some() {
+                self.observed_truncated_eof.set(true);
+            }
+            return &self.tokens[last];
+        }
+        &self.tokens[index]
     }
 
     fn peek(&self, offset: usize) -> &Token {
@@ -7941,4 +7969,135 @@ fn skip_template_quoted(source: &str, start: usize, quote: u8) -> Option<usize> 
         }
     }
     None
+}
+
+#[cfg(test)]
+mod lexical_prefix_tests {
+    use super::*;
+
+    fn assert_error(source: &str, errors: Vec<Diagnostic>, message: &str, token: &str) {
+        let start = source.rfind(token).unwrap();
+        assert_eq!(
+            errors,
+            [Diagnostic::error(
+                Span::new(start, start + token.len()),
+                message
+            )]
+        );
+    }
+
+    #[test]
+    fn reports_the_first_established_syntax_error() {
+        for source in [
+            r#"const x = { name: "unterminated"#,
+            "const x = { bad: 1e! }",
+        ] {
+            assert_error(
+                source,
+                parse(source).unwrap_err(),
+                "expected an expression, found `{`",
+                "{",
+            );
+        }
+        let source = "const x = ; /* unfinished";
+        assert_error(
+            source,
+            parse_syntax(source).unwrap_err(),
+            "expected an expression, found `;`",
+            ";",
+        );
+        let source = "const x = ;1e!";
+        assert_error(
+            source,
+            parse_syntax(source).unwrap_err(),
+            "expected an expression, found `;`",
+            ";",
+        );
+    }
+
+    #[test]
+    fn preserves_lexical_errors_when_the_prefix_is_valid_or_ambiguous() {
+        for source in [
+            r#"const x = "unterminated"#,
+            "const x = 1e!",
+            "const x = 1; /* unfinished",
+            "const x = (a: Number = 1e!) => a",
+            "const x = 1 + 0b2",
+            "type T = -1e!",
+            "/* unfinished",
+        ] {
+            assert_eq!(
+                parse(source).unwrap_err(),
+                lexer::tokenize(source).unwrap_err(),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn fragments_share_prefix_and_trailing_token_diagnostics() {
+        let source = "{ x: 1e! }";
+        assert_error(
+            source,
+            parse_expression_fragment(source).unwrap_err(),
+            "expected an expression, found `{`",
+            "{",
+        );
+        let source = "x ; ; 1e!";
+        assert_error(
+            source,
+            parse_expression_fragment(source).unwrap_err(),
+            "unexpected token after the parsed expression",
+            ";",
+        );
+        let source = "Array<1e!>";
+        assert_eq!(
+            parse_type_fragment(source).unwrap_err(),
+            lexer::tokenize(source).unwrap_err()
+        );
+    }
+
+    #[test]
+    fn quote_prepass_leaves_full_parse_errors_visible() {
+        let prefix = r#"import type { ClassDeclaration as Decl } from "std/ast"
+const item: Decl = quote { Array<String> };"#;
+        let expected = parse_syntax(prefix).unwrap_err();
+        assert!(expected[0].message.contains("invalid quoted syntax"));
+        assert_eq!(
+            parse_syntax(&format!("{prefix} /* unfinished")).unwrap_err(),
+            expected
+        );
+    }
+
+    #[test]
+    fn template_interpolations_report_absolute_byte_spans() {
+        for source in [
+            "const x = `雪${1e!}`",
+            "type T = `雪${1e!}`",
+            "const x = `雪${`é${1e!}`}`",
+        ] {
+            let start = source.find("1e").unwrap() + 1;
+            assert_eq!(
+                parse_syntax(source).unwrap_err(),
+                [Diagnostic::error(
+                    Span::new(start, start + 1),
+                    "a numeric exponent must contain at least one decimal digit"
+                )]
+            );
+        }
+        let source = "const x = `雪${{ bad: 1e! }}`";
+        assert_error(
+            source,
+            parse_syntax(source).unwrap_err(),
+            "expected an expression, found `{`",
+            "{",
+        );
+        let source = "type T = `雪${; 1e!}`";
+        assert_error(
+            source,
+            parse_syntax(source).unwrap_err(),
+            "expected a type, found `;`",
+            ";",
+        );
+    }
 }
