@@ -334,3 +334,19 @@ import { Base64 } from "std"
         .iter()
         .any(|message| message.contains("does not export `Base64`")));
 }
+
+#[test]
+fn accepts_standard_construction_with_multiple_type_arguments_and_default_string_positions() {
+    resolve_ok(
+        r#"
+import { Map } from "std/collections"
+import type { Optional } from "std"
+const map: Map<String, Number> = new Map<String, Number>()
+const nested = new Map<String, Map<Number, String>>()
+const unit: String = "abc".charAt()
+const number: Number = "abc".charCodeAt()
+const point: Optional<Number> = "abc".codePointAt()
+const first: Optional<String> = "abc".at()
+"#,
+    );
+}

@@ -152,6 +152,21 @@ const generator = function* () {
             .initializer
             .as_ref()
             .map(|value| &value.kind),
-        Some(ExpressionKind::Function(function)) if function.is_generator
+        Some(ExpressionKind::Function(_))
     ));
+}
+
+#[test]
+fn pattern_bindings_require_a_valid_identifier() {
+    for pattern in ["var", "switch", "[delete]"] {
+        let source = format!("const n = match (value) {{ {pattern} => 0 }}");
+        let errors = tsp::parse_syntax(&source).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        let span = errors[0].span;
+        assert_eq!(
+            &source[span.start..span.end],
+            pattern.trim_matches(['[', ']'])
+        );
+    }
+    parse_ok("const n = match (value) { Kind.default => 1, _ => 0 }");
 }

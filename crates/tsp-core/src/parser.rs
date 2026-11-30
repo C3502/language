@@ -4512,7 +4512,7 @@ impl Parser {
                 });
             }
 
-            let first = self.expect_word_identifier()?;
+            let first = self.expect_identifier()?;
             let first_span = first.span;
             let mut segments = vec![first.clone()];
             while self.eat_punct(Punctuation::Dot) {
@@ -7083,10 +7083,7 @@ impl Parser {
                 }
                 TokenKind::Eof
                 | TokenKind::Punctuation(
-                    Punctuation::Semicolon
-                    | Punctuation::Arrow
-                    | Punctuation::RightBrace
-                    | Punctuation::Comma,
+                    Punctuation::Semicolon | Punctuation::Arrow | Punctuation::RightBrace,
                 ) => return false,
                 _ => {}
             }
@@ -7105,6 +7102,10 @@ impl Parser {
                             | Punctuation::RightBrace
                             | Punctuation::RightParen
                             | Punctuation::RightBracket
+                            | Punctuation::Comma
+                            | Punctuation::Dot
+                            | Punctuation::LeftBracket
+                            | Punctuation::QuestionDot
                     )
             )
     }

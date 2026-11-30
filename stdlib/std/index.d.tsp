@@ -397,35 +397,35 @@ export declare class String {
 
   /**
    * Reads one code unit using a relative index.
-   * @param index The position from the start, or from the end when negative.
+   * @param index The position from the start, or from the end when negative. Defaults to zero.
    * @returns A one-code-unit string or `undefined` when the position is outside the string.
    * @example `"abc".at(-1)` is `"c"` and `"abc".at(3)` is `undefined`.
    */
-  at(index: Number): Optional<String>
+  at(index?: Number): Optional<String>
 
   /**
    * Reads one code unit as text.
-   * @param index The position from the start.
+   * @param index The position from the start. Defaults to zero.
    * @returns A one-code-unit string or `""` when the position is outside the string.
    */
-  charAt(index: Number): String
+  charAt(index?: Number): String
 
   /**
    * Reads the numeric value of one code unit.
-   * @param index The position from the start.
+   * @param index The position from the start. Defaults to zero.
    * @returns An integer in `0x0000` through `0xFFFF`, or `NaN` outside the string.
    */
-  charCodeAt(index: Number): Number
+  charCodeAt(index?: Number): Number
 
   /**
    * Decodes the code point beginning at a code-unit position. A trailing
    * surrogate at that position, or an unpaired leading surrogate, is
    * returned as its code-unit value.
-   * @param index The position from the start.
+   * @param index The position from the start. Defaults to zero.
    * @returns A numeric code point or `undefined` outside the string.
    * @example `"😀".codePointAt(0)` is `0x1F600` and `"😀".codePointAt(1)` is `0xDE00`.
    */
-  codePointAt(index: Number): Optional<Number>
+  codePointAt(index?: Number): Optional<Number>
 
   /**
    * Appends strings in argument order.

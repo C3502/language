@@ -7362,13 +7362,7 @@ impl Resolver {
         ) else {
             return;
         };
-        let class_type = match &class_property.type_node {
-            Some(type_node) => self.static_type_for_annotation(type_node),
-            None => class_property
-                .initializer
-                .as_ref()
-                .and_then(|initializer| self.static_type_for_expression(initializer)),
-        };
+        let class_type = self.property_contract_static_type(class_property, &HashMap::new());
         let Some(class_type) = class_type else {
             return;
         };
@@ -8408,22 +8402,7 @@ impl Resolver {
         let ClassMemberContract::Property(property) = &view.contract else {
             return None;
         };
-        property
-            .type_node
-            .as_ref()
-            .and_then(|type_node| {
-                self.static_type_for_annotation_inner(
-                    type_node,
-                    &view.substitutions,
-                    &mut HashSet::new(),
-                )
-            })
-            .or_else(|| {
-                property
-                    .initializer
-                    .as_ref()
-                    .and_then(|initializer| self.static_type_for_expression(initializer))
-            })
+        self.property_contract_static_type(property, &view.substitutions)
     }
 
     fn receiver_property_type(&mut self, receiver: &KnownReceiver, member: &str) -> Option<usize> {
@@ -9993,10 +9972,13 @@ impl Resolver {
             return;
         }
 
-        let Some(base_type) = self.property_contract_static_type(base_property) else {
+        let Some(base_type) = self.property_contract_static_type(base_property, &HashMap::new())
+        else {
             return;
         };
-        let Some(current_type) = self.property_contract_static_type(current_property) else {
+        let Some(current_type) =
+            self.property_contract_static_type(current_property, &HashMap::new())
+        else {
             return;
         };
         if self.static_types_compatible(base_type, current_type) {
@@ -10013,14 +9995,24 @@ impl Resolver {
         ));
     }
 
-    fn property_contract_static_type(&mut self, property: &PropertyContract) -> Option<usize> {
-        if let Some(type_node) = &property.type_node {
-            return self.static_type_for_annotation(type_node);
+    fn property_contract_static_type(
+        &mut self,
+        property: &PropertyContract,
+        substitutions: &HashMap<String, usize>,
+    ) -> Option<usize> {
+        if let Some(annotation) = &property.type_node {
+            return self.static_type_for_annotation_inner(
+                annotation,
+                substitutions,
+                &mut HashSet::new(),
+            );
         }
-        property
-            .initializer
-            .as_ref()
-            .and_then(|initializer| self.static_type_for_expression(initializer))
+        let inferred = self.static_type_for_expression(property.initializer.as_ref()?)?;
+        Some(if property.readonly {
+            inferred
+        } else {
+            self.widen_literal_type(inferred)
+        })
     }
 
     fn override_method_contract_status(
@@ -13594,22 +13586,8 @@ impl Resolver {
         let substitutions = self.class_type_substitutions(name, arguments);
         match self.class_member_contract(name, member, &mut HashSet::new()) {
             Some(ClassMemberContract::Property(property)) => {
-                let mut property_type = property
-                    .type_node
-                    .as_ref()
-                    .and_then(|type_node| {
-                        self.static_type_for_annotation_inner(
-                            type_node,
-                            &substitutions,
-                            &mut HashSet::new(),
-                        )
-                    })
-                    .or_else(|| {
-                        property
-                            .initializer
-                            .as_ref()
-                            .and_then(|initializer| self.static_type_for_expression(initializer))
-                    });
+                let mut property_type =
+                    self.property_contract_static_type(&property, &substitutions);
                 if property.optional {
                     if let Some(type_id) = property_type {
                         let undefined = self.intern_type(StaticType::Undefined);
@@ -16218,10 +16196,6 @@ impl Resolver {
         arguments: &[CallArgument],
         trailing_closure: bool,
     ) -> Option<usize> {
-        if !self.classes.contains_key(class_name) {
-            return Some(self.intern_type(StaticType::Class(class_name.to_owned())));
-        }
-
         if class_name == "Promise" {
             let value = type_arguments
                 .first()
@@ -16232,6 +16206,21 @@ impl Resolver {
                 .and_then(|argument| self.static_type_for_annotation(argument))
                 .unwrap_or_else(|| self.intern_type(StaticType::Never));
             return Some(self.intern_type(StaticType::Promise { value, error }));
+        }
+        if !self.classes.contains_key(class_name) {
+            let arguments = type_arguments
+                .iter()
+                .map(|argument| self.static_type_for_annotation(argument))
+                .collect::<Option<Vec<_>>>()?;
+            let instance = match (class_name, arguments.as_slice()) {
+                ("Array", [element]) => StaticType::Array(*element),
+                (_, []) => StaticType::Class(class_name.to_owned()),
+                _ => StaticType::GenericClass {
+                    name: class_name.to_owned(),
+                    arguments,
+                },
+            };
+            return Some(self.intern_type(instance));
         }
 
         let (parameters, constructors) = self
@@ -18826,7 +18815,7 @@ impl Resolver {
 
     fn index_storage_type(&mut self, object_type: usize, index: &Expression) -> Option<usize> {
         match self.types.get(object_type).cloned()? {
-            StaticType::Tuple(elements) => self.tuple_index_type(&elements, index),
+            StaticType::Tuple(elements) => self.tuple_index_storage_type(&elements, index),
             StaticType::ReadonlyTuple(_) => None,
             StaticType::Array(element) | StaticType::ReadonlyArray(element) => Some(element),
             StaticType::Unknown | StaticType::Never | StaticType::String => None,
@@ -19285,7 +19274,7 @@ impl Resolver {
                 let Some(value) = value else {
                     return;
                 };
-                let expected = self.tuple_index_type(&elements, index);
+                let expected = self.tuple_index_storage_type(&elements, index);
                 if let Some(expected) = expected {
                     self.check_expression_assignable(
                         Some(expected),
@@ -19529,7 +19518,7 @@ impl Resolver {
             }
             OperatorTypeResolution::Unknown => {}
         }
-        self.check_index_write(target, Some(value), span);
+        self.check_index_write(target, None, span);
     }
 
     fn update_operation_resolution(
@@ -25998,13 +25987,7 @@ impl Resolver {
             }) else {
                 continue;
             };
-            let actual_type = match &actual_property.type_node {
-                Some(type_node) => self.static_type_for_annotation(type_node),
-                None => actual_property
-                    .initializer
-                    .as_ref()
-                    .and_then(|initializer| self.static_type_for_expression(initializer)),
-            };
+            let actual_type = self.property_contract_static_type(actual_property, &HashMap::new());
             let Some(actual_type) = actual_type else {
                 continue;
             };
@@ -30080,32 +30063,54 @@ impl Resolver {
     }
 
     fn tuple_index_type(&mut self, elements: &[usize], index: &Expression) -> Option<usize> {
+        let selected = self.tuple_index_elements(elements, index)?;
+        Some(self.intern_union(selected))
+    }
+
+    fn tuple_index_storage_type(
+        &mut self,
+        elements: &[usize],
+        index: &Expression,
+    ) -> Option<usize> {
+        let selected = self.tuple_index_elements(elements, index)?;
+        Some(if selected.is_empty() {
+            self.intern_type(StaticType::Never)
+        } else {
+            self.intern_intersection(selected)
+        })
+    }
+
+    fn tuple_index_elements(
+        &mut self,
+        elements: &[usize],
+        index: &Expression,
+    ) -> Option<Vec<usize>> {
         let element_at = |integer: i128| elements.get(usize::try_from(integer).ok()?).copied();
         if let Some(literal) = sequence_index_literal(index) {
-            return element_at(literal?);
+            return Some(vec![element_at(literal?)?]);
         }
         let key_type = self.static_type_for_expression(index);
         let keys = match key_type.and_then(|key| self.types.get(key)) {
             Some(StaticType::Literal(StaticLiteral::Number(value))) => {
-                return element_at(literal_number_index(value)?);
+                return Some(vec![element_at(literal_number_index(value)?)?]);
             }
             Some(StaticType::Union(members)) => members.clone(),
             None | Some(StaticType::Number) => {
-                return Some(self.intern_union(elements.iter().copied()));
+                return Some(elements.to_vec());
             }
             _ => return None,
         };
         let mut selected = Vec::new();
         for key in keys {
             match self.types.get(key)? {
-                StaticType::Number => return Some(self.intern_union(elements.iter().copied())),
+                StaticType::Number => return Some(elements.to_vec()),
                 StaticType::Literal(StaticLiteral::Number(value)) => {
                     selected.push(element_at(literal_number_index(value)?)?)
                 }
                 _ => return None,
             }
         }
-        Some(self.intern_union(selected))
+        Some(selected)
     }
 
     fn check_sequence_key_type(&mut self, key: usize, length: Option<usize>, span: Span) {

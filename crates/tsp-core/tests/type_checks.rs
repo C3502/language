@@ -1499,3 +1499,27 @@ fn readonly_field_initialization_permission_ends_at_the_closure_boundary() {
         "class Box { static readonly n: Number = 0; static { const later = () => { Box.n++; } } }",
     ] { assert_code(source, "readonly-assignment"); }
 }
+
+#[test]
+fn inferred_fields_widen_only_when_mutable() {
+    resolve_ok(
+        r#"
+interface HasCount { count: Number }
+class Counter implements HasCount {
+    count = 0
+    readonly start = 0
+    static label = "base"
+}
+const value = new Counter()
+value.count = 2
+Counter.label = "next"
+const start: 0 = value.start
+type Count = Counter["count"]
+const count: Count = 3
+"#,
+    );
+    assert_code(
+        "class Box { n: 1 = 1 }; const b = new Box(); b.n = 2",
+        "assignment-type-mismatch",
+    );
+}

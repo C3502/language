@@ -194,7 +194,7 @@ describe('std definitions over LSP', () => {
       'const same = Object.is(identity, identity);',
     ].join('\n')
     const members = [
-      ['text.charAt', 'String', 'charAt(index: Number): String', 2],
+      ['text.charAt', 'String', 'charAt(index?: Number): String', 2],
       ['text.length', 'String', 'readonly length: Number', 5],
       ['text.codeUnits', 'String', 'codeUnits(): Iterable<Number>', 2],
       ['Text.fromCharCode', 'String', 'static fromCharCode(...codeUnits: Number[]): String', 2],

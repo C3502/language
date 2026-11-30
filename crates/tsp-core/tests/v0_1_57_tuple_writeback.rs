@@ -123,3 +123,21 @@ pair[0] += 1
         "assignment-type-mismatch",
     );
 }
+
+#[test]
+fn dynamic_tuple_writes_are_safe_for_every_possible_destination() {
+    resolve_ok(
+        r#"
+import type { Union } from "std"
+function write(t: [Number, String, Number], k: Union<0, 2>): void { t[k] = 2 }
+function read(t: [Number, String], k: Number): Union<Number, String> { return t[k] }
+function same(t: [Number, Number], k: Number): void { t[k]++ }
+"#,
+    );
+    for write in ["t[i] = 1", "[t[i]] = [1]"] {
+        assert_code(
+            &format!("function wrong(t: [Number, String], i: Number): void {{ {write} }}"),
+            "assignment-type-mismatch",
+        );
+    }
+}
