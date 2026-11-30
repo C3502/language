@@ -11463,7 +11463,7 @@ const same = Record.is(1, 1)
 
         let std = crate::stdlib_files::file_path("std").expect("std declaration source");
         for (marker, owner, signature) in [
-            ("text.charAt", "String", "charAt(index: Number): String"),
+            ("text.charAt", "String", "charAt(index?: Number): String"),
             ("text.length", "String", "readonly length: Number"),
             (
                 "Text.fromCharCode",

@@ -2248,6 +2248,7 @@ struct ModuleInitializationAnalyzer<'a> {
     flow: InitializationFlow,
     definite: bool,
     active_function_calls: HashSet<(usize, String)>,
+    call_suspension_limit: Option<usize>,
 }
 
 impl<'a> ModuleInitializationAnalyzer<'a> {
@@ -2271,6 +2272,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             flow: InitializationFlow::NORMAL,
             definite: true,
             active_function_calls: HashSet::new(),
+            call_suspension_limit: None,
         };
         analyzer.runtime_dependencies = (0..modules.len())
             .map(|module| analyzer.runtime_dependency_order(module))
@@ -2820,7 +2822,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
     fn execute_expression_kind(&mut self, module: usize, expression: &Expression) {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
-                self.check_imported_identifier(module, identifier, identifier.span);
+                self.check_identifier_read(module, identifier, identifier.span);
             }
             ExpressionKind::NumberLiteral(_)
             | ExpressionKind::BigIntLiteral(_)
@@ -3077,6 +3079,28 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             } => (callee.as_ref(), arguments, trailing_closure.as_ref()),
             _ => return,
         };
+        let mut callee = callee;
+        while let ExpressionKind::Parenthesized(inner) = &callee.kind {
+            callee = inner;
+        }
+        if let ExpressionKind::Arrow(arrow) = &callee.kind {
+            self.execute_callable_body(
+                module,
+                &arrow.parameters,
+                arguments,
+                trailing_closure.is_some(),
+                arrow.is_async,
+                |analyzer| match &arrow.body {
+                    ArrowFunctionBody::Expression(value) => {
+                        analyzer.check_definite_expression(module, value)
+                    }
+                    ArrowFunctionBody::Block(body) => {
+                        analyzer.execute_scope(module, &body.statements)
+                    }
+                },
+            );
+            return;
+        }
         let ExpressionKind::Identifier(identifier) = &callee.kind else {
             return;
         };
@@ -3113,34 +3137,58 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         }
         let call_key = (target_module, function_name);
         if self.active_function_calls.insert(call_key.clone()) {
-            let caller_suspensions = self.suspensions;
             let caller_scopes = std::mem::take(&mut self.local_scopes);
-            let names = parameter_names(&function.parameters).into_iter().collect();
-            self.local_scopes
-                .push((names, ModuleRuntimeImports::default()));
-            let call_flow = self.execute_path(true, |analyzer| {
-                for (index, parameter) in function.parameters.iter().enumerate() {
-                    let takes_default = match arguments.get(index) {
-                        Some(CallArgument::Spread(_)) => break,
-                        Some(CallArgument::Expression(argument)) => matches!(
-                            initialization_literal(argument),
-                            Some(crate::annotations::ConstantValue::Undefined)
-                        ),
-                        None => index != arguments.len() || trailing_closure.is_none(),
-                    };
-                    if let (true, Some(default_value)) = (takes_default, &parameter.default_value) {
-                        analyzer.check_definite_expression(target_module, default_value);
-                    }
-                }
-                analyzer.execute_scope(target_module, &function.body.statements);
-            });
-            self.suspensions = caller_suspensions;
+            self.execute_callable_body(
+                target_module,
+                &function.parameters,
+                arguments,
+                trailing_closure.is_some(),
+                function.is_async,
+                |analyzer| {
+                    analyzer.execute_scope(target_module, &function.body.statements);
+                },
+            );
             self.local_scopes = caller_scopes;
             self.active_function_calls.remove(&call_key);
-            if !function.is_async {
-                self.flow =
-                    call_flow.replace(InitializationFlow::RETURN, InitializationFlow::NORMAL);
+        }
+    }
+
+    fn execute_callable_body(
+        &mut self,
+        module: usize,
+        parameters: &[Parameter],
+        arguments: &[CallArgument],
+        has_trailing_closure: bool,
+        is_async: bool,
+        body: impl FnOnce(&mut Self),
+    ) {
+        let suspensions = self.suspensions;
+        let outer_limit = self.call_suspension_limit;
+        self.call_suspension_limit = Some(outer_limit.unwrap_or(suspensions));
+        let names = parameter_names(parameters).into_iter().collect();
+        self.local_scopes
+            .push((names, ModuleRuntimeImports::default()));
+        let flow = self.execute_path(true, |analyzer| {
+            for (index, parameter) in parameters.iter().enumerate() {
+                let takes_default = match arguments.get(index) {
+                    Some(CallArgument::Spread(_)) => break,
+                    Some(CallArgument::Expression(argument)) => matches!(
+                        initialization_literal(argument),
+                        Some(crate::annotations::ConstantValue::Undefined)
+                    ),
+                    None => index != arguments.len() || !has_trailing_closure,
+                };
+                if let (true, Some(value)) = (takes_default, &parameter.default_value) {
+                    analyzer.check_definite_expression(module, value);
+                }
             }
+            body(analyzer);
+        });
+        self.local_scopes.pop();
+        self.call_suspension_limit = outer_limit;
+        self.suspensions = suspensions;
+        if !is_async {
+            self.flow = flow.replace(InitializationFlow::RETURN, InitializationFlow::NORMAL);
         }
     }
 
@@ -3149,11 +3197,11 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         module: usize,
         name: &str,
     ) -> Option<&FunctionDeclaration> {
-        self.modules[module]
+        let mut matches = self.modules[module]
             .ast
             .statements
             .iter()
-            .find_map(|statement| {
+            .filter_map(|statement| {
                 let declaration = match &statement.kind {
                     StatementKind::Export(export) => match &export.kind {
                         ExportKind::Declaration(declaration)
@@ -3166,7 +3214,9 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                     return None;
                 };
                 (function.name.name == name).then_some(function)
-            })
+            });
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 
     fn imports_for_name(&self, module: usize, name: &str) -> Option<&ModuleRuntimeImports> {
@@ -3213,11 +3263,18 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         }
     }
 
-    fn check_imported_identifier(&mut self, module: usize, identifier: &Identifier, span: Span) {
-        let Some(import) = self
-            .imports_for_name(module, &identifier.name)
-            .and_then(|imports| imports.named.get(&identifier.name))
-        else {
+    fn check_identifier_read(&mut self, module: usize, identifier: &Identifier, span: Span) {
+        let Some(imports) = self.imports_for_name(module, &identifier.name) else {
+            return;
+        };
+        let Some(import) = imports.named.get(&identifier.name) else {
+            if self.call_suspension_limit.is_some() {
+                if let Some(binding) =
+                    self.resolve_local_value_binding(module, &identifier.name, &mut HashSet::new())
+                {
+                    self.check_binding_read(module, span, &binding);
+                }
+            }
             return;
         };
         if self.evaluation_states[module] == ModuleEvaluationState::NotStarted {
@@ -3245,7 +3302,11 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         span: Span,
         binding: &RuntimeBindingKey,
     ) {
-        if !self.definite {
+        if !self.definite
+            || self
+                .call_suspension_limit
+                .is_some_and(|limit| self.suspensions > limit)
+        {
             return;
         }
         let binding_module_state = self.evaluation_states[binding.module];
@@ -3281,7 +3342,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 span,
                 "module-tdz",
                 format!(
-                    "imported binding `{}` from `{}` is accessed before its module initialization completes (temporal dead zone)",
+                    "binding `{}` in `{}` is read before it is initialized (temporal dead zone)",
                     binding.name,
                     self.modules[binding.module].path.display()
                 ),

@@ -449,3 +449,33 @@ fn links_namespace_named_and_star_reexports_for_project_consumers() {
         "{diagnostics:?}"
     );
 }
+
+#[test]
+fn immediate_calls_check_uninitialized_module_bindings_before_suspension() {
+    for source in [
+        "const x = (() => x)()",
+        "function read(): Number { return x }; const y = read(); const x = 1",
+        "const result = ((n = x) => n)(); const x = 1",
+    ] {
+        let graph = build_module_graph(&sources(&[("main.tsp", source)]));
+        let [error] = graph.diagnostics() else {
+            panic!("{source}: {graph:?}");
+        };
+        assert_eq!(error.diagnostic.code.as_deref(), Some("module-tdz"));
+        let span = error.diagnostic.span;
+        assert_eq!(&source[span.start..span.end], "x");
+    }
+    for source in [
+        "const x = () => x",
+        "const x = ((x: Number) => x)(1)",
+        "const x = (() => { const x = 1; return x })()",
+        "const wait = (async () => { await 1; return x })(); const x = 1",
+    ] {
+        let graph = build_module_graph(&sources(&[("main.tsp", source)]));
+        assert!(
+            graph.diagnostics().is_empty(),
+            "{source}: {:?}",
+            graph.diagnostics()
+        );
+    }
+}
