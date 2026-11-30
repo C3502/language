@@ -95,3 +95,48 @@ declare class AmbientClass {
     );
     assert!(result.is_empty(), "{:#?}", result.diagnostics);
 }
+
+#[test]
+fn declaration_signatures_reject_runtime_defaults_at_the_initializer() {
+    for signature in [
+        "function read(value = make()): Number",
+        "class C { constructor(value = make()) }",
+        "class C { read(value = make()): Number }",
+        "interface I { read([value = make()]: [Number]): Number }",
+        "function read([[value = make()]]: [[Number]]): Number",
+        "macro Build(node: Node = make()): Node",
+    ] {
+        for (path, source) in [
+            ("lib.d.tsp", signature.to_owned()),
+            ("lib.tsp", format!("declare {signature}")),
+        ] {
+            let errors = parse_syntax_for_path(&source, path).unwrap_err();
+            let [error] = errors.as_slice() else {
+                panic!("{errors:?}");
+            };
+            assert_eq!(
+                error.code.as_deref(),
+                Some("declaration-context-initializer"),
+                "{source}"
+            );
+            assert_eq!(&source[error.span.start..error.span.end], "=");
+        }
+    }
+
+    for (path, source) in [
+        (
+            "lib.d.tsp",
+            "export annotation Tag { constructor(label: String = \"tag\") }",
+        ),
+        (
+            "lib.d.tsp",
+            "export function read<T = Number>(value?: T): T",
+        ),
+        (
+            "lib.tsp",
+            "function read([value = 1]: [Number] = [2]): Number { return value }",
+        ),
+    ] {
+        parse_syntax_for_path(source, path).unwrap_or_else(|errors| panic!("{source}: {errors:?}"));
+    }
+}

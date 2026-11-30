@@ -114,7 +114,7 @@ pub(crate) fn parse_interface_member_fragment(
 
 pub(crate) fn parse_parameter_fragment(source: &str) -> Result<Parameter, Vec<Diagnostic>> {
     parse_fragment(source, "parameter", false, |parser| {
-        parser.parse_parameter(false)
+        parser.parse_parameter(ParameterContext::Ordinary)
     })
 }
 
@@ -360,6 +360,13 @@ enum TypePosition {
     Ordinary,
     Interface,
     MatchPattern,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParameterContext {
+    Ordinary,
+    ClassConstructor,
+    AnnotationConstructor,
 }
 
 struct Parser {
@@ -823,7 +830,7 @@ impl Parser {
                         "annotation declarations may contain at most one constructor",
                     ));
                 }
-                let parameters = self.parse_parameter_list_allow_properties(true)?;
+                let parameters = self.parse_parameters(ParameterContext::AnnotationConstructor)?;
                 let body = if self.in_ambient_declaration {
                     if self.check_punct(Punctuation::LeftBrace) {
                         return Err(Diagnostic::error_with_code(
@@ -2207,7 +2214,7 @@ impl Parser {
                 ));
             }
             let type_parameters = self.parse_type_parameters()?;
-            let parameters = self.parse_parameter_list_allow_properties(true)?;
+            let parameters = self.parse_parameters(ParameterContext::ClassConstructor)?;
             let body = if self.check_punct(Punctuation::LeftBrace) {
                 if self.in_ambient_declaration {
                     return Err(Diagnostic::error_with_code(
@@ -2535,18 +2542,15 @@ impl Parser {
     }
 
     fn parse_parameter_list(&mut self) -> ParseResult<Vec<Parameter>> {
-        self.parse_parameter_list_allow_properties(false)
+        self.parse_parameters(ParameterContext::Ordinary)
     }
 
-    fn parse_parameter_list_allow_properties(
-        &mut self,
-        allow_parameter_properties: bool,
-    ) -> ParseResult<Vec<Parameter>> {
+    fn parse_parameters(&mut self, context: ParameterContext) -> ParseResult<Vec<Parameter>> {
         self.expect_punct(Punctuation::LeftParen, "expected `(` before parameters")?;
         let mut parameters = Vec::new();
 
         while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
-            parameters.push(self.parse_parameter(allow_parameter_properties)?);
+            parameters.push(self.parse_parameter(context)?);
             if !self.eat_punct(Punctuation::Comma) {
                 break;
             }
@@ -2556,7 +2560,7 @@ impl Parser {
         Ok(parameters)
     }
 
-    fn parse_parameter(&mut self, allow_parameter_properties: bool) -> ParseResult<Parameter> {
+    fn parse_parameter(&mut self, context: ParameterContext) -> ParseResult<Parameter> {
         let initial_start = self.current().span.start;
         let annotations = self.parse_annotations()?;
         let start = annotations
@@ -2564,7 +2568,7 @@ impl Parser {
             .map(|annotation| annotation.span.start)
             .unwrap_or(initial_start);
         let modifiers = self.parse_parameter_modifiers()?;
-        if !modifiers.is_empty() && !allow_parameter_properties {
+        if !modifiers.is_empty() && context == ParameterContext::Ordinary {
             return Err(Diagnostic::error(
                 self.previous().span,
                 "parameter properties are only allowed in class and annotation constructors",
@@ -2584,11 +2588,8 @@ impl Parser {
         } else {
             None
         };
-        let mut default_value = if self.eat_punct(Punctuation::Assign) {
-            Some(self.parse_expression()?)
-        } else {
-            None
-        };
+        let mut default_value =
+            self.parse_binding_default(context == ParameterContext::AnnotationConstructor)?;
         if !self.defer_quote_validation {
             if let (Some(default_value), Some(type_node)) = (default_value.as_mut(), &type_node) {
                 self.apply_quote_category(default_value, type_node)?;
@@ -2702,6 +2703,23 @@ impl Parser {
         }
     }
 
+    fn parse_binding_default(
+        &mut self,
+        annotation_parameter: bool,
+    ) -> ParseResult<Option<Expression>> {
+        if !self.eat_punct(Punctuation::Assign) {
+            return Ok(None);
+        }
+        if self.in_ambient_declaration && !annotation_parameter {
+            return Err(Diagnostic::error_with_code(
+                self.previous().span,
+                "declaration-context-initializer",
+                "declaration signatures cannot contain runtime binding initializers",
+            ));
+        }
+        self.parse_expression().map(Some)
+    }
+
     fn parse_binding_pattern(&mut self) -> ParseResult<BindingPattern> {
         if self.check_punct(Punctuation::LeftBracket) {
             return self
@@ -2741,11 +2759,7 @@ impl Parser {
             }
 
             let pattern = self.parse_binding_pattern()?;
-            let default_value = if self.eat_punct(Punctuation::Assign) {
-                Some(self.parse_expression()?)
-            } else {
-                None
-            };
+            let default_value = self.parse_binding_default(false)?;
             let end = default_value
                 .as_ref()
                 .map(|expression| expression.span.end)
@@ -5035,7 +5049,7 @@ impl Parser {
                 })))
             }
             QuoteCategory::Parameter => {
-                let parameter = self.parse_parameter(false)?;
+                let parameter = self.parse_parameter(ParameterContext::Ordinary)?;
                 self.expect_quoted_node_name(
                     expected_type_name,
                     expected_type_name.is_none_or(|expected| expected == "Parameter"),
@@ -5126,7 +5140,7 @@ impl Parser {
                     }
                 }
                 self.index = saved_index;
-                if let Ok(parameter) = self.parse_parameter(false) {
+                if let Ok(parameter) = self.parse_parameter(ParameterContext::Ordinary) {
                     if self.at_eof() {
                         let span = parameter.span;
                         return Ok(QuoteNode::Statement(Box::new(Statement {
