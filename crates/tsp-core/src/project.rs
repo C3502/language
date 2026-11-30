@@ -2141,6 +2141,10 @@ pub(crate) fn build_module_graph_from_rewritten_sources(
     let mut resolver = ModuleResolver {
         modules: &modules,
         by_path: &by_path,
+        invalid_paths: parse_failures
+            .iter()
+            .map(|failure| failure.path.as_path())
+            .collect(),
         diagnostics: &mut diagnostics,
         exports: &export_candidates,
         namespace_imports: HashMap::new(),
@@ -3882,6 +3886,7 @@ pub fn normalize_project_path(path: &Path) -> PathBuf {
 struct ModuleResolver<'a> {
     modules: &'a [ProjectModule],
     by_path: &'a HashMap<PathBuf, usize>,
+    invalid_paths: HashSet<&'a Path>,
     diagnostics: &'a mut Vec<ProjectDiagnostic>,
     exports: &'a [BTreeMap<String, NamespaceCandidate>],
     namespace_imports: HashMap<PathBuf, HashMap<String, NamespaceImportBinding>>,
@@ -5450,15 +5455,14 @@ impl ModuleResolver<'_> {
             self.source_cache.insert(key, target.clone());
             return target;
         }
-        let candidates = module_candidates(&module.path, specifier);
-        let mut matches = candidates
-            .iter()
-            .filter_map(|candidate| self.by_path.get(candidate).copied())
+        let matches = module_candidates(&module.path, specifier)
+            .into_iter()
+            .filter(|path| {
+                self.by_path.contains_key(path) || self.invalid_paths.contains(path.as_path())
+            })
             .collect::<Vec<_>>();
-        matches.sort_unstable();
-        matches.dedup();
-        if matches.len() == 1 {
-            let target = ModuleDependencyTarget::Project(self.modules[matches[0]].path.clone());
+        if let [path] = matches.as_slice() {
+            let target = ModuleDependencyTarget::Project(path.clone());
             self.source_cache.insert(key, target.clone());
             return target;
         }

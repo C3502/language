@@ -82,3 +82,36 @@ fn check_project_reports_parse_failures_in_the_parse_phase() {
         checked.diagnostics
     );
 }
+
+#[test]
+fn importing_a_malformed_file_reports_the_cause_at_its_opening_brace() {
+    let project = TempProject::new();
+    let bad = "export const value = { key: 1 }";
+    project.write("bad.tsp", bad);
+    project.write(
+        "main.tsp",
+        r#"import { value } from "./bad"
+           export * from "./bad"
+           const load = import("./bad")"#,
+    );
+    let result = check_project(&project.root, "main.tsp");
+    let [only] = result.diagnostics.as_slice() else {
+        panic!("{:#?}", result.diagnostics);
+    };
+    assert_eq!(only.phase, CheckPhase::Parse);
+    assert_eq!(only.diagnostic.message, "expected an expression, found `{`");
+    let span = only.diagnostic.span;
+    assert_eq!(&bad[span.start..span.end], "{");
+}
+
+#[test]
+fn ambiguous_imports_count_all_files_even_when_a_candidate_has_invalid_syntax() {
+    let project = TempProject::new();
+    project.write("lib.tsp", "const value = {}");
+    project.write("lib.d.tsp", "export declare const value: Number");
+    project.write("main.tsp", r#"import { value } from "./lib""#);
+    let result = check_project(&project.root, "main.tsp");
+    let mut codes: Vec<_> = result.diagnostics.iter().map(|d| d.code()).collect();
+    codes.sort();
+    assert_eq!(codes, ["ambiguous-module", "parse-error"]);
+}

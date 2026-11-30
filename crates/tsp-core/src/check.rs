@@ -518,10 +518,9 @@ pub fn check_project_files_with_target(
                 {
                     continue;
                 }
-                if let Some(path) =
-                    crate::project::module_candidates(&module.path, &dependency.specifier)
-                        .into_iter()
-                        .find(|path| path.is_file())
+                for path in crate::project::module_candidates(&module.path, &dependency.specifier)
+                    .into_iter()
+                    .filter(|path| path.is_file())
                 {
                     if visited.insert(path.clone()) {
                         pending.push(path);
