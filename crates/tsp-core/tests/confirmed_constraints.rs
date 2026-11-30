@@ -112,26 +112,47 @@ interface Both<A, B> extends A, B {}
 
 #[test]
 fn rejects_inline_function_types_in_interfaces_and_type_match_patterns() {
-    for source in [
-        "interface Broken { callback: () => void }",
-        "interface Broken<T extends () => void> {}",
-        "interface Broken { method(callback: (value: Number) => String): void }",
-        "interface Broken { method(): () => void }",
-        "interface Broken { return () => void }",
+    for (source, token) in [
+        ("interface Broken { callback: () => void }", ")"),
+        ("interface Broken<T extends () => void> {}", ")"),
+        (
+            "interface Broken { method(callback: (value: Number) => String): void }",
+            ":",
+        ),
+        ("interface Broken { method(): () => void }", ")"),
+        ("interface Broken { return () => void }", ")"),
+        ("interface Broken { callback: <T>(x: T) => T }", "<"),
+        ("interface Broken { callback: new () => T }", "new"),
+        ("interface Broken { field: `value-${() => T}` }", ")"),
+        (
+            "type Bad<T> = match (T) { Array<() => String> => never }",
+            ")",
+        ),
+        ("type Bad<T> = match (T) { { (): String } => never }", "("),
+        ("type Bad<T> = match (T) { { new (): T } => never }", "new"),
     ] {
-        assert_parse_error_contains(source, "cannot use inline arrow function types");
+        let errors = tsp::parse_syntax(source).expect_err(source);
+        let [error] = errors.as_slice() else {
+            panic!("{source}: {errors:?}")
+        };
+        assert_eq!(error.code, None, "{source}");
+        assert!(error.message.starts_with("expected "), "{source}: {error}");
+        assert_eq!(&source[error.span.start..error.span.end], token, "{source}");
     }
-
-    assert_parse_error_contains(
-        "function broken<T>(): match (T) { Array<() => String> => never, _ => T } { return value }",
-        "type match patterns must refer to a named function interface",
-    );
 
     parse_ok(
         r#"
 interface Callable<P, R> {
   (...args: P): R
 }
+
+interface Methods {
+  const: String
+  let(value: Number): Number
+  apply(value: Number): Number { return (x => x)(value) }
+}
+type Grouped<T> = match (T) { (String) => () => Number, _ => T }
+function createCounter(): () => Number { return () => 1 }
 
 function valid<T>(): match (T) {
   Callable<infer P, infer R> => R,
@@ -281,7 +302,7 @@ fn enforces_anonymous_declaration_and_generator_expression_rules() {
     assert_parse_error_contains("class {}", "class declarations require a name");
     assert_parse_error_contains(
         "const generator = function* named() { yield 1 }",
-        "generator function expressions must be anonymous",
+        "expected `(` before parameters, found `named`",
     );
 
     parse_ok("export default function () {}");

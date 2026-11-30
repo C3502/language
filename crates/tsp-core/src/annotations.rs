@@ -1,4 +1,7 @@
 use crate::ast::*;
+use crate::compile_time::{
+    callee_contains_optional_link, chain_receiver, evaluate_call_arguments, ChainValue,
+};
 use crate::diagnostic::Diagnostic;
 use crate::project::{
     LinkedExport, LinkedImportEnvironment, LinkedNamespace, LinkedProject, LinkedQuoteBinding,
@@ -304,15 +307,9 @@ fn callee_path<'a>(callee: &'a Expression, members: &mut Vec<&'a str>) -> Option
     let (object, member) = match &strip_parenthesized(callee).kind {
         ExpressionKind::Identifier(identifier) => return Some(identifier),
         ExpressionKind::Member {
-            object,
-            property,
-            optional: false,
+            object, property, ..
         } => (object, property.name.as_str()),
-        ExpressionKind::Index {
-            object,
-            index,
-            optional: false,
-        } => {
+        ExpressionKind::Index { object, index, .. } => {
             let ExpressionKind::StringLiteral(property) = &index.kind else {
                 return None;
             };
@@ -3577,7 +3574,16 @@ impl<'a> AnnotationValidator<'a> {
         &mut self,
         expression: &'a Expression,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
-        match &expression.kind {
+        Ok(self
+            .evaluate_chain(expression)?
+            .unwrap_or(ConstantValue::Undefined))
+    }
+
+    fn evaluate_chain(
+        &mut self,
+        expression: &'a Expression,
+    ) -> Result<ChainValue, ConstantEvaluationError> {
+        let value = match &expression.kind {
             ExpressionKind::NumberLiteral(text) => parse_number_literal(text)
                 .filter(|value| value.is_finite())
                 .map(ConstantValue::Number)
@@ -3654,51 +3660,31 @@ impl<'a> AnnotationValidator<'a> {
                 arguments,
                 trailing_closure,
                 optional,
-            } => self.evaluate_call(
-                callee,
-                type_arguments,
-                arguments,
-                trailing_closure.as_deref(),
-                *optional,
-                expression.span,
-            ),
+            } => {
+                return self.evaluate_call(
+                    callee,
+                    type_arguments,
+                    arguments,
+                    trailing_closure.as_deref(),
+                    *optional,
+                    expression.span,
+                )
+            }
             ExpressionKind::Member {
                 object,
                 property,
                 optional,
             } => {
-                if let ExpressionKind::Identifier(namespace) = &object.kind {
-                    let foreign_quote = namespace
-                        .quote_origin
-                        .as_deref()
-                        .is_some_and(|origin| origin.module != QuoteModule::Local);
-                    if let Some(initializer) = self.compile_time.as_ref().and_then(|context| {
-                        (!foreign_quote)
-                            .then(|| context.imported_constant(&namespace.name, &property.name))
-                            .flatten()
-                    }) {
-                        return self.evaluate_constant_binding(
-                            property,
-                            expression.span,
-                            0,
-                            initializer,
-                        );
-                    }
-                }
-                self.evaluate_constant_member(object, property, *optional, expression.span)
+                return self.evaluate_constant_member(object, property, *optional, expression.span);
             }
             ExpressionKind::Index {
                 object,
                 index,
                 optional,
             } => {
-                if *optional {
-                    return Err(ConstantEvaluationError::new(
-                        expression.span,
-                        "annotation constant values cannot use optional indexing",
-                    ));
-                }
-                let object = self.evaluate_constant(object)?;
+                let Some(object) = chain_receiver(self.evaluate_chain(object)?, *optional) else {
+                    return Ok(None);
+                };
                 let index = self.evaluate_constant(index)?;
                 evaluate_constant_index(&object, &index, expression.span)
             }
@@ -3761,7 +3747,8 @@ impl<'a> AnnotationValidator<'a> {
                 expression.span,
                 "annotation values cannot use `this` or `super`",
             )),
-        }
+        }?;
+        Ok(Some(value))
     }
 
     fn evaluate_constant_match(
@@ -4032,13 +4019,13 @@ impl<'a> AnnotationValidator<'a> {
     #[allow(clippy::too_many_arguments)]
     fn evaluate_call(
         &mut self,
-        callee: &Expression,
+        callee: &'a Expression,
         type_arguments: &[TypeNode],
         arguments: &'a [CallArgument],
         trailing_closure: Option<&ArrowFunctionExpression>,
         optional: bool,
         span: Span,
-    ) -> Result<ConstantValue, ConstantEvaluationError> {
+    ) -> Result<ChainValue, ConstantEvaluationError> {
         let mut members = Vec::new();
         let quote_origin = callee_path(callee, &mut members).and_then(|root| {
             root.quote_origin
@@ -4092,9 +4079,16 @@ impl<'a> AnnotationValidator<'a> {
                                 span,
                                 local_bindings,
                             )
+                            .map(Some)
                             .map_err(crate::compile_time::into_constant_error);
                     }
                 }
+            }
+            if optional || callee_contains_optional_link(callee) {
+                if chain_receiver(self.evaluate_chain(callee)?, optional).is_none() {
+                    return Ok(None);
+                }
+                self.evaluate_call_arguments(arguments)?;
             }
             let message = match &strip_parenthesized(callee).kind {
                 _ if standard == Some("Symbol") => {
@@ -4113,24 +4107,36 @@ impl<'a> AnnotationValidator<'a> {
             };
             return Err(ConstantEvaluationError::new(span, message));
         };
-        if optional
-            || trailing_closure.is_some()
-            || !type_arguments.is_empty()
-            || arguments.len() != 1
-        {
+        if trailing_closure.is_some() || !type_arguments.is_empty() {
             return Err(ConstantEvaluationError::new(
                 span,
-                "annotation conversion expressions require exactly one non-spread argument without generics, optional chaining, or closures",
+                "annotation conversion expressions cannot use generics or closures",
             ));
         }
-        let CallArgument::Expression(argument) = &arguments[0] else {
+        let values = self.evaluate_call_arguments(arguments)?;
+        let [value] = values.as_slice() else {
             return Err(ConstantEvaluationError::new(
                 span,
-                "annotation conversion expressions require a non-spread argument",
+                "annotation conversion expressions require exactly one argument",
             ));
         };
-        let value = self.evaluate_constant(argument)?;
-        apply_constant_conversion(conversion, value, span)
+        apply_constant_conversion(conversion, value.clone(), span).map(Some)
+    }
+
+    fn evaluate_call_arguments(
+        &mut self,
+        arguments: &'a [CallArgument],
+    ) -> Result<Vec<ConstantValue>, ConstantEvaluationError> {
+        evaluate_call_arguments(
+            arguments,
+            |expr| self.evaluate_constant(expr),
+            |span| {
+                ConstantEvaluationError::new(
+                    span,
+                    "annotation spread arguments must be compile-time constant arrays",
+                )
+            },
+        )
     }
 
     fn evaluate_constant_member(
@@ -4139,26 +4145,44 @@ impl<'a> AnnotationValidator<'a> {
         property: &Identifier,
         optional: bool,
         span: Span,
-    ) -> Result<ConstantValue, ConstantEvaluationError> {
-        if let ExpressionKind::Identifier(identifier) = &object.kind {
-            if property.name != "length"
-                || !matches!(
-                    self.identifier_constant_binding(identifier),
-                    Some((
-                        _,
-                        ConstantBinding::Initializer(_) | ConstantBinding::Value(_)
-                    ))
-                )
-            {
-                return self.constant_enum_member(identifier, property, span);
+    ) -> Result<ChainValue, ConstantEvaluationError> {
+        if let ExpressionKind::Identifier(identifier) = &strip_parenthesized(object).kind {
+            let binding = self.identifier_constant_binding(identifier);
+            if !matches!(
+                binding,
+                Some((
+                    _,
+                    ConstantBinding::Initializer(_) | ConstantBinding::Value(_)
+                ))
+            ) {
+                if binding.is_none()
+                    && identifier
+                        .quote_origin
+                        .as_deref()
+                        .is_none_or(|origin| origin.module == QuoteModule::Local)
+                {
+                    if let Some(initializer) = self.compile_time.as_ref().and_then(|context| {
+                        context.imported_constant(&identifier.name, &property.name)
+                    }) {
+                        return self
+                            .evaluate_constant_binding(property, span, 0, initializer)
+                            .map(Some);
+                    }
+                }
+                return self
+                    .constant_enum_member(identifier, property, span)
+                    .map(Some);
             }
         }
-        if property.name == "length" && !optional {
-            return evaluate_constant_string_length(self.evaluate_constant(object)?, span);
+        let Some(value) = chain_receiver(self.evaluate_chain(object)?, optional) else {
+            return Ok(None);
+        };
+        if property.name == "length" {
+            return evaluate_constant_length(value, span).map(Some);
         }
         Err(ConstantEvaluationError::new(
             span,
-            "annotation values must be compile-time constants; only constant enum members and String.length are supported",
+            "annotation values must be compile-time constants; runtime member access is not allowed",
         ))
     }
 
@@ -5135,14 +5159,17 @@ pub(crate) fn apply_constant_conversion(
     }
 }
 
-pub(crate) fn evaluate_constant_string_length(
+pub(crate) fn evaluate_constant_length(
     object: ConstantValue,
     span: Span,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
+    if let ConstantValue::Array(elements) = &object {
+        return Ok(ConstantValue::Number(elements.len() as f64));
+    }
     let Some(units) = object.string_units() else {
         return Err(ConstantEvaluationError::new(
             span,
-            "String.length requires a constant String receiver",
+            "length requires a constant String or array receiver",
         ));
     };
     Ok(ConstantValue::Number(units.count() as f64))

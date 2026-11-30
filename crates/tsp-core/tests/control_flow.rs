@@ -203,8 +203,14 @@ fn rejects_invalid_exception_and_resource_syntax() {
     assert!(parse_error_message("throw Error(\"boom\")")
         .contains("expected an expression, found `throw`"));
     assert!(parse_error_message("try {}").contains("expected `catch` or `finally`"));
-    assert!(parse_error_message("try {} catch () {}").contains("empty catch parameter"));
-    assert!(parse_error_message("try {} catch (_) {}").contains("catch (_)"));
+    assert_eq!(
+        parse_error_message("try {} catch () {}"),
+        "expected a pattern"
+    );
+    assert_eq!(
+        parse_error_message("try {} catch (_) {}"),
+        "expected a binding, type pattern, or `||` alternative in `catch`"
+    );
     assert!(parse_error_message("using value").contains("must be initialized"));
 }
 

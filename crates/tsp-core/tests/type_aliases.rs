@@ -128,20 +128,19 @@ interface ObjectContract {
 
 #[test]
 fn rejects_type_level_variables_and_duplicate_type_declarations() {
-    let messages = parse_error_messages(
-        r#"
-interface Invalid<T> {
-  const Saved = T
-  return T
-}
-"#,
-    );
-    assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("cannot declare `const` or `let`")),
-        "unexpected diagnostics: {messages:?}"
-    );
+    for keyword in ["const", "let"] {
+        let source = format!("interface Invalid<T> {{ {keyword} Saved = T; return T }}");
+        let errors = tsp::parse_syntax(&source).unwrap_err();
+        let [error] = errors.as_slice() else {
+            panic!("{errors:?}")
+        };
+        assert_eq!(error.code, None);
+        assert_eq!(
+            error.message,
+            "expected `:` after the interface field name, found `Saved`"
+        );
+        assert_eq!(&source[error.span.start..error.span.end], "Saved");
+    }
 
     let diagnostics = resolve_source(
         r#"

@@ -479,7 +479,11 @@
         },
         {
           "name": "keyword.operator.expression.tsp",
-          "match": "\\b(?:instanceof|typeof)\\b"
+          "match": "\\binstanceof\\b"
+        },
+        {
+          "name": "keyword.operator.type.tsp",
+          "match": "\\btypeof\\b"
         },
         {
           "name": "variable.language.tsp",

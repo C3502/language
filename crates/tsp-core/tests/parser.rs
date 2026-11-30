@@ -419,6 +419,9 @@ fn rejects_removed_syntax_at_the_first_token() {
         ("throw(Error(\"boom\"))", "throw"),
         ("const value = delete other", "delete"),
         ("const value = void other", "void"),
+        ("const value = typeof other", "typeof"),
+        ("case 1: value", "case"),
+        ("default: value", "default"),
     ] {
         let diagnostics = tsp::parse_syntax(source).expect_err("expected a syntax error");
         let [diagnostic] = diagnostics.as_slice() else {

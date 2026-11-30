@@ -77,15 +77,16 @@ fn project_check_reports_duplicate_default_exports_once() {
 
 #[test]
 fn project_check_reports_interface_inline_arrow_types_once() {
-    assert_single_validation_diagnostic(
-        r#"
-interface Handler {
-  callback: () => void
-}
-"#,
-        "interface declarations cannot use inline arrow function types",
-        None,
-    );
+    let source = "interface Handler { callback: () => void }";
+    let diagnostics = check(source);
+    let [error] = diagnostics.as_slice() else {
+        panic!("{diagnostics:?}")
+    };
+    assert_eq!(error.phase, CheckPhase::Parse);
+    assert_eq!(error.diagnostic.code.as_deref(), Some("parse-error"));
+    assert_eq!(error.diagnostic.message, "expected a type, found `)`");
+    let span = error.diagnostic.span;
+    assert_eq!(&source[span.start..span.end], ")");
 }
 
 #[test]

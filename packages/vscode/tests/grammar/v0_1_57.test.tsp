@@ -83,6 +83,14 @@
   keyof any
 //^^^^^ variable.other.readwrite.tsp -keyword.control.tsp -keyword.other.tsp -invalid.deprecated.tsp
 //      ^^^ variable.other.readwrite.tsp -keyword.control.tsp -storage.type.tsp -invalid.deprecated.tsp
+  type Module = typeof import("./module")
+//              ^^^^^^ keyword.operator.type.tsp -keyword.operator.expression.tsp
+  const invalid = typeof value
+//                ^^^^^^ -keyword.operator.expression.tsp -invalid.deprecated.tsp
+  const valid = value instanceof Model
+//                    ^^^^^^^^^^ keyword.operator.expression.tsp
+  registry.typeof
+//         ^^^^^^ variable.other.property.tsp -keyword.operator.type.tsp
 
   // Language and standard-library types
   let primitives: [Number, String, Boolean, BigInt, Symbol, Object]

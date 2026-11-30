@@ -236,25 +236,15 @@ impl<'a> Context<'a> {
                 (self.export_callee_kind(&import.export) == Some(CalleeKind::CompileTime))
                     .then(|| name.clone())
             }
-            ExpressionKind::Member {
-                object, property, ..
-            } => {
-                let ExpressionKind::Identifier(namespace) = &strip_parenthesized(object).kind
-                else {
-                    return None;
-                };
+            _ => {
+                let (namespace, property) = namespace_callee(callee)?;
                 if is_shadowed(&namespace.name) || caller.declares_value(&namespace.name) {
                     return None;
                 }
-                let import = caller.imports.namespaces.get(&namespace.name)?;
-                if import.type_only {
-                    return None;
-                }
-                let export = import.module.exports.get(&property.name)?;
+                let export = self.namespace_export(caller, &namespace.name, property)?;
                 (self.export_callee_kind(export) == Some(CalleeKind::CompileTime))
-                    .then(|| format!("{}.{}", namespace.name, property.name))
+                    .then(|| format!("{}.{property}", namespace.name))
             }
-            _ => None,
         }
     }
 
@@ -469,6 +459,70 @@ pub(crate) fn into_constant_error(error: EvalError) -> crate::annotations::Const
     )
 }
 
+// None means that a link short-circuited. A live link may itself produce undefined.
+pub(crate) type ChainValue = Option<ConstantValue>;
+
+pub(crate) fn chain_receiver(value: ChainValue, optional: bool) -> ChainValue {
+    value.filter(|value| {
+        !optional || !matches!(value, ConstantValue::Null | ConstantValue::Undefined)
+    })
+}
+
+// Grouping ends propagation, but the grouped callee still needs to be evaluated.
+pub(crate) fn callee_contains_optional_link(expression: &Expression) -> bool {
+    match &strip_parenthesized(expression).kind {
+        ExpressionKind::Member {
+            object, optional, ..
+        }
+        | ExpressionKind::Index {
+            object, optional, ..
+        } => *optional || callee_contains_optional_link(object),
+        ExpressionKind::Call {
+            callee, optional, ..
+        } => *optional || callee_contains_optional_link(callee),
+        _ => false,
+    }
+}
+
+pub(crate) fn evaluate_call_arguments<'e, E>(
+    arguments: &'e [CallArgument],
+    mut evaluate: impl FnMut(&'e Expression) -> Result<ConstantValue, E>,
+    invalid_spread: impl Fn(Span) -> E,
+) -> Result<Vec<ConstantValue>, E> {
+    let mut values = Vec::with_capacity(arguments.len());
+    for argument in arguments {
+        match argument {
+            CallArgument::Expression(expression) => values.push(evaluate(expression)?),
+            CallArgument::Spread(spread) => {
+                let ConstantValue::Array(items) = evaluate(&spread.argument)? else {
+                    return Err(invalid_spread(spread.span));
+                };
+                values.extend(items.iter().cloned());
+            }
+        }
+    }
+    Ok(values)
+}
+
+fn namespace_callee(callee: &Expression) -> Option<(&Identifier, &str)> {
+    let (object, name) = match &strip_parenthesized(callee).kind {
+        ExpressionKind::Member {
+            object, property, ..
+        } => (object, property.name.as_str()),
+        ExpressionKind::Index { object, index, .. } => {
+            let ExpressionKind::StringLiteral(key) = &strip_parenthesized(index).kind else {
+                return None;
+            };
+            (object, key.value.as_str())
+        }
+        _ => return None,
+    };
+    let ExpressionKind::Identifier(namespace) = &strip_parenthesized(object).kind else {
+        return None;
+    };
+    Some((namespace, name))
+}
+
 fn strip_parenthesized(mut expression: &Expression) -> &Expression {
     while let ExpressionKind::Parenthesized(inner) = &expression.kind {
         expression = inner;
@@ -582,6 +636,17 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         }
     }
 
+    fn evaluate_arguments(
+        &mut self,
+        arguments: &[CallArgument],
+    ) -> Result<Vec<ConstantValue>, EvalError> {
+        evaluate_call_arguments(
+            arguments,
+            |expr| self.evaluate_expression(expr),
+            |span| EvalError::new(span, "compile-time spread arguments require an array"),
+        )
+    }
+
     fn call_entry(
         &mut self,
         key: FunctionKey,
@@ -597,23 +662,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 "compile-time functions cannot be async or generators",
             ));
         }
-        let mut values = Vec::with_capacity(arguments.len());
-        for argument in arguments {
-            match argument {
-                CallArgument::Expression(expression) => {
-                    values.push(self.evaluate_expression(expression)?);
-                }
-                CallArgument::Spread(spread) => match self.evaluate_expression(&spread.argument)? {
-                    ConstantValue::Array(elements) => values.extend(elements.iter().cloned()),
-                    _ => {
-                        return Err(EvalError::new(
-                            spread.span,
-                            "compile-time spread arguments require an array",
-                        ));
-                    }
-                },
-            }
-        }
+        let values = self.evaluate_arguments(arguments)?;
         let cache_key = (key.clone(), values.clone(), type_arguments.to_vec());
         let cached = self
             .cache
@@ -1039,8 +1088,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn evaluate_expression(&mut self, expression: &Expression) -> Result<ConstantValue, EvalError> {
+        Ok(self
+            .evaluate_chain(expression)?
+            .unwrap_or(ConstantValue::Undefined))
+    }
+
+    fn evaluate_chain(&mut self, expression: &Expression) -> Result<ChainValue, EvalError> {
         self.charge(expression.span, 1)?;
-        match &expression.kind {
+        let value = match &expression.kind {
             ExpressionKind::NumberLiteral(text) => parse_number(text, expression.span),
             ExpressionKind::BigIntLiteral(text) => parse_bigint(text, expression.span),
             ExpressionKind::StringLiteral(string) => {
@@ -1125,7 +1180,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         _ => false,
                     };
                     if short_circuit {
-                        return Ok(current.clone());
+                        return Ok(Some(current.clone()));
                     }
                 }
                 let value = self.evaluate_expression(value)?;
@@ -1180,20 +1235,25 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 callee,
                 type_arguments,
                 arguments,
+                optional,
                 ..
-            } => self.evaluate_call(callee, type_arguments, arguments, expression.span),
+            } => {
+                return self.evaluate_call(
+                    callee,
+                    type_arguments,
+                    arguments,
+                    *optional,
+                    expression.span,
+                )
+            }
             ExpressionKind::Index {
                 object,
                 index,
                 optional,
             } => {
-                if *optional {
-                    return Err(EvalError::new(
-                        expression.span,
-                        "compile-time functions cannot use optional indexing",
-                    ));
-                }
-                let object = self.evaluate_expression(object)?;
+                let Some(object) = chain_receiver(self.evaluate_chain(object)?, *optional) else {
+                    return Ok(None);
+                };
                 let index = self.evaluate_expression(index)?;
                 crate::annotations::evaluate_constant_index(&object, &index, expression.span)
                     .map_err(annotated_eval_error)
@@ -1204,7 +1264,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 object,
                 property,
                 optional,
-            } => self.evaluate_member(object, property, *optional, expression.span),
+            } => return self.evaluate_member(object, property, *optional, expression.span),
             ExpressionKind::Await(_)
             | ExpressionKind::Import(_)
             | ExpressionKind::New { .. }
@@ -1223,7 +1283,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 yield_expression.span,
                 "compile-time yield must be a match branch statement or result expression",
             )),
-        }
+        }?;
+        Ok(Some(value))
     }
 
     fn evaluate_call(
@@ -1231,9 +1292,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         callee: &Expression,
         type_arguments: &[TypeNode],
         arguments: &[CallArgument],
+        optional: bool,
         span: Span,
-    ) -> Result<ConstantValue, EvalError> {
-        let callee = strip_parenthesized(callee);
+    ) -> Result<ChainValue, EvalError> {
         let conversion = self
             .module
             .semantics
@@ -1242,23 +1303,45 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             })
             .and_then(ConstantConversion::from_std_name);
         if let Some(conversion) = conversion {
-            let [CallArgument::Expression(argument)] = arguments else {
+            let values = self.evaluate_arguments(arguments)?;
+            let [value] = values.as_slice() else {
                 return Err(EvalError::new(
                     span,
                     "compile-time conversions require exactly one argument",
                 ));
             };
-            let value = self.evaluate_expression(argument)?;
-            return crate::annotations::apply_constant_conversion(conversion, value, span)
+            return crate::annotations::apply_constant_conversion(conversion, value.clone(), span)
+                .map(Some)
                 .map_err(annotated_eval_error);
         }
+        let (key, binding_module) = match self.resolve_call_target(callee, span) {
+            Ok(target) => target,
+            Err(error) if optional || callee_contains_optional_link(callee) => {
+                if chain_receiver(self.evaluate_chain(callee)?, optional).is_none() {
+                    return Ok(None);
+                }
+                self.evaluate_arguments(arguments)?;
+                return Err(error);
+            }
+            Err(error) => return Err(error),
+        };
+        let (entry, module) = self.context.function_entry(binding_module, &key)?;
+        self.call_entry(key, entry, module, arguments, type_arguments, span)
+            .map(Some)
+    }
+
+    fn resolve_call_target(
+        &self,
+        callee: &Expression,
+        span: Span,
+    ) -> Result<(FunctionKey, &'b ModuleState<'a>), EvalError> {
         let invalid_callee = || {
             EvalError::new(
                 span,
                 "compile-time calls must target a named compile-time function or conversion",
             )
         };
-        let (name, binding_module) = match &callee.kind {
+        let (name, binding_module) = match &strip_parenthesized(callee).kind {
             ExpressionKind::Identifier(identifier) => {
                 let module = self.binding_module(identifier).ok_or_else(invalid_callee)?;
                 if identifier.quote_origin.is_none() && self.has_frame_binding(&identifier.name) {
@@ -1272,15 +1355,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 (Cow::Borrowed(identifier.name.as_str()), module)
             }
-            ExpressionKind::Member {
-                object,
-                property,
-                optional: false,
-            } => {
-                let ExpressionKind::Identifier(namespace) = &strip_parenthesized(object).kind
-                else {
-                    return Err(invalid_callee());
-                };
+            _ => {
+                let (namespace, property) = namespace_callee(callee).ok_or_else(invalid_callee)?;
                 let module = self.binding_module(namespace).ok_or_else(invalid_callee)?;
                 if (namespace.quote_origin.is_none() && self.has_frame_binding(&namespace.name))
                     || module.declares_value(&namespace.name)
@@ -1288,19 +1364,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 {
                     return Err(invalid_callee());
                 }
-                (
-                    Cow::Owned(format!("{}.{}", namespace.name, property.name)),
-                    module,
-                )
+                (Cow::Owned(format!("{}.{property}", namespace.name)), module)
             }
-            _ => return Err(invalid_callee()),
         };
         let key = self
             .context
             .resolve_local(binding_module, &name)
             .map_err(|error| EvalError::new(span, error.message))?;
-        let (entry, module) = self.context.function_entry(binding_module, &key)?;
-        self.call_entry(key, entry, module, arguments, type_arguments, span)
+        Ok((key, binding_module))
     }
 
     fn has_frame_binding(&self, name: &str) -> bool {
@@ -1754,7 +1825,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         property: &Identifier,
         optional: bool,
         span: Span,
-    ) -> Result<ConstantValue, EvalError> {
+    ) -> Result<ChainValue, EvalError> {
         let binding = match &strip_parenthesized(object).kind {
             ExpressionKind::Identifier(identifier)
                 if identifier.quote_origin.is_some()
@@ -1766,13 +1837,15 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             _ => None,
         };
         if let Some((identifier, module)) = binding {
-            if !optional && !module.declares_value(&identifier.name) {
+            if !module.declares_value(&identifier.name) {
                 if let Some((owner, name, initializer)) = self
                     .context
                     .namespace_export(module, &identifier.name, &property.name)
                     .and_then(|export| self.context.exported_constant(export))
                 {
-                    return self.evaluate_module_constant(owner, name, initializer);
+                    return self
+                        .evaluate_module_constant(owner, name, initializer)
+                        .map(Some);
                 }
             }
         }
@@ -1783,18 +1856,22 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 .map(|declaration| (identifier, declaration))
         });
         let Some((identifier, enum_declaration)) = enum_binding else {
-            if property.name == "length" && !optional {
-                let value = self.evaluate_expression(object)?;
-                return crate::annotations::evaluate_constant_string_length(value, span)
+            let Some(value) = chain_receiver(self.evaluate_chain(object)?, optional) else {
+                return Ok(None);
+            };
+            if property.name == "length" {
+                return crate::annotations::evaluate_constant_length(value, span)
+                    .map(Some)
                     .map_err(annotated_eval_error);
             }
-            let message = match binding {
-                Some((identifier, _)) => {
-                    format!("unknown compile-time binding `{}`", identifier.name)
-                }
-                None => "compile-time member access requires a constant enum binding".to_owned(),
-            };
-            return Err(EvalError::new(span, message));
+            return Err(EvalError::new(
+                property.span,
+                format!(
+                    "cannot read compile-time member `{}` of `{}`",
+                    property.name,
+                    value.category()
+                ),
+            ));
         };
         let member = enum_declaration
             .members
@@ -1815,10 +1892,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 "compile-time evaluation cannot construct data-carrying enum variants",
             ));
         }
-        Ok(ConstantValue::Enum {
+        Ok(Some(ConstantValue::Enum {
             name: identifier.name.clone(),
             member: property.name.clone(),
-        })
+        }))
     }
 }
 

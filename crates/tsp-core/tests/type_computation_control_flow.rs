@@ -465,7 +465,7 @@ interface InvalidVariable<T> {
   }
 }
 "#,
-            "cannot declare `const` or `let`",
+            "expected `type`, `return`, `if`, or a block",
         ),
         (
             r#"

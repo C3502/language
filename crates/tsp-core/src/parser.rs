@@ -108,7 +108,7 @@ pub(crate) fn parse_interface_member_fragment(
     source: &str,
 ) -> Result<InterfaceMember, Vec<Diagnostic>> {
     parse_fragment(source, "interface member", false, |parser| {
-        parser.parse_interface_member(false)
+        parser.parse_single_interface_member()
     })
 }
 
@@ -355,6 +355,13 @@ fn entity_name_path(name: &EntityName) -> String {
     result
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TypePosition {
+    Ordinary,
+    Interface,
+    MatchPattern,
+}
+
 struct Parser {
     tokens: Vec<Token>,
     source: String,
@@ -362,6 +369,7 @@ struct Parser {
     source_length: usize,
     suppress_trailing_closure: bool,
     stop_postfix_at_line_break: bool,
+    type_position: TypePosition,
     macro_type_parameters: HashMap<String, Vec<bool>>,
     quote_types: QuoteTypeEnvironment,
     defer_quote_validation: bool,
@@ -391,6 +399,7 @@ impl Parser {
             source_length,
             suppress_trailing_closure: false,
             stop_postfix_at_line_break: false,
+            type_position: TypePosition::Ordinary,
             macro_type_parameters,
             quote_types,
             defer_quote_validation,
@@ -464,7 +473,9 @@ impl Parser {
             TokenKind::Keyword(Keyword::Class) => self.parse_class_statement(false),
             TokenKind::Keyword(Keyword::Enum) => self.parse_enum_statement(),
             TokenKind::Keyword(Keyword::Abstract) => self.parse_class_statement(false),
-            TokenKind::Keyword(Keyword::Interface) => self.parse_interface_statement(),
+            TokenKind::Keyword(Keyword::Interface) => {
+                self.with_type_position(TypePosition::Interface, Self::parse_interface_statement)
+            }
             TokenKind::Keyword(Keyword::Namespace) => self.parse_namespace_statement(),
             TokenKind::Keyword(Keyword::Annotation) => self.parse_annotation_statement(),
             TokenKind::Keyword(Keyword::Macro) => self.parse_macro_statement(),
@@ -1397,6 +1408,18 @@ impl Parser {
         Ok((members, end))
     }
 
+    fn with_type_position<T>(
+        &mut self,
+        position: TypePosition,
+        parse: impl FnOnce(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<T> {
+        let previous = self.type_position;
+        self.type_position = position;
+        let result = parse(self);
+        self.type_position = previous;
+        result
+    }
+
     fn parse_interface_statement(&mut self) -> ParseResult<Statement> {
         let start = self
             .expect_keyword(Keyword::Interface, "expected `interface`")?
@@ -1504,6 +1527,12 @@ impl Parser {
         })
     }
 
+    fn parse_single_interface_member(&mut self) -> ParseResult<InterfaceMember> {
+        self.with_type_position(TypePosition::Interface, |parser| {
+            parser.parse_interface_member(false)
+        })
+    }
+
     fn parse_interface_member(&mut self, allow_spread: bool) -> ParseResult<InterfaceMember> {
         let start = self.current().span.start;
         let annotations = self.parse_annotations()?;
@@ -1531,16 +1560,6 @@ impl Parser {
                     },
                 }),
             });
-        }
-        if matches!(
-            self.current().kind,
-            TokenKind::Keyword(Keyword::Let | Keyword::Const)
-        ) {
-            return Err(Diagnostic::error_with_code(
-                self.current().span,
-                "type-level-variable",
-                "type computation interfaces cannot declare `const` or `let`; use an immutable `type` alias",
-            ));
         }
         if self.looks_like_type_alias_declaration() {
             let alias = self.parse_type_alias_declaration(start)?;
@@ -1939,16 +1958,6 @@ impl Parser {
     }
 
     fn parse_type_computation_statement(&mut self) -> ParseResult<TypeComputationStatement> {
-        if matches!(
-            self.current().kind,
-            TokenKind::Keyword(Keyword::Let | Keyword::Const)
-        ) {
-            return Err(Diagnostic::error_with_code(
-                self.current().span,
-                "type-level-variable",
-                "type computation interfaces cannot declare `const` or `let`; use an immutable `type` alias",
-            ));
-        }
         if self.looks_like_type_computation_if() {
             return Ok(TypeComputationStatement::If(
                 self.parse_type_computation_if_statement()?,
@@ -3196,19 +3205,7 @@ impl Parser {
         while self.eat_keyword(Keyword::Catch) {
             let catch_start = self.previous().span.start;
             let parameter = if self.check_punct(Punctuation::LeftParen) {
-                if self.peek(1).kind == TokenKind::Punctuation(Punctuation::RightParen) {
-                    return Err(Diagnostic::error(
-                        self.current().span.cover(self.peek(1).span),
-                        "an empty catch parameter list is not allowed; omit the parentheses for a catch-all",
-                    ));
-                }
                 let pattern = self.parse_pattern()?;
-                if matches!(pattern.kind, PatternKind::Wildcard) {
-                    return Err(Diagnostic::error(
-                        pattern.span,
-                        "`catch (_)` is not allowed; omit the parentheses for a catch-all",
-                    ));
-                }
                 if !is_catch_pattern(&pattern) {
                     return Err(Diagnostic::error(
                         pattern.span,
@@ -4191,14 +4188,6 @@ impl Parser {
         }
         self.expect_keyword(Keyword::Function, "expected `function`")?;
         self.expect_punct(Punctuation::Star, "expected `*` after `function`")?;
-        let name = if self.check(TokenKind::Identifier) {
-            return Err(Diagnostic::error(
-                self.current().span,
-                "generator function expressions must be anonymous",
-            ));
-        } else {
-            None
-        };
         let type_parameters = self.parse_type_parameters()?;
         let parameters = self.parse_parameter_list()?;
         let return_type = if self.eat_punct(Punctuation::Colon) {
@@ -4212,7 +4201,7 @@ impl Parser {
             span,
             kind: ExpressionKind::Function(Box::new(FunctionExpression {
                 span,
-                name,
+                name: None,
                 type_parameters,
                 parameters,
                 return_type,
@@ -5023,7 +5012,7 @@ impl Parser {
                 })))
             }
             QuoteCategory::InterfaceMember => {
-                let member = self.parse_interface_member(false)?;
+                let member = self.parse_single_interface_member()?;
                 let is_placeholder = self.quote_member_placeholders.contains(&member.span);
                 if !is_placeholder {
                     self.expect_quoted_node_name(
@@ -5119,7 +5108,7 @@ impl Parser {
                     }
                 }
                 self.index = saved_index;
-                if let Ok(member) = self.parse_interface_member(false) {
+                if let Ok(member) = self.parse_single_interface_member() {
                     if self.at_eof() {
                         let span = member.span;
                         return Ok(QuoteNode::Statement(Box::new(Statement {
@@ -5280,6 +5269,7 @@ impl Parser {
             self.defer_quote_validation,
             self.kind,
         );
+        parser.type_position = self.type_position;
         let expression = parser.parse_expression()?;
         if !parser.at_eof() {
             return Err(Diagnostic::error(
@@ -5704,13 +5694,13 @@ impl Parser {
         }
 
         if self.check_punct(Punctuation::LeftParen) {
-            if self.looks_like_arrow_parameters() {
+            if self.type_position == TypePosition::Ordinary && self.looks_like_arrow_parameters() {
                 return self.parse_type_function(Vec::new(), false);
             }
             return self.parse_parenthesized_type();
         }
 
-        if self.check_punct(Punctuation::Less) {
+        if self.type_position == TypePosition::Ordinary && self.check_punct(Punctuation::Less) {
             let saved_index = self.index;
             if let Ok(type_parameters) = self.parse_type_parameters() {
                 if self.check_punct(Punctuation::LeftParen) && self.looks_like_arrow_parameters() {
@@ -5728,7 +5718,7 @@ impl Parser {
             return self.parse_object_type();
         }
 
-        if self.check_keyword(Keyword::New) {
+        if self.type_position == TypePosition::Ordinary && self.check_keyword(Keyword::New) {
             return self.parse_construct_type();
         }
 
@@ -6076,25 +6066,29 @@ impl Parser {
     fn parse_type_member(&mut self) -> ParseResult<TypeMember> {
         let start = self.current().span.start;
 
-        if self.check_punct(Punctuation::LeftParen) || self.check_punct(Punctuation::Less) {
-            let function = self.parse_type_member_call_signature(start, false)?;
-            return Ok(TypeMember {
-                span: Span::new(start, function.type_node.span.end),
-                kind: TypeMemberKind::CallSignature(function),
-            });
-        }
-
-        if self.check_keyword(Keyword::New)
+        let construct_signature = self.check_keyword(Keyword::New)
             && matches!(
                 self.peek(1).kind,
                 TokenKind::Punctuation(Punctuation::LeftParen | Punctuation::Less)
-            )
+            );
+        if construct_signature
+            || self.check_punct(Punctuation::LeftParen)
+            || self.check_punct(Punctuation::Less)
         {
-            self.bump();
-            let function = self.parse_type_member_call_signature(start, true)?;
+            if self.type_position == TypePosition::MatchPattern {
+                return Err(self.error_current("expected a named object type member"));
+            }
+            if construct_signature {
+                self.bump();
+            }
+            let signature = self.parse_type_member_call_signature(construct_signature)?;
             return Ok(TypeMember {
-                span: Span::new(start, function.type_node.span.end),
-                kind: TypeMemberKind::ConstructSignature(function),
+                span: Span::new(start, signature.type_node.span.end),
+                kind: if construct_signature {
+                    TypeMemberKind::ConstructSignature(signature)
+                } else {
+                    TypeMemberKind::CallSignature(signature)
+                },
             });
         }
 
@@ -6219,7 +6213,6 @@ impl Parser {
 
     fn parse_type_member_call_signature(
         &mut self,
-        start: usize,
         is_construct: bool,
     ) -> ParseResult<TypeFunction> {
         let type_parameters = self.parse_type_parameters()?;
@@ -6229,7 +6222,6 @@ impl Parser {
             "expected a return type for the object type call signature",
         )?;
         let return_type = self.parse_member_type()?;
-        let _ = start;
         Ok(TypeFunction {
             type_parameters,
             parameters,
@@ -6309,6 +6301,7 @@ impl Parser {
             self.defer_quote_validation,
             self.kind,
         );
+        parser.type_position = self.type_position;
         let type_node = parser.parse_type_node()?;
         if !parser.at_eof() {
             return Err(Diagnostic::error(
@@ -6446,7 +6439,8 @@ impl Parser {
 
         while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
             let arm_start = self.current().span.start;
-            let pattern = self.parse_type_node()?;
+            let pattern =
+                self.with_type_position(TypePosition::MatchPattern, Self::parse_type_node)?;
             let guard = if self.eat_keyword(Keyword::If) {
                 self.expect_punct(Punctuation::LeftParen, "expected `(` after `if`")?;
                 let guard = self.parse_type_node()?;
