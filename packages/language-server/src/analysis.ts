@@ -836,26 +836,30 @@ function annotationCompletions(
 
   for (const declaration of analysis?.declarations ?? []) {
     if (
-      declaration.lexical
-      && !declaration.importSource
-      && declaration.span.start < context.at
+      !declaration.lexical
+      || declaration.span.start >= context.at
+    ) {
+      continue
+    }
+    if (
+      !declaration.importSource
       && (
         declaration.kind === 'annotation'
         || declaration.kind === 'macro'
       )
     ) {
-      push(
-        declaration.name,
-        declaration.completionKind,
-        declaration.detail,
-      )
+      push(declaration.name, declaration.completionKind, declaration.detail)
+      continue
     }
-  }
-  for (const name of BUILTIN_ANNOTATIONS) {
-    push(name, 26, 'built-in meta annotation')
-  }
-  for (const name of BUILTIN_MACROS) {
-    push(name, 27, 'built-in compiler macro')
+    if (declaration.importSource !== 'std' || !declaration.importedName) {
+      continue
+    }
+    if (BUILTIN_ANNOTATIONS.includes(declaration.importedName as typeof BUILTIN_ANNOTATIONS[number])) {
+      push(declaration.name, 26, 'imported meta annotation from `std`')
+    }
+    else if (BUILTIN_MACROS.includes(declaration.importedName as typeof BUILTIN_MACROS[number])) {
+      push(declaration.name, 27, 'imported compiler macro from `std`')
+    }
   }
   return result.sort((left, right) => compareText(left.label, right.label))
 }

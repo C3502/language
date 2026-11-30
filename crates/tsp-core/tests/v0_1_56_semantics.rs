@@ -78,6 +78,7 @@ fn reports_ordinary_parse_errors_for_removed_syntax() {
         "const found = \"value\" in object",
         "const value = input as const",
         "const value = { name: \"Zero\" }",
+        "{ name: \"Zero\" }",
         "const { name } = value",
         "const value = match (input) { { name } => name }",
         "const value = function () {}",

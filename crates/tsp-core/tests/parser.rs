@@ -1,5 +1,5 @@
 use tsp::ast::*;
-use tsp::parse;
+use tsp::{parse, parse_syntax};
 
 fn parse_ok(source: &str) -> SourceFile {
     parse(source).unwrap_or_else(|diagnostics| {
@@ -29,6 +29,26 @@ fn pattern_identifier_name(pattern: &BindingPattern) -> &str {
         .expect("expected an identifier binding")
         .name
         .as_str()
+}
+
+#[test]
+fn rejects_standalone_object_literals_at_the_opening_brace() {
+    for source in [
+        "{ name: \"Zero\" }",
+        "{ [key]: 1 }",
+        "{ ...source }",
+        "{ method() {} }",
+    ] {
+        let diagnostics = parse_syntax(source).expect_err("expected an object-literal error");
+        let diagnostic = diagnostics.first().expect("a parse diagnostic");
+        assert_eq!(diagnostic.span.start, 0, "{source}");
+        assert_eq!(
+            diagnostic.message, "expected an expression, found `{`",
+            "{source}"
+        );
+    }
+
+    parse_ok("{ const value = 1 }");
 }
 
 #[test]

@@ -156,6 +156,8 @@ Rust 参考实现和 CLI 入口。当前支持：
 - 全量 semantic tokens（UTF-16 编码，包含声明、引用、关键字、注解和标准库
   enum 成员）及失败时清空旧 token 的恢复策略。
 - 标准库模块、导出、enum 成员和 `std` 内建宏的补全与悬停。
+- `@` 补全只列出本地注解/宏，以及已从 `std` 显式导入的标准注解/宏；未导入的
+  内建名称不会作为全局补全出现。
 - 打包语言服务器后扫描运行时 chunk，禁止重新引入 `@tsp/stdlib` 运行时依赖；
   smoke test 从隔离目录启动 bundled server，Extension Host E2E 验证 LSP 实际进入
   `running` 状态。

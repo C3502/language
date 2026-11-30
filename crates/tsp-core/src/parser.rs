@@ -533,6 +533,14 @@ impl Parser {
             TokenKind::Keyword(Keyword::Break) => self.parse_break_statement(),
             TokenKind::Keyword(Keyword::Continue) => self.parse_continue_statement(),
             TokenKind::Keyword(Keyword::Try) => self.parse_try_statement(),
+            TokenKind::Punctuation(Punctuation::LeftBrace)
+                if self.statement_brace_starts_removed_object_literal() =>
+            {
+                Err(Diagnostic::error(
+                    token.span,
+                    "expected an expression, found `{`",
+                ))
+            }
             TokenKind::Punctuation(Punctuation::LeftBrace) => self.parse_block_statement(),
             TokenKind::Punctuation(Punctuation::Semicolon) => {
                 self.bump();
@@ -3382,6 +3390,96 @@ impl Parser {
             span,
             kind: StatementKind::Block(block),
         })
+    }
+
+    fn statement_brace_starts_removed_object_literal(&self) -> bool {
+        if !self.check_punct(Punctuation::LeftBrace) {
+            return false;
+        }
+        let next = self.peek(1);
+        if matches!(next.kind, TokenKind::Punctuation(Punctuation::Ellipsis)) {
+            return true;
+        }
+        if matches!(next.kind, TokenKind::Punctuation(Punctuation::LeftBracket)) {
+            let Some(close) =
+                self.matching_delimiter(1, Punctuation::LeftBracket, Punctuation::RightBracket)
+            else {
+                return false;
+            };
+            return matches!(
+                self.peek(close + 1).kind,
+                TokenKind::Punctuation(Punctuation::Colon)
+                    | TokenKind::Punctuation(Punctuation::LeftParen)
+            );
+        }
+        if !matches!(
+            next.kind,
+            TokenKind::Identifier | TokenKind::String | TokenKind::Number | TokenKind::BigInt
+        ) {
+            return false;
+        }
+        if matches!(
+            self.peek(2).kind,
+            TokenKind::Punctuation(Punctuation::Colon)
+        ) {
+            return true;
+        }
+        if matches!(
+            self.peek(2).kind,
+            TokenKind::Punctuation(Punctuation::LeftParen)
+        ) {
+            return self
+                .matching_delimiter(2, Punctuation::LeftParen, Punctuation::RightParen)
+                .is_some_and(|close| {
+                    matches!(
+                        self.peek(close + 1).kind,
+                        TokenKind::Punctuation(Punctuation::LeftBrace)
+                    )
+                });
+        }
+        if matches!(next.text.as_str(), "get" | "set" | "async")
+            && matches!(
+                self.peek(2).kind,
+                TokenKind::Identifier | TokenKind::String | TokenKind::Number | TokenKind::BigInt
+            )
+            && matches!(
+                self.peek(3).kind,
+                TokenKind::Punctuation(Punctuation::LeftParen)
+            )
+        {
+            return self
+                .matching_delimiter(3, Punctuation::LeftParen, Punctuation::RightParen)
+                .is_some_and(|close| {
+                    matches!(
+                        self.peek(close + 1).kind,
+                        TokenKind::Punctuation(Punctuation::LeftBrace)
+                    )
+                });
+        }
+        false
+    }
+
+    fn matching_delimiter(
+        &self,
+        start: usize,
+        open: Punctuation,
+        close: Punctuation,
+    ) -> Option<usize> {
+        let mut depth = 0usize;
+        for offset in start..self.tokens.len() {
+            match self.peek(offset).kind {
+                TokenKind::Punctuation(punctuation) if punctuation == open => depth += 1,
+                TokenKind::Punctuation(punctuation) if punctuation == close => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(offset);
+                    }
+                }
+                TokenKind::Eof => return None,
+                _ => {}
+            }
+        }
+        None
     }
 
     fn parse_embedded_statement(&mut self) -> ParseResult<Box<Statement>> {

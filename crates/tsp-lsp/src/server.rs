@@ -9622,6 +9622,7 @@ customAnnotated()
     #[test]
     fn reports_annotations_and_macros_with_distinct_symbol_identities() {
         let source = concat!(
+            "import { Architecture, Evaluation, Inherited, Platform, Repeatable, Retention, Target, Transparent } from \"std\"\n",
             "annotation Marker { constructor() {} }\n",
             "macro Rewrite(declaration: ClassDeclaration): ClassDeclaration {\n",
             "  return declaration\n",

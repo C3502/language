@@ -1141,34 +1141,46 @@ impl Analysis {
         for declaration in &self.declarations {
             if !declaration.lexical
                 || !declaration.scope.contains(offset)
-                || !matches!(declaration.kind, SymbolKind::Annotation | SymbolKind::Macro)
                 || !declaration.name.starts_with(&prefix)
             {
                 continue;
             }
+            let (kind, detail) =
+                if matches!(declaration.kind, SymbolKind::Annotation | SymbolKind::Macro)
+                    && declaration.import_source.is_none()
+                {
+                    (
+                        declaration.kind.completion_kind(),
+                        declaration.detail.clone(),
+                    )
+                } else if declaration.import_source.as_deref() == Some("std")
+                    && declaration
+                        .imported_name
+                        .as_deref()
+                        .is_some_and(is_builtin_meta_annotation)
+                {
+                    (
+                        SymbolKind::Annotation.completion_kind(),
+                        "imported meta annotation from `std`".to_owned(),
+                    )
+                } else if declaration.import_source.as_deref() == Some("std")
+                    && declaration
+                        .imported_name
+                        .as_deref()
+                        .is_some_and(is_builtin_macro)
+                {
+                    (
+                        SymbolKind::Macro.completion_kind(),
+                        "imported compiler macro from `std`".to_owned(),
+                    )
+                } else {
+                    continue;
+                };
             if seen.insert(declaration.name.clone()) {
                 completions.push(Completion {
                     label: declaration.name.clone(),
-                    kind: declaration.kind.completion_kind(),
-                    detail: declaration.detail.clone(),
-                });
-            }
-        }
-        for name in BUILTIN_ANNOTATIONS {
-            if name.starts_with(&prefix) && seen.insert((*name).to_owned()) {
-                completions.push(Completion {
-                    label: (*name).to_owned(),
-                    kind: SymbolKind::Annotation.completion_kind(),
-                    detail: "built-in meta annotation".to_owned(),
-                });
-            }
-        }
-        for name in BUILTIN_MACROS {
-            if name.starts_with(&prefix) && seen.insert((*name).to_owned()) {
-                completions.push(Completion {
-                    label: (*name).to_owned(),
-                    kind: SymbolKind::Macro.completion_kind(),
-                    detail: "built-in compiler macro".to_owned(),
+                    kind,
+                    detail,
                 });
             }
         }
@@ -7601,6 +7613,7 @@ type Missing = Models.Hidden;
     #[test]
     fn indexes_annotations_and_macros_with_independent_identities() {
         let source = concat!(
+            "import { Architecture, Evaluation, Inherited, Platform, Repeatable, Retention, Target, Transparent } from \"std\"\n",
             "annotation __tsp_completion {}\n",
             "annotation Marker { constructor() {} }\n",
             "macro Rewrite(declaration: ClassDeclaration): ClassDeclaration {\n",
@@ -7686,6 +7699,22 @@ type Missing = Models.Hidden;
             );
         }
         assert!(!labels.iter().any(|label| label == "Decorated"));
+
+        let unimported = concat!(
+            "annotation __tsp_completion {}\n",
+            "@__tsp_completion\n",
+            "class Pending {}\n",
+        );
+        let source_file = parse(unimported).expect("unimported builtin source should parse");
+        let analysis = Analysis::new(unimported, &source_file);
+        let completion_offset = unimported.find("@__tsp_completion").unwrap() + 1;
+        let labels = analysis
+            .completions(unimported, completion_offset)
+            .into_iter()
+            .map(|completion| completion.label)
+            .collect::<Vec<_>>();
+        assert!(!labels.iter().any(|label| label == "Target"));
+        assert!(!labels.iter().any(|label| label == "Transparent"));
     }
 
     #[test]

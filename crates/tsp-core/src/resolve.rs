@@ -9024,6 +9024,23 @@ impl Resolver {
         self.resolve_expression(condition);
         let mut positive = self.nullish_refinements.clone();
         let mut negative = positive.clone();
+        if let Some(identifier) = direct_identifier(condition) {
+            if let Some(Binding {
+                scope_id,
+                type_id: Some(current),
+                ..
+            }) = self.lookup(&identifier.name)
+            {
+                if let Some((present, absent)) = self.boolean_condition_refinement(current) {
+                    let key = (
+                        scope_id,
+                        self.quote_lookup_scope(&identifier.name).0.to_owned(),
+                    );
+                    positive.insert(key.clone(), present);
+                    negative.insert(key, absent);
+                }
+            }
+        }
         if let ExpressionKind::InstanceOf { value, type_node } = &condition.kind {
             if let Some(identifier) = direct_identifier(value) {
                 if let (Some(binding), Some(target)) = (
@@ -9040,7 +9057,7 @@ impl Resolver {
             }
             return (positive, negative);
         }
-        let Some((name, literal, equal)) = nullish_comparison(condition) else {
+        let Some((name, literal, equal)) = comparison_literal(condition) else {
             return (positive, negative);
         };
         let Some(Binding {
@@ -9051,28 +9068,125 @@ impl Resolver {
         else {
             return (positive, negative);
         };
-        let literal = self.intern_type(literal);
-        let remaining = match self.types.get(current) {
+        let literal_type = literal;
+        let literal = self.intern_type(literal_type.clone());
+        let current_type = self.types.get(current).cloned();
+        let (matched, remaining) = match current_type {
             Some(StaticType::Union(members)) if members.contains(&literal) => {
                 let rest = members
                     .iter()
                     .copied()
                     .filter(|member| *member != literal)
                     .collect::<Vec<_>>();
-                self.intern_union(rest)
+                (literal, self.intern_union(rest))
             }
-            Some(StaticType::Unknown) => current,
+            Some(StaticType::Union(members)) => match &literal_type {
+                StaticType::Literal(StaticLiteral::Boolean(value)) => {
+                    let value = *value;
+                    let boolean_member = members.iter().copied().find(|member| {
+                        matches!(self.types.get(*member), Some(StaticType::Boolean))
+                    });
+                    let Some(boolean_member) = boolean_member else {
+                        return (positive, negative);
+                    };
+                    let opposite =
+                        self.intern_type(StaticType::Literal(StaticLiteral::Boolean(!value)));
+                    let replace = |resolver: &mut Self, replacement| {
+                        resolver.intern_union(members.iter().map(|member| {
+                            if *member == boolean_member {
+                                replacement
+                            } else {
+                                *member
+                            }
+                        }))
+                    };
+                    let matched = replace(self, literal);
+                    let remaining = replace(self, opposite);
+                    (matched, remaining)
+                }
+                StaticType::Literal(
+                    StaticLiteral::String(_) | StaticLiteral::Number(_) | StaticLiteral::BigInt(_),
+                ) => (literal, current),
+                _ => return (positive, negative),
+            },
+            Some(StaticType::Unknown) => (current, current),
+            Some(StaticType::Literal(existing)) => {
+                let never = self.intern_type(StaticType::Never);
+                if matches!(&literal_type, StaticType::Literal(literal) if *literal == existing) {
+                    (current, never)
+                } else {
+                    (never, current)
+                }
+            }
+            Some(StaticType::Boolean) => {
+                let StaticType::Literal(StaticLiteral::Boolean(value)) = literal_type else {
+                    return (positive, negative);
+                };
+                let opposite =
+                    self.intern_type(StaticType::Literal(StaticLiteral::Boolean(!value)));
+                (literal, opposite)
+            }
+            Some(StaticType::String)
+                if matches!(literal_type, StaticType::Literal(StaticLiteral::String(_))) =>
+            {
+                (literal, current)
+            }
+            Some(StaticType::Number)
+                if matches!(literal_type, StaticType::Literal(StaticLiteral::Number(_))) =>
+            {
+                (literal, current)
+            }
+            Some(StaticType::BigInt)
+                if matches!(literal_type, StaticType::Literal(StaticLiteral::BigInt(_))) =>
+            {
+                (literal, current)
+            }
             _ => return (positive, negative),
         };
         let key = (scope_id, self.quote_lookup_scope(name).0.to_owned());
         let (matched, other) = if equal {
-            (&mut positive, &mut negative)
+            (matched, remaining)
         } else {
-            (&mut negative, &mut positive)
+            (remaining, matched)
         };
-        matched.insert(key.clone(), literal);
-        other.insert(key, remaining);
+        positive.insert(key.clone(), matched);
+        negative.insert(key, other);
         (positive, negative)
+    }
+
+    fn boolean_condition_refinement(&mut self, current: usize) -> Option<(usize, usize)> {
+        let current_type = self.types.get(current).cloned()?;
+        match current_type {
+            StaticType::Boolean => {
+                let present = self.intern_type(StaticType::Literal(StaticLiteral::Boolean(true)));
+                let absent = self.intern_type(StaticType::Literal(StaticLiteral::Boolean(false)));
+                Some((present, absent))
+            }
+            StaticType::Literal(StaticLiteral::Boolean(value)) => {
+                let opposite =
+                    self.intern_type(StaticType::Literal(StaticLiteral::Boolean(!value)));
+                let never = self.intern_type(StaticType::Never);
+                Some(if value {
+                    (current, never)
+                } else {
+                    (never, opposite)
+                })
+            }
+            StaticType::Union(members)
+                if !members.is_empty()
+                    && members.iter().all(|member| {
+                        matches!(
+                            self.types.get(*member),
+                            Some(StaticType::Literal(StaticLiteral::Boolean(_)))
+                        )
+                    }) =>
+            {
+                let present = self.intern_type(StaticType::Literal(StaticLiteral::Boolean(true)));
+                let absent = self.intern_type(StaticType::Literal(StaticLiteral::Boolean(false)));
+                Some((present, absent))
+            }
+            _ => None,
+        }
     }
 
     fn invalidate_nullish_target(&mut self, target: &Expression) {
@@ -15472,10 +15586,7 @@ impl Resolver {
                 .iter()
                 .any(|p| !substitutions.contains_key(&p.type_id))
                 && !self.static_type_contains_unknown(*ty)
-                && !matches!(
-                    self.types.get(*ty),
-                    Some(StaticType::Object | StaticType::Union(_))
-                )
+                && !matches!(self.types.get(*ty), Some(StaticType::Object))
         }) {
             let mut inferred = HashMap::new();
             self.infer_static_type_parameters(
@@ -16092,7 +16203,7 @@ impl Resolver {
         if self.static_type_contains_unknown(contextual_return_type)
             || matches!(
                 self.types.get(contextual_return_type),
-                Some(StaticType::Object | StaticType::Union(_))
+                Some(StaticType::Object)
             )
         {
             return Ok(());
@@ -18585,6 +18696,29 @@ impl Resolver {
         match self.types.get(type_id)? {
             StaticType::This(Some(bound)) => self.widened_primitive_type(*bound),
             StaticType::Literal(literal) => Some(literal.primitive()),
+            StaticType::Union(members) => {
+                let mut primitive = None;
+                for member in members {
+                    let widened = self.widened_primitive_type(*member)?;
+                    if !matches!(
+                        widened,
+                        StaticType::Boolean
+                            | StaticType::Number
+                            | StaticType::String
+                            | StaticType::BigInt
+                            | StaticType::Symbol
+                    ) {
+                        return None;
+                    }
+                    if primitive.as_ref().is_some_and(|existing| {
+                        self.static_type_key(existing) != self.static_type_key(&widened)
+                    }) {
+                        return None;
+                    }
+                    primitive = Some(widened);
+                }
+                primitive
+            }
             static_type => Some(static_type.clone()),
         }
     }
@@ -18693,6 +18827,24 @@ impl Resolver {
         right: usize,
         operator: BinaryOperator,
     ) -> Option<usize> {
+        if matches!(
+            operator,
+            BinaryOperator::LogicalAnd | BinaryOperator::LogicalOr
+        ) {
+            let left_never = matches!(self.types.get(left), Some(StaticType::Never));
+            let right_never = matches!(self.types.get(right), Some(StaticType::Never));
+            if left_never || right_never {
+                let other = if left_never { right } else { left };
+                if (left_never && right_never)
+                    || matches!(
+                        self.widened_primitive_type(other),
+                        Some(StaticType::Boolean)
+                    )
+                {
+                    return Some(self.intern_type(StaticType::Boolean));
+                }
+            }
+        }
         let left = self.widened_primitive_type(left)?;
         let right = self.widened_primitive_type(right)?;
         let same = |primitive: StaticType| {
@@ -34033,12 +34185,24 @@ fn direct_identifier(expression: &Expression) -> Option<&Identifier> {
     }
 }
 
-fn nullish_comparison(condition: &Expression) -> Option<(&str, StaticType, bool)> {
-    fn nullish_literal(expression: &Expression) -> Option<StaticType> {
+fn comparison_literal(condition: &Expression) -> Option<(&str, StaticType, bool)> {
+    fn literal(expression: &Expression) -> Option<StaticType> {
         match &expression.kind {
+            ExpressionKind::NumberLiteral(value) => Some(StaticType::Literal(
+                StaticLiteral::Number(normalized_number_literal(value)),
+            )),
+            ExpressionKind::BigIntLiteral(value) => Some(StaticType::Literal(
+                StaticLiteral::BigInt(canonical_bigint(value)),
+            )),
+            ExpressionKind::StringLiteral(value) => Some(StaticType::Literal(
+                StaticLiteral::String(value.value.clone()),
+            )),
+            ExpressionKind::BooleanLiteral(value) => {
+                Some(StaticType::Literal(StaticLiteral::Boolean(*value)))
+            }
             ExpressionKind::NullLiteral => Some(StaticType::Null),
             ExpressionKind::UndefinedLiteral => Some(StaticType::Undefined),
-            ExpressionKind::Parenthesized(inner) => nullish_literal(inner),
+            ExpressionKind::Parenthesized(inner) => literal(inner),
             _ => None,
         }
     }
@@ -34056,8 +34220,8 @@ fn nullish_comparison(condition: &Expression) -> Option<(&str, StaticType, bool)
         _ => return None,
     };
     let (name, literal) = direct_identifier(left)
-        .zip(nullish_literal(right))
-        .or_else(|| direct_identifier(right).zip(nullish_literal(left)))?;
+        .zip(literal(right))
+        .or_else(|| direct_identifier(right).zip(literal(left)))?;
     Some((&name.name, literal, equal))
 }
 

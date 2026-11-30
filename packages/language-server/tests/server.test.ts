@@ -240,8 +240,8 @@ describe('tsp language server', () => {
     const transparentUri = 'file:///language-server-annotation-transparent.tsp'
     const targetUri = 'file:///language-server-annotation-target.tsp'
     const userUri = 'file:///language-server-annotation-user.tsp'
-    const transparentText = '@Tr'
-    const targetText = '@Target'
+    const transparentText = 'import { Transparent } from "std"\n@Tr'
+    const targetText = 'import { Target } from "std"\n@Target'
     const userText = [
       'annotation Route {',
       '  constructor(public path: String) {}',

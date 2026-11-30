@@ -69,6 +69,47 @@ function equality(b?: Box): void {
 }
 
 #[test]
+fn narrows_literal_unions_and_boolean_conditions_in_each_branch() {
+    assert_codes(
+        r#"
+import { Union } from "std"
+
+function literals(value: Union<"a", "b">): void {
+  if (value == "a") {
+    const a: "a" = value
+  } else {
+    const b: "b" = value
+  }
+  if (value != "a") {
+    const b: "b" = value
+  } else {
+    const a: "a" = value
+  }
+}
+
+function booleans(value: Boolean): void {
+  if (value) {
+    const present: true = value
+  } else {
+    const absent: false = value
+  }
+  if (!value) {
+    const absent: false = value
+  } else {
+    const present: true = value
+  }
+  if (value === false) {
+    const absent: false = value
+  } else {
+    const present: true = value
+  }
+}
+"#,
+        &[],
+    );
+}
+
+#[test]
 fn assignments_use_the_declared_type_and_invalidate_only_the_written_binding() {
     assert_codes(
         r#"
