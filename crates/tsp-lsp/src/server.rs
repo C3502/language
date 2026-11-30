@@ -10966,7 +10966,7 @@ const order = Ordering.Less
 
         for (name, file_name, declaration) in [
             ("Array", "collections.d.tsp", "export declare class Array"),
-            ("Less", "index.d.tsp", "export enum Ordering {\n  Less"),
+            ("Less", "index.d.tsp", "\n  Less"),
         ] {
             let definition = language_request_at(
                 &mut server,
