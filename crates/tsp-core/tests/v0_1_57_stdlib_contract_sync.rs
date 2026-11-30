@@ -67,6 +67,10 @@ fn std_module_exports_match_confirmed_placement() {
         "Hashable",
         "LogicalNot",
         "Ordering",
+        "Transparent",
+        "Evaluation",
+        "Platform",
+        "Architecture",
     ] {
         assert!(export("std", name).is_some(), "missing std.{name}");
     }
@@ -98,6 +102,8 @@ fn std_module_exports_match_confirmed_placement() {
         ("std/utils", "Date"),
         ("std/utils", "JSON"),
         ("std/utils", "console"),
+        ("std/ast", "SyntaxKind"),
+        ("std/ast", "Type"),
         ("std/ast", "TypeChecker"),
         ("std/ast", "useMacroContext"),
     ] {
@@ -114,6 +120,7 @@ fn std_module_exports_match_confirmed_placement() {
         ("std/collections", "TextEncoder"),
         ("std/binary", "JSON"),
         ("std/utils", "Uint8Array"),
+        ("std/ast", "Transparent"),
     ] {
         assert!(
             export(specifier, name).is_none(),

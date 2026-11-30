@@ -2,7 +2,7 @@
   "publisher": "naily",
   "name": "tsp-vscode",
   "displayName": "TSP Language Support",
-  "version": "0.1.57",
+  "version": "0.1.59",
   "private": true,
   "description": "TSP language support powered by the TypeScript language server and Rust parser.",
   "keywords": [
@@ -39,6 +39,7 @@
           "tsp"
         ],
         "extensions": [
+          ".d.tsp",
           ".tsp"
         ],
         "configuration": "./language-configuration.json"

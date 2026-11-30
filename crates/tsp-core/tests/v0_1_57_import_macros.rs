@@ -150,7 +150,7 @@ fn ordinary_annotations_still_cannot_modify_imports() {
         ProjectSource::new(
             "annotation.tsp",
             r#"
-import { AnnotationTarget } from "std"
+import { AnnotationTarget, Target } from "std"
 
 @Target(AnnotationTarget.ImportDeclaration)
 export annotation NotAMacro {

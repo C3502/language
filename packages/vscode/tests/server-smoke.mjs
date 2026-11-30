@@ -89,7 +89,7 @@ async function main() {
     assert.equal(
       target?.uri,
       url.pathToFileURL(
-        path.join(isolatedStdlib, 'std', 'collections.tsp'),
+        path.join(isolatedStdlib, 'std', 'collections.d.tsp'),
       ).href,
       'Definition did not resolve to the bundled standard library.',
     )

@@ -31,23 +31,23 @@ if (!fs.existsSync(path.join(nativeRoot, 'index.cjs'))) {
     `Missing ${path.join(nativeRoot, 'index.cjs')}. Run \`vp run tsp-native#build\`.`,
   )
 }
+assertNoStdlibRuntimeImports(languageServerRoot)
 
 fs.rmSync(serverRoot, { recursive: true, force: true })
 fs.mkdirSync(serverRoot, { recursive: true })
 
 const targetLanguageServer = path.join(serverRoot, 'language-server')
 fs.cpSync(languageServerRoot, targetLanguageServer, { recursive: true })
-assertNoStdlibRuntimeImports(targetLanguageServer)
 
 const bundledStdlib = path.join(targetLanguageServer, 'stdlib')
 fs.mkdirSync(bundledStdlib, { recursive: true })
 const repositoryStdlib = path.join(repositoryRoot, 'stdlib')
-if (isFile(path.join(repositoryStdlib, 'std', 'index.tsp'))) {
+if (isFile(path.join(repositoryStdlib, 'std', 'index.d.tsp'))) {
   fs.cpSync(repositoryStdlib, bundledStdlib, { recursive: true })
 }
 else {
   const packageStdlib = path.join(packageRoot, 'node_modules', '@tsp', 'stdlib')
-  if (!isFile(path.join(packageStdlib, 'std', 'index.tsp'))) {
+  if (!isFile(path.join(packageStdlib, 'std', 'index.d.tsp'))) {
     throw new Error('Missing @tsp/stdlib std files. Run `pnpm install` first.')
   }
   fs.cpSync(packageStdlib, bundledStdlib, { recursive: true })

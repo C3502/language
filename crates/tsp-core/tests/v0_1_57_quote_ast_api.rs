@@ -346,7 +346,13 @@ class Original {}
 
 #[test]
 fn rejects_api_values_as_macro_targets() {
-    for api_type in ["MacroContext", "TypeChecker", "Diagnostic"] {
+    for api_type in [
+        "MacroContext",
+        "TypeChecker",
+        "Diagnostic",
+        "SyntaxKind",
+        "Type",
+    ] {
         let source = format!(
             r#"
 import type {{ ClassDeclaration, {api_type} }} from "std/ast"

@@ -165,7 +165,7 @@ pub fn check_project_sources_with_target(
         if parse_failure_paths.contains(&path) {
             continue;
         }
-        let source_file = match parse_syntax(&source.source) {
+        let source_file = match crate::parse_syntax_for_path(&source.source, &source.path) {
             Ok(source_file) => source_file,
             Err(errors) => {
                 diagnostics.extend(errors.into_iter().map(|diagnostic| ProjectCheckDiagnostic {
@@ -489,7 +489,11 @@ fn check_source_text(
     target: CompilationTarget,
     modules: &[MacroModule],
 ) -> CheckResult {
-    let source_file = match parse_syntax(source) {
+    let parsed = match path {
+        Some(path) => crate::parse_syntax_for_path(source, path),
+        None => parse_syntax(source),
+    };
+    let source_file = match parsed {
         Ok(source_file) => source_file,
         Err(diagnostics) => {
             return CheckResult {

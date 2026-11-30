@@ -6,8 +6,10 @@ import os from 'node:os'
 import path from 'node:path'
 import url from 'node:url'
 import {
+  analyze as nativeAnalyze,
   semanticTokens as nativeSemanticTokens,
   semanticTokenTypes as nativeSemanticTokenTypes,
+  signatureHelp as nativeSignatureHelp,
 } from 'tsp-native'
 import { describe, expect, it } from 'vite-plus/test'
 import {
@@ -299,7 +301,9 @@ describe('tsp language server', () => {
       'import { useMacroContext } from "std/ast"',
       'macro M(declaration: TypeNode, diagnostic: Diagnostic): TypeNode {',
       '  const context = useMacroContext()',
+      '  const checker = context.getTypeChecker()',
       '  context.report(diagnostic)',
+      '  checker.getTypeOf(declaration)',
       '  return declaration',
       '}',
       '',
@@ -326,7 +330,7 @@ describe('tsp language server', () => {
       }),
       request(3, 'textDocument/hover', {
         textDocument: { uri: URI },
-        position: afterText(source, 'context.'),
+        position: afterText(source, 'context.report'),
       }),
       request(4, 'textDocument/signatureHelp', {
         textDocument: { uri: URI },
@@ -336,7 +340,19 @@ describe('tsp language server', () => {
         textDocument: { uri: URI },
         position: afterText(source, 'context.report('),
       }),
-      request(6, 'shutdown'),
+      request(6, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'checker.'),
+      }),
+      request(7, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'checker.getTypeOf'),
+      }),
+      request(8, 'textDocument/signatureHelp', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'checker.getTypeOf('),
+      }),
+      request(9, 'shutdown'),
       notification('exit', {}),
     ])
 
@@ -358,13 +374,26 @@ describe('tsp language server', () => {
     expect(reportSignature).toBe(
       'MacroContext.report(diagnostic: Diagnostic): void',
     )
+    expect(completionItems(output, 6).map(item => item.label)).toEqual([
+      'getTypeOf',
+      'getTypeOfName',
+    ])
+    expect(hoverValue(output, 7)).toContain(
+      'TypeChecker.getTypeOf(value: unknown): Type',
+    )
+    const typeOfSignature = output.find(
+      message => message.id === 8,
+    )?.result?.signatures?.[0]?.label
+    expect(typeOfSignature).toBe(
+      'TypeChecker.getTypeOf(value: unknown): Type',
+    )
   }, 15_000)
 
   it('hovers standard members and classifies standard imports semantically', async () => {
     const text = [
       'import { Promise } from "std/async"',
       'import { Array } from "std/collections"',
-      'import { Platform } from "std/ast"',
+      'import { Platform } from "std"',
       'import { PlatformTarget } from "std"',
       'const pending: Promise<Number> = Promise.resolve(1)',
       'const items: Array<Number> = [1]',
@@ -518,6 +547,124 @@ describe('tsp language server', () => {
     const shutdown = output.find(message => message.id === 4)
     expect(shutdown?.result).toBeNull()
   }, 15_000)
+
+  it('accepts an optional source path through the native facade', () => {
+    const declaration = 'export function create(value: Number): Number'
+    const implementation = `${declaration} { return value }`
+    const sourcePath = 'types.d.tsp'
+
+    expect(nativeAnalyze(implementation, 'linux', 'x64', 'runtime').diagnostics).toEqual([])
+    expect(nativeAnalyze(declaration, null, null, null, sourcePath)).toMatchObject({
+      ok: true,
+      diagnostics: [],
+      declarations: expect.arrayContaining([expect.objectContaining({ name: 'create' })]),
+    })
+    expect(nativeAnalyze(implementation, null, null, null, sourcePath).diagnostics).toContainEqual(
+      expect.objectContaining({ code: 'declaration-context-implementation', phase: 'parse' }),
+    )
+    const start = declaration.indexOf('create')
+    expect(nativeSemanticTokens(declaration, null, null, null, sourcePath)).toContainEqual({
+      span: { start, end: start + 'create'.length },
+      tokenType: 'function',
+    })
+
+    const call = `${implementation}\ncreate(`
+    expect(nativeSignatureHelp(call, call.length)?.signatures[0]?.label).toBe(
+      'function create(value: Number): Number',
+    )
+    expect(nativeSignatureHelp(call, call.length, sourcePath)).toBeNull()
+  })
+
+  it('uses declaration context for diagnostics, hover, and semantic tokens', async () => {
+    const directory = os.tmpdir()
+    const validUri = url.pathToFileURL(path.join(directory, 'types.d.tsp')).href.replace('types.d.tsp', 'types%2Ed.tsp')
+    const invalidUri = url.pathToFileURL(path.join(directory, 'implementation.d.tsp')).href
+    const signature = 'function create(value: Number): String'
+    const validSource = `export ${signature}`
+    const invalidSource = `export ${signature} { return "value" }`
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[validUri, validSource], [invalidUri, invalidSource]]),
+      request(2, 'textDocument/hover', {
+        textDocument: { uri: validUri },
+        position: positionOf(validSource, 'create'),
+      }),
+      request(3, 'textDocument/semanticTokens/full', {
+        textDocument: { uri: validUri },
+      }),
+      request(4, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const diagnosticsFor = (uri: string) => output.find(message =>
+      message.method === 'textDocument/publishDiagnostics' && message.params?.uri === uri,
+    )?.params?.diagnostics
+    expect(diagnosticsFor(validUri)).toEqual([])
+    expect(output.find(message => message.id === 2)?.result?.contents?.value).toContain(signature)
+    const legend = output.find(message => message.id === 1)?.result.capabilities.semanticTokensProvider.legend.tokenTypes
+    expect(decodedSemanticTokens(output, 3, legend)).toContainEqual({
+      ...positionOf(validSource, 'create'),
+      length: 'create'.length,
+      tokenType: 'function',
+      tokenModifiers: 0,
+    })
+    expect(diagnosticsFor(invalidUri)).toEqual([expect.objectContaining({
+      code: 'declaration-context-implementation',
+      data: { phase: 'parse' },
+    })])
+  })
+
+  it('finds definitions in unopened declaration files through extensionless imports', async () => {
+    const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-declarations-'))
+    try {
+      const typesPath = path.join(temporary, 'types.d.tsp')
+      const factoryPath = path.join(temporary, 'factory', 'index.d.tsp')
+      const typesSource = 'export const defaultValue: Number'
+      const factorySource = 'export function create(value: Number): String'
+      fs.mkdirSync(path.dirname(factoryPath))
+      fs.writeFileSync(typesPath, typesSource)
+      fs.writeFileSync(factoryPath, factorySource)
+
+      const uri = url.pathToFileURL(path.join(temporary, 'main.tsp')).href
+      const source = [
+        'import { defaultValue } from "./types"',
+        'import { create } from "./factory"',
+        'const result = create(defaultValue)',
+      ].join('\n')
+      const output = await runSession([
+        request(1, 'initialize', { capabilities: {} }),
+        notification('initialized', {}),
+        ...openDocuments([[uri, source]]),
+        request(2, 'textDocument/definition', {
+          textDocument: { uri },
+          position: positionOf(source, 'defaultValue)'),
+        }),
+        request(3, 'textDocument/definition', {
+          textDocument: { uri },
+          position: positionOf(source, 'create('),
+        }),
+        request(4, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      expect(output.find(message => message.id === 2)?.result).toEqual({
+        uri: url.pathToFileURL(typesPath).href,
+        range: rangeOf(typesSource, 'defaultValue'),
+      })
+      expect(output.find(message => message.id === 3)?.result).toEqual({
+        uri: url.pathToFileURL(factoryPath).href,
+        range: rangeOf(factorySource, 'create'),
+      })
+      const published = output.find(message =>
+        message.method === 'textDocument/publishDiagnostics' && message.params?.uri === uri,
+      )
+      expect(published?.params?.diagnostics).toEqual([])
+    }
+    finally {
+      fs.rmSync(temporary, { recursive: true, force: true })
+    }
+  })
 
   it('publishes stable diagnostic codes and phases', async () => {
     const output = await runSession([
@@ -3995,11 +4142,12 @@ describe('tsp language server', () => {
       })),
     ).toEqual(rustAstExports(rustAstSource, rustCanonicalAstSource))
 
-    expect(stdExport('std/ast', 'Transparent')).toMatchObject({
+    expect(stdExport('std', 'Transparent')).toMatchObject({
       kind: 'builtin-macro',
     })
-    expect(stdExportHasValue('std/ast', 'Transparent')).toBe(true)
-    expect(stdExportHasType('std/ast', 'Transparent')).toBe(false)
+    expect(stdExportHasValue('std', 'Transparent')).toBe(true)
+    expect(stdExportHasType('std', 'Transparent')).toBe(false)
+    expect(stdExport('std/ast', 'Transparent')).toBeUndefined()
 
     for (const name of ['Awaited', 'AwaitedError'] as const) {
       expect(stdExport('std/async', name)).toMatchObject({
@@ -4929,7 +5077,7 @@ describe('tsp language server', () => {
       'import {  } from "std/async";',
       'import { Promise } from "std/async";',
       'import { IteratorResult } from "std/collections";',
-      'import { Transparent } from "std/ast";',
+      'import { Transparent } from "std";',
       'interface Named {',
       '  name: String;',
       '}',
@@ -5415,7 +5563,7 @@ describe('tsp language server', () => {
   it('applies compilation targets and refreshes diagnostics after configuration changes', async () => {
     const uri = 'file:///language-server-target.tsp'
     const source = [
-      'import { Platform } from "std/ast"',
+      'import { Platform } from "std"',
       'import { PlatformTarget } from "std"',
       '@Platform(PlatformTarget.Windows)',
       'import { missing } from "./missing"',
@@ -5508,7 +5656,7 @@ describe('tsp language server', () => {
   it('filters inactive target declarations from symbols and completions', async () => {
     const uri = 'file:///language-server-target-symbols.tsp'
     const source = [
-      'import { Platform } from "std/ast"',
+      'import { Platform } from "std"',
       'import { PlatformTarget } from "std"',
       '@Platform(PlatformTarget.Windows)',
       'import { missing } from "./missing"',
@@ -5626,7 +5774,7 @@ describe('tsp language server', () => {
   it('applies platform and evaluation targets to every analysis surface', async () => {
     const uri = 'file:///language-server-target-surfaces.tsp'
     const source = [
-      'import { Evaluation, Platform } from "std/ast"',
+      'import { Evaluation, Platform } from "std"',
       'import { EvaluationTarget, PlatformTarget } from "std"',
       '@Platform(PlatformTarget.Windows)',
       'import { missing } from "./missing"',

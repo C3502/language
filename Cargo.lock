@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "tsp-cli"
-version = "0.1.57"
+version = "0.1.59"
 dependencies = [
  "clap",
  "serde_json",
@@ -426,14 +426,14 @@ dependencies = [
 
 [[package]]
 name = "tsp-core"
-version = "0.1.57"
+version = "0.1.59"
 dependencies = [
  "unicode-ident",
 ]
 
 [[package]]
 name = "tsp-lsp"
-version = "0.1.57"
+version = "0.1.59"
 dependencies = [
  "serde_json",
  "tsp-core",
@@ -442,7 +442,7 @@ dependencies = [
 
 [[package]]
 name = "tsp-napi"
-version = "0.1.57"
+version = "0.1.59"
 dependencies = [
  "napi",
  "napi-build",

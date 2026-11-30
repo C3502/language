@@ -57,7 +57,7 @@ fn ordinary_declarations_still_require_bodies() {
 
     let diagnostics = parse_syntax("declare const x: Number = 1").unwrap_err();
     assert_eq!(
-        diagnostics[0].message,
-        "ambient declarations cannot have initializers"
+        diagnostics[0].code.as_deref(),
+        Some("declaration-context-initializer")
     );
 }

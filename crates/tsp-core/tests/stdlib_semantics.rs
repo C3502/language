@@ -272,7 +272,7 @@ type LocalArray = Array
 }
 
 #[test]
-fn standard_library_table_matches_v0_1_57_exports() {
+fn standard_library_table_matches_v0_1_59_exports() {
     for (specifier, name, type_arguments) in [
         ("std", "Union", (2, 2)),
         ("std", "Ordering", (0, 0)),
@@ -305,11 +305,12 @@ fn standard_library_table_matches_v0_1_57_exports() {
     }
 
     for name in ["Transparent", "Evaluation", "Platform", "Architecture"] {
-        let export = stdlib::export("std/ast", name).expect("AST macro export exists");
+        let export = stdlib::export("std", name).expect("builtin macro export exists");
         assert_eq!(export.kind, StdExportKind::BuiltinMacro);
         assert!(export.has_value());
         assert!(!export.has_type());
         assert!(!export.constructible);
+        assert!(stdlib::export("std/ast", name).is_none());
     }
 
     assert!(stdlib::export("std/collections", "WeakMap").is_none());
@@ -372,7 +373,7 @@ fn standard_library_table_matches_v0_1_57_exports() {
 }
 
 #[test]
-fn std_ast_and_async_exports_match_v0_1_57_identities() {
+fn std_ast_and_async_exports_match_v0_1_59_identities() {
     for name in [
         "Node",
         "Declaration",
@@ -382,6 +383,8 @@ fn std_ast_and_async_exports_match_v0_1_57_identities() {
         "Pattern",
         "SourceFile",
         "Diagnostic",
+        "SyntaxKind",
+        "Type",
         "Identifier",
         "Literal",
         "Annotation",
@@ -427,13 +430,13 @@ fn std_ast_and_async_exports_match_v0_1_57_identities() {
     }
 
     for name in ["Transparent", "Evaluation", "Platform", "Architecture"] {
-        let export = stdlib::export("std/ast", name).expect("AST builtin macro export exists");
+        let export = stdlib::export("std", name).expect("builtin macro export exists");
         assert_eq!(export.kind, StdExportKind::BuiltinMacro);
         assert_eq!(export.type_arguments, None);
         assert!(!export.has_type());
         assert!(export.has_value());
         assert!(!export.constructible);
-        assert!(export.identity.starts_with("std/ast:BuiltinMacro."));
+        assert!(export.identity.starts_with("std:BuiltinMacro."));
     }
 
     for name in ["Awaited", "AwaitedError"] {
@@ -549,7 +552,7 @@ fn std_enums_and_ast_macros_are_importable() {
         r#"
 import { Ordering, AnnotationTarget, EvaluationTarget, PlatformTarget, ArchitectureTarget } from "std"
 import type { ImportDeclaration, TypeReference } from "std/ast"
-import { Evaluation, Platform, Architecture } from "std/ast"
+import { Evaluation, Platform, Architecture } from "std"
 
 const ordering: Ordering = Ordering.Less
 const annotationTarget: AnnotationTarget = AnnotationTarget.ClassDeclaration
@@ -566,7 +569,7 @@ const architectureMacro = Architecture
 
     let messages = diagnostics(
         r#"
-import { Evaluation } from "std/ast"
+import { Evaluation } from "std"
 new Evaluation()
 "#,
     );
@@ -577,7 +580,7 @@ new Evaluation()
 fn imported_ast_builtin_macros_are_usable_as_annotations() {
     resolve_ok(
         r#"
-import { Transparent, Evaluation, Platform, Architecture } from "std/ast"
+import { Transparent, Evaluation, Platform, Architecture } from "std"
 import { EvaluationTarget, PlatformTarget, ArchitectureTarget } from "std"
 
 @Transparent

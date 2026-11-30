@@ -202,6 +202,8 @@ fn source_file_with_statements(statement: Statement) -> SourceFile {
     SourceFile {
         span: statement.span,
         statements: vec![statement],
+        kind: SourceFileKind::Source,
+        ambient_spans: Vec::new(),
     }
 }
 
@@ -375,7 +377,6 @@ fn is_type_category(name: &str) -> bool {
     matches!(
         name,
         "TypeNode"
-            | "Type"
             | "TypeReference"
             | "NamedType"
             | "ArrayType"

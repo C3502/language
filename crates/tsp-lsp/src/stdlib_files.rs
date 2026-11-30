@@ -59,7 +59,8 @@ pub struct StdFile {
 
 impl StdFile {
     fn new(specifier: &'static str, source: &'static str) -> Self {
-        let file = match tsp::parse_syntax(source) {
+        let path = stdlib_module_path(specifier).expect("embedded stdlib declaration path");
+        let file = match tsp::parse_syntax_for_path(source, path) {
             Ok(file) => file,
             Err(diagnostics) => {
                 panic!("embedded standard library `{specifier}` must parse: {diagnostics:?}")
@@ -142,45 +143,43 @@ pub fn range_json(specifier: &str, span: tsp::Span) -> Option<serde_json::Value>
 
 pub fn std_definition_uri(module: &str, _path: &[&str]) -> String {
     let specifier = if module == "std" { "std/index" } else { module };
-    let path = standard_library_path(specifier)
-        .unwrap_or_else(|| PathBuf::from(format!("{specifier}.tsp")));
+    let path = standard_library_path(module)
+        .unwrap_or_else(|| PathBuf::from(format!("{specifier}.d.tsp")));
     path_to_file_uri(&path)
 }
 
 fn standard_library_path(specifier: &str) -> Option<PathBuf> {
-    let specifier = if specifier == "std" {
-        "std/index"
-    } else {
-        specifier
-    };
-    if !STDLIB_FILES.iter().any(|file| file.specifier == specifier) {
-        return None;
-    }
+    file(specifier)?;
+    let relative = stdlib_module_path(specifier)?;
     if let Some(root) = configured_stdlib_dir() {
-        return Some(root.join(format!("{specifier}.tsp")));
+        return Some(root.join(relative));
     }
-    cached_stdlib_dir()
-        .ok()
-        .map(|root| root.join(format!("{specifier}.tsp")))
+    cached_stdlib_dir().ok().map(|root| root.join(relative))
+}
+
+fn stdlib_module_path(specifier: &str) -> Option<PathBuf> {
+    match specifier {
+        "std" => Some(PathBuf::from("index.d.tsp")),
+        specifier => specifier
+            .strip_prefix("std/")
+            .map(|module| PathBuf::from(format!("{module}.d.tsp"))),
+    }
 }
 
 fn configured_stdlib_dir() -> Option<PathBuf> {
     static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
     DIR.get_or_init(|| {
-        let root = stdlib_dir_override();
-        let path = PathBuf::from(root?);
-        let root = if path.join("std").is_dir() {
-            path.join("std")
-        } else {
-            path
-        };
-        Some(fs::canonicalize(&root).unwrap_or(root))
+        let path = PathBuf::from(std::env::var_os("TSP_STDLIB_DIR")?);
+        let nested = path.join("std");
+        let directory =
+            if nested.join("index.d.tsp").is_file() || !path.join("index.d.tsp").is_file() {
+                nested
+            } else {
+                path
+            };
+        Some(fs::canonicalize(&directory).unwrap_or(directory))
     })
     .clone()
-}
-
-fn stdlib_dir_override() -> Option<std::ffi::OsString> {
-    std::env::var_os("TSP_STDLIB_DIR")
 }
 
 fn cached_stdlib_dir() -> std::io::Result<PathBuf> {
@@ -193,7 +192,9 @@ fn cached_stdlib_dir() -> std::io::Result<PathBuf> {
             .join("std");
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
         for (specifier, source) in stdlib_sources::sources() {
-            let path = root.join(format!("{specifier}.tsp"));
+            let relative = stdlib_module_path(specifier)
+                .ok_or_else(|| format!("missing stdlib path for `{specifier}`"))?;
+            let path = root.join(relative);
             if let Some(parent) = path.parent() {
                 fs::create_dir_all(parent).map_err(|error| error.to_string())?;
             }

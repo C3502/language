@@ -1,4 +1,4 @@
-export type StdExportKind = 'type' | 'value' | 'type-and-value' | 'builtin-macro'
+export type StdExportKind = 'type' | 'value' | 'type-and-value' | 'builtin-macro' | 'meta-annotation'
 
 export type StdEnumMemberKind = 'constant' | 'transparent' | 'tagged'
 
@@ -304,6 +304,27 @@ const MACRO_CONTEXT_CONTRACT: StdTypeContract = {
       'report(diagnostic: Diagnostic): void',
       ['diagnostic: Diagnostic'],
       'void',
+    ),
+  ],
+}
+
+const TYPE_CHECKER_CONTRACT: StdTypeContract = {
+  specifier: 'std/ast',
+  name: 'TypeChecker',
+  typeParameters: [],
+  bases: [],
+  members: [
+    method(
+      'getTypeOf',
+      'getTypeOf(value: unknown): Type',
+      ['value: unknown'],
+      'Type',
+    ),
+    method(
+      'getTypeOfName',
+      'getTypeOfName(name: String): Type',
+      ['name: String'],
+      'Type',
     ),
   ],
 }
@@ -617,6 +638,7 @@ export const STD_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
 ]
 
 const AST_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
+  TYPE_CHECKER_CONTRACT,
   MACRO_CONTEXT_CONTRACT,
 ]
 
@@ -628,6 +650,9 @@ const MEMBER_CONTRACTS: readonly StdTypeContract[] = [
 const STD_EXPORTS: readonly StdExport[] = [
   typeAndValue('Number'),
   typeAndValue('String'),
+  typeExport('StringCollationOptions'),
+  typeExport('StringRawTemplate'),
+  typeExport('StringReplacementCallback'),
   typeAndValue('Boolean'),
   typeAndValue('BigInt'),
   typeAndValue('Symbol'),
@@ -643,6 +668,12 @@ const STD_EXPORTS: readonly StdExport[] = [
   classExport('SuppressedError', 0, 2),
   classExport('AggregateError'),
   classExport('RegExp'),
+  typeExport('RegExpGroups', 1, 1),
+  typeExport('RegExpMatchRange'),
+  typeAndValue('RegExpMatchIndices'),
+  typeAndValue('RegExpMatch'),
+  typeExport('RegExpReplacementArgument'),
+  typeExport('RegExpReplacementCallback'),
   classExport('WeakRef', 1, 1),
   enumExport('Union', 2, 2, UNION_MEMBERS),
   typeExport('Intersection', 2, 2),
@@ -680,24 +711,40 @@ const STD_EXPORTS: readonly StdExport[] = [
   enumExport('EvaluationTarget', 0, 0, EVALUATION_TARGET_MEMBERS),
   enumExport('PlatformTarget', 0, 0, PLATFORM_TARGET_MEMBERS),
   enumExport('ArchitectureTarget', 0, 0, ARCHITECTURE_TARGET_MEMBERS),
+  { name: 'Target', kind: 'meta-annotation' },
+  { name: 'Retention', kind: 'meta-annotation' },
+  { name: 'Repeatable', kind: 'meta-annotation' },
+  { name: 'Inherited', kind: 'meta-annotation' },
+  builtinMacroExport('Transparent'),
+  builtinMacroExport('Evaluation'),
+  builtinMacroExport('Platform'),
+  builtinMacroExport('Architecture'),
   enumExport('Ordering', 0, 0, ORDERING_MEMBERS),
 ]
 
 const COLLECTION_EXPORTS: readonly StdExport[] = [
   classExport('Array', 1, 1),
+  typeExport('IndexedArraySource', 1, 1),
   typeExport('ReadonlyArray', 1, 1),
   classExport('Map', 2, 2),
   typeExport('ReadonlyMap', 2, 2),
   classExport('Set', 1, 1),
   typeExport('ReadonlySet', 1, 1),
-  typeExport('Iterator', 1, 3),
+  { name: 'Iterator', kind: 'type-and-value', typeParameters: [1, 3] },
   typeExport('Iterable', 1, 3),
   typeExport('Generator', 1, 3),
+  typeExport('ReadonlySetLike', 1, 1),
+  typeExport('IteratorObject', 1, 2),
   enumExport('IteratorResult', 1, 2, ITERATOR_RESULT_MEMBERS),
 ]
 
 const ASYNC_EXPORTS: readonly StdExport[] = [
   classExport('Promise', 1, 2),
+  typeExport('PromiseCallback', 1, 2),
+  typeExport('PromiseResolve', 1, 2),
+  typeExport('PromiseReject', 1, 1),
+  typeExport('PromiseExecutor', 1, 2),
+  typeExport('PromiseWithResolvers', 1, 2),
   enumExport('Awaitable', 1, 2, AWAITABLE_MEMBERS),
   enumExport(
     'PromiseSettledResult',
@@ -708,7 +755,8 @@ const ASYNC_EXPORTS: readonly StdExport[] = [
   typeExport('Awaited', 1, 1),
   typeExport('AwaitedError', 1, 1),
   classExport('AbortController'),
-  classExport('AbortSignal'),
+  typeAndValue('AbortSignal'),
+  typeExport('TimerCallback', 0, 1),
   valueExport('setTimeout'),
   valueExport('clearTimeout'),
   valueExport('setInterval'),
@@ -716,10 +764,22 @@ const ASYNC_EXPORTS: readonly StdExport[] = [
 ]
 
 const BINARY_EXPORTS: readonly StdExport[] = [
+  typeExport('ArrayBufferLike'),
+  classExport('ArrayBufferOptions'),
   classExport('ArrayBuffer'),
   classExport('SharedArrayBuffer'),
+  typeExport('ArrayBufferView'),
   classExport('DataView'),
-  typeExport('TypedArray'),
+  typeExport('TypedArrayElement'),
+  typeExport('ArrayLike', 1, 1),
+  typeExport('TypedArraySetSource', 1, 1),
+  typeExport('TypedArraySource', 1, 1),
+  typeExport('TypedArrayFromMapper', 2, 2),
+  typeExport('TypedArrayCallback', 3, 3),
+  typeExport('TypedArrayReducer', 3, 3),
+  typeExport('TypedArrayComparator', 1, 1),
+  typeExport('TypedArrayIterator', 1, 1),
+  typeExport('TypedArray', 2, 2),
   classExport('Int8Array'),
   classExport('Uint8Array'),
   classExport('Uint8ClampedArray'),
@@ -732,8 +792,18 @@ const BINARY_EXPORTS: readonly StdExport[] = [
   classExport('Float64Array'),
   classExport('BigInt64Array'),
   classExport('BigUint64Array'),
+  typeExport('Base64Alphabet'),
+  typeExport('Base64LastChunkHandling'),
+  classExport('Uint8ArrayFromBase64Options'),
+  classExport('Uint8ArrayToBase64Options'),
+  typeExport('Uint8ArrayDecodeResult'),
+  typeExport('AtomicNumberArray'),
+  typeExport('AtomicBigIntArray'),
   valueExport('Atomics'),
+  typeExport('AllowSharedBufferSource'),
+  typeExport('TextEncoderEncodeIntoResult'),
   classExport('TextEncoder'),
+  classExport('TextDecoderOptions'),
   classExport('TextDecoder'),
   valueExport('Base64'),
 ]
@@ -854,6 +924,8 @@ const AST_EXPORTS: readonly StdExport[] = [
   typeExport('TemplateLiteral'),
   typeExport('ParenthesizedExpression'),
   typeExport('Diagnostic'),
+  typeExport('SyntaxKind'),
+  typeExport('Type'),
   typeExport('TypeChecker'),
   typeExport('MacroContext'),
   valueExport('createIdentifier'),
@@ -873,10 +945,6 @@ const AST_EXPORTS: readonly StdExport[] = [
   valueExport('createBlockStatement'),
   valueExport('parseAst'),
   valueExport('useMacroContext'),
-  builtinMacroExport('Transparent'),
-  builtinMacroExport('Evaluation'),
-  builtinMacroExport('Platform'),
-  builtinMacroExport('Architecture'),
 ]
 
 export const STD_MODULES: readonly StdModule[] = [
@@ -908,7 +976,7 @@ export function stdExport(
 }
 
 export function stdExportKindHasValue(kind: StdExportKind): boolean {
-  return kind === 'value' || kind === 'type-and-value' || kind === 'builtin-macro'
+  return kind !== 'type'
 }
 
 export function stdExportKindHasType(kind: StdExportKind): boolean {
@@ -938,20 +1006,6 @@ export function stdExportHasType(
     ? stdExportKindHasType(exportInfo.kind)
     : undefined
 }
-
-const AST_BUILTIN_MACROS = new Set([
-  'Architecture',
-  'Evaluation',
-  'Platform',
-  'Transparent',
-])
-
-const BUILTIN_META_ANNOTATIONS = new Set([
-  'Inherited',
-  'Repeatable',
-  'Retention',
-  'Target',
-])
 
 const AST_FUNCTIONS = new Set([
   'createAnnotation',
@@ -987,6 +1041,7 @@ const STD_INTERFACE_EXPORTS = new Set([
   'Equatable',
   'Generator',
   'Hashable',
+  'IndexedArraySource',
   'IndexReadable',
   'IndexWritable',
   'Iterable',
@@ -994,9 +1049,23 @@ const STD_INTERFACE_EXPORTS = new Set([
   'Nullable',
   'Nullish',
   'Optional',
+  'RegExpGroups',
+  'RegExpReplacementCallback',
   'ReadonlyArray',
   'ReadonlyMap',
   'ReadonlySet',
+  'ReadonlySetLike',
+  'StringCollationOptions',
+  'StringRawTemplate',
+  'StringReplacementCallback',
+  'ArrayLike',
+  'TypedArrayFromMapper',
+  'TypedArrayCallback',
+  'TypedArrayReducer',
+  'TypedArrayComparator',
+  'TypedArrayIterator',
+  'Uint8ArrayDecodeResult',
+  'TextEncoderEncodeIntoResult',
   'TypedArray',
 ])
 
@@ -1008,10 +1077,10 @@ export function stdExportSemanticTokenType(
   if (!exportInfo) {
     return undefined
   }
-  if (specifier === 'std/ast' && AST_BUILTIN_MACROS.has(name)) {
+  if (exportInfo.kind === 'builtin-macro') {
     return 'macro'
   }
-  if (BUILTIN_META_ANNOTATIONS.has(name)) {
+  if (exportInfo.kind === 'meta-annotation') {
     return 'annotation'
   }
   if (exportInfo.enumMembers) {
@@ -1162,6 +1231,9 @@ function stdExportCompletionKind(exportInfo: StdExport): number {
   if (exportInfo.kind === 'value') {
     return 6
   }
+  if (exportInfo.kind === 'builtin-macro' || exportInfo.kind === 'meta-annotation') {
+    return 15
+  }
   return 7
 }
 
@@ -1176,7 +1248,13 @@ function stdExportClassification(kind: StdExportKind): string {
   if (kind === 'type-and-value') {
     return 'type and value'
   }
-  return kind === 'builtin-macro' ? 'built-in macro' : kind
+  if (kind === 'builtin-macro') {
+    return 'built-in macro'
+  }
+  if (kind === 'meta-annotation') {
+    return 'built-in meta-annotation'
+  }
+  return kind
 }
 
 export function stdTypeContract(

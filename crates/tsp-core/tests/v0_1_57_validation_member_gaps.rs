@@ -109,7 +109,7 @@ class Value {
 fn allows_equivalent_constructors_with_conditional_annotations() {
     let diagnostics = validation_diagnostics(
         r#"
-import { Platform } from "std/ast"
+import { Platform } from "std"
 import { PlatformTarget } from "std"
 
 class Value {
@@ -133,7 +133,7 @@ class Value {
 fn parse_allows_equivalent_constructors_with_conditional_annotations() {
     parse(
         r#"
-import { Platform } from "std/ast"
+import { Platform } from "std"
 import { PlatformTarget } from "std"
 
 class Value {

@@ -24,18 +24,19 @@ module.exports = {
   parse(source) {
     return JSON.parse(implementation.parse(source))
   },
-  analyze(source, platform, architecture, evaluation) {
+  analyze(source, platform, architecture, evaluation, sourcePath) {
     return JSON.parse(
-      implementation.analyze(source, platform, architecture, evaluation),
+      implementation.analyze(source, platform, architecture, evaluation, sourcePath),
     )
   },
-  semanticTokens(source, platform, architecture, evaluation) {
+  semanticTokens(source, platform, architecture, evaluation, sourcePath) {
     return JSON.parse(
       implementation.semanticTokens(
         source,
         platform,
         architecture,
         evaluation,
+        sourcePath,
       ),
     )
   },
@@ -52,8 +53,8 @@ module.exports = {
       ),
     )
   },
-  signatureHelp(source, offset) {
-    const result = implementation.signatureHelp(source, offset)
+  signatureHelp(source, offset, sourcePath) {
+    const result = implementation.signatureHelp(source, offset, sourcePath)
     return result === null ? null : JSON.parse(result)
   },
   version() {

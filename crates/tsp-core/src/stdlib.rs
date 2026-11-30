@@ -1,4 +1,4 @@
-//! Canonical module layout for the v0.1.57 standard library.
+//! Canonical module layout for the v0.1.59 standard library.
 //!
 //! The frontend uses these tables for import validation and for assigning
 //! type-argument arity to imported standard-library symbols. Runtime
@@ -14,6 +14,7 @@ pub enum StdExportKind {
     Value,
     TypeAndValue,
     BuiltinMacro,
+    MetaAnnotation,
 }
 
 impl StdExportKind {
@@ -22,7 +23,10 @@ impl StdExportKind {
     }
 
     pub const fn has_value(self) -> bool {
-        matches!(self, Self::Value | Self::TypeAndValue | Self::BuiltinMacro)
+        matches!(
+            self,
+            Self::Value | Self::TypeAndValue | Self::BuiltinMacro | Self::MetaAnnotation
+        )
     }
 
     pub const fn is_builtin_macro(self) -> bool {
@@ -277,12 +281,28 @@ impl StdExport {
         }
     }
 
+    const fn meta_annotation(name: &'static str, identity: &'static str) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::MetaAnnotation,
+            identity,
+            type_arguments: None,
+            type_parameter_names: &[],
+            constructible: false,
+            enum_members: None,
+        }
+    }
+
     const fn type_and_value(name: &'static str) -> Self {
+        Self::type_and_value_with_arity(name, 0, 0)
+    }
+
+    const fn type_and_value_with_arity(name: &'static str, required: usize, total: usize) -> Self {
         Self {
             name,
             kind: StdExportKind::TypeAndValue,
             identity: name,
-            type_arguments: Some((0, 0)),
+            type_arguments: Some((required, total)),
             type_parameter_names: &[],
             constructible: false,
             enum_members: None,
@@ -369,12 +389,30 @@ const OPERATOR_PROTOCOLS: &[&str] = &[
 ];
 
 const INTERFACE_NAMES: &[&str] = &[
+    "StringCollationOptions",
+    "StringRawTemplate",
+    "StringReplacementCallback",
+    "RegExpGroups",
+    "RegExpReplacementCallback",
     "Disposable",
     "Cloneable",
     "Hashable",
     "Iterator",
     "Iterable",
     "Generator",
+    "IndexedArraySource",
+    "ReadonlyArray",
+    "ReadonlyMap",
+    "ReadonlySet",
+    "ReadonlySetLike",
+    "ArrayLike",
+    "TypedArrayFromMapper",
+    "TypedArrayCallback",
+    "TypedArrayReducer",
+    "TypedArrayComparator",
+    "TypedArrayIterator",
+    "Uint8ArrayDecodeResult",
+    "TextEncoderEncodeIntoResult",
 ];
 
 pub fn is_interface_name(name: &str) -> bool {
@@ -1079,6 +1117,9 @@ pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
 const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_and_value("Number"),
     StdExport::type_and_value("String"),
+    StdExport::type_only("StringCollationOptions"),
+    StdExport::type_only("StringRawTemplate"),
+    StdExport::type_only("StringReplacementCallback"),
     StdExport::type_and_value("Boolean"),
     StdExport::type_and_value("BigInt"),
     StdExport::type_and_value("Symbol"),
@@ -1094,6 +1135,12 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::generic_class("SuppressedError", 0, 2),
     StdExport::class("AggregateError"),
     StdExport::class("RegExp"),
+    StdExport::type_only_with_arity("RegExpGroups", 1, 1),
+    StdExport::type_only("RegExpMatchRange"),
+    StdExport::type_and_value("RegExpMatchIndices"),
+    StdExport::type_and_value("RegExpMatch"),
+    StdExport::type_only("RegExpReplacementArgument"),
+    StdExport::type_only("RegExpReplacementCallback"),
     StdExport::generic_class("WeakRef", 1, 1),
     StdExport::enumeration_with_parameters("Union", 2, 2, UNION_MEMBERS, &["A", "B"]),
     StdExport::type_only_with_arity("Intersection", 2, 2),
@@ -1131,19 +1178,30 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::enumeration("EvaluationTarget", 0, 0, EVALUATION_TARGET_MEMBERS),
     StdExport::enumeration("PlatformTarget", 0, 0, PLATFORM_TARGET_MEMBERS),
     StdExport::enumeration("ArchitectureTarget", 0, 0, ARCHITECTURE_TARGET_MEMBERS),
+    StdExport::meta_annotation("Target", "std:MetaAnnotation.Target"),
+    StdExport::meta_annotation("Retention", "std:MetaAnnotation.Retention"),
+    StdExport::meta_annotation("Repeatable", "std:MetaAnnotation.Repeatable"),
+    StdExport::meta_annotation("Inherited", "std:MetaAnnotation.Inherited"),
+    StdExport::builtin_macro("Transparent", "std:BuiltinMacro.Transparent"),
+    StdExport::builtin_macro("Evaluation", "std:BuiltinMacro.Evaluation"),
+    StdExport::builtin_macro("Platform", "std:BuiltinMacro.Platform"),
+    StdExport::builtin_macro("Architecture", "std:BuiltinMacro.Architecture"),
     StdExport::enumeration("Ordering", 0, 0, ORDERING_MEMBERS),
 ];
 
 const COLLECTION_EXPORTS: &[StdExport] = &[
     StdExport::generic_class("Array", 1, 1),
+    StdExport::type_only_with_arity("IndexedArraySource", 1, 1),
     StdExport::type_only_with_arity("ReadonlyArray", 1, 1),
     StdExport::generic_class("Map", 2, 2),
     StdExport::type_only_with_arity("ReadonlyMap", 2, 2),
     StdExport::generic_class("Set", 1, 1),
     StdExport::type_only_with_arity("ReadonlySet", 1, 1),
-    StdExport::type_only_with_arity("Iterator", 1, 3),
+    StdExport::type_only_with_arity("ReadonlySetLike", 1, 1),
+    StdExport::type_and_value_with_arity("Iterator", 1, 3),
     StdExport::type_only_with_arity("Iterable", 1, 3),
     StdExport::type_only_with_arity("Generator", 1, 3),
+    StdExport::type_only_with_arity("IteratorObject", 1, 2),
     StdExport::enumeration_with_parameters(
         "IteratorResult",
         1,
@@ -1155,6 +1213,11 @@ const COLLECTION_EXPORTS: &[StdExport] = &[
 
 const ASYNC_EXPORTS: &[StdExport] = &[
     StdExport::generic_class("Promise", 1, 2),
+    StdExport::type_only_with_arity("PromiseCallback", 1, 2),
+    StdExport::type_only_with_arity("PromiseResolve", 1, 2),
+    StdExport::type_only_with_arity("PromiseReject", 1, 1),
+    StdExport::type_only_with_arity("PromiseExecutor", 1, 2),
+    StdExport::type_only_with_arity("PromiseWithResolvers", 1, 2),
     StdExport::enumeration_with_parameters(
         "Awaitable",
         1,
@@ -1172,7 +1235,8 @@ const ASYNC_EXPORTS: &[StdExport] = &[
     StdExport::type_only_with_arity("Awaited", 1, 1),
     StdExport::type_only_with_arity("AwaitedError", 1, 1),
     StdExport::class("AbortController"),
-    StdExport::class("AbortSignal"),
+    StdExport::type_and_value("AbortSignal"),
+    StdExport::type_only_with_arity("TimerCallback", 0, 1),
     StdExport::value("setTimeout"),
     StdExport::value("clearTimeout"),
     StdExport::value("setInterval"),
@@ -1180,10 +1244,22 @@ const ASYNC_EXPORTS: &[StdExport] = &[
 ];
 
 const BINARY_EXPORTS: &[StdExport] = &[
+    StdExport::type_only("ArrayBufferLike"),
+    StdExport::class("ArrayBufferOptions"),
     StdExport::class("ArrayBuffer"),
     StdExport::class("SharedArrayBuffer"),
+    StdExport::type_only("ArrayBufferView"),
     StdExport::class("DataView"),
-    StdExport::type_only("TypedArray"),
+    StdExport::type_only("TypedArrayElement"),
+    StdExport::type_only_with_arity("ArrayLike", 1, 1),
+    StdExport::type_only_with_arity("TypedArraySetSource", 1, 1),
+    StdExport::type_only_with_arity("TypedArraySource", 1, 1),
+    StdExport::type_only_with_arity("TypedArrayFromMapper", 2, 2),
+    StdExport::type_only_with_arity("TypedArrayCallback", 3, 3),
+    StdExport::type_only_with_arity("TypedArrayReducer", 3, 3),
+    StdExport::type_only_with_arity("TypedArrayComparator", 1, 1),
+    StdExport::type_only_with_arity("TypedArrayIterator", 1, 1),
+    StdExport::type_only_with_arity("TypedArray", 2, 2),
     StdExport::class("Int8Array"),
     StdExport::class("Uint8Array"),
     StdExport::class("Uint8ClampedArray"),
@@ -1196,8 +1272,18 @@ const BINARY_EXPORTS: &[StdExport] = &[
     StdExport::class("Float64Array"),
     StdExport::class("BigInt64Array"),
     StdExport::class("BigUint64Array"),
+    StdExport::type_only("Base64Alphabet"),
+    StdExport::type_only("Base64LastChunkHandling"),
+    StdExport::class("Uint8ArrayFromBase64Options"),
+    StdExport::class("Uint8ArrayToBase64Options"),
+    StdExport::type_only("Uint8ArrayDecodeResult"),
+    StdExport::type_only("AtomicNumberArray"),
+    StdExport::type_only("AtomicBigIntArray"),
     StdExport::value("Atomics"),
+    StdExport::type_only("AllowSharedBufferSource"),
+    StdExport::type_only("TextEncoderEncodeIntoResult"),
     StdExport::class("TextEncoder"),
+    StdExport::class("TextDecoderOptions"),
     StdExport::class("TextDecoder"),
     StdExport::value("Base64"),
 ];

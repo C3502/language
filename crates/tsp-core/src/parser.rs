@@ -3,10 +3,25 @@ use crate::diagnostic::Diagnostic;
 use crate::lexer::{self, Keyword, Punctuation, Token, TokenKind};
 use crate::span::Span;
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 pub type ParseResult<T> = Result<T, Diagnostic>;
 
 pub fn parse_syntax(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
+    parse_syntax_with_kind(source, SourceFileKind::Source)
+}
+
+pub fn parse_syntax_for_path(
+    source: &str,
+    path: impl AsRef<Path>,
+) -> Result<SourceFile, Vec<Diagnostic>> {
+    parse_syntax_with_kind(source, SourceFileKind::detect(path))
+}
+
+pub fn parse_syntax_with_kind(
+    source: &str,
+    kind: SourceFileKind,
+) -> Result<SourceFile, Vec<Diagnostic>> {
     let tokens = lexer::tokenize(source)?;
     let quote_types = if tokens
         .iter()
@@ -18,6 +33,7 @@ pub fn parse_syntax(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
             source.len(),
             QuoteTypeEnvironment::default(),
             true,
+            kind,
         )
         .parse_source_file()
         .map_err(|diagnostic| vec![diagnostic])?;
@@ -26,9 +42,16 @@ pub fn parse_syntax(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
         QuoteTypeEnvironment::default()
     };
 
-    Parser::new(tokens, source.to_owned(), source.len(), quote_types, false)
-        .parse_source_file()
-        .map_err(|diagnostic| vec![diagnostic])
+    Parser::new(
+        tokens,
+        source.to_owned(),
+        source.len(),
+        quote_types,
+        false,
+        kind,
+    )
+    .parse_source_file()
+    .map_err(|diagnostic| vec![diagnostic])
 }
 
 pub fn validate_source(source_file: &SourceFile) -> Vec<Diagnostic> {
@@ -36,7 +59,15 @@ pub fn validate_source(source_file: &SourceFile) -> Vec<Diagnostic> {
 }
 
 pub fn parse(source: &str) -> Result<SourceFile, Vec<Diagnostic>> {
-    let source_file = parse_syntax(source)?;
+    parse_with_kind(source, SourceFileKind::Source)
+}
+
+pub fn parse_for_path(source: &str, path: impl AsRef<Path>) -> Result<SourceFile, Vec<Diagnostic>> {
+    parse_with_kind(source, SourceFileKind::detect(path))
+}
+
+pub fn parse_with_kind(source: &str, kind: SourceFileKind) -> Result<SourceFile, Vec<Diagnostic>> {
+    let source_file = parse_syntax_with_kind(source, kind)?;
     let diagnostics = crate::validation::validate(&source_file);
     if diagnostics.is_empty() {
         Ok(source_file)
@@ -98,6 +129,7 @@ fn parse_fragment<T>(
         source.len(),
         QuoteTypeEnvironment::default(),
         false,
+        SourceFileKind::Source,
     );
     let value = parse(&mut parser).map_err(|diagnostic| vec![diagnostic])?;
     if allow_trailing_semicolon {
@@ -330,6 +362,8 @@ struct Parser {
     quote_interpolation_depth: usize,
     return_type_contexts: Vec<Option<TypeNode>>,
     in_ambient_declaration: bool,
+    kind: SourceFileKind,
+    ambient_spans: Vec<Span>,
 }
 
 impl Parser {
@@ -339,6 +373,7 @@ impl Parser {
         source_length: usize,
         quote_types: QuoteTypeEnvironment,
         defer_quote_validation: bool,
+        kind: SourceFileKind,
     ) -> Self {
         let macro_type_parameters = scan_local_macro_signatures(&tokens);
         Self {
@@ -355,7 +390,9 @@ impl Parser {
             quote_member_placeholders: HashSet::new(),
             quote_interpolation_depth: 0,
             return_type_contexts: Vec::new(),
-            in_ambient_declaration: false,
+            in_ambient_declaration: kind == SourceFileKind::Declaration,
+            kind,
+            ambient_spans: Vec::new(),
         }
     }
 
@@ -368,10 +405,35 @@ impl Parser {
         Ok(SourceFile {
             span: Span::new(0, self.source_length),
             statements,
+            kind: self.kind,
+            ambient_spans: self.ambient_spans,
         })
     }
 
     fn parse_statement(&mut self) -> ParseResult<Statement> {
+        if self.in_ambient_declaration && !self.starts_declaration_statement() {
+            return Err(Diagnostic::error_with_code(
+                self.current().span,
+                "declaration-context-statement",
+                "declaration contexts only allow imports, exports, and declarations",
+            ));
+        }
+        let ambient = self.in_ambient_declaration;
+        let statement = self.parse_statement_inner()?;
+        if ambient {
+            if !Self::is_ambient_statement(&statement) {
+                return Err(Diagnostic::error_with_code(
+                    statement.span,
+                    "declaration-context-statement",
+                    "declaration contexts only allow imports, exports, and declarations",
+                ));
+            }
+            self.ambient_spans.push(statement.span);
+        }
+        Ok(statement)
+    }
+
+    fn parse_statement_inner(&mut self) -> ParseResult<Statement> {
         let token = self.current().clone();
 
         match token.kind {
@@ -444,6 +506,67 @@ impl Parser {
                 "expected a statement, found end of file",
             )),
             _ => self.parse_expression_statement(),
+        }
+    }
+
+    fn starts_declaration_statement(&self) -> bool {
+        matches!(
+            self.current().kind,
+            TokenKind::Punctuation(Punctuation::At)
+                | TokenKind::Keyword(
+                    Keyword::Import
+                        | Keyword::Export
+                        | Keyword::Declare
+                        | Keyword::Function
+                        | Keyword::Async
+                        | Keyword::Class
+                        | Keyword::Abstract
+                        | Keyword::Enum
+                        | Keyword::Interface
+                        | Keyword::Namespace
+                        | Keyword::Annotation
+                        | Keyword::Macro
+                        | Keyword::Let
+                        | Keyword::Const
+                        | Keyword::Type
+                )
+        )
+    }
+
+    fn is_ambient_statement(statement: &Statement) -> bool {
+        match &statement.kind {
+            StatementKind::Import(_)
+            | StatementKind::Function(_)
+            | StatementKind::Class(_)
+            | StatementKind::Enum(_)
+            | StatementKind::Interface(_)
+            | StatementKind::TypeAlias(_)
+            | StatementKind::Namespace(_)
+            | StatementKind::Annotation(_)
+            | StatementKind::Macro(_)
+            | StatementKind::DeclareGlobal(_)
+            | StatementKind::Variable(_) => true,
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(_) | ExportKind::DefaultDeclaration(_) => true,
+                ExportKind::Named { .. } | ExportKind::All { .. } => true,
+                ExportKind::DefaultExpression(expression) => {
+                    matches!(expression.kind, ExpressionKind::Identifier(_))
+                }
+            },
+            StatementKind::Return(_)
+            | StatementKind::If(_)
+            | StatementKind::While(_)
+            | StatementKind::DoWhile(_)
+            | StatementKind::For(_)
+            | StatementKind::ForIn(_)
+            | StatementKind::ForOf(_)
+            | StatementKind::Break(_)
+            | StatementKind::Continue(_)
+            | StatementKind::Try(_)
+            | StatementKind::Using(_)
+            | StatementKind::Block(_)
+            | StatementKind::Expression(_)
+            | StatementKind::Empty => false,
         }
     }
 
@@ -691,6 +814,7 @@ impl Parser {
                 StatementKind::Variable(declaration) => declaration.span.start = start,
                 _ => unreachable!("declare dispatch only accepts declaration statements"),
             }
+            self.ambient_spans.push(statement.span);
             return Ok(statement);
         }
 
@@ -749,7 +873,22 @@ impl Parser {
                     ));
                 }
                 let parameters = self.parse_parameter_list_allow_properties(true)?;
-                let body = self.parse_block()?;
+                let body = if self.in_ambient_declaration {
+                    if self.check_punct(Punctuation::LeftBrace) {
+                        return Err(Diagnostic::error_with_code(
+                            self.current().span,
+                            "declaration-context-implementation",
+                            "declaration contexts cannot contain implementation bodies",
+                        ));
+                    }
+                    self.finish_member()?;
+                    BlockStatement {
+                        span: Span::empty(self.previous().span.end),
+                        statements: Vec::new(),
+                    }
+                } else {
+                    self.parse_block()?
+                };
                 if !body.statements.is_empty() {
                     return Err(Diagnostic::error(
                         body.span,
@@ -795,19 +934,20 @@ impl Parser {
             .start;
         let name = self.expect_identifier()?;
         let type_parameters = self.parse_type_parameters()?;
-        let parameters = if self.check_punct(Punctuation::LeftParen) {
-            self.parse_parameter_list()?
-        } else if self.in_ambient_declaration {
-            Vec::new()
-        } else {
-            self.parse_parameter_list()?
-        };
+        let parameters = self.parse_parameter_list()?;
         let return_type = if self.eat_punct(Punctuation::Colon) {
             Some(self.parse_type_node()?)
         } else {
             None
         };
         let body = if self.check_punct(Punctuation::LeftBrace) {
+            if self.in_ambient_declaration {
+                return Err(Diagnostic::error_with_code(
+                    self.current().span,
+                    "declaration-context-implementation",
+                    "declaration contexts cannot contain implementation bodies",
+                ));
+            }
             self.parse_block_with_return_type(return_type.as_ref())?
         } else if self.in_ambient_declaration {
             let empty = BlockStatement {
@@ -1203,6 +1343,13 @@ impl Parser {
             None
         };
         let body = if self.check_punct(Punctuation::LeftBrace) {
+            if self.in_ambient_declaration {
+                return Err(Diagnostic::error_with_code(
+                    self.current().span,
+                    "declaration-context-implementation",
+                    "declaration contexts cannot contain implementation bodies",
+                ));
+            }
             self.parse_block_with_return_type(return_type.as_ref())?
         } else if self.in_ambient_declaration {
             let empty = BlockStatement {
@@ -1601,6 +1748,13 @@ impl Parser {
                 None
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
+                if self.in_ambient_declaration {
+                    return Err(Diagnostic::error_with_code(
+                        self.current().span,
+                        "declaration-context-implementation",
+                        "declaration contexts cannot contain interface default implementations",
+                    ));
+                }
                 Some(self.parse_block_with_return_type(return_type.as_ref())?)
             } else {
                 self.finish_member()?;
@@ -1660,12 +1814,19 @@ impl Parser {
                 None
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
+                if self.in_ambient_declaration {
+                    return Err(Diagnostic::error_with_code(
+                        self.current().span,
+                        "declaration-context-implementation",
+                        "declaration contexts cannot contain interface default implementations",
+                    ));
+                }
                 Some(self.parse_block_with_return_type(return_type.as_ref())?)
             } else {
                 self.finish_member()?;
                 None
             };
-            if (is_async || is_generator) && body.is_none() {
+            if (is_async || is_generator) && body.is_none() && !self.in_ambient_declaration {
                 return Err(Diagnostic::error(
                     Span::new(start, self.previous().span.end),
                     "async and generator markers require an interface method body",
@@ -2021,6 +2182,13 @@ impl Parser {
         let modifiers = self.parse_member_modifiers()?;
 
         if modifiers.is_static && self.check_punct(Punctuation::LeftBrace) {
+            if self.in_ambient_declaration {
+                return Err(Diagnostic::error_with_code(
+                    Span::new(start, self.current().span.end),
+                    "declaration-context-implementation",
+                    "declaration contexts cannot contain static implementation blocks",
+                ));
+            }
             if modifiers.access.is_some()
                 || modifiers.is_readonly
                 || modifiers.is_abstract
@@ -2098,6 +2266,13 @@ impl Parser {
             let type_parameters = self.parse_type_parameters()?;
             let parameters = self.parse_parameter_list_allow_properties(true)?;
             let body = if self.check_punct(Punctuation::LeftBrace) {
+                if self.in_ambient_declaration {
+                    return Err(Diagnostic::error_with_code(
+                        self.current().span,
+                        "declaration-context-implementation",
+                        "declaration contexts cannot contain implementation bodies",
+                    ));
+                }
                 self.parse_block()?
             } else if self.in_ambient_declaration {
                 let empty = BlockStatement {
@@ -2139,6 +2314,13 @@ impl Parser {
                 None
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
+                if self.in_ambient_declaration {
+                    return Err(Diagnostic::error_with_code(
+                        self.current().span,
+                        "declaration-context-implementation",
+                        "declaration contexts cannot contain implementation bodies",
+                    ));
+                }
                 Some(self.parse_block_with_return_type(return_type.as_ref())?)
             } else if self.in_ambient_declaration || modifiers.is_abstract {
                 self.finish_statement()?;
@@ -2190,6 +2372,13 @@ impl Parser {
                 None
             };
             let body = if self.check_punct(Punctuation::LeftBrace) {
+                if self.in_ambient_declaration {
+                    return Err(Diagnostic::error_with_code(
+                        self.current().span,
+                        "declaration-context-implementation",
+                        "declaration contexts cannot contain implementation bodies",
+                    ));
+                }
                 self.parse_block_with_return_type(return_type.as_ref())?
             } else if self.in_ambient_declaration || modifiers.is_abstract {
                 let empty = BlockStatement {
@@ -2239,7 +2428,24 @@ impl Parser {
         } else {
             None
         };
+        if self.in_ambient_declaration
+            && type_node.is_none()
+            && !self.check_punct(Punctuation::Assign)
+        {
+            return Err(Diagnostic::error_with_code(
+                name.span(),
+                "declaration-context-type-required",
+                "a field declaration requires an explicit type",
+            ));
+        }
         let mut initializer = if self.eat_punct(Punctuation::Assign) {
+            if self.in_ambient_declaration {
+                return Err(Diagnostic::error_with_code(
+                    self.previous().span,
+                    "declaration-context-initializer",
+                    "declaration contexts cannot contain field initializers",
+                ));
+            }
             Some(self.parse_expression()?)
         } else {
             None
@@ -2722,11 +2928,22 @@ impl Parser {
             } else {
                 None
             };
+            if self.in_ambient_declaration
+                && type_node.is_none()
+                && !self.check_punct(Punctuation::Assign)
+            {
+                return Err(Diagnostic::error_with_code(
+                    pattern.span(),
+                    "declaration-context-type-required",
+                    "a variable declaration requires an explicit type",
+                ));
+            }
             let initializer = if self.eat_punct(Punctuation::Assign) {
                 if self.in_ambient_declaration {
-                    return Err(Diagnostic::error(
-                        Span::new(declaration_start, self.current().span.start),
-                        "ambient declarations cannot have initializers",
+                    return Err(Diagnostic::error_with_code(
+                        self.previous().span,
+                        "declaration-context-initializer",
+                        "declaration contexts cannot contain variable initializers",
                     ));
                 }
                 let mut initializer = self.parse_expression()?;
@@ -4769,6 +4986,7 @@ impl Parser {
             self.source.len(),
             self.quote_types.clone(),
             self.defer_quote_validation,
+            self.kind,
         );
         parser.quote_member_placeholders = items
             .iter()
@@ -4864,6 +5082,8 @@ impl Parser {
                 Ok(QuoteNode::SourceFile(Box::new(SourceFile {
                     span: Span::new(start, end),
                     statements,
+                    kind: SourceFileKind::Source,
+                    ambient_spans: Vec::new(),
                 })))
             }
             QuoteCategory::TypeNode => {
@@ -5125,6 +5345,8 @@ impl Parser {
                     return Ok(QuoteNode::SourceFile(Box::new(SourceFile {
                         span: Span::new(start, end),
                         statements,
+                        kind: SourceFileKind::Source,
+                        ambient_spans: Vec::new(),
                     })));
                 }
                 self.index = saved_index;
@@ -5223,6 +5445,7 @@ impl Parser {
             self.source.len(),
             self.quote_types.clone(),
             self.defer_quote_validation,
+            self.kind,
         );
         let expression = parser.parse_expression()?;
         if !parser.at_eof() {
@@ -6248,6 +6471,7 @@ impl Parser {
             self.source.len(),
             self.quote_types.clone(),
             self.defer_quote_validation,
+            self.kind,
         );
         let type_node = parser.parse_type_node()?;
         if !parser.at_eof() {

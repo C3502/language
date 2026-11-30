@@ -41,8 +41,7 @@ fn project(lib: &str, main: &str) -> Vec<ProjectSource> {
 }
 
 const CT: &str = "@Evaluation(EvaluationTarget.CompileTime)";
-const IMPL: &str =
-    "import { Evaluation } from \"std/ast\"\nimport { EvaluationTarget } from \"std\"\n";
+const IMPL: &str = "import { Evaluation, EvaluationTarget } from \"std\"\n";
 
 #[test]
 fn executes_named_imported_compile_time_function_without_module_toplevel() {

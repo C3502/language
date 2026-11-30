@@ -54,7 +54,7 @@ fn unknown_annotations_and_macros_are_rejected() {
 
     let result = check(
         r#"
-import { AnnotationTarget } from "std"
+import { AnnotationTarget, Target } from "std"
 
 @Target(AnnotationTarget.ClassDeclaration)
 annotation ClassOnly {
@@ -81,7 +81,7 @@ fn imported_annotations_keep_target_parameter_and_repeatability_rules() {
         ProjectSource::new(
             "lib.tsp",
             r#"
-import { AnnotationTarget } from "std"
+import { AnnotationTarget, Repeatable, Target } from "std"
 
 @Target(AnnotationTarget.ClassDeclaration)
 export annotation ClassOnly {
@@ -146,8 +146,8 @@ fn target_meta_arguments_require_the_std_enum_identity() {
         ProjectSource::new(
             "alias.tsp",
             r#"
-import { AnnotationTarget as AT } from "std"
-@Target(AT.ClassDeclaration)
+import { AnnotationTarget as AT, Target as Limit } from "std"
+@Limit(AT.ClassDeclaration)
 export annotation ClassOnly {}
 "#,
         ),
@@ -155,7 +155,7 @@ export annotation ClassOnly {}
             "namespace.tsp",
             r#"
 import * as Std from "std"
-@Target(Std.AnnotationTarget.FunctionDeclaration)
+@Std.Target(Std.AnnotationTarget.FunctionDeclaration)
 export annotation FunctionOnly {}
 "#,
         ),
@@ -201,6 +201,8 @@ annotation ClassOnly {}
 
     let local_fake = check(
         r#"
+import { Target } from "std"
+
 enum AnnotationTarget {
   ClassDeclaration,
 }
@@ -223,8 +225,7 @@ annotation ClassOnly {}
 #[test]
 fn builtin_macros_are_recognized_through_import_bindings_only() {
     let aliased = r#"
-import { Platform as P } from "std/ast"
-import { PlatformTarget as PT } from "std"
+import { Platform as P, PlatformTarget as PT } from "std"
 
 @P(PT.Windows)
 function platformName(): Number {
@@ -238,10 +239,9 @@ function platformName(): Number {
     assert!(codes(check_with_target(aliased, target(Platform::Linux))).is_empty());
 
     let namespaced = r#"
-import * as Ast from "std/ast"
 import * as Std from "std"
 
-@Ast.Platform(Std.PlatformTarget.Windows)
+@Std.Platform(Std.PlatformTarget.Windows)
 function platformName(): Number {
   return "windows"
 }
@@ -316,7 +316,7 @@ class Subject {}
 #[test]
 fn invalid_conditional_arguments_are_diagnosed_before_filtering() {
     let source = r#"
-import { Platform } from "std/ast"
+import { Platform } from "std"
 
 @Platform("windows")
 function platformName(): Number {
@@ -329,7 +329,7 @@ function platformName(): Number {
     let sources = [ProjectSource::new(
         "main.tsp",
         r#"
-import { Platform } from "std/ast"
+import { Platform } from "std"
 
 @Platform("windows")
 import { open } from "./missing"
@@ -353,8 +353,7 @@ import { open } from "./missing"
 #[test]
 fn conditional_groups_require_consistent_export_visibility() {
     let source = r#"
-import { Platform } from "std/ast"
-import { PlatformTarget } from "std"
+import { Platform, PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
 export function platformName(): Number {

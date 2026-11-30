@@ -1,11 +1,20 @@
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use tsp::ast::*;
 use tsp::lexer::{self, Punctuation, TokenKind};
 use tsp::stdlib as tsp_stdlib;
 use tsp::Span;
 
 pub fn parse_recovering(source: &str, offset: usize) -> Option<(String, SourceFile)> {
-    if let Ok(source_file) = tsp::parse(source) {
+    parse_recovering_for_path(source, offset, Path::new(""))
+}
+
+pub fn parse_recovering_for_path(
+    source: &str,
+    offset: usize,
+    path: &Path,
+) -> Option<(String, SourceFile)> {
+    if let Ok(source_file) = tsp::parse_for_path(source, path) {
         return Some((source.to_owned(), source_file));
     }
 
@@ -48,7 +57,7 @@ pub fn parse_recovering(source: &str, offset: usize) -> Option<(String, SourceFi
     recovered.push('\n');
     recovered.push_str(&closers);
     recovered.push_str(&source[offset..]);
-    tsp::parse(&recovered)
+    tsp::parse_for_path(&recovered, path)
         .ok()
         .map(|source_file| (recovered, source_file))
 }
@@ -918,7 +927,7 @@ impl Analysis {
             if declaration.kind == SymbolKind::Macro {
                 return SemanticTokenType::Macro;
             }
-            if declaration.import_source.as_deref() == Some("std/ast") {
+            if declaration.import_source.as_deref() == Some("std") {
                 if let Some(name) = declaration.imported_name.as_deref() {
                     if is_builtin_macro(name) {
                         return SemanticTokenType::Macro;
@@ -956,7 +965,7 @@ impl Analysis {
 
         if member {
             if let Some(receiver) = receiver.as_deref() {
-                self.push_ast_macro_context_member_completions(
+                self.push_ast_contract_member_completions(
                     receiver,
                     prefix,
                     offset,
@@ -1360,13 +1369,11 @@ impl Analysis {
         member_name: &str,
         offset: usize,
     ) -> Option<AstMemberInfo> {
-        if self.receiver_contract_type(receiver, offset).as_deref() != Some("MacroContext") {
-            return None;
-        }
-        ast_contract_member("MacroContext", member_name)
+        let contract_name = self.receiver_contract_type(receiver, offset)?;
+        ast_contract_member(&contract_name, member_name)
     }
 
-    fn push_ast_macro_context_member_completions(
+    fn push_ast_contract_member_completions(
         &self,
         receiver: &str,
         prefix: &str,
@@ -1374,15 +1381,18 @@ impl Analysis {
         seen: &mut HashSet<String>,
         completions: &mut Vec<Completion>,
     ) {
-        if self.receiver_contract_type(receiver, offset).as_deref() != Some("MacroContext") {
+        let Some(contract_name) = self.receiver_contract_type(receiver, offset) else {
             return;
-        }
-        for (name, signature, _) in AST_MACRO_CONTEXT_MEMBERS {
+        };
+        let Some(members) = ast_contract_members(&contract_name) else {
+            return;
+        };
+        for (name, signature, _) in members {
             if name.starts_with(prefix) && seen.insert((*name).to_owned()) {
                 completions.push(Completion {
                     label: (*name).to_owned(),
                     kind: SymbolKind::Method.completion_kind(),
-                    detail: format!("method MacroContext.{signature}"),
+                    detail: format!("method {contract_name}.{signature}"),
                 });
             }
         }
@@ -2057,6 +2067,11 @@ const AST_MACRO_CONTEXT_MEMBERS: &[(&str, &str, &str)] = &[
     ("report", "report(diagnostic: Diagnostic): void", "void"),
 ];
 
+const AST_TYPE_CHECKER_MEMBERS: &[(&str, &str, &str)] = &[
+    ("getTypeOf", "getTypeOf(value: unknown): Type", "Type"),
+    ("getTypeOfName", "getTypeOfName(name: String): Type", "Type"),
+];
+
 const AST_FUNCTIONS: &[(&str, &str, &str)] = &[
     (
         "useMacroContext",
@@ -2087,11 +2102,18 @@ pub(crate) fn ast_function(name: &str) -> Option<(&'static str, &'static str)> {
         .map(|(_, signature, return_type)| (*signature, *return_type))
 }
 
-fn ast_contract_member(contract_name: &str, member_name: &str) -> Option<AstMemberInfo> {
-    if contract_name != "MacroContext" {
-        return None;
+fn ast_contract_members(
+    contract_name: &str,
+) -> Option<&'static [(&'static str, &'static str, &'static str)]> {
+    match contract_name {
+        "MacroContext" => Some(AST_MACRO_CONTEXT_MEMBERS),
+        "TypeChecker" => Some(AST_TYPE_CHECKER_MEMBERS),
+        _ => None,
     }
-    AST_MACRO_CONTEXT_MEMBERS
+}
+
+fn ast_contract_member(contract_name: &str, member_name: &str) -> Option<AstMemberInfo> {
+    ast_contract_members(contract_name)?
         .iter()
         .find(|(name, _, _)| *name == member_name)
         .map(|(name, signature, return_type)| AstMemberInfo {
@@ -2106,6 +2128,8 @@ pub fn ast_contract_description(type_name: &str) -> Option<&'static str> {
     match type_name {
         "MacroContext" => Some("macro context with type checking, source access, and diagnostics"),
         "TypeChecker" => Some("compile-time type checker supplied by the macro context"),
+        "SyntaxKind" => Some("opaque syntax-category identity for the compiler AST"),
+        "Type" => Some("opaque resolved semantic type returned by type queries"),
         "SourceFile" => Some("read-only source file supplied by the macro context"),
         "Diagnostic" => Some("compiler diagnostic value accepted by MacroContext.report"),
         _ => None,
@@ -2127,6 +2151,7 @@ pub fn std_export_completion_kind(export: &tsp_stdlib::StdExport) -> u8 {
         tsp_stdlib::StdExportKind::Value => 6,
         tsp_stdlib::StdExportKind::TypeAndValue => 7,
         tsp_stdlib::StdExportKind::BuiltinMacro => 15,
+        tsp_stdlib::StdExportKind::MetaAnnotation => 15,
     }
 }
 
@@ -2136,6 +2161,7 @@ pub fn std_export_kind_label(export: &tsp_stdlib::StdExport) -> &'static str {
         tsp_stdlib::StdExportKind::Value => "value",
         tsp_stdlib::StdExportKind::TypeAndValue => "type and value",
         tsp_stdlib::StdExportKind::BuiltinMacro => "built-in macro",
+        tsp_stdlib::StdExportKind::MetaAnnotation => "built-in meta-annotation",
     }
 }
 
@@ -2785,6 +2811,7 @@ fn std_export_semantic_token_type(
         }
         tsp_stdlib::StdExportKind::TypeAndValue => SemanticTokenType::Type,
         tsp_stdlib::StdExportKind::BuiltinMacro => SemanticTokenType::Macro,
+        tsp_stdlib::StdExportKind::MetaAnnotation => SemanticTokenType::Annotation,
     }
 }
 
@@ -4042,17 +4069,12 @@ impl<'source> IndexBuilder<'source> {
                 if let Some((_, return_type)) = ast_function(name) {
                     return Some(return_type.to_owned());
                 }
-                if let Some(member) = self
-                    .declarations
-                    .iter()
-                    .rev()
-                    .find(|declaration| {
-                        declaration.lexical
-                            && declaration.type_name.as_deref() == Some("MacroContext")
-                            && declaration.scope.contains(expression.span.start)
-                    })
-                    .and_then(|_| ast_contract_member("MacroContext", name))
-                {
+                if let Some(member) = self.declarations.iter().rev().find_map(|declaration| {
+                    if !declaration.lexical || !declaration.scope.contains(expression.span.start) {
+                        return None;
+                    }
+                    ast_contract_member(declaration.type_name.as_deref()?, name)
+                }) {
                     return Some(member.return_type);
                 }
                 self.signatures
@@ -6621,7 +6643,7 @@ export default function create(): Number {
             "import { Array } from \"std/collections\";\n",
             "import { Promise, setTimeout } from \"std/async\";\n",
             "import { Disposable, AnnotationTarget } from \"std\";\n",
-            "import { Platform } from \"std/ast\";\n",
+            "import { Platform } from \"std\";\n",
             "const values: Array<Number> = [];\n",
             "const pending: Promise<Number> = Promise.resolve(1);\n",
             "const resource: Disposable = value;\n",
@@ -7669,6 +7691,7 @@ type Missing = Models.Hidden;
             "  const checker = context.getTypeChecker()\n",
             "  const sourceFile = context.getSourceFile()\n",
             "  context.report(diagnostic)\n",
+            "  checker.getTypeOf(declaration)\n",
             "  return declaration\n",
             "}\n",
         );
@@ -7715,6 +7738,14 @@ type Missing = Models.Hidden;
             "MacroContext must expose only its confirmed members: {labels:?}"
         );
 
+        let checker_member_offset = source.find("checker.getTypeOf").unwrap() + "checker.".len();
+        let checker_labels = analysis
+            .completions(source, checker_member_offset)
+            .into_iter()
+            .map(|completion| completion.label)
+            .collect::<Vec<_>>();
+        assert_eq!(checker_labels, ["getTypeOf", "getTypeOfName"]);
+
         let use_context_call = source.find("useMacroContext(").unwrap() + "useMacroContext(".len();
         let help = analysis
             .signature_help(source, use_context_call)
@@ -7744,6 +7775,16 @@ type Missing = Models.Hidden;
         assert_eq!(info.contract_name, "MacroContext");
         assert_eq!(info.signature, "getTypeChecker(): TypeChecker");
         assert_eq!(info.return_type, "TypeChecker");
+
+        let type_of_use = source.find("checker.getTypeOf").unwrap() + "checker.".len();
+        let word = word_at(source, type_of_use).expect("getTypeOf word");
+        let info = analysis
+            .std_word_info(&word)
+            .and_then(|info| info.ast_member)
+            .expect("TypeChecker.getTypeOf info");
+        assert_eq!(info.contract_name, "TypeChecker");
+        assert_eq!(info.signature, "getTypeOf(value: unknown): Type");
+        assert_eq!(info.return_type, "Type");
 
         let extra_member_offset = source.find("context.report").unwrap() + "context.".len();
         let extra_member_completions = analysis

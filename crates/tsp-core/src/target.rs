@@ -349,6 +349,8 @@ pub(crate) fn filter_source_file_with_semantics(
         source_file: SourceFile {
             span: source_file.span,
             statements,
+            kind: source_file.kind,
+            ambient_spans: source_file.ambient_spans.clone(),
         },
         diagnostics,
         unavailable_functions,

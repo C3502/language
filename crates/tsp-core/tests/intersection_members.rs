@@ -220,7 +220,7 @@ type Conflict = Intersection<Text, Count>
 
     expect_resolve_code(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 interface Text {
   value: String
@@ -360,7 +360,7 @@ function use(value: Intersection<NumberMapper, StringMapper>): void {
 fn exposes_members_of_transparent_interface_intersections() {
     expect_resolve_ok(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 interface Left {
   left: Number

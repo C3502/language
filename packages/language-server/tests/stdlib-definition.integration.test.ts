@@ -12,7 +12,10 @@ const STDLIB_ROOT = path.resolve(__dirname, '../../../stdlib')
 const URI = 'file:///stdlib-definition-test.tsp'
 
 describe('std definitions over LSP', () => {
-  it('jumps to real standard library source files', async () => {
+  it.each([
+    STDLIB_ROOT,
+    path.join(STDLIB_ROOT, 'std'),
+  ])('jumps to declaration files from --stdlib-dir %s', async (directory) => {
     const source = [
       'import { Array as List } from "std/collections"',
       'import * as Std from "std"',
@@ -47,34 +50,34 @@ describe('std definitions over LSP', () => {
       }),
       request(8, 'shutdown'),
       notification('exit', {}),
-    ], STDLIB_ROOT)
+    ], directory)
 
     expect(result(output, 2)).toMatchObject({
-      uri: fileUri('std/collections.tsp'),
-      range: rangeOf(fs.readFileSync(file('std/collections.tsp'), 'utf8'), 'Array'),
+      uri: fileUri('std/collections.d.tsp'),
+      range: rangeOf(fs.readFileSync(file('std/collections.d.tsp'), 'utf8'), 'Array'),
     })
     expect(result(output, 3)).toMatchObject({
-      uri: fileUri('index.tsp'),
-      range: rangeOf(fs.readFileSync(file('index.tsp'), 'utf8'), 'Windows'),
+      uri: fileUri('index.d.tsp'),
+      range: rangeOf(fs.readFileSync(file('index.d.tsp'), 'utf8'), 'Windows'),
     })
     expect(result(output, 4)).toMatchObject({
-      uri: fileUri('std/collections.tsp'),
+      uri: fileUri('std/collections.d.tsp'),
       range: rangeWithin(
-        fs.readFileSync(file('std/collections.tsp'), 'utf8'),
+        fs.readFileSync(file('std/collections.d.tsp'), 'utf8'),
         'readonly length',
         'length',
       ),
     })
     expect(result(output, 5)).toMatchObject({
-      uri: fileUri('index.tsp'),
+      uri: fileUri('index.d.tsp'),
       range: rangeWithin(
-        fs.readFileSync(file('index.tsp'), 'utf8'),
+        fs.readFileSync(file('index.d.tsp'), 'utf8'),
         'static is(',
         'is',
       ),
     })
     expect(result(output, 6)).toEqual({
-      uri: fileUri('std/collections.tsp'),
+      uri: fileUri('std/collections.d.tsp'),
       range: {
         start: { line: 0, character: 0 },
         end: { line: 0, character: 0 },

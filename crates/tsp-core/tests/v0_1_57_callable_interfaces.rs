@@ -210,7 +210,7 @@ fn keeps_the_five_interface_forms_separate() {
         "type calculation interfaces may only contain local `type` aliases and `return <Type>` members",
     );
     assert_diagnostic_contains(
-        "import { Transparent } from \"std/ast\"\n@Transparent interface Broken { value: Number }",
+        "import { Transparent } from \"std\"\n@Transparent interface Broken { value: Number }",
         "must have an empty body",
     );
 }

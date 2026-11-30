@@ -25,7 +25,7 @@ pub(crate) fn apply_import_macros(
         .map(|source| {
             (
                 normalize_project_path(&source.path),
-                crate::parse_syntax(&source.source).ok(),
+                crate::parse_syntax_for_path(&source.source, &source.path).ok(),
             )
         })
         .collect::<Vec<_>>();
@@ -50,7 +50,7 @@ pub(crate) fn apply_import_macros(
         let Some(source_file) = parsed[module_index].1.clone() else {
             continue;
         };
-        let macro_modules = macro_modules_for_project_root(sources, &path);
+        let mut macro_modules = None;
         let linked_imports = linked_project.import_environment(&path, &source_file);
         let semantics = crate::annotations::AnnotationSemantics::from_source(
             &source_file,
@@ -69,19 +69,21 @@ pub(crate) fn apply_import_macros(
             let StatementKind::Import(import) = &statement.kind else {
                 continue;
             };
-            let mut macro_annotations = Vec::new();
-            for annotation in &import.annotations {
-                match semantics.resolve_annotation(&annotation.name) {
-                    crate::annotations::AnnotationSymbol::Macro => {
-                        macro_annotations.push(annotation.clone());
-                    }
-                    crate::annotations::AnnotationSymbol::External => {}
-                    _ => {}
-                }
-            }
+            let macro_annotations = import
+                .annotations
+                .iter()
+                .filter(|annotation| {
+                    matches!(
+                        semantics.resolve_annotation(&annotation.name),
+                        crate::annotations::AnnotationSymbol::Macro
+                    )
+                })
+                .collect::<Vec<_>>();
             if macro_annotations.is_empty() {
                 continue;
             }
+            let macro_modules =
+                macro_modules.get_or_insert_with(|| macro_modules_for_project_root(sources, &path));
             let mut current = import.clone();
             let mut should_delete = false;
             let mut consumed_annotations = Vec::new();
@@ -92,8 +94,8 @@ pub(crate) fn apply_import_macros(
                     &source.source,
                     &source_file,
                     &current,
-                    &annotation,
-                    &macro_modules,
+                    annotation,
+                    macro_modules,
                 );
                 match outcome {
                     ImportMacroOutcome::NotApplicable => {}
@@ -202,12 +204,14 @@ pub(crate) fn macro_modules_for_project_root(
     let files = sources
         .iter()
         .filter_map(|source| {
-            crate::parse_syntax(&source.source).ok().map(|source_file| {
-                (
-                    normalize_project_path(&source.path),
-                    (source.source.clone(), source_file),
-                )
-            })
+            crate::parse_syntax_for_path(&source.source, &source.path)
+                .ok()
+                .map(|source_file| {
+                    (
+                        normalize_project_path(&source.path),
+                        (source.source.clone(), source_file),
+                    )
+                })
         })
         .collect::<HashMap<_, _>>();
     let macro_closure = macro_module_closure(&files);
@@ -530,6 +534,8 @@ fn execute_import_macro(
             })
             .cloned()
             .collect(),
+        kind: source_file.kind,
+        ambient_spans: source_file.ambient_spans.clone(),
     };
 
     let world =

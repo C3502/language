@@ -1,6 +1,12 @@
 use crate::span::Span;
 
-pub(crate) const AST_API_TYPE_NAMES: &[&str] = &["Diagnostic", "MacroContext", "TypeChecker"];
+pub(crate) const AST_API_TYPE_NAMES: &[&str] = &[
+    "Diagnostic",
+    "SyntaxKind",
+    "Type",
+    "TypeChecker",
+    "MacroContext",
+];
 
 pub(crate) const AST_NODE_TYPE_NAMES: &[&str] = &[
     "Node",
@@ -120,10 +126,70 @@ pub(crate) fn is_ast_type_name(name: &str) -> bool {
     is_ast_node_type_name(name) || AST_API_TYPE_NAMES.contains(&name)
 }
 
+/// Canonical syntax category for a concrete macro AST node.
+///
+/// The public `std/ast` `SyntaxKind` surface is intentionally opaque in
+/// v0.1.59. Internally this wrapper reuses the canonical node-category catalog
+/// rather than introducing a second taxonomy or treating semantic `Type` as a
+/// syntax category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SyntaxKind(&'static str);
+
+impl SyntaxKind {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        AST_NODE_TYPE_NAMES
+            .iter()
+            .copied()
+            .find(|candidate| *candidate == name)
+            .map(Self)
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        self.0
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SourceFile {
     pub span: Span,
     pub statements: Vec<Statement>,
+    pub kind: SourceFileKind,
+    pub ambient_spans: Vec<Span>,
+}
+
+impl SourceFile {
+    pub fn is_declaration_file(&self) -> bool {
+        self.kind == SourceFileKind::Declaration
+    }
+
+    pub fn is_ambient_span(&self, span: Span) -> bool {
+        self.kind == SourceFileKind::Declaration
+            || self
+                .ambient_spans
+                .iter()
+                .any(|ambient| ambient.start == span.start && ambient.end == span.end)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SourceFileKind {
+    #[default]
+    Source,
+    Declaration,
+}
+
+impl SourceFileKind {
+    pub fn detect(path: impl AsRef<std::path::Path>) -> Self {
+        let path = path.as_ref();
+        if path
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().ends_with(".d.tsp"))
+        {
+            Self::Declaration
+        } else {
+            Self::Source
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1411,4 +1477,23 @@ pub enum TypeQueryOperand {
 pub struct EntityName {
     pub span: Span,
     pub segments: Vec<Identifier>,
+}
+
+#[cfg(test)]
+mod syntax_kind_tests {
+    use super::{SyntaxKind, AST_NODE_TYPE_NAMES};
+
+    #[test]
+    fn syntax_kind_reuses_only_canonical_node_categories() {
+        for name in AST_NODE_TYPE_NAMES {
+            assert_eq!(
+                SyntaxKind::from_name(name).map(SyntaxKind::as_str),
+                Some(*name)
+            );
+        }
+
+        assert_eq!(SyntaxKind::from_name("Type"), None);
+        assert_eq!(SyntaxKind::from_name("SyntaxKind"), None);
+        assert_eq!(SyntaxKind::from_name("NumericLiteral"), None);
+    }
 }

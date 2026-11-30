@@ -2,16 +2,16 @@
 
 const fs = require('node:fs')
 const path = require('node:path')
+const { version: VERSION } = require('./package.json')
 
-const VERSION = '0.1.57'
 const STDLIB_DIR = __dirname
 const STDLIB_FILES = Object.freeze([
-  Object.freeze({ specifier: 'std', file: 'std/index.tsp' }),
-  Object.freeze({ specifier: 'std/collections', file: 'std/collections.tsp' }),
-  Object.freeze({ specifier: 'std/async', file: 'std/async.tsp' }),
-  Object.freeze({ specifier: 'std/binary', file: 'std/binary.tsp' }),
-  Object.freeze({ specifier: 'std/utils', file: 'std/utils.tsp' }),
-  Object.freeze({ specifier: 'std/ast', file: 'std/ast.tsp' }),
+  Object.freeze({ specifier: 'std', file: 'std/index.d.tsp' }),
+  Object.freeze({ specifier: 'std/collections', file: 'std/collections.d.tsp' }),
+  Object.freeze({ specifier: 'std/async', file: 'std/async.d.tsp' }),
+  Object.freeze({ specifier: 'std/binary', file: 'std/binary.d.tsp' }),
+  Object.freeze({ specifier: 'std/utils', file: 'std/utils.d.tsp' }),
+  Object.freeze({ specifier: 'std/ast', file: 'std/ast.d.tsp' }),
 ])
 
 function version() {

@@ -5,6 +5,8 @@ pub const AST_NODE_TYPE_NAMES: &[&str] = crate::ast::AST_NODE_TYPE_NAMES;
 
 const AST_AUXILIARY_EXPORTS: &[StdExport] = &[
     StdExport::type_only("Diagnostic"),
+    StdExport::type_only("SyntaxKind"),
+    StdExport::type_only("Type"),
     StdExport::type_only("TypeChecker"),
     StdExport::type_only("MacroContext"),
     StdExport::value("createIdentifier"),
@@ -24,10 +26,6 @@ const AST_AUXILIARY_EXPORTS: &[StdExport] = &[
     StdExport::value("createBlockStatement"),
     StdExport::value("parseAst"),
     StdExport::value("useMacroContext"),
-    StdExport::builtin_macro("Transparent", "std/ast:BuiltinMacro.Transparent"),
-    StdExport::builtin_macro("Evaluation", "std/ast:BuiltinMacro.Evaluation"),
-    StdExport::builtin_macro("Platform", "std/ast:BuiltinMacro.Platform"),
-    StdExport::builtin_macro("Architecture", "std/ast:BuiltinMacro.Architecture"),
 ];
 
 pub(crate) fn exports() -> &'static [StdExport] {

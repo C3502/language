@@ -22,7 +22,7 @@ fn assert_message(source: &str, message: &str) {
 fn resolves_retention_policy_through_std_identity_and_aliases() {
     assert_ok(
         r#"
-import { RetentionPolicy } from "std"
+import { Retention, RetentionPolicy } from "std"
 
 @Retention(RetentionPolicy.Source)
 annotation SourceOnly {}
@@ -37,9 +37,9 @@ annotation RuntimeOnly {}
 
     assert_ok(
         r#"
-import { RetentionPolicy as Policy } from "std"
+import { Retention as Retain, RetentionPolicy as Policy } from "std"
 
-@Retention(Policy.Runtime)
+@Retain(Policy.Runtime)
 annotation RuntimeOnly {}
 "#,
     );
@@ -48,7 +48,7 @@ annotation RuntimeOnly {}
         r#"
 import * as Std from "std"
 
-@Retention(Std.RetentionPolicy.Runtime)
+@Std.Retention(Std.RetentionPolicy.Runtime)
 annotation RuntimeOnly {}
 "#,
     );
@@ -58,6 +58,8 @@ annotation RuntimeOnly {}
 fn rejects_non_std_retention_policy_names_and_members() {
     assert_message(
         r#"
+import { Retention } from "std"
+
 enum RetentionPolicy { Runtime }
 
 @Retention(RetentionPolicy.Runtime)
@@ -68,7 +70,7 @@ annotation RuntimeOnly {}
 
     assert_message(
         r#"
-import { RetentionPolicy } from "std"
+import { Retention, RetentionPolicy } from "std"
 
 @Retention(RetentionPolicy.CompileTime)
 annotation RuntimeOnly {}

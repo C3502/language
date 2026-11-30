@@ -33,14 +33,14 @@ async function run() {
   const workspaceFolder = vscode.workspace.workspaceFolders?.[0]
   assert.ok(workspaceFolder, 'The E2E workspace folder was not opened.')
 
-  await verifySingleFileLanguageFeatures(workspaceFolder)
+  await verifySingleFileLanguageFeatures(workspaceFolder, extension.extensionUri)
   await verifyRelativeNamespaceMembers(workspaceFolder)
   await verifyWorkspaceSymbolsAcrossFiles(workspaceFolder)
   await verifyCrossFileSemanticTokens(workspaceFolder)
   await verifyModuleImportQuickFix(workspaceFolder)
 }
 
-async function verifySingleFileLanguageFeatures(workspaceFolder) {
+async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
   const { uri: fixtureUri } = await openFixture(workspaceFolder, FIXTURE_FILE)
 
   const diagnostics = await waitForDiagnostic(
@@ -100,6 +100,36 @@ async function verifySingleFileLanguageFeatures(workspaceFolder) {
   )
   assert.ok(quickFix.edit, 'Quick fix did not include a WorkspaceEdit.')
   log('quick fix received: Add `type` to import')
+
+  const astDeclaration = vscode.Uri.joinPath(
+    extensionUri,
+    'server',
+    'language-server',
+    'stdlib',
+    'std',
+    'ast.d.tsp',
+  )
+  const definitions = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeDefinitionProvider',
+      quickFixUri,
+      positionOfText(quickFixDocument, 'TypeNode'),
+    ),
+    result => definitionLocations(result).some(location =>
+      uriEquals(location.uri, astDeclaration),
+    ),
+    'TypeNode definition in the bundled declaration file',
+  )
+  const definition = definitionLocations(definitions).find(location =>
+    uriEquals(location.uri, astDeclaration),
+  )
+  const declarationDocument = await withTimeout(
+    vscode.workspace.openTextDocument(astDeclaration),
+    'opening the bundled declaration file',
+  )
+  assert.equal(declarationDocument.languageId, 'tsp')
+  assert.equal(declarationDocument.getText(definition.range), 'TypeNode')
+  log('standard library definition received: TypeNode in ast.d.tsp')
 }
 
 async function verifyRelativeNamespaceMembers(workspaceFolder) {

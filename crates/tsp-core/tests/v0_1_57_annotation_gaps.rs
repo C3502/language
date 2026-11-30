@@ -88,7 +88,7 @@ class Subject {}
 fn rejects_transparent_on_non_interface_declarations() {
     assert_error_contains(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 @Transparent
 class Subject {}
@@ -98,7 +98,7 @@ class Subject {}
 
     assert_error_contains(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 @Transparent
 function subject(): void {}
@@ -111,7 +111,7 @@ function subject(): void {}
 fn rejects_transparent_interface_members_and_declaration_merging() {
     assert_error_contains(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 @Transparent
 interface Subject {
@@ -123,7 +123,7 @@ interface Subject {
 
     assert_error_contains(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 @Transparent
 interface Subject {}
@@ -135,7 +135,7 @@ interface Subject {}
 
     assert_ok(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 interface Left { readonly left: Number }
 
@@ -149,6 +149,8 @@ interface Subject extends Left {}
 fn enforces_inherited_annotation_declaration_target() {
     assert_ok(
         r#"
+import { Inherited } from "std"
+
 @Inherited
 annotation Marker {}
 "#,
@@ -156,6 +158,8 @@ annotation Marker {}
 
     assert_error_contains(
         r#"
+import { Inherited } from "std"
+
 @Inherited
 class Subject {}
 "#,
@@ -167,7 +171,7 @@ class Subject {}
 fn validates_retention_policy_arguments() {
     assert_ok(
         r#"
-import { RetentionPolicy } from "std"
+import { Retention, RetentionPolicy } from "std"
 
 @Retention(RetentionPolicy.Binary)
 annotation Marker {}
@@ -176,6 +180,8 @@ annotation Marker {}
 
     assert_error_contains(
         r#"
+import { Retention } from "std"
+
 @Retention
 annotation Marker {}
 "#,
@@ -184,7 +190,7 @@ annotation Marker {}
 
     assert_error_contains(
         r#"
-import { RetentionPolicy } from "std"
+import { Retention, RetentionPolicy } from "std"
 
 @Retention(RetentionPolicy.Invalid)
 annotation Marker {}

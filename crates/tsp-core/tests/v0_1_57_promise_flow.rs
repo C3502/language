@@ -387,7 +387,7 @@ async function inspect(flag: Boolean): Promise<void, never> {
 fn accepts_disposable_intersections_and_transparent_resources() {
     assert_ok(&source(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 import type { Disposable, Intersection } from "std"
 
 interface Named {

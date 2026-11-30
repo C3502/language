@@ -158,12 +158,23 @@ describe('standard library member contracts', () => {
     expect(stdContractMember(contract('MacroContext'), 'report', false)?.member.signature)
       .toBe('report(diagnostic: Diagnostic): void')
 
+    expect(stdAstTypeContract('TypeChecker')).toMatchObject({
+      specifier: 'std/ast',
+      name: 'TypeChecker',
+    })
+    expect(stdContractMember(contract('TypeChecker'), 'getTypeOf', false)?.member.signature)
+      .toBe('getTypeOf(value: unknown): Type')
+    expect(stdContractMember(contract('TypeChecker'), 'getTypeOfName', false)?.member.signature)
+      .toBe('getTypeOfName(name: String): Type')
+
     expect(stdExportSemanticTokenType('std/async', 'Promise')).toBe('class')
     expect(stdExportSemanticTokenType('std/collections', 'Array')).toBe('class')
-    expect(stdExportSemanticTokenType('std/ast', 'Platform')).toBe('macro')
+    expect(stdExportSemanticTokenType('std', 'Platform')).toBe('macro')
     expect(stdExportSemanticTokenType('std/ast', 'MacroContext')).toBe(
       'interface',
     )
+    expect(stdExportSemanticTokenType('std/ast', 'SyntaxKind')).toBe('interface')
+    expect(stdExportSemanticTokenType('std/ast', 'Type')).toBe('interface')
     expect(stdExportSemanticTokenType('std', 'AnnotationTarget')).toBe('enum')
     expect(stdExportSemanticTokenType('std', 'RetentionPolicy')).toBe('enum')
     expect(stdEnumMembers('std', 'RetentionPolicy')).toEqual([

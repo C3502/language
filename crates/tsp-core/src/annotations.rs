@@ -1,12 +1,11 @@
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
-use crate::project::{LinkedImportEnvironment, LinkedNamespace, LinkedValue};
+use crate::project::{LinkedExport, LinkedImportEnvironment, LinkedNamespace, LinkedValue};
 use crate::span::Span;
 use crate::stdlib;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-const META_ANNOTATIONS: [&str; 4] = ["Target", "Retention", "Repeatable", "Inherited"];
 const ANNOTATION_PARAMETER_TYPE_CODE: &str = "annotation-parameter-type";
 const ANNOTATION_CONSTRUCTOR_CODE: &str = "annotation-constructor";
 const MACRO_TARGET_TYPE_CODE: &str = "macro-target-type";
@@ -132,10 +131,10 @@ pub(crate) enum BuiltinMacro {
 impl BuiltinMacro {
     fn from_std_identity(identity: &str) -> Option<Self> {
         Some(match identity {
-            "std/ast:BuiltinMacro.Transparent" => Self::Transparent,
-            "std/ast:BuiltinMacro.Evaluation" => Self::Evaluation,
-            "std/ast:BuiltinMacro.Platform" => Self::Platform,
-            "std/ast:BuiltinMacro.Architecture" => Self::Architecture,
+            "std:BuiltinMacro.Transparent" => Self::Transparent,
+            "std:BuiltinMacro.Evaluation" => Self::Evaluation,
+            "std:BuiltinMacro.Platform" => Self::Platform,
+            "std:BuiltinMacro.Architecture" => Self::Architecture,
             _ => return None,
         })
     }
@@ -150,6 +149,26 @@ impl BuiltinMacro {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum MetaAnnotation {
+    Target,
+    Retention,
+    Repeatable,
+    Inherited,
+}
+
+impl MetaAnnotation {
+    fn from_std_identity(identity: &str) -> Option<Self> {
+        Some(match identity {
+            "std:MetaAnnotation.Target" => Self::Target,
+            "std:MetaAnnotation.Retention" => Self::Retention,
+            "std:MetaAnnotation.Repeatable" => Self::Repeatable,
+            "std:MetaAnnotation.Inherited" => Self::Inherited,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StdEnum {
     AnnotationTarget,
@@ -160,7 +179,7 @@ pub(crate) enum StdEnum {
 }
 
 impl StdEnum {
-    fn from_std_export(name: &str) -> Option<Self> {
+    pub(crate) fn from_std_export(name: &str) -> Option<Self> {
         Some(match name {
             "AnnotationTarget" => Self::AnnotationTarget,
             "RetentionPolicy" => Self::RetentionPolicy,
@@ -189,13 +208,31 @@ pub(crate) enum AnnotationNamespace {
     Local(HashMap<String, AnnotationSymbol>),
 }
 
+impl AnnotationNamespace {
+    fn resolve_member(&self, name: &str) -> AnnotationSymbol {
+        match self {
+            Self::Std("std") => std_annotation_symbol(name),
+            Self::Std("std/ast") if name == "Diagnostic" => AnnotationSymbol::Diagnostic,
+            Self::Std(_) => AnnotationSymbol::Unknown,
+            Self::Project(namespace) => namespace
+                .members
+                .get(name)
+                .map_or(AnnotationSymbol::Unknown, symbol_from_linked_export),
+            Self::Local(members) => members
+                .get(name)
+                .cloned()
+                .unwrap_or(AnnotationSymbol::Unknown),
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum AnnotationSymbol {
     UserAnnotation(UserAnnotationRule),
     Macro,
     BuiltinMacro(BuiltinMacro),
     StdEnum(StdEnum),
-    MetaAnnotation,
+    MetaAnnotation(MetaAnnotation),
     Namespace(AnnotationNamespace),
     Diagnostic,
     External,
@@ -207,11 +244,11 @@ pub(crate) struct AnnotationSemantics {
     rules: HashMap<String, UserAnnotationRule>,
     macros: HashSet<String>,
     builtin_macros: HashMap<String, BuiltinMacro>,
+    meta_annotations: HashMap<String, MetaAnnotation>,
     std_enums: HashMap<String, StdEnum>,
     macro_context_imports: HashSet<String>,
     ast_value_namespaces: HashSet<String>,
     namespaces: HashMap<String, AnnotationNamespace>,
-    local_declarations: HashSet<String>,
     unresolved_relative_imports: HashSet<String>,
 }
 
@@ -220,20 +257,25 @@ impl AnnotationSemantics {
         self.rules.contains_key(name)
             || self.macros.contains(name)
             || self.builtin_macros.contains_key(name)
-            || matches!(name, "Target" | "Retention" | "Repeatable" | "Inherited")
+            || self.meta_annotations.contains_key(name)
     }
 
     pub(crate) fn from_source(
         source_file: &SourceFile,
         imports: Option<&LinkedImportEnvironment>,
     ) -> Self {
-        let mut semantics = Self {
-            local_declarations: collect_local_annotation_names(&source_file.statements),
-            ..Self::default()
-        };
+        let mut semantics = Self::default();
         semantics.collect_import_bindings(&source_file.statements, imports);
-        semantics.collect_local_declarations(&source_file.statements, &source_file.statements);
-        semantics.collect_local_namespaces(&source_file.statements, &source_file.statements);
+        semantics.collect_local_declarations(
+            &source_file.statements,
+            &source_file.statements,
+            imports,
+        );
+        semantics.collect_local_namespaces(
+            &source_file.statements,
+            &source_file.statements,
+            imports,
+        );
         semantics
     }
 
@@ -294,7 +336,14 @@ impl AnnotationSemantics {
                 AnnotationSymbol::Unknown
             };
         };
-        self.resolve_namespace_path(namespace, rest)
+        let mut symbol = AnnotationSymbol::Namespace(namespace.clone());
+        for segment in rest {
+            let AnnotationSymbol::Namespace(namespace) = symbol else {
+                return AnnotationSymbol::Unknown;
+            };
+            symbol = namespace.resolve_member(&segment.name);
+        }
+        symbol
     }
 
     pub(crate) fn std_enum_member<'a>(
@@ -309,11 +358,11 @@ impl AnnotationSemantics {
         else {
             return None;
         };
-        (self.std_enum_for_expression(object) == Some(expected)).then_some(property.name.as_str())
-    }
-
-    fn local_declarations(&self) -> &HashSet<String> {
-        &self.local_declarations
+        matches!(
+            self.resolve_expression_symbol(object),
+            AnnotationSymbol::StdEnum(actual) if actual == expected
+        )
+        .then_some(property.name.as_str())
     }
 
     fn resolve_simple_symbol(&self, name: &str) -> AnnotationSymbol {
@@ -326,9 +375,8 @@ impl AnnotationSemantics {
         if let Some(builtin) = self.builtin_macros.get(name) {
             return AnnotationSymbol::BuiltinMacro(*builtin);
         }
-        if let Some(meta) = META_ANNOTATIONS.iter().find(|meta| **meta == name) {
-            let _ = meta;
-            return AnnotationSymbol::MetaAnnotation;
+        if let Some(meta) = self.meta_annotations.get(name) {
+            return AnnotationSymbol::MetaAnnotation(*meta);
         }
         if name == "Diagnostic" {
             return AnnotationSymbol::Diagnostic;
@@ -339,102 +387,44 @@ impl AnnotationSemantics {
         AnnotationSymbol::Unknown
     }
 
-    fn resolve_namespace_path(
-        &self,
-        namespace: &AnnotationNamespace,
-        segments: &[Identifier],
-    ) -> AnnotationSymbol {
-        let Some((first, rest)) = segments.split_first() else {
-            return AnnotationSymbol::Namespace(namespace.clone());
-        };
-        match namespace {
-            AnnotationNamespace::Std(module) => {
-                if !rest.is_empty() {
-                    return AnnotationSymbol::Unknown;
-                }
-                match *module {
-                    "std/ast" => std_builtin_macro_export(&first.name)
-                        .map(AnnotationSymbol::BuiltinMacro)
-                        .or_else(|| {
-                            (first.name == "Diagnostic").then_some(AnnotationSymbol::Diagnostic)
-                        })
-                        .unwrap_or(AnnotationSymbol::Unknown),
-                    "std" => StdEnum::from_std_export(&first.name)
-                        .map(AnnotationSymbol::StdEnum)
-                        .unwrap_or(AnnotationSymbol::Unknown),
-                    _ => AnnotationSymbol::Unknown,
-                }
-            }
-            AnnotationNamespace::Project(namespace) => {
-                let Some(export) = namespace.members.get(&first.name) else {
-                    return AnnotationSymbol::Unknown;
-                };
-                if let Some(namespace) = export.namespace.clone() {
-                    return self
-                        .resolve_namespace_path(&AnnotationNamespace::Project(namespace), rest);
-                }
-                if !rest.is_empty() {
-                    return AnnotationSymbol::Unknown;
-                }
-                symbol_from_linked_export(export)
-            }
-            AnnotationNamespace::Local(members) => {
-                let Some(symbol) = members.get(&first.name) else {
-                    return AnnotationSymbol::Unknown;
-                };
-                if rest.is_empty() {
-                    return symbol.clone();
-                }
-                let AnnotationSymbol::Namespace(namespace) = symbol else {
-                    return AnnotationSymbol::Unknown;
-                };
-                self.resolve_namespace_path(namespace, rest)
-            }
-        }
-    }
-
-    fn std_enum_for_expression(&self, expression: &Expression) -> Option<StdEnum> {
-        let expression = strip_parenthesized(expression);
-        match &expression.kind {
-            ExpressionKind::Identifier(identifier) => self.std_enums.get(&identifier.name).copied(),
+    fn resolve_expression_symbol(&self, expression: &Expression) -> AnnotationSymbol {
+        match &strip_parenthesized(expression).kind {
+            ExpressionKind::Identifier(identifier) => self
+                .std_enums
+                .get(&identifier.name)
+                .copied()
+                .map(AnnotationSymbol::StdEnum)
+                .or_else(|| {
+                    self.namespaces
+                        .get(&identifier.name)
+                        .cloned()
+                        .map(AnnotationSymbol::Namespace)
+                })
+                .unwrap_or(AnnotationSymbol::Unknown),
             ExpressionKind::Member {
                 object, property, ..
             } => {
-                let namespace = self.namespace_for_expression(object)?;
-                match namespace {
-                    AnnotationNamespace::Std("std") => StdEnum::from_std_export(&property.name),
-                    _ => None,
-                }
+                let AnnotationSymbol::Namespace(namespace) = self.resolve_expression_symbol(object)
+                else {
+                    return AnnotationSymbol::Unknown;
+                };
+                namespace.resolve_member(&property.name)
             }
-            _ => None,
+            _ => AnnotationSymbol::Unknown,
         }
     }
 
-    fn namespace_for_expression(&self, expression: &Expression) -> Option<AnnotationNamespace> {
-        let expression = strip_parenthesized(expression);
-        match &expression.kind {
-            ExpressionKind::Identifier(identifier) => {
-                self.namespaces.get(&identifier.name).cloned()
+    fn insert_linked_named_import(&mut self, local: &str, imports: &LinkedImportEnvironment) {
+        if let Some(binding) = imports.named.get(local) {
+            if !binding.type_only {
+                self.insert_imported_symbol(
+                    local.to_owned(),
+                    symbol_from_linked_export(&binding.export),
+                );
+                return;
             }
-            ExpressionKind::Member {
-                object, property, ..
-            } => {
-                let namespace = self.namespace_for_expression(object)?;
-                match namespace {
-                    AnnotationNamespace::Project(namespace) => namespace
-                        .members
-                        .get(&property.name)
-                        .and_then(|export| export.namespace.clone())
-                        .map(AnnotationNamespace::Project),
-                    AnnotationNamespace::Local(members) => match members.get(&property.name) {
-                        Some(AnnotationSymbol::Namespace(namespace)) => Some(namespace.clone()),
-                        _ => None,
-                    },
-                    AnnotationNamespace::Std(_) => None,
-                }
-            }
-            _ => None,
         }
+        self.unresolved_relative_imports.insert(local.to_owned());
     }
 
     fn collect_import_bindings(
@@ -447,11 +437,17 @@ impl AnnotationSemantics {
                 let specifier = import.source.value.as_str();
                 match specifier {
                     "std" => {
+                        if import.is_type_only {
+                            continue;
+                        }
                         if let Some(namespace) = &import.namespace_import {
                             self.namespaces
                                 .insert(namespace.name.clone(), AnnotationNamespace::Std("std"));
                         }
                         for specifier in &import.named_imports {
+                            if specifier.is_type_only {
+                                continue;
+                            }
                             let imported = module_export_name(&specifier.imported);
                             let Some(local) = specifier
                                 .local
@@ -460,9 +456,10 @@ impl AnnotationSemantics {
                             else {
                                 continue;
                             };
-                            if let Some(std_enum) = StdEnum::from_std_export(&imported) {
-                                self.std_enums.insert(local.name.clone(), std_enum);
-                            }
+                            self.insert_imported_symbol(
+                                local.name.clone(),
+                                std_annotation_symbol(&imported),
+                            );
                         }
                     }
                     "std/ast" => {
@@ -484,9 +481,6 @@ impl AnnotationSemantics {
                             else {
                                 continue;
                             };
-                            if let Some(builtin) = std_builtin_macro_export(&imported) {
-                                self.builtin_macros.insert(local.name.clone(), builtin);
-                            }
                             if imported == "useMacroContext"
                                 && !import.is_type_only
                                 && !specifier.is_type_only
@@ -517,18 +511,14 @@ impl AnnotationSemantics {
                             continue;
                         };
                         if let Some(default) = &import.default_import {
-                            if let Some(binding) = imports.named.get(&default.name) {
-                                self.insert_imported_symbol(
-                                    default.name.clone(),
-                                    symbol_from_linked_export(&binding.export),
-                                );
-                            } else {
-                                self.unresolved_relative_imports
-                                    .insert(default.name.clone());
-                            }
+                            self.insert_linked_named_import(&default.name, imports);
                         }
                         if let Some(namespace) = &import.namespace_import {
-                            if let Some(binding) = imports.namespaces.get(&namespace.name) {
+                            if let Some(binding) = imports
+                                .namespaces
+                                .get(&namespace.name)
+                                .filter(|binding| !binding.type_only)
+                            {
                                 self.namespaces.insert(
                                     namespace.name.clone(),
                                     AnnotationNamespace::Project(LinkedNamespace {
@@ -548,14 +538,7 @@ impl AnnotationSemantics {
                             else {
                                 continue;
                             };
-                            if let Some(binding) = imports.named.get(&local.name) {
-                                self.insert_imported_symbol(
-                                    local.name.clone(),
-                                    symbol_from_linked_export(&binding.export),
-                                );
-                            } else {
-                                self.unresolved_relative_imports.insert(local.name.clone());
-                            }
+                            self.insert_linked_named_import(&local.name, imports);
                         }
                     }
                 }
@@ -580,11 +563,13 @@ impl AnnotationSemantics {
             AnnotationSymbol::StdEnum(std_enum) => {
                 self.std_enums.insert(name, std_enum);
             }
+            AnnotationSymbol::MetaAnnotation(meta) => {
+                self.meta_annotations.insert(name, meta);
+            }
             AnnotationSymbol::Namespace(namespace) => {
                 self.namespaces.insert(name, namespace);
             }
             AnnotationSymbol::Diagnostic
-            | AnnotationSymbol::MetaAnnotation
             | AnnotationSymbol::External
             | AnnotationSymbol::Unknown => {}
         }
@@ -594,13 +579,14 @@ impl AnnotationSemantics {
         &mut self,
         statements: &[Statement],
         root_statements: &[Statement],
+        imports: Option<&LinkedImportEnvironment>,
     ) {
         for statement in statements {
             match &statement.kind {
                 StatementKind::Annotation(annotation) => {
                     self.rules.insert(
                         annotation.name.name.clone(),
-                        annotation_rule_from_declaration(annotation, root_statements),
+                        annotation_rule_from_declaration(annotation, root_statements, imports),
                     );
                 }
                 StatementKind::Macro(macro_declaration) => {
@@ -609,7 +595,11 @@ impl AnnotationSemantics {
                 _ => {}
             }
             for child in statement_child_statements(statement) {
-                self.collect_local_declarations(std::slice::from_ref(child), root_statements);
+                self.collect_local_declarations(
+                    std::slice::from_ref(child),
+                    root_statements,
+                    imports,
+                );
             }
         }
     }
@@ -618,28 +608,53 @@ impl AnnotationSemantics {
         &mut self,
         statements: &[Statement],
         root_statements: &[Statement],
+        imports: Option<&LinkedImportEnvironment>,
     ) {
         for statement in statements {
             if let StatementKind::Namespace(namespace) = &statement.kind {
-                let members = collect_exported_namespace_symbols(&namespace.body, root_statements);
+                let members =
+                    collect_exported_namespace_symbols(&namespace.body, root_statements, imports);
                 insert_local_namespace(&mut self.namespaces, &namespace.name.segments, members);
             }
         }
     }
 }
 
-fn std_builtin_macro_export(name: &str) -> Option<BuiltinMacro> {
-    stdlib::export("std/ast", name)
-        .filter(|export| export.kind.is_builtin_macro())
-        .and_then(|export| BuiltinMacro::from_std_identity(export.identity))
+fn std_annotation_symbol(name: &str) -> AnnotationSymbol {
+    let Some(export) = stdlib::export("std", name) else {
+        return AnnotationSymbol::Unknown;
+    };
+    std_annotation_symbol_for_export(&export)
 }
 
-fn symbol_from_linked_export(export: &crate::project::LinkedExport) -> AnnotationSymbol {
-    match &export.value {
-        Some(LinkedValue::Annotation(annotation)) => {
+fn std_annotation_symbol_for_export(export: &stdlib::StdExport) -> AnnotationSymbol {
+    if let Some(builtin) = BuiltinMacro::from_std_identity(export.identity) {
+        return AnnotationSymbol::BuiltinMacro(builtin);
+    }
+    if let Some(meta) = MetaAnnotation::from_std_identity(export.identity) {
+        return AnnotationSymbol::MetaAnnotation(meta);
+    }
+    StdEnum::from_std_export(export.name)
+        .map(AnnotationSymbol::StdEnum)
+        .unwrap_or(AnnotationSymbol::Unknown)
+}
+
+fn symbol_from_linked_export(export: &LinkedExport) -> AnnotationSymbol {
+    let Some(value) = &export.value else {
+        return AnnotationSymbol::Unknown;
+    };
+    if let Some(standard) = export.origin.as_deref().and_then(|identity| {
+        stdlib::module_exports("std")?
+            .iter()
+            .find(|candidate| candidate.identity == identity)
+    }) {
+        return std_annotation_symbol_for_export(standard);
+    }
+    match value {
+        LinkedValue::Annotation(annotation) => {
             AnnotationSymbol::UserAnnotation(annotation.rule.clone())
         }
-        Some(LinkedValue::Macro(_)) => AnnotationSymbol::Macro,
+        LinkedValue::Macro(_) => AnnotationSymbol::Macro,
         _ => match &export.namespace {
             Some(namespace) => {
                 AnnotationSymbol::Namespace(AnnotationNamespace::Project(namespace.clone()))
@@ -652,6 +667,7 @@ fn symbol_from_linked_export(export: &crate::project::LinkedExport) -> Annotatio
 fn collect_exported_namespace_symbols(
     statements: &[Statement],
     root_statements: &[Statement],
+    imports: Option<&LinkedImportEnvironment>,
 ) -> HashMap<String, AnnotationSymbol> {
     let mut symbols = HashMap::new();
     for statement in statements {
@@ -672,6 +688,7 @@ fn collect_exported_namespace_symbols(
                     AnnotationSymbol::UserAnnotation(annotation_rule_from_declaration(
                         annotation,
                         root_statements,
+                        imports,
                     )),
                 );
             }
@@ -686,7 +703,11 @@ fn collect_exported_namespace_symbols(
                         .last()
                         .map_or_else(String::new, |segment| segment.name.clone()),
                     AnnotationSymbol::Namespace(AnnotationNamespace::Local(
-                        collect_exported_namespace_symbols(&namespace.body, root_statements),
+                        collect_exported_namespace_symbols(
+                            &namespace.body,
+                            root_statements,
+                            imports,
+                        ),
                     )),
                 );
             }
@@ -1104,24 +1125,13 @@ fn collect_binding_names(pattern: &BindingPattern, names: &mut HashSet<String>) 
     }
 }
 
-fn annotation_retention_from_argument(
-    argument: &AnnotationArgument,
-) -> Option<AnnotationRetention> {
-    let AnnotationArgument::Expression(expression) = argument else {
-        return None;
-    };
-    let ExpressionKind::Member { property, .. } = &expression.kind else {
-        return None;
-    };
-    AnnotationRetention::from_name(&property.name)
-}
-
 pub(crate) fn annotation_rule_from_declaration(
     annotation: &AnnotationDeclaration,
     statements: &[Statement],
+    imports: Option<&LinkedImportEnvironment>,
 ) -> UserAnnotationRule {
     let mut import_semantics = AnnotationSemantics::default();
-    import_semantics.collect_import_bindings(statements, None);
+    import_semantics.collect_import_bindings(statements, imports);
     let local_names = collect_local_annotation_names(statements);
     let mut targets = None;
     let mut retention = AnnotationRetention::Source;
@@ -1129,14 +1139,19 @@ pub(crate) fn annotation_rule_from_declaration(
     let mut repeatable = false;
     let mut default_values = Vec::new();
     for meta in &annotation.annotations {
-        let Some(name) = simple_annotation_name(meta) else {
+        let Some(first) = meta.name.segments.first() else {
             continue;
         };
-        if local_names.contains(name) {
+        if local_names.contains(&first.name) {
             continue;
         }
-        match name {
-            "Target" => {
+        let AnnotationSymbol::MetaAnnotation(kind) =
+            import_semantics.resolve_annotation(&meta.name)
+        else {
+            continue;
+        };
+        match kind {
+            MetaAnnotation::Target => {
                 let mut union = HashSet::new();
                 let mut valid = !meta.arguments.is_empty();
                 for argument in &meta.arguments {
@@ -1160,16 +1175,18 @@ pub(crate) fn annotation_rule_from_declaration(
                     targets.get_or_insert_with(HashSet::new).extend(union);
                 }
             }
-            "Repeatable" => repeatable = true,
-            "Inherited" => inherited = true,
-            "Retention" => {
-                if let [argument] = &meta.arguments[..] {
-                    if let Some(policy) = annotation_retention_from_argument(argument) {
+            MetaAnnotation::Repeatable => repeatable = true,
+            MetaAnnotation::Inherited => inherited = true,
+            MetaAnnotation::Retention => {
+                if let [AnnotationArgument::Expression(expression)] = meta.arguments.as_slice() {
+                    if let Some(policy) = import_semantics
+                        .std_enum_member(expression, StdEnum::RetentionPolicy)
+                        .and_then(AnnotationRetention::from_name)
+                    {
                         retention = policy;
                     }
                 }
             }
-            _ => {}
         }
     }
 
@@ -1764,7 +1781,7 @@ impl<'a> AnnotationValidator<'a> {
             AnnotationSymbol::Macro
             | AnnotationSymbol::BuiltinMacro(_)
             | AnnotationSymbol::StdEnum(_)
-            | AnnotationSymbol::MetaAnnotation
+            | AnnotationSymbol::MetaAnnotation(_)
             | AnnotationSymbol::Namespace(_) => {
                 self.error(
                     annotation.span,
@@ -1922,47 +1939,32 @@ impl<'a> AnnotationValidator<'a> {
     }
 
     fn check_annotation_declaration(&mut self, declaration: &'a AnnotationDeclaration) {
-        let mut meta_counts: HashMap<&str, usize> = HashMap::new();
+        let mut seen = HashSet::new();
         for annotation in &declaration.annotations {
-            let Some(name) = simple_annotation_name(annotation) else {
+            let name = annotation_name(annotation);
+            let AnnotationSymbol::MetaAnnotation(kind) =
+                self.semantics.resolve_annotation(&annotation.name)
+            else {
                 self.error(
                     annotation.span,
-                    "annotation declarations may only use unqualified built-in meta-annotations",
+                    format!(
+                        "`@{name}` must refer to a built-in meta-annotation imported from `std`"
+                    ),
                 );
                 continue;
             };
-            if self.semantics.local_declarations().contains(name)
-                || self.semantics.rules.contains_key(name)
-                || self.semantics.macros.contains(name)
-            {
+            if kind != MetaAnnotation::Target && !seen.insert(kind) {
                 self.error(
                     annotation.span,
-                    "ordinary user annotations cannot decorate annotation declarations",
+                    format!("built-in meta-annotation `@{name}` is not repeatable"),
                 );
-                continue;
             }
-            if !META_ANNOTATIONS.contains(&name) {
-                self.error(
-                    annotation.span,
-                    "annotation declarations may only use built-in meta-annotations",
-                );
-                continue;
-            }
-            if name == "Target" {
-                self.validate_target_meta_arguments(annotation);
-            } else {
-                let count = meta_counts.entry(name).or_insert(0);
-                *count += 1;
-                if *count > 1 {
-                    self.error(
-                        annotation.span,
-                        format!("built-in meta-annotation `@{name}` is not repeatable"),
-                    );
-                }
-            }
-            match name {
-                "Retention" => self.validate_retention_meta_arguments(annotation),
-                "Repeatable" | "Inherited" if !annotation.arguments.is_empty() => {
+            match kind {
+                MetaAnnotation::Target => self.validate_target_meta_arguments(annotation),
+                MetaAnnotation::Retention => self.validate_retention_meta_arguments(annotation),
+                MetaAnnotation::Repeatable | MetaAnnotation::Inherited
+                    if !annotation.arguments.is_empty() =>
+                {
                     self.error(
                         annotation.span,
                         format!("`@{name}` does not accept arguments"),
@@ -2806,7 +2808,7 @@ impl<'a> AnnotationValidator<'a> {
                 AnnotationSymbol::BuiltinMacro(builtin) => {
                     self.validate_conditional_macro_arguments(annotation, builtin);
                 }
-                AnnotationSymbol::MetaAnnotation => {
+                AnnotationSymbol::MetaAnnotation(_) => {
                     self.error(
                         annotation.span,
                         format!("built-in meta-annotation `@{name}` cannot modify an import"),
@@ -2895,11 +2897,18 @@ impl<'a> AnnotationValidator<'a> {
                     self.validate_annotation_call(annotation, &rule);
                 }
                 AnnotationSymbol::Macro | AnnotationSymbol::External => {}
-                AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent) => {}
+                AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent) => {
+                    if target != Some(AnnotationTarget::InterfaceDeclaration) {
+                        self.error(
+                            annotation.span,
+                            "`@Transparent` is only allowed on interface declarations",
+                        );
+                    }
+                }
                 AnnotationSymbol::BuiltinMacro(builtin) => {
                     self.validate_conditional_macro_arguments(annotation, builtin);
                 }
-                AnnotationSymbol::MetaAnnotation => {
+                AnnotationSymbol::MetaAnnotation(_) => {
                     self.error(
                         annotation.span,
                         format!(
@@ -5020,14 +5029,6 @@ fn is_known_std_non_ast_type(name: &str) -> bool {
             | "TypeChecker"
             | "MacroContext"
     )
-}
-
-fn simple_annotation_name(annotation: &Annotation) -> Option<&str> {
-    if annotation.name.segments.len() == 1 {
-        Some(&annotation.name.segments[0].name)
-    } else {
-        None
-    }
 }
 
 fn annotation_name(annotation: &Annotation) -> String {

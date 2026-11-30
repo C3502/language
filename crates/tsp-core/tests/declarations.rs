@@ -58,7 +58,7 @@ abstract class Base {
 fn parses_function_and_class_annotations() {
     let source_file = parse_ok(
         r#"
-import { AnnotationTarget } from "std"
+import { AnnotationTarget, Target } from "std"
 
 annotation Trace {}
 annotation Cache { constructor(value: String) {} }

@@ -1,6 +1,6 @@
 # TSP Language Support for VS Code
 
-为 `.tsp` 文件提供语法高亮、诊断、补全、重载签名帮助、选择范围、悬停、定义、
+为 `.tsp` 与 `.d.tsp` 文件提供语法高亮、诊断、补全、重载签名帮助、选择范围、悬停、定义、
 引用、文档高亮、折叠、模块链接、重命名和符号大纲。扩展启动内置的 Node
 语言服务器，后者通过 napi-rs 调用 Rust 解析器。
 
@@ -38,7 +38,7 @@ pnpm exec vp run vscode:prepare
 服务器并重新分析已打开文档。`tsp.trace.server` 可设为 `messages` 或
 `verbose`，协议 trace 会写入独立的 “TSP Language Server Trace” 输出通道。
 
-语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供，覆盖 v0.1.57 的关键字、
+语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供，覆盖 v0.1.59 的关键字、
 标准类型与协议、注解/宏调用、`quote` 插值和展开、尾随闭包、可选链、空值
 合并、match 箭头与标签枚举。`language-configuration.json` 提供括号、注释、
 自动闭合和缩进规则。运行下面的任务会用 `vscode-textmate` 和 Oniguruma
@@ -52,8 +52,9 @@ pnpm exec vp run tsp-vscode#test
 ### Extension Host E2E
 
 `tests/e2e` 使用 `@vscode/test-electron` 启动真实的 Extension Development
-Host，并验证扩展激活、内置语言服务器启动、`.tsp` 文档诊断和补全。夹具位于
-`tests/e2e/fixtures/workspace`，只使用本地文件，不依赖网络或远程服务。
+Host，验证扩展激活、内置语言服务器启动、`.tsp` 文档诊断和补全，以及跳转到
+扩展包内的标准库 `.d.tsp` 声明。夹具位于 `tests/e2e/fixtures/workspace`，
+只使用本地文件，不依赖网络或远程服务。
 
 一个任务会完成扩展/语言服务器构建并启动真实 Extension Host：
 

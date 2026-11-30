@@ -1,6 +1,6 @@
 # TSP bootstrap frontend
 
-这是 TSP 语言在 Rust 中的第一个可运行实现切片，对应语言规范 v0.1.57 的
+这是 TSP 语言在 Rust 中的第一个可运行实现切片，对应语言规范 v0.1.59 的
 `Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析和静态检查实现；Node
 语言服务器通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。
 当前实现覆盖前端、保守但可用的类型检查、编译期宏执行、标准库身份表、LSP
@@ -149,7 +149,7 @@ Rust 参考实现和 CLI 入口。当前支持：
   以及跨文件 import/export 绑定元数据。
 - 全量 semantic tokens（UTF-16 编码，包含声明、引用、关键字、注解和标准库
   enum 成员）及失败时清空旧 token 的恢复策略。
-- 标准库模块、导出、enum 成员和 `std/ast` 内建宏的补全与悬停。
+- 标准库模块、导出、enum 成员和 `std` 内建宏的补全与悬停。
 - 打包语言服务器后扫描运行时 chunk，禁止重新引入 `@tsp/stdlib` 运行时依赖；
   smoke test 从隔离目录启动 bundled server，Extension Host E2E 验证 LSP 实际进入
   `running` 状态。
@@ -309,7 +309,7 @@ cargo run -p tsp-cli -- lsp
 - `src/project.rs`：目录级模块解析、导入导出图和跨模块诊断。
 - `src/resolve.rs`：名称解析、保守静态检查与规范类型身份，公开 `resolve` 与
   `resolve_source`。
-- `src/stdlib.rs`：v0.1.57 标准库模块、导出、enum 成员和内建宏身份表。
+- `src/stdlib.rs`：v0.1.59 标准库模块、导出、enum 成员和内建宏身份表。
 
 测试按词法、声明、类型、结构语法、模式、控制流、模块、元编程和名称解析拆分；
 `crates/tsp-core/tests/fixtures/spec_confirmed.tsp` 汇总规范 Confirmed 区的

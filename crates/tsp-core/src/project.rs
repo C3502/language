@@ -411,8 +411,13 @@ impl LinkedProject {
         current: &Path,
         file: &SourceFile,
     ) -> LinkedImportEnvironment {
+        let mut environment = self.import_bindings(current, file);
+        environment.project = self.clone();
+        environment
+    }
+
+    fn import_bindings(&self, current: &Path, file: &SourceFile) -> LinkedImportEnvironment {
         let mut environment = LinkedImportEnvironment {
-            project: self.clone(),
             current: normalize_path(current),
             ..LinkedImportEnvironment::default()
         };
@@ -780,10 +785,17 @@ fn namespace_export_identity(module: &Path) -> ExportIdentity {
     }
 }
 
-fn std_export_identity(specifier: &str, imported: &str) -> ExportIdentity {
+fn std_export_identity(specifier: &str, identity: &str) -> ExportIdentity {
     ExportIdentity {
-        module: PathBuf::from(format!("<std:{specifier}:{imported}>")),
+        module: PathBuf::from(format!("<std:{specifier}:{identity}>")),
         span: Span::empty(0),
+    }
+}
+
+fn std_export_kinds(export: &crate::stdlib::StdExport) -> ExportKinds {
+    ExportKinds {
+        value: export.has_value(),
+        ty: export.has_type(),
     }
 }
 
@@ -909,6 +921,82 @@ fn linked_std_namespace_origin(specifier: &str) -> String {
     format!("<std:{specifier}>::<namespace>")
 }
 
+fn linked_std_exports() -> LinkedExports {
+    use crate::stdlib::{StdEnumMemberValue, StdExportKind};
+
+    let mut exports = BTreeMap::new();
+    for export in crate::stdlib::module_exports("std").into_iter().flatten() {
+        let canonical = export.identity.to_owned();
+        let linked = match export.kind {
+            StdExportKind::BuiltinMacro | StdExportKind::MetaAnnotation => LinkedExport {
+                value: Some(LinkedValue::Variable {
+                    kind: VariableKind::Const,
+                    type_node: None,
+                    initializer: None,
+                }),
+                origin: Some(canonical),
+                ..LinkedExport::default()
+            },
+            _ if crate::annotations::StdEnum::from_std_export(export.name).is_some() => {
+                let Some(members) = export.enum_members else {
+                    continue;
+                };
+                let span = Span::empty(0);
+                let declaration = EnumDeclaration {
+                    span,
+                    annotations: Vec::new(),
+                    name: Identifier {
+                        span,
+                        name: export.name.to_owned(),
+                    },
+                    type_parameters: Vec::new(),
+                    members: members
+                        .iter()
+                        .filter_map(|member| {
+                            let kind = match member.value? {
+                                StdEnumMemberValue::Number(value) => {
+                                    ExpressionKind::NumberLiteral(value.to_string())
+                                }
+                                StdEnumMemberValue::String(value) => {
+                                    ExpressionKind::StringLiteral(StringLiteral {
+                                        span,
+                                        value: value.to_owned(),
+                                    })
+                                }
+                            };
+                            Some(EnumMember {
+                                span,
+                                name: Identifier {
+                                    span,
+                                    name: member.name.to_owned(),
+                                },
+                                type_arguments: Vec::new(),
+                                fields: None,
+                                initializer: Some(Expression { span, kind }),
+                            })
+                        })
+                        .collect(),
+                };
+                LinkedExport {
+                    value: Some(LinkedValue::Enum {
+                        declaration: declaration.clone(),
+                        canonical: canonical.clone(),
+                    }),
+                    ty: Some(LinkedType::Enum {
+                        declaration,
+                        canonical: canonical.clone(),
+                    }),
+                    namespace: None,
+                    origin: Some(canonical),
+                }
+            }
+            _ => continue,
+        };
+        exports.insert(export.name.to_owned(), linked);
+    }
+    exports
+}
+
 fn linked_namespace_reexport_origin(
     from: &Path,
     specifier: &str,
@@ -1000,6 +1088,7 @@ fn linked_export_for_declaration(
                 let mut rule = crate::annotations::annotation_rule_from_declaration(
                     annotation,
                     file_statements,
+                    None,
                 );
                 rule.identity = canonical.clone();
                 crate::annotations::LinkedAnnotation {
@@ -1136,6 +1225,41 @@ fn build_linked_locals(
         }
     }
     locals
+}
+
+pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedModule>> {
+    thread_local! {
+        static BINARY: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
+        static UTILS: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
+    }
+    let slot = match specifier {
+        "std/binary" => &BINARY,
+        "std/utils" => &UTILS,
+        _ => return None,
+    };
+    slot.with(|module| {
+        module
+            .get_or_init(|| {
+                let source = crate::stdlib_sources::source(specifier)?;
+                let file =
+                    crate::parse_syntax_with_kind(source, SourceFileKind::Declaration).ok()?;
+                let path = PathBuf::from(format!("<std:{specifier}>"));
+                let exports = build_linked_locals(
+                    &file.statements,
+                    &path,
+                    "",
+                    &file.statements,
+                    &HashMap::new(),
+                    &mut |_| BTreeMap::new(),
+                );
+                Some(Rc::new(LinkedModule {
+                    path,
+                    exports,
+                    initialization_errors: Vec::new(),
+                }))
+            })
+            .clone()
+    })
 }
 
 fn linked_scope_exports(
@@ -1278,8 +1402,11 @@ fn linked_scope_exports(
         };
         if reexport.type_only {
             export.retain_types();
+            if !export.has_type() {
+                continue;
+            }
         }
-        merge_linked_export(&mut exports, reexport.exported.clone(), export);
+        merge_linked_export(&mut exports, reexport.exported, export);
     }
 
     for namespace in namespace_reexports {
@@ -1454,6 +1581,7 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
         .enumerate()
         .map(|(index, (path, _))| (normalize_path(path), index))
         .collect();
+    let standard_exports = std::cell::OnceCell::new();
     let exports = module_export_maps(files.len(), |index, load| {
         let (path, file) = &files[index];
         linked_scope_exports(
@@ -1463,6 +1591,9 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
             &file.statements,
             &by_path,
             &mut |source| {
+                if source == "std" {
+                    return standard_exports.get_or_init(linked_std_exports).clone();
+                }
                 resolve_module_index(path, source, &by_path)
                     .map(&mut *load)
                     .unwrap_or_default()
@@ -1481,9 +1612,59 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
             }),
         );
     }
-    LinkedProject {
+    let mut project = LinkedProject {
         modules: linked_modules,
         semantics: Rc::new(RefCell::new(LinkedSemanticTable::default())),
+    };
+    let contexts = files
+        .iter()
+        .filter_map(|(path, file)| {
+            let imports = project.import_bindings(path, file);
+            (!imports.named.is_empty() || !imports.namespaces.is_empty())
+                .then(|| (normalize_path(path), (&file.statements[..], imports)))
+        })
+        .collect::<HashMap<_, _>>();
+    if !contexts.is_empty() {
+        let mut rules = HashMap::new();
+        for module in project.modules.values_mut() {
+            resolve_linked_annotation_rules(
+                &mut Rc::make_mut(module).exports,
+                &contexts,
+                &mut rules,
+            );
+        }
+    }
+    project
+}
+
+fn resolve_linked_annotation_rules(
+    exports: &mut LinkedExports,
+    contexts: &HashMap<PathBuf, (&[Statement], LinkedImportEnvironment)>,
+    rules: &mut HashMap<String, crate::annotations::UserAnnotationRule>,
+) {
+    for export in exports.values_mut() {
+        if let Some(LinkedValue::Annotation(annotation)) = &mut export.value {
+            let identity = &annotation.rule.identity;
+            if let Some((path, _)) = identity.rsplit_once("::") {
+                if let Some((statements, imports)) = contexts.get(Path::new(path)) {
+                    annotation.rule = rules
+                        .entry(identity.clone())
+                        .or_insert_with(|| {
+                            let mut rule = crate::annotations::annotation_rule_from_declaration(
+                                &annotation.declaration,
+                                statements,
+                                Some(imports),
+                            );
+                            rule.identity.clone_from(identity);
+                            rule
+                        })
+                        .clone();
+                }
+            }
+        }
+        if let Some(namespace) = &mut export.namespace {
+            resolve_linked_annotation_rules(&mut namespace.members, contexts, rules);
+        }
     }
 }
 
@@ -1556,11 +1737,12 @@ pub(crate) fn build_module_graph_from_rewritten_sources(
     let mut modules = Vec::new();
     let mut by_path = HashMap::new();
     let mut parse_failures = Vec::new();
+    let mut files = Vec::new();
 
     for (source, source_file) in sources.iter().zip(source_files) {
         let file = match source_file {
             Some(file) => file.clone(),
-            None => match crate::parse_syntax(&source.source) {
+            None => match crate::parse_syntax_for_path(&source.source, &source.path) {
                 Ok(file) => file,
                 Err(diagnostics) => {
                     parse_failures.push(ProjectParseFailure {
@@ -1571,8 +1753,13 @@ pub(crate) fn build_module_graph_from_rewritten_sources(
                 }
             },
         };
-        let filtered = crate::target::filter_source_file(&file, target);
-        let path = normalize_path(&source.path);
+        files.push((normalize_path(&source.path), file));
+    }
+    let linked = build_linked_project_from_asts(&files);
+    for (path, file) in files {
+        let imports = linked.import_bindings(&path, &file);
+        let semantics = crate::annotations::AnnotationSemantics::from_source(&file, Some(&imports));
+        let filtered = crate::target::filter_source_file_with_semantics(&file, target, &semantics);
         let index = build_module_index(&filtered.source_file, &path);
         by_path.insert(path.clone(), modules.len());
         modules.push(ProjectModule {
@@ -4797,20 +4984,14 @@ fn namespace_exports_for_module(
             let Some(export) = crate::stdlib::export(&reexport.source, &reexport.imported) else {
                 continue;
             };
-            let mut kinds = ExportKinds::default();
-            if export.has_value() {
-                kinds = kinds.merge(ExportKinds::VALUE);
-            }
-            if export.has_type() {
-                kinds = kinds.merge(ExportKinds::TYPE);
-            }
+            let mut kinds = std_export_kinds(&export);
             if reexport.type_only {
                 kinds = kinds.type_only();
             }
             let mut candidate = NamespaceCandidate::default();
             candidate.add(
                 kinds,
-                &std_export_identity(&reexport.source, &reexport.imported),
+                &std_export_identity(&reexport.source, export.identity),
             );
             if !candidate.is_empty() {
                 result
@@ -4875,10 +5056,25 @@ fn namespace_exports_for_module(
         })
         .collect::<HashMap<_, _>>();
     for star in &module.index.star_exports {
-        let Some(target_index) = resolve_module_index(&module.path, &star.source, by_path) else {
-            continue;
+        let target_exports = if let Some(exports) = crate::stdlib::module_exports(&star.source) {
+            exports
+                .iter()
+                .map(|export| {
+                    let mut candidate = NamespaceCandidate::default();
+                    candidate.add(
+                        std_export_kinds(export),
+                        &std_export_identity(&star.source, export.identity),
+                    );
+                    (export.name.to_owned(), candidate)
+                })
+                .collect()
+        } else {
+            let Some(target_index) = resolve_module_index(&module.path, &star.source, by_path)
+            else {
+                continue;
+            };
+            load(target_index)
         };
-        let target_exports = load(target_index);
         for (name, mut candidate) in target_exports {
             if name == "default" {
                 continue;
@@ -5422,9 +5618,10 @@ pub(crate) fn module_candidates(from: &Path, specifier: &str) -> Vec<PathBuf> {
     let mut candidates = vec![base.clone()];
     if base.extension().is_none() {
         candidates.push(base.with_extension("tsp"));
+        candidates.push(base.with_extension("d.tsp"));
         candidates.push(base.join("index.tsp"));
+        candidates.push(base.join("index.d.tsp"));
     }
-    candidates.sort();
     candidates.dedup();
     candidates
 }

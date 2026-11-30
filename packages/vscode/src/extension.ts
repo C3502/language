@@ -257,7 +257,7 @@ function stdlibArgs(context: vscode.ExtensionContext): string[] {
     'language-server',
     'stdlib',
   )
-  if (isFile(path.join(bundled, 'std', 'index.tsp'))) {
+  if (isFile(path.join(bundled, 'std', 'index.d.tsp'))) {
     return ['--stdlib-dir', bundled]
   }
   const development = path.resolve(
@@ -266,7 +266,7 @@ function stdlibArgs(context: vscode.ExtensionContext): string[] {
     '..',
     'stdlib',
   )
-  return isFile(path.join(development, 'std', 'index.tsp'))
+  return isFile(path.join(development, 'std', 'index.d.tsp'))
     ? ['--stdlib-dir', development]
     : []
 }

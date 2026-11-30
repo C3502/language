@@ -67,11 +67,11 @@ fn enforces_interface_forms_and_member_constraints() {
         "type calculation interfaces may only contain local `type` aliases and `return <Type>` members",
     );
     assert_parse_error_contains(
-        "import { Transparent } from \"std/ast\"\n@Transparent interface Broken { value: Number }",
+        "import { Transparent } from \"std\"\n@Transparent interface Broken { value: Number }",
         "must have an empty body",
     );
     assert_parse_error_contains(
-        "import { Transparent } from \"std/ast\"\n@Transparent class Broken {}",
+        "import { Transparent } from \"std\"\n@Transparent class Broken {}",
         "only allowed on interface declarations",
     );
     assert_parse_error_contains(
@@ -89,7 +89,7 @@ fn enforces_interface_forms_and_member_constraints() {
 
     parse_ok(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 interface Callback {
   (value: Number): String

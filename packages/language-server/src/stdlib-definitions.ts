@@ -55,7 +55,7 @@ export function stdlibDirectory(): string {
       : path.resolve(process.cwd(), directory)
   }
   const bundledDirectory = path.resolve(__dirname, 'stdlib')
-  if (fs.existsSync(path.join(bundledDirectory, 'std', 'index.tsp'))) {
+  if (fs.existsSync(path.join(bundledDirectory, 'std', 'index.d.tsp'))) {
     return bundledDirectory
   }
   const discovered = discoverStdlibDirectory()
@@ -69,6 +69,11 @@ export function stdlibDirectory(): string {
 }
 
 export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
+  const nestedDirectory = path.join(rootDirectory, 'std')
+  const directory = fs.existsSync(path.join(nestedDirectory, 'index.d.tsp'))
+    || !fs.existsSync(path.join(rootDirectory, 'index.d.tsp'))
+    ? nestedDirectory
+    : rootDirectory
   const modules = new Map<string, StdDefinitionModule | null>()
 
   return {
@@ -99,7 +104,7 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
       modules.set(specifier, null)
       return undefined
     }
-    const filePath = path.resolve(rootDirectory, relativeFile)
+    const filePath = path.join(directory, relativeFile)
     let source: string
     try {
       source = fs.readFileSync(filePath, 'utf8')
@@ -240,13 +245,13 @@ function discoverStdlibDirectory(): string | undefined {
     path.resolve(__dirname, '..', '..', 'stdlib'),
   ]
   return candidates.find(candidate =>
-    fs.existsSync(path.join(candidate, 'std', 'index.tsp')),
+    fs.existsSync(path.join(candidate, 'std', 'index.d.tsp')),
   )
 }
 
 function resolveStdlibSpecifier(specifier: string): string | undefined {
   if (specifier === 'std') {
-    return 'std/index.tsp'
+    return 'index.d.tsp'
   }
   const prefix = 'std/'
   if (!specifier.startsWith(prefix)) {
@@ -261,5 +266,5 @@ function resolveStdlibSpecifier(specifier: string): string | undefined {
   ) {
     return undefined
   }
-  return `${specifier}.tsp`
+  return `${relative}.d.tsp`
 }

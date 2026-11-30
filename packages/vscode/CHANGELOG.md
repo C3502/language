@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.59
+
+- Resolve `.d.tsp` declaration files and open standard library definitions
+  from the extension bundle.
+- Load the extension and its language server directly from the packaged
+  VSIX in the Extension Host CI check.
+
 ## 0.1.57
 
 - Follow the v0.1.57 standard-library layout: `std`, `std/collections`,

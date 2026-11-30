@@ -5,23 +5,27 @@ use crate::text::LineIndex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use tsp::ast::{
     AccessModifier, AnnotationArgument, ArrayElement, ArrowFunctionBody, CallArgument, ClassMember,
     ClassMemberKind, ExportKind, Expression, ExpressionKind, ForEachBinding, ForInitializer,
     ImportDeclaration, ImportSpecifier, InterfaceMember, InterfaceMemberKind, MatchArmBody,
-    ModuleExportName, Statement, StatementKind, VariableStatement,
+    ModuleExportName, SourceFile, Statement, StatementKind, VariableStatement,
 };
 use tsp::{
-    check_with_target, filter_source_file, parse_syntax, Architecture, CheckPhase,
-    CompilationTarget, Diagnostic, EvaluationPhase, Platform, Span,
+    check_source_file, check_with_target, filter_source_file, parse_syntax_for_path, Architecture,
+    CheckPhase, CompilationTarget, Diagnostic, EvaluationPhase, Platform, Span,
 };
 use unicode_ident::{is_xid_continue, is_xid_start};
 
 pub(crate) mod uri;
 
-fn target_analysis(source: &str, target: CompilationTarget) -> Option<(String, Analysis)> {
-    let source_file = parse_syntax(source).ok()?;
+fn target_analysis(
+    source: &str,
+    path: &Path,
+    target: CompilationTarget,
+) -> Option<(String, Analysis)> {
+    let source_file = parse_syntax_for_path(source, path).ok()?;
     let filtered = filter_source_file(&source_file, target);
     let analysis_source = filtered.masked_source(source);
     let analysis = Analysis::new(&analysis_source, &filtered.source_file);
@@ -435,6 +439,18 @@ impl Server {
                 .map(|path| normalize_path(&path))
                 .and_then(|path| diagnostics_by_path.remove(&path))
                 .unwrap_or_default();
+            document.project_diagnostics.retain(|project| {
+                !document.diagnostics.iter().any(|(local, phase)| {
+                    let code = local
+                        .code
+                        .as_deref()
+                        .unwrap_or_else(|| phase.fallback_code());
+                    *phase == CheckPhase::Parse
+                        && local.span == project.span
+                        && local.message == project.message
+                        && Some(code) == project.code.as_deref()
+                })
+            });
         }
     }
 
@@ -463,8 +479,9 @@ impl Server {
             if !visited.insert(path.clone()) {
                 continue;
             }
-            sources.insert(path, text.clone());
-            let Some((_, analysis)) = target_analysis(&text, self.compilation_target) else {
+            let analysis = target_analysis(&text, &path, self.compilation_target);
+            sources.insert(path, text);
+            let Some((_, analysis)) = analysis else {
                 continue;
             };
             for reference in analysis.module_references {
@@ -1214,7 +1231,8 @@ impl Server {
                 .signature_help(&document.uri, &document.analysis_source, analysis, offset)
                 .or_else(|| analysis.signature_help(&document.analysis_source, offset));
         }
-        let (recovered, source_file) = analysis::parse_recovering(&document.text, offset)?;
+        let (recovered, source_file) =
+            analysis::parse_recovering_for_path(&document.text, offset, &document.source_path)?;
         let filtered = filter_source_file(&source_file, self.compilation_target);
         let analysis_source = filtered.masked_source(&recovered);
         let recovered_analysis = Analysis::new(&analysis_source, &filtered.source_file);
@@ -1492,10 +1510,10 @@ impl Server {
                 .get("message")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            let Some(fix) = std_import_fix(&document.text, offset, code)
+            let Some(fix) = std_import_fix(document, offset, code)
                 .or_else(|| self.module_import_fix(document, offset, code, message))
-                .or_else(|| using_await_fix(&document.text, offset, code, message))
-                .or_else(|| override_member_fix(&document.text, offset, code))
+                .or_else(|| using_await_fix(document, offset, code, message))
+                .or_else(|| override_member_fix(document, offset, code))
                 .or_else(|| non_exhaustive_match_fix(document, offset, code, message))
             else {
                 continue;
@@ -1531,7 +1549,7 @@ impl Server {
         if !matches!(code, "module-export-missing" | "module-export-kind") {
             return None;
         }
-        let source_file = tsp::parse_syntax(&document.text).ok()?;
+        let source_file = document.parse_syntax().ok()?;
         let mut imports = Vec::new();
         collect_imports(&source_file.statements, &mut imports);
         let import = imports.into_iter().find(|import| {
@@ -1666,7 +1684,7 @@ impl Server {
                         continue;
                     };
                     let Some((analysis_source, analysis)) =
-                        target_analysis(&text, self.compilation_target)
+                        target_analysis(&text, &path, self.compilation_target)
                     else {
                         continue;
                     };
@@ -1712,6 +1730,7 @@ pub fn run_stdio() -> io::Result<()> {
 #[derive(Debug, Clone)]
 struct Document {
     uri: String,
+    source_path: PathBuf,
     version: i64,
     text: String,
     line_index: LineIndex,
@@ -1726,6 +1745,7 @@ impl Document {
         let line_index = LineIndex::new(&text);
         let analysis_source = text.clone();
         let mut document = Self {
+            source_path: file_uri_path(&uri).unwrap_or_default(),
             uri,
             version,
             text,
@@ -1743,22 +1763,41 @@ impl Document {
         self.line_index = LineIndex::new(&self.text);
         self.analysis = None;
         self.analysis_source.clone_from(&self.text);
-        let result = check_with_target(&self.text, target);
-        let has_parse_error = result
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.phase == CheckPhase::Parse);
+        let source_file = match self.parse_syntax() {
+            Ok(source_file) => source_file,
+            Err(diagnostics) => {
+                self.diagnostics = diagnostics
+                    .into_iter()
+                    .map(|diagnostic| (diagnostic, CheckPhase::Parse))
+                    .collect();
+                return;
+            }
+        };
+        let filtered = filter_source_file(&source_file, target);
+        self.analysis_source = filtered.masked_source(&self.text);
+        self.analysis = Some(Analysis::new(&self.analysis_source, &filtered.source_file));
+        if !filtered.diagnostics.is_empty() {
+            self.diagnostics = filtered
+                .diagnostics
+                .into_iter()
+                .map(|diagnostic| (diagnostic, CheckPhase::Validate))
+                .collect();
+            return;
+        }
+        let result = if source_file.is_declaration_file() {
+            check_source_file(&filtered.source_file)
+        } else {
+            check_with_target(&self.text, target)
+        };
         self.diagnostics = result
             .diagnostics
             .into_iter()
             .map(|diagnostic| (diagnostic.diagnostic, diagnostic.phase))
             .collect();
-        if !has_parse_error {
-            if let Some((analysis_source, analysis)) = target_analysis(&self.text, target) {
-                self.analysis_source = analysis_source;
-                self.analysis = Some(analysis);
-            }
-        }
+    }
+
+    fn parse_syntax(&self) -> Result<SourceFile, Vec<Diagnostic>> {
+        parse_syntax_for_path(&self.text, &self.source_path)
     }
 
     fn completion_analysis(
@@ -1771,7 +1810,7 @@ impl Document {
         recovered.push_str(&self.text[..offset]);
         recovered.push_str("__tsp_completion");
         recovered.push_str(&self.text[offset..]);
-        let source_file = tsp::parse(&recovered).ok()?;
+        let source_file = tsp::parse_for_path(&recovered, &self.source_path).ok()?;
         let filtered = filter_source_file(&source_file, target);
         let analysis_source = filtered.masked_source(&recovered);
         Some((
@@ -4459,12 +4498,20 @@ fn relative_module_candidates(from_uri: &str, specifier: &str) -> Option<Vec<Str
     };
     let path = normalize_path(&path);
     let mut with_tsp = path.as_os_str().to_os_string();
+    let mut with_declaration = with_tsp.clone();
     with_tsp.push(".tsp");
-    let with_tsp = PathBuf::from(with_tsp);
+    with_declaration.push(".d.tsp");
     let index = path.join("index.tsp");
+    let declaration_index = path.join("index.d.tsp");
 
     let mut candidates = Vec::new();
-    for candidate in [path, with_tsp, index] {
+    for candidate in [
+        path,
+        PathBuf::from(with_tsp),
+        PathBuf::from(with_declaration),
+        index,
+        declaration_index,
+    ] {
         let uri = path_to_file_uri(&candidate);
         if !candidates.contains(&uri) {
             candidates.push(uri);
@@ -4911,8 +4958,9 @@ fn edit_range_json(document: &Document, span: Span) -> Value {
     }
 }
 
-fn std_import_fix(source: &str, offset: usize, code: &str) -> Option<StdImportFix> {
-    let source_file = tsp::parse_syntax(source).ok()?;
+fn std_import_fix(document: &Document, offset: usize, code: &str) -> Option<StdImportFix> {
+    let source = &document.text;
+    let source_file = document.parse_syntax().ok()?;
     let mut imports = Vec::new();
     collect_imports(&source_file.statements, &mut imports);
     for import in imports {
@@ -4978,13 +5026,18 @@ struct UsingAwaitCandidate {
 
 const USING_AWAIT_FIX_TITLE: &str = "Change to `await using`";
 
-fn using_await_fix(source: &str, offset: usize, code: &str, message: &str) -> Option<StdImportFix> {
+fn using_await_fix(
+    document: &Document,
+    offset: usize,
+    code: &str,
+    message: &str,
+) -> Option<StdImportFix> {
     if code != "using-resource-type"
         || !message.contains("only supports an asynchronous `dispose()` result")
     {
         return None;
     }
-    let source_file = tsp::parse_syntax(source).ok()?;
+    let source_file = document.parse_syntax().ok()?;
     let using = find_using_statement(&source_file.statements, offset, true)?;
     if using.is_await || !using.await_allowed {
         return None;
@@ -4996,11 +5049,12 @@ fn using_await_fix(source: &str, offset: usize, code: &str, message: &str) -> Op
     })
 }
 
-fn override_member_fix(source: &str, offset: usize, code: &str) -> Option<StdImportFix> {
+fn override_member_fix(document: &Document, offset: usize, code: &str) -> Option<StdImportFix> {
     if code != "override-member-not-found" {
         return None;
     }
-    let source_file = tsp::parse_syntax(source).ok()?;
+    let source = &document.text;
+    let source_file = document.parse_syntax().ok()?;
     let member_span = find_override_member(&source_file.statements, offset)?;
     let tokens = tsp::lexer::tokenize(source).ok()?;
     let keyword = tokens
@@ -6020,6 +6074,106 @@ mod tests {
     }
 
     #[test]
+    fn uses_declaration_context_for_diagnostics_and_hover() {
+        let mut server = Server::new();
+        let valid_uri = "file:///types%2Ed.tsp";
+        let invalid_uri = "file:///implementation.d.tsp";
+        let signature = "function create(value: Number): String";
+        let valid_source = format!("export {signature}");
+        let invalid_source = format!("export {signature} {{ return \"value\" }}");
+        let open = |server: &mut Server, uri: &str, text: &str| {
+            server.handle_message(json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": { "uri": uri, "version": 1, "languageId": "tsp", "text": text }
+                }
+            }))
+        };
+
+        let opened = open(&mut server, valid_uri, &valid_source);
+        assert_eq!(
+            opened[0].pointer("/params/diagnostics"),
+            Some(&json!([])),
+            "{opened:#?}"
+        );
+
+        let hover = language_request_at(
+            &mut server,
+            1,
+            "textDocument/hover",
+            valid_uri,
+            &valid_source,
+            valid_source.find("create").unwrap(),
+        );
+        assert!(
+            hover
+                .pointer("/result/contents/value")
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.contains(signature)),
+            "{hover:#?}"
+        );
+
+        let opened = open(&mut server, invalid_uri, &invalid_source);
+        let diagnostics = opened
+            .iter()
+            .find(|message| message.pointer("/params/uri") == Some(&json!(invalid_uri)))
+            .and_then(|message| message.pointer("/params/diagnostics"))
+            .and_then(Value::as_array)
+            .expect("diagnostics for the invalid declaration file");
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+        assert_eq!(diagnostics[0]["code"], "declaration-context-implementation");
+        assert_eq!(diagnostics[0]["data"]["phase"], "parse");
+    }
+
+    #[test]
+    fn finds_definitions_in_unopened_declaration_files() {
+        let directory = temporary_directory("tsp-lsp-declaration-definitions");
+        let types_path = directory.join("types.d.tsp");
+        let factory_path = directory.join("factory/index.d.tsp");
+        let types_source = "export const defaultValue: Number";
+        let factory_source = "export function create(value: Number): String";
+        fs::create_dir_all(factory_path.parent().unwrap()).unwrap();
+        fs::write(&types_path, types_source).unwrap();
+        fs::write(&factory_path, factory_source).unwrap();
+        let uri = path_to_file_uri(&directory.join("main.tsp"));
+        let source = concat!(
+            "import { defaultValue } from \"./types\"\n",
+            "import { create } from \"./factory\"\n",
+            "const result = create(defaultValue)",
+        );
+        let mut server = Server::new();
+        open_document(&mut server, &uri, source);
+        let definitions = [
+            ("defaultValue", types_source, path_to_file_uri(&types_path)),
+            ("create", factory_source, path_to_file_uri(&factory_path)),
+        ]
+        .map(|(name, declaration, target_uri)| {
+            let response = language_request_at(
+                &mut server,
+                1,
+                "textDocument/definition",
+                &uri,
+                source,
+                source.rfind(name).unwrap(),
+            );
+            let start = declaration.find(name).unwrap();
+            let expected = json!({
+                "uri": target_uri,
+                "range": {
+                    "start": position_json(declaration, start),
+                    "end": position_json(declaration, start + name.len())
+                }
+            });
+            (response, expected)
+        });
+        fs::remove_dir_all(directory).unwrap();
+        for (response, expected) in definitions {
+            assert_eq!(response.get("result"), Some(&expected), "{response:#?}");
+        }
+    }
+
+    #[test]
     fn registers_watched_files_when_the_client_supports_dynamic_registration() {
         let mut server = Server::new();
         server.handle_message(json!({
@@ -6092,7 +6246,7 @@ mod tests {
             }
         }));
 
-        let source = r#"import { Platform } from "std/ast"
+        let source = r#"import { Platform } from "std"
 import { PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
@@ -6171,7 +6325,7 @@ platformName()
             }
         }));
 
-        let source = r#"import { Evaluation, Platform } from "std/ast"
+        let source = r#"import { Evaluation, Platform } from "std"
 import { EvaluationTarget, PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
@@ -10799,53 +10953,54 @@ class Admin extends User {}
     }
 
     #[test]
-    fn std_definitions_point_into_embedded_source_files() {
+    fn std_definitions_point_into_declaration_files() {
         let mut server = Server::new();
+        let uri = "file:///stdlib-definition.tsp";
         let source = r#"import { Array } from "std/collections"
 import { Ordering } from "std"
-import { Array as List } from "std/collections"
 
 const value = Array<Number>()
 const order = Ordering.Less
-const other = List<Number>()
 "#;
-        open_document(&mut server, "file:///stdlib-definition.tsp", source);
+        open_document(&mut server, uri, source);
 
-        let array_offset = source.find("const value").unwrap() + "const value = ".len();
-        let (line, character) = position_of(source, array_offset);
-        let definition = server.handle_message(json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "textDocument/definition",
-            "params": {
-                "textDocument": {"uri": "file:///stdlib-definition.tsp"},
-                "position": {"line": line, "character": character}
+        for (name, file_name, declaration) in [
+            ("Array", "collections.d.tsp", "export declare class Array"),
+            ("Less", "index.d.tsp", "export enum Ordering {\n  Less"),
+        ] {
+            let definition = language_request_at(
+                &mut server,
+                1,
+                "textDocument/definition",
+                uri,
+                source,
+                source.rfind(name).unwrap(),
+            );
+            let definition_uri = definition
+                .pointer("/result/uri")
+                .and_then(Value::as_str)
+                .expect("definition URI");
+            let path = file_uri_path(definition_uri).expect("local stdlib definition");
+            if let Some(directory) = std::env::var_os("TSP_STDLIB_DIR") {
+                let directory = fs::canonicalize(directory).expect("configured stdlib directory");
+                assert!(path.starts_with(directory), "{definition:#?}");
             }
-        }));
-        let uri = definition[0]
-            .pointer("/result/uri")
-            .and_then(Value::as_str)
-            .expect("definition URI");
-        assert!(uri.starts_with("file:"), "unexpected URI: {uri}");
-        assert!(uri.ends_with("/collections.tsp"), "unexpected URI: {uri}");
-
-        let ordering_offset = source.find("Ordering.Less").unwrap() + "Ordering.".len();
-        let (line, character) = position_of(source, ordering_offset);
-        let definition = server.handle_message(json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "textDocument/definition",
-            "params": {
-                "textDocument": {"uri": "file:///stdlib-definition.tsp"},
-                "position": {"line": line, "character": character}
-            }
-        }));
-        let uri = definition[0]
-            .pointer("/result/uri")
-            .and_then(Value::as_str)
-            .expect("definition URI");
-        assert!(uri.starts_with("file:"), "unexpected URI: {uri}");
-        assert!(uri.ends_with("/index.tsp"), "unexpected URI: {uri}");
+            assert_eq!(
+                path.file_name().and_then(|name| name.to_str()),
+                Some(file_name),
+                "{definition:#?}"
+            );
+            let text = fs::read_to_string(path).expect("read stdlib definition");
+            let end = text.find(declaration).expect("stdlib declaration") + declaration.len();
+            assert_eq!(
+                definition.pointer("/result/range"),
+                Some(&json!({
+                    "start": position_json(&text, end - name.len()),
+                    "end": position_json(&text, end)
+                })),
+                "{definition:#?}"
+            );
+        }
     }
 
     fn position_of(source: &str, offset: usize) -> (usize, usize) {

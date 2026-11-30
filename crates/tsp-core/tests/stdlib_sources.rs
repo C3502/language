@@ -1,272 +1,135 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use tsp::project::{build_module_graph, ProjectSource};
 use tsp::stdlib::module_exports;
 use tsp::stdlib_sources::{source, sources, STDLIB_SOURCES};
 
-const STDLIB_FILE_NAMES: &[&str] = &[
-    "index.tsp",
-    "collections.tsp",
-    "async.tsp",
-    "binary.tsp",
-    "utils.tsp",
-    "ast.tsp",
-];
-
-fn strip_comments(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    let mut in_block_comment = false;
-    let mut in_line_comment = false;
-    let mut in_string = false;
-    let mut escaped = false;
-
-    while let Some(char) = chars.next() {
-        if in_line_comment {
-            if char == '\n' {
-                in_line_comment = false;
-                output.push(char);
-            }
-            continue;
-        }
-        if in_block_comment {
-            if char == '*' && chars.peek() == Some(&'/') {
-                chars.next();
-                in_block_comment = false;
-            }
-            continue;
-        }
-        if in_string {
-            output.push(char);
-            if escaped {
-                escaped = false;
-            } else if char == '\\' {
-                escaped = true;
-            } else if char == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match char {
-            '/' if chars.peek() == Some(&'/') => {
-                chars.next();
-                in_line_comment = true;
-            }
-            '/' if chars.peek() == Some(&'*') => {
-                chars.next();
-                in_block_comment = true;
-            }
-            '"' => {
-                in_string = true;
-                output.push(char);
-            }
-            _ => output.push(char),
-        }
-    }
-    output
-}
-
-fn exported_names(text: &str) -> HashSet<&str> {
-    let mut names = HashSet::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("export { ") {
-            if let Some(name) = rest.strip_suffix(" }") {
-                names.insert(name.trim());
-            }
-            continue;
-        }
-        let Some(rest) = line.strip_prefix("export ") else {
-            continue;
-        };
-        let name = rest
-            .strip_prefix("declare ")
-            .unwrap_or(rest)
-            .trim_start_matches("type ")
-            .trim_start_matches("interface ")
-            .trim_start_matches("class ")
-            .trim_start_matches("enum ")
-            .trim_start_matches("annotation ")
-            .trim_start_matches("macro ")
-            .trim_start_matches("function ")
-            .trim_start_matches("const ")
-            .trim_start_matches("let ")
-            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-            .next()
-            .unwrap_or_default();
-        if !name.is_empty() {
-            names.insert(name);
-        }
-    }
-    names
-}
-
-fn repository_root() -> PathBuf {
+fn repository_root() -> &'static Path {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
         .expect("crates/tsp-core must live two levels below the repository root")
-        .to_path_buf()
 }
 
-fn stdlib_file_name(specifier: &str) -> String {
-    let stem = specifier
-        .strip_prefix("std/")
-        .unwrap_or_else(|| specifier.strip_prefix("std").unwrap_or(specifier));
-    let stem = if stem.is_empty() { "index" } else { stem };
-    format!("{stem}.tsp")
-}
-
-fn assert_no_implementations(specifier: &str, text: &str) {
-    let code = strip_comments(text);
-    for (line_number, line) in code.lines().enumerate() {
-        let trimmed = line.trim();
-        assert!(
-            !trimmed.contains("return"),
-            "{specifier}:{} must not contain `return` in a declaration-only source",
-            line_number + 1
-        );
-        assert!(
-            !trimmed.starts_with('{'),
-            "{specifier}:{} must not contain a runtime body in a declaration-only source",
-            line_number + 1
-        );
-    }
-
-    let declarations = without_initializers(&code);
-    for (line_number, line) in declarations.lines().enumerate() {
-        let trimmed = line.trim();
-        assert!(
-            !trimmed.contains('='),
-            "{specifier}:{} must not contain an initializer in a declaration-only source",
-            line_number + 1
-        );
-    }
-
-    for line in code.lines() {
-        let trimmed = line.trim();
-        if trimmed.contains("function ") {
-            assert!(
-                trimmed.starts_with("export declare function ")
-                    || trimmed.starts_with("declare function ")
-                    || trimmed.contains("): (")
-                    || trimmed.contains("=> Awaitable<")
-                    || trimmed.contains("onFulfilled?: (")
-                    || trimmed.contains("onRejected?: (")
-                    || trimmed.contains("onRejected: (")
-                    || trimmed.contains("onFinally?: ("),
-                "{specifier} must use `declare function` for functions: {trimmed}"
-            );
-        }
-    }
-}
-
-fn without_initializers(code: &str) -> String {
-    let stripped = strip_comments(code);
-    let mut output = Vec::new();
-    let mut in_enum_body = false;
-    let mut enum_brace_depth = 0usize;
-    let mut in_type_parameters = 0usize;
-
-    for line in stripped.lines() {
-        let trimmed = line.trim();
-        let mut transformed = line.to_string();
-        if !in_enum_body
-            && (trimmed.starts_with("export enum ") || trimmed.starts_with("enum "))
-            && trimmed.contains('{')
-        {
-            in_enum_body = true;
-            enum_brace_depth = 1;
-        }
-        if in_enum_body {
-            transformed = transformed.replace('=', "<initializer-equals>");
-            enum_brace_depth = enum_brace_depth + transformed.matches('{').count()
-                - transformed.matches('}').count();
-            if enum_brace_depth == 0 {
-                in_enum_body = false;
-            }
-        } else {
-            let mut sanitized = String::with_capacity(transformed.len());
-            for char in transformed.chars() {
-                match char {
-                    '<' if !trimmed.starts_with("export declare const ")
-                        && !trimmed.starts_with("export declare let ") =>
-                    {
-                        in_type_parameters += 1;
-                        sanitized.push(char);
-                    }
-                    '>' if in_type_parameters > 0 => {
-                        in_type_parameters -= 1;
-                        sanitized.push(char);
-                    }
-                    '=' if in_type_parameters > 0 => {}
-                    '=' if !trimmed.starts_with("export declare ")
-                        && !trimmed.starts_with("export type ") =>
-                    {
-                        sanitized.push_str("<initializer-equals>");
-                    }
-                    _ => sanitized.push(char),
-                }
-            }
-            transformed = sanitized;
-        }
-        output.push(transformed);
-    }
-    output.join("\n")
+fn declaration_path(specifier: &str) -> PathBuf {
+    let stem = specifier.strip_prefix("std/").unwrap_or("index");
+    Path::new("std").join(format!("{stem}.d.tsp"))
 }
 
 #[test]
-fn all_embedded_sources_are_non_empty() {
+fn all_embedded_sources_are_valid_declaration_files() {
     assert_eq!(STDLIB_SOURCES.len(), 6);
     for (specifier, text) in sources() {
         assert!(!text.trim().is_empty(), "{specifier} must not be empty");
-        assert!(tsp::parse_syntax(text).is_ok(), "{specifier} must parse");
-    }
-}
-
-#[test]
-fn sources_are_declaration_only() {
-    for (specifier, text) in sources() {
-        assert_no_implementations(specifier, text);
-        let declarations = without_initializers(&strip_comments(text));
-        for (line_number, line) in declarations.lines().enumerate() {
-            let trimmed = line.trim();
-            assert!(
-                !trimmed.starts_with("export const ") && !trimmed.starts_with("export let "),
-                "{specifier}:{} must use `declare` for constants",
-                line_number + 1
-            );
-        }
+        let path = declaration_path(specifier);
+        let ast = tsp::parse_syntax_for_path(text, &path)
+            .unwrap_or_else(|diagnostics| panic!("{specifier}: {diagnostics:#?}"));
+        assert!(ast.is_declaration_file());
+        let diagnostics = tsp::check_project_sources(&[ProjectSource::new(path, text)]);
+        assert!(diagnostics.is_empty(), "{specifier}: {diagnostics:#?}");
     }
 }
 
 #[test]
 fn npm_and_embedded_sources_are_byte_identical() {
-    let root = repository_root();
     for (specifier, embedded) in sources() {
-        let file_name = stdlib_file_name(specifier);
-        let path = root.join("packages/stdlib/std").join(&file_name);
+        let path = repository_root()
+            .join("packages/stdlib")
+            .join(declaration_path(specifier));
         let npm_source = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("failed to read {}: {error}", path.display()));
-        assert_eq!(
-            npm_source, embedded,
-            "{specifier} differs between embedded and npm sources"
+        assert!(
+            npm_source == embedded,
+            "{specifier} differs from its embedded source"
         );
     }
-    assert_eq!(STDLIB_FILE_NAMES.len(), 6);
 }
 
 #[test]
 fn exported_names_match_frontend_stdlib_tables() {
-    for (specifier, text) in sources() {
-        let expected: HashSet<&str> = module_exports(specifier)
+    let modules = sources()
+        .map(|(specifier, text)| ProjectSource::new(declaration_path(specifier), text))
+        .collect::<Vec<_>>();
+    let graph = build_module_graph(&modules);
+    assert!(
+        graph.parse_failures().is_empty(),
+        "{:#?}",
+        graph.parse_failures()
+    );
+
+    for (specifier, _) in sources() {
+        let expected: HashSet<_> = module_exports(specifier)
             .unwrap_or_else(|| panic!("missing stdlib table for {specifier}"))
             .iter()
             .map(|item| item.name)
             .collect();
-        let actual = exported_names(text);
+        let actual: HashSet<_> = graph
+            .module(declaration_path(specifier))
+            .unwrap_or_else(|| panic!("missing parsed module for {specifier}"))
+            .exports
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect();
         assert_eq!(actual, expected, "export mismatch in {specifier}");
     }
+}
+
+#[test]
+fn resolves_builtin_utility_and_binary_members_from_their_declarations() {
+    let result = tsp::check(
+        r#"
+import { Math as Numeric } from "std/utils"
+import * as Binary from "std/binary"
+
+const root: Number = Numeric.sqrt(9)
+const bytes: Binary.ArrayBuffer = new Binary.ArrayBuffer(8)
+const view: Binary.DataView = new Binary.DataView(bytes)
+const number: Number = view.getUint32(0)
+const integer: BigInt = view.getBigInt64(0)
+"#,
+    );
+    assert!(result.is_empty(), "{:#?}", result.diagnostics);
+
+    let result = tsp::check(
+        r#"
+import * as Utils from "std/utils"
+import { ArrayBuffer, DataView } from "std/binary"
+
+const result: String = Utils.Math.sqrt(9)
+const data = new DataView(new ArrayBuffer(8))
+const count: Number = data.getBigInt64(0)
+"#,
+    );
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .map(|item| item.diagnostic.code.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            Some("initializer-type-mismatch"),
+            Some("initializer-type-mismatch")
+        ],
+        "{:#?}",
+        result.diagnostics
+    );
+
+    let result = tsp::check(
+        r#"
+import type * as Utils from "std/utils"
+
+let math: Utils.MathOperations
+"#,
+    );
+    assert!(
+        result
+            .diagnostics
+            .iter()
+            .any(|item| item.diagnostic.message.contains("Utils.MathOperations")),
+        "{:#?}",
+        result.diagnostics
+    );
 }
 
 #[test]
@@ -293,25 +156,19 @@ fn sources_express_confirmed_cross_module_and_protocol_contracts() {
         );
     }
     assert!(index.contains("interface StringMembers {"));
-    assert!(index.contains("export interface String extends StringMembers {"));
+    assert!(index.contains("interface String extends StringMembers {}"));
+    assert!(index.contains("interface StringConversion {"));
     assert!(index.contains("(value?: unknown): String"));
+    assert!(index.contains("declare const String: Intersection<StringConversion, StringStatics>"));
+    assert!(index.contains("export { String }"));
 
     let collections = source("std/collections").expect("std/collections source");
-    assert!(collections.contains(
-        "import type { Disposable, Hashable, IndexReadable, IndexWritable, Optional } from \"std\""
-    ));
-    assert!(collections.contains("import type { Awaitable } from \"std/async\""));
     assert!(collections
         .contains("extends Iterator<T, R, Output>, Iterable<T, R, Output>, Disposable<void>"));
     assert!(collections.contains("export enum IteratorResult<T, R = void>"));
 
     let async_source = source("std/async").expect("std/async source");
-    assert!(
-        async_source.contains("import type { Disposable, Error, Optional, Union } from \"std\"")
-    );
     assert!(async_source.contains("export enum Awaitable<T, E extends Error = never>"));
-    assert!(
-        async_source.contains("export declare class AbortController implements Disposable<void>")
-    );
+    assert!(async_source.contains("class AbortController implements Disposable<void>"));
     assert!(async_source.contains("dispose(): void"));
 }

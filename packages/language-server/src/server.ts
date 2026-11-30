@@ -674,6 +674,7 @@ export function startServer(): void {
       compilationTarget.platform,
       compilationTarget.architecture,
       compilationTarget.evaluation,
+      fileUriPath(uri),
     )
     if (!analysis || !isUsableAnalysis(analysis)) {
       return semanticTokens(
@@ -814,7 +815,7 @@ export function startServer(): void {
     const text = document.getText()
     let analysis = analyses.get(params.textDocument.uri)
     if (!analysis || analysis.declarations.length === 0) {
-      analysis = analyzeForCompletion(text, offset) ?? analysis
+      analysis = analyzeForCompletion(text, document.uri, offset) ?? analysis
     }
     const localCompletions = completions(analysis, text, offset)
     const crossFile = analysis
@@ -854,6 +855,7 @@ export function startServer(): void {
     const help = binding.signatureHelp(
       document.getText(),
       document.offsetAt(params.position),
+      fileUriPath(document.uri),
     )
     if (!help) {
       const analysis = analyses.get(params.textDocument.uri)
@@ -1004,6 +1006,7 @@ export function startServer(): void {
       const native = binding.signatureHelp(
         text,
         call.trailingClosure.start + 1,
+        fileUriPath(document.uri),
       ) ?? undefined
       if (native) {
         return native
@@ -1171,12 +1174,13 @@ export function startServer(): void {
   documents.listen(connection)
   connection.listen()
 
-  function analyzeSource(text: string): AnalyzeResult {
+  function analyzeSource(text: string, uri: string): AnalyzeResult {
     return binding.analyze(
       text,
       compilationTarget.platform,
       compilationTarget.architecture,
       compilationTarget.evaluation,
+      fileUriPath(uri),
     )
   }
 
@@ -1186,7 +1190,7 @@ export function startServer(): void {
   }
 
   function analyzeDocument(document: TextDocument): void {
-    const analysis = analyzeSource(document.getText())
+    const analysis = analyzeSource(document.getText(), document.uri)
     documentAnalyses.set(document.uri, analysis)
     if (isUsableAnalysis(analysis)) {
       analyses.set(document.uri, analysis)
@@ -1204,9 +1208,18 @@ export function startServer(): void {
   }
 
   function publishDocumentDiagnostics(document: TextDocument): void {
+    const localDiagnostics = documentAnalyses.get(document.uri)?.diagnostics ?? []
     const diagnostics = [
-      ...(documentAnalyses.get(document.uri)?.diagnostics ?? []),
-      ...(projectDiagnostics.get(document.uri) ?? []),
+      ...localDiagnostics,
+      ...(projectDiagnostics.get(document.uri) ?? []).filter(project =>
+        project.phase !== 'parse' || !localDiagnostics.some(diagnostic =>
+          diagnostic.phase === 'parse'
+          && diagnostic.code === project.code
+          && diagnostic.message === project.message
+          && diagnostic.span.start === project.span.start
+          && diagnostic.span.end === project.span.end,
+        ),
+      ),
     ]
     void connection.sendDiagnostics({
       uri: document.uri,
@@ -1300,7 +1313,7 @@ export function startServer(): void {
       }
       sources.set(currentPath, current)
       const analysis = documentAnalyses.get(current.uri)
-        ?? analyzeSource(current.source)
+        ?? analyzeSource(current.source, current.uri)
       for (const reference of moduleReferencesForAnalysis(analysis)) {
         const candidates = relativeModuleCandidates(
           current.uri,
@@ -1367,22 +1380,24 @@ export function startServer(): void {
 
   function analyzeForCompletion(
     text: string,
+    uri: string,
     offset: number,
   ): AnalyzeResult | undefined {
     const annotationContext = annotationCompletionContextAt(text, offset)
     if (annotationContext) {
-      const recovered = analyzeSource(text.slice(0, annotationContext.at))
+      const recovered = analyzeSource(text.slice(0, annotationContext.at), uri)
       if (recovered.declarations.length > 0) {
         return recovered
       }
     }
-    const analysis = analyzeSource(text)
+    const analysis = analyzeSource(text, uri)
     if (analysis.ok || analysis.declarations.length > 0) {
       return analysis
     }
     const marker = '__tspCompletion'
     const recovered = analyzeSource(
       `${text.slice(0, offset)}${marker}${text.slice(offset)}`,
+      uri,
     )
     return recovered.declarations.length > 0 ? recovered : analysis
   }
@@ -1603,7 +1618,7 @@ function createCrossFileSymbols(
   analyses: Map<string, AnalyzeResult>,
   externalDocuments: Map<string, OpenDocument>,
   workspaceRoots: ReadonlySet<string>,
-  analyzeSource: (text: string) => AnalyzeResult,
+  analyzeSource: (text: string, uri: string) => AnalyzeResult,
   nativeSignatureHelp: (source: string, offset: number) => NativeSignatureHelp | null,
   stdDefinitions: StdDefinitionResolver,
 ) {
@@ -1639,7 +1654,7 @@ function createCrossFileSymbols(
       }
       externalDocuments.delete(uri)
       clearOccurrenceCache()
-      const result = analyzeSource(text)
+      const result = analyzeSource(text, uri)
       if (!isUsableAnalysis(result)) {
         return undefined
       }
@@ -5992,7 +6007,9 @@ function relativeModuleCandidates(
     return [
       pathname,
       `${pathname}.tsp`,
+      `${pathname}.d.tsp`,
       path.join(pathname, 'index.tsp'),
+      path.join(pathname, 'index.d.tsp'),
     ].map(candidate => url.pathToFileURL(candidate).href)
   }
   catch {
@@ -6005,41 +6022,18 @@ function resolveModuleUri(
   specifier: string,
   isAvailable?: (uri: string) => boolean,
 ): string | undefined {
-  if (
-    !fromUri.startsWith('file:')
-    || !(
-      specifier.startsWith('./')
-      || specifier.startsWith('../')
-      || specifier.startsWith('/')
-    )
-  ) {
-    return undefined
-  }
-  try {
-    const base = new URL(specifier, fromUri)
-    const pathname = url.fileURLToPath(base)
-    const candidates = [
-      pathname,
-      `${pathname}.tsp`,
-      path.join(pathname, 'index.tsp'),
-    ]
-    for (const candidate of candidates) {
-      const candidateUri = url.pathToFileURL(candidate).href
-      if (isAvailable?.(candidateUri)) {
+  for (const candidateUri of relativeModuleCandidates(fromUri, specifier)) {
+    if (isAvailable?.(candidateUri)) {
+      return candidateUri
+    }
+    try {
+      if (fs.statSync(url.fileURLToPath(candidateUri)).isFile()) {
         return candidateUri
       }
-      try {
-        if (fs.statSync(candidate).isFile()) {
-          return candidateUri
-        }
-      }
-      catch {
-        // Continue with the next extension candidate.
-      }
     }
-  }
-  catch {
-    return undefined
+    catch {
+      // Continue with the next extension candidate.
+    }
   }
   return undefined
 }

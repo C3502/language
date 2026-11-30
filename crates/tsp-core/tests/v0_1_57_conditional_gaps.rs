@@ -3,7 +3,7 @@ use tsp::{
     EvaluationPhase, Platform,
 };
 
-const BUILTIN_IMPORTS: &str = r#"import { Architecture, Evaluation, Platform } from "std/ast"
+const BUILTIN_IMPORTS: &str = r#"import { Architecture, Evaluation, Platform } from "std"
 import { ArchitectureTarget, EvaluationTarget, PlatformTarget } from "std"
 "#;
 

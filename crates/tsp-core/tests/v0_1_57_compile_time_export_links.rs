@@ -2,7 +2,7 @@ use tsp::project::ProjectSource;
 use tsp::{check_project_sources, CheckPhase};
 
 const IMPORTS: &str = r#"
-import { Evaluation } from "std/ast"
+import { Evaluation } from "std"
 import { EvaluationTarget } from "std"
 "#;
 

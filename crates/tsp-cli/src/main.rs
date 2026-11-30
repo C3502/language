@@ -169,7 +169,7 @@ fn run_parse(path: &str) -> ExitCode {
         Err(exit_code) => return exit_code,
     };
 
-    match tsp::parse(&source) {
+    match tsp::parse_for_path(&source, path) {
         Ok(source_file) => {
             println!("{source_file:#?}");
             ExitCode::SUCCESS

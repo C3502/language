@@ -9,17 +9,18 @@ const ROOT = path.resolve(__dirname, '../../../stdlib')
 describe('real stdlib definitions', () => {
   const resolver = createStdDefinitionResolver(ROOT)
 
-  it('resolves std modules to real .tsp files', () => {
+  it('resolves std modules to real .d.tsp files', () => {
     for (const specifier of ['std', 'std/collections', 'std/async', 'std/binary', 'std/utils', 'std/ast']) {
       const uri = resolver.resolveModuleUri(specifier)
-      expect(uri, specifier).toMatch(/^file:\/\//)
+      const relative = specifier === 'std' ? 'std/index' : specifier
+      expect(uri, specifier).toBe(url.pathToFileURL(path.join(ROOT, `${relative}.d.tsp`)).href)
       expect(fs.existsSync(url.fileURLToPath(uri!))).toBe(true)
     }
   })
 
   it('locates named export declarations', () => {
     const target = resolver.resolve('std/collections', 'Array')
-    expect(target?.uri).toBe(url.pathToFileURL(path.join(ROOT, 'std/collections.tsp')).href)
+    expect(target?.uri).toBe(url.pathToFileURL(path.join(ROOT, 'std/collections.d.tsp')).href)
     const source = fs.readFileSync(url.fileURLToPath(target!.uri), 'utf8')
     expect(source.slice(target!.span.start, target!.span.end)).toBe('Array')
   })
@@ -32,8 +33,15 @@ describe('real stdlib definitions', () => {
   it('locates interface and class members', () => {
     const macroContext = resolver.resolve('std/ast', 'MacroContext', 'report')
     expect(sourceText(macroContext!)).toBe('report')
+    const typeChecker = resolver.resolve('std/ast', 'TypeChecker', 'getTypeOf')
+    expect(sourceText(typeChecker!)).toBe('getTypeOf')
     const abortSignal = resolver.resolve('std/async', 'AbortSignal', 'reason')
     expect(sourceText(abortSignal!)).toBe('reason')
+  })
+
+  it('locates SyntaxKind and semantic Type declarations', () => {
+    expect(sourceText(resolver.resolve('std/ast', 'SyntaxKind')!)).toBe('SyntaxKind')
+    expect(sourceText(resolver.resolve('std/ast', 'Type')!)).toBe('Type')
   })
 
   it('locates re-exported value declarations', () => {
@@ -44,7 +52,7 @@ describe('real stdlib definitions', () => {
   it('locates standard library files from module specifiers', () => {
     expect(resolver.resolveModuleUri('"std/collections"')).toBeUndefined()
     expect(resolver.resolveModuleUri('std/collections')).toBe(
-      url.pathToFileURL(path.join(ROOT, 'std/collections.tsp')).href,
+      url.pathToFileURL(path.join(ROOT, 'std/collections.d.tsp')).href,
     )
   })
 })

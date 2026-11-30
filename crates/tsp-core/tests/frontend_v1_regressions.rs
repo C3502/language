@@ -431,6 +431,8 @@ macro Typed(declaration: ClassDeclaration): ClassDeclaration {
 fn validates_annotation_arity_and_rejects_annotation_expressions() {
     parse_ok(
         r#"
+import { Repeatable } from "std"
+
 @Repeatable
 annotation Required {
   constructor(value: Number, optional?: String, ...rest: Boolean[]) {}
@@ -837,8 +839,8 @@ const result = match (value) {
 fn covers_retention_and_conditional_macro_enum_arguments() {
     parse_ok(
         r#"
-import { Architecture, Evaluation, Platform } from "std/ast"
-import { ArchitectureTarget, EvaluationTarget, PlatformTarget, RetentionPolicy } from "std"
+import { Architecture, Evaluation, Platform } from "std"
+import { ArchitectureTarget, EvaluationTarget, PlatformTarget, Retention, RetentionPolicy } from "std"
 
 @Retention(RetentionPolicy.Source)
 annotation SourceOnly {}
@@ -879,8 +881,8 @@ import { openFile } from "./native/windows"
 
     for source in [
         "@Marker import { value } from \"./module\"; annotation Marker {}",
-        "import { RetentionPolicy } from \"std\"\n@Retention(RetentionPolicy.Source) class Invalid {}",
-        "import { RetentionPolicy } from \"std\"\n@Retention(RetentionPolicy.Binary) interface Invalid {}",
+        "import { Retention, RetentionPolicy } from \"std\"\n@Retention(RetentionPolicy.Source) class Invalid {}",
+        "import { Retention, RetentionPolicy } from \"std\"\n@Retention(RetentionPolicy.Binary) interface Invalid {}",
     ] {
         assert!(
             parse(source).is_err(),
@@ -890,7 +892,7 @@ import { openFile } from "./native/windows"
 
     parse_ok(
         r#"
-import { AnnotationTarget } from "std"
+import { AnnotationTarget, Target } from "std"
 
 @Target(AnnotationTarget.FunctionDeclaration)
 annotation FunctionOnly {}

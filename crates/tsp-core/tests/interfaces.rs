@@ -18,7 +18,7 @@ fn parse_ok(source: &str) -> SourceFile {
 fn parses_all_confirmed_interface_forms() {
     let source_file = parse_ok(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 interface Callback {
   (a: Number): String

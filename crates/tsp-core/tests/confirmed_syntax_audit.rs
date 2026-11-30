@@ -211,7 +211,7 @@ function arity<T, U>(value: T): T {
 
 #[test]
 fn allows_conditional_implementations_with_equivalent_generic_signatures() {
-    let source = r#"import { Platform } from "std/ast"
+    let source = r#"import { Platform } from "std"
 import { PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
@@ -276,7 +276,7 @@ fn rejects_statements_after_any_terminating_type_return() {
 
 #[test]
 fn deduplicates_transparent_interface_constraints() {
-    let source = r#"import { Transparent } from "std/ast"
+    let source = r#"import { Transparent } from "std"
 
 @Transparent
 interface Both<A, B> extends A, B {}

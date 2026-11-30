@@ -62,7 +62,7 @@ class User implements Equatable<User> {
 }
 
 // spec-block: 007 (1.4.1)
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 export enum Union<A, B> { A, B }
 
@@ -229,7 +229,7 @@ enum AnnotationTarget {
 }
 
 // spec-block: 021 (1.13.2)
-import { AnnotationTarget as StdAnnotationTarget } from "std"
+import { AnnotationTarget as StdAnnotationTarget, Target } from "std"
 
 @Target(StdAnnotationTarget.ClassDeclaration)
 @Target(StdAnnotationTarget.ClassMethodDeclaration)
@@ -259,7 +259,7 @@ enum ArchitectureTarget {
 }
 
 // spec-block: 024 (1.13.7)
-import { Architecture, Evaluation, Platform } from "std/ast"
+import { Architecture, Evaluation, Platform } from "std"
 import {
   ArchitectureTarget as StdArchitectureTarget,
   EvaluationTarget as StdEvaluationTarget,

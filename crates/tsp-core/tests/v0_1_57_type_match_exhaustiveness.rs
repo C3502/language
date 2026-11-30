@@ -127,7 +127,7 @@ interface Tuple {
     );
     assert_code(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 @Transparent
 interface Both<A, B> extends A, B {}
@@ -156,7 +156,7 @@ interface ArrayMatch {
     resolve_ok(
         r#"
 import { Array } from "std/collections"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 @Transparent
 interface Both<A, B> extends A, B {}

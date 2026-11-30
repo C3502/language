@@ -1074,12 +1074,17 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                             "compile-time compound assignment is missing its current value",
                         ));
                     };
-                    apply_binary(
-                        assignment_binary_operator(*operator),
-                        current,
-                        value,
-                        expression.span,
-                    )?
+                    match operator {
+                        AssignmentOperator::LogicalAndAssign
+                        | AssignmentOperator::LogicalOrAssign
+                        | AssignmentOperator::NullishAssign => value,
+                        _ => apply_binary(
+                            assignment_binary_operator(*operator),
+                            current,
+                            value,
+                            expression.span,
+                        )?,
+                    }
                 };
                 self.assign_expression(target, value.clone())?;
                 Ok(value)
@@ -1250,22 +1255,68 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         expression: &Expression,
         value: ConstantValue,
     ) -> Result<(), EvalError> {
-        let ExpressionKind::Identifier(identifier) = &strip_parenthesized(expression).kind else {
-            return Err(EvalError::new(
-                expression.span,
-                "compile-time assignments only support identifiers",
-            ));
-        };
-        for frame in self.frames.iter_mut().rev() {
-            if frame.values.contains_key(&identifier.name) {
-                frame.values.insert(identifier.name.clone(), value);
-                return Ok(());
+        let expression = strip_parenthesized(expression);
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier) => {
+                for frame in self.frames.iter_mut().rev() {
+                    if frame.values.contains_key(&identifier.name) {
+                        frame.values.insert(identifier.name.clone(), value);
+                        return Ok(());
+                    }
+                }
+                Err(EvalError::new(
+                    expression.span,
+                    format!("unknown compile-time binding `{}`", identifier.name),
+                ))
             }
+            ExpressionKind::Index {
+                object,
+                index,
+                optional,
+            } => {
+                if *optional {
+                    return Err(EvalError::new(
+                        expression.span,
+                        "compile-time optional indexing cannot be assigned",
+                    ));
+                }
+                let object_value = self.evaluate_expression(object)?;
+                let index_value = self.evaluate_expression(index)?;
+                let index = assignment_index(&index_value, index.span)?;
+                match object_value {
+                    ConstantValue::Array(elements) => {
+                        if index >= elements.len() {
+                            return Err(EvalError::new(
+                                expression.span,
+                                "annotation constant array index is out of bounds",
+                            ));
+                        }
+                        let mut updated = elements.to_vec();
+                        updated[index] = value;
+                        self.assign_expression(object, ConstantValue::Array(updated.into()))
+                    }
+                    ConstantValue::String(_) => Err(EvalError::new(
+                        expression.span,
+                        "annotation constant String values are immutable and cannot be indexed for assignment",
+                    )),
+                    other => Err(EvalError::new(
+                        expression.span,
+                        format!(
+                            "compile-time index assignment is not supported for `{}` values",
+                            constant_category(&other)
+                        ),
+                    )),
+                }
+            }
+            ExpressionKind::Member { .. } => Err(EvalError::new(
+                expression.span,
+                "compile-time member assignments are not supported; only identifiers and array indices are writable",
+            )),
+            _ => Err(EvalError::new(
+                expression.span,
+                "compile-time assignments only support identifiers and array indices",
+            )),
         }
-        Err(EvalError::new(
-            expression.span,
-            format!("unknown compile-time binding `{}`", identifier.name),
-        ))
     }
 
     fn evaluate_unary(
@@ -1676,6 +1727,39 @@ fn parse_bigint(text: &str, span: Span) -> Result<ConstantValue, EvalError> {
     crate::annotations::parse_bigint_literal(text)
         .map(ConstantValue::BigInt)
         .ok_or_else(|| EvalError::new(span, "compile-time BigInt literal is out of range"))
+}
+
+fn assignment_index(index: &ConstantValue, span: Span) -> Result<usize, EvalError> {
+    let index = match index {
+        ConstantValue::Number(value)
+            if value.is_finite() && *value >= 0.0 && value.fract() == 0.0 =>
+        {
+            usize::try_from(*value as u128).ok()
+        }
+        ConstantValue::BigInt(value) if *value >= 0 => usize::try_from(*value).ok(),
+        ConstantValue::String(value) => value.parse::<usize>().ok(),
+        _ => None,
+    };
+    index.ok_or_else(|| {
+        EvalError::new(
+            span,
+            "annotation constant index must be a non-negative integer",
+        )
+    })
+}
+
+fn constant_category(value: &ConstantValue) -> &'static str {
+    match value {
+        ConstantValue::Number(_) => "Number",
+        ConstantValue::BigInt(_) => "BigInt",
+        ConstantValue::String(_) => "String",
+        ConstantValue::Boolean(_) => "Boolean",
+        ConstantValue::Null => "null",
+        ConstantValue::Undefined => "undefined",
+        ConstantValue::Array(_) => "Array",
+        ConstantValue::Enum { .. } => "constant enum",
+        ConstantValue::Annotation { .. } => "nested annotation",
+    }
 }
 
 fn type_node_name(node: &TypeNode) -> String {

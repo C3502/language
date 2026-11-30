@@ -5,8 +5,9 @@ use std::path::Path;
 use tsp::ast::{Identifier, Statement, StatementKind};
 use tsp::project::{check_modules_with_target, normalize_project_path, ProjectSource};
 use tsp::{
-    check_with_target, filter_source_file, parse as parse_tsp, parse_syntax, Architecture,
-    CheckPhase, CompilationTarget, Diagnostic, EvaluationPhase, Platform, Span,
+    check_source_file, check_with_target, filter_source_file, parse as parse_tsp,
+    parse_syntax_for_path, Architecture, CheckPhase, CompilationTarget, Diagnostic,
+    EvaluationPhase, Platform, Span,
 };
 use tsp_lsp::analysis::{self, Declaration, ExportBinding, OutlineSymbol, SemanticTokenType};
 
@@ -42,34 +43,45 @@ pub fn analyze(
     platform: Option<String>,
     architecture: Option<String>,
     evaluation: Option<String>,
+    source_path: Option<String>,
 ) -> String {
+    let path = Path::new(source_path.as_deref().unwrap_or_default());
     let target = compilation_target(
         platform.as_deref(),
         architecture.as_deref(),
         evaluation.as_deref(),
     );
-    let value = match parse_syntax(&source) {
+    let value = match parse_syntax_for_path(&source, path) {
         Ok(source_file) => {
             let filtered = filter_source_file(&source_file, target);
             let analysis_source = filtered.masked_source(&source);
             let analysis = analysis::Analysis::new(&analysis_source, &filtered.source_file);
-            let diagnostics = check_with_target(&source, target)
-                .diagnostics
-                .into_iter()
-                .map(|diagnostic| {
-                    json!({
-                        "message": diagnostic.diagnostic.message,
-                        "span": span_json(&source, diagnostic.diagnostic.span),
-                        "code": diagnostic.code(),
-                        "phase": diagnostic.phase.label(),
+            let diagnostics = if !filtered.diagnostics.is_empty() {
+                diagnostics_json(&source, &filtered.diagnostics, CheckPhase::Validate)
+            } else {
+                let result = if source_file.is_declaration_file() {
+                    check_source_file(&filtered.source_file)
+                } else {
+                    check_with_target(&source, target)
+                };
+                result
+                    .diagnostics
+                    .into_iter()
+                    .map(|diagnostic| {
+                        json!({
+                            "message": diagnostic.diagnostic.message,
+                            "span": span_json(&source, diagnostic.diagnostic.span),
+                            "code": diagnostic.code(),
+                            "phase": diagnostic.phase.label(),
+                        })
                     })
-                })
-                .collect();
+                    .collect()
+            };
             analysis_json(&source, &analysis_source, &analysis, true, diagnostics)
         }
         Err(diagnostics) => {
             if let Some((recovered, source_file)) =
-                analysis::parse_recovering(&source, source.len())
+                analysis::parse_recovering_for_path(&source, source.len(), path)
             {
                 let filtered = filter_source_file(&source_file, target);
                 let analysis_source = filtered.masked_source(&recovered);
@@ -104,13 +116,15 @@ pub fn semantic_tokens(
     platform: Option<String>,
     architecture: Option<String>,
     evaluation: Option<String>,
+    source_path: Option<String>,
 ) -> String {
+    let path = Path::new(source_path.as_deref().unwrap_or_default());
     let target = compilation_target(
         platform.as_deref(),
         architecture.as_deref(),
         evaluation.as_deref(),
     );
-    let value = match parse_syntax(&source) {
+    let value = match parse_syntax_for_path(&source, path) {
         Ok(source_file) => {
             let filtered = filter_source_file(&source_file, target);
             let analysis_source = filtered.masked_source(&source);
@@ -167,7 +181,7 @@ pub fn check_project(
             continue;
         };
         let path = normalize_project_path(Path::new(path));
-        if parse_syntax(source).is_err() {
+        if parse_syntax_for_path(source, &path).is_err() {
             parse_failure_paths.insert(path.clone());
         }
         source_texts.insert(path.clone(), source.to_owned());
@@ -298,9 +312,10 @@ fn analysis_json(
 }
 
 #[napi]
-pub fn signature_help(source: String, offset: u32) -> String {
+pub fn signature_help(source: String, offset: u32, source_path: Option<String>) -> String {
+    let path = Path::new(source_path.as_deref().unwrap_or_default());
     let offset = byte_offset_for_utf16(&source, offset as usize);
-    let value = match analysis::parse_recovering(&source, offset) {
+    let value = match analysis::parse_recovering_for_path(&source, offset, path) {
         Some((parsed_source, source_file)) => {
             let analysis = analysis::Analysis::new(&parsed_source, &source_file);
             match analysis.signature_help(&parsed_source, offset) {
@@ -542,8 +557,9 @@ mod tests {
             "  value: Value = 1;\n",
             "}\n",
         );
-        let result: Value = serde_json::from_str(&analyze(source.to_owned(), None, None, None))
-            .expect("analysis should be JSON");
+        let result: Value =
+            serde_json::from_str(&analyze(source.to_owned(), None, None, None, None))
+                .expect("analysis should be JSON");
         assert!(result["foldingRanges"][0]["span"]["start"]
             .as_u64()
             .is_some());
@@ -555,8 +571,9 @@ mod tests {
     #[test]
     fn returns_utf16_analysis_spans() {
         let source = "const emoji = \"😀\";\nconst copy = emoji;\n";
-        let result: Value = serde_json::from_str(&analyze(source.to_owned(), None, None, None))
-            .expect("analysis should be JSON");
+        let result: Value =
+            serde_json::from_str(&analyze(source.to_owned(), None, None, None, None))
+                .expect("analysis should be JSON");
         assert_eq!(result["ok"], true);
         let declarations = result["declarations"]
             .as_array()
@@ -576,6 +593,7 @@ mod tests {
             source.to_owned(),
             Some("linux".to_owned()),
             Some("x64".to_owned()),
+            None,
             None,
         ))
         .expect("semantic tokens should be JSON");
@@ -632,8 +650,9 @@ mod tests {
             "const path = \"./lazy\"\n",
             "const dynamic = import(path)\n",
         );
-        let result: Value = serde_json::from_str(&analyze(source.to_owned(), None, None, None))
-            .expect("analysis should be JSON");
+        let result: Value =
+            serde_json::from_str(&analyze(source.to_owned(), None, None, None, None))
+                .expect("analysis should be JSON");
 
         let declarations = result["declarations"]
             .as_array()
@@ -693,7 +712,7 @@ mod tests {
         assert_eq!(references[0]["isTypeOnly"], false);
 
         let tokens: Value =
-            serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None))
+            serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None, None))
                 .expect("semantic tokens should be JSON");
         let tokens = tokens.as_array().expect("semantic tokens array");
         assert!(tokens
@@ -716,6 +735,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         ))
         .expect("semantic tokens should be JSON");
         assert_eq!(result, serde_json::json!([]));
@@ -725,7 +745,7 @@ mod tests {
     fn does_not_mark_removed_words_as_keywords() {
         let source = "const value: switch = 1;\n";
         let result: Value =
-            serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None))
+            serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None, None))
                 .expect("semantic tokens should be JSON");
         let tokens = result.as_array().expect("semantic tokens array");
         assert!(tokens.iter().all(|token| {
@@ -742,8 +762,9 @@ mod tests {
             "  class Hidden {}\n",
             "}\n",
         );
-        let result: Value = serde_json::from_str(&analyze(source.to_owned(), None, None, None))
-            .expect("analysis should be JSON");
+        let result: Value =
+            serde_json::from_str(&analyze(source.to_owned(), None, None, None, None))
+                .expect("analysis should be JSON");
         let members = result["namespaceMembers"]
             .as_array()
             .expect("namespace members array");
@@ -775,8 +796,9 @@ mod tests {
     #[test]
     fn keeps_analysis_available_for_validation_diagnostics() {
         let source = "class Box {\n  value: Number;\n  value: String;\n}\n";
-        let result: Value = serde_json::from_str(&analyze(source.to_owned(), None, None, None))
-            .expect("analysis should be JSON");
+        let result: Value =
+            serde_json::from_str(&analyze(source.to_owned(), None, None, None, None))
+                .expect("analysis should be JSON");
         assert_eq!(result["ok"], true);
         assert_eq!(result["declarations"][0]["name"], "Box");
         let diagnostics = result["diagnostics"].as_array().expect("diagnostics array");
@@ -793,7 +815,7 @@ mod tests {
         let source = "const prefix = \"😀\"\nfunction greet(name: String): void {}\ngreet(";
         let offset = source.encode_utf16().count();
         let value: Value =
-            serde_json::from_str(&signature_help(source.to_owned(), offset as u32)).unwrap();
+            serde_json::from_str(&signature_help(source.to_owned(), offset as u32, None)).unwrap();
         assert_eq!(value["activeParameter"], 0);
         assert_eq!(
             value["signatures"][0]["label"],
@@ -830,6 +852,10 @@ mod tests {
             {
                 "path": "project/broken.tsp",
                 "source": "class Broken {"
+            },
+            {
+                "path": "project/implementation.d.tsp",
+                "source": "export function create(): Number { return 1 }"
             }
         ])
         .to_string();
@@ -844,12 +870,20 @@ mod tests {
             }),
             "{diagnostics:#?}"
         );
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic["path"] == "project/implementation.d.tsp"
+                    && diagnostic["code"] == "declaration-context-implementation"
+                    && diagnostic["phase"] == "parse"
+            }),
+            "{diagnostics:#?}"
+        );
     }
 
     #[test]
     fn applies_optional_compilation_targets() {
         let source = r#"
-import { Platform } from "std/ast"
+import { Platform } from "std"
 import { PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
@@ -869,6 +903,7 @@ platformName()
             Some("linux".to_owned()),
             Some("x64".to_owned()),
             None,
+            None,
         ))
         .expect("analysis should be JSON");
         assert!(linux["diagnostics"]
@@ -881,6 +916,7 @@ platformName()
             Some("windows".to_owned()),
             Some("x64".to_owned()),
             None,
+            None,
         ))
         .expect("analysis should be JSON");
         assert!(windows["diagnostics"]
@@ -892,7 +928,7 @@ platformName()
         let sources = serde_json::json!([{
             "path": "project/main.tsp",
             "source": r#"
-import { Platform } from "std/ast"
+import { Platform } from "std"
 import { PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
@@ -926,7 +962,7 @@ import { open } from "./missing"
     #[test]
     fn filters_analysis_and_semantic_tokens_for_the_selected_target() {
         let source = r#"
-import { Platform } from "std/ast"
+import { Platform } from "std"
 import { PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
@@ -948,6 +984,7 @@ native()
             Some("linux".to_owned()),
             Some("x64".to_owned()),
             Some("runtime".to_owned()),
+            None,
         ))
         .expect("analysis should be JSON");
         assert!(linux["diagnostics"]
@@ -979,6 +1016,7 @@ native()
             Some("linux".to_owned()),
             Some("x64".to_owned()),
             Some("runtime".to_owned()),
+            None,
         ))
         .expect("semantic tokens should be JSON");
         assert!(tokens
@@ -993,7 +1031,7 @@ native()
         let sources = serde_json::json!([{
             "path": "project/main.tsp",
             "source": r#"
-import { Evaluation } from "std/ast"
+import { Evaluation } from "std"
 import { EvaluationTarget } from "std"
 
 @Evaluation(EvaluationTarget.CompileTime)
@@ -1044,6 +1082,7 @@ customAnnotated()
             Some("linux".to_owned()),
             Some("x64".to_owned()),
             Some("runtime".to_owned()),
+            None,
         ))
         .expect("analysis should be JSON");
         assert!(analysis["diagnostics"]

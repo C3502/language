@@ -15,7 +15,7 @@ export interface ProjectDiagnostic {
   message: string;
   span: SourceSpan;
   code: string;
-  phase: "project";
+  phase: "parse" | "project";
 }
 
 export interface ProjectSource {
@@ -141,12 +141,14 @@ export declare function analyze(
   platform?: string | null,
   architecture?: string | null,
   evaluation?: string | null,
+  sourcePath?: string | null,
 ): AnalyzeResult;
 export declare function semanticTokens(
   source: string,
   platform?: string | null,
   architecture?: string | null,
   evaluation?: string | null,
+  sourcePath?: string | null,
 ): SemanticToken[];
 export declare function semanticTokenTypes(): string[];
 export declare function checkProject(
@@ -158,6 +160,7 @@ export declare function checkProject(
 export declare function signatureHelp(
   source: string,
   utf16Offset: number,
+  sourcePath?: string | null,
 ): SignatureHelp | null;
 export declare function version(): string;
 export declare function getBackend(): NativeBackend;

@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-linux-arm-gnueabihf",
-  "version": "0.1.57",
+  "version": "0.1.59",
   "cpu": [
     "arm"
   ],

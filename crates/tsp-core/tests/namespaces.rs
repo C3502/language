@@ -143,7 +143,7 @@ export default async function load(): Promise<void> {
 fn parses_annotated_conditional_imports() {
     let source_file = parse_ok(
         r#"
-import { Architecture, Evaluation, Platform } from "std/ast"
+import { Architecture, Evaluation, Platform } from "std"
 import { ArchitectureTarget, EvaluationTarget, PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)

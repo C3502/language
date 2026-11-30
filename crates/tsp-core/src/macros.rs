@@ -211,6 +211,11 @@ impl MacroNode {
             Self::Parameter(_) => "Parameter",
         }
     }
+
+    pub(crate) fn syntax_kind(&self) -> SyntaxKind {
+        SyntaxKind::from_name(self.kind_name())
+            .expect("macro node kind must belong to the canonical syntax catalog")
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -229,6 +234,7 @@ pub(crate) enum MacroValue {
     SourceFile(usize),
     TypeChecker(usize),
     Diagnostic(MacroDiagnostic),
+    SemanticType(String),
     Opaque(String),
 }
 
@@ -248,6 +254,7 @@ impl MacroValue {
             Self::SourceFile(_) => "SourceFile",
             Self::TypeChecker(_) => "TypeChecker",
             Self::Diagnostic(_) => "Diagnostic",
+            Self::SemanticType(_) => "Type",
             Self::Opaque(_) => "opaque compiler value",
         }
     }
@@ -404,6 +411,21 @@ pub(crate) fn expand_project_file(
     )
 }
 
+pub(crate) fn expansion_import_environment(
+    source_file: &SourceFile,
+    path: &Path,
+) -> crate::project::LinkedImportEnvironment {
+    let path = normalized_absolute_path(path);
+    let mut loader = ModuleLoader::new(source_file.clone(), String::new(), Some(path.clone()), &[]);
+    loader.discover();
+    let files = loader
+        .modules
+        .into_iter()
+        .filter_map(|module| Some((module.path?, module.source_file)))
+        .collect::<Vec<_>>();
+    crate::project::build_linked_project_from_asts(&files).import_environment(&path, source_file)
+}
+
 fn expand_loaded_source(
     root: SourceFile,
     root_source: String,
@@ -422,6 +444,8 @@ fn expand_loaded_source(
         source_file: SourceFile {
             span: root.span,
             statements,
+            kind: root.kind,
+            ambient_spans: root.ambient_spans,
         },
         diagnostics: state.diagnostics,
     }
@@ -563,7 +587,11 @@ impl<'a> ModuleLoader<'a> {
         module: &MacroModule,
         path: Option<PathBuf>,
     ) -> Option<usize> {
-        let source_file = match crate::parse_syntax(&module.source) {
+        let parsed = match path.as_deref() {
+            Some(path) => crate::parse_syntax_for_path(&module.source, path),
+            None => crate::parse_syntax(&module.source),
+        };
+        let source_file = match parsed {
             Ok(source_file) => source_file,
             Err(errors) => {
                 let message = errors
@@ -698,7 +726,7 @@ impl<'a> ModuleLoader<'a> {
                 return None;
             }
         };
-        let source_file = match crate::parse_syntax(&source) {
+        let source_file = match crate::parse_syntax_for_path(&source, &path) {
             Ok(source_file) => source_file,
             Err(errors) => {
                 let message = errors
@@ -844,15 +872,16 @@ fn collect_module_exports(
 }
 
 fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportBinding>> {
-    let mut exports = modules
+    let direct = modules
         .iter()
         .enumerate()
         .map(|(index, module)| collect_module_exports(index, module))
         .collect::<Vec<_>>();
+    let mut exports = direct.clone();
     for _ in 0..=modules.len() {
-        let snapshot = exports.clone();
-        let mut changed = false;
-        for (index, module) in modules.iter().enumerate() {
+        let mut next = direct.clone();
+        for ((index, module), module_exports) in modules.iter().enumerate().zip(&mut next) {
+            let mut star_exports = HashMap::new();
             for statement in &module.source_file.statements {
                 let StatementKind::Export(export) = &statement.kind else {
                     continue;
@@ -863,9 +892,6 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
                         specifiers,
                         source: Some(source),
                     } => {
-                        let Some(target) = module.resolved_imports.get(&source.value) else {
-                            continue;
-                        };
                         for specifier in specifiers {
                             if specifier.is_type_only {
                                 continue;
@@ -876,15 +902,10 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
                                 .as_ref()
                                 .map(module_export_name)
                                 .unwrap_or_else(|| imported.clone());
-                            let Some(binding) = snapshot
-                                .get(*target)
-                                .and_then(|target_exports| target_exports.get(&imported))
-                            else {
-                                continue;
-                            };
-                            if exports[index].get(&exported) != Some(binding) {
-                                exports[index].insert(exported, binding.clone());
-                                changed = true;
+                            if let Some(binding) =
+                                reexport_binding(module, &source.value, &imported, &exports)
+                            {
+                                module_exports.insert(exported, binding);
                             }
                         }
                     }
@@ -903,16 +924,15 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
                                 .as_ref()
                                 .map(module_export_name)
                                 .unwrap_or_else(|| local.clone());
-                            if exports[index].contains_key(&exported) {
+                            if module_exports.contains_key(&exported) {
                                 continue;
                             }
                             let Some(binding) =
-                                resolve_local_export_binding(index, module, &local, &snapshot)
+                                resolve_local_export_binding(index, module, &local, &exports)
                             else {
                                 continue;
                             };
-                            exports[index].insert(exported, binding);
-                            changed = true;
+                            module_exports.insert(exported, binding);
                         }
                     }
                     ExportKind::All {
@@ -920,38 +940,76 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
                         namespace,
                         source,
                     } => {
-                        let Some(target) = module.resolved_imports.get(&source.value) else {
-                            continue;
-                        };
                         if let Some(namespace) = namespace {
-                            let exported = module_export_name(namespace);
-                            let binding = ImportBinding::Namespace(Some(*target));
-                            if exports[index].get(&exported) != Some(&binding) {
-                                exports[index].insert(exported, binding);
-                                changed = true;
+                            if let Some(binding) = reexport_namespace(module, &source.value) {
+                                module_exports.insert(module_export_name(namespace), binding);
                             }
-                            continue;
-                        }
-                        let Some(target_exports) = snapshot.get(*target) else {
-                            continue;
-                        };
-                        for (name, binding) in target_exports {
-                            if name == "default" || exports[index].contains_key(name) {
-                                continue;
+                        } else if let Some(standard) = crate::stdlib::module_exports(&source.value)
+                        {
+                            for export in standard.iter().filter(|export| export.has_value()) {
+                                merge_star_binding(
+                                    &mut star_exports,
+                                    export.name,
+                                    &ImportBinding::Unknown,
+                                );
                             }
-                            exports[index].insert(name.clone(), binding.clone());
-                            changed = true;
+                        } else if let Some(target) = module.resolved_imports.get(&source.value) {
+                            for (name, binding) in &exports[*target] {
+                                merge_star_binding(&mut star_exports, name, binding);
+                            }
                         }
                     }
                     _ => {}
                 }
             }
+            for (name, binding) in star_exports {
+                module_exports.entry(name).or_insert(binding);
+            }
         }
-        if !changed {
+        if next == exports {
             break;
         }
+        exports = next;
     }
     exports
+}
+
+fn merge_star_binding(
+    exports: &mut HashMap<String, ImportBinding>,
+    name: &str,
+    binding: &ImportBinding,
+) {
+    if name != "default" {
+        exports
+            .entry(name.to_owned())
+            .and_modify(|existing| {
+                if *existing != *binding {
+                    *existing = ImportBinding::Unknown;
+                }
+            })
+            .or_insert_with(|| binding.clone());
+    }
+}
+
+fn reexport_binding(
+    module: &ModuleInfo,
+    source: &str,
+    name: &str,
+    exports: &[HashMap<String, ImportBinding>],
+) -> Option<ImportBinding> {
+    if let Some(export) = crate::stdlib::export(source, name) {
+        return export.has_value().then_some(ImportBinding::Unknown);
+    }
+    let target = module.resolved_imports.get(source)?;
+    exports[*target].get(name).cloned()
+}
+
+fn reexport_namespace(module: &ModuleInfo, source: &str) -> Option<ImportBinding> {
+    if crate::stdlib::module_exports(source).is_some() {
+        return Some(ImportBinding::Unknown);
+    }
+    let target = module.resolved_imports.get(source)?;
+    Some(ImportBinding::Namespace(Some(*target)))
 }
 
 fn resolve_local_export_binding(
@@ -979,25 +1037,20 @@ fn resolve_local_export_binding(
         if import.is_type_only {
             continue;
         }
-        let Some(target) = module.resolved_imports.get(&import.source.value).copied() else {
-            continue;
-        };
+        let source = &import.source.value;
         if import
             .default_import
             .as_ref()
             .is_some_and(|default_import| default_import.name == local)
         {
-            return exports
-                .get(target)
-                .and_then(|module_exports| module_exports.get("default"))
-                .cloned();
+            return reexport_binding(module, source, "default", exports);
         }
         if import
             .namespace_import
             .as_ref()
             .is_some_and(|namespace_import| namespace_import.name == local)
         {
-            return Some(ImportBinding::Namespace(Some(target)));
+            return reexport_namespace(module, source);
         }
         for specifier in &import.named_imports {
             if specifier.is_type_only {
@@ -1009,10 +1062,7 @@ fn resolve_local_export_binding(
                 .as_ref()
                 .map_or_else(|| imported.clone(), |local| local.name.clone());
             if local_name == local {
-                return exports
-                    .get(target)
-                    .and_then(|module_exports| module_exports.get(&imported))
-                    .cloned();
+                return reexport_binding(module, source, &imported, exports);
             }
         }
     }
@@ -1440,18 +1490,7 @@ fn is_relative_specifier(specifier: &str) -> bool {
 }
 
 fn resolve_relative_module_path(base_file: &Path, specifier: &str) -> Option<PathBuf> {
-    let base = base_file.parent().unwrap_or_else(|| Path::new("."));
-    let raw = if Path::new(specifier).is_absolute() {
-        PathBuf::from(specifier)
-    } else {
-        base.join(specifier)
-    };
-    let mut candidates = vec![raw.clone()];
-    if raw.extension().is_none() {
-        candidates.push(raw.with_extension("tsp"));
-    }
-    candidates.push(raw.join("index.tsp"));
-    candidates
+    crate::project::module_candidates(base_file, specifier)
         .into_iter()
         .find(|candidate| candidate.is_file())
         .map(|candidate| normalized_absolute_path(&candidate))
@@ -2575,6 +2614,7 @@ fn primitive_macro_value_matches(value: &MacroValue, type_name: &str) -> bool {
         MacroValue::Context => type_name == "MacroContext",
         MacroValue::SourceFile(_) => type_name == "SourceFile",
         MacroValue::TypeChecker(_) => type_name == "TypeChecker",
+        MacroValue::SemanticType(_) => type_name == "Type",
         _ => false,
     }
 }
@@ -2609,13 +2649,14 @@ fn macro_value_matches_named_type(
         MacroValue::Context => type_name == "MacroContext",
         MacroValue::SourceFile(_) => type_name == "SourceFile",
         MacroValue::TypeChecker(_) => type_name == "TypeChecker",
+        MacroValue::SemanticType(_) => type_name == "Type",
         MacroValue::Diagnostic(_) => type_name == "Diagnostic",
         _ => false,
     }
 }
 
 pub(crate) fn node_matches_type_name(node: &MacroNode, expected: &str) -> bool {
-    let actual = node.kind_name();
+    let actual = node.syntax_kind().as_str();
     actual == expected
         || type_name_alias_matches(actual, expected)
         || match expected {
@@ -2625,7 +2666,7 @@ pub(crate) fn node_matches_type_name(node: &MacroNode, expected: &str) -> bool {
             "Declaration" | "DeclarationNode" => is_declaration_type_name(actual),
             "Expression" | "ExpressionNode" => is_expression_type_name(actual),
             "Literal" => is_literal_type_name(actual),
-            "TypeNode" | "Type" => is_type_node_type_name(actual),
+            "TypeNode" => is_type_node_type_name(actual),
             "Pattern" | "PatternNode" => is_pattern_type_name(actual),
             "ClassMember" => is_class_member_type_name(actual),
             "InterfaceMember" => is_interface_member_type_name(actual),
@@ -3982,7 +4023,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         "`TypeChecker.getTypeOf` accepts exactly one argument",
                     ));
                 }
-                Ok(MacroValue::String(type_name_for_macro_value(value)))
+                Ok(MacroValue::SemanticType(type_name_for_macro_value(value)))
             }
             "getTypeOfName" => {
                 let Some(MacroValue::String(name)) = arguments.first() else {
@@ -4002,7 +4043,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 let source_module = self.world.modules.get(module).ok_or_else(|| {
                     MacroError::new(span, "macro-execution", "unknown TypeChecker module")
                 })?;
-                Ok(MacroValue::String(declaration_type_name(
+                Ok(MacroValue::SemanticType(declaration_type_name(
                     source_module,
                     name,
                 )))
@@ -4909,6 +4950,7 @@ fn type_name_for_macro_value(value: &MacroValue) -> String {
         MacroValue::SourceFile(_) => "SourceFile".to_owned(),
         MacroValue::TypeChecker(_) => "TypeChecker".to_owned(),
         MacroValue::Diagnostic(_) => "Diagnostic".to_owned(),
+        MacroValue::SemanticType(_) => "Type".to_owned(),
         MacroValue::Opaque(name) => name.clone(),
     }
 }
@@ -5015,6 +5057,7 @@ fn truthy(value: &MacroValue) -> bool {
         | MacroValue::SourceFile(_)
         | MacroValue::TypeChecker(_)
         | MacroValue::Diagnostic(_)
+        | MacroValue::SemanticType(_)
         | MacroValue::Opaque(_) => true,
     }
 }
@@ -5147,6 +5190,7 @@ fn macro_values_equal(left: &MacroValue, right: &MacroValue) -> bool {
         (MacroValue::Number(left), MacroValue::Number(right)) => left == right,
         (MacroValue::String(left), MacroValue::String(right)) => left == right,
         (MacroValue::BigInt(left), MacroValue::BigInt(right)) => left == right,
+        (MacroValue::SemanticType(left), MacroValue::SemanticType(right)) => left == right,
         (MacroValue::Node(left), MacroValue::Node(right)) => {
             left.kind_name() == right.kind_name() && macro_nodes_equal(left, right)
         }
@@ -6147,6 +6191,8 @@ fn substitute_quote_node(
             MacroNode::SourceFile(Box::new(SourceFile {
                 span: source_file.span,
                 statements: substitute_statement_list(source_file.statements, interpolations)?,
+                kind: source_file.kind,
+                ambient_spans: source_file.ambient_spans,
             }))
         }
         QuoteNode::Type(type_node) => {
@@ -7917,4 +7963,20 @@ fn substitute_pattern(
         span: pattern.span,
         kind,
     })
+}
+
+#[cfg(test)]
+mod semantic_type_tests {
+    use super::{node_matches_type_name, MacroNode};
+
+    #[test]
+    fn semantic_type_is_not_a_type_node_category() {
+        let type_node = crate::parser::parse_type_fragment("String").expect("type syntax");
+        let node = MacroNode::Type(Box::new(type_node));
+
+        assert_eq!(node.syntax_kind().as_str(), "TypeReference");
+        assert!(node_matches_type_name(&node, "TypeNode"));
+        assert!(node_matches_type_name(&node, "TypeReference"));
+        assert!(!node_matches_type_name(&node, "Type"));
+    }
 }

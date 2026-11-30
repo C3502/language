@@ -30,7 +30,10 @@ pub use check::{
 };
 pub use diagnostic::Diagnostic;
 pub use macros::{MacroExpansion, MacroModule};
-pub use parser::{parse, parse_syntax, validate_source};
+pub use parser::{
+    parse, parse_for_path, parse_syntax, parse_syntax_for_path, parse_syntax_with_kind,
+    parse_with_kind, validate_source,
+};
 /// Resolves an AST that has already been macro-expanded.
 ///
 /// This entry point intentionally does not run `expand`; use [`check`],
@@ -125,14 +128,15 @@ pub fn expand_project_with_target(
             )]);
         }
     };
-    let source_file = parse_syntax(&source)?;
-    let semantics = annotations::AnnotationSemantics::from_source(&source_file, None);
+    let source_file = parse_syntax_for_path(&source, &path)?;
+    let imports = macros::expansion_import_environment(&source_file, &path);
+    let semantics = annotations::AnnotationSemantics::from_source(&source_file, Some(&imports));
     let filtered = target::filter_source_file_with_semantics(&source_file, target, &semantics);
     if !filtered.diagnostics.is_empty() {
         return Err(filtered.diagnostics);
     }
     let filtered_semantics =
-        annotations::AnnotationSemantics::from_source(&filtered.source_file, None);
+        annotations::AnnotationSemantics::from_source(&filtered.source_file, Some(&imports));
     let validation =
         validation::validate_with_semantics(&filtered.source_file, &filtered_semantics);
     if !validation.is_empty() {
@@ -142,7 +146,10 @@ pub fn expand_project_with_target(
     if !expansion.diagnostics.is_empty() {
         return Err(expansion.diagnostics);
     }
-    let expanded_annotation_validation = annotations::validate(&expansion.source_file);
+    let expanded_semantics =
+        annotations::AnnotationSemantics::from_source(&expansion.source_file, Some(&imports));
+    let expanded_annotation_validation =
+        annotations::validate_with_semantics(&expansion.source_file, &expanded_semantics);
     if !expanded_annotation_validation.diagnostics.is_empty() {
         return Err(expanded_annotation_validation.diagnostics);
     }

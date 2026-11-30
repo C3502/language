@@ -419,7 +419,7 @@ fn rejects_confirmed_removed_and_invalid_forms() {
 fn parses_confirmed_class_interface_and_enum_declarations() {
     let source_file = parse_ok(
         r#"
-import { Transparent } from "std/ast"
+import { Transparent } from "std"
 
 @Marker
 export abstract class Base<T> extends Parent<T> implements A<T>, B {
@@ -606,7 +606,7 @@ annotation Marker {}
 fn parses_annotation_declarations_and_all_confirmed_targets() {
     let source_file = parse_ok(
         r#"
-import { AnnotationTarget, RetentionPolicy } from "std"
+import { AnnotationTarget, Inherited, Repeatable, Retention, RetentionPolicy, Target } from "std"
 
 @Target(AnnotationTarget.ClassDeclaration)
 @Target(AnnotationTarget.ClassMethodDeclaration)
@@ -730,9 +730,9 @@ fn rejects_annotations_that_are_not_confirmed_as_targets() {
         "annotation Marker {}\nenum E { @Marker A }",
         "annotation Marker {}\nconst value = 1\n@Marker value",
         "annotation Marker {}\ngeneric<@Marker T>()",
-        "import { Transparent } from \"std/ast\"\nclass C {\n  @Transparent\n  method(): void {}\n}",
-        "import { Transparent } from \"std/ast\"\ninterface I {\n  @Transparent\n  method(): void\n}",
-        "import { Transparent } from \"std/ast\"\nfunction f(@Transparent value: Number): void {}",
+        "import { Transparent } from \"std\"\nclass C {\n  @Transparent\n  method(): void {}\n}",
+        "import { Transparent } from \"std\"\ninterface I {\n  @Transparent\n  method(): void\n}",
+        "import { Transparent } from \"std\"\nfunction f(@Transparent value: Number): void {}",
         "annotation Marker {}\nconst f = (@Marker value: Number) => value",
         "function f(public value: Number): void {}",
         "interface I { new (public value: Number): I }",
@@ -957,7 +957,7 @@ fn parses_confirmed_module_and_namespace_grammar() {
         "import type DefaultType from \"./types\"",
         "import type * as Types from \"./types\"",
         "import \"./side-effect\"",
-        "import { Platform } from \"std/ast\"\nimport { PlatformTarget } from \"std\"\n@Platform(PlatformTarget.Windows)\nimport { open } from \"./native/windows\"",
+        "import { Platform, PlatformTarget } from \"std\"\n@Platform(PlatformTarget.Windows)\nimport { open } from \"./native/windows\"",
         "export { A, type B }",
         "export { A as Aliased, type B as C } from \"./source\"",
         "export * from \"./source\"",
@@ -1184,18 +1184,18 @@ fn parses_confirmed_macro_quote_and_annotation_value_grammar() {
     let source_file = parse_ok(
         r#"
 import {
-  Architecture,
   ClassDeclaration,
-  Evaluation,
-  Platform,
   TypeNode,
   createClassDeclaration,
   createIdentifier,
 } from "std/ast"
 
 import {
+  Architecture,
   ArchitectureTarget,
+  Evaluation,
   EvaluationTarget,
+  Platform,
   PlatformTarget,
 } from "std"
 
