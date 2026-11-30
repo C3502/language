@@ -11,7 +11,6 @@ export default defineConfig({
       'check': 'tsc --noEmit',
       'build:native': {
         command: 'node scripts/build-native.mjs',
-        dependsOn: ['packages'],
         cache: {
           untrackedEnv: [
             'ANDROID_NDK_LATEST_HOME',
@@ -26,17 +25,14 @@ export default defineConfig({
       'build:wasm': {
         command:
           'napi build --manifest-path ../../crates/tsp-napi/Cargo.toml --platform --release --target wasm32-wasip1-threads --output-dir npm/wasm32-wasi --js tsp-native.wasi.cjs --dts tsp-native.wasi.d.cts',
-        dependsOn: ['packages', 'build:native'],
+        dependsOn: ['build:native'],
       },
       'build:wasm:threadless': {
         command:
           'napi build --manifest-path ../../crates/tsp-napi/Cargo.toml --platform --release --target wasm32-wasip1 --output-dir npm/wasm32-wasip1 --js tsp-native.wasip1.cjs --dts tsp-native.wasip1.d.cts',
-        dependsOn: ['packages', 'build:native'],
+        dependsOn: ['build:native'],
       },
-      'build:universal': {
-        command: 'node scripts/build-universal.mjs',
-        dependsOn: ['packages'],
-      },
+      'build:universal': 'node scripts/build-universal.mjs',
       'packages': 'napi create-npm-dirs',
       'test': {
         command: 'node test.cjs',
