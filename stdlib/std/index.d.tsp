@@ -151,12 +151,15 @@ export declare class Number {
   toFixed(fractionDigits?: Number): String
 
   /**
-   * Formats this value using the host's current locale. The host chooses
-   * grouping, separators, and spellings for nonfinite numbers.
-   * @returns Locale-dependent display text, which may coincide with `toString()`.
-   * @example In a host using en-US conventions, `(1234.5).toLocaleString()` may yield `"1,234.5"`.
+   * Formats this value with locale-dependent digits, separators, and rounding.
+   * @param locales Requested locale identifiers in preference order. Omit for the runtime default.
+   * @param options Formatting and rounding settings. Omit for decimal display.
+   * @returns Display text, including locale-dependent forms for infinities and `NaN`.
+   * @trap If a locale identifier is malformed or the options are invalid.
+   * @example `(1234.5).toLocaleString("en-US")` may yield `"1,234.5"`.
+   * @see https://tc39.es/ecma402/2026/#sec-number.prototype.tolocalestring
    */
-  toLocaleString(): String
+  toLocaleString(locales?: Locales, options?: NumberFormatOptions): String
 
   /**
    * Rounds to a specified number of significant digits, choosing the
@@ -192,7 +195,88 @@ export declare class Number {
 type StringSegments = Union<ReadonlyArray<String>, IndexedArraySource<String>>
 
 /** A Unicode locale identifier or an indexed list of identifiers in preference order. */
-type StringLocales = Union<String, StringSegments>
+type Locales = Union<String, StringSegments>
+
+/** Rounding rules for ties and for values between two increments. */
+type NumberRoundingMode = Union<
+  Union<Union<"ceil", "floor">, Union<"expand", "trunc">>,
+  Union<Union<"halfCeil", "halfFloor">, Union<"halfExpand", Union<"halfTrunc", "halfEven">>>
+>
+
+/**
+ * Locale and numeric display options shared by Number and BigInt.
+ * Omitted fields use the ECMA-402 defaults for the requested format.
+ * @see https://tc39.es/ecma402/2026/#sec-intl.numberformat
+ */
+export interface NumberFormatOptions {
+  /** Uses lookup or implementation-defined best fit, the default. */
+  readonly localeMatcher?: Union<"lookup", "best fit">
+
+  /** Unicode numbering system identifier, overriding any `nu` locale extension. */
+  readonly numberingSystem?: String
+
+  /** Selects decimal, percentage, currency, or unit display. */
+  readonly style?: Union<Union<"decimal", "percent">, Union<"currency", "unit">>
+
+  /** Three-letter currency code. Required for currency display. */
+  readonly currency?: String
+
+  /** Displays the currency as its code, symbol, narrow symbol, or localized name. */
+  readonly currencyDisplay?: Union<Union<"code", "symbol">, Union<"narrowSymbol", "name">>
+
+  /** Uses standard or accounting conventions for currency signs. */
+  readonly currencySign?: Union<"standard", "accounting">
+
+  /** Sanctioned measure unit identifier. Required for unit display. */
+  readonly unit?: String
+
+  /** Selects the width of the localized unit label. */
+  readonly unitDisplay?: Union<"short", Union<"narrow", "long">>
+
+  /** Controls standard, scientific, engineering, or compact notation. */
+  readonly notation?: Union<Union<"standard", "scientific">, Union<"engineering", "compact">>
+
+  /** Selects a short or long magnitude label in compact notation. */
+  readonly compactDisplay?: Union<"short", "long">
+
+  /** Controls digit grouping. `false` disables grouping and `true` selects `"always"`. */
+  readonly useGrouping?: Union<Boolean, Union<"auto", Union<"always", "min2">>>
+
+  /** Controls when to display a sign. `"negative"` excludes negative zero. */
+  readonly signDisplay?: Union<Union<"auto", "never">, Union<"always", Union<"exceptZero", "negative">>>
+
+  /** Minimum integer digits, from 1 through 21. Smaller values are padded with zeros. */
+  readonly minimumIntegerDigits?: Number
+
+  /** Minimum fraction digits, from 0 through 100. Trailing zeros fill the minimum. */
+  readonly minimumFractionDigits?: Number
+
+  /** Maximum fraction digits, from 0 through 100. Values are rounded to this precision. */
+  readonly maximumFractionDigits?: Number
+
+  /** Minimum significant digits, from 1 through 21. */
+  readonly minimumSignificantDigits?: Number
+
+  /** Maximum significant digits, from 1 through 21. */
+  readonly maximumSignificantDigits?: Number
+
+  /**
+   * Rounds to a multiple of the selected precision. Supported increments are
+   * `1`, `2`, `5`, `10`, `20`, `25`, `50`, `100`, `200`, `250`, `500`,
+   * `1000`, `2000`, `2500`, and `5000`. A value other than `1` requires
+   * fraction-digit rounding and equal minimum and maximum fraction digits.
+   */
+  readonly roundingIncrement?: Number
+
+  /** Resolves rounding direction and ties. The default is `"halfExpand"`. */
+  readonly roundingMode?: NumberRoundingMode
+
+  /** Chooses which of significant and fraction digit precision takes precedence. */
+  readonly roundingPriority?: Union<"auto", Union<"morePrecision", "lessPrecision">>
+
+  /** Controls whether a formatted integer keeps its fraction zeros. */
+  readonly trailingZeroDisplay?: Union<"auto", "stripIfInteger">
+}
 
 /**
  * Locale resolution and collation options for `String.localeCompare`.
@@ -397,7 +481,7 @@ export declare class String {
    * @trap If a locale identifier or collation option is malformed.
    * @see https://tc39.es/ecma402/2026/#sec-string.prototype.localecompare
    */
-  localeCompare(that: String, locales?: StringLocales, options?: StringCollationOptions): Number
+  localeCompare(that: String, locales?: Locales, options?: StringCollationOptions): Number
 
   /**
    * Compiles a pattern with no flags and finds its first match.
@@ -609,7 +693,7 @@ export declare class String {
    * @trap If a locale identifier is malformed.
    * @example `"I".toLocaleLowerCase("tr")` produces `"\u0131"`.
    */
-  toLocaleLowerCase(locales?: StringLocales): String
+  toLocaleLowerCase(locales?: Locales): String
 
   /**
    * Applies locale-sensitive uppercase mapping. Mapping may change the length.
@@ -619,7 +703,7 @@ export declare class String {
    * @trap If a locale identifier is malformed.
    * @example `"i".toLocaleUpperCase("tr")` produces `"\u0130"`.
    */
-  toLocaleUpperCase(locales?: StringLocales): String
+  toLocaleUpperCase(locales?: Locales): String
 
   /**
    * Applies Unicode default lowercase mapping independently of locale.
@@ -697,22 +781,166 @@ export declare class String {
 
 /** The primitive boolean type. Call `Boolean(value?)` for an explicit conversion. */
 export declare class Boolean {
+  /** Blocks construction with `new` and keeps boolean values primitive. */
   private constructor()
+
+  /**
+   * Returns this primitive boolean value unchanged.
+   * @returns The receiver without converting it to text.
+   */
+  valueOf(): Boolean
+
+  /**
+   * Formats this primitive boolean value as text.
+   * @returns `"true"` or `"false"`.
+   * @example `true.toString()` produces `"true"`.
+   */
+  toString(): String
 }
 
 /** The primitive arbitrary-precision integer type. Call `BigInt(value)` for a conversion. */
 export declare class BigInt {
+  /** Blocks construction with `new` and keeps integer values primitive. */
   private constructor()
+
+  /**
+   * Wraps an integer to a signed `bits`-wide two's-complement value.
+   * The result keeps the sign selected by the highest retained bit.
+   * @param bits The width, truncated toward zero. `NaN` is treated as zero.
+   * @param value The integer whose low bits are retained.
+   * @returns A signed integer in the range for `bits` bits, or `0n` for zero width.
+   * @trap If the width after truncation is outside `0` through `Number.MAX_SAFE_INTEGER`,
+   * or the result cannot be represented within available memory.
+   * @example `BigInt.asIntN(8, 255n)` produces `-1n`.
+   */
+  static asIntN(bits: Number, value: BigInt): BigInt
+
+  /**
+   * Wraps an integer to an unsigned `bits`-wide value by retaining low bits.
+   * @param bits The width, truncated toward zero. `NaN` is treated as zero.
+   * @param value The integer whose low bits are retained.
+   * @returns A nonnegative integer in the range for `bits` bits, or `0n` for zero width.
+   * @trap If the width after truncation is outside `0` through `Number.MAX_SAFE_INTEGER`,
+   * or the result cannot be represented within available memory.
+   * @example `BigInt.asUintN(8, -1n)` produces `255n`.
+   */
+  static asUintN(bits: Number, value: BigInt): BigInt
+
+  /**
+   * Formats the integer directly with locale-dependent digits, separators, and rounding.
+   * @param locales Requested locale identifiers in preference order. Omit for the runtime default.
+   * @param options Formatting and rounding settings. Omit for decimal display.
+   * @returns Display text without converting the integer to Number.
+   * @trap If a locale identifier is malformed or the options are invalid.
+   * @example `(1234n).toLocaleString("en-US")` may yield `"1,234"`.
+   * @see https://tc39.es/ecma402/2026/#sec-bigint.prototype.tolocalestring
+   */
+  toLocaleString(locales?: Locales, options?: NumberFormatOptions): String
+
+  /**
+   * Formats the integer in a positional base with lowercase letter digits.
+   * @param radix The base, truncated toward zero, with omission and
+   * explicit `undefined` selecting base 10.
+   * @returns The signed integer text without a decimal point.
+   * @trap If the converted base is outside `2` through `36`.
+   * @example `(255n).toString(16)` produces `"ff"`.
+   */
+  toString(radix?: Number): String
+
+  /**
+   * Returns this primitive integer value unchanged.
+   * @returns The receiver without converting it to Number.
+   */
+  valueOf(): BigInt
 }
 
 /** The primitive unique identity type. Call `Symbol(description?)` to create an identity. */
 export declare class Symbol {
+  /** Blocks construction with `new`. Create identities by calling `Symbol()`. */
   private constructor()
+
+  /** Well-known identity for obtaining an asynchronous iterator. */
+  static readonly asyncIterator: Symbol
+
+  /** Well-known identity for the ECMAScript instance-test protocol. */
+  static readonly hasInstance: Symbol
+
+  /** Well-known identity for opting into or out of concatenation spreading. */
+  static readonly isConcatSpreadable: Symbol
+
+  /** Well-known identity for obtaining a synchronous iterator. */
+  static readonly iterator: Symbol
+
+  /** Well-known identity for finding matches in a string. */
+  static readonly match: Symbol
+
+  /** Well-known identity for iterating all matches in a string. */
+  static readonly matchAll: Symbol
+
+  /** Well-known identity for replacing matches in a string. */
+  static readonly replace: Symbol
+
+  /** Well-known identity for locating a match in a string. */
+  static readonly search: Symbol
+
+  /** Well-known identity for selecting a derived object's constructor. */
+  static readonly species: Symbol
+
+  /** Well-known identity for splitting a string at matches. */
+  static readonly split: Symbol
+
+  /** Well-known identity for an object's conversion to a primitive. */
+  static readonly toPrimitive: Symbol
+
+  /** Well-known identity for an object's descriptive type tag. */
+  static readonly toStringTag: Symbol
+
+  /** Well-known identity for ECMAScript object-scope exclusions. */
+  static readonly unscopables: Symbol
+
+  /**
+   * The text supplied when the identity was created. A missing description
+   * produces `undefined`, which is distinct from an empty string.
+   */
+  readonly description: Optional<String>
+
+  /**
+   * Returns the identity stored in the runtime instance's symbol registry for a key.
+   * Repeated calls with equal keys return the same identity.
+   * @param key The exact registry key, including an empty string.
+   * @returns The registered identity, creating it on first use.
+   */
+  static for(key: String): Symbol
+
+  /**
+   * Finds the registry key associated with a registered identity.
+   * @param symbol The identity to inspect.
+   * @returns The original registry key, or `undefined` when the identity was not registered.
+   */
+  static keyFor(symbol: Symbol): Optional<String>
+
+  /**
+   * Formats the identity description without consulting the registry.
+   * @returns `Symbol(description)`. Missing and empty descriptions both format as `Symbol()`.
+   */
+  toString(): String
+
+  /**
+   * Returns this unique identity unchanged.
+   * @returns The receiver, preserving identity equality.
+   */
+  valueOf(): Symbol
 }
 
 /** The common object type. `is` performs identity/SameValue comparison. */
 export declare class Object {
-  /** Whether `a` and `b` are the same value or object identity. */
+  /**
+   * Compares values using built-in equality without calling `Equatable`.
+   * @param a First value to compare.
+   * @param b Second value to compare.
+   * @returns Whether the operands are the same value or share reference identity.
+   * Numeric `NaN` compares equal to itself, and positive and negative zero differ.
+   */
   static is(a: unknown, b: unknown): Boolean
 }
 
@@ -914,7 +1142,10 @@ export declare class RegExpMatchIndices extends Array<Optional<RegExpMatchRange>
   /** Allocated by the matching operation when the pattern requests indices. */
   private constructor()
 
-  /** Reads or replaces a range by capture number. Access outside the array bounds traps. */
+  /**
+   * Reads or replaces a range by capture number.
+   * @param index Capture number. Access outside the array bounds traps.
+   */
   [index: Number]: Optional<RegExpMatchRange>
 
   /** The ranges keyed by group name, or `undefined` when there are no named groups. */
@@ -931,7 +1162,10 @@ export declare class RegExpMatch extends Array<Optional<String>> {
   /** Allocated by `RegExp.exec`, non-global `String.match`, or each step of `String.matchAll`. */
   private constructor()
 
-  /** Reads or replaces captured text by capture number. Access outside the array bounds traps. */
+  /**
+   * Reads or replaces captured text by capture number.
+   * @param index Capture number. Access outside the array bounds traps.
+   */
   [index: Number]: Optional<String>
 
   /** Zero-based UTF-16 code-unit position where the entire match starts. */
@@ -1044,17 +1278,29 @@ export declare class RegExp {
 
 /**
  * Weak reference to an object with reference identity. The referent may be
- * collected, in which case `deref` returns `undefined`.
+ * collected, in which case `deref` returns `undefined`. Creating a weak
+ * reference alone does not keep the referent alive. Collection timing is unspecified.
+ * @typeParam T The referent type. It must be an object with reference identity.
  */
 export declare class WeakRef<T extends Object> {
-  /** Creates a weak reference to `target`. */
+  /**
+   * Creates a weak reference to `target`.
+   * @param target Object to reference weakly.
+   */
   constructor(target: T)
 
-  /** Returns the referent if it is still reachable, otherwise `undefined`. */
+  /**
+   * Reads the current referent.
+   * @returns The referent if it has yet to be collected, or `undefined` after collection.
+   */
   deref(): Optional<T>
 }
 
-/** Transparent union of `A` and `B`. */
+/**
+ * Admits a value of either alternative directly, preserving its runtime representation.
+ * @typeParam A The first alternative.
+ * @typeParam B The second alternative.
+ */
 export enum Union<A, B> {
   /** The `A` alternative of the transparent union. */
   A,
@@ -1062,11 +1308,18 @@ export enum Union<A, B> {
   B,
 }
 
-/** Transparent intersection of `A` and `B`. */
+/**
+ * Requires a value to satisfy both type contracts.
+ * @typeParam A The first intersected type.
+ * @typeParam B The second intersected type.
+ */
 @Transparent
 export interface Intersection<A, B> extends A, B {}
 
-/** Transparent union of `T` and `undefined`. */
+/**
+ * Transparent union of `T` and `undefined`.
+ * @typeParam T The value type before adding `undefined`.
+ */
 export enum Optional<T> {
   /** Keeps the value of `T`. */
   T,
@@ -1074,7 +1327,10 @@ export enum Optional<T> {
   Undefined,
 }
 
-/** Transparent union of `T` and `null`. */
+/**
+ * Transparent union of `T` and `null`.
+ * @typeParam T The value type before adding `null`.
+ */
 export enum Nullable<T> {
   /** Keeps the value of `T`. */
   T,
@@ -1082,7 +1338,10 @@ export enum Nullable<T> {
   Null,
 }
 
-/** Transparent union of `T`, `null`, and `undefined`. */
+/**
+ * Transparent union of `T`, `null`, and `undefined`.
+ * @typeParam T The value type before adding `null` and `undefined`.
+ */
 export enum Nullish<T> {
   /** Keeps the value of `T`. */
   T,
@@ -1092,150 +1351,372 @@ export enum Nullish<T> {
   Undefined,
 }
 
-/** Shape of a constructible value producing `T` from arguments `A`. */
+/**
+ * Shape of a constructible value producing `T` from arguments `A`.
+ * @typeParam T The constructed instance type.
+ * @typeParam A The constructor argument tuple.
+ * @remarks v0.1.59 defers the overload-extraction rules for this construct
+ * signature utility.
+ */
 export type Constructor<T, A extends unknown[] = unknown[]> = T
 
-/** Instance type produced by a constructor type. */
+/**
+ * Instance type produced by a constructor type.
+ * @typeParam T The constructor type to inspect.
+ * @remarks v0.1.59 defers the overload-extraction rules for this construct
+ * signature utility.
+ */
 export type InstanceType<T> = T
 
-/** Argument tuple accepted by a constructor type. */
+/**
+ * Argument tuple accepted by a constructor type.
+ * @typeParam T The constructor type to inspect.
+ * @remarks v0.1.59 defers the overload-extraction rules for this construct
+ * signature utility.
+ */
 export type ConstructorParameters<T> = T
 
-/** Resource whose `dispose` method may be synchronous or asynchronous. */
+/**
+ * Resource with deterministic cleanup through `dispose`.
+ *
+ * `using` accepts only synchronous release results, while `await using`
+ * accepts synchronous, asynchronous, or mixed release contracts. Scope exit
+ * releases registered resources in reverse acquisition order, awaiting one
+ * release at a time. Nullish resources are skipped.
+ * @typeParam R The release result, `void`, `Promise<void, E>`, or a union of
+ * both. Defaults to `Awaitable<void, Error>`.
+ * @example Use `await using resource = openResource()` when the resource's
+ * `dispose` returns a promise.
+ */
 export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, Error>> {
-  /** Releases the resource. */
+  /**
+   * Releases the resource. Implementations must make this operation idempotent.
+   * Repeated calls during a pending asynchronous release wait for that same
+   * operation.
+   *
+   * @returns `void` for synchronous release or a promise that settles when
+   * asynchronous release completes.
+   * @rejects The asynchronous release can reject. During `await using` cleanup,
+   * the remaining resources are still released. A new rejection wraps an
+   * already pending rejection in a `SuppressedError`.
+   */
   dispose(): R
 }
 
-/** Value that can create a copy using an implementation-defined strategy. */
+/**
+ * Value that defines its own copy operation. The implementation chooses
+ * whether the copy is shallow or deep and must document that observable
+ * contract, including which nested references the copy shares.
+ * @typeParam Output The returned copy type, `this` by default.
+ */
 export interface Cloneable<Output = this> {
-  /** Returns a copy of this value. */
+  /**
+   * Creates a copy according to the implementation's documented strategy.
+   * @returns The copied value.
+   */
   clone(): Output
 }
 
-/** Value whose equality is compatible with its hash code. */
+/**
+ * Value whose equality and hash code are coherent.
+ *
+ * Values that compare equal must produce equal hash codes. Equality and hash
+ * state must remain stable while the value is stored in a hash-based
+ * collection. Mutating either can make later lookup or removal unreliable.
+ * Map and Set use `SameValueZero` for primitive keys, reference identity for
+ * ordinary references, and this protocol for `Hashable` references. A
+ * reference that implements only `Equatable` still uses identity as a key.
+ * @example Keys that compare equal by ID must produce the same ID-based hash.
+ * Keep the ID stable while the key is stored.
+ */
 export interface Hashable extends Equatable {
-  /** Returns the hash code consistent with equality. */
+  /**
+   * Returns a hash code consistent with `equals`.
+   * @returns The numeric hash code.
+   */
   hashCode(): Number
 }
 
-/** Addition protocol: `a + b`. */
+/**
+ * Addition protocol for `a + b`. The left operand supplies the receiver and
+ * the right operand is passed as `operand`.
+ * @typeParam Operand The right operand type, normally the receiver type.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface Addition<Operand = this, Output = this> {
-  /** Returns the result of adding `operand`. */
+  /**
+   * Implements `a + b`.
+   * @param operand The right operand.
+   * @returns The addition result.
+   */
   add(operand: Operand): Output
 }
 
-/** Subtraction protocol: `a - b`. */
+/**
+ * Subtraction protocol for `a - b`. The left operand supplies the receiver and
+ * the right operand is passed as `operand`.
+ * @typeParam Operand The right operand type, normally the receiver type.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface Subtraction<Operand = this, Output = this> {
-  /** Returns the result of subtracting `operand`. */
+  /**
+   * Implements `a - b`.
+   * @param operand The right operand.
+   * @returns The subtraction result.
+   */
   subtract(operand: Operand): Output
 }
 
-/** Multiplication protocol: `a * b`. */
+/**
+ * Multiplication protocol for `a * b`. The left operand supplies the receiver
+ * and the right operand is passed as `operand`.
+ * @typeParam Operand The right operand type, normally the receiver type.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface Multiplication<Operand = this, Output = this> {
-  /** Returns the result of multiplying by `operand`. */
+  /**
+   * Implements `a * b`.
+   * @param operand The right operand.
+   * @returns The multiplication result.
+   */
   multiply(operand: Operand): Output
 }
 
-/** Division protocol: `a / b`. */
+/**
+ * Division protocol for `a / b`. The left operand supplies the receiver and
+ * the right operand is passed as `operand`.
+ * @typeParam Operand The right operand type, normally the receiver type.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface Division<Operand = this, Output = this> {
-  /** Returns the result of dividing by `operand`. */
+  /**
+   * Implements `a / b`.
+   * @param operand The divisor operand.
+   * @returns The division result.
+   */
   divide(operand: Operand): Output
 }
 
-/** Remainder protocol: `a % b`. */
+/**
+ * Remainder protocol for `a % b`. The left operand supplies the receiver and
+ * the right operand is passed as `operand`.
+ * @typeParam Operand The right operand type, normally the receiver type.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface Remainder<Operand = this, Output = this> {
-  /** Returns the remainder after division by `operand`. */
+  /**
+   * Implements `a % b`.
+   * @param operand The divisor operand.
+   * @returns The remainder result.
+   */
   remainder(operand: Operand): Output
 }
 
-/** Exponentiation protocol. */
+/**
+ * Exponentiation protocol for `a ** b`. The left operand supplies the receiver
+ * and the right operand is passed as `operand`.
+ * @typeParam Operand The right operand type, normally the receiver type.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface Exponentiation<Operand = this, Output = this> {
-  /** Returns this value raised to the power of `operand`. */
+  /**
+   * Implements `a ** b`.
+   * @param operand The exponent operand.
+   * @returns The exponentiation result.
+   */
   exponentiate(operand: Operand): Output
 }
 
-/** Bitwise AND protocol. */
+/**
+ * Bitwise AND protocol for `a & b`. The left operand supplies the receiver and
+ * the right operand is passed as `operand`.
+ * @typeParam Operand The right operand type, normally the receiver type.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface BitwiseAnd<Operand = this, Output = this> {
-  /** Returns the bitwise AND with `operand`. */
+  /**
+   * Implements `a & b`.
+   * @param operand The right operand.
+   * @returns The bitwise-AND result.
+   */
   bitwiseAnd(operand: Operand): Output
 }
 
-/** Bitwise OR protocol. */
+/**
+ * Bitwise OR protocol for `a | b`. The left operand supplies the receiver and
+ * the right operand is passed as `operand`.
+ * @typeParam Operand The right operand type, normally the receiver type.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface BitwiseOr<Operand = this, Output = this> {
-  /** Returns the bitwise OR with `operand`. */
+  /**
+   * Implements `a | b`.
+   * @param operand The right operand.
+   * @returns The bitwise-OR result.
+   */
   bitwiseOr(operand: Operand): Output
 }
 
-/** Bitwise XOR protocol. */
+/**
+ * Bitwise XOR protocol for `a ^ b`. The left operand supplies the receiver and
+ * the right operand is passed as `operand`.
+ * @typeParam Operand The right operand type, normally the receiver type.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface BitwiseXor<Operand = this, Output = this> {
-  /** Returns the bitwise XOR with `operand`. */
+  /**
+   * Implements `a ^ b`.
+   * @param operand The right operand.
+   * @returns The bitwise-XOR result.
+   */
   bitwiseXor(operand: Operand): Output
 }
 
-/** Left-shift protocol. */
+/**
+ * Left-shift protocol for `a << b`.
+ * @typeParam Operand The shift-distance type. It defaults to `Number`.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface LeftShift<Operand = Number, Output = this> {
-  /** Returns this value shifted left by `operand`. */
+  /**
+   * Implements `a << b`.
+   * @param operand The shift distance.
+   * @returns The left-shift result.
+   */
   leftShift(operand: Operand): Output
 }
 
-/** Right-shift protocol. */
+/**
+ * Sign-propagating right-shift protocol for `a >> b`.
+ * @typeParam Operand The shift-distance type. It defaults to `Number`.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface RightShift<Operand = Number, Output = this> {
-  /** Returns this value shifted right by `operand`. */
+  /**
+   * Implements `a >> b`.
+   * @param operand The shift distance.
+   * @returns The right-shift result with sign extension.
+   */
   rightShift(operand: Operand): Output
 }
 
-/** Unsigned right-shift protocol. */
+/**
+ * Unsigned right-shift protocol for `a >>> b`.
+ * @typeParam Operand The shift-distance type. It defaults to `Number`.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface UnsignedRightShift<Operand = Number, Output = this> {
-  /** Returns this value shifted right by `operand` without sign extension. */
+  /**
+   * Implements `a >>> b`.
+   * @param operand The shift distance.
+   * @returns The right-shift result without sign extension.
+   */
   unsignedRightShift(operand: Operand): Output
 }
 
-/** Unary plus protocol. */
+/**
+ * Unary plus protocol for `+a`.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface Positive<Output = this> {
-  /** Returns the positive form of this value. */
+  /**
+   * Implements `+a`.
+   * @returns The positive-form result.
+   */
   positive(): Output
 }
 
-/** Unary negation protocol. */
+/**
+ * Unary negation protocol for `-a`.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface Negation<Output = this> {
-  /** Returns the negated value. */
+  /**
+   * Implements `-a`.
+   * @returns The negated result.
+   */
   negate(): Output
 }
 
-/** Logical NOT protocol. */
+/** Logical NOT protocol for `!a`. */
 export interface LogicalNot {
-  /** Returns the logical negation as a Boolean. */
+  /**
+   * Implements `!a`.
+   * @returns The logical negation as a Boolean.
+   */
   not(): Boolean
 }
 
-/** Bitwise NOT protocol. */
+/**
+ * Bitwise NOT protocol for `~a`.
+ * @typeParam Output The result type, normally the receiver type.
+ */
 export interface BitwiseNot<Output = this> {
-  /** Returns the bitwise complement of this value. */
+  /**
+   * Implements `~a`.
+   * @returns The bitwise-complement result.
+   */
   bitwiseNot(): Output
 }
 
-/** Read protocol used by index access. */
+/**
+ * Read protocol used by direct index access.
+ * @typeParam Index The index expression type.
+ * @typeParam Output The value produced for an index.
+ */
 export interface IndexReadable<Index, Output> {
-  /** Returns the value stored at `index`. */
+  /**
+   * Reads the value at `index`.
+   * @param index The index expression.
+   * @returns The stored value.
+   */
   get(index: Index): Output
 }
 
-/** Write protocol used by index assignment. */
+/**
+ * Write protocol used by index assignment.
+ * @typeParam Index The index expression type.
+ * @typeParam Value The value accepted for an index.
+ */
 export interface IndexWritable<Index, Value> {
-  /** Stores `value` at `index`. */
+  /**
+   * Stores `value` at `index`.
+   * @param index The index expression.
+   * @param value The value to store.
+   * @returns Nothing.
+   */
   set(index: Index, value: Value): void
 }
 
-/** Value equality protocol. */
+/**
+ * Value equality protocol. Both `==` and `===` use `equals`. The `!=` and `!==`
+ * operators return its Boolean negation. Reference values without this protocol use
+ * identity equality.
+ * @typeParam Operand The comparison operand type, normally the receiver type.
+ */
 export interface Equatable<Operand = this> {
-  /** Whether this value equals `operand`. */
+  /**
+   * Compares this value with `operand`.
+   * @param operand The value to compare.
+   * @returns Whether the values are equal under this protocol.
+   */
   equals(operand: Operand): Boolean
 }
 
-/** Total ordering protocol. */
+/**
+ * Relational comparison protocol. A comparison invokes `compareTo` once on
+ * the left operand. `Ordering.Unordered` makes `<`, `<=`, `>`, and `>=` all
+ * evaluate to `false`.
+ * @typeParam Operand The right operand type. Defaults to `this`.
+ * @example If `left.compareTo(right)` returns `Ordering.Unordered`,
+ * `left <= right` evaluates to `false`.
+ */
 export interface Comparable<Operand = this> {
-  /** Compares this value with `operand`. */
+  /**
+   * Compares this value with `operand`.
+   * @param operand The value to compare.
+   * @returns The ordering of this receiver relative to `operand`.
+   */
   compareTo(operand: Operand): Ordering
 }
 
@@ -1381,11 +1862,16 @@ export macro Transparent(declaration: InterfaceDeclaration): InterfaceDeclaratio
  * Selects a declaration or static import for specific evaluation phases.
  * Repeated annotations combine their phase sets. The compiler applies the
  * filter before ordinary macro expansion and type checking.
+ * Phase, platform, and architecture restrictions must all match. For
+ * implementations of the same signature, the compiler selects the unique
+ * most specific matching implementation before resolving overloads.
  *
  * @typeParam T Syntax category of the annotated declaration or static import.
  * @param declaration Syntax node supplied by the compiler.
  * @param phases At least one phase in which the declaration or import is active.
  * @returns The annotated node when its phase matches the compilation target.
+ * @example Mark a function with `@Evaluation(EvaluationTarget.CompileTime)`
+ * to make it available only during compile-time evaluation.
  */
 export macro Evaluation<T extends Node>(declaration: T, ...phases: EvaluationTarget[]): T
 
@@ -1398,6 +1884,8 @@ export macro Evaluation<T extends Node>(declaration: T, ...phases: EvaluationTar
  * @param declaration Syntax node supplied by the compiler.
  * @param platforms At least one platform on which the node is active.
  * @returns The annotated node when its platform matches the compilation target.
+ * @example Put `@Platform(PlatformTarget.Windows)` above
+ * `import { openFile } from "./native/windows"` to include that import on Windows targets.
  */
 export macro Platform<T extends Node>(declaration: T, ...platforms: PlatformTarget[]): T
 
@@ -1410,10 +1898,12 @@ export macro Platform<T extends Node>(declaration: T, ...platforms: PlatformTarg
  * @param declaration Syntax node supplied by the compiler.
  * @param architectures At least one architecture on which the node is active.
  * @returns The annotated node when its architecture matches the compilation target.
+ * @example Combine `@Architecture(ArchitectureTarget.ARM64)` with
+ * `@Platform(PlatformTarget.Linux)` to select a Linux implementation for ARM64.
  */
 export macro Architecture<T extends Node>(declaration: T, ...architectures: ArchitectureTarget[]): T
 
-/** Result of a total-order comparison. */
+/** Result of a relational comparison, including unordered operands. */
 export enum Ordering {
   /** The left operand sorts before the right operand. */
   Less = 0,

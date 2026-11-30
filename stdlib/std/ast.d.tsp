@@ -73,10 +73,11 @@ export interface Statement extends Node {}
 /**
  * Root interface for nodes in type position.
  *
- * Annotating a variable as `TypeNode` selects type syntax for a `quote`
- * expression without requiring `quote<TypeNode>`. A TypeNode is syntax, not a
- * resolved semantic type; semantic queries return the separate `Type`
- * interface through `TypeChecker`.
+ * Annotating a variable as `TypeNode` selects type syntax for its `quote`
+ * initializer. Semantic queries return the separate `Type` interface through
+ * `TypeChecker`.
+ *
+ * @example `const type: TypeNode = quote { Array<String> }`
  */
 export interface TypeNode extends Node {}
 
@@ -899,19 +900,17 @@ export interface ParenthesizedExpression extends Expression {}
 /**
  * Opaque compile-time type checker supplied for the active macro expansion.
  *
- * Obtain a checker from `MacroContext.getTypeChecker()` and do not construct
- * one directly. The checker represents compiler analysis state, not a runtime
- * reflection object. v0.1.59 fixes the two semantic type queries below; other
- * analysis and reflection APIs remain deferred.
+ * Obtain a checker from `MacroContext.getTypeChecker()` during macro expansion.
+ * It provides access to compiler analysis state. v0.1.59 confirms this role
+ * and defers the concrete query interface. These provisional declarations
+ * describe the current query surface.
  */
 export interface TypeChecker {
   /**
-   * Resolves the semantic type of a compile-time value.
+   * Provisional query that resolves the semantic type of a compile-time value.
    *
-   * The result is a semantic `Type`, not the syntax `TypeNode` written at the
-   * query site. If the value cannot be resolved, the compiler may return or
-   * report an implementation-defined unknown result; no synchronous exception
-   * API is exposed.
+   * The result represents a semantic type. The contract for unresolved values
+   * remains deferred.
    *
    * @param value AST node or compile-time macro value to inspect.
    * @returns The resolved semantic type.
@@ -925,15 +924,14 @@ export interface TypeChecker {
   getTypeOf(value: unknown): Type
 
   /**
-   * Resolves the semantic type associated with a source-level name.
+   * Provisional query that resolves the semantic type associated with a
+   * source-level name.
    *
-   * The name is resolved in the current macro expansion's module scope. The
-   * result is an opaque semantic `Type`, distinct from any `TypeNode` syntax
-   * that may have named the declaration.
+   * The result is an opaque semantic `Type`. The exact lookup scope and
+   * behavior for unresolved names remain deferred.
    *
    * @param name Source-level declaration or binding name to resolve.
-   * @returns The resolved semantic type, or an implementation-defined unknown
-   * result when the name cannot be resolved.
+   * @returns The resolved semantic type on a successful lookup.
    */
   getTypeOfName(name: String): Type
 }

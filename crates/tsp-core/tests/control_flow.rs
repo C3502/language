@@ -200,7 +200,8 @@ async function run(): Promise<void> {
 
 #[test]
 fn rejects_invalid_exception_and_resource_syntax() {
-    assert!(parse_error_message("throw Error(\"boom\")").contains("`throw` is removed"));
+    assert!(parse_error_message("throw Error(\"boom\")")
+        .contains("expected an expression, found `throw`"));
     assert!(parse_error_message("try {}").contains("expected `catch` or `finally`"));
     assert!(parse_error_message("try {} catch () {}").contains("empty catch parameter"));
     assert!(parse_error_message("try {} catch (_) {}").contains("catch (_)"));

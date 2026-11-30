@@ -109,6 +109,7 @@ fn number_members_type_check_for_primitive_values_and_std_aliases() {
     let result = tsp::check(
         r#"
 import { Number as Numeric } from "std"
+import type { NumberFormatOptions } from "std"
 import * as Std from "std"
 
 const zero: Number = Number()
@@ -119,6 +120,7 @@ const exponential: String = value.toExponential()
 const precise: String = value.toPrecision(3)
 const hexadecimal: String = value.toString(16)
 const localized: String = value.toLocaleString()
+const explicitLocale: String = value.toLocaleString("en-US")
 const fraction: Number = Std.Number.parseFloat("1.25ms")
 const decimal: Number = Numeric.parseInt("42")
 const defaultRadix: Number = Number.parseInt("42", undefined)
@@ -129,9 +131,99 @@ function inspect(candidate: unknown): Boolean {
   return Number.isFinite(candidate) && Numeric.isInteger(candidate)
     && !Std.Number.isNaN(candidate) && Number.isSafeInteger(candidate)
 }
+
+class CurrencyFormat implements NumberFormatOptions {
+  readonly style: "currency" = "currency"
+  readonly currency: String = "CNY"
+  readonly roundingMode: "halfEven" = "halfEven"
+}
+
+class PercentageFormat implements Std.NumberFormatOptions {
+  readonly style: "percent" = "percent"
+}
+
+const currency: String = value.toLocaleString(["zh-CN"], new CurrencyFormat())
+const percentage: String = value.toLocaleString("en-US", new PercentageFormat())
 "#,
     );
     assert!(result.is_empty(), "{:#?}", result.diagnostics);
+}
+
+#[test]
+fn locale_options_keep_declaration_identity_through_reexports() {
+    let diagnostics = tsp::check_project_sources(&[
+        tsp::project::ProjectSource::new(
+            "formats.tsp",
+            r#"export type { NumberFormatOptions as Options } from "std""#,
+        ),
+        tsp::project::ProjectSource::new(
+            "main.tsp",
+            r#"
+import type { Options } from "./formats"
+class Format implements Options {
+  readonly roundingMode: "halfEven" = "halfEven"
+}
+const text: String = (5).toLocaleString("en-US", new Format())
+"#,
+        ),
+    ]);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[test]
+fn boolean_bigint_and_symbol_members_use_their_standard_classes() {
+    let result = tsp::check(
+        r#"
+import { BigInt as Integer, Symbol as Identity } from "std"
+import type { Optional } from "std"
+import * as Std from "std"
+
+const enabled: Boolean = true.valueOf()
+const truth: String = false.toString()
+const wrapped: BigInt = Integer.asIntN(8, 255n)
+const unsigned: Integer = Std.BigInt.asUintN(8, -1n)
+const exact: BigInt = (123n).valueOf()
+const hexadecimal: String = wrapped.toString(16)
+const localized: String = unsigned.toLocaleString(["zh-CN", "en-US"])
+const identity: Identity = Std.Symbol.for("registry")
+const description: Optional<String> = identity.description
+const key: Optional<String> = Identity.keyFor(identity)
+const spelling: String = identity.toString()
+const same: Boolean = Object.is(identity, identity.valueOf())
+"#,
+    );
+    assert!(result.is_empty(), "{:#?}", result.diagnostics);
+}
+
+#[test]
+fn primitive_members_reject_invalid_arguments_results_and_mutation() {
+    for (source, expected) in [
+        ("BigInt.asIntN(8, 255)", "argument-type"),
+        (
+            "const value = 255n\nvalue.toString(\"hex\")",
+            "argument-type",
+        ),
+        ("Symbol.for(123)", "argument-type"),
+        ("Symbol.keyFor(\"key\")", "argument-type"),
+        (
+            "const identity = Symbol()\nidentity.description = \"new\"",
+            "readonly-assignment",
+        ),
+        (
+            "const enabled: Number = true.valueOf()",
+            "initializer-type-mismatch",
+        ),
+    ] {
+        let result = tsp::check(source);
+        assert!(
+            result
+                .diagnostics
+                .iter()
+                .any(|entry| entry.diagnostic.code.as_deref() == Some(expected)),
+            "expected {expected} for {source:?}, got {:#?}",
+            result.diagnostics
+        );
+    }
 }
 
 #[test]

@@ -1,8 +1,10 @@
-use crate::annotations::ConstantValue;
+use crate::annotations::{
+    collect_binding_names, declared_value_bindings, ConstantConversion, ConstantValue,
+};
 use crate::ast::*;
 use crate::project::{normalize_project_path, LinkedImportEnvironment, LinkedProject};
 use crate::span::Span;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 pub(crate) const COMPILE_TIME_DIAGNOSTIC_CODE: &str = "compile-time-evaluation";
@@ -14,7 +16,10 @@ const RESULT_SIZE_BUDGET: usize = 1_000;
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum FunctionKey {
-    Local(String),
+    Local {
+        path: PathBuf,
+        name: String,
+    },
     Namespace {
         path: PathBuf,
         local: String,
@@ -44,6 +49,7 @@ enum Completion {
 #[derive(Debug, Clone, Default)]
 struct Frame {
     values: HashMap<String, ConstantValue>,
+    bindings: HashSet<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -57,6 +63,7 @@ struct ModuleState<'a> {
     path: PathBuf,
     imports: LinkedImportEnvironment,
     semantics: crate::annotations::AnnotationSemantics,
+    value_bindings: HashSet<String>,
     functions: HashMap<String, FunctionDeclaration>,
     constants: HashMap<String, &'a Expression>,
     enums: HashMap<String, &'a EnumDeclaration>,
@@ -98,6 +105,7 @@ impl<'a> Context<'a> {
                     path,
                     imports,
                     semantics,
+                    value_bindings: declared_value_bindings(&source_file.statements),
                     functions: HashMap::new(),
                     constants: HashMap::new(),
                     enums: HashMap::new(),
@@ -128,16 +136,26 @@ impl<'a> Context<'a> {
         module.constants.get(name).copied()
     }
 
-    pub(crate) fn compile_time_callee_name(&self, callee: &Expression) -> Option<String> {
+    pub(crate) fn compile_time_callee_name(
+        &self,
+        callee: &Expression,
+        is_shadowed: impl FnOnce(&str) -> bool,
+    ) -> Option<String> {
         let callee = strip_parenthesized(callee);
         let caller = self.modules.get(&self.current_path)?;
         match &callee.kind {
             ExpressionKind::Identifier(identifier) => {
                 let name = &identifier.name;
+                if is_shadowed(name) {
+                    return None;
+                }
                 if caller.functions.contains_key(name) {
                     return Some(name.clone());
                 }
                 let import = caller.imports.named.get(name)?;
+                if import.type_only || caller.value_bindings.contains(name) {
+                    return None;
+                }
                 let crate::project::LinkedValue::Function(function) =
                     import.export.value.as_ref()?
                 else {
@@ -153,7 +171,13 @@ impl<'a> Context<'a> {
                 else {
                     return None;
                 };
+                if is_shadowed(&namespace.name) || caller.value_bindings.contains(&namespace.name) {
+                    return None;
+                }
                 let import = caller.imports.namespaces.get(&namespace.name)?;
+                if import.type_only {
+                    return None;
+                }
                 let export = import.module.exports.get(&property.name)?;
                 (self.export_callee_kind(export) == Some(CalleeKind::CompileTime))
                     .then(|| format!("{}.{}", namespace.name, property.name))
@@ -179,7 +203,10 @@ impl<'a> Context<'a> {
         name: &str,
     ) -> Result<FunctionKey, EvalError> {
         if caller.functions.contains_key(name) {
-            return Ok(FunctionKey::Local(name.to_owned()));
+            return Ok(FunctionKey::Local {
+                path: caller.path.clone(),
+                name: name.to_owned(),
+            });
         }
         if let Some((namespace, property)) = name.split_once('.') {
             let import = caller.imports.namespaces.get(namespace).ok_or_else(|| {
@@ -280,7 +307,7 @@ impl<'a> Context<'a> {
         key: &FunctionKey,
     ) -> Result<(&'b FunctionDeclaration, &'b ModuleState<'a>), EvalError> {
         match key {
-            FunctionKey::Local(name) => caller
+            FunctionKey::Local { name, .. } => caller
                 .functions
                 .get(name.as_str())
                 .map(|entry| (entry, caller))
@@ -361,6 +388,7 @@ impl<'a> Context<'a> {
         arguments: &[CallArgument],
         type_arguments: &[TypeNode],
         span: Span,
+        local_bindings: HashSet<String>,
     ) -> Result<ConstantValue, EvalError> {
         let caller = self.modules.get(&self.current_path).ok_or_else(|| {
             EvalError::new(
@@ -372,8 +400,12 @@ impl<'a> Context<'a> {
             .resolve_local(caller, name)
             .map_err(|error| EvalError::new(span, error.message))?;
         let (entry, module) = self.function_entry(caller, &key)?;
-        let mut evaluator = Evaluator::new(self, module);
-        evaluator.call_entry(key, entry, arguments, type_arguments, span)
+        let mut evaluator = Evaluator::new(self, caller);
+        evaluator.frames.push(Frame {
+            bindings: local_bindings,
+            ..Frame::default()
+        });
+        evaluator.call_entry(key, entry, module, arguments, type_arguments, span)
     }
 }
 
@@ -502,6 +534,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         &mut self,
         key: FunctionKey,
         entry: &FunctionDeclaration,
+        module: &'b ModuleState<'a>,
         arguments: &[CallArgument],
         type_arguments: &[TypeNode],
         span: Span,
@@ -581,13 +614,15 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             ));
         }
         self.active.push((key.clone(), call_stack_key));
+        let previous_module = std::mem::replace(&mut self.module, module);
+        let previous_frames = std::mem::take(&mut self.frames);
         let result = (|| {
             let frame = self.bind_parameters(entry, &values, type_arguments)?;
             self.frames.push(frame);
-            let result = self.execute_block(&entry.body);
-            self.frames.pop();
-            result
+            self.execute_block(&entry.body)
         })();
+        self.frames = previous_frames;
+        self.module = previous_module;
         self.active.pop();
         let value = match result? {
             Completion::Return(value) => value,
@@ -613,6 +648,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         type_arguments: &[TypeNode],
     ) -> Result<Frame, EvalError> {
         let mut frame = Frame::default();
+        for parameter in &entry.parameters {
+            collect_binding_names(&parameter.pattern, &mut frame.bindings);
+        }
         for (index, parameter) in entry.type_parameters.iter().enumerate() {
             let value = type_arguments
                 .get(index)
@@ -623,9 +661,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 .insert(parameter.name.name.clone(), ConstantValue::String(value));
         }
         for (index, parameter) in entry.parameters.iter().enumerate() {
-            self.frames.push(Frame {
-                values: frame.values.clone(),
-            });
+            self.frames.push(frame.clone());
             let value = if parameter.is_rest {
                 ConstantValue::Array(values.get(index..).unwrap_or_default().to_vec().into())
             } else if let Some(value) = values.get(index) {
@@ -668,13 +704,13 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn charge_value(&mut self, value: &ConstantValue, span: Span) -> Result<(), EvalError> {
-        self.budget.values = self
-            .budget
-            .values
-            .checked_add(value_size(value))
-            .ok_or_else(|| {
-                EvalError::new(span, "compile-time evaluation memory budget exceeded")
-            })?;
+        self.charge_value_size(value_size(value), span)
+    }
+
+    fn charge_value_size(&mut self, size: usize, span: Span) -> Result<(), EvalError> {
+        self.budget.values = self.budget.values.checked_add(size).ok_or_else(|| {
+            EvalError::new(span, "compile-time evaluation memory budget exceeded")
+        })?;
         if self.budget.values > VALUE_BUDGET {
             return Err(EvalError::new(
                 span,
@@ -695,7 +731,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn execute_block(&mut self, block: &BlockStatement) -> Result<Completion, EvalError> {
-        self.frames.push(Frame::default());
+        self.frames.push(Frame {
+            bindings: declared_value_bindings(&block.statements),
+            ..Frame::default()
+        });
         let result = self.execute_statements(&block.statements);
         self.frames.pop();
         result
@@ -715,34 +754,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         self.charge(statement.span, 1)?;
         match &statement.kind {
             StatementKind::Variable(variable) => {
-                for declarator in &variable.declarations {
-                    let value = match &declarator.initializer {
-                        Some(initializer) => self.evaluate_expression(initializer)?,
-                        None => ConstantValue::Undefined,
-                    };
-                    self.charge_value(&value, declarator.span)?;
-                    if self.frames.is_empty() {
-                        return Err(EvalError::new(
-                            statement.span,
-                            "compile-time evaluation frame is unavailable",
-                        ));
-                    }
-                    let mut frame_values = self
-                        .frames
-                        .last()
-                        .map(|frame| frame.values.clone())
-                        .unwrap_or_default();
-                    let mut evaluator = Some(&mut *self);
-                    bind_pattern(
-                        &declarator.pattern,
-                        value,
-                        &mut frame_values,
-                        &mut evaluator,
-                    )?;
-                    if let Some(frame) = self.frames.last_mut() {
-                        frame.values = frame_values;
-                    }
-                }
+                self.execute_variable_statement(variable)?;
                 Ok(Completion::Normal)
             }
             StatementKind::Expression(expression) => {
@@ -905,18 +917,21 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         &mut self,
         variable: &VariableStatement,
     ) -> Result<(), EvalError> {
+        let frame = self.frames.last_mut().ok_or_else(|| {
+            EvalError::new(
+                variable.span,
+                "compile-time evaluation frame is unavailable",
+            )
+        })?;
+        for declarator in &variable.declarations {
+            collect_binding_names(&declarator.pattern, &mut frame.bindings);
+        }
         for declarator in &variable.declarations {
             let value = match &declarator.initializer {
                 Some(initializer) => self.evaluate_expression(initializer)?,
                 None => ConstantValue::Undefined,
             };
             self.charge_value(&value, declarator.span)?;
-            if self.frames.is_empty() {
-                return Err(EvalError::new(
-                    variable.span,
-                    "compile-time evaluation frame is unavailable",
-                ));
-            }
             let mut frame_values = self
                 .frames
                 .last()
@@ -947,17 +962,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     return Ok(());
                 };
                 self.charge_value(&value, declarator.span)?;
-                if self.frames.is_empty() {
-                    return Err(EvalError::new(
+                let frame = self.frames.last_mut().ok_or_else(|| {
+                    EvalError::new(
                         variable.span,
                         "compile-time evaluation frame is unavailable",
-                    ));
-                }
-                let mut frame_values = self
-                    .frames
-                    .last()
-                    .map(|frame| frame.values.clone())
-                    .unwrap_or_default();
+                    )
+                })?;
+                collect_binding_names(&declarator.pattern, &mut frame.bindings);
+                let mut frame_values = frame.values.clone();
                 let mut evaluator = Some(&mut *self);
                 bind_pattern(
                     &declarator.pattern,
@@ -1078,7 +1090,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         AssignmentOperator::LogicalAndAssign
                         | AssignmentOperator::LogicalOrAssign
                         | AssignmentOperator::NullishAssign => value,
-                        _ => apply_binary(
+                        _ => self.apply_binary(
                             assignment_binary_operator(*operator),
                             current,
                             value,
@@ -1168,17 +1180,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         span: Span,
     ) -> Result<ConstantValue, EvalError> {
         let callee = strip_parenthesized(callee);
-        let ExpressionKind::Identifier(identifier) = &callee.kind else {
-            return Err(EvalError::new(
-                span,
-                "compile-time calls must target a named compile-time function or conversion",
-            ));
-        };
-        if matches!(
-            identifier.name.as_str(),
-            "Number" | "String" | "Boolean" | "BigInt"
-        ) && self.lookup_optional(&identifier.name).is_none()
-        {
+        let conversion = self
+            .module
+            .semantics
+            .prelude_callee(callee, |name| {
+                self.has_frame_binding(name) || self.module.value_bindings.contains(name)
+            })
+            .and_then(ConstantConversion::from_std_name);
+        if let Some(conversion) = conversion {
             let [CallArgument::Expression(argument)] = arguments else {
                 return Err(EvalError::new(
                     span,
@@ -1186,18 +1195,36 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 ));
             };
             let value = self.evaluate_expression(argument)?;
-            return crate::annotations::apply_constant_conversion(&identifier.name, value, span)
+            return crate::annotations::apply_constant_conversion(conversion, value, span)
                 .map_err(annotated_eval_error);
+        }
+        let ExpressionKind::Identifier(identifier) = &callee.kind else {
+            return Err(EvalError::new(
+                span,
+                "compile-time calls must target a named compile-time function or conversion",
+            ));
+        };
+        if self.has_frame_binding(&identifier.name) {
+            return Err(EvalError::new(
+                span,
+                format!(
+                    "compile-time binding `{}` is not a compile-time function",
+                    identifier.name
+                ),
+            ));
         }
         let key = self
             .context
-            .resolve_local(self.module, identifier.name.as_str())?;
-        let previous_module = self.module;
-        let (entry, module) = self.context.function_entry(previous_module, &key)?;
-        self.module = module;
-        let result = self.call_entry(key, entry, arguments, type_arguments, span);
-        self.module = previous_module;
-        result
+            .resolve_local(self.module, &identifier.name)
+            .map_err(|error| EvalError::new(span, error.message))?;
+        let (entry, module) = self.context.function_entry(self.module, &key)?;
+        self.call_entry(key, entry, module, arguments, type_arguments, span)
+    }
+
+    fn has_frame_binding(&self, name: &str) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| frame.values.contains_key(name) || frame.bindings.contains(name))
     }
 
     fn lookup(&mut self, name: &str, span: Span) -> Result<ConstantValue, EvalError> {
@@ -1353,7 +1380,31 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             BinaryOperator::LogicalAnd
             | BinaryOperator::LogicalOr
             | BinaryOperator::NullishCoalescing => Ok(right_value),
-            _ => apply_binary(operator, left_value, right_value, span),
+            _ => self.apply_binary(operator, left_value, right_value, span),
+        }
+    }
+
+    fn apply_binary(
+        &mut self,
+        operator: BinaryOperator,
+        left: ConstantValue,
+        right: ConstantValue,
+        span: Span,
+    ) -> Result<ConstantValue, EvalError> {
+        match (operator, left, right) {
+            (BinaryOperator::Add, ConstantValue::String(left), ConstantValue::String(right)) => {
+                let size = left.len().saturating_add(right.len()).saturating_add(1);
+                self.charge_value_size(size, span)?;
+                Ok(ConstantValue::String(left + &right))
+            }
+            (operator, left, right) => {
+                let value = crate::annotations::apply_constant_binary(operator, left, right, span)
+                    .map_err(annotated_eval_error)?;
+                if matches!(&value, ConstantValue::String(_)) {
+                    self.charge_value(&value, span)?;
+                }
+                Ok(value)
+            }
         }
     }
 
@@ -1390,6 +1441,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             if let Some(guard) = &arm.guard {
                 self.frames.push(Frame {
                     values: bindings.clone(),
+                    ..Frame::default()
                 });
                 let guard_value = self.evaluate_expression(guard);
                 self.frames.pop();
@@ -1397,7 +1449,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     continue;
                 }
             }
-            self.frames.push(Frame { values: bindings });
+            self.frames.push(Frame {
+                values: bindings,
+                ..Frame::default()
+            });
             let result = match &arm.body {
                 MatchArmBody::Expression(expression) => {
                     if let ExpressionKind::Yield(yield_expression) =
@@ -1621,16 +1676,6 @@ fn annotated_eval_error(error: crate::annotations::ConstantEvaluationError) -> E
     }
 }
 
-fn apply_binary(
-    operator: BinaryOperator,
-    left: ConstantValue,
-    right: ConstantValue,
-    span: Span,
-) -> Result<ConstantValue, EvalError> {
-    crate::annotations::apply_constant_binary(operator, left, right, span)
-        .map_err(annotated_eval_error)
-}
-
 fn assignment_binary_operator(operator: AssignmentOperator) -> BinaryOperator {
     match operator {
         AssignmentOperator::Assign => BinaryOperator::Equal,
@@ -1816,7 +1861,7 @@ fn value_fingerprint(value: &ConstantValue) -> String {
 
 fn function_key_name(key: &FunctionKey) -> &str {
     match key {
-        FunctionKey::Local(name) => name,
+        FunctionKey::Local { name, .. } => name,
         FunctionKey::Namespace { local, .. } => local,
         FunctionKey::Module { local, .. } => local,
     }

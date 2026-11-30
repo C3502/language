@@ -190,6 +190,179 @@ export function makeName(value: String): String {
 }
 
 #[test]
+fn macro_evaluator_resolves_canonical_prelude_through_imports_and_reexports() {
+    let project = TempProject::new();
+    project.write(
+        "main.tsp",
+        r#"
+import { Convert } from "./macros"
+import { CanonicalNumber, String as CanonicalString, Builtins } from "./barrel"
+import { BigInt as DirectBigInt } from "std"
+
+@Convert(
+  CanonicalNumber("42"),
+  CanonicalString(43),
+  Builtins.Boolean(0),
+  DirectBigInt("44"),
+)
+class Original {}
+"#,
+    );
+    project.write(
+        "macros.tsp",
+        r#"
+import type { ClassDeclaration } from "std/ast"
+import { createClassDeclaration, createIdentifier } from "std/ast"
+import { Symbol as CanonicalSymbol, Object as CanonicalObject } from "std"
+
+export macro Convert(
+  target: ClassDeclaration,
+  first: Number,
+  second: String,
+  third: Boolean,
+  fourth: BigInt,
+): ClassDeclaration {
+  const symbol = CanonicalSymbol
+  const object = CanonicalObject
+  const name = createIdentifier(
+    "Converted" + String(first) + second + String(third) + String(fourth) + String(Number("5")),
+  )
+  return createClassDeclaration(name, target.members)
+}
+"#,
+    );
+    project.write(
+        "barrel.tsp",
+        r#"
+export { Number as CanonicalNumber } from "std"
+export * from "std"
+export * as Builtins from "std"
+"#,
+    );
+
+    let expanded = expand_project(&project.root, "main.tsp").unwrap_or_else(|diagnostics| {
+        panic!(
+            "expected canonical prelude expansion to succeed, got {}",
+            diagnostic_messages(&diagnostics)
+        )
+    });
+    assert_eq!(class_names(&expanded), vec!["Converted4243false445"]);
+}
+
+#[test]
+fn macro_evaluator_prefers_a_user_function_named_like_a_prelude_class() {
+    let project = TempProject::new();
+    project.write(
+        "main.tsp",
+        r#"
+import { Convert } from "./macros"
+
+@Convert
+class Original {}
+"#,
+    );
+    project.write(
+        "macros.tsp",
+        r#"
+import type { ClassDeclaration } from "std/ast"
+import { createClassDeclaration, createIdentifier } from "std/ast"
+
+function Number(value: String): Number {
+  return value == "42" ? 7 : 0
+}
+
+export macro Convert(target: ClassDeclaration): ClassDeclaration {
+  const name = createIdentifier("Local" + String(Number("42")))
+  return createClassDeclaration(name, target.members)
+}
+"#,
+    );
+
+    let expanded = expand_project(&project.root, "main.tsp").unwrap_or_else(|diagnostics| {
+        panic!(
+            "expected the user function to take precedence, got {}",
+            diagnostic_messages(&diagnostics)
+        )
+    });
+    assert_eq!(class_names(&expanded), vec!["Local7"]);
+}
+
+#[test]
+fn macro_evaluator_rejects_a_prelude_name_shadowed_by_a_user_value() {
+    let project = TempProject::new();
+    project.write(
+        "main.tsp",
+        r#"
+import { Convert } from "./macros"
+
+@Convert
+class Original {}
+"#,
+    );
+    project.write(
+        "macros.tsp",
+        r#"
+import type { ClassDeclaration } from "std/ast"
+
+const Number = 0
+
+export macro Convert(target: ClassDeclaration): ClassDeclaration {
+  const converted = Number("42")
+  return target
+}
+"#,
+    );
+
+    let diagnostics =
+        expand_project(&project.root, "main.tsp").expect_err("shadowed prelude must not convert");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("macro-execution")
+                && diagnostic.message.contains("macro calls must target")
+        }),
+        "{}",
+        diagnostic_messages(&diagnostics)
+    );
+}
+
+#[test]
+fn macro_evaluator_does_not_treat_other_std_values_as_prelude_conversions() {
+    let project = TempProject::new();
+    project.write(
+        "main.tsp",
+        r#"
+import { Convert } from "./macros"
+
+@Convert
+class Original {}
+"#,
+    );
+    project.write(
+        "macros.tsp",
+        r#"
+import type { ClassDeclaration } from "std/ast"
+import { Error as Number } from "std"
+
+export macro Convert(target: ClassDeclaration): ClassDeclaration {
+  const converted = Number("42")
+  return target
+}
+"#,
+    );
+
+    let diagnostics = expand_project(&project.root, "main.tsp")
+        .expect_err("std identity must not follow spelling");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("macro-execution")
+                && diagnostic.message.contains("macro calls must target")
+        }),
+        "{}",
+        diagnostic_messages(&diagnostics)
+    );
+}
+
+#[test]
 fn type_only_macro_imports_do_not_bind_a_value() {
     let project = TempProject::new();
     project.write(

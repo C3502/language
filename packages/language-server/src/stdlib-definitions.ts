@@ -15,11 +15,12 @@ interface StdDefinitionModule {
   document: TextDocument
   source: string
   declarations: Map<string, SourceSpan>
+  exportedClasses: ReadonlySet<string>
   members: Map<string, SourceSpan>
 }
 
 const DECLARATION_PATTERN
-  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(?:class|interface|enum|function|macro|annotation|type)\s+([A-Za-z_$][\w$]*)/gm
+  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(class|interface|enum|function|macro|annotation|type)\s+([A-Za-z_$][\w$]*)/gm
 const DECLARATION_START_PATTERN
   = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(?:class|interface|enum|function|macro|annotation|type)\b/gm
 const ENUM_MEMBER_PATTERN
@@ -81,6 +82,9 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
     resolveModuleUri(specifier: string): string | undefined {
       return loadModule(specifier)?.uri
     },
+    exportedClasses(specifier: string): ReadonlySet<string> | undefined {
+      return loadModule(specifier)?.exportedClasses
+    },
     resolve(specifier: string, name: string, member?: string): StdDefinitionTarget | undefined {
       const module = loadModule(specifier)
       if (!module) {
@@ -115,13 +119,14 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
     }
     const uri = url.pathToFileURL(filePath).href
     const document = TextDocument.create(uri, 'tsp', 0, source)
-    const declarations = indexDeclarations(source)
+    const { declarations, exportedClasses } = indexDeclarations(source)
     const members = indexMembers(source, declarations)
     const module: StdDefinitionModule = {
       uri,
       document,
       source,
       declarations,
+      exportedClasses,
       members,
     }
     modules.set(specifier, module)
@@ -131,34 +136,38 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
 
 export type StdDefinitionResolver = ReturnType<typeof createStdDefinitionResolver>
 
-function indexDeclarations(source: string): Map<string, SourceSpan> {
-  const result = new Map<string, SourceSpan>()
+function indexDeclarations(source: string) {
+  const declarations = new Map<string, SourceSpan>()
+  const exportedClasses = new Set<string>()
   for (const match of source.matchAll(DECLARATION_PATTERN)) {
-    const name = match[1]
+    const [, kind, name] = match
     if (!name) {
       continue
     }
     const start = match.index + match[0].lastIndexOf(name)
-    result.set(name, { start, end: start + name.length })
+    declarations.set(name, { start, end: start + name.length })
+    if (kind === 'class') {
+      exportedClasses.add(name)
+    }
   }
   for (const match of source.matchAll(RE_EXPORT_PATTERN)) {
     const name = match[1]
-    if (!name || result.has(name)) {
+    if (!name || declarations.has(name)) {
       continue
     }
     const lineStart = match.index
     const start = lineStart + match[0].indexOf(name)
-    result.set(name, { start, end: start + name.length })
+    declarations.set(name, { start, end: start + name.length })
   }
   for (const match of source.matchAll(CONSTANT_PATTERN)) {
     const name = match[1]
-    if (!name || result.has(name)) {
+    if (!name || declarations.has(name)) {
       continue
     }
     const start = match.index + match[0].indexOf(name)
-    result.set(name, { start, end: start + name.length })
+    declarations.set(name, { start, end: start + name.length })
   }
-  return result
+  return { declarations, exportedClasses }
 }
 
 function indexMembers(

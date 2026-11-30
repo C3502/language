@@ -1,11 +1,13 @@
 use self::uri::{file_uri_path, normalize_path, path_to_file_uri};
 use crate::analysis::{self, Analysis, OutlineSymbol, StdDefinition};
 use crate::protocol::{error_response, notification, read_message, response, write_message};
+use crate::stdlib_files;
 use crate::text::LineIndex;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 use tsp::ast::{
     AccessModifier, AnnotationArgument, ArrayElement, ArrowFunctionBody, CallArgument, ClassMember,
     ClassMemberKind, ExportKind, Expression, ExpressionKind, ForEachBinding, ForInitializer,
@@ -803,6 +805,11 @@ impl Server {
             .analysis
             .as_ref()
             .and_then(|analysis| analysis.std_word_info(&word))
+            .filter(|info| {
+                info.export
+                    .as_ref()
+                    .is_none_or(|export| !stdlib_files::is_prelude_class(&info.module, export.name))
+            })
         {
             let value = if let (Some(enum_name), Some(enum_member)) =
                 (info.enum_name.as_deref(), info.enum_member)
@@ -1143,11 +1150,25 @@ impl Server {
             let workspace = self.semantic_workspace_with_override(Some(snapshot));
             workspace
                 .snapshot(&document.uri)
-                .and_then(|snapshot| {
+                .map(|snapshot| {
                     workspace
                         .annotation_completions(snapshot, &analysis_source, offset)
                         .or_else(|| {
                             workspace.member_completions(snapshot, &analysis_source, offset)
+                        })
+                        .unwrap_or_else(|| {
+                            completion_analysis.completions_with(
+                                &analysis_source,
+                                offset,
+                                |prefix, completions| {
+                                    workspace.complete_prelude(
+                                        snapshot,
+                                        offset,
+                                        prefix,
+                                        completions,
+                                    )
+                                },
+                            )
                         })
                 })
                 .unwrap_or_else(|| completion_analysis.completions(&analysis_source, offset))
@@ -1360,7 +1381,7 @@ impl Server {
         if let Some(snapshot) = workspace.snapshot(&document.uri) {
             if let Some(occurrence) = workspace.occurrence_at(snapshot, offset) {
                 let placeholder = occurrence.rename_placeholder();
-                if !occurrence.renamable
+                if !occurrence.can_rename()
                     || !is_identifier(&placeholder)
                     || analysis::is_reserved_word(&placeholder)
                 {
@@ -1413,7 +1434,7 @@ impl Server {
         let workspace = self.semantic_workspace();
         if let Some(snapshot) = workspace.snapshot(&document.uri) {
             if let Some(occurrence) = workspace.occurrence_at(snapshot, offset) {
-                if !occurrence.renamable {
+                if !occurrence.can_rename() {
                     return Ok(Value::Null);
                 }
                 return Ok(workspace
@@ -1939,12 +1960,15 @@ impl Document {
         let mut data = Vec::new();
         let mut previous_line = 0;
         let mut previous_character = 0;
-        let snapshot = workspace
-            .snapshot(&self.uri)
-            .filter(|_| workspace.snapshots.len() > 1);
+        let snapshot = workspace.snapshot(&self.uri);
         for token in analysis
             .semantic_tokens_with(&self.analysis_source, |word| {
                 let snapshot = snapshot?;
+                if workspace.snapshots.len() == 1
+                    && !stdlib_files::is_prelude_class("std", &word.text)
+                {
+                    return None;
+                }
                 let occurrence = workspace.occurrence_for_word(snapshot, word)?;
                 let target = occurrence.logical.as_ref()?.declaration()?;
                 if target.uri == snapshot.uri {
@@ -2038,6 +2062,43 @@ impl SymbolSnapshot {
                 || (word.span.end == offset && word.span.start < offset)
         })
     }
+
+    fn declaration_detail(&self, declaration: &analysis::Declaration) -> String {
+        if matches!(
+            declaration.kind,
+            analysis::SymbolKind::Field | analysis::SymbolKind::Property
+        ) && declaration.container.as_deref().is_some_and(|name| {
+            stdlib_files::is_prelude_class("std", name) && is_std_prelude_uri(&self.uri)
+        }) {
+            if let Some(text) = self
+                .text
+                .get(declaration.full_span.start..declaration.full_span.end)
+            {
+                return text.trim().trim_end_matches(';').to_owned();
+            }
+        }
+        declaration.detail.clone()
+    }
+}
+
+fn std_prelude_snapshot() -> Option<&'static SymbolSnapshot> {
+    static SNAPSHOT: LazyLock<Option<SymbolSnapshot>> = LazyLock::new(|| {
+        let file = stdlib_files::file_path("std")?;
+        let path = file_uri_path(&file.uri)?;
+        let source_file = parse_syntax_for_path(&file.source, path).ok()?;
+        let analysis = Analysis::new(&file.source, &source_file);
+        Some(SymbolSnapshot::new(
+            file.uri,
+            file.source.clone(),
+            file.source,
+            analysis,
+        ))
+    });
+    SNAPSHOT.as_ref()
+}
+
+fn is_std_prelude_uri(uri: &str) -> bool {
+    std_prelude_snapshot().is_some_and(|snapshot| snapshot.uri == uri)
 }
 
 #[derive(Debug, Clone)]
@@ -2079,6 +2140,11 @@ impl SemanticTarget {
             Self::Declaration(_) | Self::Module { .. } => None,
         }
     }
+
+    fn is_prelude_declaration(&self) -> bool {
+        self.declaration()
+            .is_some_and(|target| is_std_prelude_uri(&target.uri))
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -2113,6 +2179,15 @@ struct SemanticOccurrence {
 }
 
 impl SemanticOccurrence {
+    fn can_rename(&self) -> bool {
+        self.renamable
+            && (self.local_alias
+                || !self
+                    .logical
+                    .as_ref()
+                    .is_some_and(SemanticTarget::is_prelude_declaration))
+    }
+
     fn rename_placeholder(&self) -> String {
         if self.local_alias {
             return self
@@ -2261,7 +2336,51 @@ impl SemanticWorkspace {
             self.snapshots
                 .values()
                 .find(|snapshot| canonical_uri(&snapshot.uri) == canonical)
+                .or_else(|| std_prelude_snapshot().filter(|snapshot| snapshot.uri == canonical))
         })
+    }
+
+    fn std_prelude_type_target(&self, module: &str, name: &str) -> Option<TypeTarget> {
+        if !stdlib_files::is_prelude_class(module, name) {
+            return None;
+        }
+        let snapshot = self.snapshot(&std_prelude_snapshot()?.uri)?;
+        let declaration_index = snapshot
+            .analysis
+            .exports
+            .iter()
+            .filter(|binding| binding.name == name && binding.module_source.is_none())
+            .filter_map(|binding| binding.declaration_index)
+            .find(|&index| {
+                snapshot.analysis.declarations[index].kind == analysis::SymbolKind::Class
+            })?;
+        Some(TypeTarget {
+            uri: snapshot.uri.clone(),
+            declaration_index,
+        })
+    }
+
+    fn resolve_prelude_type_name(
+        &self,
+        snapshot: &SymbolSnapshot,
+        name: &str,
+        offset: usize,
+    ) -> Option<TypeTarget> {
+        if let Some((receiver, name)) = name.rsplit_once('.') {
+            let target = self.imported_namespace_member(snapshot, offset, receiver, name)?;
+            if !target.is_prelude_declaration() {
+                return None;
+            }
+            return self.type_target_for_semantic_target(&target, &mut HashSet::new());
+        }
+        if snapshot
+            .analysis
+            .resolve_name(name, offset, false, None)
+            .is_some()
+        {
+            return None;
+        }
+        self.std_prelude_type_target("std", name)
     }
 
     fn snapshot_uri_for_canonical(&self, canonical: &str) -> Option<String> {
@@ -2471,16 +2590,8 @@ impl SemanticWorkspace {
         }
         if let Some((receiver, name)) = reference.name.rsplit_once('.') {
             if let Some(target) = self.imported_namespace_member(snapshot, offset, receiver, name) {
-                return target
-                    .declaration()
-                    .and_then(|target| self.declaration_ref_from_target(target))
-                    .and_then(|target| {
-                        self.type_target_for_declaration(
-                            &target.uri,
-                            target.declaration_index,
-                            &mut HashSet::new(),
-                        )
-                    })
+                return self
+                    .type_target_for_semantic_target(&target, &mut HashSet::new())
                     .into_iter()
                     .collect();
             }
@@ -2489,7 +2600,10 @@ impl SemanticWorkspace {
             .analysis
             .resolve_type_declaration(&reference.name, offset)
         else {
-            return Vec::new();
+            return self
+                .resolve_prelude_type_name(snapshot, &reference.name, offset)
+                .into_iter()
+                .collect();
         };
         self.type_target_for_declaration(&snapshot.uri, declaration_index, &mut HashSet::new())
             .into_iter()
@@ -2517,6 +2631,10 @@ impl SemanticWorkspace {
             let Some(module_source) = binding.module_source.as_deref() else {
                 continue;
             };
+            if let Some(exports) = tsp::stdlib::module_exports(module_source) {
+                names.extend(exports.iter().map(|export| export.name.to_owned()));
+                continue;
+            }
             let Some(module_uri) = self.resolve_module_uri(&snapshot.uri, module_source) else {
                 continue;
             };
@@ -2542,16 +2660,7 @@ impl SemanticWorkspace {
             let declaration = snapshot.analysis.declarations.get(declaration_index)?;
             if declaration.import_source.is_some() {
                 let resolution = self.resolve_import_target(snapshot, declaration);
-                let SemanticTarget::Declaration(target) = resolution.target? else {
-                    return None;
-                };
-                let target_snapshot = self.snapshot(&target.uri)?;
-                let target_index = target_snapshot
-                    .analysis
-                    .declarations
-                    .iter()
-                    .position(|candidate| candidate.span == target.span)?;
-                return self.type_target_for_declaration(&target.uri, target_index, seen);
+                return self.type_target_for_semantic_target(&resolution.target?, seen);
             }
             if declaration.kind == analysis::SymbolKind::TypeAlias {
                 let name = declaration.alias_target.as_deref()?;
@@ -2573,6 +2682,15 @@ impl SemanticWorkspace {
         })();
         seen.remove(&key);
         result
+    }
+
+    fn type_target_for_semantic_target(
+        &self,
+        target: &SemanticTarget,
+        seen: &mut HashSet<String>,
+    ) -> Option<TypeTarget> {
+        let target = self.declaration_ref_from_target(target.declaration()?)?;
+        self.type_target_for_declaration(&target.uri, target.declaration_index, seen)
     }
 
     fn resolve_type_target_from_name(
@@ -2611,7 +2729,10 @@ impl SemanticWorkspace {
             .analysis
             .resolve_type_declaration(&reference.name, offset)
         else {
-            return Vec::new();
+            return self
+                .resolve_prelude_type_name(snapshot, &reference.name, offset)
+                .into_iter()
+                .collect();
         };
         let Some(source_declaration) = snapshot.analysis.declarations.get(declaration_index) else {
             return Vec::new();
@@ -2620,7 +2741,18 @@ impl SemanticWorkspace {
             let Some(alias_target) = source_declaration.alias_target.as_deref() else {
                 return Vec::new();
             };
-            return self.resolve_type_targets_from_name(snapshot, alias_target, offset, seen);
+            let key = format!("{}:{declaration_index}", snapshot.uri);
+            if !seen.insert(key.clone()) {
+                return Vec::new();
+            }
+            let targets = self.resolve_type_targets_from_name(
+                snapshot,
+                alias_target,
+                source_declaration.span.start,
+                seen,
+            );
+            seen.remove(&key);
+            return targets;
         }
 
         let mut targets = Vec::new();
@@ -2849,10 +2981,15 @@ impl SemanticWorkspace {
         else {
             return Vec::new();
         };
+        let prelude_class = stdlib_files::is_prelude_class("std", &class_declaration.name)
+            && is_std_prelude_uri(&snapshot.uri);
         let mut members = Vec::new();
         for (declaration_index, declaration) in snapshot.analysis.declarations.iter().enumerate() {
             if !declaration.member
                 || declaration.container.as_deref() != Some(class_declaration.name.as_str())
+                || prelude_class
+                    && (declaration.container_span != Some(class_declaration.full_span)
+                        || declaration.visibility() != AccessModifier::Public)
                 || matches!(
                     declaration.kind,
                     analysis::SymbolKind::Constructor | analysis::SymbolKind::EnumMember
@@ -2866,7 +3003,7 @@ impl SemanticWorkspace {
                 declaration_index,
                 name: declaration.name.clone(),
                 kind: declaration.kind,
-                detail: declaration.detail.clone(),
+                detail: snapshot.declaration_detail(declaration),
                 access: declaration.visibility(),
                 is_static: declaration.is_static,
                 type_name: declaration.type_name.clone(),
@@ -2951,10 +3088,10 @@ impl SemanticWorkspace {
 
     fn namespace_receiver_for_target(&self, target: SemanticTarget) -> Option<NamespaceReceiver> {
         match target {
-            SemanticTarget::Module { uri, .. } => Some(NamespaceReceiver::Module {
-                uri,
-                specifier: None,
-            }),
+            SemanticTarget::Module { uri, .. } => {
+                let specifier = is_std_prelude_uri(&uri).then(|| "std".to_owned());
+                Some(NamespaceReceiver::Module { uri, specifier })
+            }
             SemanticTarget::Std(_) => None,
             SemanticTarget::Declaration(target) => {
                 let snapshot = self.snapshot(&target.uri)?;
@@ -3178,6 +3315,7 @@ impl SemanticWorkspace {
             return Vec::new();
         };
         match declaration.kind {
+            analysis::SymbolKind::Class if is_std_prelude_uri(&snapshot.uri) => Vec::new(),
             analysis::SymbolKind::Class => snapshot
                 .analysis
                 .signatures
@@ -3199,6 +3337,9 @@ impl SemanticWorkspace {
                     })
                     .cloned()
                     .collect()
+            }
+            analysis::SymbolKind::Method if is_std_prelude_uri(&snapshot.uri) => {
+                snapshot.analysis.overload_signatures(declaration_index)
             }
             _ => snapshot
                 .analysis
@@ -3295,6 +3436,61 @@ impl SemanticWorkspace {
         Some(completions)
     }
 
+    fn complete_prelude(
+        &self,
+        snapshot: &SymbolSnapshot,
+        offset: usize,
+        prefix: &str,
+        completions: &mut Vec<analysis::Completion>,
+    ) {
+        for completion in completions
+            .iter_mut()
+            .filter(|completion| completion.kind == analysis::SymbolKind::Module.completion_kind())
+        {
+            let Some(index) =
+                snapshot
+                    .analysis
+                    .resolve_name(&completion.label, offset, false, None)
+            else {
+                continue;
+            };
+            let declaration = &snapshot.analysis.declarations[index];
+            let Some(SemanticTarget::Declaration(target)) =
+                self.resolve_import_target(snapshot, declaration).target
+            else {
+                continue;
+            };
+            if stdlib_files::is_prelude_class("std", &target.name)
+                && is_std_prelude_uri(&target.uri)
+            {
+                completion.kind = target.kind.completion_kind();
+                completion.detail = target.detail;
+            }
+        }
+
+        let seen = completions
+            .iter()
+            .map(|item| item.label.clone())
+            .collect::<HashSet<_>>();
+        completions.extend(tsp::stdlib::PRELUDE_VALUES.iter().filter_map(|&name| {
+            if !name.starts_with(prefix) || seen.contains(name) {
+                return None;
+            }
+            self.prelude_completion("std", name)
+        }));
+    }
+
+    fn prelude_completion(&self, module: &str, name: &str) -> Option<analysis::Completion> {
+        let target = self.std_prelude_type_target(module, name)?;
+        let declaration =
+            &self.snapshot(&target.uri)?.analysis.declarations[target.declaration_index];
+        Some(analysis::Completion {
+            label: name.to_owned(),
+            kind: declaration.kind.completion_kind(),
+            detail: declaration.detail.clone(),
+        })
+    }
+
     fn namespace_receiver_completions(
         &self,
         snapshot: &SymbolSnapshot,
@@ -3314,11 +3510,14 @@ impl SemanticWorkspace {
                     if !export.name.starts_with(prefix) || !seen.insert(export.name.to_owned()) {
                         continue;
                     }
-                    completions.push(analysis::Completion {
-                        label: export.name.to_owned(),
-                        kind: analysis::std_export_completion_kind(export),
-                        detail: analysis::std_export_detail(&module_source, export),
-                    });
+                    completions.push(
+                        self.prelude_completion(&module_source, export.name)
+                            .unwrap_or_else(|| analysis::Completion {
+                                label: export.name.to_owned(),
+                                kind: analysis::std_export_completion_kind(export),
+                                detail: analysis::std_export_detail(&module_source, export),
+                            }),
+                    );
                 }
             }
             NamespaceReceiver::Module {
@@ -3442,7 +3641,10 @@ impl SemanticWorkspace {
         if let Some(occurrence) = self.export_occurrence_for_word(snapshot, word) {
             return Some(occurrence);
         }
-        if let Some(target) = self.std_definition_target(snapshot, word) {
+        if let Some(target) = self
+            .std_definition_target(snapshot, word)
+            .or_else(|| self.bare_prelude_target(snapshot, word))
+        {
             return Some(SemanticOccurrence {
                 uri: snapshot.uri.clone(),
                 span: word.span,
@@ -3519,9 +3721,26 @@ impl SemanticWorkspace {
             analysis::std_contract_member_definition(contract, &member)
         } else {
             let export = info.export?;
-            analysis::std_export_definition(&info.module, &export)
+            if !word.member && stdlib_files::is_prelude_class(&info.module, export.name) {
+                return None;
+            }
+            return self.std_export_target(&info.module, export.name);
         };
         Some(SemanticTarget::Std(target))
+    }
+
+    fn bare_prelude_target(
+        &self,
+        snapshot: &SymbolSnapshot,
+        word: &analysis::Word,
+    ) -> Option<SemanticTarget> {
+        if word.member
+            || !stdlib_files::is_prelude_class("std", &word.text)
+            || snapshot.analysis.resolve_word(word).is_some()
+        {
+            return None;
+        }
+        self.std_export_target("std", &word.text)
     }
 
     fn import_occurrence_for_word(
@@ -3570,15 +3789,9 @@ impl SemanticWorkspace {
         let declaration = snapshot.analysis.declarations.get(declaration_index)?;
         declaration.import_source.as_ref()?;
         let resolution = self.resolve_import_target(snapshot, declaration);
-        let std_target = match declaration.import_source.as_deref() {
-            Some(source) if tsp::stdlib::is_std_specifier(source) => {
-                self.std_import_target(snapshot, declaration, source)
-            }
-            _ => None,
-        };
         let namespace = declaration.import_kind == Some(analysis::ImportKind::Namespace);
         let imported_name = declaration.imported_name.as_deref();
-        let local_alias = (namespace && std_target.is_none())
+        let local_alias = namespace
             || declaration.import_kind == Some(analysis::ImportKind::Default)
             || imported_name != Some(declaration.name.as_str())
             || resolution.target.is_none()
@@ -3597,7 +3810,7 @@ impl SemanticWorkspace {
             logical: if resolution.ambiguous {
                 None
             } else {
-                std_target.or(resolution.target)
+                resolution.target
             },
             binding_key: Some(format!(
                 "import:{}:{}:{}",
@@ -3671,17 +3884,8 @@ impl SemanticWorkspace {
         binding: &analysis::ExportBinding,
         source_span: Span,
     ) -> ExportResolution {
-        if let Some(module_source) = binding.module_source.as_deref() {
-            let Some(module_uri) = self.resolve_module_uri(&snapshot.uri, module_source) else {
-                return ExportResolution::default();
-            };
-            if let Some(imported_name) = binding.imported_name.as_deref() {
-                return self.lookup_export(&module_uri, imported_name);
-            }
-            return ExportResolution {
-                target: Some(module_target(&module_uri)),
-                ambiguous: false,
-            };
+        if binding.module_source.is_some() {
+            return self.resolve_export_binding(snapshot, binding, &mut HashSet::new());
         }
         if let Some(index) = binding.declaration_index {
             return self.resolve_declaration_target_resolution(snapshot, index);
@@ -3690,7 +3894,10 @@ impl SemanticWorkspace {
             return ExportResolution::default();
         };
         let Some(index) = snapshot.analysis.resolve_word(word) else {
-            return ExportResolution::default();
+            return ExportResolution {
+                target: self.bare_prelude_target(snapshot, word),
+                ambiguous: false,
+            };
         };
         self.resolve_declaration_target_resolution(snapshot, index)
     }
@@ -3723,9 +3930,7 @@ impl SemanticWorkspace {
             NamespaceReceiver::Module {
                 uri: _,
                 specifier: Some(module_source),
-            } => tsp::stdlib::export(&module_source, name).map(|export| {
-                SemanticTarget::Std(analysis::std_export_definition(&module_source, &export))
-            }),
+            } => self.std_export_target(&module_source, name),
             NamespaceReceiver::Module {
                 uri,
                 specifier: None,
@@ -3754,7 +3959,10 @@ impl SemanticWorkspace {
         };
         if tsp::stdlib::is_std_specifier(module_source) {
             return ExportResolution {
-                target: self.std_import_target(snapshot, declaration, module_source),
+                target: declaration
+                    .imported_name
+                    .as_deref()
+                    .and_then(|name| self.std_export_target(module_source, name)),
                 ambiguous: false,
             };
         }
@@ -3771,20 +3979,14 @@ impl SemanticWorkspace {
         self.lookup_export(&module_uri, imported_name)
     }
 
-    fn std_import_target(
-        &self,
-        _snapshot: &SymbolSnapshot,
-        declaration: &analysis::Declaration,
-        module_source: &str,
-    ) -> Option<SemanticTarget> {
-        if declaration.import_kind == Some(analysis::ImportKind::Namespace) {
-            return None;
+    fn std_export_target(&self, module: &str, name: &str) -> Option<SemanticTarget> {
+        if stdlib_files::is_prelude_class(module, name) {
+            let target = self.std_prelude_type_target(module, name)?;
+            return self.declaration_target(self.snapshot(&target.uri)?, target.declaration_index);
         }
-        let imported_name = declaration.imported_name.as_deref()?;
-        let export = tsp::stdlib::export(module_source, imported_name)?;
+        let export = tsp::stdlib::export(module, name)?;
         Some(SemanticTarget::Std(analysis::std_export_definition(
-            module_source,
-            &export,
+            module, &export,
         )))
     }
 
@@ -3820,7 +4022,7 @@ impl SemanticWorkspace {
             span: declaration.span,
             name: declaration.name.clone(),
             kind: declaration.kind,
-            detail: declaration.detail.clone(),
+            detail: snapshot.declaration_detail(declaration),
         }))
     }
 
@@ -3944,10 +4146,7 @@ impl SemanticWorkspace {
             let Some(module_source) = binding.module_source.as_deref() else {
                 continue;
             };
-            let Some(module_uri) = self.resolve_module_uri(&snapshot.uri, module_source) else {
-                continue;
-            };
-            let resolution = self.lookup_export_inner(&module_uri, name, seen);
+            let resolution = self.resolve_reexport(&snapshot.uri, module_source, name, seen);
             star_ambiguous |= resolution.ambiguous;
             if let Some(target) = resolution.target {
                 star_targets.insert(target.key().to_owned(), target);
@@ -3972,15 +4171,18 @@ impl SemanticWorkspace {
         seen: &mut HashSet<String>,
     ) -> ExportResolution {
         if let Some(module_source) = binding.module_source.as_deref() {
-            let Some(module_uri) = self.resolve_module_uri(&snapshot.uri, module_source) else {
-                return ExportResolution::default();
-            };
             if let Some(imported_name) = binding.imported_name.as_deref() {
-                return self.lookup_export_inner(&module_uri, imported_name, seen);
+                return self.resolve_reexport(&snapshot.uri, module_source, imported_name, seen);
             }
             if binding.name != "*" {
+                let target = if module_source == "std" {
+                    std_prelude_snapshot().map(|snapshot| module_target(&snapshot.uri))
+                } else {
+                    self.resolve_module_uri(&snapshot.uri, module_source)
+                        .map(|uri| module_target(&uri))
+                };
                 return ExportResolution {
-                    target: Some(module_target(&module_uri)),
+                    target,
                     ambiguous: false,
                 };
             }
@@ -3989,7 +4191,29 @@ impl SemanticWorkspace {
         if let Some(index) = binding.declaration_index {
             return self.resolve_declaration_target_resolution(snapshot, index);
         }
+        if let Some(source_span) = export_source_span(snapshot, binding) {
+            return self.resolve_export_source_target(snapshot, binding, source_span);
+        }
         ExportResolution::default()
+    }
+
+    fn resolve_reexport(
+        &self,
+        uri: &str,
+        module_source: &str,
+        name: &str,
+        seen: &mut HashSet<String>,
+    ) -> ExportResolution {
+        if tsp::stdlib::is_std_specifier(module_source) {
+            return ExportResolution {
+                target: self.std_export_target(module_source, name),
+                ambiguous: false,
+            };
+        }
+        let Some(module_uri) = self.resolve_module_uri(uri, module_source) else {
+            return ExportResolution::default();
+        };
+        self.lookup_export_inner(&module_uri, name, seen)
     }
 
     fn collect_occurrences(
@@ -4161,6 +4385,14 @@ impl SemanticWorkspace {
                 }))
             })
             .collect::<Vec<_>>();
+        if include_declaration
+            && occurrence
+                .logical
+                .as_ref()
+                .is_some_and(SemanticTarget::is_prelude_declaration)
+        {
+            locations.extend(self.definition_json(occurrence));
+        }
         locations.sort_by(|left, right| {
             let left_uri = left.get("uri").and_then(Value::as_str).unwrap_or("");
             let right_uri = right.get("uri").and_then(Value::as_str).unwrap_or("");
@@ -4218,7 +4450,7 @@ impl SemanticWorkspace {
         let mut changes: BTreeMap<String, Vec<(Span, Value)>> = BTreeMap::new();
         for candidate in occurrences
             .into_iter()
-            .filter(|candidate| candidate.renamable)
+            .filter(SemanticOccurrence::can_rename)
         {
             let Some(snapshot) = self.snapshot(&candidate.uri) else {
                 return Ok(None);
@@ -11001,6 +11233,474 @@ const order = Ordering.Less
                 "{definition:#?}"
             );
         }
+    }
+
+    #[test]
+    fn completes_and_defines_bare_prelude_class_exports() {
+        let mut server = Server::new();
+        let uri = "file:///prelude-exports.tsp";
+        let source = "const classes = [String, Number, Boolean, BigInt, Symbol, Object]\n";
+        open_document(&mut server, uri, source);
+        let response = language_request_at(
+            &mut server,
+            1,
+            "textDocument/completion",
+            uri,
+            source,
+            source.len(),
+        );
+        let items = response["result"]["items"].as_array().unwrap();
+        assert_eq!(items.len(), 7, "{items:?}");
+
+        let std = crate::stdlib_files::file_path("std").expect("std declaration source");
+        for name in ["String", "Number", "Boolean", "BigInt", "Symbol", "Object"] {
+            assert!(
+                items.contains(
+                    &json!({"label": name, "kind": 7, "detail": format!("class {name}")})
+                ),
+                "{name}: {items:?}"
+            );
+            let offset = source.find(name).unwrap();
+            let hover =
+                language_request_at(&mut server, 2, "textDocument/hover", uri, source, offset);
+            assert_eq!(
+                hover["result"]["contents"]["value"],
+                format!("class `{name}`\n\n```tsp\nclass {name}\n```")
+            );
+            let definition = language_request_at(
+                &mut server,
+                3,
+                "textDocument/definition",
+                uri,
+                source,
+                offset,
+            );
+            let class_start =
+                std.source.find(&format!("class {name} {{")).unwrap() + "class ".len();
+            assert_eq!(
+                definition["result"],
+                json!({
+                    "uri": std.uri,
+                    "range": {
+                        "start": position_json(&std.source, class_start),
+                        "end": position_json(&std.source, class_start + name.len())
+                    }
+                }),
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn prelude_imports_and_reexports_share_the_bare_class_identity() {
+        let mut server = Server::new();
+        let barrel = "file:///prelude-identity/barrel.tsp";
+        let barrel_source = r#"export { String as Text } from "std"
+export { String as BareText }
+export * as Prelude from "std"
+export * from "std"
+"#;
+        open_document(&mut server, barrel, barrel_source);
+        let uri = "file:///prelude-identity/main.tsp";
+        let source = r#"import { String as DirectText } from "std"
+import * as Std from "std"
+import { Text, BareText, Prelude } from "./barrel"
+import * as Barrel from "./barrel"
+
+const classes = [String, DirectText, Std.String, Text, BareText, Barrel.Text, Barrel.String, Prelude.String]
+const character = Barrel.Text.fromCharCode(65)
+"#;
+        open_document(&mut server, uri, source);
+        let start = source.find("[String").unwrap() + 1;
+        let hover = language_request_at(&mut server, 1, "textDocument/hover", uri, source, start);
+        let definition = language_request_at(
+            &mut server,
+            2,
+            "textDocument/definition",
+            uri,
+            source,
+            start,
+        );
+        assert!(definition["result"]["uri"].is_string(), "{definition}");
+
+        let references = language_request_at(
+            &mut server,
+            3,
+            "textDocument/references",
+            uri,
+            source,
+            start,
+        );
+        let locations = references["result"].as_array().unwrap();
+        assert!(locations.contains(&definition["result"]));
+        for marker in [
+            "DirectText,",
+            "Std.String,",
+            " Text,",
+            " BareText,",
+            "Barrel.Text,",
+            "Barrel.String,",
+            "Prelude.String]",
+        ] {
+            let item = &source[start..];
+            let offset = start
+                + item.find(marker).unwrap()
+                + marker
+                    .rfind('.')
+                    .map_or_else(|| marker.len() - marker.trim_start().len(), |dot| dot + 1);
+            assert_eq!(
+                language_request_at(&mut server, 4, "textDocument/hover", uri, source, offset)
+                    ["result"]["contents"],
+                hover["result"]["contents"],
+                "{marker}"
+            );
+            assert_eq!(
+                language_request_at(
+                    &mut server,
+                    5,
+                    "textDocument/definition",
+                    uri,
+                    source,
+                    offset
+                )["result"],
+                definition["result"],
+                "{marker}"
+            );
+            assert!(
+                locations.iter().any(|location| {
+                    location["uri"] == uri
+                        && location["range"]["start"] == position_json(source, offset)
+                }),
+                "{marker}: {references}"
+            );
+        }
+
+        let access = source.find("Barrel.Text.fromCharCode").unwrap() + "Barrel.Text.".len();
+        let labels = completion_labels_at(&mut server, uri, source, access, 6);
+        assert_members(&labels, &["fromCharCode"]);
+        let alias = source.find("DirectText,").unwrap();
+        let completion = language_request_at(
+            &mut server,
+            7,
+            "textDocument/completion",
+            uri,
+            source,
+            alias + "Direct".len(),
+        );
+        assert_eq!(
+            completion["result"]["items"],
+            json!([{"label": "DirectText", "kind": 7, "detail": "class String"}])
+        );
+        let rename = language_request_at(
+            &mut server,
+            8,
+            "textDocument/prepareRename",
+            uri,
+            source,
+            alias,
+        );
+        assert_eq!(rename["result"]["placeholder"], "DirectText");
+    }
+
+    #[test]
+    fn serves_canonical_prelude_class_members() {
+        let mut server = Server::new();
+        let uri = "file:///prelude-members.tsp";
+        let source = r#"import { String as Text, Object as Record } from "std"
+import * as Std from "std"
+
+const text: Text = "abc"
+const amount: Std.Number = 1
+const flag = true
+const integer = 1n
+const letter = text.charAt(0)
+const pieces = text.split(",")
+const size = text.length
+const chained = text.length.toFixed(2)
+const fromAlias = Text.fromCharCode(65, 66)
+const fromPrelude = String.fromCharCode(67)
+const fixed = amount.toFixed(2)
+const finite = Number.isFinite(amount)
+const epsilon = Std.Number.EPSILON
+const truth = flag.valueOf()
+const wrapped = BigInt.asIntN(8, integer)
+const digits = integer.toString(16)
+const symbol: Std.Symbol = Std.Symbol.for("key")
+const description = symbol.description
+const same = Record.is(1, 1)
+"#;
+        open_document(&mut server, uri, source);
+
+        let completion_cases: [(&str, &[&str], &[&str]); 12] = [
+            (
+                "text.charAt",
+                &["charAt", "length", "split"],
+                &["fromCharCode"],
+            ),
+            (
+                "Text.fromCharCode",
+                &["fromCharCode", "fromCodePoint"],
+                &["charAt", "length"],
+            ),
+            ("String.fromCharCode", &["fromCharCode"], &["charAt"]),
+            ("amount.toFixed", &["toFixed", "valueOf"], &["isFinite"]),
+            ("Number.isFinite", &["isFinite", "EPSILON"], &["toFixed"]),
+            ("Std.Number.EPSILON", &["isFinite", "EPSILON"], &["toFixed"]),
+            ("flag.valueOf", &["valueOf", "toString"], &[]),
+            ("BigInt.asIntN", &["asIntN", "asUintN"], &["toString"]),
+            ("integer.toString", &["toString", "valueOf"], &["asIntN"]),
+            ("Std.Symbol.for", &["for", "keyFor"], &["description"]),
+            ("symbol.description", &["description", "valueOf"], &["for"]),
+            ("Record.is", &["is"], &[]),
+        ];
+        for (marker, expected, unexpected) in completion_cases {
+            let offset = source.find(marker).unwrap() + marker.rfind('.').unwrap() + 1;
+            let labels = completion_labels_at(&mut server, uri, source, offset, 1);
+            assert_members(&labels, expected);
+            assert_missing_members(&labels, unexpected);
+            assert_missing_members(&labels, &["constructor"]);
+        }
+
+        let std = crate::stdlib_files::file_path("std").expect("std declaration source");
+        for (marker, owner, signature) in [
+            ("text.charAt", "String", "charAt(index: Number): String"),
+            ("text.length", "String", "readonly length: Number"),
+            (
+                "Text.fromCharCode",
+                "String",
+                "static fromCharCode(...codeUnits: Number[]): String",
+            ),
+            (
+                "amount.toFixed",
+                "Number",
+                "toFixed(fractionDigits?: Number): String",
+            ),
+            (
+                "text.length.toFixed",
+                "Number",
+                "toFixed(fractionDigits?: Number): String",
+            ),
+            (
+                "Number.isFinite",
+                "Number",
+                "static isFinite(value: unknown): Boolean",
+            ),
+            (
+                "Std.Number.EPSILON",
+                "Number",
+                "static readonly EPSILON: Number",
+            ),
+            ("flag.valueOf", "Boolean", "valueOf(): Boolean"),
+            (
+                "BigInt.asIntN",
+                "BigInt",
+                "static asIntN(bits: Number, value: BigInt): BigInt",
+            ),
+            (
+                "integer.toString",
+                "BigInt",
+                "toString(radix?: Number): String",
+            ),
+            (
+                "Std.Symbol.for",
+                "Symbol",
+                "static for(key: String): Symbol",
+            ),
+            (
+                "Record.is",
+                "Object",
+                "static is(a: unknown, b: unknown): Boolean",
+            ),
+        ] {
+            let (receiver, name) = marker.rsplit_once('.').unwrap();
+            let offset = source.find(marker).unwrap() + receiver.len() + 1;
+            let hover =
+                language_request_at(&mut server, 2, "textDocument/hover", uri, source, offset);
+            assert!(
+                hover
+                    .pointer("/result/contents/value")
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| value.contains(&format!("\n{signature}\n"))),
+                "{marker}: {hover}"
+            );
+
+            let class_start = std.source.find(&format!("class {owner} {{")).unwrap();
+            let member_start = class_start
+                + std.source[class_start..]
+                    .find(&format!("\n  {signature}"))
+                    .unwrap()
+                + "\n  ".len()
+                + signature.find(name).unwrap();
+            let definition = language_request_at(
+                &mut server,
+                3,
+                "textDocument/definition",
+                uri,
+                source,
+                offset,
+            );
+            assert_eq!(
+                definition["result"],
+                json!({
+                    "uri": std.uri,
+                    "range": {
+                        "start": position_json(&std.source, member_start),
+                        "end": position_json(&std.source, member_start + name.len())
+                    }
+                }),
+                "{marker}"
+            );
+
+            if source[offset + name.len()..].starts_with('(') {
+                let help = language_request_at(
+                    &mut server,
+                    4,
+                    "textDocument/signatureHelp",
+                    uri,
+                    source,
+                    offset + name.len() + 1,
+                );
+                assert_eq!(
+                    help["result"]["signatures"][0]["label"], signature,
+                    "{marker}: {help}"
+                );
+            }
+        }
+
+        let split = language_request_at(
+            &mut server,
+            5,
+            "textDocument/signatureHelp",
+            uri,
+            source,
+            source.find("text.split(").unwrap() + "text.split(".len(),
+        );
+        assert_eq!(split["result"]["signatures"].as_array().unwrap().len(), 2);
+
+        let rename = language_request_at(
+            &mut server,
+            6,
+            "textDocument/prepareRename",
+            uri,
+            source,
+            source.find("text.charAt").unwrap() + "text.".len(),
+        );
+        assert_eq!(rename["result"], Value::Null);
+    }
+
+    #[test]
+    fn local_bindings_shadow_prelude_classes_and_std_imports() {
+        let mut server = Server::new();
+        let uri = "file:///shadowed-prelude.tsp";
+        let source = r#"import { String as Text } from "std"
+import * as Std from "std"
+
+class String {
+    static local(): void {}
+}
+
+class Local {
+    local(): void {}
+}
+
+String.local()
+String.fromCharCode(65)
+Std.String.constructor()
+function inspect(Text: Local, Std: Local, Number: Local): void {
+    const local = Number
+    Text.local()
+    Std.local()
+    Number.local()
+    Text.fromCharCode(65)
+    Std.Number.isFinite(1)
+    Number.isFinite(1)
+}
+"#;
+        open_document(&mut server, uri, source);
+
+        let offset = source.find("= Number").unwrap() + "= Num".len();
+        let completion = language_request_at(
+            &mut server,
+            1,
+            "textDocument/completion",
+            uri,
+            source,
+            offset,
+        );
+        assert_eq!(completion["result"]["items"].as_array().unwrap().len(), 1);
+        assert_ne!(completion["result"]["items"][0]["kind"], 7);
+        let definition = language_request_at(
+            &mut server,
+            1,
+            "textDocument/definition",
+            uri,
+            source,
+            offset,
+        );
+        assert_eq!(definition["result"]["uri"], uri);
+        assert_eq!(
+            definition["result"]["range"],
+            range_for(source, "Number", 0)
+        );
+
+        for marker in ["String.local", "Text.local", "Std.local", "Number.local"] {
+            let offset = source.find(marker).unwrap() + marker.rfind('.').unwrap() + 1;
+            let labels = completion_labels_at(&mut server, uri, source, offset, 1);
+            assert_members(&labels, &["local"]);
+            assert_missing_members(&labels, &["fromCharCode", "isFinite", "Number"]);
+        }
+
+        for marker in [
+            "String.fromCharCode",
+            "Text.fromCharCode",
+            "Std.Number.isFinite",
+            "Number.isFinite",
+            "Std.String.constructor",
+        ] {
+            let start = source.rfind(marker).unwrap();
+            let offset = start + marker.rfind('.').unwrap() + 1;
+            for method in ["textDocument/hover", "textDocument/definition"] {
+                let result = language_request_at(&mut server, 2, method, uri, source, offset);
+                assert_eq!(result["result"], Value::Null, "{marker}: {result}");
+            }
+            let help = language_request_at(
+                &mut server,
+                3,
+                "textDocument/signatureHelp",
+                uri,
+                source,
+                start + marker.len() + 1,
+            );
+            assert_eq!(help["result"], Value::Null, "{marker}: {help}");
+        }
+    }
+
+    #[test]
+    fn resolves_prelude_members_in_incomplete_code() {
+        let mut server = Server::new();
+        let uri = "file:///prelude-completion.tsp";
+        let source =
+            "import { type String as Text } from \"std\"\nconst text: Text = \"abc\"\ntext.";
+        open_document(&mut server, uri, source);
+        let labels = completion_labels_at(&mut server, uri, source, source.len(), 1);
+        assert_members(&labels, &["charAt", "length"]);
+        assert_missing_members(&labels, &["fromCharCode", "constructor"]);
+
+        let uri = "file:///prelude-signature.tsp";
+        let source = "import * as Std from \"std\"\nStd.Number.isFinite(";
+        open_document(&mut server, uri, source);
+        let help = language_request_at(
+            &mut server,
+            2,
+            "textDocument/signatureHelp",
+            uri,
+            source,
+            source.len(),
+        );
+        assert_eq!(
+            help["result"]["signatures"][0]["label"],
+            "static isFinite(value: unknown): Boolean"
+        );
     }
 
     fn position_of(source: &str, offset: usize) -> (usize, usize) {

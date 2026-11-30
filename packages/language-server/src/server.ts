@@ -80,6 +80,7 @@ import { loadBinding } from './binding'
 import { moduleReferencesForAnalysis } from './module-references'
 import {
   isStdSpecifier,
+  STD_PRELUDE,
   stdContractMemberHoverMarkdown,
   stdEnumMemberHoverMarkdown,
   stdExport,
@@ -343,6 +344,17 @@ export function startServer(): void {
     }
 
     const word = wordAt(analysis, offset)
+    const crossDeclaration = word
+      ? symbols.declarationAt({ document, analysis }, offset)
+      : undefined
+    if (word && crossDeclaration?.isStdPreludeClass) {
+      return hoverForDeclaration(
+        document,
+        word,
+        crossDeclaration.declaration,
+        crossDeclaration.detail,
+      )
+    }
     const standardEnumMember = word
       ? stdEnumMemberReferenceAtWord(analysis, word)
       : undefined
@@ -411,20 +423,13 @@ export function startServer(): void {
       }
     }
 
-    const crossDeclaration = word?.member
-      ? symbols.declarationAt({ document, analysis }, offset)
-      : undefined
-    if (crossDeclaration) {
-      return {
-        contents: {
-          kind: MarkupKind.Markdown,
-          value: `${crossDeclaration.declaration.kind} \`${crossDeclaration.declaration.name}\`\n\n\`\`\`tsp\n${crossDeclaration.detail}\n\`\`\``,
-        },
-        range: spanRange(
-          document,
-          word?.span ?? crossDeclaration.declaration.span,
-        ),
-      }
+    if (word?.member && crossDeclaration) {
+      return hoverForDeclaration(
+        document,
+        word,
+        crossDeclaration.declaration,
+        crossDeclaration.detail,
+      )
     }
 
     const declaration = word
@@ -457,16 +462,7 @@ export function startServer(): void {
     const external = declaration.importSource
       ? followDefinition(document.uri, declaration, new Set())
       : undefined
-    const target = external
-      ? external.declaration
-      : declaration
-    return {
-      contents: {
-        kind: MarkupKind.Markdown,
-        value: `${target.kind} \`${target.name}\`\n\n\`\`\`tsp\n${target.detail}\n\`\`\``,
-      },
-      range: spanRange(document, word.span),
-    }
+    return hoverForDeclaration(document, word, external?.declaration ?? declaration)
   })
 
   connection.onDefinition((params): Location | Location[] | null => {
@@ -818,7 +814,12 @@ export function startServer(): void {
     if (!analysis || analysis.declarations.length === 0) {
       analysis = analyzeForCompletion(text, document.uri, offset) ?? analysis
     }
-    const localCompletions = completions(analysis, text, offset)
+    const localCompletions = completions(
+      analysis,
+      text,
+      offset,
+      symbols.preludeCompletions,
+    )
     const crossFile = analysis
       ? symbols.memberCompletions(
           { document, analysis },
@@ -2402,7 +2403,7 @@ function createCrossFileSymbols(
         word,
         logical: memberTarget,
         localAlias: false,
-        renamable: !isReservedWord(word.text),
+        renamable: !isReservedWord(word.text) && !isStdPreludeClass(memberTarget),
         role: 'namespace-member',
       }
     }
@@ -2428,7 +2429,19 @@ function createCrossFileSymbols(
 
     const declarationIndex = resolveWord(snapshot.analysis, word)
     if (declarationIndex === undefined) {
-      return undefined
+      const target = word.member ? undefined : stdPreludeDeclaration(word.text)
+      return target
+        ? {
+            uri: snapshot.document.uri,
+            document: snapshot.document,
+            analysis: snapshot.analysis,
+            word,
+            logical: target,
+            localAlias: false,
+            renamable: false,
+            role: 'source',
+          }
+        : undefined
     }
     const declaration = snapshot.analysis.declarations[declarationIndex]
     if (!declaration) {
@@ -2455,7 +2468,8 @@ function createCrossFileSymbols(
         declarationIndex,
       },
       localAlias: false,
-      renamable: !isReservedWord(word.text),
+      renamable: !isReservedWord(word.text)
+        && !isStdPreludeClass({ uri: snapshot.document.uri, declaration }),
       role: 'source',
     }
   }
@@ -2493,7 +2507,7 @@ function createCrossFileSymbols(
       word,
       logical: resolution.target,
       localAlias: false,
-      renamable: !isReservedWord(word.text),
+      renamable: !isReservedWord(word.text) && !isStdPreludeClass(resolution.target),
       role: 'import-source',
     }
   }
@@ -2529,7 +2543,8 @@ function createCrossFileSymbols(
         declarationIndex,
       },
       localAlias,
-      renamable: !isReservedWord(word.text),
+      renamable: !isReservedWord(word.text)
+        && (localAlias || !isStdPreludeClass(resolution.target)),
       role: namespace
         ? 'namespace-alias'
         : localAlias
@@ -2562,7 +2577,7 @@ function createCrossFileSymbols(
       word,
       logical: resolution.target,
       localAlias: false,
-      renamable: !isReservedWord(word.text),
+      renamable: !isReservedWord(word.text) && !isStdPreludeClass(resolution.target),
       role: source ? 'export-source' : 'export-alias',
     }
   }
@@ -2820,7 +2835,10 @@ function createCrossFileSymbols(
   ): ExportResolution {
     const index = resolveWord(snapshot.analysis, word)
     if (index === undefined) {
-      return { ambiguous: false }
+      return {
+        target: word.member ? undefined : stdPreludeDeclaration(word.text),
+        ambiguous: false,
+      }
     }
     return resolveDeclarationTarget(snapshot, index)
   }
@@ -4050,7 +4068,7 @@ function createCrossFileSymbols(
       snapshot,
       reference.name,
       offset,
-    ) ?? stdPrimitiveTypeDeclaration(reference.name)
+    )
     if (!resolution) {
       return []
     }
@@ -4256,7 +4274,14 @@ function createCrossFileSymbols(
     }
     const index = resolveName(snapshot.analysis, first, offset, false)
     if (index === undefined) {
-      return resolveNamespaceRelativeDeclaration(snapshot, segments, offset)
+      const relative = resolveNamespaceRelativeDeclaration(snapshot, segments, offset)
+      if (relative || segments.length !== 1) {
+        return relative
+      }
+      const prelude = stdPreludeDeclaration(first)
+      return prelude
+        ? { snapshot: prelude.snapshot, index: prelude.declarationIndex }
+        : undefined
     }
     if (segments.length === 1) {
       return { snapshot, index }
@@ -4312,17 +4337,36 @@ function createCrossFileSymbols(
     return undefined
   }
 
-  function stdPrimitiveTypeDeclaration(
-    name: string,
-  ): { snapshot: OpenDocument, index: number } | undefined {
+  function stdPreludeDeclaration(name: string): DeclarationTarget | undefined {
     if (!usesStdMemberDeclarations(name)) {
       return undefined
     }
     const uri = stdDefinitions.resolveModuleUri('std')
     const resolved = uri ? lookupExport(uri, name, new Set()).target : undefined
-    return resolved?.kind === 'declaration' && resolved.declaration.kind === 'class'
-      ? { snapshot: resolved.snapshot, index: resolved.declarationIndex }
+    return resolved?.kind === 'declaration' && isStdPreludeClass(resolved)
+      ? resolved
       : undefined
+  }
+
+  function isStdPreludeClass(target: { uri: string, declaration?: Declaration } | undefined): boolean {
+    return target?.declaration?.kind === 'class'
+      && usesStdMemberDeclarations(target.declaration.name)
+      && target.uri === stdDefinitions.resolveModuleUri('std')
+  }
+
+  function preludeCompletions(prefix: string): Completion[] {
+    return STD_PRELUDE.flatMap((name) => {
+      const declaration = name.startsWith(prefix)
+        ? stdPreludeDeclaration(name)?.declaration
+        : undefined
+      return declaration
+        ? [{
+            label: declaration.name,
+            kind: declaration.completionKind,
+            detail: declaration.detail,
+          }]
+        : []
+    })
   }
 
   function resolveNamespaceRelativeDeclaration(
@@ -4570,7 +4614,7 @@ function createCrossFileSymbols(
   function declarationAt(
     snapshot: OpenDocument,
     offset: number,
-  ): { document: TextDocument, declaration: Declaration, detail: string } | undefined {
+  ): { document: TextDocument, declaration: Declaration, detail: string, isStdPreludeClass: boolean } | undefined {
     const word = wordAt(snapshot.analysis, offset)
     const occurrence = word
       ? occurrenceForWord(snapshot, word)
@@ -4588,7 +4632,12 @@ function createCrossFileSymbols(
     const detail = isStdPrimitiveMember(declaration.uri, declaration.declaration)
       ? memberDeclarationSignature(document.document, declaration.declaration)
       : declaration.declaration.detail
-    return { document: document.document, declaration: declaration.declaration, detail }
+    return {
+      document: document.document,
+      declaration: declaration.declaration,
+      detail,
+      isStdPreludeClass: isStdPreludeClass(occurrence?.logical),
+    }
   }
 
   function definitionAt(
@@ -5230,6 +5279,7 @@ function createCrossFileSymbols(
     moduleImportCodeActions,
     referencesAt,
     memberCompletions,
+    preludeCompletions,
     definitionAt,
     declarationAt,
     signatureHelp,
@@ -5240,6 +5290,21 @@ function createCrossFileSymbols(
     namespaceMemberHighlightsAt,
     prepareRenameAt,
     renameAt,
+  }
+}
+
+function hoverForDeclaration(
+  document: TextDocument,
+  word: Word,
+  declaration: Declaration,
+  detail = declaration.detail,
+): Hover {
+  return {
+    contents: {
+      kind: MarkupKind.Markdown,
+      value: `${declaration.kind} \`${declaration.name}\`\n\n\`\`\`tsp\n${detail}\n\`\`\``,
+    },
+    range: spanRange(document, word.span),
   }
 }
 

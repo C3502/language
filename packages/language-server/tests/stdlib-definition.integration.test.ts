@@ -89,6 +89,86 @@ describe('std definitions over LSP', () => {
     })
   }, 15_000)
 
+  it('resolves implicit prelude names to the same classes as explicit std exports', async () => {
+    const barrelUri = 'file:///stdlib-prelude-barrel.tsp'
+    const emptyUri = 'file:///stdlib-prelude-empty.tsp'
+    const source = [
+      'import { String as Text } from "std";',
+      'import * as Std from "std";',
+      'import { Numeric } from "./stdlib-prelude-barrel";',
+      'const text: String = String("abc");',
+      'const number: Number = Numeric(1);',
+      'const bool: Boolean = true;',
+      'const integer: BigInt = 42n;',
+      'const token: Symbol = Symbol("token");',
+      'let record: Object;',
+      'const alias: Text = text;',
+      'const qualified: Std.Number = number;',
+      'function useLocal(): void {',
+      '  class String {}',
+      '  const local: String = new String();',
+      '}',
+    ].join('\n')
+    const names = ['String', 'Number', 'Boolean', 'BigInt', 'Symbol', 'Object']
+    const references = [
+      ...names.map(name => [`: ${name}`, name, name] as const),
+      ['= String("abc")', 'String', 'String'],
+      ['= Numeric(1)', 'Numeric', 'Number'],
+      [': Text = text', 'Text', 'String'],
+      ['Std.Number = number', 'Number', 'Number'],
+      [': String = new String()', 'String', 'String'],
+    ] as const
+    const textDocument = { uri: URI }
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([
+        [barrelUri, 'export { Number as Numeric } from "std";'],
+        [emptyUri, ''],
+        [URI, source],
+      ]),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri: emptyUri },
+        position: { line: 0, character: 0 },
+      }),
+      ...references.flatMap(([context, name], index) => {
+        const id = 3 + index * 3
+        const position = positionAtOffset(source, source.indexOf(context) + context.indexOf(name))
+        return [
+          request(id, 'textDocument/definition', { textDocument, position }),
+          request(id + 1, 'textDocument/typeDefinition', { textDocument, position }),
+          request(id + 2, 'textDocument/hover', { textDocument, position }),
+        ]
+      }),
+      request(100, 'shutdown'),
+      notification('exit', {}),
+    ], STDLIB_ROOT)
+
+    expect(result(output, 2)).toMatchObject({
+      items: expect.arrayContaining(names.map(name => ({
+        label: name,
+        kind: 7,
+        detail: `class ${name}`,
+      }))),
+    })
+
+    const stdSource = fs.readFileSync(file('index.d.tsp'), 'utf8')
+    for (const [index, [context, , className]] of references.entries()) {
+      const id = 3 + index * 3
+      const target = context === ': String = new String()'
+        ? { uri: URI, range: rangeWithin(source, 'class String {}', 'String') }
+        : {
+            uri: fileUri('index.d.tsp'),
+            range: rangeWithin(stdSource, `export declare class ${className}`, className),
+          }
+      expect(result(output, id), context).toEqual(target)
+      expect(result(output, id + 1), context).toEqual(target)
+      expect(result(output, id + 2), context).toMatchObject({
+        contents: { value: expect.stringContaining(`\`\`\`tsp\nclass ${className}\n\`\`\``) },
+      })
+    }
+  }, 15_000)
+
   it('uses std class declarations for primitive completion, hover and definition', async () => {
     const source = [
       'import { String as Text } from "std";',
@@ -103,16 +183,31 @@ describe('std definitions over LSP', () => {
       'const formatted = amount.toFixed(2);',
       'const finite = Number.isFinite(amount);',
       'const epsilon = Std.Number.EPSILON;',
+      'const enabled: Boolean = true;',
+      'const booleanText = enabled.toString();',
+      'const integer: BigInt = 42n;',
+      'const integerText = integer.toLocaleString("en-US");',
+      'const wrapped = Std.BigInt.asUintN(8, integer);',
+      'const identity: Symbol = Symbol("registry");',
+      'const description = identity.description;',
+      'const key = Symbol.keyFor(identity);',
+      'const same = Object.is(identity, identity);',
     ].join('\n')
     const members = [
-      ['text.charAt', 'charAt(index: Number): String', 2],
-      ['text.length', 'readonly length: Number', 5],
-      ['text.codeUnits', 'codeUnits(): Iterable<Number>', 2],
-      ['Text.fromCharCode', 'static fromCharCode(...codeUnits: Number[]): String', 2],
-      ['String.fromCharCode', 'static fromCharCode(...codeUnits: Number[]): String', 2],
-      ['amount.toFixed', 'toFixed(fractionDigits?: Number): String', 2],
-      ['Number.isFinite', 'static isFinite(value: unknown): Boolean', 2],
-      ['Std.Number.EPSILON', 'static readonly EPSILON: Number', 5],
+      ['text.charAt', 'String', 'charAt(index: Number): String', 2],
+      ['text.length', 'String', 'readonly length: Number', 5],
+      ['text.codeUnits', 'String', 'codeUnits(): Iterable<Number>', 2],
+      ['Text.fromCharCode', 'String', 'static fromCharCode(...codeUnits: Number[]): String', 2],
+      ['String.fromCharCode', 'String', 'static fromCharCode(...codeUnits: Number[]): String', 2],
+      ['amount.toFixed', 'Number', 'toFixed(fractionDigits?: Number): String', 2],
+      ['Number.isFinite', 'Number', 'static isFinite(value: unknown): Boolean', 2],
+      ['Std.Number.EPSILON', 'Number', 'static readonly EPSILON: Number', 5],
+      ['enabled.toString', 'Boolean', 'toString(): String', 2],
+      ['integer.toLocaleString', 'BigInt', 'toLocaleString(locales?: Locales, options?: NumberFormatOptions): String', 2],
+      ['Std.BigInt.asUintN', 'BigInt', 'static asUintN(bits: Number, value: BigInt): BigInt', 2],
+      ['identity.description', 'Symbol', 'readonly description: Optional<String>', 5],
+      ['Symbol.keyFor', 'Symbol', 'static keyFor(symbol: Symbol): Optional<String>', 2],
+      ['Object.is', 'Object', 'static is(a: unknown, b: unknown): Boolean', 2],
     ] as const
     const memberRequests = members.flatMap(([expression], index) => {
       const memberStart = source.indexOf(expression) + expression.lastIndexOf('.') + 1
@@ -142,7 +237,7 @@ describe('std definitions over LSP', () => {
     ], STDLIB_ROOT)
 
     const stdSource = fs.readFileSync(file('index.d.tsp'), 'utf8')
-    for (const [index, [expression, signature, kind]] of members.entries()) {
+    for (const [index, [expression, owner, signature, kind]] of members.entries()) {
       const id = 2 + index * 3
       const name = expression.slice(expression.lastIndexOf('.') + 1)
       expect(result(output, id), expression).toMatchObject({
@@ -151,9 +246,15 @@ describe('std definitions over LSP', () => {
       expect(result(output, id + 1), expression).toMatchObject({
         contents: { value: expect.stringContaining(`\`\`\`tsp\n${signature}\n\`\`\``) },
       })
+      const ownerStart = stdSource.indexOf(`class ${owner} {`)
+      const signatureStart = stdSource.indexOf(signature, ownerStart)
+      const nameStart = signatureStart + signature.indexOf(name)
       expect(result(output, id + 2), expression).toEqual({
         uri: fileUri('index.d.tsp'),
-        range: rangeWithin(stdSource, signature, name),
+        range: {
+          start: positionAtOffset(stdSource, nameStart),
+          end: positionAtOffset(stdSource, nameStart + name.length),
+        },
       })
     }
     expect(result(output, 99)).toEqual({

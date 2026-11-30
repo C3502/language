@@ -672,7 +672,7 @@
       "patterns": [
         {
           "name": "support.type.primitive.tsp",
-          "match": "\\b(?:Number|String|Boolean|BigInt|Symbol|Object|unknown|never|void|null|undefined)\\b"
+          "match": "\\b(?:unknown|never|void|null|undefined)\\b"
         },
         {
           "name": "support.type.primitive.tsp",

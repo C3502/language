@@ -152,6 +152,10 @@ export class Promise<T, E extends Error = never> {
    * @rejects The original error if a rejection wins the race.
    * @remarks ECMAScript leaves the result pending for an empty input.
    * TSP's empty-input rule is pending.
+   * @example
+   * const first = Promise.race([Promise.reject(error), pendingRead])
+   * // If the rejection is observed first, `first` rejects with `error`.
+   * // The pending read continues.
    */
   static race<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, Intersection<Error, AwaitedError<T>>>
 
@@ -160,6 +164,7 @@ export class Promise<T, E extends Error = never> {
    * @param values The string to iterate.
    * @returns A promise for the first code point. The empty-string case
    * follows the pending empty-input rule of `race`.
+   * @example `Promise.race("💡a")` fulfills with `"💡"`.
    */
   static race(values: String): Promise<String>
 

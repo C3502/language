@@ -174,21 +174,6 @@ const ARRAY_CONTRACT: StdTypeContract = {
   ],
 }
 
-const OBJECT_CONTRACT: StdTypeContract = {
-  specifier: 'std',
-  name: 'Object',
-  typeParameters: [],
-  bases: [],
-  members: [
-    staticMethod(
-      'is',
-      'is(a: unknown, b: unknown): Boolean',
-      ['a: unknown', 'b: unknown'],
-      'Boolean',
-    ),
-  ],
-}
-
 const WEAK_REF_CONTRACT: StdTypeContract = {
   specifier: 'std',
   name: 'WeakRef',
@@ -567,7 +552,6 @@ const INDEX_WRITABLE_CONTRACT: StdTypeContract = {
 
 export const STD_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
   ARRAY_CONTRACT,
-  OBJECT_CONTRACT,
   WEAK_REF_CONTRACT,
   SUPPRESSED_ERROR_CONTRACT,
   ABORT_SIGNAL_CONTRACT,
@@ -613,6 +597,7 @@ const MEMBER_CONTRACTS: readonly StdTypeContract[] = [
 
 const STD_EXPORTS: readonly StdExport[] = [
   typeAndValue('Number'),
+  typeExport('NumberFormatOptions'),
   typeAndValue('String'),
   typeExport('StringCollationOptions'),
   typeExport('StringRawTemplate'),
@@ -928,8 +913,17 @@ export function isStdSpecifier(specifier: string): boolean {
   return specifier === 'std' || specifier.startsWith('std/')
 }
 
+export const STD_PRELUDE = [
+  'Number',
+  'String',
+  'Boolean',
+  'BigInt',
+  'Symbol',
+  'Object',
+] as readonly string[]
+
 export function usesStdMemberDeclarations(name: string): boolean {
-  return name === 'String' || name === 'Number'
+  return STD_PRELUDE.includes(name)
 }
 
 export function stdModule(specifier: string): StdModule | undefined {
@@ -1014,6 +1008,7 @@ const STD_INTERFACE_EXPORTS = new Set([
   'IndexWritable',
   'Iterable',
   'Iterator',
+  'NumberFormatOptions',
   'Nullable',
   'Nullish',
   'Optional',

@@ -680,7 +680,7 @@ describe('tsp language server', () => {
           uri: URI,
           version: 1,
           languageId: 'tsp',
-          text: 'const value = maybe!;\n',
+          text: 'const value = { name: "Zero" };\n',
         },
       }),
       request(2, 'shutdown'),
@@ -692,7 +692,10 @@ describe('tsp language server', () => {
         message.method === 'textDocument/publishDiagnostics',
     )
     expect(diagnostics?.params?.diagnostics?.[0]?.code).toBe(
-      'removed-syntax',
+      'parse-error',
+    )
+    expect(diagnostics?.params?.diagnostics?.[0]?.message).toBe(
+      'expected an expression, found `{`',
     )
     expect(diagnostics?.params?.diagnostics?.[0]?.data?.phase).toBe(
       'parse',
@@ -1120,7 +1123,16 @@ describe('tsp language server', () => {
     expect(
       output.find(message => message.id === 6)?.result?.range?.start,
     ).toEqual({ line: 2, character: 5 })
-    expect(output.find(message => message.id === 7)?.result).toBeNull()
+    const corePath = path.resolve(__dirname, '../../../stdlib/std/index.d.tsp')
+    const coreSource = fs.readFileSync(corePath, 'utf8')
+    const boolean = afterText(coreSource, 'export declare class Boolean')
+    expect(output.find(message => message.id === 7)?.result).toEqual({
+      uri: url.pathToFileURL(corePath).href,
+      range: {
+        start: { line: boolean.line, character: boolean.character - 'Boolean'.length },
+        end: boolean,
+      },
+    })
   }, 15_000)
 
   it('resolves definitions across imported files', async () => {
@@ -4893,6 +4905,15 @@ describe('tsp language server', () => {
         tokenType: token.tokenType,
       }
     })
+    expectedTokens.push(
+      { ...positionOf(text, 'Number'), length: 'Number'.length, tokenType: 'class' },
+      ...[0, 1, 2].map(occurrence => ({
+        ...positionOf(text, 'String', occurrence),
+        length: 'String'.length,
+        tokenType: 'class',
+      })),
+    )
+    expectedTokens.sort((left, right) => left.line - right.line || left.character - right.character)
     expect(
       tokens.map(({ line, character, length, tokenType }) => ({
         line,
@@ -4955,9 +4976,8 @@ describe('tsp language server', () => {
     })
   }, 15_000)
 
-  it('does not classify removed words as semantic keywords', async () => {
+  it('classifies removed statement words as properties and methods when used as member names', async () => {
     const text = [
-      'const value: switch = 1;',
       'class Box {',
       '  switch: Number = 1;',
       '  delete(): Number { return this.switch }',
@@ -5002,17 +5022,16 @@ describe('tsp language server', () => {
       )
     }
 
-    expect(tokenAt('switch', 0)).toBeUndefined()
-    expect(tokenAt('switch', 1)).toMatchObject({
+    expect(tokenAt('switch', 0)).toMatchObject({
       tokenType: 'property',
     })
     expect(tokenAt('delete')).toMatchObject({
       tokenType: 'method',
     })
-    expect(tokenAt('switch', 2)).toMatchObject({
+    expect(tokenAt('switch', 1)).toMatchObject({
       tokenType: 'property',
     })
-    expect(tokenAt('switch', 3)).toMatchObject({
+    expect(tokenAt('switch', 2)).toMatchObject({
       tokenType: 'property',
     })
   }, 15_000)

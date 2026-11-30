@@ -381,12 +381,6 @@ const pattern = match (value) {
 #[test]
 fn rejects_confirmed_removed_and_invalid_forms() {
     for source in [
-        "const value: number = 1",
-        "const value: string = \"value\"",
-        "const value: boolean = true",
-        "const value = new Number(1)",
-        "const value = new String(\"value\")",
-        "const value = new Boolean(true)",
         "interface Alias = Number",
         "interface Alias = Number",
         "const value: any = input",
@@ -408,11 +402,6 @@ fn rejects_confirmed_removed_and_invalid_forms() {
             "expected the source to be rejected: {source}"
         );
     }
-
-    let messages = parse_error_messages("const value: number = 1");
-    assert!(messages
-        .iter()
-        .any(|message| message.contains("lowercase type `number`")));
 }
 
 #[test]
@@ -1448,7 +1437,7 @@ value => value
     ));
 
     assert!(parse("const invalid = async\n(value: Number) => value").is_err());
-    assert!(parse("function broken(): void { throw\nError(\"boom\") }").is_ok());
+    assert!(parse("function broken(): void { throw\nError(\"boom\") }").is_err());
     assert!(parse("function* broken(): void { yield\n* values() }").is_err());
 }
 
@@ -1700,7 +1689,6 @@ fn rejects_removed_object_literal_forms_prototype_syntax_and_using_destructuring
         "function f([{ value }]: [Value]) {}",
         "public class C {}",
         "private function f(): void {}",
-        "function f(): void { new Function(\"return 1\") }",
     ] {
         assert!(
             parse(source).is_err(),

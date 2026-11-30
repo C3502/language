@@ -6,8 +6,11 @@ import type {
   Word,
 } from 'tsp-native'
 import type { StdMember, StdTypeContract } from './stdlib'
+import type { StdDefinitionResolver } from './stdlib-definitions'
+import { CompletionItemKind } from 'vscode-languageserver'
 import {
   isStdSpecifier,
+  STD_PRELUDE,
   stdAstTypeContract,
   stdContractMember,
   stdContractMemberCompletions,
@@ -23,6 +26,7 @@ import {
   stdTypeContract,
   stdTypeContractForExport,
 } from './stdlib'
+import { createStdDefinitionResolver } from './stdlib-definitions'
 
 export interface Completion {
   label: string
@@ -31,21 +35,27 @@ export interface Completion {
   replacementSpan?: SourceSpan
 }
 
+let defaultStdDefinitions: StdDefinitionResolver | undefined
+
+function defaultPreludeCompletions(prefix: string): Completion[] {
+  try {
+    defaultStdDefinitions ??= createStdDefinitionResolver()
+  }
+  catch {
+    return []
+  }
+  const classes = defaultStdDefinitions.exportedClasses('std')
+  return STD_PRELUDE
+    .filter(name => name.startsWith(prefix) && classes?.has(name))
+    .map(name => ({ label: name, kind: CompletionItemKind.Class, detail: `class ${name}` }))
+}
+
 export function isUsableAnalysis(analysis: AnalyzeResult): boolean {
   return (
     analysis.ok
     && !analysis.diagnostics.some(diagnostic => diagnostic.phase === 'parse')
   )
 }
-
-const BUILTINS = [
-  'Number',
-  'String',
-  'Boolean',
-  'BigInt',
-  'Symbol',
-  'Object',
-]
 
 const BUILTIN_ANNOTATIONS = [
   'Target',
@@ -590,6 +600,7 @@ export function completions(
   analysis: AnalyzeResult | undefined,
   source: string,
   offset: number,
+  completePrelude: (prefix: string) => Completion[] = defaultPreludeCompletions,
 ): Completion[] {
   const prefixStart = wordPrefixStart(source, offset)
   const prefix = source.slice(prefixStart, offset)
@@ -620,15 +631,14 @@ export function completions(
       )
   }
 
-  if (!analysis) {
-    return []
-  }
-
   const [member, receiver] = completionReceiver(source, prefixStart)
   const seen = new Set<string>()
   const result: Completion[] = []
 
   if (member) {
+    if (!analysis) {
+      return []
+    }
     if (receiver) {
       const stdEnum = stdEnumAtReceiver(analysis, receiver, offset)
       if (stdEnum) {
@@ -738,10 +748,12 @@ export function completions(
     }
   }
   else {
-    for (const declaration of analysis.declarations) {
+    for (const declaration of analysis?.declarations ?? []) {
+      const scope = declaration.scope
+      const atEndOfFileScope = offset === source.length && scope.start === 0 && scope.end === offset
       if (
         !declaration.lexical
-        || !contains(declaration.scope, offset)
+        || (!contains(scope, offset) && !atEndOfFileScope)
         || !declaration.name.startsWith(prefix)
       ) {
         continue
@@ -756,14 +768,10 @@ export function completions(
       }
     }
 
-    for (const builtin of BUILTINS) {
-      if (builtin.startsWith(prefix) && !seen.has(builtin)) {
-        seen.add(builtin)
-        result.push({
-          label: builtin,
-          kind: 7,
-          detail: 'built-in type or value',
-        })
+    for (const completion of completePrelude(prefix)) {
+      if (!seen.has(completion.label)) {
+        seen.add(completion.label)
+        result.push(completion)
       }
     }
   }
@@ -1238,13 +1246,7 @@ function stdContractForTypeText(
 
   const resolved = resolveName(analysis, reference.name, offset, false)
   if (resolved === undefined) {
-    const astContract = stdAstTypeContract(reference.name)
-    if (astContract) {
-      return astContract
-    }
-    return BUILTINS.includes(reference.name)
-      ? stdTypeContract(name)
-      : undefined
+    return stdAstTypeContract(reference.name)
   }
 
   const declaration = analysis.declarations[resolved]
@@ -1280,13 +1282,6 @@ function stdStaticContractAtReceiver(
       stdValue.specifier,
       stdValue.exportName,
     )
-  }
-  if (
-    !receiver.includes('.')
-    && BUILTINS.includes(receiver)
-    && resolveName(analysis, receiver, offset, false) === undefined
-  ) {
-    return stdTypeContract(receiver)
   }
   return undefined
 }

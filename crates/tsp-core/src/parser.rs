@@ -108,7 +108,7 @@ pub(crate) fn parse_interface_member_fragment(
     source: &str,
 ) -> Result<InterfaceMember, Vec<Diagnostic>> {
     parse_fragment(source, "interface member", false, |parser| {
-        parser.parse_interface_member()
+        parser.parse_interface_member(false)
     })
 }
 
@@ -360,13 +360,13 @@ struct Parser {
     source: String,
     index: usize,
     source_length: usize,
-    stop_before_in: bool,
     suppress_trailing_closure: bool,
     stop_postfix_at_line_break: bool,
     macro_type_parameters: HashMap<String, Vec<bool>>,
     quote_types: QuoteTypeEnvironment,
     defer_quote_validation: bool,
     quote_member_placeholders: HashSet<Span>,
+    quote_spread_positions: HashMap<Span, bool>,
     quote_interpolation_depth: usize,
     return_type_contexts: Vec<Option<TypeNode>>,
     in_ambient_declaration: bool,
@@ -389,13 +389,13 @@ impl Parser {
             source,
             index: 0,
             source_length,
-            stop_before_in: false,
             suppress_trailing_closure: false,
             stop_postfix_at_line_break: false,
             macro_type_parameters,
             quote_types,
             defer_quote_validation,
             quote_member_placeholders: HashSet::new(),
+            quote_spread_positions: HashMap::new(),
             quote_interpolation_depth: 0,
             return_type_contexts: Vec::new(),
             in_ambient_declaration: kind.is_declaration(),
@@ -482,13 +482,6 @@ impl Parser {
             TokenKind::Keyword(Keyword::For) => self.parse_for_statement(),
             TokenKind::Keyword(Keyword::Break) => self.parse_break_statement(),
             TokenKind::Keyword(Keyword::Continue) => self.parse_continue_statement(),
-            TokenKind::Keyword(Keyword::Throw) if self.looks_like_removed_throw_statement() => {
-                Err(Diagnostic::error_with_code(
-                    token.span,
-                    "removed-syntax",
-                    "`throw` is removed; return `Promise.reject(error)` and propagate rejection with `await`",
-                ))
-            }
             TokenKind::Keyword(Keyword::Try) => self.parse_try_statement(),
             TokenKind::Punctuation(Punctuation::LeftBrace) => self.parse_block_statement(),
             TokenKind::Punctuation(Punctuation::Semicolon) => {
@@ -497,13 +490,6 @@ impl Parser {
                     span: token.span,
                     kind: StatementKind::Empty,
                 })
-            }
-            TokenKind::Keyword(Keyword::Var) if self.looks_like_removed_var_statement() => {
-                Err(Diagnostic::error_with_code(
-                    token.span,
-                    "removed-syntax",
-                    "`var` is removed; use `let` or `const`",
-                ))
             }
             TokenKind::Keyword(Keyword::Type) if self.looks_like_type_alias_declaration() => {
                 self.parse_type_alias_statement()
@@ -576,60 +562,6 @@ impl Parser {
             | StatementKind::Expression(_)
             | StatementKind::Empty => false,
         }
-    }
-
-    fn looks_like_removed_throw_statement(&self) -> bool {
-        let next = self.peek(1);
-        !next.line_break_before
-            && matches!(
-                next.kind,
-                TokenKind::Identifier
-                    | TokenKind::Number
-                    | TokenKind::BigInt
-                    | TokenKind::String
-                    | TokenKind::Template
-                    | TokenKind::Keyword(
-                        Keyword::True
-                            | Keyword::False
-                            | Keyword::Null
-                            | Keyword::Undefined
-                            | Keyword::This
-                            | Keyword::Super
-                            | Keyword::New
-                            | Keyword::Function
-                            | Keyword::Class
-                            | Keyword::Match
-                            | Keyword::Quote
-                            | Keyword::Async
-                    )
-            )
-    }
-
-    fn looks_like_removed_var_statement(&self) -> bool {
-        let binding = self.peek(1);
-        if binding.line_break_before {
-            return false;
-        }
-        let starts_binding = match binding.kind {
-            TokenKind::Identifier => true,
-            TokenKind::Keyword(keyword) => !is_forbidden_binding_keyword(keyword),
-            _ => false,
-        };
-        if !starts_binding {
-            return false;
-        }
-
-        let after = self.peek(2);
-        after.line_break_before
-            || matches!(
-                after.kind,
-                TokenKind::Punctuation(
-                    Punctuation::Assign
-                        | Punctuation::Colon
-                        | Punctuation::Comma
-                        | Punctuation::Semicolon
-                ) | TokenKind::Eof
-            )
     }
 
     fn parse_annotated_statement(&mut self) -> ParseResult<Statement> {
@@ -1509,7 +1441,7 @@ impl Parser {
                 continue;
             }
 
-            let member = self.parse_interface_member()?;
+            let member = self.parse_interface_member(true)?;
             match &member.kind {
                 InterfaceMemberKind::Return(return_type) => {
                     has_type_computation = true;
@@ -1572,13 +1504,16 @@ impl Parser {
         })
     }
 
-    fn parse_interface_member(&mut self) -> ParseResult<InterfaceMember> {
+    fn parse_interface_member(&mut self, allow_spread: bool) -> ParseResult<InterfaceMember> {
         let start = self.current().span.start;
         let annotations = self.parse_annotations()?;
-        if self.is_quote_member_placeholder() {
+        if self.is_quote_member_placeholder(allow_spread) {
             let token = self.bump();
             self.finish_member()?;
             let span = token.span;
+            if let Some(is_list_position) = self.quote_spread_positions.get_mut(&span) {
+                *is_list_position = true;
+            }
             return Ok(InterfaceMember {
                 span,
                 annotations,
@@ -1902,11 +1837,11 @@ impl Parser {
         Err(self.error_current("expected `;` or a line break after the member"))
     }
 
-    fn is_quote_member_placeholder(&self) -> bool {
-        if !self
-            .quote_member_placeholders
-            .contains(&self.current().span)
-        {
+    fn is_quote_member_placeholder(&self, allow_spread: bool) -> bool {
+        let span = self.current().span;
+        let is_placeholder = self.quote_member_placeholders.contains(&span)
+            || (allow_spread && self.quote_spread_positions.contains_key(&span));
+        if !is_placeholder {
             return false;
         }
         let next = self.peek(1);
@@ -2166,7 +2101,7 @@ impl Parser {
     fn parse_class_member(&mut self) -> ParseResult<ClassMember> {
         let start = self.current().span.start;
         let annotations = self.parse_annotations()?;
-        if self.is_quote_member_placeholder() {
+        if self.is_quote_member_placeholder(false) {
             let token = self.bump();
             self.finish_statement()?;
             let span = token.span;
@@ -2773,13 +2708,6 @@ impl Parser {
                 .parse_array_binding_pattern()
                 .map(BindingPattern::Array);
         }
-        if self.check_punct(Punctuation::LeftBrace) {
-            return Err(Diagnostic::error(
-                self.current().span,
-                "object destructuring is removed from the language",
-            ));
-        }
-
         Ok(BindingPattern::Identifier(
             self.expect_binding_identifier()?,
         ))
@@ -3225,11 +3153,7 @@ impl Parser {
         if self.check_keyword(Keyword::Let) || self.check_keyword(Keyword::Const) {
             let start = self.current().span.start;
             let kind = variable_kind(&self.bump().kind);
-            let previous = self.stop_before_in;
-            self.stop_before_in = true;
-            let declarations = self.parse_variable_declarations();
-            self.stop_before_in = previous;
-            let declarations = declarations?;
+            let declarations = self.parse_variable_declarations()?;
             let end = declarations
                 .last()
                 .map(|declaration| declaration.span.end)
@@ -3241,11 +3165,7 @@ impl Parser {
             }));
         }
 
-        let previous = self.stop_before_in;
-        self.stop_before_in = true;
-        let expression = self.parse_expression();
-        self.stop_before_in = previous;
-        Ok(ForEachBinding::Expression(expression?))
+        Ok(ForEachBinding::Expression(self.parse_expression()?))
     }
 
     fn parse_break_statement(&mut self) -> ParseResult<Statement> {
@@ -3301,7 +3221,7 @@ impl Parser {
                 if !is_catch_pattern(&pattern) {
                     return Err(Diagnostic::error(
                         pattern.span,
-                        "catch patterns only support bindings, type patterns, and `||` alternatives; object destructuring is not allowed",
+                        "expected a binding, type pattern, or `||` alternative in `catch`",
                     ));
                 }
                 let (name, type_node) = match &pattern.kind {
@@ -3621,17 +3541,6 @@ impl Parser {
                     },
                 };
                 continue;
-            }
-
-            if self.check_keyword(Keyword::In) {
-                if self.stop_before_in {
-                    break;
-                }
-                return Err(Diagnostic::error_with_code(
-                    self.current().span,
-                    "removed-syntax",
-                    "the `in` operator is removed; use `for...in` for iteration",
-                ));
             }
 
             let Some((operator, precedence, right_associative)) =
@@ -4069,13 +3978,6 @@ impl Parser {
                     },
                 };
             } else if self.eat_keyword(Keyword::As) {
-                if self.check_keyword(Keyword::Const) {
-                    return Err(Diagnostic::error_with_code(
-                        self.current().span,
-                        "removed-syntax",
-                        "`as const` is removed; use an interface or a literal type",
-                    ));
-                }
                 let type_node = self.parse_type_node()?;
                 if !self.defer_quote_validation {
                     self.apply_quote_category(&mut expression, &type_node)?;
@@ -4088,12 +3990,6 @@ impl Parser {
                         type_node,
                     },
                 };
-            } else if !self.current().line_break_before && self.check_punct(Punctuation::Bang) {
-                return Err(Diagnostic::error_with_code(
-                    self.current().span,
-                    "removed-syntax",
-                    "postfix non-null assertions are removed; use `match`, `instanceof`, or an explicit `undefined` check",
-                ));
             } else if !self.current().line_break_before && self.eat_punct(Punctuation::PlusPlus) {
                 let span = expression.span.cover(self.previous().span);
                 expression = Expression {
@@ -4251,7 +4147,11 @@ impl Parser {
             TokenKind::Keyword(Keyword::Import) => self.parse_import_expression(),
             TokenKind::Keyword(Keyword::Match) => self.parse_match_expression(),
             TokenKind::Keyword(Keyword::Quote) => self.parse_quote_expression(),
-            TokenKind::Keyword(Keyword::Function) => self.parse_function_expression(false),
+            TokenKind::Keyword(Keyword::Function)
+                if self.peek(1).kind == TokenKind::Punctuation(Punctuation::Star) =>
+            {
+                self.parse_function_expression(false)
+            }
             TokenKind::Punctuation(Punctuation::LeftParen) => {
                 if self.looks_like_arrow_parameters() {
                     self.parse_parenthesized_arrow(token.span.start, false)
@@ -4263,23 +4163,7 @@ impl Parser {
                 self.parse_generic_arrow(token.span.start, false)
             }
             TokenKind::Punctuation(Punctuation::LeftBracket) => self.parse_array_literal(),
-            TokenKind::Punctuation(Punctuation::LeftBrace) => Err(Diagnostic::error(
-                token.span,
-                "object literals are removed from the language",
-            )),
             TokenKind::Keyword(Keyword::Class) => self.parse_class_expression(),
-            TokenKind::Keyword(Keyword::Void) => Err(Diagnostic::error(
-                token.span,
-                "the `void` operator is removed; only the `void` type remains",
-            )),
-            TokenKind::Keyword(Keyword::Delete) => Err(Diagnostic::error(
-                token.span,
-                "the `delete` operator is removed",
-            )),
-            TokenKind::Keyword(Keyword::Typeof) => Err(Diagnostic::error(
-                token.span,
-                "runtime `typeof` is removed; `typeof` is only valid in a type position",
-            )),
             TokenKind::Keyword(Keyword::Async) => {
                 if self.peek(1).kind == TokenKind::Punctuation(Punctuation::Arrow)
                     && !self.peek(1).line_break_before
@@ -4287,6 +4171,7 @@ impl Parser {
                     self.parse_single_parameter_arrow(token.span.start, false)
                 } else if self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
                     && !self.peek(1).line_break_before
+                    && self.peek(2).kind == TokenKind::Punctuation(Punctuation::Star)
                 {
                     self.parse_function_expression(true)
                 } else if !self.peek(1).line_break_before
@@ -4309,10 +4194,6 @@ impl Parser {
                     })
                 }
             }
-            TokenKind::Punctuation(Punctuation::Ellipsis) => Err(Diagnostic::error(
-                token.span,
-                "spread elements are not supported by the bootstrap parser",
-            )),
             TokenKind::Eof => Err(Diagnostic::error(
                 token.span,
                 "expected an expression, found end of file",
@@ -4330,13 +4211,7 @@ impl Parser {
             self.expect_keyword(Keyword::Async, "expected `async`")?;
         }
         self.expect_keyword(Keyword::Function, "expected `function`")?;
-        let is_generator = self.eat_punct(Punctuation::Star);
-        if !is_generator {
-            return Err(Diagnostic::error(
-                Span::new(start, self.previous().span.end),
-                "function expressions are removed; only generator function expressions remain",
-            ));
-        }
+        self.expect_punct(Punctuation::Star, "expected `*` after `function`")?;
         let name = if self.check(TokenKind::Identifier) {
             return Err(Diagnostic::error(
                 self.current().span,
@@ -4364,7 +4239,7 @@ impl Parser {
                 return_type,
                 body,
                 is_async,
-                is_generator,
+                is_generator: true,
             })),
         })
     }
@@ -4499,13 +4374,6 @@ impl Parser {
 
     fn parse_pattern(&mut self) -> ParseResult<Pattern> {
         let start = self.current().span.start;
-
-        if self.check_punct(Punctuation::LeftBrace) {
-            return Err(Diagnostic::error(
-                self.current().span,
-                "object patterns are removed from the language",
-            ));
-        }
 
         if self.check_punct(Punctuation::Ellipsis) {
             return Err(Diagnostic::error(
@@ -4802,12 +4670,6 @@ impl Parser {
             .expect_keyword(Keyword::Quote, "expected `quote`")?
             .span
             .start;
-        if self.check_punct(Punctuation::Less) {
-            return Err(Diagnostic::error(
-                self.current().span,
-                "`quote<T>` is not supported; annotate the target variable instead",
-            ));
-        }
         let body_open = self.expect_punct(Punctuation::LeftBrace, "expected `{` after `quote`")?;
         let mut items = Vec::new();
         let mut segment_start = body_open.span.end;
@@ -4970,24 +4832,6 @@ impl Parser {
 
         let tokens = lexer::tokenize_with_offset(&normalized, span.start)
             .map_err(|mut diagnostics| diagnostics.remove(0))?;
-        let spread_spans = items.iter().filter_map(|item| match item {
-            QuoteItem::Interpolation(interpolation) if interpolation.is_spread => {
-                Some(interpolation.span)
-            }
-            _ => None,
-        });
-        let spread_tokens = tokens
-            .iter()
-            .enumerate()
-            .filter(|(_, token)| token.text.starts_with("__qs"));
-        for (spread_span, (index, _token)) in spread_spans.zip(spread_tokens) {
-            if !quote_spread_is_in_list_position(&tokens, index) {
-                return Err(Diagnostic::error(
-                    spread_span,
-                    "a spread quote interpolation is only allowed in a node list position",
-                ));
-            }
-        }
         let mut parser = Parser::new(
             tokens,
             self.source.clone(),
@@ -4996,24 +4840,41 @@ impl Parser {
             self.defer_quote_validation,
             self.kind,
         );
-        parser.quote_member_placeholders = items
-            .iter()
-            .filter_map(|item| match item {
-                QuoteItem::Interpolation(interpolation) if !interpolation.is_spread => {
-                    Some(interpolation.span)
-                }
-                QuoteItem::Interpolation(_) | QuoteItem::Syntax(_) => None,
-            })
-            .collect();
+        let interpolation_items = items.iter().filter_map(|item| match item {
+            QuoteItem::Interpolation(interpolation) => Some(interpolation),
+            QuoteItem::Syntax(_) => None,
+        });
+        for interpolation in interpolation_items.clone() {
+            let span = interpolation.span;
+            if interpolation.is_spread {
+                let is_list_position = parser
+                    .tokens
+                    .binary_search_by_key(&span.start, |token| token.span.start)
+                    .is_ok_and(|index| {
+                        parser.tokens[index].span == span
+                            && quote_spread_is_in_list_position(&parser.tokens, index)
+                    });
+                parser.quote_spread_positions.insert(span, is_list_position);
+            } else {
+                parser.quote_member_placeholders.insert(span);
+            }
+        }
         let category = category.unwrap_or(QuoteCategory::Generic);
-        let node = parser
-            .parse_quote_category(category, expected_type_name)
-            .map_err(|diagnostic| {
-                Diagnostic::error(
-                    span,
-                    format!("invalid quoted syntax: {}", diagnostic.message),
-                )
-            })?;
+        let node = parser.parse_quote_category(category, expected_type_name);
+        for interpolation in interpolation_items {
+            if parser.quote_spread_positions.get(&interpolation.span) == Some(&false) {
+                return Err(Diagnostic::error(
+                    interpolation.span,
+                    "a spread quote interpolation is only allowed in a node list position",
+                ));
+            }
+        }
+        let node = node.map_err(|diagnostic| {
+            Diagnostic::error(
+                span,
+                format!("invalid quoted syntax: {}", diagnostic.message),
+            )
+        })?;
         if !parser.at_eof() {
             return Err(Diagnostic::error(
                 span,
@@ -5186,7 +5047,7 @@ impl Parser {
                 })))
             }
             QuoteCategory::InterfaceMember => {
-                let member = self.parse_interface_member()?;
+                let member = self.parse_interface_member(false)?;
                 let is_placeholder = self.quote_member_placeholders.contains(&member.span);
                 if !is_placeholder {
                     self.expect_quoted_node_name(
@@ -5288,7 +5149,7 @@ impl Parser {
                     }
                 }
                 self.index = saved_index;
-                if let Ok(member) = self.parse_interface_member() {
+                if let Ok(member) = self.parse_interface_member(false) {
                     if self.at_eof() {
                         let span = member.span;
                         return Ok(QuoteNode::Statement(Box::new(Statement {
@@ -6014,19 +5875,22 @@ impl Parser {
             });
         }
 
+        let token = self.current();
+        let is_type_name = match token.kind {
+            TokenKind::Identifier => {
+                !is_forbidden_binding_name(&token.text)
+                    && !matches!(token.text.as_str(), "any" | "keyof")
+            }
+            TokenKind::Keyword(keyword) => {
+                matches!(keyword, Keyword::This | Keyword::Void)
+                    || !is_forbidden_binding_keyword(keyword)
+            }
+            _ => false,
+        };
+        if !is_type_name {
+            return Err(self.error_current(format!("expected a type, found `{}`", token.text)));
+        }
         let first = self.expect_word_identifier()?;
-        if first.name == "any" {
-            return Err(Diagnostic::error(
-                first.span,
-                "`any` is removed; use `unknown` or a concrete type",
-            ));
-        }
-        if first.name == "keyof" {
-            return Err(Diagnostic::error(
-                first.span,
-                "the `keyof` type operator is removed",
-            ));
-        }
         if self.eat_punct(Punctuation::Dot) {
             let mut segments = vec![first];
             segments.push(self.expect_word_identifier()?);
@@ -6929,7 +6793,10 @@ impl Parser {
             return Ok(());
         }
 
-        Err(self.error_current("expected `;` or a line break"))
+        Err(self.error_current(format!(
+            "expected `;` or a line break, found `{}`",
+            self.current().text
+        )))
     }
 
     fn is_type_only_specifier(&mut self) -> bool {
@@ -7949,10 +7816,6 @@ fn is_contextual_identifier_keyword(keyword: Keyword) -> bool {
             | Keyword::Unknown
             | Keyword::Never
             | Keyword::Infer
-            | Keyword::Throw
-            | Keyword::Switch
-            | Keyword::With
-            | Keyword::Var
     )
 }
 

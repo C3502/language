@@ -10,9 +10,13 @@ pub struct StdFilePath {
     pub source: String,
 }
 
+pub(crate) fn is_prelude_class(module: &str, name: &str) -> bool {
+    module == "std" && tsp::stdlib::PRELUDE_VALUES.contains(&name)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
-enum DeclarationKind {
+pub(crate) enum DeclarationKind {
     Export,
     Enum,
     Interface,
@@ -82,6 +86,13 @@ impl StdFile {
             .iter()
             .find(|declaration| declaration.name == name)
             .map(|declaration| declaration.name_span)
+    }
+
+    pub(crate) fn declaration_kind(&self, name: &str) -> Option<DeclarationKind> {
+        self.declarations
+            .iter()
+            .find(|declaration| declaration.name == name)
+            .map(|declaration| declaration.kind)
     }
 
     pub fn enum_member_span(&self, enum_name: &str, member_name: &str) -> Option<tsp::Span> {

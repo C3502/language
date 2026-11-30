@@ -67,6 +67,12 @@ pub struct ProjectCheckDiagnostic {
     pub diagnostic: Diagnostic,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectAnalysis {
+    pub diagnostics: Vec<ProjectCheckDiagnostic>,
+    pub runtime_descriptor_requirements: Vec<resolve::RuntimeDescriptorRequirement>,
+}
+
 impl CheckResult {
     pub fn is_empty(&self) -> bool {
         self.diagnostics.is_empty()
@@ -83,6 +89,13 @@ pub fn check_project_sources_with_target(
     sources: &[ProjectSource],
     target: CompilationTarget,
 ) -> Vec<ProjectCheckDiagnostic> {
+    analyze_project_sources_with_target(sources, target).diagnostics
+}
+
+pub fn analyze_project_sources_with_target(
+    sources: &[ProjectSource],
+    target: CompilationTarget,
+) -> ProjectAnalysis {
     let crate::macro_imports::ImportMacroPass {
         sources: rewritten_sources,
         source_files,
@@ -301,15 +314,18 @@ pub fn check_project_sources_with_target(
         &static_dependencies,
         &global_extensions,
     );
+    let mut descriptors = resolve::DescriptorAnalysis::default();
     for (path, filtered) in &prepared {
         let environment = linked.import_environment(path, &filtered.source_file);
-        let resolution = resolve::resolve_filtered_with_imports_and_globals(
-            filtered,
-            Some(environment),
-            &global_extensions,
-            Some(path),
-        );
-        diagnostics.extend(resolution.diagnostics.into_iter().map(|diagnostic| {
+        let (module_diagnostics, module_descriptors) =
+            resolve::resolve_filtered_with_imports_and_globals(
+                filtered,
+                Some(environment),
+                &global_extensions,
+                Some(path),
+            );
+        descriptors.extend(module_descriptors);
+        diagnostics.extend(module_diagnostics.into_iter().map(|diagnostic| {
             ProjectCheckDiagnostic {
                 path: path.clone(),
                 phase: CheckPhase::Resolve,
@@ -317,7 +333,20 @@ pub fn check_project_sources_with_target(
             }
         }));
     }
-    diagnostics
+    let (runtime_descriptor_requirements, descriptor_diagnostics) = descriptors.finish();
+    diagnostics.extend(
+        descriptor_diagnostics
+            .into_iter()
+            .map(|(path, diagnostic)| ProjectCheckDiagnostic {
+                path: path.expect("project descriptor uses have a module path"),
+                phase: CheckPhase::Resolve,
+                diagnostic,
+            }),
+    );
+    ProjectAnalysis {
+        diagnostics,
+        runtime_descriptor_requirements,
+    }
 }
 
 fn project_resolution_order(graph: &ProjectModuleGraph) -> HashMap<PathBuf, usize> {

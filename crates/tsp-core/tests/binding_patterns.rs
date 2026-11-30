@@ -146,9 +146,8 @@ for (const [key, value] of [["a", 1]]) {
 
 #[test]
 fn rejects_object_destructuring_and_invalid_rest_patterns() {
-    assert!(
-        parse_error_message("const { name } = value").contains("object destructuring is removed")
-    );
+    assert!(parse_error_message("const { name } = value")
+        .contains("expected a binding identifier, found `{`"));
     assert!(parse_error_message("const [...rest, last] = value")
         .contains("rest binding element must be last"));
     assert!(

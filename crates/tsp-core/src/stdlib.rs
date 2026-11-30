@@ -389,6 +389,7 @@ const OPERATOR_PROTOCOLS: &[&str] = &[
 ];
 
 const INTERFACE_NAMES: &[&str] = &[
+    "NumberFormatOptions",
     "StringCollationOptions",
     "StringRawTemplate",
     "StringReplacementCallback",
@@ -417,6 +418,11 @@ const INTERFACE_NAMES: &[&str] = &[
 
 pub fn is_interface_name(name: &str) -> bool {
     OPERATOR_PROTOCOLS.contains(&name) || INTERFACE_NAMES.contains(&name)
+}
+
+pub(crate) fn core_export_uses_declaration(name: &str) -> bool {
+    PRELUDE_VALUES.contains(&name)
+        || (is_interface_name(name) && type_contract_for_export("std", name).is_none())
 }
 
 const ORDERING_MEMBERS: &[StdEnumMember] = &[
@@ -1116,6 +1122,7 @@ pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
 
 const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_and_value("Number"),
+    StdExport::type_only("NumberFormatOptions"),
     StdExport::type_and_value("String"),
     StdExport::type_only("StringCollationOptions"),
     StdExport::type_only("StringRawTemplate"),

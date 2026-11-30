@@ -26,7 +26,6 @@ const RUST_SOURCE = fs.readFileSync(
 
 const CONTRACT_CONSTANTS: Readonly<Record<string, string>> = {
   Array: 'ARRAY_CONTRACT',
-  Object: 'OBJECT_CONTRACT',
   WeakRef: 'WEAK_REF_CONTRACT',
   SuppressedError: 'SUPPRESSED_ERROR_CONTRACT',
   AbortSignal: 'ABORT_SIGNAL_CONTRACT',
@@ -61,6 +60,20 @@ const CONTRACT_CONSTANTS: Readonly<Record<string, string>> = {
 }
 
 describe('standard library member contracts', () => {
+  it('completes implicit classes from the standard declarations in the analysis API', () => {
+    expect(completions(undefined, 'Str', 3)).toContainEqual({
+      label: 'String',
+      kind: 7,
+      detail: 'class String',
+    })
+
+    const source = 'const String = 1;\nStr'
+    const matches = completions(analyze(source), source, source.length)
+      .filter(completion => completion.label === 'String')
+    expect(matches).toHaveLength(1)
+    expect(matches[0]?.detail).not.toBe('class String')
+  })
+
   it('mirrors the Rust contracts that are not read from declarations', () => {
     const rustNames = rustContractConstantNames()
       .map(constant => rustContract(constant).name)
@@ -119,8 +132,6 @@ describe('standard library member contracts', () => {
     expect(
       stdContractMember(contract('Array'), 'length', false)?.member.readonly,
     ).toBe(true)
-    expect(stdContractMember(contract('Object'), 'is', true)?.member.signature)
-      .toBe('is(a: unknown, b: unknown): Boolean')
     expect(stdContractMember(contract('WeakRef'), 'constructor', false)?.member.parameters)
       .toEqual(['target: T'])
     expect(stdContractMember(contract('WeakRef'), 'deref', false)?.member.signature)
@@ -291,7 +302,6 @@ describe('standard library member contracts', () => {
   it('assigns required contracts to their standard modules', () => {
     const expected = [
       ['Array', 'std/collections'],
-      ['Object', 'std'],
       ['WeakRef', 'std'],
       ['SuppressedError', 'std'],
       ['AbortSignal', 'std/async'],
@@ -419,7 +429,6 @@ describe('standard library member contracts', () => {
       'const disposals = [resource.dispose];',
       'const hashes = [hashable.hashCode, hashable.equals];',
       'const clones = [cloneable.clone];',
-      'const equality = Object.is;',
       'const settled = Promise.allSettled;',
       'const failure = [error.error, error.suppressed];',
       '',
@@ -458,7 +467,6 @@ describe('standard library member contracts', () => {
       'equals',
     ]))
     expect(labelsAt('cloneable')).toContain('clone')
-    expect(labelsAt('Object')).toContain('is')
     expect(labelsAt('Promise')).toContain('allSettled')
 
     for (const [needle, owner, signature] of [
@@ -480,7 +488,6 @@ describe('standard library member contracts', () => {
       ['resource.dispose', 'Disposable', 'dispose(): R'],
       ['hashable.hashCode', 'Hashable', 'hashCode(): Number'],
       ['cloneable.clone', 'Cloneable', 'clone(): Output'],
-      ['Object.is', 'Object', 'is(a: unknown, b: unknown): Boolean'],
       [
         'Promise.allSettled',
         'Promise',

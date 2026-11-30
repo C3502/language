@@ -199,20 +199,217 @@ class Original {}
 }
 
 #[test]
-fn rejects_spread_quote_interpolation_in_a_single_node_position() {
-    let diagnostics = parse_syntax(
+fn expands_quote_interpolations_in_interface_declaration_bodies() {
+    let expanded = expand(
         r#"
-import type { ClassDeclaration } from "std/ast"
+import type {
+  InterfaceDeclaration,
+  InterfaceFieldDeclaration,
+  InterfaceMethodDeclaration,
+  TypeNode,
+} from "std/ast"
+import { createIdentifier } from "std/ast"
 
-const items = []
-const invalid: ClassDeclaration = quote {
-  ${...items}
+annotation FromQuote {}
+annotation FromMember {}
+
+macro Generate(_target: InterfaceDeclaration): InterfaceDeclaration {
+  const field: InterfaceFieldDeclaration = quote { @FromMember count: Number }
+  const method: InterfaceMethodDeclaration = quote { run(input: Number): String }
+  const members = [field, method]
+  const empty = []
+  const single: InterfaceFieldDeclaration = quote { label: String }
+  const fieldType: TypeNode = quote { Boolean }
+  const marker = createIdentifier("FromQuote")
+  return quote {
+    interface Example {
+      enabled: ${fieldType}
+      ${...empty}
+      @${marker} ${...members}
+      ${single}
+    }
+  }
 }
+
+@Generate
+interface Original {}
 "#,
     )
-    .expect_err("expected a single-node spread to be rejected");
+    .expect("expected interface member interpolations to expand");
 
-    assert!(diagnostics
+    let interface = expanded
+        .statements
         .iter()
-        .any(|diagnostic| diagnostic.message.contains("node list position")));
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Interface(interface) if interface.name.name == "Example" => {
+                Some(interface)
+            }
+            _ => None,
+        })
+        .expect("expected the generated interface");
+
+    let [literal, field, method, single] = interface.members.as_slice() else {
+        panic!("expected four ordered members");
+    };
+    assert!(matches!(
+        &literal.kind,
+        InterfaceMemberKind::Field(field)
+            if field.name.as_identifier().is_some_and(|name| name.name == "enabled")
+                && matches!(&field.type_node.kind, TypeNodeKind::Named { name, .. }
+                    if name.name == "Boolean")
+    ));
+    assert!(matches!(
+        &field.kind,
+        InterfaceMemberKind::Field(field)
+            if field.name.as_identifier().is_some_and(|name| name.name == "count")
+    ));
+    assert!(matches!(
+        &method.kind,
+        InterfaceMemberKind::Method(method)
+            if method.name.as_identifier().is_some_and(|name| name.name == "run")
+                && method.parameters.len() == 1
+    ));
+    assert!(matches!(
+        &single.kind,
+        InterfaceMemberKind::Field(field)
+            if field.name.as_identifier().is_some_and(|name| name.name == "label")
+    ));
+    assert_eq!(
+        field
+            .annotations
+            .iter()
+            .map(|annotation| annotation.name.segments[0].name.as_str())
+            .collect::<Vec<_>>(),
+        ["FromQuote", "FromMember"]
+    );
+    assert_eq!(method.annotations.len(), 1);
+    assert_eq!(method.annotations[0].name.segments[0].name, "FromQuote");
+}
+
+#[test]
+fn expands_return_members_in_quoted_type_computation_interfaces() {
+    let expanded = expand(
+        r#"
+import type { InterfaceDeclaration, InterfaceReturnDeclaration } from "std/ast"
+
+macro Generate(_target: InterfaceDeclaration): InterfaceDeclaration {
+  const fallback: InterfaceReturnDeclaration = quote { return Number }
+  const members = [fallback]
+  return quote {
+    interface Example<T> {
+      if (T instanceof String) { return String }
+      ${...members}
+    }
+  }
+}
+
+@Generate
+interface Original {}
+"#,
+    )
+    .expect("expected the spliced return to complete the type computation");
+
+    let interface = expanded
+        .statements
+        .iter()
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Interface(interface) if interface.name.name == "Example" => {
+                Some(interface)
+            }
+            _ => None,
+        })
+        .expect("expected the generated interface");
+    let [InterfaceMember {
+        kind: InterfaceMemberKind::Return(member),
+        ..
+    }] = interface.members.as_slice()
+    else {
+        panic!("expected one return member");
+    };
+    let block = interface
+        .type_computation
+        .as_ref()
+        .expect("expected a type computation");
+    let [TypeComputationStatement::If(_), TypeComputationStatement::Return(fallback)] =
+        block.statements.as_slice()
+    else {
+        panic!("expected the fallback after the conditional");
+    };
+    assert_eq!(fallback, member);
+    assert!(matches!(
+        &fallback.type_node.kind,
+        TypeNodeKind::Named { name, .. } if name.name == "Number"
+    ));
+}
+
+#[test]
+fn rejects_incompatible_interface_member_interpolations() {
+    for (interpolation, message) in [
+        ("${...method}", "requires an array of interface members"),
+        ("${...mixedMembers}", "cannot contain ClassFieldDeclaration"),
+        ("${classField}", "cannot contain ClassFieldDeclaration"),
+        ("${members}", "cannot contain Array"),
+    ] {
+        let source = format!(
+            r#"
+import type {{
+  ClassFieldDeclaration, InterfaceDeclaration, InterfaceMethodDeclaration,
+}} from "std/ast"
+
+macro Generate(_target: InterfaceDeclaration): InterfaceDeclaration {{
+  const classField: ClassFieldDeclaration = quote {{ value: Number }}
+  const method: InterfaceMethodDeclaration = quote {{ run(): void }}
+  const members = [method]
+  const mixedMembers = [method, classField]
+  return quote {{
+    interface Example {{
+      {interpolation}
+    }}
+  }}
+}}
+
+@Generate
+interface Original {{}}
+"#,
+        );
+        let diagnostics =
+            expand(&source).expect_err("expected the member category mismatch to be rejected");
+        assert!(
+            diagnostics.iter().any(|diagnostic| {
+                diagnostic.code.as_deref() == Some("macro-quote-interpolation")
+                    && diagnostic.message.contains(message)
+                    && source.get(diagnostic.span.start..diagnostic.span.end) == Some(interpolation)
+            }),
+            "{interpolation}: {diagnostics:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_spread_quote_interpolation_in_a_single_node_position() {
+    for (category, body) in [
+        ("ClassDeclaration", "${...items}"),
+        ("InterfaceMember", "${...items}"),
+        (
+            "InterfaceDeclaration",
+            "interface Example { value: ${...items} }",
+        ),
+    ] {
+        let source = format!(
+            r#"
+import type {{ {category} }} from "std/ast"
+
+const items = []
+const invalid: {category} = quote {{ {body} }}
+"#,
+        );
+        let diagnostics =
+            parse_syntax(&source).expect_err("expected a single-node spread to be rejected");
+        assert!(
+            diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.message.contains("node list position")),
+            "{category}: {diagnostics:?}"
+        );
+    }
 }

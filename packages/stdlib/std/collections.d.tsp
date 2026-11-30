@@ -1546,8 +1546,11 @@ interface IteratorFactory {
 export interface Generator<T, R = void, Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>> extends Iterator<T, R, Output>, Iterable<T, R, Output>, Disposable<void> {
   /**
    * Starts or resumes execution until the generator yields or finishes.
-   * @returns The next `Yield` or the final `Done`, in the generator's output mode.
+   * Completion and disposal permanently end execution.
+   * @returns During active iteration, the next `Yield` or the final `Done` in
+   * the generator's output mode.
    * @trap If a synchronous generator is resumed while it is already running.
+   * @remarks v0.1.59 leaves the exact result of a call after completion or disposal open.
    */
   next(): Output
 

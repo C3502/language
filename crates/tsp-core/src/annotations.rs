@@ -243,6 +243,85 @@ pub(crate) enum AnnotationSymbol {
     Unknown,
 }
 
+#[derive(Debug, Clone)]
+enum ConstantImport {
+    Prelude(&'static str),
+    StdNamespace,
+    ProjectNamespace(HashMap<String, Self>),
+    Other,
+}
+
+impl ConstantImport {
+    fn from_linked_export(export: &LinkedExport) -> Option<Self> {
+        if let LinkedValue::Class { canonical, .. } = export.value.as_ref()? {
+            if let Some(name) = crate::project::std_prelude_class_name(canonical) {
+                return Some(Self::Prelude(name));
+            }
+        }
+        Some(Self::from_linked_namespace(
+            &export.namespace.as_ref()?.members,
+        ))
+    }
+
+    fn from_linked_namespace(exports: &std::collections::BTreeMap<String, LinkedExport>) -> Self {
+        Self::ProjectNamespace(
+            exports
+                .iter()
+                .filter_map(|(name, export)| {
+                    Some((name.clone(), Self::from_linked_export(export)?))
+                })
+                .collect(),
+        )
+    }
+
+    fn resolve(&self, members: &[&str]) -> Option<&'static str> {
+        match (self, members) {
+            (Self::Prelude(name), []) => std_prelude_value(name),
+            (Self::StdNamespace, [name]) => std_prelude_value(name),
+            (Self::ProjectNamespace(exports), [first, rest @ ..]) => {
+                exports.get(*first)?.resolve(rest)
+            }
+            _ => None,
+        }
+    }
+}
+
+fn std_prelude_value(name: &str) -> Option<&'static str> {
+    if !stdlib::PRELUDE_VALUES.contains(&name) {
+        return None;
+    }
+    let module = crate::project::standard_declaration_module("std")?;
+    let LinkedValue::Class { canonical, .. } = module.exports.get(name)?.value.as_ref()? else {
+        return None;
+    };
+    crate::project::std_prelude_class_name(canonical)
+}
+
+fn callee_path<'a>(callee: &'a Expression, members: &mut Vec<&'a str>) -> Option<&'a str> {
+    let (object, member) = match &strip_parenthesized(callee).kind {
+        ExpressionKind::Identifier(identifier) => return Some(&identifier.name),
+        ExpressionKind::Member {
+            object,
+            property,
+            optional: false,
+        } => (object, property.name.as_str()),
+        ExpressionKind::Index {
+            object,
+            index,
+            optional: false,
+        } => {
+            let ExpressionKind::StringLiteral(property) = &index.kind else {
+                return None;
+            };
+            (object, property.value.as_str())
+        }
+        _ => return None,
+    };
+    let root = callee_path(object, members)?;
+    members.push(member);
+    Some(root)
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct AnnotationSemantics {
     rules: HashMap<String, UserAnnotationRule>,
@@ -254,6 +333,7 @@ pub(crate) struct AnnotationSemantics {
     ast_value_namespaces: HashSet<String>,
     namespaces: HashMap<String, AnnotationNamespace>,
     unresolved_relative_imports: HashSet<String>,
+    constant_imports: HashMap<String, ConstantImport>,
 }
 
 impl AnnotationSemantics {
@@ -269,6 +349,7 @@ impl AnnotationSemantics {
         imports: Option<&LinkedImportEnvironment>,
     ) -> Self {
         let mut semantics = Self::default();
+        semantics.collect_constant_imports(&source_file.statements, imports);
         semantics.collect_import_bindings(&source_file.statements, imports);
         semantics.collect_local_declarations(
             &source_file.statements,
@@ -282,6 +363,92 @@ impl AnnotationSemantics {
             imports,
         );
         semantics
+    }
+
+    pub(crate) fn prelude_callee(
+        &self,
+        callee: &Expression,
+        is_shadowed: impl FnOnce(&str) -> bool,
+    ) -> Option<&'static str> {
+        let mut members = Vec::new();
+        let name = callee_path(callee, &mut members)?;
+        if is_shadowed(name) {
+            return None;
+        }
+        match self.constant_imports.get(name) {
+            Some(binding) => binding.resolve(&members),
+            None if members.is_empty() => std_prelude_value(name),
+            None => None,
+        }
+    }
+
+    fn collect_constant_imports(
+        &mut self,
+        statements: &[Statement],
+        imports: Option<&LinkedImportEnvironment>,
+    ) {
+        for statement in statements {
+            let StatementKind::Import(import) = &statement.kind else {
+                continue;
+            };
+            if import.is_type_only {
+                continue;
+            }
+            if let Some(namespace) = &import.namespace_import {
+                let binding = if import.source.value == "std" {
+                    ConstantImport::StdNamespace
+                } else {
+                    imports
+                        .and_then(|imports| imports.namespaces.get(&namespace.name))
+                        .filter(|binding| !binding.type_only)
+                        .map_or(ConstantImport::Other, |binding| {
+                            ConstantImport::from_linked_namespace(&binding.module.exports)
+                        })
+                };
+                self.constant_imports
+                    .insert(namespace.name.clone(), binding);
+            }
+            if let Some(default) = &import.default_import {
+                self.insert_constant_import(&default.name, None, imports);
+            }
+            for specifier in &import.named_imports {
+                if specifier.is_type_only {
+                    continue;
+                }
+                let Some(local) = specifier
+                    .local
+                    .as_ref()
+                    .or_else(|| specifier.imported.as_identifier())
+                else {
+                    continue;
+                };
+                let standard = (import.source.value == "std")
+                    .then(|| stdlib::export("std", &module_export_name(&specifier.imported)))
+                    .flatten()
+                    .filter(|export| export.has_value())
+                    .map(|export| export.name);
+                self.insert_constant_import(&local.name, standard, imports);
+            }
+        }
+    }
+
+    fn insert_constant_import(
+        &mut self,
+        local: &str,
+        standard_name: Option<&'static str>,
+        imports: Option<&LinkedImportEnvironment>,
+    ) {
+        let binding = standard_name
+            .map(ConstantImport::Prelude)
+            .or_else(|| {
+                let binding = imports?
+                    .named
+                    .get(local)
+                    .filter(|binding| !binding.type_only)?;
+                ConstantImport::from_linked_export(&binding.export)
+            })
+            .unwrap_or(ConstantImport::Other);
+        self.constant_imports.insert(local.to_owned(), binding);
     }
 
     pub(crate) fn builtin_macro_for_annotation(
@@ -1119,7 +1286,7 @@ impl TypeEnvironment {
     }
 }
 
-fn collect_binding_names(pattern: &BindingPattern, names: &mut HashSet<String>) {
+pub(crate) fn collect_binding_names(pattern: &BindingPattern, names: &mut HashSet<String>) {
     match pattern {
         BindingPattern::Identifier(identifier) => {
             names.insert(identifier.name.clone());
@@ -1146,6 +1313,7 @@ pub(crate) fn annotation_rule_from_declaration(
     imports: Option<&LinkedImportEnvironment>,
 ) -> UserAnnotationRule {
     let mut import_semantics = AnnotationSemantics::default();
+    import_semantics.collect_constant_imports(statements, imports);
     import_semantics.collect_import_bindings(statements, imports);
     let local_names = collect_local_annotation_names(statements);
     let mut targets = None;
@@ -1211,9 +1379,7 @@ pub(crate) fn annotation_rule_from_declaration(
             semantics: &import_semantics,
             environment: &environment,
             diagnostics: Vec::new(),
-            constant_scopes: vec![AnnotationValidator::constant_scope_for_statements(
-                statements,
-            )],
+            constant_scopes: vec![constant_scope_for_statements(statements)],
             evaluating_initializers: Vec::new(),
             compile_time: None,
         };
@@ -1283,6 +1449,20 @@ enum ConstantBinding<'a> {
 
 type ConstantScope<'a> = HashMap<String, ConstantBinding<'a>>;
 
+fn constant_scope_for_statements(statements: &[Statement]) -> ConstantScope<'_> {
+    let mut scope = ConstantScope::new();
+    for statement in statements {
+        collect_constant_bindings(statement, &mut scope);
+    }
+    scope
+}
+
+pub(crate) fn declared_value_bindings(statements: &[Statement]) -> HashSet<String> {
+    constant_scope_for_statements(statements)
+        .into_keys()
+        .collect()
+}
+
 fn collect_constant_bindings<'a>(statement: &'a Statement, scope: &mut ConstantScope<'a>) {
     let runtime_name = match &statement.kind {
         StatementKind::Export(export) => {
@@ -1316,6 +1496,8 @@ fn collect_constant_bindings<'a>(statement: &'a Statement, scope: &mut ConstantS
         StatementKind::Class(class) => Some(&class.name),
         StatementKind::Function(function) => Some(&function.name),
         StatementKind::Namespace(namespace) => namespace.name.segments.first(),
+        StatementKind::Annotation(annotation) => Some(&annotation.name),
+        StatementKind::Macro(macro_declaration) => Some(&macro_declaration.name),
         _ => None,
     };
     if let Some(name) = runtime_name {
@@ -1404,23 +1586,12 @@ impl<'a> AnnotationValidator<'a> {
         result
     }
 
-    fn constant_scope_for_statements(statements: &'a [Statement]) -> ConstantScope<'a> {
-        let mut scope = ConstantScope::new();
-        for statement in statements {
-            collect_constant_bindings(statement, &mut scope);
-        }
-        scope
-    }
-
     fn check_statements(&mut self, statements: &'a [Statement]) {
-        self.with_constant_scope(
-            Self::constant_scope_for_statements(statements),
-            |validator| {
-                for statement in statements {
-                    validator.check_statement(statement);
-                }
-            },
-        );
+        self.with_constant_scope(constant_scope_for_statements(statements), |validator| {
+            for statement in statements {
+                validator.check_statement(statement);
+            }
+        });
     }
 
     fn check_body(&mut self, parameters: &[Parameter], body: &'a BlockStatement) {
@@ -2786,25 +2957,7 @@ impl<'a> AnnotationValidator<'a> {
     fn check_import_annotations(&mut self, annotations: &'a [Annotation]) {
         for annotation in annotations {
             let name = annotation_name(annotation);
-            let symbol = self.semantics.resolve_annotation(&annotation.name);
-            if is_removed_builtin_annotation(name.as_str())
-                && matches!(&symbol, AnnotationSymbol::Unknown)
-            {
-                let message = if name == "MacroPhase" {
-                    "`@MacroPhase` is removed; macros use one unified scheduling model"
-                } else if name == "Throws" {
-                    "`@Throws` is removed; express recoverable errors with `Promise<T, E>`"
-                } else {
-                    "operator annotations are removed; import macros are the only supported import modifiers"
-                };
-                self.diagnostics.push(Diagnostic::error_with_code(
-                    annotation.span,
-                    "removed-annotation",
-                    message,
-                ));
-                continue;
-            }
-            match symbol {
+            match self.semantics.resolve_annotation(&annotation.name) {
                 AnnotationSymbol::Macro | AnnotationSymbol::External => {}
                 AnnotationSymbol::UserAnnotation(_) => {
                     self.error(
@@ -2835,10 +2988,9 @@ impl<'a> AnnotationValidator<'a> {
                         "`@Diagnostic` is only valid as a nested annotation value",
                     );
                 }
-                AnnotationSymbol::StdEnum(_) | AnnotationSymbol::Namespace(_) => {
-                    self.unknown_annotation(annotation, &name);
-                }
-                AnnotationSymbol::Unknown => {
+                AnnotationSymbol::StdEnum(_)
+                | AnnotationSymbol::Namespace(_)
+                | AnnotationSymbol::Unknown => {
                     self.unknown_annotation(annotation, &name);
                 }
             }
@@ -2857,28 +3009,7 @@ impl<'a> AnnotationValidator<'a> {
         let mut counts: HashMap<String, usize> = HashMap::new();
         for annotation in annotations {
             let name = annotation_name(annotation);
-            let symbol = self.semantics.resolve_annotation(&annotation.name);
-            if is_removed_builtin_annotation(name.as_str())
-                && matches!(&symbol, AnnotationSymbol::Unknown)
-            {
-                let message = match name.as_str() {
-                    "Throws" => "`@Throws` is removed; express recoverable errors with `Promise<T, E>` and automatic rejection propagation"
-                        .to_owned(),
-                    "MacroPhase" => {
-                        "`@MacroPhase` is removed; macros use one unified scheduling model".to_owned()
-                    }
-                    _ => format!(
-                        "`@{name}` is removed; use the standard operator interfaces without operator macros or custom precedence"
-                    ),
-                };
-                self.diagnostics.push(Diagnostic::error_with_code(
-                    annotation.span,
-                    "removed-annotation",
-                    message,
-                ));
-                continue;
-            }
-            match symbol {
+            match self.semantics.resolve_annotation(&annotation.name) {
                 AnnotationSymbol::UserAnnotation(rule) => {
                     if let Some(target) = target {
                         if rule
@@ -3241,11 +3372,7 @@ impl<'a> AnnotationValidator<'a> {
         }
 
         // An initializer can see its declaration scope and its ancestors.
-        let inner_scopes = if scope_index == 0 {
-            Vec::new()
-        } else {
-            self.constant_scopes.split_off(scope_index + 1)
-        };
+        let inner_scopes = self.constant_scopes.split_off(scope_index + 1);
         self.evaluating_initializers.push(initializer.span);
         let result = self.evaluate_constant(initializer);
         self.evaluating_initializers.pop();
@@ -3340,23 +3467,14 @@ impl<'a> AnnotationValidator<'a> {
                 arguments,
                 trailing_closure,
                 optional,
-            } => {
-                if let Some(compile_time) = &mut self.compile_time {
-                    if let Some(callee_name) = compile_time.compile_time_callee_name(callee) {
-                        return compile_time
-                            .call_named(&callee_name, arguments, type_arguments, expression.span)
-                            .map_err(crate::compile_time::into_constant_error);
-                    }
-                }
-                self.evaluate_conversion_call(
-                    callee,
-                    type_arguments,
-                    arguments,
-                    trailing_closure.as_deref(),
-                    *optional,
-                    expression.span,
-                )
-            }
+            } => self.evaluate_call(
+                callee,
+                type_arguments,
+                arguments,
+                trailing_closure.as_deref(),
+                *optional,
+                expression.span,
+            ),
             ExpressionKind::Member {
                 object, property, ..
             } => {
@@ -3502,7 +3620,7 @@ impl<'a> AnnotationValidator<'a> {
         block: &'a BlockStatement,
     ) -> Result<Option<ConstantValue>, ConstantEvaluationError> {
         self.with_constant_scope(
-            Self::constant_scope_for_statements(&block.statements),
+            constant_scope_for_statements(&block.statements),
             |evaluator| {
                 for (index, statement) in block.statements.iter().enumerate() {
                     let tail = index + 1 == block.statements.len();
@@ -3717,7 +3835,7 @@ impl<'a> AnnotationValidator<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn evaluate_conversion_call(
+    fn evaluate_call(
         &mut self,
         callee: &Expression,
         type_arguments: &[TypeNode],
@@ -3726,52 +3844,53 @@ impl<'a> AnnotationValidator<'a> {
         optional: bool,
         span: Span,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
-        let ExpressionKind::Identifier(identifier) = &callee.kind else {
-            return Err(ConstantEvaluationError::new(
-                span,
-                "annotation values cannot contain ordinary function calls or Promise values",
-            ));
+        let standard = self
+            .semantics
+            .prelude_callee(callee, |name| self.constant_binding(name).is_some());
+        let Some(conversion) = standard.and_then(ConstantConversion::from_std_name) else {
+            if standard.is_none() {
+                if let Some(compile_time) = &self.compile_time {
+                    if let Some(callee_name) =
+                        compile_time.compile_time_callee_name(callee, |name| {
+                            self.constant_binding(name)
+                                .is_some_and(|(index, _)| index != 0)
+                        })
+                    {
+                        let local_bindings = self
+                            .constant_scopes
+                            .iter()
+                            .skip(1)
+                            .flat_map(|scope| scope.keys().cloned())
+                            .collect();
+                        return compile_time
+                            .call_named(
+                                &callee_name,
+                                arguments,
+                                type_arguments,
+                                span,
+                                local_bindings,
+                            )
+                            .map_err(crate::compile_time::into_constant_error);
+                    }
+                }
+            }
+            let message = match &strip_parenthesized(callee).kind {
+                _ if standard == Some("Symbol") => {
+                    "annotation values cannot contain Symbol values"
+                }
+                ExpressionKind::Identifier(identifier) if identifier.name == "Promise" => {
+                    "annotation values cannot contain Promise values"
+                }
+                ExpressionKind::Identifier(identifier)
+                    if self.environment.imports.get(&identifier.name)
+                        .is_none_or(|imported| imported.module == "std") =>
+                {
+                    "annotation values may only call the deterministic Number, String, Boolean, or BigInt conversions"
+                }
+                _ => "annotation values cannot contain ordinary function calls or Promise values",
+            };
+            return Err(ConstantEvaluationError::new(span, message));
         };
-        if identifier.name == "Promise" {
-            return Err(ConstantEvaluationError::new(
-                span,
-                "annotation values cannot contain Promise values",
-            ));
-        }
-        if identifier.name == "Symbol" {
-            return Err(ConstantEvaluationError::new(
-                span,
-                "annotation values cannot contain Symbol values",
-            ));
-        }
-        if self
-            .environment
-            .imports
-            .get(&identifier.name)
-            .is_some_and(|imported| imported.module != "std")
-        {
-            return Err(ConstantEvaluationError::new(
-                span,
-                "annotation values cannot contain ordinary function calls or Promise values",
-            ));
-        }
-        if !matches!(
-            identifier.name.as_str(),
-            "Number" | "String" | "Boolean" | "BigInt"
-        ) || self.constant_binding(&identifier.name).is_some()
-            || self
-                .environment
-                .imports
-                .get(&identifier.name)
-                .is_some_and(|imported| {
-                    imported.module != "std" || imported.canonical != identifier.name
-                })
-        {
-            return Err(ConstantEvaluationError::new(
-                span,
-                "annotation values may only call the deterministic Number, String, Boolean, or BigInt conversions",
-            ));
-        }
         if optional
             || trailing_closure.is_some()
             || !type_arguments.is_empty()
@@ -3789,7 +3908,7 @@ impl<'a> AnnotationValidator<'a> {
             ));
         };
         let value = self.evaluate_constant(argument)?;
-        apply_constant_conversion(&identifier.name, value, span)
+        apply_constant_conversion(conversion, value, span)
     }
 
     fn evaluate_constant_member(
@@ -4642,13 +4761,32 @@ fn apply_bitwise_binary(
     }
 }
 
+pub(crate) enum ConstantConversion {
+    Number,
+    String,
+    Boolean,
+    BigInt,
+}
+
+impl ConstantConversion {
+    pub(crate) fn from_std_name(name: &str) -> Option<Self> {
+        match name {
+            "Number" => Some(Self::Number),
+            "String" => Some(Self::String),
+            "Boolean" => Some(Self::Boolean),
+            "BigInt" => Some(Self::BigInt),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) fn apply_constant_conversion(
-    name: &str,
+    conversion: ConstantConversion,
     value: ConstantValue,
     span: Span,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
-    match name {
-        "Number" => match value {
+    match conversion {
+        ConstantConversion::Number => match value {
             ConstantValue::Number(value) => {
                 if value.is_finite() {
                     Ok(ConstantValue::Number(value))
@@ -4688,7 +4826,7 @@ pub(crate) fn apply_constant_conversion(
                 ),
             )),
         },
-        "String" => constant_to_string(&value)
+        ConstantConversion::String => constant_to_string(&value)
             .map(ConstantValue::String)
             .ok_or_else(|| {
                 ConstantEvaluationError::new(
@@ -4699,8 +4837,8 @@ pub(crate) fn apply_constant_conversion(
                     ),
                 )
             }),
-        "Boolean" => Ok(ConstantValue::Boolean(constant_is_truthy(&value))),
-        "BigInt" => match value {
+        ConstantConversion::Boolean => Ok(ConstantValue::Boolean(constant_is_truthy(&value))),
+        ConstantConversion::BigInt => match value {
             ConstantValue::BigInt(value) => Ok(ConstantValue::BigInt(value)),
             ConstantValue::Boolean(value) => {
                 Ok(ConstantValue::BigInt(i128::from(u8::from(value))))
@@ -4736,10 +4874,6 @@ pub(crate) fn apply_constant_conversion(
                 ),
             )),
         },
-        _ => Err(ConstantEvaluationError::new(
-            span,
-            "unsupported annotation constant conversion",
-        )),
     }
 }
 
@@ -5158,18 +5292,4 @@ fn statement_child_statements(statement: &Statement) -> Vec<&Statement> {
         | StatementKind::Empty => {}
     }
     children
-}
-
-fn is_removed_builtin_annotation(name: &str) -> bool {
-    matches!(
-        name,
-        "Throws"
-            | "MacroPhase"
-            | "Fixity"
-            | "Operator"
-            | "OperatorPosition"
-            | "OperatorFixity"
-            | "OperatorReceiver"
-            | "OperatorEvaluation"
-    )
 }

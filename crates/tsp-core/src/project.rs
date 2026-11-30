@@ -948,6 +948,7 @@ fn linked_std_namespace_origin(specifier: &str) -> String {
 fn linked_std_exports() -> LinkedExports {
     use crate::stdlib::{StdEnumMemberValue, StdExportKind};
 
+    let core = standard_declaration_module("std");
     let mut exports = BTreeMap::new();
     for export in crate::stdlib::module_exports("std").into_iter().flatten() {
         let canonical = export.identity.to_owned();
@@ -1013,6 +1014,15 @@ fn linked_std_exports() -> LinkedExports {
                     namespace: None,
                     origin: Some(canonical),
                 }
+            }
+            _ if crate::stdlib::core_export_uses_declaration(export.name) => {
+                let Some(declaration) = core
+                    .as_ref()
+                    .and_then(|module| module.exports.get(export.name))
+                else {
+                    continue;
+                };
+                declaration.clone()
             }
             _ => continue,
         };
@@ -1252,6 +1262,21 @@ fn build_linked_locals(
 }
 
 pub(crate) const CORE_STD_DECLARATION_PATH: &str = "<std:std>";
+
+pub(crate) fn core_std_origin(name: &str) -> String {
+    format!("{CORE_STD_DECLARATION_PATH}::{name}")
+}
+
+pub(crate) fn std_prelude_class_name(canonical: &str) -> Option<&'static str> {
+    let (module, name) = canonical.split_once("::")?;
+    if module != CORE_STD_DECLARATION_PATH {
+        return None;
+    }
+    crate::stdlib::PRELUDE_VALUES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == name)
+}
 
 pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedModule>> {
     thread_local! {

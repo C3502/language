@@ -29,7 +29,7 @@
 //^^^^^^^ storage.modifier.tsp
 //        ^^^^^^ keyword.other.tsp
 //                                                        ^^^^^^ keyword.control.tsp
-//                                              ^^^^^^^ support.type.primitive.tsp
+//                                              ^^^^^^^ entity.name.type.tsp
 //                                                               ^^^^ variable.language.tsp
   class User implements Entity<User> {
 //^^^^^ storage.type.tsp
@@ -69,25 +69,29 @@
 //                    ^ entity.name.type.tsp
   }
 
-  // Removed keywords are ordinary identifiers, not highlighted keywords
+  // Removed statement words are reserved identifiers, never highlighted keywords
   const checked = value satisfies Type
 //                      ^^^^^^^^^ variable.other.readwrite.tsp -keyword.control.tsp -storage.type.tsp -keyword.other.tsp -keyword.operator.tsp -invalid.deprecated.tsp
-  throw switch with var keyof any
-//^^^^^ variable.other.readwrite.tsp -keyword.control.tsp -storage.type.variable.tsp -invalid.deprecated.tsp
-//      ^^^^^^ variable.other.readwrite.tsp -keyword.control.tsp -storage.type.variable.tsp -invalid.deprecated.tsp
-//             ^^^^ variable.other.readwrite.tsp -keyword.control.tsp -storage.type.variable.tsp -invalid.deprecated.tsp
-//                  ^^^ variable.other.readwrite.tsp -keyword.control.tsp -storage.type.variable.tsp -invalid.deprecated.tsp
-//                      ^^^^^ variable.other.readwrite.tsp -keyword.control.tsp -keyword.other.tsp -invalid.deprecated.tsp
-//                            ^^^ variable.other.readwrite.tsp -keyword.control.tsp -storage.type.tsp -invalid.deprecated.tsp
+  registry.throw
+//         ^^^^^ variable.other.property.tsp -keyword.control.tsp -storage.type.variable.tsp -invalid.deprecated.tsp
+  registry.switch
+//         ^^^^^^ variable.other.property.tsp -keyword.control.tsp -storage.type.variable.tsp -invalid.deprecated.tsp
+  registry.with
+//         ^^^^ variable.other.property.tsp -keyword.control.tsp -storage.type.variable.tsp -invalid.deprecated.tsp
+  registry.var
+//         ^^^ variable.other.property.tsp -keyword.control.tsp -storage.type.variable.tsp -invalid.deprecated.tsp
+  keyof any
+//^^^^^ variable.other.readwrite.tsp -keyword.control.tsp -keyword.other.tsp -invalid.deprecated.tsp
+//      ^^^ variable.other.readwrite.tsp -keyword.control.tsp -storage.type.tsp -invalid.deprecated.tsp
 
   // Language and standard-library types
   let primitives: [Number, String, Boolean, BigInt, Symbol, Object]
-//                 ^^^^^^ support.type.primitive.tsp
-//                         ^^^^^^ support.type.primitive.tsp
-//                                 ^^^^^^^ support.type.primitive.tsp
-//                                          ^^^^^^ support.type.primitive.tsp
-//                                                  ^^^^^^ support.type.primitive.tsp
-//                                                          ^^^^^^ support.type.primitive.tsp
+//                 ^^^^^^ entity.name.type.tsp
+//                         ^^^^^^ entity.name.type.tsp
+//                                 ^^^^^^^ entity.name.type.tsp
+//                                          ^^^^^^ entity.name.type.tsp
+//                                                  ^^^^^^ entity.name.type.tsp
+//                                                          ^^^^^^ entity.name.type.tsp
   let absent: null = null
 //            ^^^^ support.type.primitive.tsp
 //                   ^^^^ constant.language.tsp
@@ -126,7 +130,7 @@
   @Build(Number)
 //^ punctuation.decorator.tsp
 // ^^^^^ entity.name.function.decorator.tsp
-//       ^^^^^^ support.type.primitive.tsp
+//       ^^^^^^ entity.name.type.tsp
   Column {
 //^^^^^^ entity.name.function.tsp
 //^^^^^^ -entity.name.type.tsp
@@ -161,7 +165,7 @@
 //                                                                   ^^^^^ support.type.primitive.tsp
   const box = Box<Number> { value = 1 }
 //            ^^^ entity.name.function.tsp
-//                ^^^^^^ support.type.primitive.tsp
+//                ^^^^^^ entity.name.type.tsp
   const optional = callable?.(argument) { run() }
 //                 ^^^^^^^^ variable.other.readwrite.tsp
 //                         ^^ punctuation.accessor.optional.tsp
@@ -174,7 +178,7 @@
   const casted = input as Entity<Number>
 //                     ^^ keyword.control.import.tsp
 //                        ^^^^^^ entity.name.type.tsp
-//                               ^^^^^^ support.type.primitive.tsp
+//                               ^^^^^^ entity.name.type.tsp
   const instance = input instanceof Entity<Number>
 //                       ^^^^^^^^^^ keyword.operator.expression.tsp
   const nested: TypeNode = quote {

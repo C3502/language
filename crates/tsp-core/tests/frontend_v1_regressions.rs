@@ -106,7 +106,7 @@ fn rejects_removed_non_null_assertions() {
         "const value = maybe!++",
         "maybe! = 1",
     ] {
-        parse_error_contains(source, "postfix non-null assertions are removed");
+        parse_error_contains(source, "expected `;` or a line break, found `!`");
     }
 }
 

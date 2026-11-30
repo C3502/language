@@ -68,18 +68,56 @@ async function run(): Promise<Number, Error> {
 }
 
 #[test]
-fn reports_stable_codes_for_removed_syntax() {
-    assert_code("throw Error(\"boom\")", "removed-syntax");
-    assert_code("const value = maybe!", "removed-syntax");
-    assert_code("const found = \"value\" in object", "removed-syntax");
-    assert_code("const value = input as const", "removed-syntax");
-    assert_code(
+fn reports_ordinary_parse_errors_for_removed_syntax() {
+    for source in [
+        "var value = 1",
+        "switch (value) {}",
+        "with (value) {}",
+        "throw Error(\"boom\")",
+        "const value = maybe!",
+        "const found = \"value\" in object",
+        "const value = input as const",
+        "const value = { name: \"Zero\" }",
+        "const { name } = value",
+        "const value = match (input) { { name } => name }",
+        "const value = function () {}",
+        "const value = async function () {}",
+        "const value: any = input",
+        "const value: keyof Type = input",
+    ] {
+        assert_eq!(check_codes(source), [(CheckPhase::Parse, None)], "{source}");
+    }
+}
+
+#[test]
+fn resolves_names_without_legacy_type_aliases_or_annotations() {
+    for (name, initializer) in [("number", "1"), ("string", "\"text\""), ("boolean", "true")] {
+        let source = format!("const value: {name} = {initializer}");
+        let diagnostic = check(&source).diagnostics.remove(0);
+        assert_eq!(diagnostic.phase, CheckPhase::Resolve);
+        assert_eq!(diagnostic.code(), "unknown-type");
+        assert_eq!(
+            diagnostic.diagnostic.message,
+            format!("cannot find type name `{name}`")
+        );
+    }
+
+    for source in [
         "@Throws(Error) function run(): void {}",
-        "removed-annotation",
-    );
-    assert_code(
         "@Operator(\"+\") interface Additive {}",
-        "removed-annotation",
+        "@MacroPhase import { value } from \"./value\"",
+    ] {
+        assert_code(source, "unknown-annotation");
+    }
+
+    resolve_ok(
+        r#"
+type number = Number
+const value: number = 1
+annotation Throws {}
+@Throws
+function run(): void {}
+"#,
     );
 }
 

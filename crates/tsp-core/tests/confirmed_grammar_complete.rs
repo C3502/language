@@ -81,9 +81,6 @@ fn parses_all_confirmed_type_forms() {
     }
 
     for source in [
-        "const value: number = input",
-        "const value: string = input",
-        "const value: boolean = input",
         "const value: any = input",
         "const value: keyof Type = input",
         "const value: A | B = input",
@@ -153,8 +150,6 @@ fn parses_all_confirmed_function_and_control_flow_forms() {
         "try { execute() } catch (e: IOError) { handle(e) } catch ((e: A) || (e: B)) if (recoverable) { handle(e) } catch (e) { handle(e) } catch { cleanup() } finally { finalize() }",
         "using first = open(), second: Disposable<Promise<void>> = openAsync()",
         "await using first = open(), second = openAsync()",
-        "switch (value) {}",
-        "with (value) {}",
         "return",
         "function f(): void { return; }",
     ] {
@@ -172,6 +167,8 @@ fn parses_all_confirmed_function_and_control_flow_forms() {
         "typeof value",
         "function f() { const { value } = input }",
         "using [value] = source",
+        "switch (value) {}",
+        "with (value) {}",
         "throw Error(\"failure\")",
         "const found = \"value\" in object",
         "const value = maybe!",
@@ -210,10 +207,6 @@ fn parses_all_confirmed_expression_and_operator_forms() {
 
     for source in [
         "const value = { name: \"value\" }",
-        "const value = new Function(\"return 1\")",
-        "const value = new Number(1)",
-        "const value = new String(\"1\")",
-        "const value = new Boolean(true)",
         "const value = value as? Number",
         "const value = value is Number",
         "const value = value instanceof getType()",

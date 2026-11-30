@@ -411,18 +411,43 @@ fn spans_cover_the_original_source_text() {
 }
 
 #[test]
-fn rejects_removed_var_declarations_but_allows_removed_keywords_as_identifiers() {
-    let var_error = parse_error_message("var count = 0");
-    assert!(var_error.contains("`var` is removed"));
-
-    parse_ok("switch (value) {}");
-    parse_ok("with (value) {}");
+fn rejects_removed_statements_at_the_first_token() {
+    for (source, token) in [
+        ("var count = 0", "var"),
+        ("switch (value) {}", "switch"),
+        ("with (value) {}", "with"),
+        ("throw(Error(\"boom\"))", "throw"),
+    ] {
+        let diagnostics = tsp::parse_syntax(source).expect_err("expected a syntax error");
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one syntax error, got {diagnostics:?}");
+        };
+        assert_eq!(
+            diagnostic.message,
+            format!("expected an expression, found `{token}`")
+        );
+        assert_eq!(&source[diagnostic.span.start..diagnostic.span.end], token);
+    }
 }
 
 #[test]
-fn rejects_object_literals() {
-    let message = parse_error_message(r#"const user = { name: "Zero" }"#);
-    assert!(message.contains("object literals are removed"));
+fn rejects_object_literals_at_the_opening_brace() {
+    for source in [
+        "const user = {}",
+        "const user = { name }",
+        r#"const user = { name: "Zero" }"#,
+        "const user = { [name]: value }",
+        "const user = { ...other }",
+        "const user = { name() {} }",
+        "const createUser = () => ({ name })",
+    ] {
+        let diagnostics = tsp::parse_syntax(source).expect_err("expected a syntax error");
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one syntax error, got {diagnostics:?}");
+        };
+        assert_eq!(diagnostic.message, "expected an expression, found `{`");
+        assert_eq!(&source[diagnostic.span.start..diagnostic.span.end], "{");
+    }
 }
 
 #[test]
@@ -446,7 +471,7 @@ const type: TypeNode = quote {
     ));
 
     let message = parse_error_message("const type: TypeNode = quote<TypeNode> { Array<String> }");
-    assert!(message.contains("quote<T>"));
+    assert!(message.contains("expected `{` after `quote`, found `<`"));
 }
 
 #[test]

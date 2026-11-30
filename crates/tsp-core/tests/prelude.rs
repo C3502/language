@@ -100,6 +100,133 @@ let pending: Promise<Number> = Promise.resolve(1)
 }
 
 #[test]
+fn implicit_classes_share_the_std_value_and_type_exports() {
+    let diagnostics = tsp::check_project_sources(&[
+        tsp::project::ProjectSource::new(
+            "barrel.tsp",
+            r#"
+export { String as Text, Number as Numeric } from "std"
+export * as Core from "std"
+"#,
+        ),
+        tsp::project::ProjectSource::new(
+            "main.tsp",
+            r#"
+import { Text, Numeric, Core } from "./barrel"
+import * as Std from "std"
+
+const convert: typeof String = Core.String
+const other: typeof Std.String = Text
+const label: Text = convert(42)
+const number: Core.Number = Numeric("2")
+const decoded: String = other.fromCharCode(65)
+const same: Boolean = Core.Object.is(number, Std.Number("2"))
+const invalid: Number = convert("wrong")
+"#,
+        ),
+    ]);
+    assert_eq!(
+        diagnostics
+            .iter()
+            .map(|entry| entry.diagnostic.code.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("initializer-type-mismatch")],
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn local_classes_can_shadow_the_implicit_std_bindings() {
+    let result = check(
+        r#"
+import { String as Text, Number as Numeric } from "std"
+class Number { static create(): String { return new String() } }
+class String {}
+
+const localNumber: Number = new Number()
+const localString: String = Number.create()
+const stdNumber: Numeric = Numeric("5")
+const stdString: Text = Text(17)
+const invalidLocal: Number = 42
+const invalidStd: Text = localString
+"#,
+    );
+    assert_eq!(
+        result
+            .diagnostics
+            .iter()
+            .map(|entry| entry.code())
+            .collect::<Vec<_>>(),
+        ["initializer-type-mismatch", "initializer-type-mismatch"],
+        "{:#?}",
+        result.diagnostics
+    );
+}
+
+#[test]
+fn linked_signatures_keep_prelude_types_from_the_declaration_module() {
+    let caller = r#"
+import { format } from "./exports"
+import { String as Text } from "std"
+
+class Number {}
+class String {}
+
+const valid: Text = format(42)
+const invalid = format(new Number())
+"#;
+    let diagnostics = tsp::check_project_sources(&[
+        tsp::project::ProjectSource::new(
+            "exports.tsp",
+            r#"
+export function format(value: Number): String {
+    return String(value)
+}
+"#,
+        ),
+        tsp::project::ProjectSource::new("caller.tsp", caller),
+    ]);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert!(
+        diagnostics[0].diagnostic.message.contains("argument"),
+        "{diagnostics:#?}"
+    );
+    assert_eq!(
+        diagnostics[0].diagnostic.span.start,
+        caller.find("format(new Number())").unwrap(),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn match_patterns_use_the_standard_class_identity_for_reexports() {
+    let diagnostics = tsp::check_project_sources(&[
+        tsp::project::ProjectSource::new("types.tsp", r#"export { Boolean as Flag } from "std""#),
+        tsp::project::ProjectSource::new(
+            "consumer.tsp",
+            r#"
+import * as Types from "./types"
+
+enum Decision { Value(flag: Boolean) }
+
+function read(input: Decision): Boolean {
+    return match (input) {
+        Decision.Value((flag: Types.Flag)) => flag,
+    }
+}
+
+function readTuple(input: [Boolean]): Boolean {
+    return match (input) {
+        [(flag: Types.Flag)] => flag,
+    }
+}
+"#,
+        ),
+    ]);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[test]
 fn primitive_classes_provide_real_instance_and_static_member_signatures() {
     resolve_ok(
         r#"
@@ -153,6 +280,14 @@ fn rejects_constructing_prelude_conversion_functions() {
         (
             "new Symbol(\"token\")",
             "does not have a construct signature",
+        ),
+        (
+            "import { Number as Numeric } from \"std\"\nnew Numeric(1)",
+            "`new Number` is not allowed",
+        ),
+        (
+            "import * as Std from \"std\"\nnew Std.String(\"value\")",
+            "value `Std.String` does not have a construct signature",
         ),
     ] {
         let diagnostics = check(source).diagnostics;

@@ -160,7 +160,7 @@ fn restricts_catch_patterns_and_match_object_patterns() {
 
     assert_parse_error_contains(
         "const value = match (input) { { name } => name, _ => 0 }",
-        "object patterns are removed",
+        "expected a pattern",
     );
 
     parse_ok(
@@ -331,7 +331,7 @@ function versioned(): void {}
 
     assert_parse_error_contains(
         "@Throws(ParseError) function parse(): void {}",
-        "@Throws` is removed",
+        "unknown annotation or macro `@Throws`",
     );
 }
 
@@ -409,7 +409,7 @@ function inspect(): void {
 
     assert_parse_error_contains(
         "const found = \"value\" in object",
-        "`in` operator is removed",
+        "expected `;` or a line break, found `in`",
     );
 }
 

@@ -131,7 +131,7 @@ fn parses_string_module_export_names_and_default_aliases() {
 }
 
 #[test]
-fn rejects_removed_throws_type_syntax_forms() {
+fn resolves_undeclared_throws_like_any_other_annotation() {
     for source in [
         "@Throws(E) function risky<E extends Error>(): void {}",
         "@Throws(E[]) function risky(): void {}",
@@ -142,16 +142,15 @@ fn rejects_removed_throws_type_syntax_forms() {
         "@Throws(Namespace.Error) function risky(): void {}",
         "@Throws(E, ...MoreErrors) function risky(): void {}",
     ] {
-        let messages = parse(source)
-            .expect_err("expected removed @Throws annotation to be rejected")
-            .into_iter()
-            .map(|diagnostic| diagnostic.message)
-            .collect::<Vec<_>>();
-        assert!(
-            messages
-                .iter()
-                .any(|message| message.contains("`@Throws` is removed")),
-            "expected a removed-annotation diagnostic for {source}, got {messages:?}"
+        let diagnostics = parse(source).expect_err("expected an unknown annotation");
+        assert_eq!(
+            diagnostics[0].message, "unknown annotation or macro `@Throws`",
+            "{source}"
+        );
+        assert_eq!(
+            diagnostics[0].code.as_deref(),
+            Some("unknown-annotation"),
+            "{source}"
         );
     }
 }
@@ -592,29 +591,42 @@ const box = new Box<Number>(1)
 }
 
 #[test]
-fn rejects_parenthesized_new_for_number_and_function() {
-    for (source, expected) in [
-        (
-            "const value = new (Number)(1)",
-            "`new Number` is not allowed",
-        ),
-        (
-            "const value = new ((Number))(1)",
-            "`new Number` is not allowed",
-        ),
-        (
-            r#"const value = new (Function)("return 1")"#,
-            "`new Function` dynamic function construction is removed",
-        ),
-        (
-            r#"const value = new ((Function))("return 1")"#,
-            "`new Function` dynamic function construction is removed",
-        ),
+fn resolves_parenthesized_constructor_names() {
+    for source in [
+        "const value = new (Number)(1)",
+        "const value = new ((Number))(1)",
     ] {
-        assert_parse_error_contains(source, expected);
+        assert!(tsp::check(source).diagnostics.iter().any(|diagnostic| {
+            diagnostic
+                .diagnostic
+                .message
+                .contains("`new Number` is not allowed")
+        }));
+    }
+    for source in [
+        r#"const value = new Function("return 1")"#,
+        r#"const value = new (Function)("return 1")"#,
+        r#"const value = new ((Function))("return 1")"#,
+    ] {
+        let check = tsp::check(source);
+        let [diagnostic] = check.diagnostics.as_slice() else {
+            panic!(
+                "expected one name resolution error, got {:?}",
+                check.diagnostics
+            );
+        };
+        assert_eq!(diagnostic.phase, tsp::CheckPhase::Resolve);
+        assert_eq!(diagnostic.diagnostic.message, "cannot find name `Function`");
     }
 
     parse_ok(r#"const value = Number("1")"#);
+    let check = tsp::check(
+        r#"
+class Function { constructor(source: String) {} }
+const value = new Function("text")
+"#,
+    );
+    assert!(check.is_empty(), "{:?}", check.diagnostics);
 }
 
 #[test]

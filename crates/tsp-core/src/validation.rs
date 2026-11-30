@@ -4634,23 +4634,6 @@ impl Validator {
                 arguments,
                 trailing_closure,
             } => {
-                if let Some(identifier) = callee_identifier(callee) {
-                    if identifier.name == "Function" {
-                        self.error(
-                            expression.span,
-                            "`new Function` dynamic function construction is removed",
-                        );
-                    }
-                    if matches!(identifier.name.as_str(), "Number" | "String" | "Boolean") {
-                        self.error(
-                            expression.span,
-                            format!(
-                                "`new {}` is not allowed; use the `{}` conversion function without `new`",
-                                identifier.name, identifier.name
-                            ),
-                        );
-                    }
-                }
                 self.expression(callee, context, in_trailing_closure);
                 for type_argument in type_arguments {
                     self.type_node(type_argument);
@@ -4852,26 +4835,7 @@ impl Validator {
         }
 
         match &type_node.kind {
-            TypeNodeKind::Named { name, arguments } => {
-                if matches!(name.name.as_str(), "number" | "string" | "boolean") {
-                    let replacement = match name.name.as_str() {
-                        "number" => "Number",
-                        "string" => "String",
-                        _ => "Boolean",
-                    };
-                    self.error(
-                        name.span,
-                        format!(
-                            "lowercase type `{}` is removed; use `{replacement}`",
-                            name.name
-                        ),
-                    );
-                }
-                for argument in arguments {
-                    self.type_node(argument);
-                }
-            }
-            TypeNodeKind::Qualified { arguments, .. } => {
+            TypeNodeKind::Named { arguments, .. } | TypeNodeKind::Qualified { arguments, .. } => {
                 for argument in arguments {
                     self.type_node(argument);
                 }
@@ -5245,14 +5209,6 @@ fn first_anonymous_callable_signature(type_node: &TypeNode) -> Option<Span> {
         TypeNodeKind::NamedTupleElement { type_node, .. } => {
             first_anonymous_callable_signature(type_node)
         }
-        _ => None,
-    }
-}
-
-fn callee_identifier(expression: &Expression) -> Option<&Identifier> {
-    match &expression.kind {
-        ExpressionKind::Identifier(identifier) => Some(identifier),
-        ExpressionKind::Parenthesized(inner) => callee_identifier(inner),
         _ => None,
     }
 }

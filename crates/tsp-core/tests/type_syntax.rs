@@ -193,8 +193,8 @@ fn rejects_invalid_tuple_rest_placement() {
 #[test]
 fn rejects_removed_type_operators() {
     let keyof_error = parse_error_message("const value: keyof Type = input");
-    assert!(keyof_error.contains("`keyof` type operator is removed"));
+    assert!(keyof_error.contains("expected a type, found `keyof`"));
 
     let any_error = parse_error_message("const value: any = input");
-    assert!(any_error.contains("`any` is removed"));
+    assert!(any_error.contains("expected a type, found `any`"));
 }

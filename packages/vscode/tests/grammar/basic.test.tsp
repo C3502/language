@@ -32,19 +32,19 @@
     public name: String = "Zero"
 //  ^^^^^^ storage.modifier.tsp
 //         ^^^^ variable.other.readwrite.tsp
-//               ^^^^^^ support.type.primitive.tsp
+//               ^^^^^^ entity.name.type.tsp
 //                        ^^^^^^ string.quoted.double.tsp
 
     constructor(id: Number) {}
 //  ^^^^^^^^^^^ entity.name.function.constructor.tsp
 //              ^^ variable.other.readwrite.tsp
-//                  ^^^^^^ support.type.primitive.tsp
+//                  ^^^^^^ entity.name.type.tsp
 
     greet(other: Number): String {
 //  ^^^^^ entity.name.function.tsp
 //        ^^^^^ variable.other.readwrite.tsp
-//               ^^^^^^ support.type.primitive.tsp
-//                        ^^^^^^ support.type.primitive.tsp
+//               ^^^^^^ entity.name.type.tsp
+//                        ^^^^^^ entity.name.type.tsp
 
       return `Hello ${this.name}`
 //    ^^^^^^ keyword.control.tsp
@@ -55,7 +55,7 @@
 
   const answer: Number = 42n
 //      ^^^^^^ variable.other.declaration.tsp
-//              ^^^^^^ support.type.primitive.tsp
+//              ^^^^^^ entity.name.type.tsp
 //                       ^^^ constant.numeric.tsp
 
   const total = (left + right) * 2
@@ -72,7 +72,7 @@
 
     Array<String>
 //  ^^^^^ support.type.primitive.tsp
-//        ^^^^^^ support.type.primitive.tsp
+//        ^^^^^^ entity.name.type.tsp
 
   const declaration: ClassDeclaration = quote {
 //      ^^^^^^^^^^^ variable.other.declaration.tsp

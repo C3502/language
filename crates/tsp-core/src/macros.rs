@@ -1,4 +1,4 @@
-use crate::annotations::BuiltinMacro;
+use crate::annotations::{declared_value_bindings, BuiltinMacro};
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
@@ -78,12 +78,14 @@ pub(crate) struct MacroReference {
     name: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ImportBinding {
     Builtin(BuiltinFunction),
+    PreludeClass(&'static str),
     Macro(MacroReference),
     Function(MacroReference),
-    Namespace(Option<usize>),
+    Namespace(usize),
+    StdNamespace(&'static str),
     Unknown,
 }
 
@@ -106,14 +108,10 @@ enum BuiltinFunction {
     CreateReturnStatement,
     CreateBlockStatement,
     UseMacroContext,
-    StringConstructor,
-    NumberConstructor,
-    BooleanConstructor,
-    BigIntConstructor,
 }
 
 impl BuiltinFunction {
-    fn from_name(name: &str) -> Option<Self> {
+    fn from_ast_name(name: &str) -> Option<Self> {
         Some(match name {
             "parseAst" => Self::ParseAst,
             "createAnnotation" => Self::CreateAnnotation,
@@ -132,22 +130,8 @@ impl BuiltinFunction {
             "createReturnStatement" => Self::CreateReturnStatement,
             "createBlockStatement" => Self::CreateBlockStatement,
             "useMacroContext" => Self::UseMacroContext,
-            "String" => Self::StringConstructor,
-            "Number" => Self::NumberConstructor,
-            "Boolean" => Self::BooleanConstructor,
-            "BigInt" => Self::BigIntConstructor,
             _ => return None,
         })
-    }
-
-    fn is_language_builtin(self) -> bool {
-        matches!(
-            self,
-            Self::StringConstructor
-                | Self::NumberConstructor
-                | Self::BooleanConstructor
-                | Self::BigIntConstructor
-        )
     }
 }
 
@@ -161,6 +145,7 @@ struct ModuleInfo {
     macro_names: HashMap<String, usize>,
     functions: Vec<FunctionDeclaration>,
     function_names: HashMap<String, usize>,
+    value_bindings: HashSet<String>,
     ast_types: HashMap<String, String>,
     ast_type_aliases: HashMap<String, TypeNode>,
     ast_type_namespaces: HashSet<String>,
@@ -229,6 +214,7 @@ pub(crate) enum MacroValue {
     Number(f64),
     String(String),
     BigInt(String),
+    PreludeClass(&'static str),
     Array(Vec<MacroValue>),
     Node(MacroNode),
     Context,
@@ -249,6 +235,7 @@ impl MacroValue {
             Self::Number(_) => "Number",
             Self::String(_) => "String",
             Self::BigInt(_) => "BigInt",
+            Self::PreludeClass(_) => "Class",
             Self::Array(_) => "Array",
             Self::Node(node) => node.kind_name(),
             Self::Context => "MacroContext",
@@ -837,6 +824,7 @@ impl ModuleInfo {
             .collect();
         let (ast_types, ast_type_aliases, ast_type_namespaces) =
             collect_ast_type_bindings(&module.source_file.statements);
+        let value_bindings = declared_value_bindings(&module.source_file.statements);
         Self {
             specifier: module.specifier,
             path: module.path,
@@ -846,6 +834,7 @@ impl ModuleInfo {
             macro_names,
             functions,
             function_names,
+            value_bindings,
             ast_types,
             ast_type_aliases,
             ast_type_namespaces,
@@ -886,7 +875,7 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
     let mut exports = direct.clone();
     for _ in 0..=modules.len() {
         let mut next = direct.clone();
-        for ((index, module), module_exports) in modules.iter().enumerate().zip(&mut next) {
+        for (module, module_exports) in modules.iter().zip(&mut next) {
             let mut star_exports = HashMap::new();
             for statement in &module.source_file.statements {
                 let StatementKind::Export(export) = &statement.kind else {
@@ -908,9 +897,12 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
                                 .as_ref()
                                 .map(module_export_name)
                                 .unwrap_or_else(|| imported.clone());
-                            if let Some(binding) =
-                                reexport_binding(module, &source.value, &imported, &exports)
-                            {
+                            if let Some(binding) = resolve_export_binding(
+                                &module.resolved_imports,
+                                &source.value,
+                                &imported,
+                                &exports,
+                            ) {
                                 module_exports.insert(exported, binding);
                             }
                         }
@@ -934,7 +926,7 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
                                 continue;
                             }
                             let Some(binding) =
-                                resolve_local_export_binding(index, module, &local, &exports)
+                                resolve_local_import_binding(module, &local, &exports)
                             else {
                                 continue;
                             };
@@ -947,7 +939,9 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
                         source,
                     } => {
                         if let Some(namespace) = namespace {
-                            if let Some(binding) = reexport_namespace(module, &source.value) {
+                            if let Some(binding) =
+                                resolve_namespace_binding(&module.resolved_imports, &source.value)
+                            {
                                 module_exports.insert(module_export_name(namespace), binding);
                             }
                         } else if let Some(standard) = crate::stdlib::module_exports(&source.value)
@@ -956,12 +950,12 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
                                 merge_star_binding(
                                     &mut star_exports,
                                     export.name,
-                                    &ImportBinding::Unknown,
+                                    standard_value_binding(&source.value, export.name),
                                 );
                             }
                         } else if let Some(target) = module.resolved_imports.get(&source.value) {
                             for (name, binding) in &exports[*target] {
-                                merge_star_binding(&mut star_exports, name, binding);
+                                merge_star_binding(&mut star_exports, name, *binding);
                             }
                         }
                     }
@@ -983,59 +977,79 @@ fn compute_module_exports(modules: &[ModuleInfo]) -> Vec<HashMap<String, ImportB
 fn merge_star_binding(
     exports: &mut HashMap<String, ImportBinding>,
     name: &str,
-    binding: &ImportBinding,
+    binding: ImportBinding,
 ) {
     if name != "default" {
         exports
             .entry(name.to_owned())
             .and_modify(|existing| {
-                if *existing != *binding {
+                if *existing != binding {
                     *existing = ImportBinding::Unknown;
                 }
             })
-            .or_insert_with(|| binding.clone());
+            .or_insert(binding);
     }
 }
 
-fn reexport_binding(
-    module: &ModuleInfo,
+fn prelude_binding(name: &str) -> Option<ImportBinding> {
+    if !crate::stdlib::PRELUDE_VALUES.contains(&name) {
+        return None;
+    }
+    let module = crate::project::standard_declaration_module("std")?;
+    let crate::project::LinkedValue::Class { canonical, .. } =
+        module.exports.get(name)?.value.as_ref()?
+    else {
+        return None;
+    };
+    crate::project::std_prelude_class_name(canonical).map(ImportBinding::PreludeClass)
+}
+
+fn standard_value_binding(source: &str, name: &str) -> ImportBinding {
+    match source {
+        "std" => prelude_binding(name),
+        "std/ast" => BuiltinFunction::from_ast_name(name).map(ImportBinding::Builtin),
+        _ => None,
+    }
+    .unwrap_or(ImportBinding::Unknown)
+}
+
+fn standard_export_binding(source: &str, name: &str) -> Option<ImportBinding> {
+    crate::stdlib::export_has_value(source, name)?.then(|| standard_value_binding(source, name))
+}
+
+fn resolve_export_binding(
+    resolved_imports: &HashMap<String, usize>,
     source: &str,
     name: &str,
     exports: &[HashMap<String, ImportBinding>],
 ) -> Option<ImportBinding> {
-    if let Some(export) = crate::stdlib::export(source, name) {
-        return export.has_value().then_some(ImportBinding::Unknown);
+    if is_standard_library_specifier(source) {
+        return standard_export_binding(source, name);
     }
-    let target = module.resolved_imports.get(source)?;
-    exports[*target].get(name).cloned()
+    let target = resolved_imports.get(source)?;
+    exports[*target].get(name).copied()
 }
 
-fn reexport_namespace(module: &ModuleInfo, source: &str) -> Option<ImportBinding> {
-    if crate::stdlib::module_exports(source).is_some() {
-        return Some(ImportBinding::Unknown);
+fn resolve_namespace_binding(
+    resolved_imports: &HashMap<String, usize>,
+    source: &str,
+) -> Option<ImportBinding> {
+    match source {
+        "std" => Some(ImportBinding::StdNamespace("std")),
+        "std/ast" => Some(ImportBinding::StdNamespace("std/ast")),
+        _ if crate::stdlib::module_exports(source).is_some() => Some(ImportBinding::Unknown),
+        _ => resolved_imports
+            .get(source)
+            .copied()
+            .map(ImportBinding::Namespace),
     }
-    let target = module.resolved_imports.get(source)?;
-    Some(ImportBinding::Namespace(Some(*target)))
 }
 
-fn resolve_local_export_binding(
-    module_index: usize,
+fn resolve_local_import_binding(
     module: &ModuleInfo,
     local: &str,
     exports: &[HashMap<String, ImportBinding>],
 ) -> Option<ImportBinding> {
-    if let Some(index) = module.macro_names.get(local) {
-        return Some(ImportBinding::Macro(MacroReference {
-            module: module_index,
-            name: *index,
-        }));
-    }
-    if let Some(index) = module.function_names.get(local) {
-        return Some(ImportBinding::Function(MacroReference {
-            module: module_index,
-            name: *index,
-        }));
-    }
     for statement in &module.source_file.statements {
         let StatementKind::Import(import) = &statement.kind else {
             continue;
@@ -1049,14 +1063,14 @@ fn resolve_local_export_binding(
             .as_ref()
             .is_some_and(|default_import| default_import.name == local)
         {
-            return reexport_binding(module, source, "default", exports);
+            return resolve_export_binding(&module.resolved_imports, source, "default", exports);
         }
         if import
             .namespace_import
             .as_ref()
             .is_some_and(|namespace_import| namespace_import.name == local)
         {
-            return reexport_namespace(module, source);
+            return resolve_namespace_binding(&module.resolved_imports, source);
         }
         for specifier in &import.named_imports {
             if specifier.is_type_only {
@@ -1068,7 +1082,12 @@ fn resolve_local_export_binding(
                 .as_ref()
                 .map_or_else(|| imported.clone(), |local| local.name.clone());
             if local_name == local {
-                return reexport_binding(module, source, &imported, exports);
+                return resolve_export_binding(
+                    &module.resolved_imports,
+                    source,
+                    &imported,
+                    exports,
+                );
             }
         }
     }
@@ -1087,14 +1106,20 @@ fn collect_exports_from_statements(
         };
         match &export.kind {
             ExportKind::Declaration(declaration) => {
-                if let Some(name) = declaration_name(declaration) {
-                    insert_declaration_export(module_index, module, name, name, exports);
+                for name in declared_value_bindings(std::slice::from_ref(declaration.as_ref())) {
+                    if let Some(binding) = local_declaration_binding(module_index, module, &name) {
+                        exports.insert(name, binding);
+                    }
                 }
             }
             ExportKind::DefaultDeclaration(declaration) => {
-                if let Some(name) = declaration_name(declaration) {
-                    insert_declaration_export(module_index, module, name, "default", exports);
-                }
+                let binding = declaration_name(declaration)
+                    .and_then(|name| local_declaration_binding(module_index, module, name))
+                    .unwrap_or(ImportBinding::Unknown);
+                exports.insert("default".to_owned(), binding);
+            }
+            ExportKind::DefaultExpression(_) => {
+                exports.insert("default".to_owned(), ImportBinding::Unknown);
             }
             ExportKind::Named {
                 is_type_only: false,
@@ -1111,7 +1136,9 @@ fn collect_exports_from_statements(
                         .as_ref()
                         .map(module_export_name)
                         .unwrap_or_else(|| local.clone());
-                    insert_declaration_export(module_index, module, &local, &exported, exports);
+                    if let Some(binding) = local_declaration_binding(module_index, module, &local) {
+                        exports.insert(exported, binding);
+                    }
                 }
             }
             _ => {}
@@ -1119,29 +1146,26 @@ fn collect_exports_from_statements(
     }
 }
 
-fn insert_declaration_export(
+fn local_declaration_binding(
     module_index: usize,
     module: &ModuleInfo,
-    local: &str,
-    exported: &str,
-    exports: &mut HashMap<String, ImportBinding>,
-) {
-    if let Some(index) = module.macro_names.get(local) {
-        exports.insert(
-            exported.to_owned(),
-            ImportBinding::Macro(MacroReference {
-                module: module_index,
-                name: *index,
-            }),
-        );
-    } else if let Some(index) = module.function_names.get(local) {
-        exports.insert(
-            exported.to_owned(),
-            ImportBinding::Function(MacroReference {
-                module: module_index,
-                name: *index,
-            }),
-        );
+    name: &str,
+) -> Option<ImportBinding> {
+    if let Some(index) = module.macro_names.get(name) {
+        Some(ImportBinding::Macro(MacroReference {
+            module: module_index,
+            name: *index,
+        }))
+    } else if let Some(index) = module.function_names.get(name) {
+        Some(ImportBinding::Function(MacroReference {
+            module: module_index,
+            name: *index,
+        }))
+    } else {
+        module
+            .value_bindings
+            .contains(name)
+            .then_some(ImportBinding::Unknown)
     }
 }
 
@@ -1178,72 +1202,18 @@ fn collect_imports(
 ) {
     for statement in statements {
         match &statement.kind {
-            StatementKind::Import(import) => {
+            StatementKind::Import(import) if !import.is_type_only => {
                 let specifier = import.source.value.as_str();
-                if specifier == "std/ast" {
-                    if import.is_type_only {
-                        continue;
-                    }
-                    if let Some(namespace) = &import.namespace_import {
-                        imports.insert(namespace.name.clone(), ImportBinding::Namespace(None));
-                    }
-                    for imported in &import.named_imports {
-                        if imported.is_type_only {
-                            continue;
-                        }
-                        let imported_name = module_export_name(&imported.imported);
-                        let local = imported
-                            .local
-                            .as_ref()
-                            .map_or_else(|| imported_name.clone(), |local| local.name.clone());
-                        let binding = BuiltinFunction::from_name(&imported_name)
-                            .map(ImportBinding::Builtin)
-                            .unwrap_or(ImportBinding::Unknown);
-                        imports.insert(local, binding);
-                    }
-                    continue;
-                }
-
-                let Some(target) = resolved_imports.get(specifier).copied() else {
-                    if import.is_type_only {
-                        continue;
-                    }
-                    if let Some(default_import) = &import.default_import {
-                        imports.insert(default_import.name.clone(), ImportBinding::Unknown);
-                    }
-                    for imported in &import.named_imports {
-                        if imported.is_type_only {
-                            continue;
-                        }
-                        let imported_name = module_export_name(&imported.imported);
-                        let local = imported
-                            .local
-                            .as_ref()
-                            .map_or_else(|| imported_name.clone(), |local| local.name.clone());
-                        imports.insert(local, ImportBinding::Unknown);
-                    }
-                    if let Some(namespace) = &import.namespace_import {
-                        imports.insert(namespace.name.clone(), ImportBinding::Unknown);
-                    }
-                    continue;
-                };
-
-                if import.is_type_only {
-                    continue;
-                }
                 if let Some(default_import) = &import.default_import {
-                    let binding = exports
-                        .get(target)
-                        .and_then(|module_exports| module_exports.get("default"))
-                        .cloned()
-                        .unwrap_or(ImportBinding::Unknown);
+                    let binding =
+                        resolve_export_binding(resolved_imports, specifier, "default", exports)
+                            .unwrap_or(ImportBinding::Unknown);
                     imports.insert(default_import.name.clone(), binding);
                 }
                 if let Some(namespace) = &import.namespace_import {
-                    imports.insert(
-                        namespace.name.clone(),
-                        ImportBinding::Namespace(Some(target)),
-                    );
+                    let binding = resolve_namespace_binding(resolved_imports, specifier)
+                        .unwrap_or(ImportBinding::Unknown);
+                    imports.insert(namespace.name.clone(), binding);
                 }
                 for imported in &import.named_imports {
                     if imported.is_type_only {
@@ -1254,11 +1224,13 @@ fn collect_imports(
                         .local
                         .as_ref()
                         .map_or_else(|| imported_name.clone(), |local| local.name.clone());
-                    let binding = exports
-                        .get(target)
-                        .and_then(|module_exports| module_exports.get(&imported_name))
-                        .cloned()
-                        .unwrap_or(ImportBinding::Unknown);
+                    let binding = resolve_export_binding(
+                        resolved_imports,
+                        specifier,
+                        &imported_name,
+                        exports,
+                    )
+                    .unwrap_or(ImportBinding::Unknown);
                     imports.insert(local, binding);
                 }
             }
@@ -1590,7 +1562,7 @@ fn resolve_annotation_macro<'a>(
     match annotation.name.segments.as_slice() {
         [name] => resolve_macro(world, module, &name.name),
         [namespace, name] => {
-            let ImportBinding::Namespace(Some(target)) =
+            let ImportBinding::Namespace(target) =
                 world.modules[module].imports.get(&namespace.name)?
             else {
                 return None;
@@ -1608,30 +1580,6 @@ fn resolve_annotation_macro<'a>(
         }
         _ => None,
     }
-}
-
-fn resolve_function<'a>(
-    world: &'a World,
-    module: usize,
-    name: &str,
-) -> Option<(usize, &'a FunctionDeclaration)> {
-    let current = &world.modules[module];
-    let (target, index) = if let Some(index) = current.function_names.get(name) {
-        (module, *index)
-    } else {
-        match current.imports.get(name) {
-            Some(ImportBinding::Function(reference)) => (reference.module, reference.name),
-            _ => return None,
-        }
-    };
-    Some((target, world.modules.get(target)?.functions.get(index)?))
-}
-
-fn resolve_builtin(world: &World, module: usize, name: &str) -> Option<BuiltinFunction> {
-    if let Some(ImportBinding::Builtin(builtin)) = world.modules[module].imports.get(name) {
-        return Some(*builtin);
-    }
-    BuiltinFunction::from_name(name).filter(|builtin| builtin.is_language_builtin())
 }
 
 fn expand_statement_list(
@@ -3039,14 +2987,13 @@ fn execute_macro(
     let hygiene_id = state.next_hygiene_id();
     let mut evaluator = Evaluator::new(
         world,
-        reference.module,
+        calling_module,
         calling_module,
         annotation.span,
         hygiene_id,
         state,
     );
-    evaluator.call_depth = 0;
-    evaluator.bind_macro_parameters(declaration, annotation, target)?;
+    evaluator.bind_macro_parameters(reference.module, declaration, annotation, target)?;
     match evaluator.execute_block(&declaration.body)? {
         Flow::Return(value) => Ok(value),
         Flow::Break | Flow::Continue => Err(MacroError::new(
@@ -3071,7 +3018,7 @@ struct Evaluator<'a, 'b> {
     world: &'a World,
     module: usize,
     invocation_module: usize,
-    scopes: Vec<HashMap<String, MacroValue>>,
+    scopes: Vec<HashMap<String, Option<MacroValue>>>,
     state: &'b mut ExpansionState,
     call_depth: usize,
     invocation_span: Span,
@@ -3099,8 +3046,13 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         }
     }
 
-    fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
+    fn push_block_scope(&mut self, block: &BlockStatement) {
+        self.scopes.push(
+            declared_value_bindings(&block.statements)
+                .into_iter()
+                .map(|name| (name, None))
+                .collect(),
+        );
     }
 
     fn pop_scope(&mut self) {
@@ -3109,22 +3061,22 @@ impl<'a, 'b> Evaluator<'a, 'b> {
 
     fn bind(&mut self, name: String, value: MacroValue) {
         if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name, value);
+            scope.insert(name, Some(value));
         }
     }
 
-    fn lookup(&self, name: &str) -> Option<MacroValue> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name).cloned())
+    fn lookup(&self, name: &str) -> Option<&Option<MacroValue>> {
+        self.scopes.iter().rev().find_map(|scope| scope.get(name))
     }
 
     fn assign(&mut self, name: &str, value: MacroValue) -> MacroResult<()> {
         for scope in self.scopes.iter_mut().rev() {
             if let Some(slot) = scope.get_mut(name) {
-                *slot = value;
-                return Ok(());
+                if let Some(slot) = slot {
+                    *slot = value;
+                    return Ok(());
+                }
+                break;
             }
         }
         Err(MacroError::new(
@@ -3136,6 +3088,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
 
     fn bind_macro_parameters(
         &mut self,
+        definition_module: usize,
         declaration: &MacroDeclaration,
         annotation: &Annotation,
         target: MacroValue,
@@ -3144,6 +3097,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         for argument in &annotation.arguments {
             values.extend(self.annotation_argument_values(argument)?);
         }
+        self.module = definition_module;
         self.bind_parameters(
             &declaration.parameters,
             &declaration.type_parameters,
@@ -3256,7 +3210,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn execute_block(&mut self, block: &BlockStatement) -> MacroResult<Flow> {
-        self.push_scope();
+        self.push_block_scope(block);
         let mut result = Flow::None;
         for statement in &block.statements {
             let flow = self.execute_statement(statement)?;
@@ -3336,24 +3290,29 @@ impl<'a, 'b> Evaluator<'a, 'b> {
 
     fn evaluate_expression(&mut self, expression: &Expression) -> MacroResult<MacroValue> {
         self.state.tick(expression.span)?;
+        match self.resolve_expression_binding(expression) {
+            Some(ImportBinding::PreludeClass(name)) => return Ok(MacroValue::PreludeClass(name)),
+            Some(ImportBinding::Builtin(builtin)) => {
+                return Ok(MacroValue::Opaque(format!("builtin:{builtin:?}")));
+            }
+            _ => {}
+        }
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
                 if let Some(value) = self.lookup(&identifier.name) {
-                    return Ok(value);
+                    return value.clone().ok_or_else(|| {
+                        MacroError::new(
+                            identifier.span,
+                            "macro-execution",
+                            format!("macro binding `{}` is uninitialized", identifier.name),
+                        )
+                    });
                 }
-                match self.world.modules[self.module]
-                    .imports
-                    .get(&identifier.name)
-                {
-                    Some(ImportBinding::Builtin(builtin)) => {
-                        Ok(MacroValue::Opaque(format!("builtin:{builtin:?}")))
-                    }
-                    _ => Err(MacroError::new(
-                        identifier.span,
-                        "macro-execution",
-                        format!("unknown macro value `{}`", identifier.name),
-                    )),
-                }
+                Err(MacroError::new(
+                    identifier.span,
+                    "macro-execution",
+                    format!("unknown macro value `{}`", identifier.name),
+                ))
             }
             ExpressionKind::NumberLiteral(value) => {
                 let parsed = value.parse::<f64>().map_err(|_| {
@@ -3658,21 +3617,79 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         Ok(MacroValue::Diagnostic(MacroDiagnostic { message, code }))
     }
 
+    fn resolve_expression_binding(&self, expression: &Expression) -> Option<ImportBinding> {
+        match &expression.kind {
+            ExpressionKind::Identifier(identifier) => {
+                let name = &identifier.name;
+                if let Some(value) = self.lookup(name) {
+                    return match value {
+                        Some(MacroValue::PreludeClass(name)) => {
+                            Some(ImportBinding::PreludeClass(name))
+                        }
+                        _ => None,
+                    };
+                }
+                let module = &self.world.modules[self.module];
+                local_declaration_binding(self.module, module, name)
+                    .or_else(|| module.imports.get(name).copied())
+                    .or_else(|| prelude_binding(name))
+            }
+            ExpressionKind::Parenthesized(inner) => self.resolve_expression_binding(inner),
+            ExpressionKind::Member {
+                object,
+                property,
+                optional: false,
+            } => self.resolve_namespace_member(object, &property.name),
+            ExpressionKind::Index {
+                object,
+                index,
+                optional: false,
+            } => {
+                let ExpressionKind::StringLiteral(property) = &index.kind else {
+                    return None;
+                };
+                self.resolve_namespace_member(object, &property.value)
+            }
+            _ => None,
+        }
+    }
+
+    fn resolve_namespace_member(&self, object: &Expression, name: &str) -> Option<ImportBinding> {
+        match self.resolve_expression_binding(object)? {
+            ImportBinding::Namespace(target) => {
+                self.world.modules[target].exports.get(name).copied()
+            }
+            ImportBinding::StdNamespace(source) => standard_export_binding(source, name),
+            _ => None,
+        }
+    }
+
     fn evaluate_call(
         &mut self,
         span: Span,
         callee: &Expression,
         arguments: Vec<MacroValue>,
     ) -> MacroResult<MacroValue> {
-        if let ExpressionKind::Identifier(identifier) = &callee.kind {
-            if let Some(builtin) = resolve_builtin(self.world, self.module, &identifier.name) {
+        match self.resolve_expression_binding(callee) {
+            Some(ImportBinding::Builtin(builtin)) => {
                 return self.call_builtin(span, builtin, arguments);
             }
-            if let Some((function_module, function)) =
-                resolve_function(self.world, self.module, &identifier.name)
-            {
-                return self.call_user_function(span, function_module, function, arguments);
+            Some(ImportBinding::PreludeClass(name)) => {
+                return self.call_prelude_conversion(span, name, arguments);
             }
+            Some(ImportBinding::Function(reference)) => {
+                let world = self.world;
+                let function = &world.modules[reference.module].functions[reference.name];
+                return self.call_user_function(reference.module, function, arguments);
+            }
+            Some(ImportBinding::Macro(_)) => {
+                return Err(MacroError::new(
+                    span,
+                    "macro-unsupported",
+                    "macros are invoked with `@Name`, not as ordinary functions",
+                ));
+            }
+            _ => {}
         }
 
         if let ExpressionKind::Member {
@@ -3681,48 +3698,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             optional: false,
         } = &callee.kind
         {
-            if let ExpressionKind::Identifier(namespace) = &object.kind {
-                if let Some(binding) = self.world.modules[self.module].imports.get(&namespace.name)
-                {
-                    match binding {
-                        ImportBinding::Namespace(None) => {
-                            if let Some(builtin) = BuiltinFunction::from_name(&property.name) {
-                                return self.call_builtin(span, builtin, arguments);
-                            }
-                        }
-                        ImportBinding::Namespace(Some(target)) => {
-                            if let Some(binding) =
-                                self.world.modules[*target].exports.get(&property.name)
-                            {
-                                match binding {
-                                    ImportBinding::Macro(_) => {
-                                        return Err(MacroError::new(
-                                            span,
-                                            "macro-unsupported",
-                                            "macros are invoked with `@Name`, not as ordinary functions",
-                                        ));
-                                    }
-                                    ImportBinding::Function(reference) => {
-                                        if let Some(function) = self.world.modules[reference.module]
-                                            .functions
-                                            .get(reference.name)
-                                        {
-                                            return self.call_user_function(
-                                                span,
-                                                reference.module,
-                                                function,
-                                                arguments,
-                                            );
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
             let object_value = self.evaluate_expression(object)?;
             match object_value {
                 MacroValue::Context => {
@@ -3741,7 +3716,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         Err(MacroError::new(
             span,
             "macro-execution",
-            "macro V1 can only call std/ast factories, useMacroContext(), user functions, and MacroContext/TypeChecker/SourceFile methods",
+            "macro calls must target a supported Prelude conversion, a std/ast factory, useMacroContext(), a user function, or a MacroContext/TypeChecker/SourceFile method",
         ))
     }
 
@@ -3800,14 +3775,24 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     ))
                 }
             }
-            BuiltinFunction::StringConstructor => Ok(MacroValue::String(
+        }
+    }
+
+    fn call_prelude_conversion(
+        &self,
+        span: Span,
+        name: &str,
+        arguments: Vec<MacroValue>,
+    ) -> MacroResult<MacroValue> {
+        match name {
+            "String" => Ok(MacroValue::String(
                 arguments
                     .first()
                     .map(|value| macro_value_to_string(value, span))
                     .transpose()?
                     .unwrap_or_default(),
             )),
-            BuiltinFunction::NumberConstructor => {
+            "Number" => {
                 let value = arguments.first().cloned().unwrap_or(MacroValue::Undefined);
                 let number = match value {
                     MacroValue::Number(value) => value,
@@ -3835,10 +3820,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 };
                 Ok(MacroValue::Number(number))
             }
-            BuiltinFunction::BooleanConstructor => {
-                Ok(MacroValue::Boolean(arguments.first().is_some_and(truthy)))
-            }
-            BuiltinFunction::BigIntConstructor => {
+            "Boolean" => Ok(MacroValue::Boolean(arguments.first().is_some_and(truthy))),
+            "BigInt" => {
                 let Some(value) = arguments.first() else {
                     return Err(MacroError::new(
                         span,
@@ -3869,6 +3852,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     )),
                 }
             }
+            _ => Err(MacroError::new(
+                span,
+                "macro-unsupported",
+                format!("calling the Prelude class `{name}` is unsupported in macro execution"),
+            )),
         }
     }
 
@@ -4100,7 +4088,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
 
     fn call_user_function(
         &mut self,
-        _span: Span,
         function_module: usize,
         function: &FunctionDeclaration,
         arguments: Vec<MacroValue>,
@@ -4119,31 +4106,31 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 format!("macro function calls exceeded the depth limit of {MAX_MACRO_CALL_DEPTH}"),
             ));
         }
-        let previous_module = self.module;
-        self.module = function_module;
-        self.call_depth += 1;
-        self.push_scope();
-        let result = (|| {
-            self.bind_parameters(
-                &function.parameters,
-                &function.type_parameters,
-                arguments,
+        let mut evaluator = Evaluator {
+            world: self.world,
+            module: function_module,
+            invocation_module: self.invocation_module,
+            scopes: vec![HashMap::new()],
+            state: &mut *self.state,
+            call_depth: self.call_depth + 1,
+            invocation_span: self.invocation_span,
+            hygiene_id: self.hygiene_id,
+        };
+        evaluator.bind_parameters(
+            &function.parameters,
+            &function.type_parameters,
+            arguments,
+            function.span,
+        )?;
+        match evaluator.execute_block(&function.body)? {
+            Flow::Return(value) => Ok(value),
+            Flow::Break | Flow::Continue => Err(MacroError::new(
                 function.span,
-            )?;
-            match self.execute_block(&function.body)? {
-                Flow::Return(value) => Ok(value),
-                Flow::Break | Flow::Continue => Err(MacroError::new(
-                    function.span,
-                    "macro-execution",
-                    "macro helper functions cannot break or continue outside a loop",
-                )),
-                Flow::None => Ok(MacroValue::Undefined),
-            }
-        })();
-        self.pop_scope();
-        self.call_depth -= 1;
-        self.module = previous_module;
-        result
+                "macro-execution",
+                "macro helper functions cannot break or continue outside a loop",
+            )),
+            Flow::None => Ok(MacroValue::Undefined),
+        }
     }
 
     fn read_member(&self, span: Span, object: MacroValue, name: &str) -> MacroResult<MacroValue> {
@@ -4306,7 +4293,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     if previous_len == 0 {
                         return Ok(MacroValue::Undefined);
                     }
-                    self.push_scope();
+                    self.push_block_scope(block);
                     let result = (|| {
                         for statement in &block.statements[..previous_len - 1] {
                             let flow = self.execute_statement(statement)?;
@@ -4949,6 +4936,7 @@ fn type_name_for_macro_value(value: &MacroValue) -> String {
         MacroValue::Number(_) => "Number".to_owned(),
         MacroValue::String(_) => "String".to_owned(),
         MacroValue::BigInt(_) => "BigInt".to_owned(),
+        MacroValue::PreludeClass(_) => "Class".to_owned(),
         MacroValue::Array(_) => "Array".to_owned(),
         MacroValue::Node(MacroNode::SourceFile(_)) => "SourceFile".to_owned(),
         MacroValue::Node(node) => type_name_for_macro_node(node),
@@ -5001,7 +4989,8 @@ fn declaration_type_name(module: &ModuleInfo, name: &str) -> String {
         return match binding {
             ImportBinding::Macro(_) => "Macro",
             ImportBinding::Function(_) | ImportBinding::Builtin(_) => "Function",
-            ImportBinding::Namespace(_) => "Namespace",
+            ImportBinding::PreludeClass(_) => "Class",
+            ImportBinding::Namespace(_) | ImportBinding::StdNamespace(_) => "Namespace",
             ImportBinding::Unknown => "unknown",
         }
         .to_owned();
@@ -5059,6 +5048,7 @@ fn truthy(value: &MacroValue) -> bool {
         MacroValue::BigInt(value) => value != "0",
         MacroValue::Array(_)
         | MacroValue::Node(_)
+        | MacroValue::PreludeClass(_)
         | MacroValue::Context
         | MacroValue::SourceFile(_)
         | MacroValue::TypeChecker(_)
@@ -5196,6 +5186,7 @@ fn macro_values_equal(left: &MacroValue, right: &MacroValue) -> bool {
         (MacroValue::Number(left), MacroValue::Number(right)) => left == right,
         (MacroValue::String(left), MacroValue::String(right)) => left == right,
         (MacroValue::BigInt(left), MacroValue::BigInt(right)) => left == right,
+        (MacroValue::PreludeClass(left), MacroValue::PreludeClass(right)) => left == right,
         (MacroValue::SemanticType(left), MacroValue::SemanticType(right)) => left == right,
         (MacroValue::Node(left), MacroValue::Node(right)) => {
             left.kind_name() == right.kind_name() && macro_nodes_equal(left, right)
@@ -6272,6 +6263,82 @@ fn substitute_class_member_list(
     Ok(result)
 }
 
+fn substitute_interface_body(
+    interface: &mut InterfaceDeclaration,
+    interpolations: &mut [QuoteInterpolation],
+) -> MacroResult<()> {
+    let mut type_statements = Vec::new();
+    if let Some(block) = &mut interface.type_computation {
+        type_statements.extend(
+            std::mem::take(&mut block.statements)
+                .into_iter()
+                .filter(|statement| {
+                    matches!(
+                        statement,
+                        TypeComputationStatement::If(_) | TypeComputationStatement::Block(_)
+                    )
+                })
+                .map(|statement| (statement.span().start, statement)),
+        );
+    }
+
+    let members = std::mem::take(&mut interface.members);
+    let mut result = Vec::with_capacity(members.len());
+    for member in members {
+        let span = member.span;
+        let first_member = result.len();
+        if let Some(value) = take_spread_interpolation(interpolations, span)? {
+            let MacroValue::Array(values) = value else {
+                return Err(MacroError::new(
+                    span,
+                    "macro-quote-interpolation",
+                    "a spread quote interpolation requires an array of interface members",
+                ));
+            };
+            let annotations = substitute_annotations(member.annotations, interpolations)?;
+            for value in values {
+                let mut member = value_to_interface_member(value, span)?;
+                if !annotations.is_empty() {
+                    let mut annotations = annotations.clone();
+                    annotations.append(&mut member.annotations);
+                    member.annotations = annotations;
+                }
+                result.push(member);
+            }
+        } else {
+            result.push(substitute_interface_member(member, interpolations)?);
+        }
+        type_statements.extend(result[first_member..].iter().filter_map(|member| {
+            let statement = match &member.kind {
+                InterfaceMemberKind::TypeAlias(alias) => {
+                    TypeComputationStatement::TypeAlias(alias.clone())
+                }
+                InterfaceMemberKind::Return(return_type) => {
+                    TypeComputationStatement::Return(return_type.clone())
+                }
+                _ => return None,
+            };
+            Some((span.start, statement))
+        }));
+    }
+    interface.members = result;
+
+    if !type_statements.is_empty() {
+        type_statements.sort_by_key(|(position, _)| *position);
+        let block = interface
+            .type_computation
+            .get_or_insert(TypeComputationBlock {
+                span: interface.span,
+                statements: Vec::new(),
+            });
+        block.statements = type_statements
+            .into_iter()
+            .map(|(_, statement)| statement)
+            .collect();
+    }
+    Ok(())
+}
+
 fn substitute_parameter_list(
     parameters: Vec<Parameter>,
     interpolations: &mut [QuoteInterpolation],
@@ -6633,11 +6700,7 @@ fn substitute_statement(
                 .map(|parameter| substitute_type_parameter(parameter, interpolations))
                 .collect::<MacroResult<Vec<_>>>()?;
             interface.extends = substitute_type_list(interface.extends, interpolations)?;
-            interface.members = interface
-                .members
-                .into_iter()
-                .map(|member| substitute_interface_member(member, interpolations))
-                .collect::<MacroResult<Vec<_>>>()?;
+            substitute_interface_body(&mut interface, interpolations)?;
             StatementKind::Interface(interface)
         }
         StatementKind::TypeAlias(mut alias) => {

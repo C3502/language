@@ -68,18 +68,20 @@ fn new_expression_parses_index_member_before_arguments() {
 }
 
 #[test]
-fn removed_statement_keywords_are_ordinary_identifiers() {
+fn reserved_statement_words_remain_valid_member_names() {
     parse_ok(
         r#"
-const throw = 1
-const switch = 2
-const with = 3
-const var = 4
-
-throw
-switch
-with
-var
+class Registry {
+  throw = 1
+  switch = 2
+  with = 3
+  var = 4
+}
+const registry = new Registry()
+registry.throw
+registry.switch
+registry.with
+registry.var
 "#,
     );
 }

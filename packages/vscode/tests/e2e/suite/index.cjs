@@ -38,10 +38,14 @@ async function run() {
   await verifyWorkspaceSymbolsAcrossFiles(workspaceFolder)
   await verifyCrossFileSemanticTokens(workspaceFolder)
   await verifyModuleImportQuickFix(workspaceFolder)
+  await verifyObjectLiteralDiagnostic(workspaceFolder)
 }
 
 async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
-  const { uri: fixtureUri } = await openFixture(workspaceFolder, FIXTURE_FILE)
+  const { uri: fixtureUri, document: fixtureDocument } = await openFixture(
+    workspaceFolder,
+    FIXTURE_FILE,
+  )
 
   const diagnostics = await waitForDiagnostic(
     fixtureUri,
@@ -68,6 +72,36 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
     `Completion for "titl" did not include "title"; received: ${labels.join(', ')}`,
   )
   log('completion received: title')
+
+  const coreDeclaration = vscode.Uri.joinPath(
+    extensionUri,
+    'server',
+    'language-server',
+    'stdlib',
+    'std',
+    'index.d.tsp',
+  )
+  const classDefinitions = await waitForResult(
+    () => vscode.commands.executeCommand(
+      'vscode.executeDefinitionProvider',
+      fixtureUri,
+      positionOfText(fixtureDocument, 'String'),
+    ),
+    result => definitionLocations(result).some(location =>
+      uriEquals(location.uri, coreDeclaration),
+    ),
+    'implicit String definition in the bundled declaration file',
+  )
+  const classDefinition = definitionLocations(classDefinitions).find(location =>
+    uriEquals(location.uri, coreDeclaration),
+  )
+  const coreDocument = await withTimeout(
+    vscode.workspace.openTextDocument(coreDeclaration),
+    'opening the bundled core declaration file',
+  )
+  assert.equal(coreDocument.getText(classDefinition.range), 'String')
+  assert.match(coreDocument.lineAt(classDefinition.range.start.line).text, /class String\b/)
+  log('standard library definition received: String class in index.d.tsp')
 
   const quickFixUri = vscode.Uri.joinPath(workspaceFolder.uri, 'quickfix.tsp')
   const quickFixDocument = await withTimeout(
@@ -344,6 +378,22 @@ async function verifyModuleImportQuickFix(workspaceFolder) {
     'Module import quick fix did not insert `type` at the imported name.',
   )
   log('module quick fix received: Add `type` to import')
+}
+
+async function verifyObjectLiteralDiagnostic(workspaceFolder) {
+  const { uri, document } = await openFixture(workspaceFolder, 'invalid-object-literal.tsp')
+  const diagnostic = await waitForDiagnostic(
+    uri,
+    candidate => String(candidate.code) === 'parse-error',
+    'ordinary TSP parse error for an object literal',
+  )
+  assert.equal(diagnostic.message, 'expected an expression, found `{`')
+  assert.equal(document.getText(diagnostic.range), '{')
+  assert.deepEqual(
+    vscode.languages.getDiagnostics(uri).filter(candidate => candidate.source === 'tsp'),
+    [diagnostic],
+  )
+  log('object literal produced a parse error at the opening brace')
 }
 
 async function openFixture(workspaceFolder, fileName) {

@@ -311,6 +311,135 @@ class Bad {}
 }
 
 #[test]
+fn resolves_annotation_conversions_through_std_declaration_identity() {
+    assert_ok(
+        r#"
+import { Number as ToNumber, Boolean as String } from "std"
+import * as Std from "std"
+
+annotation Marker {
+  constructor(public count: 42, public text: "42", public flag: true, public size: 42n) {}
+}
+
+@Marker(Number("42"), Std.String(42), Boolean(1), BigInt("42"))
+class Implicit {}
+
+@Marker(ToNumber("42"), (Std["String"])(42), String("false"), Std.BigInt("42"))
+class Explicit {}
+
+annotation WithDefault {
+  constructor(public count: 42 = ToNumber("42")) {}
+}
+
+const answer = ToNumber("42")
+function scope(ToNumber: Number): void {
+  @Marker(answer, Std.String(42), Boolean(1), BigInt("42"))
+  class Subject {}
+}
+"#,
+    );
+}
+
+#[test]
+fn annotation_conversions_respect_lexical_shadowing() {
+    assert_error_contains(
+        r#"
+function Number(value: Number): Number { return 42 }
+const value = Number(0)
+annotation Marker { constructor(public value: Number) {} }
+@Marker(value)
+class Subject {}
+"#,
+        "deterministic Number",
+    );
+    assert_error_contains(
+        r#"
+import { Number as ToNumber } from "std"
+annotation Marker { constructor(public value: 42) {} }
+function scope(): void {
+  const ToNumber = (text: String) => 0
+  @Marker(ToNumber("42"))
+  class Subject {}
+}
+"#,
+        "deterministic Number",
+    );
+    assert_error_contains(
+        r#"
+import * as Std from "std"
+annotation Marker { constructor(public value: 42) {} }
+function scope(): void {
+  const Std = 0
+  @Marker(Std.Number("42"))
+  class Subject {}
+}
+"#,
+        "ordinary function calls",
+    );
+    assert_error_contains(
+        r#"
+import type { Number as ToNumber } from "std"
+annotation Marker { constructor(public value: 42) {} }
+@Marker(ToNumber("42"))
+class Subject {}
+"#,
+        "deterministic Number",
+    );
+
+    let diagnostics = check_project_sources(&[
+        ProjectSource::new("lib.tsp", "export function value(): Number { return 42 }"),
+        ProjectSource::new(
+            "main.tsp",
+            r#"
+import { value as Number } from "./lib"
+const result = Number()
+annotation Marker { constructor(public value: 42) {} }
+@Marker(result)
+class Subject {}
+"#,
+        ),
+    ]);
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .diagnostic
+            .message
+            .contains("ordinary function calls")),
+        "{diagnostics:#?}"
+    );
+}
+
+#[test]
+fn annotations_follow_reexported_std_conversion_identities() {
+    let diagnostics = check_project_sources(&[
+        ProjectSource::new(
+            "bridge.tsp",
+            r#"
+export { Number as toNumber } from "std"
+export * as Std from "std"
+"#,
+        ),
+        ProjectSource::new(
+            "main.tsp",
+            r#"
+import { toNumber, Std } from "./bridge"
+import * as Bridge from "./bridge"
+
+annotation Marker {
+  constructor(public count: 42, public text: "42") {}
+}
+
+@Marker(toNumber("42"), Std.String(42))
+class Direct {}
+
+@Marker(Bridge.toNumber("42"), Bridge.Std.String(42))
+class Namespaced {}
+"#,
+        ),
+    ]);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[test]
 fn evaluates_match_guards_bindings_and_block_results() {
     assert_ok(
         r#"

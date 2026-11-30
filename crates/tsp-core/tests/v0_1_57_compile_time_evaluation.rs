@@ -926,6 +926,203 @@ class Subject {{}}
 }
 
 #[test]
+fn resolves_conversions_through_std_declaration_identity() {
+    let source = format!(
+        r#"
+{IMPL}
+import {{ Number as ToNumber, Boolean as ToBoolean }} from "std"
+import * as Std from "std"
+
+{CT}
+function convert(): Number {{
+  const value = ToNumber(String(42))
+  if (Std["String"](value) != "42" || !ToBoolean(Std.BigInt("1"))) {{
+    return 1 / 0
+  }}
+  return value
+}}
+
+annotation Marker {{
+  constructor(public value: 42) {{}}
+}}
+
+@Marker(convert())
+class Subject {{}}
+"#
+    );
+    assert_clean(&[ProjectSource::new("main.tsp", source)]);
+}
+
+#[test]
+fn evaluates_conversion_arguments_in_caller_and_defaults_in_definition() {
+    let sources = project(
+        &format!(
+            r#"
+{IMPL}
+import {{ Number as Convert, Boolean as ToBoolean }} from "std"
+
+{CT}
+export function add(value: Number, offset: Number = Convert("2")): Number {{
+  if (ToBoolean(value)) {{ return value + offset }}
+  return 1 / 0
+}}
+"#
+        ),
+        &format!(
+            r#"
+{IMPL}
+import {{ String as Convert }} from "std"
+import {{ add }} from "./lib"
+
+{CT}
+function invoke(ToBoolean: Number): Number {{
+  return add(Convert(40) == "40" ? 40 : ToBoolean)
+}}
+
+annotation Marker {{
+  constructor(public value: 42) {{}}
+}}
+
+@Marker(add(Convert(40) == "40" ? 40 : 0))
+class Direct {{}}
+
+@Marker(invoke(0))
+class Nested {{}}
+"#
+        ),
+    );
+    assert_clean(&sources);
+}
+
+#[test]
+fn calls_a_lexically_bound_compile_time_function_named_number() {
+    let source = format!(
+        r#"
+{IMPL}
+{CT}
+function Number(value: String): Number {{
+  return value == "answer" ? 42 : 0
+}}
+
+{CT}
+function evaluate(): Number {{
+  return Number("answer")
+}}
+
+annotation Marker {{
+  constructor(public value: 42) {{}}
+}}
+
+@Marker(evaluate())
+class Subject {{}}
+"#
+    );
+    assert_clean(&[ProjectSource::new("main.tsp", source)]);
+}
+
+#[test]
+fn rejects_runtime_bindings_that_shadow_compile_time_conversions() {
+    for (declaration, body, message) in [
+        (
+            "function Number(value: String): Number { return 0 }",
+            r#"return Number("42")"#,
+            "cannot resolve compile-time function",
+        ),
+        (
+            "",
+            r#"return Number("42")
+  const Number = (value: String) => 0"#,
+            "not a compile-time function",
+        ),
+        (
+            r#"import * as Std from "std""#,
+            r#"const Std = 0
+  return Std.Number("42")"#,
+            "must target a named compile-time function or conversion",
+        ),
+    ] {
+        let source = format!(
+            r#"
+{IMPL}
+{declaration}
+
+{CT}
+function evaluate(): Number {{
+  {body}
+}}
+
+annotation Marker {{
+  constructor(public value: 42) {{}}
+}}
+
+@Marker(evaluate())
+class Subject {{}}
+"#
+        );
+        assert_diagnostic(
+            &[ProjectSource::new("main.tsp", source)],
+            "compile-time-evaluation",
+            message,
+        );
+    }
+
+    let sources = project(
+        "export function value(input: String): Number { return 0 }",
+        &format!(
+            r#"
+{IMPL}
+import {{ value as Number }} from "./lib"
+
+{CT}
+function evaluate() {{
+  return Number("42")
+}}
+
+annotation Marker {{
+  constructor(public value: 42) {{}}
+}}
+
+@Marker(evaluate())
+class Subject {{}}
+"#
+        ),
+    );
+    assert_diagnostic(
+        &sources,
+        "compile-time-evaluation",
+        "not marked @Evaluation(CompileTime)",
+    );
+}
+
+#[test]
+fn rejects_shadowed_conversion_in_an_annotation_call_argument() {
+    let source = format!(
+        r#"
+{IMPL}
+import {{ Number as ToNumber }} from "std"
+
+{CT}
+function identity(value: Number): Number {{ return value }}
+
+annotation Marker {{
+  constructor(public value: 42) {{}}
+}}
+
+function scope(): void {{
+  const ToNumber = (text: String) => 0
+  @Marker(identity(ToNumber("42")))
+  class Subject {{}}
+}}
+"#
+    );
+    assert_diagnostic(
+        &[ProjectSource::new("main.tsp", source)],
+        "compile-time-evaluation",
+        "not a compile-time function",
+    );
+}
+
+#[test]
 fn rejects_recursive_default_parameter_evaluation_without_overflow() {
     let sources = project(
         &format!(

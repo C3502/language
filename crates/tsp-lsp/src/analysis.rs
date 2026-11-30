@@ -271,6 +271,15 @@ impl Declaration {
     pub fn visibility(&self) -> AccessModifier {
         self.access.unwrap_or(AccessModifier::Public)
     }
+
+    fn lexical_order(&self, offset: usize) -> (bool, usize, bool, std::cmp::Reverse<usize>) {
+        (
+            !self.span.contains(offset),
+            self.scope.len(),
+            self.span.start > offset,
+            std::cmp::Reverse(self.span.start),
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -705,7 +714,11 @@ impl Analysis {
             call_sites: Vec::new(),
             match_expressions: Vec::new(),
         };
-        builder.visit_statements(&source_file.statements, source_file.span, None);
+        let module_scope = Span::new(
+            source_file.span.start,
+            source_file.span.end.saturating_add(1),
+        );
+        builder.visit_statements(&source_file.statements, module_scope, None);
         let exports = build_exports(&source_file.statements, &builder.declarations);
         let namespace_members =
             build_namespace_members(&source_file.statements, &builder.declarations);
@@ -946,6 +959,15 @@ impl Analysis {
     }
 
     pub fn completions(&self, source: &str, offset: usize) -> Vec<Completion> {
+        self.completions_with(source, offset, push_prelude_class_completions)
+    }
+
+    pub(crate) fn completions_with(
+        &self,
+        source: &str,
+        offset: usize,
+        complete_prelude: impl FnOnce(&str, &mut Vec<Completion>),
+    ) -> Vec<Completion> {
         if self.is_quote_syntax(offset) {
             return Vec::new();
         }
@@ -1086,13 +1108,17 @@ impl Analysis {
                 }
             }
         } else {
-            for declaration in &self.declarations {
-                if !declaration.lexical
-                    || !declaration.scope.contains(offset)
-                    || !declaration.name.starts_with(prefix)
-                {
-                    continue;
-                }
+            let mut declarations = self
+                .declarations
+                .iter()
+                .filter(|declaration| {
+                    declaration.lexical
+                        && declaration.scope.contains(offset)
+                        && declaration.name.starts_with(prefix)
+                })
+                .collect::<Vec<_>>();
+            declarations.sort_by_key(|declaration| declaration.lexical_order(offset));
+            for declaration in declarations {
                 if seen.insert(declaration.name.clone()) {
                     completions.push(Completion {
                         label: declaration.name.clone(),
@@ -1101,15 +1127,7 @@ impl Analysis {
                     });
                 }
             }
-            for builtin in BUILTINS {
-                if builtin.starts_with(prefix) && seen.insert((*builtin).to_owned()) {
-                    completions.push(Completion {
-                        label: (*builtin).to_owned(),
-                        kind: 7,
-                        detail: "built-in type or value".to_owned(),
-                    });
-                }
-            }
+            complete_prelude(prefix, &mut completions);
         }
 
         completions.sort_by(|left, right| left.label.cmp(&right.label));
@@ -1311,14 +1329,10 @@ impl Analysis {
         receiver: &str,
         offset: usize,
     ) -> Option<tsp_stdlib::StdTypeContract> {
-        if let Some((module, export_name)) = self.std_value_at_receiver(receiver, offset) {
-            return tsp_stdlib::type_contract_for_export(&module, &export_name);
-        }
-        (!receiver.contains('.')
-            && self.resolve_lexical(receiver, offset).is_none()
-            && tsp_stdlib::PRELUDE_VALUES.contains(&receiver))
-        .then(|| tsp_stdlib::type_contract(receiver))
-        .flatten()
+        let (module, export_name) = self.std_value_at_receiver(receiver, offset)?;
+        tsp_stdlib::type_contract_for_export(&module, &export_name).filter(|contract| {
+            !crate::stdlib_files::is_prelude_class(contract.specifier, contract.name)
+        })
     }
 
     fn std_instance_contract_for_declaration(
@@ -1328,7 +1342,9 @@ impl Analysis {
     ) -> Option<tsp_stdlib::StdTypeContract> {
         let type_name = declaration.type_name.as_deref()?;
         let type_name = self.expand_type_alias_name(type_name, offset);
-        std_contract_for_type_name(&type_name, offset, self)
+        std_contract_for_type_name(&type_name, offset, self).filter(|contract| {
+            !crate::stdlib_files::is_prelude_class(contract.specifier, contract.name)
+        })
     }
 
     fn std_contract_member_at_receiver(
@@ -1592,6 +1608,8 @@ impl Analysis {
                     && candidate.name == declaration.name
                     && candidate.container == declaration.container
                     && candidate.member == declaration.member
+                    && candidate.is_static == declaration.is_static
+                    && candidate.visibility() == declaration.visibility()
             })
             .map(|(index, _)| index)
             .collect::<HashSet<_>>();
@@ -1616,16 +1634,7 @@ impl Analysis {
             })
             .collect::<Vec<_>>();
 
-        candidates.sort_by_key(|(_, declaration)| {
-            let contains = declaration.span.contains(offset);
-            let before = declaration.span.start <= offset;
-            (
-                !contains,
-                declaration.scope.len(),
-                !before,
-                usize::MAX - declaration.span.start.min(usize::MAX - 1),
-            )
-        });
+        candidates.sort_by_key(|(_, declaration)| declaration.lexical_order(offset));
         candidates.into_iter().map(|(index, _)| index).collect()
     }
 
@@ -1969,6 +1978,29 @@ impl Analysis {
     }
 }
 
+fn push_prelude_class_completions(prefix: &str, completions: &mut Vec<Completion>) {
+    let Some(std) = crate::stdlib_files::file("std") else {
+        return;
+    };
+    let seen = completions
+        .iter()
+        .map(|completion| completion.label.clone())
+        .collect::<HashSet<_>>();
+    completions.extend(tsp_stdlib::PRELUDE_VALUES.iter().filter_map(|&name| {
+        if !name.starts_with(prefix)
+            || seen.contains(name)
+            || std.declaration_kind(name) != Some(crate::stdlib_files::DeclarationKind::Class)
+        {
+            return None;
+        }
+        Some(Completion {
+            label: name.to_owned(),
+            kind: SymbolKind::Class.completion_kind(),
+            detail: format!("class {name}"),
+        })
+    }));
+}
+
 fn build_folding_ranges(source: &str) -> Vec<FoldingRange> {
     let Ok(tokens) = lexer::tokenize(source) else {
         return Vec::new();
@@ -2042,8 +2074,6 @@ fn collect_module_references(statements: &[Statement], references: &mut Vec<Modu
         }
     }
 }
-
-const BUILTINS: &[&str] = tsp_stdlib::PRELUDE_VALUES;
 
 const BUILTIN_ANNOTATIONS: &[&str] = &["Target", "Retention", "Repeatable", "Inherited"];
 
@@ -2246,12 +2276,7 @@ fn std_contract_for_type_name(
             }
         }
     }
-    let Some(index) = analysis.resolve_type_declaration(name, offset) else {
-        return tsp_stdlib::PRELUDE_VALUES
-            .contains(&name)
-            .then(|| tsp_stdlib::type_contract(name))
-            .flatten();
-    };
+    let index = analysis.resolve_type_declaration(name, offset)?;
     let declaration = analysis.declarations.get(index)?;
     let specifier = declaration.import_source.as_deref()?;
     if !tsp_stdlib::is_std_specifier(specifier) {
@@ -2788,7 +2813,7 @@ fn std_export_semantic_token_type(
     if export.enum_members.is_some() {
         return SemanticTokenType::Enum;
     }
-    if export.constructible {
+    if export.constructible || crate::stdlib_files::is_prelude_class(specifier, export.name) {
         return SemanticTokenType::Class;
     }
     match export.kind {
@@ -2986,11 +3011,13 @@ fn paren_call_context(tokens: &[lexer::Token], offset: usize) -> Option<CallCont
     }
 
     let callee = &tokens[callee_index];
-    if !matches!(callee.kind, TokenKind::Identifier) {
+    let (is_new, member, receiver) = call_receiver(tokens, callee_index);
+    if !(matches!(callee.kind, TokenKind::Identifier)
+        || member && matches!(callee.kind, TokenKind::Keyword(_)))
+    {
         return None;
     }
 
-    let (is_new, member, receiver) = call_receiver(tokens, callee_index);
     let argument_hints = argument_hints(tokens, open_index, offset);
     let active_parameter = argument_hints.len().saturating_sub(1);
 
@@ -3041,13 +3068,19 @@ fn trailing_closure_call_context(tokens: &[lexer::Token], offset: usize) -> Opti
             callee_index = skip_type_arguments(tokens, callee_index)?;
         }
         (callee_index, Some(open_paren), Some(previous))
-    } else if matches!(tokens[previous].kind, TokenKind::Identifier) {
+    } else if matches!(
+        tokens[previous].kind,
+        TokenKind::Identifier | TokenKind::Keyword(_)
+    ) {
         (previous, None, None)
     } else {
         return None;
     };
     let callee = tokens.get(callee_index)?;
-    if !matches!(callee.kind, TokenKind::Identifier) {
+    let (is_new, member, receiver) = call_receiver(tokens, callee_index);
+    if !(matches!(callee.kind, TokenKind::Identifier)
+        || member && matches!(callee.kind, TokenKind::Keyword(_)))
+    {
         return None;
     }
     if callee_index > 0
@@ -3065,7 +3098,6 @@ fn trailing_closure_call_context(tokens: &[lexer::Token], offset: usize) -> Opti
         return None;
     }
 
-    let (is_new, member, receiver) = call_receiver(tokens, callee_index);
     let mut argument_hints = match (open_paren, close_paren) {
         (Some(open_paren), Some(close_paren)) => {
             argument_hints(tokens, open_paren, tokens[close_paren].span.start)
@@ -5461,7 +5493,10 @@ impl<'source> IndexBuilder<'source> {
     }
 
     fn signature_until(&self, start: Span, body: Span) -> String {
-        let end = body.start.max(start.start).min(self.source.len());
+        let end = body
+            .start
+            .clamp(start.start, start.end)
+            .min(self.source.len());
         let signature = self.source[start.start.min(end)..end].trim();
         if signature.is_empty() {
             "function".to_owned()
@@ -6553,7 +6588,7 @@ fn interface_member_outline(source: &str, members: &[InterfaceMember]) -> Vec<Ou
 }
 
 fn signature_until(source: &str, start: Span, body: Span) -> String {
-    let end = body.start.max(start.start).min(source.len());
+    let end = body.start.clamp(start.start, start.end).min(source.len());
     source
         .get(start.start.min(end)..end)
         .unwrap_or("")
@@ -7041,7 +7076,6 @@ async function run(): Promise<void> {
             "import { Promise, AbortSignal } from \"std/async\";\n",
             "import { WeakRef, SuppressedError, Disposable, Hashable, Cloneable } from \"std\";\n",
             "const values: Array<Number> = [];\n",
-            "const text: String = \"\";\n",
             "const pending: Promise<Number> = Promise.resolve(1);\n",
             "const weak: WeakRef<Resource> = new WeakRef(resource);\n",
             "const signal: AbortSignal = controller.signal;\n",
@@ -7050,7 +7084,6 @@ async function run(): Promise<void> {
             "const hashable: Hashable = key;\n",
             "const cloneable: Cloneable = value;\n",
             "const valuesAt = values.at;\n",
-            "const textUnits = text.codeUnits;\n",
             "const pendingThen = pending.then;\n",
             "const weakDeref = weak.deref;\n",
             "const signalAborted = signal.aborted;\n",
@@ -7060,7 +7093,6 @@ async function run(): Promise<void> {
             "const resourceDispose = resource.dispose;\n",
             "const hash = hashable.hashCode;\n",
             "const clone = cloneable.clone;\n",
-            "const objectIs = Object.is;\n",
             "const allSettled = Promise.allSettled;\n",
             "const called = pending.then(value => value);\n",
             "const picked = values.at(0);\n",
@@ -7070,10 +7102,6 @@ async function run(): Promise<void> {
 
         let cases = [
             ("values.at", &["at", "length", "iterator"][..]),
-            (
-                "text.codeUnits",
-                &["codeUnits", "codePoints", "graphemes"][..],
-            ),
             ("pending.then", &["then", "catch", "finally"][..]),
             ("weak.deref", &["deref"][..]),
             ("signal.aborted", &["aborted", "reason"][..]),
@@ -7081,7 +7109,6 @@ async function run(): Promise<void> {
             ("resource.dispose", &["dispose"][..]),
             ("hashable.hashCode", &["hashCode", "equals"][..]),
             ("cloneable.clone", &["clone"][..]),
-            ("Object.is", &["is"][..]),
             (
                 "Promise.allSettled",
                 &["all", "allSettled", "any", "race"][..],
@@ -7111,11 +7138,6 @@ async function run(): Promise<void> {
                 "at(index: Number): Optional<T>",
             ),
             (
-                "text.codeUnits",
-                "String",
-                "codeUnits(): Iterable<Number>",
-            ),
-            (
                 "pending.then",
                 "Promise",
                 "then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, Union<E, F>>",
@@ -7140,11 +7162,6 @@ async function run(): Promise<void> {
                 "hashCode(): Number",
             ),
             ("cloneable.clone", "Cloneable", "clone(): Output"),
-            (
-                "Object.is",
-                "Object",
-                "is(a: unknown, b: unknown): Boolean",
-            ),
             (
                 "Promise.allSettled",
                 "Promise",
@@ -7438,7 +7455,7 @@ type Missing = Models.Hidden;
     }
 
     #[test]
-    fn completes_std_module_specifiers_and_keeps_prelude_small() {
+    fn completes_std_module_specifiers() {
         let source = "import { Value } from \"std\";\n";
         let source_file = parse(source).expect("std import should parse");
         let analysis = Analysis::new(source, &source_file);
@@ -7466,21 +7483,36 @@ type Missing = Models.Hidden;
         assert!(analysis
             .completions(source, source.find('{').unwrap() + 1)
             .is_empty());
+    }
 
-        let source = "const value = 1;\n";
-        let source_file = parse(source).expect("source should parse");
+    #[test]
+    fn direct_completions_use_parsed_prelude_class_declarations() {
+        let source = "const value = 1\n";
+        let source_file = parse(source).expect("prelude completion source should parse");
         let analysis = Analysis::new(source, &source_file);
-        let labels = analysis
+        let completions = analysis.completions(source, source.len());
+
+        for name in ["String", "Number", "Boolean", "BigInt", "Symbol", "Object"] {
+            let matches = completions
+                .iter()
+                .filter(|completion| completion.label == name)
+                .collect::<Vec<_>>();
+            assert_eq!(matches.len(), 1, "{name}: {completions:#?}");
+            assert_eq!(matches[0].kind, SymbolKind::Class.completion_kind());
+            assert_eq!(matches[0].detail, format!("class {name}"));
+        }
+
+        let source = "const String = 1\n";
+        let source_file = parse(source).expect("shadowing source should parse");
+        let analysis = Analysis::new(source, &source_file);
+        let matches = analysis
             .completions(source, source.len())
             .into_iter()
-            .map(|completion| completion.label)
+            .filter(|completion| completion.label == "String")
             .collect::<Vec<_>>();
-        for prelude in ["Number", "String", "Boolean", "BigInt", "Symbol", "Object"] {
-            assert!(labels.contains(&prelude.to_owned()));
-        }
-        for excluded in ["NaN", "Infinity", "Array", "Error"] {
-            assert!(!labels.contains(&excluded.to_owned()));
-        }
+        assert_eq!(matches.len(), 1, "{matches:#?}");
+        assert_ne!(matches[0].kind, SymbolKind::Class.completion_kind());
+        assert_ne!(matches[0].detail, "class String");
     }
 
     #[test]
