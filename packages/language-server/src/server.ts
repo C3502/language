@@ -161,7 +161,7 @@ export function startServer(): void {
   )
   const analyses = new Map<string, AnalyzeResult>()
   const documentAnalyses = new Map<string, AnalyzeResult>()
-  const projectDiagnostics = new Map<string, ProjectDiagnostic[]>()
+  let publishedDiagnosticUris = new Set<string>()
   const externalDocuments = new Map<string, OpenDocument>()
   const workspaceRoots = new Set<string>()
   let supportsFolderChanges = false
@@ -296,17 +296,9 @@ export function startServer(): void {
   documents.onDidClose(({ document }) => {
     analyses.delete(document.uri)
     documentAnalyses.delete(document.uri)
-    projectDiagnostics.delete(document.uri)
     externalDocuments.delete(document.uri)
     symbols.clearOccurrenceCache()
-    void connection.sendDiagnostics({
-      uri: document.uri,
-      diagnostics: [],
-    })
-    refreshProjectDiagnostics()
-    for (const openDocument of documents.all()) {
-      publishDocumentDiagnostics(openDocument)
-    }
+    publishAllDiagnostics()
   })
 
   connection.onDidChangeWatchedFiles(() => {
@@ -1203,36 +1195,6 @@ export function startServer(): void {
   }
 
   function publishAllDiagnostics(): void {
-    refreshProjectDiagnostics()
-    for (const openDocument of documents.all()) {
-      publishDocumentDiagnostics(openDocument)
-    }
-  }
-
-  function publishDocumentDiagnostics(document: TextDocument): void {
-    const localDiagnostics = documentAnalyses.get(document.uri)?.diagnostics ?? []
-    const diagnostics = [
-      ...localDiagnostics,
-      ...(projectDiagnostics.get(document.uri) ?? []).filter(project =>
-        project.phase !== 'parse' || !localDiagnostics.some(diagnostic =>
-          diagnostic.phase === 'parse'
-          && diagnostic.code === project.code
-          && diagnostic.message === project.message
-          && diagnostic.span.start === project.span.start
-          && diagnostic.span.end === project.span.end,
-        ),
-      ),
-    ]
-    void connection.sendDiagnostics({
-      uri: document.uri,
-      version: document.version,
-      diagnostics: diagnostics.map(diagnostic =>
-        lspDiagnostic(document, diagnostic),
-      ),
-    })
-  }
-
-  function refreshProjectDiagnostics(): void {
     const collection = collectProjectSources()
     const result = binding.checkProject(
       JSON.stringify(
@@ -1254,16 +1216,49 @@ export function startServer(): void {
       byPath.set(key, fileDiagnostics)
     }
 
-    projectDiagnostics.clear()
+    const published = new Set<string>()
     for (const document of documents.all()) {
       const path = fileUriPath(document.uri)
-      projectDiagnostics.set(
-        document.uri,
-        path
-          ? byPath.get(normalizeProjectPath(path)) ?? []
-          : [],
-      )
+      const project = path ? byPath.get(normalizeProjectPath(path)) ?? [] : []
+      const local = documentAnalyses.get(document.uri)?.diagnostics ?? []
+      const combined = [
+        ...local,
+        ...project.filter(issue =>
+          issue.phase !== 'parse' || !local.some(diagnostic =>
+            diagnostic.phase === 'parse'
+            && diagnostic.code === issue.code
+            && diagnostic.message === issue.message
+            && diagnostic.span.start === issue.span.start
+            && diagnostic.span.end === issue.span.end,
+          ),
+        ),
+      ]
+      published.add(document.uri)
+      void connection.sendDiagnostics({
+        uri: document.uri,
+        version: document.version,
+        diagnostics: combined.map(issue => lspDiagnostic(document, issue)),
+      })
     }
+
+    for (const { uri, path, source } of collection.sources) {
+      const issues = byPath.get(normalizeProjectPath(path))
+      if (published.has(uri) || !issues?.length) {
+        continue
+      }
+      const document = TextDocument.create(uri, 'tsp', 0, source)
+      published.add(uri)
+      void connection.sendDiagnostics({
+        uri,
+        diagnostics: issues.map(issue => lspDiagnostic(document, issue)),
+      })
+    }
+    for (const uri of publishedDiagnosticUris) {
+      if (!published.has(uri)) {
+        void connection.sendDiagnostics({ uri, diagnostics: [] })
+      }
+    }
+    publishedDiagnosticUris = published
   }
 
   function collectProjectSources(): {

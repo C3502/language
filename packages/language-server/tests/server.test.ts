@@ -3641,6 +3641,7 @@ describe('tsp language server', () => {
       'const result: Number = value',
       '',
     ].join('\n')
+    const invalid = '/* 🌲 */ export const value = {}\n'
     fs.writeFileSync(mainPath, text)
 
     try {
@@ -3686,7 +3687,7 @@ describe('tsp language server', () => {
             }),
           ],
           after() {
-            fs.writeFileSync(modulePath, 'export const value = ;\n')
+            fs.writeFileSync(modulePath, invalid)
           },
         },
         {
@@ -3695,6 +3696,19 @@ describe('tsp language server', () => {
               changes: [{ uri: moduleUri, type: 2 }],
             }),
             request(4, 'textDocument/documentLink', {
+              textDocument: { uri: mainUri },
+            }),
+          ],
+          after() {
+            fs.writeFileSync(modulePath, 'export const value = 2\n')
+          },
+        },
+        {
+          messages: [
+            notification('workspace/didChangeWatchedFiles', {
+              changes: [{ uri: moduleUri, type: 2 }],
+            }),
+            request(7, 'textDocument/documentLink', {
               textDocument: { uri: mainUri },
             }),
           ],
@@ -3732,8 +3746,27 @@ describe('tsp language server', () => {
         )
       expect(published[0]).toContain('module-not-found')
       expect(published[1]).toEqual([])
-      expect(published[2]?.length).toBeGreaterThan(0)
+      expect(published[2]).toEqual([])
+      expect(published[3]).toEqual([])
       expect(published.at(-1)).toContain('module-not-found')
+      const dependency = output
+        .filter(message =>
+          message.method === 'textDocument/publishDiagnostics'
+          && message.params?.uri === moduleUri,
+        )
+        .map(message => message.params?.diagnostics)
+      const brace = invalid.indexOf('{')
+      expect(dependency).toEqual([
+        [expect.objectContaining({
+          code: 'parse-error',
+          message: 'expected an expression, found `{`',
+          range: {
+            start: { line: 0, character: brace },
+            end: { line: 0, character: brace + 1 },
+          },
+        })],
+        [],
+      ])
     }
     finally {
       fs.rmSync(directory, { recursive: true, force: true })
