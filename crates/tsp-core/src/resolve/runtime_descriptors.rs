@@ -39,7 +39,7 @@ impl DescriptorCallable {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct DescriptorParameter {
+pub(crate) struct DescriptorParameter {
     callable: DescriptorCallable,
     index: usize,
 }

@@ -41,10 +41,11 @@ fn source(body: &str) -> String {
 }
 
 #[test]
-fn catch_success_value_comes_from_the_recovery_callback() {
+fn catch_success_includes_original_fulfillment_and_recovery() {
     assert_ok(&source(
         r#"
-const recovered: Promise<String, never> = request().catch(() => "fallback")
+import type { Union } from "std"
+const recovered: Promise<Union<Number, String>, never> = request().catch(() => "fallback")
 "#,
     ));
 
@@ -59,7 +60,7 @@ const recovered: Promise<Number, never> = request().catch(() => "fallback")
 
     assert_ok(&source(
         r#"
-const recovered: Promise<String, ProtocolError> = request().catch(() => {
+const recovered: Promise<Number, ProtocolError> = request().catch(() => {
   return Promise.reject(new ProtocolError())
 })
 "#,

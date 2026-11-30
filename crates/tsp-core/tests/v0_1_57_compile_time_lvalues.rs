@@ -232,7 +232,7 @@ export function writeMember(): Number {{
 }
 
 #[test]
-fn writes_nested_array_indices_and_keeps_value_semantics_for_arguments() {
+fn writes_nested_array_indices_and_shares_array_arguments() {
     let sources = project(
         &format!(
             r#"
@@ -255,10 +255,10 @@ export function nestedWrite(): Number {{
 }}
 
 {CT}
-export function argumentValueSemantics(): Number {{
+export function argumentReferenceSemantics(): Number {{
   let original = [1, 2, 3]
   let updated = replaceFirst(original)
-  if (original[0] != 1) {{ return 1 / 0 }}
+  if (original[0] != 99) {{ return 1 / 0 }}
   if (updated[0] != 99) {{ return 1 / 0 }}
   if (updated[1] != 2) {{ return 1 / 0 }}
   return updated[0]
@@ -266,10 +266,10 @@ export function argumentValueSemantics(): Number {{
 "#
         ),
         &marker_main(
-            "nestedWrite, argumentValueSemantics",
+            "nestedWrite, argumentReferenceSemantics",
             &[
                 ("nestedWrite", "Nested"),
-                ("argumentValueSemantics", "Arguments"),
+                ("argumentReferenceSemantics", "Arguments"),
             ],
         ),
     );

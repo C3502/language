@@ -4,6 +4,7 @@ use crate::annotations::{
 };
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
+use crate::evaluation::EvalArray;
 use crate::span::Span;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -158,10 +159,16 @@ struct ModuleInfo {
 }
 
 #[derive(Debug, Clone, Default)]
-struct MacroTypeBindings {
+pub(crate) struct MacroTypeBindings {
     named: HashMap<String, Option<&'static str>>,
-    aliases: HashMap<String, TypeNode>,
+    aliases: HashMap<String, TypeAliasDeclaration>,
     namespaces: HashMap<String, String>,
+    reexports: HashMap<String, HashMap<String, &'static str>>,
+}
+
+enum MacroTypeBinding<'a> {
+    Standard(&'static str),
+    Alias(&'a str, &'a TypeAliasDeclaration),
 }
 
 #[derive(Debug)]
@@ -243,7 +250,7 @@ pub(crate) enum MacroValue {
     UnpairedString(Utf16String),
     BigInt(String),
     PreludeClass(&'static str),
-    Array(Vec<MacroValue>),
+    Array(EvalArray<MacroValue>),
     Node(MacroNode),
     Context,
     SourceFile(usize),
@@ -253,7 +260,65 @@ pub(crate) enum MacroValue {
     Opaque(String),
 }
 
+impl crate::evaluation::CastValue for MacroValue {
+    fn category(&self) -> &'static str {
+        self.type_description()
+    }
+    fn matches_literal(&self, literal: &TypeLiteral) -> bool {
+        match (self, literal) {
+            (Self::Null, TypeLiteral::Null) | (Self::Undefined, TypeLiteral::Undefined) => true,
+            (Self::Boolean(v), TypeLiteral::Boolean(w)) => v == w,
+            (Self::Number(v), TypeLiteral::Number(w)) => {
+                Some(*v) == crate::annotations::parse_number_literal(w)
+            }
+            (Self::String(v), TypeLiteral::String(w)) => v == &w.value,
+            (Self::BigInt(v), TypeLiteral::BigInt(w)) => {
+                crate::annotations::parse_bigint_literal(v)
+                    .zip(crate::annotations::parse_bigint_literal(w))
+                    .is_some_and(|(v, w)| v == w)
+            }
+            _ => false,
+        }
+    }
+    fn matches_named(&self, name: &str) -> Option<bool> {
+        if matches!(self, Self::Opaque(_)) {
+            return None;
+        }
+        Some(match name {
+            "Object" => matches!(
+                self,
+                Self::Array(_)
+                    | Self::Node(_)
+                    | Self::Context
+                    | Self::SourceFile(_)
+                    | Self::TypeChecker(_)
+                    | Self::Diagnostic(_)
+                    | Self::PreludeClass(_)
+                    | Self::SemanticType(_)
+            ),
+            "Number" | "String" | "BigInt" | "Boolean" | "Symbol" => {
+                self.type_description() == name
+            }
+            name if is_ast_type_name(name) => match self {
+                Self::Node(node) => node_matches_type_name(node, name),
+                _ => {
+                    self.type_description() == name
+                        || (name == "Type" && matches!(self, Self::SemanticType(_)))
+                }
+            },
+            _ => return None,
+        })
+    }
+}
+
 impl MacroValue {
+    pub(crate) fn as_array(&self) -> Option<&EvalArray<Self>> {
+        match self {
+            Self::Array(array) => Some(array),
+            _ => None,
+        }
+    }
+
     fn from_utf16_string(value: Utf16String) -> Self {
         match value.to_utf8() {
             Ok(text) => Self::String(text),
@@ -413,14 +478,18 @@ pub(crate) fn execute_import_macro_value(
         state,
     )?;
     let source = match &value {
-        MacroValue::Array(values) => values.iter().find(|value| match value {
-            MacroValue::String(_) | MacroValue::UnpairedString(_) => true,
-            MacroValue::Node(MacroNode::Statement(statement)) => {
-                matches!(statement.kind, StatementKind::Import(_))
-            }
-            _ => false,
-        }),
-        value => Some(value),
+        MacroValue::Array(values) => values
+            .snapshot()
+            .iter()
+            .find(|value| match value {
+                MacroValue::String(_) | MacroValue::UnpairedString(_) => true,
+                MacroValue::Node(MacroNode::Statement(statement)) => {
+                    matches!(statement.kind, StatementKind::Import(_))
+                }
+                _ => false,
+            })
+            .cloned(),
+        value => Some(value.clone()),
     };
     if matches!(source, Some(MacroValue::UnpairedString(_))) {
         return Err(unpaired_string_error(annotation.span, "an import macro"));
@@ -673,35 +742,46 @@ impl<'a> ModuleLoader<'a> {
     }
 
     fn discover(&mut self) {
+        // Link every static edge, including back edges. Ordinary ESM cycles are legal.
+        let mut index = 0;
+        while index < self.modules.len() {
+            for edge in collect_static_module_edges(&self.modules[index].source_file, false) {
+                if is_standard_library_specifier(&edge.specifier) {
+                    continue;
+                }
+                if let Some(target) = self.resolve_edge(index, &edge) {
+                    self.modules[index]
+                        .resolved_imports
+                        .insert(edge.specifier, target);
+                }
+            }
+            index += 1;
+        }
+
         for index in 0..self.modules.len() {
-            self.visit(index);
+            if crate::macro_imports::contains_macro_declaration(
+                &self.modules[index].source_file.statements,
+            ) {
+                self.check_macro_cycles(index);
+            }
         }
     }
 
-    fn visit(&mut self, index: usize) {
-        match self.states.get(index).copied().unwrap_or(LoadVisit::Done) {
-            LoadVisit::Done => return,
-            LoadVisit::Visiting => return,
-            LoadVisit::New => {}
+    fn check_macro_cycles(&mut self, index: usize) {
+        if self.states[index] != LoadVisit::New {
+            return;
         }
         self.states[index] = LoadVisit::Visiting;
         self.stack.push(index);
-        let edges = collect_static_module_edges(&self.modules[index].source_file);
-        for edge in edges {
-            if is_standard_library_specifier(&edge.specifier) {
-                continue;
-            }
-            let Some(target) = self.resolve_edge(index, &edge) else {
+        for edge in collect_static_module_edges(&self.modules[index].source_file, true) {
+            let Some(&target) = self.modules[index].resolved_imports.get(&edge.specifier) else {
                 continue;
             };
             if self.states[target] == LoadVisit::Visiting {
                 self.report_cycle(target, &edge);
-                continue;
+            } else {
+                self.check_macro_cycles(target);
             }
-            self.modules[index]
-                .resolved_imports
-                .insert(edge.specifier.clone(), target);
-            self.visit(target);
         }
         self.stack.pop();
         self.states[index] = LoadVisit::Done;
@@ -813,6 +893,13 @@ impl<'a> ModuleLoader<'a> {
             .iter()
             .position(|index| *index == target)
             .unwrap_or(0);
+        if !self.stack[start..].iter().any(|&index| {
+            crate::macro_imports::contains_macro_declaration(
+                &self.modules[index].source_file.statements,
+            )
+        }) {
+            return;
+        }
         let names = self.stack[start..]
             .iter()
             .chain(std::iter::once(&target))
@@ -846,7 +933,37 @@ fn build_world(loaded_modules: Vec<LoadedModule>) -> World {
         .map(ModuleInfo::new)
         .collect::<Vec<_>>();
     let exports = compute_module_exports(&modules);
+    let type_exports = if modules.iter().any(|m| !m.resolved_imports.is_empty()) {
+        let graph = modules
+            .iter()
+            .map(|m| {
+                (
+                    m.path.as_deref().unwrap_or_else(|| Path::new(&m.specifier)),
+                    &m.source_file,
+                    &m.resolved_imports,
+                )
+            })
+            .collect::<Vec<_>>();
+        crate::project::standard_type_reexports(
+            &graph,
+            &[
+                ("std/collections", "Array"),
+                ("std/collections", "ReadonlyArray"),
+            ],
+        )
+    } else {
+        Vec::new()
+    };
     for (index, module) in modules.iter_mut().enumerate() {
+        for (source, target) in &module.resolved_imports {
+            if let Some(exports) = type_exports.get(*target).filter(|e| !e.is_empty()) {
+                module
+                    .types
+                    .reexports
+                    .insert(source.clone(), exports.clone());
+            }
+        }
+        module.types.collect(&module.source_file.statements, "");
         module.exports = exports.get(index).cloned().unwrap_or_default();
         let mut imports = HashMap::new();
         collect_imports(
@@ -880,8 +997,6 @@ impl ModuleInfo {
             .enumerate()
             .map(|(index, declaration)| (declaration.name.name.clone(), index))
             .collect();
-        let mut types = MacroTypeBindings::default();
-        types.collect(&module.source_file.statements, "");
         let value_bindings = declared_value_bindings(&module.source_file.statements);
         Self {
             specifier: module.specifier,
@@ -893,7 +1008,7 @@ impl ModuleInfo {
             functions,
             function_names,
             value_bindings,
-            types,
+            types: MacroTypeBindings::default(),
             resolved_imports: module.resolved_imports,
             exports: HashMap::new(),
             imports: HashMap::new(),
@@ -1299,6 +1414,12 @@ fn collect_imports(
 }
 
 impl MacroTypeBindings {
+    pub(crate) fn from_statements(statements: &[Statement]) -> Self {
+        let mut types = Self::default();
+        types.collect(statements, "");
+        types
+    }
+
     fn collect(&mut self, statements: &[Statement], prefix: &str) {
         for statement in statements {
             match &statement.kind {
@@ -1315,7 +1436,7 @@ impl MacroTypeBindings {
                 StatementKind::TypeAlias(alias) => {
                     self.aliases
                         .entry(qualify_type_binding_name(prefix, &alias.name.name))
-                        .or_insert_with(|| alias.type_node.clone());
+                        .or_insert_with(|| alias.clone());
                 }
                 StatementKind::Namespace(namespace) => {
                     let name = entity_name_path(&namespace.name);
@@ -1355,7 +1476,7 @@ impl MacroTypeBindings {
         }
         for specifier in &import.named_imports {
             let name = module_export_name(&specifier.imported);
-            let canonical = standard_macro_type_name(source, &name);
+            let canonical = self.imported_type(source, &name);
             if canonical.is_some() || crate::stdlib::export_has_type(source, &name) != Some(false) {
                 let local = specifier.local.as_ref().map_or(&name, |local| &local.name);
                 self.named
@@ -1364,7 +1485,12 @@ impl MacroTypeBindings {
         }
     }
 
-    fn resolve(&self, type_node: &TypeNode) -> Option<&'static str> {
+    fn imported_type(&self, source: &str, name: &str) -> Option<&'static str> {
+        standard_macro_type_name(source, name)
+            .or_else(|| self.reexports.get(source)?.get(name).copied())
+    }
+
+    pub(crate) fn resolve(&self, type_node: &TypeNode) -> Option<&'static str> {
         self.resolve_inner(type_node, "", &mut HashSet::new())
     }
 
@@ -1387,24 +1513,35 @@ impl MacroTypeBindings {
     fn resolve_name(
         &self,
         name: &str,
-        mut scope: &str,
+        scope: &str,
         visiting: &mut HashSet<String>,
     ) -> Option<&'static str> {
+        match self.lookup(name, scope)? {
+            MacroTypeBinding::Standard(name) => Some(name),
+            MacroTypeBinding::Alias(qualified, alias) => {
+                self.resolve_alias(qualified, &alias.type_node, visiting)
+            }
+        }
+    }
+
+    fn lookup(&self, name: &str, mut scope: &str) -> Option<MacroTypeBinding<'_>> {
         loop {
             let qualified = qualify_type_binding_name(scope, name);
-            if let Some(alias) = self.aliases.get(&qualified) {
-                return self.resolve_alias(&qualified, alias, visiting);
+            if let Some((qualified, alias)) = self.aliases.get_key_value(&qualified) {
+                return Some(MacroTypeBinding::Alias(qualified, alias));
             }
             if let Some((namespace, export)) = qualified.rsplit_once('.') {
                 if let Some(source) = self.namespaces.get(namespace) {
-                    return standard_macro_type_name(source, export);
+                    return self
+                        .imported_type(source, export)
+                        .map(MacroTypeBinding::Standard);
                 }
             }
             if let Some(canonical) = self.named.get(&qualified) {
-                return *canonical;
+                return canonical.map(MacroTypeBinding::Standard);
             }
             if scope.is_empty() {
-                return canonical_prelude_type_name(name);
+                return canonical_prelude_type_name(name).map(MacroTypeBinding::Standard);
             }
             scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
         }
@@ -1429,6 +1566,9 @@ impl MacroTypeBindings {
 fn standard_macro_type_name(source: &str, name: &str) -> Option<&'static str> {
     match source {
         "std" => canonical_prelude_type_name(name),
+        "std/collections" if matches!(name, "Array" | "ReadonlyArray") => {
+            crate::stdlib::export(source, name).map(|export| export.name)
+        }
         "std/ast" => crate::stdlib::export(source, name)
             .filter(|export| is_ast_type_name(export.name))
             .map(|export| export.name),
@@ -1465,10 +1605,18 @@ fn entity_name_path(name: &EntityName) -> String {
         .join(".")
 }
 
-fn collect_static_module_edges(source_file: &SourceFile) -> Vec<StaticModuleEdge> {
+fn collect_static_module_edges(
+    source_file: &SourceFile,
+    value_bindings_only: bool,
+) -> Vec<StaticModuleEdge> {
     let mut edges = Vec::new();
     let mut seen = HashSet::new();
-    collect_static_module_edges_from_statements(&source_file.statements, &mut edges, &mut seen);
+    collect_static_module_edges_from_statements(
+        &source_file.statements,
+        &mut edges,
+        &mut seen,
+        value_bindings_only,
+    );
     edges
 }
 
@@ -1476,18 +1624,38 @@ fn collect_static_module_edges_from_statements(
     statements: &[Statement],
     edges: &mut Vec<StaticModuleEdge>,
     seen: &mut HashSet<String>,
+    value_bindings_only: bool,
 ) {
     for statement in statements {
         match &statement.kind {
-            StatementKind::Import(import) => {
+            StatementKind::Import(import)
+                if !value_bindings_only
+                    || (!import.is_type_only
+                        && (import.namespace_import.is_some()
+                            || import.default_import.is_some()
+                            || import
+                                .named_imports
+                                .iter()
+                                .any(|binding| !binding.is_type_only))) =>
+            {
                 push_static_module_edge(&import.source, edges, seen);
             }
             StatementKind::Export(export) => match &export.kind {
                 ExportKind::Named {
                     source: Some(source),
-                    ..
+                    is_type_only,
+                    specifiers,
+                } if !value_bindings_only
+                    || (!is_type_only
+                        && specifiers.iter().any(|binding| !binding.is_type_only)) =>
+                {
+                    push_static_module_edge(source, edges, seen);
                 }
-                | ExportKind::All { source, .. } => {
+                ExportKind::All {
+                    source,
+                    is_type_only,
+                    ..
+                } if !value_bindings_only || !is_type_only => {
                     push_static_module_edge(source, edges, seen);
                 }
                 ExportKind::Declaration(declaration)
@@ -1496,15 +1664,26 @@ fn collect_static_module_edges_from_statements(
                         std::slice::from_ref(declaration),
                         edges,
                         seen,
+                        value_bindings_only,
                     );
                 }
                 _ => {}
             },
             StatementKind::Namespace(namespace) => {
-                collect_static_module_edges_from_statements(&namespace.body, edges, seen);
+                collect_static_module_edges_from_statements(
+                    &namespace.body,
+                    edges,
+                    seen,
+                    value_bindings_only,
+                );
             }
             StatementKind::DeclareGlobal(global) => {
-                collect_static_module_edges_from_statements(&global.body, edges, seen);
+                collect_static_module_edges_from_statements(
+                    &global.body,
+                    edges,
+                    seen,
+                    value_bindings_only,
+                );
             }
             _ => {}
         }
@@ -2546,60 +2725,132 @@ fn macro_value_matches_type(
     type_node: &TypeNode,
     constraints: &HashMap<&str, Option<&TypeNode>>,
 ) -> bool {
-    match &type_node.kind {
-        TypeNodeKind::Named { name, arguments } => {
-            if let Some(constraint) = constraints.get(name.name.as_str()) {
-                return constraint.is_none_or(|constraint| {
-                    macro_value_matches_type(world, module, value, constraint, constraints)
-                });
+    let scope = MacroParameterTypes {
+        bindings: &world.modules[module].types,
+        namespace: "",
+        parameters: constraints.clone(),
+        defaults: &[],
+        parent: None,
+    };
+    scope.matches(value, type_node, 0)
+}
+
+struct MacroParameterTypes<'a> {
+    bindings: &'a MacroTypeBindings,
+    namespace: &'a str,
+    parameters: HashMap<&'a str, Option<&'a TypeNode>>,
+    defaults: &'a [TypeParameter],
+    parent: Option<&'a Self>,
+}
+
+impl MacroParameterTypes<'_> {
+    fn matches(&self, value: &MacroValue, ty: &TypeNode, depth: usize) -> bool {
+        if depth >= MAX_MACRO_CALL_DEPTH {
+            return false;
+        }
+        let depth = depth + 1;
+        let (name, arguments) = match &ty.kind {
+            TypeNodeKind::Named { name, arguments } => {
+                if let Some(constraint) = self.parameters.get(name.name.as_str()) {
+                    return constraint
+                        .is_none_or(|ty| self.parent.unwrap_or(self).matches(value, ty, depth));
+                }
+                if let Some(parameter) = self.defaults.iter().find(|p| p.name.name == name.name) {
+                    return parameter
+                        .default
+                        .as_ref()
+                        .is_some_and(|default| self.matches(value, default, depth));
+                }
+                (Cow::Borrowed(name.name.as_str()), arguments)
             }
-            if let Some(expected) = world.modules[module].types.resolve(type_node) {
-                return macro_value_matches_named_type(
-                    value,
-                    expected,
-                    arguments,
-                    world,
-                    module,
-                    constraints,
-                );
+            TypeNodeKind::Qualified { name, arguments } => {
+                (Cow::Owned(entity_name_path(name)), arguments)
             }
-            match name.name.as_str() {
+            TypeNodeKind::Array(element) => return self.matches_elements(value, element, depth),
+            TypeNodeKind::Readonly(inner) | TypeNodeKind::Parenthesized(inner) => {
+                return self.matches(value, inner, depth)
+            }
+            TypeNodeKind::Optional(inner) => {
+                return matches!(value, MacroValue::Undefined) || self.matches(value, inner, depth)
+            }
+            TypeNodeKind::Literal(literal) => {
+                return crate::evaluation::CastValue::matches_literal(value, literal)
+            }
+            TypeNodeKind::Tuple(elements) => {
+                let Some(array) = value.as_array() else {
+                    return false;
+                };
+                let values = array.snapshot();
+                for (index, element) in elements.iter().enumerate() {
+                    let (element, optional) = match &element.kind {
+                        TypeNodeKind::NamedTupleElement {
+                            type_node,
+                            optional,
+                            ..
+                        } => (type_node.as_ref(), *optional),
+                        TypeNodeKind::Optional(inner) => (inner.as_ref(), true),
+                        _ => (element, false),
+                    };
+                    if let TypeNodeKind::Rest(rest) = &element.kind {
+                        let tail = MacroValue::Array(
+                            values.get(index..).unwrap_or_default().to_vec().into(),
+                        );
+                        return self.matches(&tail, rest, depth);
+                    }
+                    match values.get(index) {
+                        None | Some(MacroValue::Undefined) if optional => {}
+                        Some(item) if self.matches(item, element, depth) => {}
+                        _ => return false,
+                    }
+                }
+                return values.len() <= elements.len();
+            }
+            _ => return false,
+        };
+        match self.bindings.lookup(&name, self.namespace) {
+            Some(MacroTypeBinding::Standard("Array" | "ReadonlyArray")) => {
+                matches!(arguments.as_slice(), [element] if self.matches_elements(value, element, depth))
+            }
+            Some(MacroTypeBinding::Standard(canonical)) => {
+                macro_value_matches_named_type(value, canonical)
+            }
+            Some(MacroTypeBinding::Alias(qualified, alias)) => {
+                if arguments.len() > alias.type_parameters.len() {
+                    return false;
+                }
+                let mut scope = MacroParameterTypes {
+                    bindings: self.bindings,
+                    namespace: qualified.rsplit_once('.').map_or("", |(ns, _)| ns),
+                    parameters: HashMap::new(),
+                    defaults: &alias.type_parameters,
+                    parent: Some(self),
+                };
+                for (index, parameter) in alias.type_parameters.iter().enumerate() {
+                    if let Some(argument) = arguments.get(index) {
+                        scope
+                            .parameters
+                            .insert(&parameter.name.name, Some(argument));
+                    } else if parameter.default.is_none() {
+                        return false;
+                    }
+                }
+                scope.matches(value, &alias.type_node, depth)
+            }
+            None => match name.as_ref() {
                 "void" => matches!(value, MacroValue::Void | MacroValue::Undefined),
                 "unknown" => true,
-                "Array" => macro_value_matches_named_type(
-                    value,
-                    "Array",
-                    arguments,
-                    world,
-                    module,
-                    constraints,
-                ),
                 type_name => primitive_macro_value_matches(value, type_name),
-            }
+            },
         }
-        TypeNodeKind::Qualified { arguments, .. } => world.modules[module]
-            .types
-            .resolve(type_node)
-            .is_some_and(|expected| {
-                macro_value_matches_named_type(
-                    value,
-                    expected,
-                    arguments,
-                    world,
-                    module,
-                    constraints,
-                )
-            }),
-        TypeNodeKind::Array(element_type) => match value {
-            MacroValue::Array(values) => values.iter().all(|value| {
-                macro_value_matches_type(world, module, value, element_type, constraints)
-            }),
-            _ => false,
-        },
-        TypeNodeKind::Parenthesized(inner) => {
-            macro_value_matches_type(world, module, value, inner, constraints)
-        }
-        _ => true,
+    }
+
+    fn matches_elements(&self, value: &MacroValue, element: &TypeNode, depth: usize) -> bool {
+        value.as_array().is_some_and(|array| {
+            array
+                .snapshot()
+                .iter()
+                .all(|item| self.matches(item, element, depth))
+        })
     }
 }
 
@@ -2615,24 +2866,7 @@ fn primitive_macro_value_matches(value: &MacroValue, type_name: &str) -> bool {
     }
 }
 
-fn macro_value_matches_named_type(
-    value: &MacroValue,
-    type_name: &str,
-    arguments: &[TypeNode],
-    world: &World,
-    module: usize,
-    constraints: &HashMap<&str, Option<&TypeNode>>,
-) -> bool {
-    if type_name == "Array" {
-        return match value {
-            MacroValue::Array(values) => arguments.first().is_none_or(|element_type| {
-                values.iter().all(|value| {
-                    macro_value_matches_type(world, module, value, element_type, constraints)
-                })
-            }),
-            _ => false,
-        };
-    }
+fn macro_value_matches_named_type(value: &MacroValue, type_name: &str) -> bool {
     match value {
         MacroValue::Node(MacroNode::SourceFile(_)) => type_name == "SourceFile",
         MacroValue::Node(node) => node_matches_type_name(node, type_name),
@@ -3081,6 +3315,11 @@ enum ChainResult<'e> {
     Member(MacroValue, Cow<'e, str>, Span),
 }
 
+enum MacroPlace<'a> {
+    Binding(&'a Identifier),
+    Element(EvalArray<MacroValue>, usize),
+}
+
 enum CallTarget<'e> {
     Binding(ImportBinding),
     ContextMethod(Cow<'e, str>),
@@ -3090,6 +3329,7 @@ enum CallTarget<'e> {
 }
 
 struct Evaluator<'a, 'b> {
+    type_parameters: HashSet<String>,
     world: &'a World,
     module: usize,
     invocation_module: usize,
@@ -3111,6 +3351,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             world,
             module,
             invocation_module,
+            type_parameters: HashSet::new(),
             scopes: vec![HashMap::new()],
             state,
             call_depth: 0,
@@ -3158,6 +3399,48 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         ))
     }
 
+    fn resolve_place<'e>(&mut self, target: &'e Expression) -> MacroResult<MacroPlace<'e>> {
+        match &target.kind {
+            ExpressionKind::Parenthesized(inner) => self.resolve_place(inner),
+            ExpressionKind::Identifier(id) => Ok(MacroPlace::Binding(id)),
+            ExpressionKind::Index {
+                object,
+                index,
+                optional: false,
+            } => {
+                let object = self.evaluate_expression(object)?;
+                let index = macro_array_index(&self.evaluate_expression(index)?, target.span)?;
+                match object {
+                    MacroValue::Array(array) => Ok(MacroPlace::Element(array, index)),
+                    other => Err(MacroError::new(
+                        target.span,
+                        "macro-execution",
+                        format!("{} cannot be assigned by index", other.type_description()),
+                    )),
+                }
+            }
+            _ => Err(MacroError::new(
+                target.span,
+                "macro-unsupported",
+                "macros can only assign to local identifiers and array indices",
+            )),
+        }
+    }
+
+    fn write_place(
+        &mut self,
+        place: MacroPlace<'_>,
+        value: MacroValue,
+        span: Span,
+    ) -> MacroResult<()> {
+        match place {
+            MacroPlace::Binding(id) => self.assign(&id.name, value),
+            MacroPlace::Element(array, index) => array
+                .set(index, value, MacroValue::as_array)
+                .map_err(|message| MacroError::new(span, "macro-execution", message)),
+        }
+    }
+
     fn bind_macro_parameters(
         &mut self,
         definition_module: usize,
@@ -3191,7 +3474,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             ))]),
             AnnotationArgument::Spread(spread) => {
                 match self.evaluate_expression(&spread.argument)? {
-                    MacroValue::Array(values) => Ok(values),
+                    MacroValue::Array(values) => Ok(values.into_iter().collect()),
                     other => Err(MacroError::new(
                         spread.span,
                         "macro-argument-type",
@@ -3212,6 +3495,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         values: Vec<MacroValue>,
         span: Span,
     ) -> MacroResult<()> {
+        self.type_parameters
+            .extend(type_parameters.iter().map(|p| p.name.name.clone()));
         let constraints = type_parameters
             .iter()
             .map(|parameter| (parameter.name.name.as_str(), parameter.constraint.as_ref()))
@@ -3408,6 +3693,44 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 Ok(Flow::None)
             }
+            StatementKind::ForOf(loop_) if !loop_.is_await => {
+                let source = self.evaluate_expression(&loop_.expression)?;
+                let elements = crate::evaluation::iteration_values(
+                    source.as_array(),
+                    source.string_units(),
+                    MacroValue::from_utf16_string,
+                )
+                .ok_or_else(|| {
+                    MacroError::new(
+                        loop_.expression.span,
+                        "macro-execution",
+                        "macro for-of requires an array or String",
+                    )
+                })?;
+                for value in elements {
+                    self.scopes.push(HashMap::new());
+                    let result = (|| {
+                        match &loop_.binding {
+                            ForEachBinding::Variable(declaration) => {
+                                let pattern = &declaration.declarations[0].pattern;
+                                self.bind_parameter_pattern(pattern, value)?;
+                            }
+                            ForEachBinding::Expression(target) => {
+                                let place = self.resolve_place(target)?;
+                                self.write_place(place, value, target.span)?;
+                            }
+                        }
+                        self.execute_statement(&loop_.body)
+                    })();
+                    self.pop_scope();
+                    match result? {
+                        Flow::Break => break,
+                        flow @ Flow::Return(_) => return Ok(flow),
+                        Flow::None | Flow::Continue => {}
+                    }
+                }
+                Ok(Flow::None)
+            }
             StatementKind::Break(_) => Ok(Flow::Break),
             StatementKind::Continue(_) => Ok(Flow::Continue),
             StatementKind::Empty => Ok(Flow::None),
@@ -3581,7 +3904,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         ArrayElement::Hole => values.push(MacroValue::Undefined),
                     }
                 }
-                Ok(MacroValue::Array(values))
+                Ok(MacroValue::Array(values.into()))
             }
             ExpressionKind::Unary { operator, operand } => {
                 let value = self.evaluate_expression(operand)?;
@@ -3655,18 +3978,24 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 operator: AssignmentOperator::Assign,
                 value,
             } => {
+                let place = self.resolve_place(target)?;
                 let value = self.evaluate_expression(value)?;
-                let ExpressionKind::Identifier(identifier) = &target.kind else {
-                    return Err(MacroError::new(
-                        target.span,
-                        "macro-unsupported",
-                        "macros can only assign to local identifier bindings",
-                    ));
-                };
-                self.assign(&identifier.name, value.clone())?;
+                self.write_place(place, value.clone(), target.span)?;
                 Ok(value)
             }
-            ExpressionKind::As { expression, .. } => self.evaluate_expression(expression),
+            ExpressionKind::As {
+                expression: inner,
+                type_node,
+            } => {
+                let value = self.evaluate_expression(inner)?;
+                crate::evaluation::checked_cast(
+                    value,
+                    type_node,
+                    &self.world.modules[self.module].types,
+                    |name| self.type_parameters.contains(name),
+                )
+                .map_err(|message| MacroError::new(expression.span, "macro-execution", message))
+            }
             ExpressionKind::Template(template) => {
                 let mut value = Utf16String::default();
                 for (index, quasi) in template.quasis.iter().enumerate() {
@@ -4328,6 +4657,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             world: self.world,
             module: function_module,
             invocation_module: self.invocation_module,
+            type_parameters: HashSet::new(),
             scopes: vec![HashMap::new()],
             state: &mut *self.state,
             call_depth: self.call_depth + 1,
@@ -4474,13 +4804,15 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 .map_err(|message| MacroError::new(span, "macro-execution", message));
         }
         match (object, index) {
-            (MacroValue::Array(values), MacroValue::Number(index))
-                if index >= 0.0 && index.fract() == 0.0 =>
-            {
-                Ok(values
-                    .get(index as usize)
-                    .cloned()
-                    .unwrap_or(MacroValue::Undefined))
+            (MacroValue::Array(values), key) => {
+                let index = macro_array_index(&key, span)?;
+                values.snapshot().get(index).cloned().ok_or_else(|| {
+                    MacroError::new(
+                        span,
+                        "macro-execution",
+                        format!("array index {index} is out of bounds"),
+                    )
+                })
             }
             (other, _) => Err(MacroError::new(
                 span,
@@ -5361,10 +5693,6 @@ impl<'a> Hygienizer<'a> {
             ExpressionKind::Arrow(arrow) => self.arrow(arrow),
             ExpressionKind::Function(function) => {
                 self.push_scope();
-                if let Some(name) = &mut function.name {
-                    self.declare_value(name, false);
-                    self.rename_binding(name);
-                }
                 self.type_parameters(&mut function.type_parameters);
                 self.parameters(&mut function.parameters, false);
                 self.optional_type(&mut function.return_type);
@@ -5985,11 +6313,24 @@ fn binary_type_error(
     )
 }
 
+fn macro_array_index(key: &MacroValue, span: Span) -> MacroResult<usize> {
+    let MacroValue::Number(index) = key else {
+        return Err(MacroError::new(
+            span,
+            "macro-execution",
+            crate::evaluation::INVALID_ARRAY_INDEX,
+        ));
+    };
+    crate::evaluation::array_index(*index)
+        .map_err(|message| MacroError::new(span, "macro-execution", message))
+}
+
 fn macro_values_equal(left: &MacroValue, right: &MacroValue) -> bool {
     match (left, right) {
         (MacroValue::Undefined, MacroValue::Undefined)
         | (MacroValue::Void, MacroValue::Void)
         | (MacroValue::Null, MacroValue::Null) => true,
+        (MacroValue::Array(left), MacroValue::Array(right)) => left.identical(right),
         (MacroValue::Boolean(left), MacroValue::Boolean(right)) => left == right,
         (MacroValue::Number(left), MacroValue::Number(right)) => left == right,
         (MacroValue::String(left), MacroValue::String(right)) => left == right,
@@ -6085,6 +6426,7 @@ fn statement_list(
 ) -> MacroResult<Vec<Statement>> {
     match arguments.get(1) {
         Some(MacroValue::Array(values)) => values
+            .snapshot()
             .iter()
             .map(|value| match value {
                 MacroValue::Node(MacroNode::Statement(statement)) => Ok((**statement).clone()),
@@ -6135,6 +6477,7 @@ fn create_interface_declaration(arguments: &[MacroValue], span: Span) -> MacroRe
     let name = factory_name(arguments, span, "createInterfaceDeclaration")?;
     let members = match arguments.get(1) {
         Some(MacroValue::Array(values)) => values
+            .snapshot()
             .iter()
             .map(|value| match value {
                 MacroValue::Node(MacroNode::InterfaceMember(member)) => Ok(member.clone()),
@@ -6180,6 +6523,7 @@ fn create_enum_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<
     let name = factory_name(arguments, span, "createEnumDeclaration")?;
     let members = match arguments.get(1) {
         Some(MacroValue::Array(values)) => values
+            .snapshot()
             .iter()
             .map(|value| match value {
                 MacroValue::Node(MacroNode::Identifier(identifier)) => Ok(EnumMember {
@@ -6388,6 +6732,7 @@ fn create_class_declaration(arguments: &[MacroValue], span: Span) -> MacroResult
     let name = identifier_from_value(first, span)?;
     let members = match arguments.get(1) {
         Some(MacroValue::Array(values)) => values
+            .snapshot()
             .iter()
             .map(|value| match value {
                 MacroValue::Node(MacroNode::ClassMember(member)) => Ok(member.clone()),
@@ -6457,10 +6802,12 @@ fn create_function_declaration(arguments: &[MacroValue], span: Span) -> MacroRes
         match argument {
             MacroValue::Array(values)
                 if values
+                    .snapshot()
                     .iter()
                     .all(|value| matches!(value, MacroValue::Node(MacroNode::Parameter(_)))) =>
             {
                 parameters = values
+                    .snapshot()
                     .iter()
                     .filter_map(|value| match value {
                         MacroValue::Node(MacroNode::Parameter(parameter)) => {
@@ -6534,6 +6881,7 @@ fn create_type_reference(arguments: &[MacroValue], span: Span) -> MacroResult<Ma
     let name = identifier_from_value(first, span)?;
     let arguments = match arguments.get(1) {
         Some(MacroValue::Array(values)) => values
+            .snapshot()
             .iter()
             .cloned()
             .map(|value| value_to_type_node(value, span))
@@ -6573,6 +6921,7 @@ fn create_call_expression(arguments: &[MacroValue], span: Span) -> MacroResult<M
     let callee = value_to_expression(callee.clone(), span)?;
     let arguments = match arguments.get(1) {
         Some(MacroValue::Array(values)) => values
+            .snapshot()
             .iter()
             .cloned()
             .map(|value| value_to_expression(value, span).map(CallArgument::Expression))
@@ -6615,6 +6964,7 @@ fn create_arrow_function_expression(
 ) -> MacroResult<MacroValue> {
     let parameters = match arguments.first() {
         Some(MacroValue::Array(values)) => values
+            .snapshot()
             .iter()
             .map(|value| match value {
                 MacroValue::Node(MacroNode::Parameter(parameter)) => Ok(parameter.clone()),
@@ -6701,6 +7051,7 @@ fn create_return_statement(arguments: &[MacroValue], span: Span) -> MacroResult<
 fn create_block_statement(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
     let statements = match arguments.first() {
         Some(MacroValue::Array(values)) => values
+            .snapshot()
             .iter()
             .cloned()
             .map(|value| value_to_statement(value, span))
@@ -6903,7 +7254,10 @@ fn pattern_literal_matches(literal: &PatternLiteral, value: &MacroValue) -> bool
         (PatternLiteral::Number(left), MacroValue::Number(right)) => {
             left.parse::<f64>().is_ok_and(|left| left == *right)
         }
-        (PatternLiteral::BigInt(left), MacroValue::BigInt(right)) => left == right,
+        (PatternLiteral::BigInt(left), MacroValue::BigInt(right)) => {
+            crate::pattern_values::canonical_bigint(left)
+                == crate::pattern_values::canonical_bigint(right)
+        }
         (PatternLiteral::String(left), MacroValue::String(right)) => left.value == *right,
         (PatternLiteral::Boolean(left), MacroValue::Boolean(right)) => left == right,
         (PatternLiteral::Null, MacroValue::Null) => true,
@@ -6914,6 +7268,8 @@ fn pattern_literal_matches(literal: &PatternLiteral, value: &MacroValue) -> bool
 
 fn special_constant_matches(identifier: &Identifier, value: &MacroValue) -> MacroResult<bool> {
     Ok(match identifier.name.as_str() {
+        "NaN" | "Infinity" | "-Infinity" => matches!(value, MacroValue::Number(number)
+            if crate::pattern_values::matches_special_number(&identifier.name, *number)),
         "undefined" => matches!(value, MacroValue::Undefined),
         "null" => matches!(value, MacroValue::Null),
         "true" => matches!(value, MacroValue::Boolean(true)),
@@ -8387,10 +8743,6 @@ fn substitute_function_expression(
 ) -> MacroResult<FunctionExpression> {
     Ok(FunctionExpression {
         span: function.span,
-        name: function
-            .name
-            .map(|name| substitute_identifier(name, interpolations))
-            .transpose()?,
         type_parameters: function
             .type_parameters
             .into_iter()
@@ -8403,7 +8755,6 @@ fn substitute_function_expression(
             .transpose()?,
         body: substitute_block(function.body, interpolations)?,
         is_async: function.is_async,
-        is_generator: function.is_generator,
     })
 }
 

@@ -106,6 +106,115 @@ impl Resolver {
         }
     }
 
+    pub(super) fn check_pattern_alternatives(
+        &mut self,
+        pattern: &Pattern,
+        subject: usize,
+        domain: &MatchDomain,
+        covered: &HashSet<(String, String)>,
+        arm_values: &mut HashSet<(String, String)>,
+    ) {
+        if let PatternKind::Or(alternatives) = &pattern.kind {
+            for alternative in alternatives {
+                self.check_pattern_alternatives(alternative, subject, domain, covered, arm_values);
+            }
+            return;
+        }
+        if self.impossible_tuple_length(pattern, subject) {
+            self.diagnostics.push(Diagnostic::error_with_code(
+                pattern.span,
+                "unreachable-match-arm",
+                "array pattern cannot match the length of the subject tuple",
+            ));
+            return;
+        }
+
+        let key = match &pattern.kind {
+            PatternKind::Enum {
+                name,
+                member,
+                payload: None,
+            } => {
+                let Some(owner) = self.canonical_enum_type_name(&entity_name_key(name)) else {
+                    return;
+                };
+                let Some(value) = self.enums[&owner].constant_values.get(&member.name) else {
+                    return;
+                };
+                (owner, value.clone())
+            }
+            PatternKind::Literal(literal) => {
+                let MatchDomain::Enum { name, .. } = domain else {
+                    return;
+                };
+                (name.clone(), pattern_literal_match_value(literal))
+            }
+            _ => return,
+        };
+        if covered.contains(&key) || !arm_values.insert(key) {
+            self.diagnostics.push(Diagnostic::error_with_code(
+                pattern.span,
+                "duplicate-match-pattern",
+                "constant enum value is already covered by an earlier pattern",
+            ));
+        }
+    }
+
+    fn impossible_tuple_length(&self, pattern: &Pattern, subject: usize) -> bool {
+        if let PatternKind::Or(alts) = &pattern.kind {
+            return alts
+                .iter()
+                .all(|alt| self.impossible_tuple_length(alt, subject));
+        }
+        if !matches!(pattern.kind, PatternKind::Array(_)) {
+            return false;
+        }
+        match self.types.get(subject) {
+            Some(StaticType::Tuple(fields) | StaticType::ReadonlyTuple(fields)) => {
+                self.impossible_tuple_slice(pattern, fields)
+            }
+            Some(StaticType::Union(members)) => {
+                !members.is_empty()
+                    && members
+                        .iter()
+                        .all(|member| self.impossible_tuple_length(pattern, *member))
+            }
+            _ => false,
+        }
+    }
+
+    fn impossible_tuple_slice(&self, pattern: &Pattern, fields: &[usize]) -> bool {
+        if let PatternKind::Or(alternatives) = &pattern.kind {
+            return alternatives
+                .iter()
+                .all(|alt| self.impossible_tuple_slice(alt, fields));
+        }
+        let PatternKind::Array(array) = &pattern.kind else {
+            return false;
+        };
+        let (prefix, rest) = match array.elements.split_last() {
+            Some((
+                Pattern {
+                    kind: PatternKind::Rest(inner),
+                    ..
+                },
+                prefix,
+            )) => (prefix, Some(inner)),
+            _ => (array.elements.as_slice(), None),
+        };
+        let Some(suffix) = fields.get(prefix.len()..) else {
+            return true;
+        };
+        prefix
+            .iter()
+            .zip(fields)
+            .any(|(item, field)| self.impossible_tuple_length(item, *field))
+            || rest.map_or_else(
+                || !suffix.is_empty(),
+                |rest| self.impossible_tuple_slice(rest, suffix),
+            )
+    }
+
     fn enum_field_types(&mut self, subject: usize, owner: &str, member: &str) -> Vec<usize> {
         let info = &self.enums[owner];
         let fields = info.payload_fields.get(member).cloned().unwrap_or_default();
@@ -192,13 +301,16 @@ impl Resolver {
                         owner,
                         member: expected,
                         fields,
-                        ..
+                        constant,
                     },
                 ) if self
                     .canonical_enum_type_name(&entity_name_key(name))
                     .as_ref()
                     == Some(owner)
-                    && &member.name == expected =>
+                    && (&member.name == expected
+                        || constant.as_ref().is_some_and(|value| {
+                            self.enums[owner].constant_values.get(&member.name) == Some(value)
+                        })) =>
                 {
                     let patterns = payload.as_deref().unwrap_or_default();
                     if patterns.len() != fields.len() {

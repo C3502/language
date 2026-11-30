@@ -849,7 +849,7 @@ export interface MemberExpression extends Expression {}
 export interface IndexExpression extends Expression {}
 
 /**
- * Expression node for a function expression.
+ * Expression node for an anonymous generator function, including an async generator.
  *
  * This is distinct from `FunctionDeclaration` and `ArrowFunctionExpression`.
  * Parameter and body fields remain deferred.

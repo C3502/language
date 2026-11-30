@@ -3,6 +3,7 @@ use crate::compile_time::{
     callee_contains_optional_link, chain_receiver, evaluate_call_arguments, ChainValue,
 };
 use crate::diagnostic::Diagnostic;
+use crate::evaluation::EvalArray;
 use crate::project::{
     LinkedExport, LinkedImportEnvironment, LinkedNamespace, LinkedProject, LinkedQuoteBinding,
     LinkedValue,
@@ -10,7 +11,6 @@ use crate::project::{
 use crate::span::Span;
 use crate::stdlib;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
 
 const ANNOTATION_PARAMETER_TYPE_CODE: &str = "annotation-parameter-type";
 const ANNOTATION_CONSTRUCTOR_CODE: &str = "annotation-constructor";
@@ -115,9 +115,15 @@ impl AnnotationRetention {
 #[derive(Debug, Clone)]
 pub(crate) struct AnnotationParameterRule {
     pub(crate) type_node: Option<TypeNode>,
-    pub(crate) default_value: Option<ConstantValue>,
+    default_value: Option<AnnotationDefault>,
     pub(crate) is_optional: bool,
     pub(crate) is_rest: bool,
+}
+
+#[derive(Debug, Clone)]
+enum AnnotationDefault {
+    Value(ConstantValue),
+    Deferred(std::sync::Arc<Expression>),
 }
 
 #[derive(Debug, Clone)]
@@ -1034,7 +1040,7 @@ pub(crate) enum ConstantValue {
     Boolean(bool),
     Null,
     Undefined,
-    Array(Arc<[ConstantValue]>),
+    Array(EvalArray<ConstantValue>),
     Enum {
         name: String,
         member: String,
@@ -1084,7 +1090,30 @@ impl FromIterator<u16> for Utf16String {
     }
 }
 
+impl crate::evaluation::CastValue for ConstantValue {
+    fn category(&self) -> &'static str {
+        self.category()
+    }
+    fn matches_literal(&self, literal: &TypeLiteral) -> bool {
+        constant_matches_literal(self, literal)
+    }
+    fn matches_named(&self, name: &str) -> Option<bool> {
+        match name {
+            "Object" => Some(matches!(self, Self::Array(_) | Self::Annotation { .. })),
+            "Number" | "String" | "Boolean" | "BigInt" | "Symbol" => Some(self.category() == name),
+            _ => None,
+        }
+    }
+}
+
 impl ConstantValue {
+    pub(crate) fn as_array(&self) -> Option<&EvalArray<Self>> {
+        match self {
+            Self::Array(array) => Some(array),
+            _ => None,
+        }
+    }
+
     pub(crate) fn from_utf16_string(value: Utf16String) -> Self {
         match value.to_utf8() {
             Ok(text) => Self::String(text),
@@ -1092,7 +1121,7 @@ impl ConstantValue {
         }
     }
 
-    fn string_units(&self) -> Option<impl Iterator<Item = u16> + Clone + '_> {
+    pub(crate) fn string_units(&self) -> Option<impl Iterator<Item = u16> + Clone + '_> {
         let (text, units): (&str, &[u16]) = match self {
             Self::String(text) => (text, &[]),
             Self::UnpairedString(value) => ("", value.units()),
@@ -1190,6 +1219,26 @@ pub(crate) fn validate_with_semantics_and_compile_time(
     }
 }
 
+pub(crate) fn evaluate_module_initializer(
+    statements: &[Statement],
+    semantics: &AnnotationSemantics,
+    context: crate::compile_time::Context<'_>,
+    name: &str,
+    initializer: &Expression,
+    active: &[&Expression],
+) -> Result<ConstantValue, ConstantEvaluationError> {
+    let environment = TypeEnvironment::collect(statements, semantics);
+    let mut validator = AnnotationValidator {
+        semantics,
+        environment: &environment,
+        diagnostics: Vec::new(),
+        constant_scopes: vec![constant_scope_for_statements(statements)],
+        evaluating_initializers: active.to_vec(),
+        compile_time: Some(context),
+    };
+    validator.evaluate_constant_binding(name, initializer.span, 0, initializer)
+}
+
 pub(crate) fn conditional_macro_argument_diagnostics(
     annotation: &Annotation,
     builtin: BuiltinMacro,
@@ -1284,6 +1333,7 @@ fn collect_local_names_from_statement(statement: &Statement, names: &mut HashSet
 
 #[derive(Debug, Default)]
 struct TypeEnvironment {
+    cast_types: crate::macros::MacroTypeBindings,
     annotations: HashSet<String>,
     enums: HashMap<String, EnumInfo>,
     classes: HashSet<String>,
@@ -1322,7 +1372,10 @@ struct ImportedType {
 
 impl TypeEnvironment {
     fn collect(statements: &[Statement], semantics: &AnnotationSemantics) -> Self {
-        let mut environment = Self::default();
+        let mut environment = Self {
+            cast_types: crate::macros::MacroTypeBindings::from_statements(statements),
+            ..Self::default()
+        };
         for statement in statements {
             environment.collect_statement(statement, semantics);
         }
@@ -1531,12 +1584,13 @@ pub(crate) fn annotation_rule_from_declaration(
             compile_time: None,
         };
         for parameter in &constructor.parameters {
-            default_values.push(
-                parameter
-                    .default_value
-                    .as_ref()
-                    .and_then(|expression| validator.evaluate_constant(expression).ok()),
-            );
+            default_values.push(parameter.default_value.as_ref().map(|expression| {
+                match validator.evaluate_constant(expression) {
+                    Ok(value) => AnnotationDefault::Value(value),
+                    // Project helpers and imported constants require the linked definition module.
+                    Err(_) => AnnotationDefault::Deferred(std::sync::Arc::new(expression.clone())),
+                }
+            }));
         }
     }
 
@@ -1708,7 +1762,7 @@ struct AnnotationValidator<'a> {
     environment: &'a TypeEnvironment,
     diagnostics: Vec<Diagnostic>,
     constant_scopes: Vec<ConstantScope<'a>>,
-    evaluating_initializers: Vec<Span>,
+    evaluating_initializers: Vec<&'a Expression>,
     compile_time: Option<crate::compile_time::Context<'a>>,
 }
 
@@ -2029,14 +2083,7 @@ impl<'a> AnnotationValidator<'a> {
             ExpressionKind::Arrow(arrow) => self.check_arrow_function(arrow),
             ExpressionKind::Function(function) => {
                 self.check_parameters(&function.parameters, None);
-                let scope = function
-                    .name
-                    .iter()
-                    .map(|name| (name.name.clone(), ConstantBinding::Runtime))
-                    .collect();
-                self.with_constant_scope(scope, |validator| {
-                    validator.check_body(&function.parameters, &function.body);
-                });
+                self.check_body(&function.parameters, &function.body);
             }
             ExpressionKind::Class(class) => {
                 if let Some(ClassHeritage::Expression(expression)) = &class.extends {
@@ -3329,57 +3376,62 @@ impl<'a> AnnotationValidator<'a> {
                     "annotation constructor parameters must declare a compile-time type",
                 )
             })?;
-            let omitted = arguments.len() <= index
-                || (parameter.default_value.is_some()
-                    && arguments.get(index).is_some_and(|argument| {
-                        !self.constant_matches_type(
-                            &argument.value,
-                            type_node,
-                            &HashMap::new(),
-                            &mut HashSet::new(),
-                        )
-                    }));
-            let value = if omitted {
-                if let Some(default_value) = &parameter.default_value {
-                    default_value.clone()
-                } else if parameter.is_optional {
-                    ConstantValue::Undefined
-                } else {
-                    return Err(ConstantEvaluationError::new(
-                        annotation.span,
-                        format!(
-                            "annotation `@{name}` received {} argument(s), which does not match its constructor parameters",
-                            arguments.len()
-                        ),
-                    ));
+            let argument = arguments.get(index);
+            if argument.is_none_or(|argument| matches!(argument.value, ConstantValue::Undefined)) {
+                if let Some(default) = &parameter.default_value {
+                    let value = match default {
+                        AnnotationDefault::Value(value) => value.clone(),
+                        AnnotationDefault::Deferred(expression) => self
+                            .compile_time
+                            .as_ref()
+                            .and_then(|context| {
+                                context.annotation_default(
+                                    &rule.identity,
+                                    expression,
+                                    &self.evaluating_initializers,
+                                )
+                            })
+                            .ok_or_else(|| {
+                                ConstantEvaluationError::new(
+                                annotation.span,
+                                "annotation default requires its compile-time definition context",
+                            )
+                            })?
+                            .map_err(|mut error| {
+                                error.span = annotation.span;
+                                error
+                            })?,
+                    };
+                    bound_arguments.push(value);
+                    continue;
                 }
-            } else if let Some(argument) = arguments.get(index) {
-                if !self.constant_matches_type(
-                    &argument.value,
-                    type_node,
-                    &HashMap::new(),
-                    &mut HashSet::new(),
-                ) {
-                    return Err(ConstantEvaluationError::new(
-                        argument.span,
-                        format!(
-                            "annotation argument type `{}` is not assignable to parameter type `{}`",
-                            argument.value.category(),
-                            annotation_type_display(type_node)
-                        ),
-                    ));
+                if parameter.is_optional {
+                    bound_arguments.push(ConstantValue::Undefined);
+                    continue;
                 }
-                argument.value.clone()
-            } else {
+            }
+            let Some(argument) = argument else {
                 return Err(ConstantEvaluationError::new(
                     annotation.span,
-                    format!(
-                        "annotation `@{name}` received {} argument(s), which does not match its constructor parameters",
-                        arguments.len()
-                    ),
+                    format!("annotation `@{name}` received {} argument(s), which does not match its constructor parameters", arguments.len()),
                 ));
             };
-            bound_arguments.push(value);
+            if !self.constant_matches_type(
+                &argument.value,
+                type_node,
+                &HashMap::new(),
+                &mut HashSet::new(),
+            ) {
+                return Err(ConstantEvaluationError::new(
+                    argument.span,
+                    format!(
+                        "annotation argument type `{}` is not assignable to parameter type `{}`",
+                        argument.value.category(),
+                        annotation_type_display(type_node)
+                    ),
+                ));
+            }
+            bound_arguments.push(argument.value.clone());
         }
         if let Some(rest_index) = rest_index {
             let parameter = &rule.parameters[rest_index];
@@ -3456,9 +3508,11 @@ impl<'a> AnnotationValidator<'a> {
                             "annotation spread arguments must be compile-time constant arrays",
                         ));
                     };
-                    values.extend(elements.iter().cloned().map(|value| EvaluatedConstant {
-                        span: spread.span,
-                        value,
+                    values.extend(elements.snapshot().iter().cloned().map(|value| {
+                        EvaluatedConstant {
+                            span: spread.span,
+                            value,
+                        }
                     }));
                 }
             }
@@ -3519,33 +3573,48 @@ impl<'a> AnnotationValidator<'a> {
         match self.identifier_constant_binding(identifier) {
             Some((_, ConstantBinding::Value(value))) => Ok(value.clone()),
             Some((scope_index, &ConstantBinding::Initializer(initializer))) => {
-                self.evaluate_constant_binding(identifier, span, scope_index, initializer)
+                self.evaluate_constant_binding(&identifier.name, span, scope_index, initializer)
             }
-            _ => Err(ConstantEvaluationError::new(
-                span,
-                if identifier.name == "Symbol" {
-                    "annotation values cannot contain Symbol values"
-                } else {
-                    "annotation values must be compile-time constants; runtime variables and function values are not allowed"
-                },
-            )),
+            binding => {
+                if binding.is_none() {
+                    if let Some(result) = self.compile_time.as_ref().and_then(|context| {
+                        context.imported_constant(
+                            None,
+                            identifier,
+                            span,
+                            &self.evaluating_initializers,
+                        )
+                    }) {
+                        return result;
+                    }
+                }
+                Err(ConstantEvaluationError::new(
+                    span,
+                    if identifier.name == "Symbol" {
+                        "annotation values cannot contain Symbol values"
+                    } else {
+                        "annotation values must be compile-time constants; runtime variables and function values are not allowed"
+                    },
+                ))
+            }
         }
     }
 
     fn evaluate_constant_binding(
         &mut self,
-        identifier: &Identifier,
+        name: &str,
         span: Span,
         scope_index: usize,
         initializer: &'a Expression,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
-        if self.evaluating_initializers.contains(&initializer.span) {
+        if self
+            .evaluating_initializers
+            .iter()
+            .any(|&active| std::ptr::eq(active, initializer))
+        {
             return Err(ConstantEvaluationError::new(
                 span,
-                format!(
-                    "cyclic annotation constant dependency through `{}`",
-                    identifier.name
-                ),
+                format!("cyclic annotation constant dependency through `{name}`"),
             ));
         }
         if self.evaluating_initializers.len() >= 64 {
@@ -3557,15 +3626,18 @@ impl<'a> AnnotationValidator<'a> {
 
         // An initializer can see its declaration scope and its ancestors.
         let inner_scopes = self.constant_scopes.split_off(scope_index + 1);
-        self.evaluating_initializers.push(initializer.span);
-        let result = self.evaluate_constant(initializer);
+        self.evaluating_initializers.push(initializer);
+        let mut result = self.evaluate_constant(initializer);
         self.evaluating_initializers.pop();
         self.constant_scopes.extend(inner_scopes);
-        if let Ok(value) = &result {
-            self.constant_scopes[scope_index].insert(
-                identifier.name.clone(),
-                ConstantBinding::Value(value.clone()),
-            );
+        if let Ok(value) = &mut result {
+            if scope_index == 0 {
+                if let Some(context) = &self.compile_time {
+                    context.share_constant_array(name, initializer.span, value);
+                }
+            }
+            self.constant_scopes[scope_index]
+                .insert(name.to_owned(), ConstantBinding::Value(value.clone()));
         }
         result
     }
@@ -3607,10 +3679,20 @@ impl<'a> AnnotationValidator<'a> {
             ExpressionKind::BooleanLiteral(value) => Ok(ConstantValue::Boolean(*value)),
             ExpressionKind::NullLiteral => Ok(ConstantValue::Null),
             ExpressionKind::UndefinedLiteral => Ok(ConstantValue::Undefined),
-            ExpressionKind::Parenthesized(inner)
-            | ExpressionKind::As {
-                expression: inner, ..
-            } => self.evaluate_constant(inner),
+            ExpressionKind::Parenthesized(inner) => self.evaluate_constant(inner),
+            ExpressionKind::As {
+                expression: inner,
+                type_node,
+            } => {
+                let value = self.evaluate_constant(inner)?;
+                crate::evaluation::checked_cast(
+                    value,
+                    type_node,
+                    &self.environment.cast_types,
+                    |_| false,
+                )
+                .map_err(|message| ConstantEvaluationError::new(expression.span, message))
+            }
             ExpressionKind::ArrayLiteral(elements) => {
                 let mut values = Vec::with_capacity(elements.len());
                 for element in elements {
@@ -3626,7 +3708,7 @@ impl<'a> AnnotationValidator<'a> {
                                     "annotation array spreads must be compile-time constant arrays",
                                 ));
                             };
-                            values.extend(elements.iter().cloned());
+                            values.extend(elements.snapshot().iter().cloned());
                         }
                         ArrayElement::Hole => values.push(ConstantValue::Undefined),
                     }
@@ -3899,9 +3981,9 @@ impl<'a> AnnotationValidator<'a> {
             }
             PatternKind::Literal(literal) => Ok(constant_matches_pattern_literal(value, literal)),
             PatternKind::SpecialConstant(name) => Ok(match (&*name.name, value) {
-                ("NaN", ConstantValue::Number(value)) => value.is_nan(),
-                ("Infinity", ConstantValue::Number(value)) => *value == f64::INFINITY,
-                ("-Infinity", ConstantValue::Number(value)) => *value == f64::NEG_INFINITY,
+                (name, ConstantValue::Number(value)) => {
+                    crate::pattern_values::matches_special_number(name, *value)
+                }
                 _ => false,
             }),
             PatternKind::Type { binding, type_node } => {
@@ -3947,7 +4029,7 @@ impl<'a> AnnotationValidator<'a> {
                 {
                     return Ok(false);
                 }
-                for (element, value) in elements.iter().zip(values.iter()) {
+                for (element, value) in elements.iter().zip(values.snapshot().iter()) {
                     if !self.constant_pattern_matches_inner(element, value, scope)? {
                         return Ok(false);
                     }
@@ -3955,7 +4037,7 @@ impl<'a> AnnotationValidator<'a> {
                 match rest {
                     Some(rest) => self.constant_pattern_matches_inner(
                         rest,
-                        &ConstantValue::Array(values[elements.len()..].into()),
+                        &ConstantValue::Array(values.snapshot()[elements.len()..].to_vec().into()),
                         scope,
                     ),
                     None => Ok(true),
@@ -3968,6 +4050,23 @@ impl<'a> AnnotationValidator<'a> {
             } if name.segments.len() == 1 => {
                 let expected =
                     self.constant_enum_member(&name.segments[0], member, pattern.span)?;
+                if let ConstantValue::Enum {
+                    name: owner,
+                    member: actual,
+                } = value
+                {
+                    if *owner == name.segments[0].name {
+                        if let Some((_, ConstantBinding::Enum(decl))) =
+                            self.identifier_constant_binding(&name.segments[0])
+                        {
+                            return Ok(crate::pattern_values::same_enum_member(
+                                decl,
+                                actual,
+                                &member.name,
+                            ));
+                        }
+                    }
+                }
                 Ok(constant_strict_equal(value, &expected))
             }
             PatternKind::Enum { .. } => Ok(false),
@@ -4148,25 +4247,39 @@ impl<'a> AnnotationValidator<'a> {
     ) -> Result<ChainValue, ConstantEvaluationError> {
         if let ExpressionKind::Identifier(identifier) = &strip_parenthesized(object).kind {
             let binding = self.identifier_constant_binding(identifier);
-            if !matches!(
-                binding,
-                Some((
-                    _,
-                    ConstantBinding::Initializer(_) | ConstantBinding::Value(_)
-                ))
-            ) {
+            let imported_value = binding.is_none()
+                && identifier
+                    .quote_origin
+                    .as_deref()
+                    .is_none_or(|origin| origin.module == QuoteModule::Local)
+                && self
+                    .compile_time
+                    .as_ref()
+                    .is_some_and(|context| context.has_named_constant_import(&identifier.name));
+            if !imported_value
+                && !matches!(
+                    binding,
+                    Some((
+                        _,
+                        ConstantBinding::Initializer(_) | ConstantBinding::Value(_)
+                    ))
+                )
+            {
                 if binding.is_none()
                     && identifier
                         .quote_origin
                         .as_deref()
                         .is_none_or(|origin| origin.module == QuoteModule::Local)
                 {
-                    if let Some(initializer) = self.compile_time.as_ref().and_then(|context| {
-                        context.imported_constant(&identifier.name, &property.name)
+                    if let Some(result) = self.compile_time.as_ref().and_then(|context| {
+                        context.imported_constant(
+                            Some(&identifier.name),
+                            property,
+                            span,
+                            &self.evaluating_initializers,
+                        )
                     }) {
-                        return self
-                            .evaluate_constant_binding(property, span, 0, initializer)
-                            .map(Some);
+                        return result.map(Some);
                     }
                 }
                 return self
@@ -4391,7 +4504,7 @@ impl<'a> AnnotationValidator<'a> {
                         matches!(
                             value,
                             ConstantValue::Array(elements)
-                                if elements.iter().all(|element| {
+                                if elements.snapshot().iter().all(|element| {
                                     self.constant_matches_type(
                                         element,
                                         &arguments[0],
@@ -4436,7 +4549,7 @@ impl<'a> AnnotationValidator<'a> {
                         matches!(
                             value,
                             ConstantValue::Array(elements)
-                                if elements.iter().all(|element| {
+                                if elements.snapshot().iter().all(|element| {
                                     self.constant_matches_type(
                                         element,
                                         &arguments[0],
@@ -4458,6 +4571,7 @@ impl<'a> AnnotationValidator<'a> {
             }
             TypeNodeKind::Array(inner) => match value {
                 ConstantValue::Array(elements) => elements
+                    .snapshot()
                     .iter()
                     .all(|element| self.constant_matches_type(element, inner, substitutions, seen)),
                 _ => false,
@@ -4471,9 +4585,13 @@ impl<'a> AnnotationValidator<'a> {
             TypeNodeKind::Tuple(elements) => match value {
                 ConstantValue::Array(values) => {
                     values.len() == elements.len()
-                        && values.iter().zip(elements).all(|(value, element)| {
-                            self.constant_matches_type(value, element, substitutions, seen)
-                        })
+                        && values
+                            .snapshot()
+                            .iter()
+                            .zip(elements)
+                            .all(|(value, element)| {
+                                self.constant_matches_type(value, element, substitutions, seen)
+                            })
                 }
                 _ => false,
             },
@@ -4609,7 +4727,7 @@ pub(crate) fn constant_to_string(value: &ConstantValue) -> Option<Utf16String> {
         ConstantValue::Undefined => Some("undefined".into()),
         ConstantValue::Array(elements) => {
             let mut value = Utf16String::default();
-            for (index, element) in elements.iter().enumerate() {
+            for (index, element) in elements.snapshot().iter().enumerate() {
                 if index != 0 {
                     value.push_str(",");
                 }
@@ -4931,7 +5049,7 @@ fn numeric_operand_mismatch(
 
 fn constant_strict_equal(left: &ConstantValue, right: &ConstantValue) -> bool {
     match (left, right) {
-        (ConstantValue::Array(left), ConstantValue::Array(right)) => Arc::ptr_eq(left, right),
+        (ConstantValue::Array(left), ConstantValue::Array(right)) => left.identical(right),
         _ => left == right,
     }
 }
@@ -5209,9 +5327,14 @@ pub(crate) fn evaluate_constant_index(
     }
     let index = constant_index_value(index, span)?;
     match object {
-        ConstantValue::Array(elements) => elements.get(index).cloned().ok_or_else(|| {
-            ConstantEvaluationError::new(span, "annotation constant array index is out of bounds")
-        }),
+        ConstantValue::Array(elements) => {
+            elements.snapshot().get(index).cloned().ok_or_else(|| {
+                ConstantEvaluationError::new(
+                    span,
+                    "annotation constant array index is out of bounds",
+                )
+            })
+        }
         value => Err(ConstantEvaluationError::new(
             span,
             format!(
@@ -5226,22 +5349,14 @@ pub(crate) fn constant_index_value(
     index: &ConstantValue,
     span: Span,
 ) -> Result<usize, ConstantEvaluationError> {
-    let index = match index {
-        ConstantValue::Number(value)
-            if value.is_finite() && *value >= 0.0 && value.fract() == 0.0 =>
-        {
-            usize::try_from(*value as u128).ok()
-        }
-        ConstantValue::BigInt(value) if *value >= 0 => usize::try_from(*value).ok(),
-        ConstantValue::String(value) => value.parse::<usize>().ok(),
-        _ => None,
-    };
-    index.ok_or_else(|| {
-        ConstantEvaluationError::new(
+    let ConstantValue::Number(index) = index else {
+        return Err(ConstantEvaluationError::new(
             span,
-            "annotation constant index must be a non-negative integer",
-        )
-    })
+            crate::evaluation::INVALID_ARRAY_INDEX,
+        ));
+    };
+    crate::evaluation::array_index(*index)
+        .map_err(|message| ConstantEvaluationError::new(span, message))
 }
 
 fn constant_matches_literal(value: &ConstantValue, literal: &TypeLiteral) -> bool {

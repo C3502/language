@@ -86,11 +86,15 @@ fn grouping_and_ordinary_undefined_values_preserve_source_errors() {
         ),
         ("(null?.a)()", "(null?.a)()", "macro calls must target"),
         (
-            "[]?.[0].field",
+            "[undefined]?.[0].field",
             "field",
             "undefined does not expose macro field",
         ),
-        ("[]?.[0]()", "[]?.[0]()", "macro calls must target"),
+        (
+            "[undefined]?.[0]()",
+            "[undefined]?.[0]()",
+            "macro calls must target",
+        ),
         ("0?.()", "0?.()", "macro calls must target"),
         (
             "undeclared?.(badArgument)",

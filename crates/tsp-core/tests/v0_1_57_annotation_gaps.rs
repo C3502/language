@@ -295,18 +295,19 @@ class Bad {}
 "#,
         ),
     ];
-    let found = project_messages(&sources);
-    assert!(
-        found
-            .iter()
-            .any(|message| message.contains("runtime variables")),
-        "expected imported runtime variable diagnostic: {found:#?}"
+    let found = check_project_sources(&sources);
+    let [error] = found.as_slice() else {
+        panic!("expected one error on the mutable import: {found:#?}");
+    };
+    assert_eq!(error.path, sources[1].path);
+    assert_eq!(
+        error.diagnostic.code.as_deref(),
+        Some("annotation-parameter-type")
     );
-    assert!(
-        !found
-            .iter()
-            .any(|message| message.contains("@Marker(answer)")),
-        "imported `const` should be accepted: {found:#?}"
+    let span = error.diagnostic.span;
+    assert_eq!(
+        &sources[1].source[span.start..span.end],
+        "Constants.runtimeValue"
     );
 }
 
@@ -556,10 +557,10 @@ annotation Marker {
   constructor(first: String, optional: Number = 2, fallback: Number = 3, last: String = "last") {}
 }
 
-@Marker("first", "last")
+@Marker("first", undefined, undefined, "last")
 class First {}
 
-@Marker("first", 2, "last")
+@Marker("first", 2, undefined, "last")
 class Second {}
 
 @Marker("first", 2, 4, "last")
@@ -592,7 +593,7 @@ annotation Marker {
 }
 const fallback = 7
 
-@Marker("value", "tail")
+@Marker("value", undefined, "tail")
 class First {}
 
 @Marker("value", fallback, "tail")
@@ -620,7 +621,7 @@ annotation Marker {
   constructor(required: String, optional: Number = 1, fallback: Number = 1, ...rest: String[]) {}
 }
 
-@Marker("value", 2, "a", "b", "c")
+@Marker("value", 2, undefined, "a", "b", "c")
 class First {}
 
 @Marker("value", 1, 0, "a", "b")
@@ -723,5 +724,63 @@ annotation Route {
 @Route([@Header("x"), @Header("y")])
 class Subject {}
 "#,
+    );
+}
+
+#[test]
+fn supplied_arguments_keep_their_positions_even_with_defaults() {
+    let prefix = "annotation A { constructor(n: Number = 1, tail?: String) {} }";
+    for arguments in ["", "undefined", "2, undefined", r#"undefined, "tail""#] {
+        assert_ok(&format!("{prefix}\n@A({arguments}) class C {{}}"));
+    }
+    for arguments in [r#""tail""#, r#"null"#, r#"...["tail"]"#] {
+        assert_error_contains(
+            &format!("{prefix}\n@A({arguments}) class C {{}}"),
+            "not assignable",
+        );
+    }
+}
+
+#[test]
+fn imported_annotation_constants_use_their_owner_and_keep_the_callers_bindings() {
+    let files = [
+        ProjectSource::new("dep.tsp", "const seed = 3\nexport const n = seed + 1\nexport const items = [n]\nexport const absent = null"),
+        ProjectSource::new("barrel.tsp", r#"export { n, items, absent } from "./dep""#),
+        ProjectSource::new(
+            "main.tsp",
+            r#"
+import { n as answer, items, absent } from "./barrel"
+import * as D from "./barrel"
+const n = 9
+const seed = 30
+annotation A { constructor(first: 4, local: 9, second: 4, last: 9, count: 1, empty: undefined) {} }
+@A(D.n, n, answer, n, items.length, absent?.length) class C {}
+"#,
+        ),
+    ];
+    let errors = project_messages(&files);
+    assert!(errors.is_empty(), "{errors:#?}");
+}
+
+#[test]
+fn cyclic_imported_annotation_constants_report_a_diagnostic() {
+    let errors = project_messages(&[
+        ProjectSource::new("a.tsp", "import { b } from \"./b\"\nexport const a = b"),
+        ProjectSource::new("b.tsp", "import { a } from \"./a\"\nexport const b = a"),
+        ProjectSource::new("main.tsp", "import { a } from \"./a\"\nannotation A { constructor(x: Number) {} }\n@A(a) class C {}"),
+    ]);
+    assert!(
+        errors
+            .iter()
+            .any(|message| message.contains("cyclic annotation constant")),
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn recursive_nested_annotation_defaults_are_diagnosed() {
+    assert_error_contains(
+        "annotation A { constructor(next: A = @A) {} }\n@A class C {}",
+        "cyclic annotation constant",
     );
 }

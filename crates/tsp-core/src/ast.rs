@@ -1032,13 +1032,11 @@ pub struct YieldExpression {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FunctionExpression {
     pub span: Span,
-    pub name: Option<Identifier>,
     pub type_parameters: Vec<TypeParameter>,
     pub parameters: Vec<Parameter>,
     pub return_type: Option<TypeNode>,
     pub body: BlockStatement,
     pub is_async: bool,
-    pub is_generator: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -1257,3 +1257,44 @@ class LocalBridge {}
         );
     }
 }
+
+#[test]
+fn explicit_undefined_evaluates_the_helper_default_in_parameter_order() {
+    let source = format!(
+        r#"
+{IMPL}
+{CT}
+function pick(x: Number, y: Number = x + 1): Number {{ return y }}
+annotation Result {{ constructor(a: 4, b: 4, c: 0) {{}} }}
+@Result(pick(3), pick(3, undefined), pick(3, 0)) class C {{}}
+"#
+    );
+    assert_clean(&[ProjectSource::new("main.tsp", source)]);
+}
+
+#[test]
+fn annotation_defaults_call_helpers_in_the_annotation_definition_module() {
+    let lib = format!(
+        r#"
+{IMPL}
+const seed = 2
+@Evaluation(EvaluationTarget.CompileTime, EvaluationTarget.Runtime)
+function next(): Number {{ return seed + 1 }}
+export annotation A {{ constructor(n: 3 = next()) {{}} }}
+@A class Local {{}}
+"#
+    );
+    assert_clean(&[
+        ProjectSource::new("lib.tsp", lib),
+        ProjectSource::new("bridge.tsp", r#"export { A as Marker } from "./lib""#),
+        ProjectSource::new(
+            "main.tsp",
+            r#"
+import { Marker } from "./bridge"
+function next(): String { return "runtime" }
+@Marker class First {}
+@Marker(undefined) class Second {}
+"#,
+        ),
+    ]);
+}

@@ -1058,3 +1058,45 @@ class Original {}
         diagnostic_messages(&diagnostics)
     );
 }
+
+#[test]
+fn ordinary_module_cycles_and_type_only_macro_edges_allow_expansion() {
+    let project = TempProject::new();
+    project.write(
+        "main.tsp",
+        r#"
+import { Keep } from "./mac"
+import "./a"
+@Keep class C {}
+"#,
+    );
+    project.write(
+        "a.tsp",
+        r#"import { read } from "./b"
+export const a = 1"#,
+    );
+    project.write(
+        "b.tsp",
+        r#"import { a } from "./a"
+export function read(): Number { return a }"#,
+    );
+    project.write(
+        "mac.tsp",
+        r#"
+import type { ClassDeclaration } from "std/ast"
+import { type T } from "./types"
+import { a } from "./a"
+export macro Keep(node: ClassDeclaration): ClassDeclaration { return node }
+"#,
+    );
+    project.write(
+        "types.tsp",
+        r#"import { Keep } from "./mac"
+export interface T {}"#,
+    );
+    let expanded =
+        expand_project(&project.root, "main.tsp").expect("expand through legal module cycles");
+    assert_eq!(class_names(&expanded), ["C"]);
+    let checked = check_project(&project.root, "main.tsp");
+    assert!(checked.diagnostics.is_empty(), "{:#?}", checked.diagnostics);
+}

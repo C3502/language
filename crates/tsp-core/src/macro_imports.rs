@@ -469,7 +469,7 @@ fn macro_module_closure(files: &HashMap<PathBuf, (String, SourceFile)>) -> HashS
     closure
 }
 
-fn contains_macro_declaration(statements: &[Statement]) -> bool {
+pub(super) fn contains_macro_declaration(statements: &[Statement]) -> bool {
     statements.iter().any(|statement| match &statement.kind {
         StatementKind::Macro(_) => true,
         StatementKind::Export(export) => match &export.kind {

@@ -1501,6 +1501,31 @@ fn readonly_field_initialization_permission_ends_at_the_closure_boundary() {
 }
 
 #[test]
+fn return_paths_use_the_resolved_type_in_the_callable_scope() {
+    resolve_ok(
+        r#"
+import { Promise as Task } from "std/async"
+type Unit = void
+interface Identity<T> { return T }
+function empty(): Unit {}
+function done(): Identity<undefined> { return }
+async function wait(): Task<Unit> { return }
+class Service { finish(): Unit {} }
+const finish = (): Unit => {}
+const later = async (): Task<Unit> => { return }
+"#,
+    );
+    for source in [
+        "type Result = Number\nfunction missing(): Result {}",
+        "type T = void\nfunction missing<T>(): T {}",
+        "type T = void\nconst missing = <T>(): T => {}",
+        "import { Promise as Task } from \"std/async\"\nasync function missing(): Task<never> {}",
+    ] {
+        assert_code(source, "missing-return");
+    }
+}
+
+#[test]
 fn inferred_fields_widen_only_when_mutable() {
     resolve_ok(
         r#"

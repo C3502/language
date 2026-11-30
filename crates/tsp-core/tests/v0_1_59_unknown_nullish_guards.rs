@@ -123,3 +123,64 @@ function optional(x: unknown): void {
         &["unknown-access"],
     );
 }
+
+#[test]
+fn instanceof_exposes_only_members_of_the_guarded_type() {
+    assert_codes(
+        "class C { n: Number = 1 }; function f(x: unknown): Number { if (x instanceof C) { return x.n }; return 0 }",
+        &[],
+    );
+    assert_codes(
+        "class C { n: Number = 1 }; function f(x: unknown) { if (!(x instanceof C)) { x.n } }",
+        &["unknown-access"],
+    );
+}
+
+#[test]
+fn definite_optional_writes_reach_only_their_continuing_paths() {
+    for body in [
+        "c = new C(); return c.n",
+        "if (c === undefined) { c = new C() }; return c.n",
+        "while (c === undefined) { c = new C() }; return c.n",
+    ] {
+        assert_codes(
+            &format!("class C {{ n: Number = 1 }}; function f(c?: C): Number {{ {body} }}"),
+            &[],
+        );
+    }
+    for body in [
+        "if (flag) { c = new C() }; return c.n",
+        "while (c === undefined) { if (flag) { break }; c = new C() }; return c.n",
+    ] {
+        assert_codes(
+            &format!("class C {{ n: Number = 1 }}; function f(flag: Boolean, c?: C): Number {{ {body} }}"),
+            &["nullish-access"],
+        );
+    }
+}
+
+#[test]
+fn immediate_arrow_writes_invalidate_only_the_captured_binding() {
+    for (call, codes) in [
+        ("(() => { c = undefined })()", &["nullish-access"][..]),
+        (
+            "(() => { (() => { c = undefined })() })()",
+            &["nullish-access"][..],
+        ),
+        ("(() => { return 1 })()", &[][..]),
+        (
+            "(() => { let c: undefined = undefined; c = undefined })()",
+            &[][..],
+        ),
+        ("const deferred = () => { c = undefined }", &[][..]),
+        (
+            "(() => { const deferred = () => { c = undefined } })()",
+            &[][..],
+        ),
+    ] {
+        assert_codes(
+            &format!("class C {{ n = 1 }}; function f(c?: C) {{ if(c !== undefined) {{ {call}; c.n }} }}"),
+            codes,
+        );
+    }
+}

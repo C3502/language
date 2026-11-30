@@ -4215,13 +4215,11 @@ impl Parser {
             span,
             kind: ExpressionKind::Function(Box::new(FunctionExpression {
                 span,
-                name: None,
                 type_parameters,
                 parameters,
                 return_type,
                 body,
                 is_async,
-                is_generator: true,
             })),
         })
     }

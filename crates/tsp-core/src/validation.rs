@@ -1243,7 +1243,7 @@ fn type_literal_match_key(literal: &TypeLiteral) -> String {
         TypeLiteral::String(string) => format!("string:{}", string.value),
         TypeLiteral::Number(text) => format!("number:{}", canonical_number(text)),
         TypeLiteral::BigInt(text) => {
-            format!("bigint:{}", text.replace('_', "").trim_end_matches('n'))
+            format!("bigint:{}", crate::pattern_values::canonical_bigint(text))
         }
         TypeLiteral::Boolean(value) => format!("boolean:{value}"),
         TypeLiteral::Null => "null".to_owned(),
@@ -1550,7 +1550,7 @@ fn pattern_literal_key(literal: &PatternLiteral) -> String {
     match literal {
         PatternLiteral::Number(text) => format!("number:{}", canonical_number(text)),
         PatternLiteral::BigInt(text) => {
-            format!("bigint:{}", text.replace('_', "").trim_end_matches('n'))
+            format!("bigint:{}", crate::pattern_values::canonical_bigint(text))
         }
         PatternLiteral::String(string) => format!("string:{}", string.value),
         PatternLiteral::Boolean(value) => format!("boolean:{value}"),
@@ -1597,7 +1597,7 @@ fn type_literal_key(literal: &TypeLiteral) -> String {
         TypeLiteral::Number(text) => format!("type:number:{}", canonical_number(text)),
         TypeLiteral::BigInt(text) => format!(
             "type:bigint:{}",
-            text.replace('_', "").trim_end_matches('n')
+            crate::pattern_values::canonical_bigint(text)
         ),
         TypeLiteral::Boolean(value) => format!("type:boolean:{value}"),
         TypeLiteral::Null => "type:null".to_owned(),
@@ -3746,7 +3746,7 @@ impl Validator {
         self.statements(
             &function.body.statements,
             YieldContext {
-                generator: function.is_generator,
+                generator: true,
                 match_target: false,
                 generator_finally: false,
             },

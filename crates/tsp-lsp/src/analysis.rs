@@ -5044,32 +5044,6 @@ impl<'source> IndexBuilder<'source> {
             }
             ExpressionKind::Arrow(arrow) => self.visit_arrow(arrow, scope),
             ExpressionKind::Function(function) => {
-                if let Some(name) = &function.name {
-                    let detail = self.signature_until(function.span, function.body.span);
-                    if let Some(index) = self.push(
-                        name,
-                        function.span,
-                        SymbolKind::Function,
-                        detail.clone(),
-                        function.span,
-                        true,
-                        false,
-                        None,
-                        None,
-                        None,
-                    ) {
-                        self.add_signature(
-                            index,
-                            name.name.clone(),
-                            None,
-                            false,
-                            false,
-                            detail,
-                            function.return_type.as_ref(),
-                            &function.parameters,
-                        );
-                    }
-                }
                 self.visit_function(
                     &function.type_parameters,
                     &function.parameters,

@@ -206,6 +206,9 @@ pub(crate) enum LinkedSemanticLiteral {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LinkedSemanticType {
+    This(Option<Box<LinkedSemanticType>>),
+    /// Index in the enclosing function signatures' type parameter list, outermost first.
+    BoundParameter(usize),
     Unknown,
     Never,
     Void,
@@ -260,6 +263,8 @@ pub(crate) struct LinkedSemanticFunctionSignature {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LinkedSemanticTypeParameter {
+    pub name: String,
+    pub descriptor: Option<crate::resolve::DescriptorParameter>,
     pub constraint: Option<LinkedSemanticType>,
     pub default: Option<LinkedSemanticType>,
 }
@@ -5715,30 +5720,73 @@ fn compute_namespace_exports(
     by_path: &HashMap<PathBuf, usize>,
 ) -> Vec<BTreeMap<String, NamespaceCandidate>> {
     module_export_maps(modules.len(), |index, load| {
-        namespace_exports_for_module(&modules[index], by_path, load)
+        let module = &modules[index];
+        namespace_exports_for_module(
+            &module.index,
+            |source| {
+                let target = resolve_module_index(&module.path, source, by_path)?;
+                Some((target, modules[target].path.as_path()))
+            },
+            load,
+        )
     })
 }
 
-fn namespace_exports_for_module(
-    module: &ProjectModule,
-    by_path: &HashMap<PathBuf, usize>,
+/// Resolve type identities using the macro loader's already-linked graph, including
+/// explicit in-memory modules whose specifiers need not be filesystem paths.
+pub(crate) fn standard_type_reexports(
+    modules: &[(&Path, &SourceFile, &HashMap<String, usize>)],
+    requested: &[(&str, &str)],
+) -> Vec<HashMap<String, &'static str>> {
+    let identities: HashMap<_, _> = requested
+        .iter()
+        .filter_map(|(source, name)| {
+            let export = crate::stdlib::export(source, name)?;
+            Some((std_export_identity(source, &export), export.name))
+        })
+        .collect();
+    let indices: Vec<_> = modules
+        .iter()
+        .map(|(path, file, _)| build_module_index(file, path))
+        .collect();
+    module_export_maps(modules.len(), |index, load| {
+        namespace_exports_for_module(
+            &indices[index],
+            |source| {
+                let &target = modules[index].2.get(source)?;
+                Some((target, modules[target].0))
+            },
+            load,
+        )
+    })
+    .into_iter()
+    .map(|exports| {
+        exports
+            .into_iter()
+            .filter_map(|(name, candidate)| match candidate.types.as_slice() {
+                [origin] => Some((name, *identities.get(origin)?)),
+                _ => None,
+            })
+            .collect()
+    })
+    .collect()
+}
+
+fn namespace_exports_for_module<'a>(
+    index: &ModuleIndex,
+    resolve: impl Fn(&str) -> Option<(usize, &'a Path)>,
     load: &mut dyn FnMut(usize) -> BTreeMap<String, NamespaceCandidate>,
 ) -> BTreeMap<String, NamespaceCandidate> {
     let mut result = BTreeMap::<String, NamespaceCandidate>::new();
 
-    for (name, entries) in &module.index.direct {
+    for (name, entries) in &index.direct {
         let candidate = result.entry(name.clone()).or_default();
         for entry in entries {
             candidate.add(entry.kinds, &entry.identity);
         }
     }
 
-    for reexport in module
-        .index
-        .reexports
-        .iter()
-        .chain(&module.index.local_reexports)
-    {
+    for reexport in index.reexports.iter().chain(&index.local_reexports) {
         if crate::stdlib::is_std_specifier(&reexport.source) {
             let Some(export) = crate::stdlib::export(&reexport.source, &reexport.imported) else {
                 continue;
@@ -5757,8 +5805,7 @@ fn namespace_exports_for_module(
             }
             continue;
         }
-        let Some(target_index) = resolve_module_index(&module.path, &reexport.source, by_path)
-        else {
+        let Some((target_index, _)) = resolve(&reexport.source) else {
             continue;
         };
         let target_exports = load(target_index);
@@ -5777,14 +5824,14 @@ fn namespace_exports_for_module(
             .merge(candidate);
     }
 
-    for namespace in &module.index.namespace_reexports {
+    for namespace in &index.namespace_reexports {
         let identity = if crate::stdlib::is_std_specifier(&namespace.source) {
             std_namespace_export_identity(&namespace.source)
         } else {
-            let Some(target) = resolve_module_path(&module.path, &namespace.source, by_path) else {
+            let Some((_, target)) = resolve(&namespace.source) else {
                 continue;
             };
-            namespace_export_identity(&target)
+            namespace_export_identity(target)
         };
         let kinds = if namespace.type_only {
             ExportKinds::TYPE
@@ -5811,7 +5858,7 @@ fn namespace_exports_for_module(
             )
         })
         .collect::<HashMap<_, _>>();
-    for star in &module.index.star_exports {
+    for star in &index.star_exports {
         let target_exports = if let Some(exports) = crate::stdlib::module_exports(&star.source) {
             exports
                 .iter()
@@ -5825,8 +5872,7 @@ fn namespace_exports_for_module(
                 })
                 .collect()
         } else {
-            let Some(target_index) = resolve_module_index(&module.path, &star.source, by_path)
-            else {
+            let Some((target_index, _)) = resolve(&star.source) else {
                 continue;
             };
             load(target_index)

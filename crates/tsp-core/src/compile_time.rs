@@ -2,6 +2,7 @@ use crate::annotations::{
     collect_binding_names, declared_value_bindings, ConstantConversion, ConstantValue, Utf16String,
 };
 use crate::ast::*;
+use crate::evaluation::{iteration_values, EvalArray};
 use crate::project::{
     normalize_project_path, LinkedExport, LinkedImportEnvironment, LinkedProject, LinkedValue,
 };
@@ -51,6 +52,7 @@ enum Completion {
 
 #[derive(Debug, Clone, Default)]
 struct Frame {
+    type_parameters: HashSet<String>,
     values: HashMap<String, ConstantValue>,
     bindings: HashSet<String>,
 }
@@ -63,17 +65,36 @@ struct Budget {
 
 #[derive(Debug, Clone)]
 struct ModuleState<'a> {
+    cast_types: crate::macros::MacroTypeBindings,
     path: PathBuf,
+    statements: &'a [Statement],
     imports: LinkedImportEnvironment,
     semantics: crate::annotations::AnnotationSemantics,
     value_bindings: HashSet<String>,
     unavailable_functions: HashSet<String>,
     functions: HashMap<String, FunctionDeclaration>,
     constants: HashMap<String, &'a Expression>,
+    annotation_constants: std::cell::RefCell<HashMap<String, ConstantValue>>,
+    constant_arrays: std::cell::RefCell<HashMap<(String, Span), EvalArray<ConstantValue>>>,
     enums: HashMap<String, &'a EnumDeclaration>,
 }
 
 impl ModuleState<'_> {
+    // Annotation operands and top-level calls can run in separate evaluators.
+    // Each successful read of the same module binding must expose the same array.
+    fn share_constant_array(&self, name: &str, span: Span, value: &mut ConstantValue) {
+        if let ConstantValue::Array(array) = value {
+            let mut arrays = self.constant_arrays.borrow_mut();
+            *array = arrays
+                .entry((name.to_owned(), span))
+                .or_insert_with(|| {
+                    array.freeze(ConstantValue::as_array);
+                    array.clone()
+                })
+                .clone();
+        }
+    }
+
     fn declares_value(&self, name: &str) -> bool {
         self.value_bindings.contains(name) || self.unavailable_functions.contains(name)
     }
@@ -81,7 +102,7 @@ impl ModuleState<'_> {
 
 #[derive(Debug)]
 pub(crate) struct Context<'a> {
-    modules: HashMap<PathBuf, ModuleState<'a>>,
+    modules: std::rc::Rc<HashMap<PathBuf, ModuleState<'a>>>,
     linked: LinkedProject,
     current_path: PathBuf,
 }
@@ -116,13 +137,19 @@ impl<'a> Context<'a> {
                     Some(&imports),
                 );
                 let mut state = ModuleState {
+                    cast_types: crate::macros::MacroTypeBindings::from_statements(
+                        &source_file.statements,
+                    ),
                     unavailable_functions: unavailable_functions.remove(&path).unwrap_or_default(),
                     path,
+                    statements: &source_file.statements,
                     imports,
                     semantics,
                     value_bindings: declared_value_bindings(&source_file.statements),
                     functions: HashMap::new(),
                     constants: HashMap::new(),
+                    annotation_constants: Default::default(),
+                    constant_arrays: Default::default(),
                     enums: HashMap::new(),
                 };
                 index_statements(&source_file.statements, &mut state);
@@ -130,7 +157,7 @@ impl<'a> Context<'a> {
             })
             .collect();
         Self {
-            modules: module_states,
+            modules: std::rc::Rc::new(module_states),
             linked,
             current_path: PathBuf::new(),
         }
@@ -139,6 +166,12 @@ impl<'a> Context<'a> {
     pub(crate) fn with_current_module(mut self, path: &std::path::Path) -> Self {
         self.current_path = normalize_project_path(path);
         self
+    }
+
+    pub(crate) fn share_constant_array(&self, name: &str, span: Span, value: &mut ConstantValue) {
+        if let Some(module) = self.modules.get(&self.current_path) {
+            module.share_constant_array(name, span, value);
+        }
     }
 
     fn quote_definition(&self, origin: &QuoteOrigin) -> Option<&ModuleState<'a>> {
@@ -169,11 +202,80 @@ impl<'a> Context<'a> {
         Evaluator::new(self, module).lookup(&identifier.name, origin.invocation)
     }
 
-    pub(crate) fn imported_constant(&self, namespace: &str, name: &str) -> Option<&'a Expression> {
+    pub(crate) fn imported_constant(
+        &self,
+        namespace: Option<&str>,
+        identifier: &Identifier,
+        span: Span,
+        active: &[&Expression],
+    ) -> Option<Result<ConstantValue, crate::annotations::ConstantEvaluationError>> {
+        let (owner, name, initializer) = self.constant_import(namespace, &identifier.name)?;
+        if let Some(value) = owner.annotation_constants.borrow().get(name) {
+            return Some(Ok(value.clone()));
+        }
+        Some(
+            crate::annotations::evaluate_module_initializer(
+                owner.statements,
+                &owner.semantics,
+                self.clone_context().with_current_module(&owner.path),
+                name,
+                initializer,
+                active,
+            )
+            .inspect(|value| {
+                owner
+                    .annotation_constants
+                    .borrow_mut()
+                    .insert(name.to_owned(), value.clone());
+            })
+            .map_err(|mut error| {
+                error.span = span;
+                error
+            }),
+        )
+    }
+
+    fn constant_import<'b>(
+        &'b self,
+        namespace: Option<&str>,
+        name: &str,
+    ) -> Option<(&'b ModuleState<'a>, &'b str, &'a Expression)> {
         let caller = self.modules.get(&self.current_path)?;
-        let export = self.namespace_export(caller, namespace, name)?;
-        let (module, name) = self.export_owner(export)?;
-        module.constants.get(name).copied()
+        let export = match namespace {
+            Some(namespace) => self.namespace_export(caller, namespace, name)?,
+            None => {
+                let import = caller.imports.named.get(name)?;
+                if import.type_only {
+                    return None;
+                }
+                &import.export
+            }
+        };
+        self.exported_constant(export)
+    }
+
+    pub(crate) fn has_named_constant_import(&self, name: &str) -> bool {
+        self.constant_import(None, name).is_some()
+    }
+
+    pub(crate) fn annotation_default(
+        &self,
+        identity: &str,
+        expression: &Expression,
+        active: &[&Expression],
+    ) -> Option<Result<ConstantValue, crate::annotations::ConstantEvaluationError>> {
+        let path = identity
+            .rsplit_once("::")
+            .map_or(self.current_path.as_path(), |(path, _)| Path::new(path));
+        let owner = self.modules.get(path)?;
+        Some(crate::annotations::evaluate_module_initializer(
+            owner.statements,
+            &owner.semantics,
+            self.clone_context().with_current_module(&owner.path),
+            identity,
+            expression,
+            active,
+        ))
     }
 
     fn namespace_export<'b>(
@@ -497,7 +599,7 @@ pub(crate) fn evaluate_call_arguments<'e, E>(
                 let ConstantValue::Array(items) = evaluate(&spread.argument)? else {
                     return Err(invalid_spread(spread.span));
                 };
-                values.extend(items.iter().cloned());
+                values.extend(items.snapshot().iter().cloned());
             }
         }
     }
@@ -603,16 +705,31 @@ impl EvalError {
     }
 }
 
-type EvaluationCacheEntry = (
-    (FunctionKey, Vec<ConstantValue>, Vec<TypeNode>),
-    ConstantValue,
-);
+#[derive(Clone, PartialEq, Eq)]
+enum ScalarKey {
+    Number(u64),
+    BigInt(i128),
+    String(String),
+    UnpairedString(Utf16String),
+    Boolean(bool),
+    Null,
+    Undefined,
+    Enum(String, String),
+}
+
+type EvaluationKey = (FunctionKey, Vec<ScalarKey>, Vec<TypeNode>);
+type EvaluationCacheEntry = (EvaluationKey, ConstantValue);
+
+enum Place<'a> {
+    Binding(&'a Identifier),
+    Element(EvalArray<ConstantValue>, usize),
+}
 
 struct Evaluator<'a, 'b> {
     context: &'b Context<'a>,
     module: &'b ModuleState<'a>,
     frames: Vec<Frame>,
-    active: Vec<(FunctionKey, String)>,
+    active: Vec<Option<EvaluationKey>>,
     active_constants: Vec<(PathBuf, String)>,
     cache: Vec<EvaluationCacheEntry>,
     constant_cache: Vec<((PathBuf, String), ConstantValue)>,
@@ -663,50 +780,33 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             ));
         }
         let values = self.evaluate_arguments(arguments)?;
-        let cache_key = (key.clone(), values.clone(), type_arguments.to_vec());
-        let cached = self
-            .cache
+        // A reference argument can be mutated, and a reference result can be a
+        // fresh allocation. Memoize only calls with value-semantic inputs/results.
+        let cache_key = values
             .iter()
-            .find(
-                |((cached_key, cached_arguments, cached_type_arguments), _)| {
-                    *cached_key == key
-                        && cached_arguments == &values
-                        && cached_type_arguments == type_arguments
-                },
-            )
-            .map(|(_, value)| value.clone());
-        if let Some(value) = cached {
-            self.charge_result(&value)?;
-            return Ok(value);
-        }
-        let call_stack_key = format!(
-            "{}|{}",
-            values
+            .map(scalar_key)
+            .collect::<Option<Vec<_>>>()
+            .map(|arguments| (key.clone(), arguments, type_arguments.to_vec()));
+        if let Some(cache_key) = &cache_key {
+            if let Some((_, value)) = self.cache.iter().find(|(cached, _)| cached == cache_key) {
+                let value = value.clone();
+                self.charge_result(&value)?;
+                return Ok(value);
+            }
+            if self
+                .active
                 .iter()
-                .map(value_fingerprint)
-                .collect::<Vec<_>>()
-                .join(","),
-            type_arguments
-                .iter()
-                .map(|argument| format!("{argument:?}"))
-                .collect::<Vec<_>>()
-                .join(",")
-        );
-        if self
-            .active
-            .iter()
-            .filter(|(active, _)| active == &key)
-            .filter(|(_, fingerprint)| fingerprint == &call_stack_key)
-            .count()
-            >= 1
-        {
-            return Err(EvalError::new(
-                span,
-                format!(
-                    "compile-time recursive dependency cycle through `{}`",
-                    function_key_name(&key)
-                ),
-            ));
+                .flatten()
+                .any(|active| active == cache_key)
+            {
+                return Err(EvalError::new(
+                    span,
+                    format!(
+                        "compile-time recursive dependency cycle through `{}`",
+                        function_key_name(&key)
+                    ),
+                ));
+            }
         }
         if self.active.len() >= RECURSION_BUDGET {
             return Err(EvalError::new(
@@ -714,7 +814,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 "compile-time evaluation recursion budget exceeded",
             ));
         }
-        self.active.push((key.clone(), call_stack_key));
+        self.active.push(cache_key.clone());
         let previous_module = std::mem::replace(&mut self.module, module);
         let previous_frames = std::mem::take(&mut self.frames);
         let result = (|| {
@@ -738,7 +838,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             }
         };
         self.charge_result(&value)?;
-        self.cache.push((cache_key, value.clone()));
+        if let Some(cache_key) = cache_key {
+            if !matches!(
+                value,
+                ConstantValue::Array(_) | ConstantValue::Annotation { .. }
+            ) {
+                self.cache.push((cache_key, value.clone()));
+            }
+        }
         Ok(value)
     }
 
@@ -753,6 +860,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             collect_binding_names(&parameter.pattern, &mut frame.bindings);
         }
         for (index, parameter) in entry.type_parameters.iter().enumerate() {
+            frame.type_parameters.insert(parameter.name.name.clone());
             let value = type_arguments
                 .get(index)
                 .map(type_node_name)
@@ -765,7 +873,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             self.frames.push(frame.clone());
             let value = if parameter.is_rest {
                 ConstantValue::Array(values.get(index..).unwrap_or_default().to_vec().into())
-            } else if let Some(value) = values.get(index) {
+            } else if let Some(value) = values
+                .get(index)
+                .filter(|value| !matches!(value, ConstantValue::Undefined))
+            {
                 value.clone()
             } else if let Some(default_value) = &parameter.default_value {
                 let default_value = default_value.clone();
@@ -934,16 +1045,21 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     ));
                 }
                 let iterable = self.evaluate_expression(&for_of.expression)?;
-                let ConstantValue::Array(elements) = iterable else {
-                    return Err(EvalError::new(
+                let elements = iteration_values(
+                    iterable.as_array(),
+                    iterable.string_units(),
+                    ConstantValue::from_utf16_string,
+                )
+                .ok_or_else(|| {
+                    EvalError::new(
                         for_of.expression.span,
-                        "compile-time for-of requires an array",
-                    ));
-                };
+                        "compile-time for-of requires an array or String",
+                    )
+                })?;
                 self.frames.push(Frame::default());
                 let result = (|| {
-                    for element in elements.iter() {
-                        self.bind_for_each_binding(&for_of.binding, element.clone())?;
+                    for element in elements {
+                        self.bind_for_each_binding(&for_of.binding, element)?;
                         match self.execute_statement(&for_of.body)? {
                             Completion::Normal | Completion::Continue => {}
                             Completion::Break => break,
@@ -1104,10 +1220,19 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             ExpressionKind::BooleanLiteral(value) => Ok(ConstantValue::Boolean(*value)),
             ExpressionKind::NullLiteral => Ok(ConstantValue::Null),
             ExpressionKind::UndefinedLiteral => Ok(ConstantValue::Undefined),
-            ExpressionKind::Parenthesized(inner)
-            | ExpressionKind::As {
-                expression: inner, ..
-            } => self.evaluate_expression(inner),
+            ExpressionKind::Parenthesized(inner) => self.evaluate_expression(inner),
+            ExpressionKind::As {
+                expression: inner,
+                type_node,
+            } => {
+                let value = self.evaluate_expression(inner)?;
+                crate::evaluation::checked_cast(value, type_node, &self.module.cast_types, |name| {
+                    self.frames
+                        .iter()
+                        .any(|frame| frame.type_parameters.contains(name))
+                })
+                .map_err(|message| EvalError::new(expression.span, message))
+            }
             ExpressionKind::Identifier(identifier) => {
                 self.lookup_identifier(identifier, expression.span)
             }
@@ -1121,7 +1246,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         ArrayElement::Spread(spread) => {
                             match self.evaluate_expression(&spread.argument)? {
                                 ConstantValue::Array(elements) => {
-                                    values.extend(elements.iter().cloned())
+                                    values.extend(elements.snapshot().iter().cloned())
                                 }
                                 _ => {
                                     return Err(EvalError::new(
@@ -1161,10 +1286,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 operator,
                 value,
             } => {
+                let place = self.resolve_place(target)?;
                 let current = if *operator == AssignmentOperator::Assign {
                     None
                 } else {
-                    Some(self.evaluate_expression(target)?)
+                    Some(self.read_place(&place, target.span)?)
                 };
                 if let Some(current) = &current {
                     let short_circuit = match operator {
@@ -1205,7 +1331,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         )?,
                     }
                 };
-                self.assign_expression(target, value.clone())?;
+                self.write_place(place, value.clone(), target.span)?;
                 Ok(value)
             }
             ExpressionKind::Update {
@@ -1213,7 +1339,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 prefix,
                 operand,
             } => {
-                let current = self.evaluate_expression(operand)?;
+                let place = self.resolve_place(operand)?;
+                let current = self.read_place(&place, operand.span)?;
                 let delta = match operator {
                     UpdateOperator::Increment => 1.0,
                     UpdateOperator::Decrement => -1.0,
@@ -1228,7 +1355,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         ));
                     }
                 };
-                self.assign_expression(operand, value.clone())?;
+                self.write_place(place, value.clone(), operand.span)?;
                 Ok(if *prefix { value } else { current })
             }
             ExpressionKind::Call {
@@ -1472,8 +1599,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         self.frames = frames;
         self.module = previous_module;
         self.active_constants.pop();
-        let value = result?;
+        let mut value = result?;
         self.charge_value(&value, initializer.span)?;
+        module.share_constant_array(name, initializer.span, &mut value);
         self.constant_cache.push((key, value.clone()));
         Ok(value)
     }
@@ -1483,20 +1611,50 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         expression: &Expression,
         value: ConstantValue,
     ) -> Result<(), EvalError> {
-        let expression = strip_parenthesized(expression);
-        match &expression.kind {
-            ExpressionKind::Identifier(identifier) => {
+        let place = self.resolve_place(expression)?;
+        self.write_place(place, value, expression.span)
+    }
+
+    fn read_place(&mut self, place: &Place<'_>, span: Span) -> Result<ConstantValue, EvalError> {
+        match place {
+            Place::Binding(id) => self.lookup_identifier(id, span),
+            Place::Element(array, index) => array
+                .snapshot()
+                .get(*index)
+                .cloned()
+                .ok_or_else(|| EvalError::new(span, "array index is out of bounds")),
+        }
+    }
+
+    fn write_place(
+        &mut self,
+        place: Place<'_>,
+        value: ConstantValue,
+        span: Span,
+    ) -> Result<(), EvalError> {
+        match place {
+            Place::Binding(id) => {
                 for frame in self.frames.iter_mut().rev() {
-                    if frame.values.contains_key(&identifier.name) {
-                        frame.values.insert(identifier.name.clone(), value);
+                    if let Some(slot) = frame.values.get_mut(&id.name) {
+                        *slot = value;
                         return Ok(());
                     }
                 }
                 Err(EvalError::new(
-                    expression.span,
-                    format!("unknown compile-time binding `{}`", identifier.name),
+                    span,
+                    format!("unknown compile-time binding `{}`", id.name),
                 ))
             }
+            Place::Element(array, index) => array
+                .set(index, value, ConstantValue::as_array)
+                .map_err(|msg| EvalError::new(span, msg)),
+        }
+    }
+
+    fn resolve_place<'e>(&mut self, expression: &'e Expression) -> Result<Place<'e>, EvalError> {
+        let expression = strip_parenthesized(expression);
+        match &expression.kind {
+            ExpressionKind::Identifier(id) => Ok(Place::Binding(id)),
             ExpressionKind::Index {
                 object,
                 index,
@@ -1520,9 +1678,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                                 "annotation constant array index is out of bounds",
                             ));
                         }
-                        let mut updated = elements.to_vec();
-                        updated[index] = value;
-                        self.assign_expression(object, ConstantValue::Array(updated.into()))
+                        Ok(Place::Element(elements, index))
                     }
                     value if value.is_string() => Err(EvalError::new(
                         expression.span,
@@ -1731,6 +1887,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 let ConstantValue::Array(elements) = subject else {
                     return Ok(false);
                 };
+                let elements = elements.snapshot();
                 let rest_position = array_pattern
                     .elements
                     .iter()
@@ -1801,7 +1958,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     .map(|segment| segment.name.as_str())
                     .collect::<Vec<_>>()
                     .join(".");
-                if *actual_name != expected_name || actual_member != &member.name {
+                if *actual_name != expected_name {
+                    return Ok(false);
+                }
+                if actual_member != &member.name
+                    && !self.module.enums.get(&expected_name).is_some_and(|decl| {
+                        crate::pattern_values::same_enum_member(decl, actual_member, &member.name)
+                    })
+                {
                     return Ok(false);
                 }
                 if let Some(_expected_payload) = payload {
@@ -1812,7 +1976,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 Ok(true)
             }
-            PatternKind::SpecialConstant(_) | PatternKind::Type { .. } => Err(EvalError::new(
+            PatternKind::SpecialConstant(name) => {
+                Ok(matches!(subject, ConstantValue::Number(value)
+                if crate::pattern_values::matches_special_number(&name.name, *value)))
+            }
+            PatternKind::Type { .. } => Err(EvalError::new(
                 arm_pattern_span(pattern),
                 "compile-time match does not support this pattern",
             )),
@@ -1948,6 +2116,7 @@ fn bind_pattern<'a>(
             };
             for (index, element) in array.elements.iter().enumerate() {
                 let element_value = values
+                    .snapshot()
                     .get(index)
                     .cloned()
                     .unwrap_or(ConstantValue::Undefined);
@@ -1980,7 +2149,12 @@ fn bind_pattern<'a>(
                     }
                     crate::ast::ArrayBindingElement::Rest(rest) => {
                         let rest_value = ConstantValue::Array(
-                            values.get(index..).unwrap_or_default().to_vec().into(),
+                            values
+                                .snapshot()
+                                .get(index..)
+                                .unwrap_or_default()
+                                .to_vec()
+                                .into(),
                         );
                         bind_pattern(&rest.pattern, rest_value, bindings, evaluator)?;
                     }
@@ -2018,45 +2192,39 @@ fn type_node_name(node: &TypeNode) -> String {
     }
 }
 
+fn capped_size(values: &[ConstantValue]) -> usize {
+    let mut size = 1;
+    for value in values {
+        size += value_size(value);
+        if size > VALUE_BUDGET {
+            break;
+        }
+    }
+    size
+}
+
 fn value_size(value: &ConstantValue) -> usize {
     match value {
         ConstantValue::String(value) => value.len() + 1,
         ConstantValue::UnpairedString(value) => std::mem::size_of_val(value.units()) + 1,
-        ConstantValue::Array(values) => 1 + values.iter().map(value_size).sum::<usize>(),
-        ConstantValue::Annotation { arguments, .. } => {
-            1 + arguments.iter().map(value_size).sum::<usize>()
-        }
+        ConstantValue::Array(values) => capped_size(&values.snapshot()),
+        ConstantValue::Annotation { arguments, .. } => capped_size(arguments),
         _ => 1,
     }
 }
 
-fn value_fingerprint(value: &ConstantValue) -> String {
-    match value {
-        ConstantValue::Number(value) => format!("n:{value:?}"),
-        ConstantValue::BigInt(value) => format!("i:{value}"),
-        ConstantValue::String(value) => format!("s:{value:?}"),
-        ConstantValue::UnpairedString(value) => format!("s:{:?}", value.units()),
-        ConstantValue::Boolean(value) => format!("b:{value}"),
-        ConstantValue::Null => "null".to_owned(),
-        ConstantValue::Undefined => "undefined".to_owned(),
-        ConstantValue::Array(values) => format!(
-            "[{}]",
-            values
-                .iter()
-                .map(value_fingerprint)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        ConstantValue::Enum { name, member } => format!("e:{name}.{member}"),
-        ConstantValue::Annotation { name, arguments } => format!(
-            "@{name}({})",
-            arguments
-                .iter()
-                .map(value_fingerprint)
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-    }
+fn scalar_key(value: &ConstantValue) -> Option<ScalarKey> {
+    Some(match value {
+        ConstantValue::Number(n) => ScalarKey::Number(n.to_bits()),
+        ConstantValue::String(s) => ScalarKey::String(s.clone()),
+        ConstantValue::UnpairedString(s) => ScalarKey::UnpairedString(s.clone()),
+        ConstantValue::BigInt(n) => ScalarKey::BigInt(*n),
+        ConstantValue::Boolean(b) => ScalarKey::Boolean(*b),
+        ConstantValue::Null => ScalarKey::Null,
+        ConstantValue::Undefined => ScalarKey::Undefined,
+        ConstantValue::Enum { name, member } => ScalarKey::Enum(name.clone(), member.clone()),
+        ConstantValue::Array(_) | ConstantValue::Annotation { .. } => return None,
+    })
 }
 
 fn function_key_name(key: &FunctionKey) -> &str {
@@ -2090,7 +2258,11 @@ fn arm_pattern_span(pattern: &PatternKind) -> Span {
 
 fn value_span(value: &ConstantValue) -> Span {
     match value {
-        ConstantValue::Array(values) => values.first().map(value_span).unwrap_or(Span::empty(0)),
+        ConstantValue::Array(values) => values
+            .snapshot()
+            .first()
+            .map(value_span)
+            .unwrap_or(Span::empty(0)),
         _ => Span::empty(0),
     }
 }
