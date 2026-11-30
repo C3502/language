@@ -36,6 +36,7 @@ fn target_analysis(
 
 pub struct Server {
     documents: HashMap<String, Document>,
+    published_diagnostic_uris: HashSet<String>,
     workspace_roots: HashSet<PathBuf>,
     workspace_documents: HashMap<String, Document>,
     compilation_target: CompilationTarget,
@@ -56,6 +57,7 @@ impl Server {
     pub fn new() -> Self {
         Self {
             documents: HashMap::new(),
+            published_diagnostic_uris: HashSet::new(),
             workspace_roots: HashSet::new(),
             workspace_documents: HashMap::new(),
             compilation_target: CompilationTarget::default(),
@@ -311,15 +313,7 @@ impl Server {
         if !self.workspace_roots.is_empty() {
             self.scan_workspace();
         }
-        let mut notifications = vec![notification(
-            "textDocument/publishDiagnostics",
-            json!({
-                "uri": uri,
-                "diagnostics": []
-            }),
-        )];
-        notifications.extend(self.publish_all_diagnostics());
-        notifications
+        self.publish_all_diagnostics()
     }
 
     fn did_change_configuration(&mut self, params: Value) -> Vec<Value> {
@@ -419,41 +413,65 @@ impl Server {
     }
 
     fn publish_all_diagnostics(&mut self) -> Vec<Value> {
-        self.refresh_project_diagnostics();
-        self.documents
-            .values()
-            .map(Document::publish_diagnostics)
-            .collect()
-    }
-
-    fn refresh_project_diagnostics(&mut self) {
         let sources = self.project_sources();
-        let mut diagnostics_by_path: HashMap<PathBuf, Vec<Diagnostic>> = HashMap::new();
-        for diagnostic in tsp::project::check_modules_with_target(&sources, self.compilation_target)
-        {
-            diagnostics_by_path
-                .entry(normalize_path(&diagnostic.path))
-                .or_default()
-                .push(diagnostic.diagnostic);
+        let graph = tsp::project::build_module_graph_with_target(&sources, self.compilation_target);
+        let mut by_path = HashMap::<_, Vec<_>>::new();
+        for (path, phase, diagnostic) in graph.diagnostics_with_phase() {
+            by_path.entry(path).or_default().push((diagnostic, phase));
         }
-        for document in self.documents.values_mut() {
-            document.project_diagnostics = file_uri_path(&document.uri)
-                .map(|path| normalize_path(&path))
-                .and_then(|path| diagnostics_by_path.remove(&path))
-                .unwrap_or_default();
-            document.project_diagnostics.retain(|project| {
-                !document.diagnostics.iter().any(|(local, phase)| {
-                    let code = local
-                        .code
-                        .as_deref()
-                        .unwrap_or_else(|| phase.fallback_code());
-                    *phase == CheckPhase::Parse
-                        && local.span == project.span
-                        && local.message == project.message
-                        && Some(code) == project.code.as_deref()
-                })
-            });
+        let mut notifications = Vec::new();
+        let mut published = HashSet::new();
+        for document in self.documents.values() {
+            let mut issues: Vec<_> = document
+                .diagnostics
+                .iter()
+                .map(|(d, phase)| (d, *phase))
+                .collect();
+            if let Some(project) = by_path.remove(normalize_path(&document.source_path).as_path()) {
+                issues.extend(project.into_iter().filter(|(d, phase)| {
+                    *phase != CheckPhase::Parse
+                        || !document
+                            .diagnostics
+                            .iter()
+                            .any(|(local, p)| p == phase && local == *d)
+                }));
+            }
+            let diagnostics = issues
+                .into_iter()
+                .map(|(d, phase)| lsp_diagnostic(&document.line_index, &document.text, d, phase))
+                .collect::<Vec<_>>();
+            published.insert(document.uri.clone());
+            notifications.push(notification(
+                "textDocument/publishDiagnostics",
+                json!({
+                    "uri": document.uri, "version": document.version, "diagnostics": diagnostics,
+                }),
+            ));
         }
+        for source in &sources {
+            let Some(issues) = by_path.remove(source.path.as_path()) else {
+                continue;
+            };
+            let uri = path_to_file_uri(&source.path);
+            let index = LineIndex::new(&source.source);
+            let diagnostics = issues
+                .into_iter()
+                .map(|(d, phase)| lsp_diagnostic(&index, &source.source, d, phase))
+                .collect::<Vec<_>>();
+            published.insert(uri.clone());
+            notifications.push(notification(
+                "textDocument/publishDiagnostics",
+                json!({ "uri": uri, "diagnostics": diagnostics }),
+            ));
+        }
+        for uri in self.published_diagnostic_uris.difference(&published) {
+            notifications.push(notification(
+                "textDocument/publishDiagnostics",
+                json!({ "uri": uri, "diagnostics": [] }),
+            ));
+        }
+        self.published_diagnostic_uris = published;
+        notifications
     }
 
     fn project_sources(&self) -> Vec<tsp::project::ProjectSource> {
@@ -1748,6 +1766,26 @@ pub fn run_stdio() -> io::Result<()> {
     Server::new().run(stdin.lock(), stdout.lock())
 }
 
+fn lsp_diagnostic(
+    index: &LineIndex,
+    source: &str,
+    diagnostic: &Diagnostic,
+    phase: CheckPhase,
+) -> Value {
+    let ((line, character), (end_line, end_character)) = index.range(source, diagnostic.span);
+    json!({
+        "range": {
+            "start": { "line": line, "character": character },
+            "end": { "line": end_line, "character": end_character },
+        },
+        "severity": 1,
+        "source": "tsp",
+        "message": diagnostic.message,
+        "code": diagnostic.code.as_deref().unwrap_or_else(|| if phase == CheckPhase::Project { "module-error" } else { phase.fallback_code() }),
+        "data": { "phase": phase.label() },
+    })
+}
+
 #[derive(Debug, Clone)]
 struct Document {
     uri: String,
@@ -1758,7 +1796,6 @@ struct Document {
     analysis: Option<Analysis>,
     analysis_source: String,
     diagnostics: Vec<(Diagnostic, CheckPhase)>,
-    project_diagnostics: Vec<Diagnostic>,
 }
 
 impl Document {
@@ -1774,7 +1811,6 @@ impl Document {
             analysis: None,
             analysis_source,
             diagnostics: Vec::new(),
-            project_diagnostics: Vec::new(),
         };
         document.reparse(target);
         document
@@ -1838,51 +1874,6 @@ impl Document {
             analysis_source.clone(),
             Analysis::new(&analysis_source, &filtered.source_file),
         ))
-    }
-
-    fn publish_diagnostics(&self) -> Value {
-        let mut diagnostics = self
-            .diagnostics
-            .iter()
-            .map(|(diagnostic, phase)| {
-                json!({
-                    "range": self.range_json(diagnostic.span),
-                    "severity": 1,
-                    "source": "tsp",
-                    "message": diagnostic.message,
-                    "code": diagnostic
-                        .code
-                        .as_deref()
-                        .unwrap_or_else(|| phase.fallback_code()),
-                    "data": {
-                        "phase": phase.label()
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
-        diagnostics.extend(self.project_diagnostics.iter().map(|diagnostic| {
-            json!({
-                "range": self.range_json(diagnostic.span),
-                "severity": 1,
-                "source": "tsp",
-                "message": diagnostic.message,
-                "code": diagnostic
-                    .code
-                    .as_deref()
-                    .unwrap_or("module-error"),
-                "data": {
-                    "phase": "project"
-                }
-            })
-        }));
-        notification(
-            "textDocument/publishDiagnostics",
-            json!({
-                "uri": self.uri,
-                "version": self.version,
-                "diagnostics": diagnostics
-            }),
-        )
     }
 
     fn offset(&self, params: &Value) -> Option<usize> {
@@ -10076,6 +10067,41 @@ customAnnotated()
         assert!(
             !refreshed.contains("module-export-missing"),
             "refreshed diagnostics: {refreshed:?}"
+        );
+
+        let invalid = "/* 🌲 */ export const value = {}";
+        fs::write(&dependency_path, invalid).unwrap();
+        let watched = json!({
+            "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+            "params": { "changes": [{ "uri": dependency_uri, "type": 2 }] },
+        });
+        let broken = server.handle_message(watched.clone());
+        let issues_for = |messages: &[Value], uri: &str| {
+            messages
+                .iter()
+                .find(|message| message.pointer("/params/uri").and_then(Value::as_str) == Some(uri))
+                .unwrap()
+                .pointer("/params/diagnostics")
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(issues_for(&broken, &main_uri), json!([]));
+        let issues = issues_for(&broken, &dependency_uri);
+        let column = invalid[..invalid.find('{').unwrap()].encode_utf16().count();
+        assert_eq!(issues.as_array().unwrap().len(), 1);
+        assert_eq!(issues[0]["code"], "parse-error");
+        assert_eq!(issues[0]["data"]["phase"], "parse");
+        assert_eq!(
+            issues[0]["range"],
+            json!({
+                "start": {"line": 0, "character": column}, "end": {"line": 0, "character": column + 1}
+            })
+        );
+
+        fs::write(&dependency_path, "export const value = 2").unwrap();
+        assert_eq!(
+            issues_for(&server.handle_message(watched), &dependency_uri),
+            json!([])
         );
 
         let _ = fs::remove_dir_all(directory);

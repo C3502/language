@@ -910,6 +910,26 @@ impl ProjectModuleGraph {
         &self.diagnostics
     }
 
+    /// Includes files that could not be parsed, with the phase that produced each diagnostic.
+    pub fn diagnostics_with_phase(
+        &self,
+    ) -> impl Iterator<Item = (&Path, crate::CheckPhase, &Diagnostic)> {
+        self.diagnostics
+            .iter()
+            .map(|entry| {
+                (
+                    entry.path.as_path(),
+                    crate::CheckPhase::Project,
+                    &entry.diagnostic,
+                )
+            })
+            .chain(self.parse_failures.iter().flat_map(|failure| {
+                failure.diagnostics.iter().map(|diagnostic| {
+                    (failure.path.as_path(), crate::CheckPhase::Parse, diagnostic)
+                })
+            }))
+    }
+
     pub fn into_diagnostics(self) -> Vec<ProjectDiagnostic> {
         self.diagnostics
     }

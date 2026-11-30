@@ -381,6 +381,17 @@ async function verifyModuleImportQuickFix(workspaceFolder) {
 }
 
 async function verifyObjectLiteralDiagnostic(workspaceFolder) {
+  const dependencyUri = vscode.Uri.joinPath(workspaceFolder.uri, 'invalid-object-literal.tsp')
+  const { uri: importer } = await openFixture(workspaceFolder, 'invalid-dependency-consumer.tsp')
+  assert.ok(!vscode.workspace.textDocuments.some(doc => doc.uri.toString() === dependencyUri.toString()))
+  const onDisk = await waitForDiagnostic(
+    dependencyUri,
+    candidate => String(candidate.code) === 'parse-error',
+    'parse error in the unopened imported file',
+  )
+  assert.equal(onDisk.message, 'expected an expression, found `{`')
+  assert.deepEqual(vscode.languages.getDiagnostics(importer).filter(candidate => candidate.source === 'tsp'), [])
+  log('parse error published on the unopened dependency')
   const { uri, document } = await openFixture(workspaceFolder, 'invalid-object-literal.tsp')
   const diagnostic = await waitForDiagnostic(
     uri,

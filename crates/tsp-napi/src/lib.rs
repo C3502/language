@@ -3,7 +3,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::Path;
 use tsp::ast::{Identifier, Statement, StatementKind};
-use tsp::project::{check_modules_with_target, normalize_project_path, ProjectSource};
+use tsp::project::{build_module_graph_with_target, normalize_project_path, ProjectSource};
 use tsp::{
     check_source_file, check_with_target, filter_source_file, parse as parse_tsp,
     parse_syntax_for_path, Architecture, CheckPhase, CompilationTarget, Diagnostic,
@@ -171,7 +171,6 @@ pub fn check_project(
     );
 
     let mut source_texts = HashMap::new();
-    let mut parse_failure_paths = std::collections::HashSet::new();
     let mut sources = Vec::new();
     for input in inputs {
         let (Some(path), Some(source)) = (
@@ -181,36 +180,22 @@ pub fn check_project(
             continue;
         };
         let path = normalize_project_path(Path::new(path));
-        if parse_syntax_for_path(source, &path).is_err() {
-            parse_failure_paths.insert(path.clone());
-        }
         source_texts.insert(path.clone(), source.to_owned());
         sources.push(ProjectSource::new(path, source));
     }
 
-    let diagnostics = check_modules_with_target(&sources, target)
-        .into_iter()
-        .map(|diagnostic| {
-            let parse_failure = parse_failure_paths.contains(&diagnostic.path);
-            let source = source_texts
-                .get(&diagnostic.path)
-                .map(String::as_str)
-                .unwrap_or_default();
+    let graph = build_module_graph_with_target(&sources, target);
+    let diagnostics = graph.diagnostics_with_phase()
+        .map(|(path, phase, diagnostic)| {
+            let source = source_texts.get(path).map(String::as_str).unwrap_or_default();
             json!({
-                "path": diagnostic.path.to_string_lossy(),
-                "message": diagnostic.diagnostic.message,
-                "span": span_json(source, diagnostic.diagnostic.span),
-                "code": diagnostic
-                    .diagnostic
-                    .code
-                    .unwrap_or_else(|| {
-                        if parse_failure {
-                            "parse-error".to_owned()
-                        } else {
-                            "module-error".to_owned()
-                        }
-                    }),
-                "phase": if parse_failure { "parse" } else { "project" },
+                "path": path.to_string_lossy(),
+                "message": diagnostic.message,
+                "span": span_json(source, diagnostic.span),
+                "code": diagnostic.code.as_deref().unwrap_or_else(|| {
+                    if phase == CheckPhase::Project { "module-error" } else { phase.fallback_code() }
+                }),
+                "phase": phase.label(),
             })
         })
         .collect::<Vec<_>>();
