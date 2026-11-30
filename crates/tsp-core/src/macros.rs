@@ -4,6 +4,7 @@ use crate::annotations::{
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
+use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -3072,6 +3073,21 @@ enum Flow {
     Continue,
 }
 
+// Keep the short circuit and the receiver of a method local to the postfix chain.
+enum ChainResult<'e> {
+    ShortCircuit,
+    Value(MacroValue),
+    Member(MacroValue, Cow<'e, str>, Span),
+}
+
+enum CallTarget<'e> {
+    Binding(ImportBinding),
+    ContextMethod(Cow<'e, str>),
+    SourceFileMethod(usize, Cow<'e, str>),
+    TypeCheckerMethod(usize, Cow<'e, str>),
+    Unsupported,
+}
+
 struct Evaluator<'a, 'b> {
     world: &'a World,
     module: usize,
@@ -3347,14 +3363,100 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn evaluate_expression(&mut self, expression: &Expression) -> MacroResult<MacroValue> {
+        let result = self.evaluate_chain(expression)?;
+        self.chain_value(result)
+    }
+
+    fn chain_value(&self, result: ChainResult<'_>) -> MacroResult<MacroValue> {
+        match result {
+            ChainResult::ShortCircuit => Ok(MacroValue::Undefined),
+            ChainResult::Value(value) => Ok(value),
+            ChainResult::Member(object, name, span) => self.read_member(span, object, &name),
+        }
+    }
+
+    fn chain_receiver(
+        &mut self,
+        object: &Expression,
+        optional: bool,
+    ) -> MacroResult<Option<MacroValue>> {
+        let result = self.evaluate_chain(object)?;
+        if matches!(result, ChainResult::ShortCircuit) {
+            return Ok(None);
+        }
+        let value = self.chain_value(result)?;
+        if optional && matches!(value, MacroValue::Null | MacroValue::Undefined) {
+            Ok(None)
+        } else {
+            Ok(Some(value))
+        }
+    }
+
+    fn evaluate_chain<'e>(&mut self, expression: &'e Expression) -> MacroResult<ChainResult<'e>> {
         self.state.tick(expression.span)?;
         match self.resolve_expression_binding(expression) {
-            Some(ImportBinding::PreludeClass(name)) => return Ok(MacroValue::PreludeClass(name)),
+            Some(ImportBinding::PreludeClass(name)) => {
+                return Ok(ChainResult::Value(MacroValue::PreludeClass(name)));
+            }
             Some(ImportBinding::Builtin(builtin)) => {
-                return Ok(MacroValue::Opaque(format!("builtin:{builtin:?}")));
+                return Ok(ChainResult::Value(MacroValue::Opaque(format!(
+                    "builtin:{builtin:?}"
+                ))));
             }
             _ => {}
         }
+        match &expression.kind {
+            ExpressionKind::Parenthesized(inner) => match self.evaluate_chain(inner)? {
+                ChainResult::ShortCircuit => Ok(ChainResult::Value(MacroValue::Undefined)),
+                result => Ok(result),
+            },
+            ExpressionKind::Member {
+                object,
+                property,
+                optional,
+            } => {
+                let Some(receiver) = self.chain_receiver(object, *optional)? else {
+                    return Ok(ChainResult::ShortCircuit);
+                };
+                Ok(ChainResult::Member(
+                    receiver,
+                    property.name.as_str().into(),
+                    property.span,
+                ))
+            }
+            ExpressionKind::Index {
+                object,
+                index,
+                optional,
+            } => {
+                let Some(receiver) = self.chain_receiver(object, *optional)? else {
+                    return Ok(ChainResult::ShortCircuit);
+                };
+                let key = self.evaluate_expression(index)?;
+                if matches!(
+                    receiver,
+                    MacroValue::Context | MacroValue::SourceFile(_) | MacroValue::TypeChecker(_)
+                ) {
+                    if let MacroValue::String(name) = key {
+                        return Ok(ChainResult::Member(receiver, name.into(), expression.span));
+                    }
+                }
+                self.read_index(expression.span, receiver, key)
+                    .map(ChainResult::Value)
+            }
+            ExpressionKind::Call {
+                callee,
+                arguments,
+                optional,
+                ..
+            } => self.evaluate_call(expression.span, callee, arguments, *optional),
+            _ => self
+                .evaluate_plain_expression(expression)
+                .map(ChainResult::Value),
+        }
+    }
+
+    fn evaluate_plain_expression(&mut self, expression: &Expression) -> MacroResult<MacroValue> {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
                 if let Some(value) = identifier
@@ -3421,7 +3523,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 Ok(MacroValue::Array(values))
             }
-            ExpressionKind::Parenthesized(inner) => self.evaluate_expression(inner),
             ExpressionKind::Unary { operator, operand } => {
                 let value = self.evaluate_expression(operand)?;
                 match (operator, value) {
@@ -3488,65 +3589,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 } else {
                     self.evaluate_expression(when_false)
                 }
-            }
-            ExpressionKind::Call {
-                callee, arguments, ..
-            } => {
-                let mut values = Vec::new();
-                for argument in arguments {
-                    match argument {
-                        CallArgument::Expression(expression) => {
-                            values.push(self.evaluate_expression(expression)?);
-                        }
-                        CallArgument::Spread(spread) => {
-                            match self.evaluate_expression(&spread.argument)? {
-                                MacroValue::Array(inner) => values.extend(inner),
-                                other => {
-                                    return Err(MacroError::new(
-                                        spread.span,
-                                        "macro-execution",
-                                        format!(
-                                            "cannot spread {} as macro call arguments",
-                                            other.type_description()
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-                self.evaluate_call(expression.span, callee, values)
-            }
-            ExpressionKind::Member {
-                object,
-                property,
-                optional,
-            } => {
-                if *optional {
-                    return Err(MacroError::new(
-                        expression.span,
-                        "macro-unsupported",
-                        "optional chaining is not supported in macro execution",
-                    ));
-                }
-                let object_value = self.evaluate_expression(object)?;
-                self.read_member(property.span, object_value, &property.name)
-            }
-            ExpressionKind::Index {
-                object,
-                index,
-                optional,
-            } => {
-                if *optional {
-                    return Err(MacroError::new(
-                        expression.span,
-                        "macro-unsupported",
-                        "optional indexing is not supported in macro execution",
-                    ));
-                }
-                let object_value = self.evaluate_expression(object)?;
-                let index_value = self.evaluate_expression(index)?;
-                self.read_index(expression.span, object_value, index_value)
             }
             ExpressionKind::Assignment {
                 target,
@@ -3712,15 +3754,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             }
             ExpressionKind::Parenthesized(inner) => self.resolve_expression_binding(inner),
             ExpressionKind::Member {
-                object,
-                property,
-                optional: false,
+                object, property, ..
             } => self.resolve_namespace_member(object, &property.name),
-            ExpressionKind::Index {
-                object,
-                index,
-                optional: false,
-            } => {
+            ExpressionKind::Index { object, index, .. } => {
                 let ExpressionKind::StringLiteral(property) = &index.kind else {
                     return None;
                 };
@@ -3740,60 +3776,88 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         }
     }
 
-    fn evaluate_call(
+    fn evaluate_arguments(&mut self, arguments: &[CallArgument]) -> MacroResult<Vec<MacroValue>> {
+        let mut values = Vec::new();
+        for argument in arguments {
+            match argument {
+                CallArgument::Expression(expression) => {
+                    values.push(self.evaluate_expression(expression)?);
+                }
+                CallArgument::Spread(spread) => {
+                    match self.evaluate_expression(&spread.argument)? {
+                        MacroValue::Array(inner) => values.extend(inner),
+                        other => {
+                            return Err(MacroError::new(
+                                spread.span,
+                                "macro-execution",
+                                format!(
+                                    "cannot spread {} as macro call arguments",
+                                    other.type_description()
+                                ),
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(values)
+    }
+
+    fn evaluate_call<'e>(
         &mut self,
         span: Span,
-        callee: &Expression,
-        arguments: Vec<MacroValue>,
-    ) -> MacroResult<MacroValue> {
-        match self.resolve_expression_binding(callee) {
-            Some(ImportBinding::Builtin(builtin)) => {
-                return self.call_builtin(span, builtin, arguments);
+        callee: &'e Expression,
+        arguments: &[CallArgument],
+        optional: bool,
+    ) -> MacroResult<ChainResult<'e>> {
+        let target = if let Some(binding) = self.resolve_expression_binding(callee) {
+            CallTarget::Binding(binding)
+        } else {
+            match self.evaluate_chain(callee)? {
+                ChainResult::ShortCircuit => return Ok(ChainResult::ShortCircuit),
+                ChainResult::Member(MacroValue::Context, name, _) => {
+                    CallTarget::ContextMethod(name)
+                }
+                ChainResult::Member(MacroValue::SourceFile(module), name, _) => {
+                    CallTarget::SourceFileMethod(module, name)
+                }
+                ChainResult::Member(MacroValue::TypeChecker(module), name, _) => {
+                    CallTarget::TypeCheckerMethod(module, name)
+                }
+                result => match self.chain_value(result)? {
+                    MacroValue::Null | MacroValue::Undefined if optional => {
+                        return Ok(ChainResult::ShortCircuit);
+                    }
+                    MacroValue::PreludeClass(name) => {
+                        CallTarget::Binding(ImportBinding::PreludeClass(name))
+                    }
+                    _ => CallTarget::Unsupported,
+                },
             }
-            Some(ImportBinding::PreludeClass(name)) => {
-                return self.call_prelude_conversion(span, name, arguments);
-            }
-            Some(ImportBinding::Function(reference)) => {
-                let world = self.world;
-                let function = &world.modules[reference.module].functions[reference.name];
-                return self.call_user_function(reference.module, function, arguments);
-            }
-            Some(ImportBinding::Macro(_)) => {
-                return Err(MacroError::new(
-                    span,
-                    "macro-unsupported",
-                    "macros are invoked with `@Name`, not as ordinary functions",
-                ));
-            }
-            _ => {}
-        }
+        };
 
-        if let ExpressionKind::Member {
-            object,
-            property,
-            optional: false,
-        } = &callee.kind
-        {
-            let object_value = self.evaluate_expression(object)?;
-            match object_value {
-                MacroValue::Context => {
-                    return self.call_context_method(span, &property.name, arguments);
-                }
-                MacroValue::SourceFile(module) => {
-                    return self.call_source_file_method(span, module, &property.name, arguments);
-                }
-                MacroValue::TypeChecker(module) => {
-                    return self.call_type_checker_method(span, module, &property.name, arguments);
-                }
-                _ => {}
+        let arguments = self.evaluate_arguments(arguments)?;
+        match target {
+            CallTarget::Binding(ImportBinding::Builtin(builtin)) => self.call_builtin(span, builtin, arguments),
+            CallTarget::Binding(ImportBinding::PreludeClass(name)) => self.call_prelude_conversion(span, name, arguments),
+            CallTarget::Binding(ImportBinding::Function(reference)) => {
+                let function = &self.world.modules[reference.module].functions[reference.name];
+                self.call_user_function(reference.module, function, arguments)
             }
-        }
-
-        Err(MacroError::new(
-            span,
-            "macro-execution",
-            "macro calls must target a supported Prelude conversion, a std/ast factory, useMacroContext(), a user function, or a MacroContext/TypeChecker/SourceFile method",
-        ))
+            CallTarget::Binding(ImportBinding::Macro(_)) => Err(MacroError::new(
+                span,
+                "macro-unsupported",
+                "macros are invoked with `@Name`, not as ordinary functions",
+            )),
+            CallTarget::ContextMethod(name) => self.call_context_method(span, &name, arguments),
+            CallTarget::SourceFileMethod(module, name) => self.call_source_file_method(span, module, &name, arguments),
+            CallTarget::TypeCheckerMethod(module, name) => self.call_type_checker_method(span, module, &name, arguments),
+            CallTarget::Binding(_) | CallTarget::Unsupported => Err(MacroError::new(
+                span,
+                "macro-execution",
+                "macro calls must target a supported Prelude conversion, a std/ast factory, useMacroContext(), a user function, or a MacroContext/TypeChecker/SourceFile method",
+            )),
+        }.map(ChainResult::Value)
     }
 
     fn call_builtin(

@@ -441,6 +441,12 @@ struct StaticTypeParameter {
     default: Option<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParameterDefaults {
+    Runtime,
+    Annotation,
+}
+
 #[derive(Debug, Clone)]
 struct StaticFunctionParameter {
     type_id: usize,
@@ -1267,6 +1273,9 @@ struct Resolver {
     runtime_type_imports: HashMap<String, bool>,
     runtime_descriptors: DescriptorAnalysis,
     expression_static_types: HashMap<(usize, usize), usize>,
+    // Flow analysis revisits the same AST nodes after their lexical scope has closed.
+    // Independently expanded functions can contain expressions with identical source spans.
+    flow_expression_types: HashMap<*const Expression, usize>,
     expression_expected_types: HashMap<(usize, usize), usize>,
     inferred_types: Vec<HashSet<String>>,
     local_type_aliases: Vec<HashMap<String, TypeAliasDeclaration>>,
@@ -1348,6 +1357,7 @@ impl Resolver {
             runtime_type_imports: HashMap::new(),
             runtime_descriptors: DescriptorAnalysis::default(),
             expression_static_types: HashMap::new(),
+            flow_expression_types: HashMap::new(),
             expression_expected_types: HashMap::new(),
             inferred_types: Vec::new(),
             local_type_aliases: Vec::new(),
@@ -26035,16 +26045,13 @@ impl Resolver {
             StatementKind::Annotation(annotation) => {
                 self.declare(&annotation.name, BindingKind::Annotation, true);
                 if let Some(constructor) = &annotation.constructor {
-                    self.resolve_callable(
-                        &[],
+                    self.push_function_scope();
+                    self.resolve_parameters(
                         &constructor.parameters,
                         None,
-                        Some(&constructor.body.statements),
-                        true,
-                        false,
-                        None,
-                        None,
+                        ParameterDefaults::Annotation,
                     );
+                    self.pop_scope();
                 }
             }
             StatementKind::Macro(macro_declaration) => {
@@ -26107,8 +26114,7 @@ impl Resolver {
                     self.resolve_expression_with_expected(argument, expected);
                     self.check_return_assignable(argument);
                     if let Some(type_id) = self.static_type_for_expression(argument) {
-                        self.expression_static_types
-                            .insert((argument.span.start, argument.span.end), type_id);
+                        self.flow_expression_types.insert(argument, type_id);
                         self.record_promise_errors(type_id, false);
                     }
                 }
@@ -26280,8 +26286,7 @@ impl Resolver {
                                 matches!(self.types.get(*type_id), Some(StaticType::Never))
                             });
                     if let Some(type_id) = never_type {
-                        self.expression_static_types
-                            .insert((expression.span.start, expression.span.end), type_id);
+                        self.flow_expression_types.insert(expression, type_id);
                     }
                 }
             }
@@ -28292,7 +28297,7 @@ impl Resolver {
             catch_depth: 0,
         });
         self.resolve_type_parameters(type_parameters);
-        self.resolve_parameters(parameters, None);
+        self.resolve_parameters(parameters, None, ParameterDefaults::Runtime);
         if let Some(return_type) = return_type {
             self.resolve_type_node(return_type);
         }
@@ -28442,7 +28447,12 @@ impl Resolver {
 
         let mut values = Vec::new();
         for expression in return_expressions {
-            let Some(type_id) = self.static_type_for_expression(expression) else {
+            let Some(type_id) = self
+                .flow_expression_types
+                .get(&std::ptr::from_ref(expression))
+                .copied()
+                .or_else(|| self.static_type_for_expression(expression))
+            else {
                 if self.reported_expression_errors.insert((
                     span.start,
                     span.end,
@@ -28732,8 +28742,8 @@ impl Resolver {
     }
 
     fn expression_is_known_never(&self, expression: &Expression) -> bool {
-        self.expression_static_types
-            .get(&(expression.span.start, expression.span.end))
+        self.flow_expression_types
+            .get(&std::ptr::from_ref(expression))
             .is_some_and(|type_id| matches!(self.types.get(*type_id), Some(StaticType::Never)))
     }
 
@@ -28741,6 +28751,7 @@ impl Resolver {
         &mut self,
         parameters: &[Parameter],
         contextual: Option<&[StaticFunctionParameter]>,
+        defaults: ParameterDefaults,
     ) {
         let mut optional_seen = false;
         let mut parameter_types = Vec::with_capacity(parameters.len());
@@ -28807,13 +28818,16 @@ impl Resolver {
         for (parameter, expected) in parameters.iter().zip(parameter_types) {
             if let Some(default_value) = &parameter.default_value {
                 self.resolve_expression_with_expected(default_value, expected);
-                self.check_expression_assignable(
-                    expected,
-                    default_value,
-                    default_value.span,
-                    "parameter-default-type-mismatch",
-                    "parameter default value",
-                );
+                // Annotation validation compares the evaluated constant to its parameter type.
+                if defaults == ParameterDefaults::Runtime {
+                    self.check_expression_assignable(
+                        expected,
+                        default_value,
+                        default_value.span,
+                        "parameter-default-type-mismatch",
+                        "parameter default value",
+                    );
+                }
             }
             self.resolve_binding_pattern_defaults(&parameter.pattern);
         }
@@ -29204,6 +29218,7 @@ impl Resolver {
             contextual_signature
                 .as_ref()
                 .map(|signature| signature.parameters.as_slice()),
+            ParameterDefaults::Runtime,
         );
         if let Some(return_type) = &arrow.return_type {
             self.resolve_type_node(return_type);
