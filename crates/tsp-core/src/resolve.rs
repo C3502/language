@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod match_payload;
 mod runtime_descriptors;
 mod type_keys;
 
@@ -730,6 +731,7 @@ struct EnumInfo {
     members: HashSet<String>,
     payload_arities: HashMap<String, usize>,
     payload_fields: HashMap<String, Vec<TypeNode>>,
+    constant_values: HashMap<String, String>,
     transparent_types: Vec<TypeNode>,
     type_parameters: Vec<TypeParameter>,
     type_parameter_names: Vec<String>,
@@ -743,6 +745,7 @@ impl EnumInfo {
     ) -> Self {
         Self {
             standard_name: Some(standard_name),
+            constant_values: HashMap::new(),
             members: members
                 .iter()
                 .map(|member| member.name.to_owned())
@@ -837,13 +840,6 @@ fn merge_match_domains(left: MatchDomain, right: MatchDomain) -> Option<MatchDom
         }
         _ => None,
     }
-}
-
-#[derive(Debug, Clone)]
-enum PayloadDomain {
-    Boolean,
-    Enum { members: HashSet<String> },
-    Tuple(Vec<PayloadDomain>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -5157,10 +5153,26 @@ impl Resolver {
     }
 
     fn register_enum(&mut self, enum_declaration: &EnumDeclaration) {
+        let constant_values = enum_declaration
+            .members
+            .iter()
+            .filter_map(|member| {
+                let value =
+                    self.static_literal_type_for_expression(member.initializer.as_ref()?)?;
+                let StaticType::Literal(literal) = self.types.get(value)? else {
+                    return None;
+                };
+                Some((
+                    member.name.name.clone(),
+                    static_literal_match_value(literal),
+                ))
+            })
+            .collect::<Vec<_>>();
         let info = self
             .enums
             .entry(enum_declaration.name.name.clone())
             .or_default();
+        info.constant_values.extend(constant_values);
         for member in &enum_declaration.members {
             info.members.insert(member.name.name.clone());
             if let Some(fields) = &member.fields {
@@ -9065,11 +9077,6 @@ impl Resolver {
         self.check_constructor_access(&base, true, span);
     }
 
-    fn match_domain(&mut self, subject: &Expression) -> Option<MatchDomain> {
-        let type_id = self.static_type_for_expression(subject)?;
-        self.runtime_match_domain_for_static_type(type_id)
-    }
-
     fn runtime_match_domain_for_static_type(&self, type_id: usize) -> Option<MatchDomain> {
         if let Some(key) = self.types.get(type_id).and_then(open_scalar_match_key) {
             return Some(MatchDomain::Values(HashSet::from([key.to_owned()])));
@@ -9217,20 +9224,32 @@ impl Resolver {
     }
 
     fn check_match_exhaustiveness(&mut self, match_expression: &MatchExpression) {
-        let Some(domain) = self.match_domain(&match_expression.subject) else {
-            return;
-        };
-        let open_domain_with_catch_all = matches!(&domain, MatchDomain::Open { .. })
-            && match_expression
-                .arms
-                .iter()
-                .any(|arm| arm.guard.is_none() && pattern_is_irrefutable(&arm.pattern));
+        let subject = self
+            .static_type_for_expression(&match_expression.subject)
+            .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
+        let domain = self
+            .runtime_match_domain_for_static_type(subject)
+            .unwrap_or_else(|| MatchDomain::Open {
+                label: self.display_static_type(subject),
+            });
         let mut covered = HashSet::new();
         let mut payload_missing = HashMap::new();
         let mut catch_all = false;
         let mut uncertain = false;
         for arm in &match_expression.arms {
+            if catch_all {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    arm.pattern.span,
+                    "unreachable-match-arm",
+                    "match arm is already covered by earlier unguarded patterns",
+                ));
+                continue;
+            }
             if arm.guard.is_some() {
+                continue;
+            }
+            if self.pattern_covers_whole_subject(&arm.pattern, subject) {
+                catch_all = true;
                 continue;
             }
             collect_runtime_pattern_coverage(
@@ -9242,6 +9261,12 @@ impl Resolver {
                 &mut uncertain,
             );
         }
+        if matches!(domain, MatchDomain::Open { .. } | MatchDomain::Tuple { .. }) {
+            if !catch_all {
+                self.check_structured_match(subject, match_expression);
+            }
+            return;
+        }
         if let MatchDomain::Enum { name, members } = &domain {
             let members = members.clone();
             let name = name.clone();
@@ -9249,9 +9274,12 @@ impl Resolver {
                 if covered.contains(&member) {
                     continue;
                 }
-                if let Some(missing) =
-                    self.missing_enum_payload_labels(&match_expression.arms, &name, &member)
-                {
+                if let Some(missing) = self.missing_enum_payload_labels(
+                    &match_expression.arms,
+                    subject,
+                    &name,
+                    &member,
+                ) {
                     if missing.is_empty() {
                         covered.insert(member);
                     } else {
@@ -9260,18 +9288,12 @@ impl Resolver {
                 }
             }
         }
-        if matches!(domain, MatchDomain::Tuple { .. }) {
-            if let Some(missing) = self.missing_tuple_combinations(&match_expression.arms, &domain)
-            {
-                payload_missing.insert("tuple".to_owned(), missing);
-            }
-        }
         self.report_missing_match_members(
             &domain,
             &covered,
             &payload_missing,
-            catch_all || open_domain_with_catch_all,
-            uncertain,
+            catch_all,
+            false,
             match_expression.span,
         );
     }
@@ -9352,123 +9374,11 @@ impl Resolver {
         );
     }
 
-    fn missing_enum_payload_labels(
-        &self,
-        arms: &[MatchArm],
-        enum_name: &str,
-        member: &str,
-    ) -> Option<Vec<String>> {
-        let info = self.enums.get(enum_name)?;
-        let fields = info.payload_fields.get(member)?;
-        if fields.is_empty() {
-            return Some(Vec::new());
-        }
-        let domains = fields
-            .iter()
-            .map(|field| self.payload_domain(field))
-            .collect::<Option<Vec<_>>>()?;
-        let combinations = payload_combinations(&domains);
-        if combinations.len() > 256 {
-            return None;
-        }
-        let mut signatures = Vec::new();
-        for arm in arms {
-            if arm.guard.is_some() {
-                continue;
-            }
-            collect_enum_payload_signatures(self, &arm.pattern, enum_name, member, &mut signatures);
-        }
-        combinations
-            .into_iter()
-            .filter(|combination| {
-                !signatures.iter().any(|signature| {
-                    signature.len() == combination.len()
-                        && signature
-                            .iter()
-                            .zip(combination)
-                            .all(|(signature, value)| match_value_key_covers(signature, value))
-                })
-            })
-            .map(|combination| {
-                combination
-                    .iter()
-                    .map(|value| display_match_value(value))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            })
-            .collect::<Vec<_>>()
-            .into()
-    }
-
-    fn payload_domain(&self, type_node: &TypeNode) -> Option<PayloadDomain> {
-        if self.prelude_class_for_type_node(type_node) == Some("Boolean") {
-            return Some(PayloadDomain::Boolean);
-        }
-        match &type_node.kind {
-            TypeNodeKind::Named { name, .. } if self.enums.contains_key(&name.name) => {
-                Some(PayloadDomain::Enum {
-                    members: self.enums.get(&name.name)?.members.clone(),
-                })
-            }
-            TypeNodeKind::Tuple(elements) => {
-                let mut domains = Vec::with_capacity(elements.len());
-                for element in elements {
-                    domains.push(self.payload_domain(element)?);
-                }
-                Some(PayloadDomain::Tuple(domains))
-            }
-            TypeNodeKind::Parenthesized(inner) => self.payload_domain(inner),
-            _ => None,
-        }
-    }
-
     fn prelude_class_for_type_node(&self, type_node: &TypeNode) -> Option<&'static str> {
         if !type_node_arguments(type_node).is_empty() {
             return None;
         }
         std_prelude_class_name(&self.canonical_type_node_name(type_node)?)
-    }
-
-    fn prelude_pattern_domain(&self, type_node: &TypeNode) -> Option<&'static str> {
-        Some(match self.prelude_class_for_type_node(type_node)? {
-            "Number" => "number:*",
-            "String" => "string:*",
-            "BigInt" => "bigint:*",
-            "Boolean" => "bool:*",
-            _ => return None,
-        })
-    }
-
-    fn missing_tuple_combinations(
-        &self,
-        arms: &[MatchArm],
-        domain: &MatchDomain,
-    ) -> Option<Vec<String>> {
-        let combinations = match_domain_combinations(domain)?;
-        if combinations.len() > 256 {
-            return None;
-        }
-        let mut signatures = Vec::new();
-        for arm in arms {
-            if arm.guard.is_some() {
-                continue;
-            }
-            signatures.extend(pattern_combinations(self, &arm.pattern)?);
-        }
-        combinations
-            .into_iter()
-            .filter(|combination| {
-                !signatures.iter().any(|signature| {
-                    signature.len() == combination.len()
-                        && signature
-                            .iter()
-                            .zip(combination)
-                            .all(|(signature, value)| match_value_key_covers(signature, value))
-                })
-            })
-            .map(|combination| combination.join(", "))
-            .collect::<Vec<_>>()
-            .into()
     }
 
     fn report_missing_match_members(
@@ -10938,16 +10848,8 @@ impl Resolver {
                 }
             }
         }
-        let expected_minimum = expected
-            .parameters
-            .iter()
-            .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-            .count();
-        let actual_minimum = actual
-            .parameters
-            .iter()
-            .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-            .count();
+        let expected_minimum = required_callable_parameter_count(expected);
+        let actual_minimum = static_function_minimum_arity(actual);
         if actual_minimum > expected_minimum {
             return false;
         }
@@ -14148,11 +14050,7 @@ impl Resolver {
     }
 
     fn callable_accepts_argument_count(contract: &CallableContract, count: usize) -> bool {
-        let minimum = contract
-            .parameters
-            .iter()
-            .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-            .count();
+        let minimum = required_callable_parameter_count(contract);
         let maximum = if contract
             .parameters
             .last()
@@ -14381,11 +14279,7 @@ impl Resolver {
         {
             let expanded = self.expanded_argument_types(arguments)?;
             let argument_count = expanded.len() + trailing_closure_count;
-            let minimum = signature
-                .parameters
-                .iter()
-                .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-                .count();
+            let minimum = static_function_minimum_arity(signature);
             let maximum = static_function_maximum_arity(signature);
             if argument_count < minimum || maximum.is_some_and(|maximum| argument_count > maximum) {
                 return None;
@@ -14401,11 +14295,7 @@ impl Resolver {
             return Some(());
         }
         let argument_count = arguments.len() + trailing_closure_count;
-        let minimum = signature
-            .parameters
-            .iter()
-            .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-            .count();
+        let minimum = static_function_minimum_arity(signature);
         let maximum = static_function_maximum_arity(signature);
         if argument_count < minimum || maximum.is_some_and(|maximum| argument_count > maximum) {
             return None;
@@ -14456,11 +14346,7 @@ impl Resolver {
             .as_ref()
             .map_or(arguments.len(), Vec::len)
             + trailing_closure_count;
-        let minimum = signature
-            .parameters
-            .iter()
-            .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-            .count();
+        let minimum = static_function_minimum_arity(signature);
         let maximum = static_function_maximum_arity(signature);
         if argument_count < minimum || maximum.is_some_and(|maximum| argument_count > maximum) {
             return None;
@@ -21561,11 +21447,7 @@ impl Resolver {
         let mut accepted = false;
         let mut mismatch = false;
         for signature in &signatures {
-            let minimum = signature
-                .parameters
-                .iter()
-                .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-                .count();
+            let minimum = static_function_minimum_arity(signature);
             let maximum = static_function_maximum_arity(signature);
             if argument_count < minimum || maximum.is_some_and(|maximum| argument_count > maximum) {
                 continue;
@@ -21667,13 +21549,7 @@ impl Resolver {
 
         let minimum = signatures
             .iter()
-            .map(|signature| {
-                signature
-                    .parameters
-                    .iter()
-                    .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-                    .count()
-            })
+            .map(static_function_minimum_arity)
             .min()
             .unwrap_or(0);
         let maximum = signatures
@@ -21777,11 +21653,7 @@ impl Resolver {
         let mut accepted = false;
         let mut unknown = false;
         for signature in &signatures {
-            let minimum = signature
-                .parameters
-                .iter()
-                .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-                .count();
+            let minimum = static_function_minimum_arity(signature);
             let maximum = static_function_maximum_arity(signature);
             if argument_count < minimum || maximum.is_some_and(|maximum| argument_count > maximum) {
                 continue;
@@ -21818,13 +21690,7 @@ impl Resolver {
         }
         let minimum = signatures
             .iter()
-            .map(|signature| {
-                signature
-                    .parameters
-                    .iter()
-                    .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-                    .count()
-            })
+            .map(static_function_minimum_arity)
             .min()
             .unwrap_or(0);
         let maximum = signatures
@@ -22537,12 +22403,7 @@ impl Resolver {
                         self.static_types_compatible(parameter.type_id, expected_parameter)
                     })
                 } else {
-                    signature
-                        .parameters
-                        .iter()
-                        .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-                        .count()
-                        == 0
+                    static_function_minimum_arity(signature) == 0
                 }
             });
             if compatible {
@@ -24402,16 +24263,8 @@ impl Resolver {
             }
         }
 
-        let expected_minimum = expected
-            .parameters
-            .iter()
-            .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-            .count();
-        let actual_minimum = actual
-            .parameters
-            .iter()
-            .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-            .count();
+        let expected_minimum = static_function_minimum_arity(expected);
+        let actual_minimum = static_function_minimum_arity(actual);
         if actual_minimum > expected_minimum {
             return false;
         }
@@ -27960,6 +27813,9 @@ impl Resolver {
     }
 
     fn match_pattern_covers_type(&mut self, pattern: &Pattern, type_id: usize) -> bool {
+        if self.pattern_covers_whole_subject(pattern, type_id) {
+            return true;
+        }
         let Some(domain) = self.runtime_match_domain_for_static_type(type_id) else {
             return false;
         };
@@ -31862,6 +31718,14 @@ fn is_reference_type(static_type: &StaticType) -> bool {
     )
 }
 
+fn static_function_minimum_arity(signature: &StaticFunctionSignature) -> usize {
+    signature
+        .parameters
+        .iter()
+        .rposition(|parameter| !parameter.optional && !parameter.is_rest)
+        .map_or(0, |last| last + 1)
+}
+
 fn static_function_maximum_arity(signature: &StaticFunctionSignature) -> Option<usize> {
     if signature
         .parameters
@@ -31984,236 +31848,6 @@ fn match_arm_is_simple_read(body: &MatchArmBody) -> bool {
     }
 }
 
-fn payload_combinations(domains: &[PayloadDomain]) -> Vec<Vec<String>> {
-    let mut combinations = vec![Vec::new()];
-    for domain in domains {
-        let values = match domain {
-            PayloadDomain::Boolean => vec!["true".to_owned(), "false".to_owned()],
-            PayloadDomain::Enum { members } => {
-                let mut members = members.iter().cloned().collect::<Vec<_>>();
-                members.sort();
-                members
-            }
-            PayloadDomain::Tuple(domains) => domains
-                .iter()
-                .map(|domain| payload_combinations(std::slice::from_ref(domain)))
-                .try_fold(vec![Vec::new()], |combinations, values| {
-                    Some(
-                        combinations
-                            .into_iter()
-                            .flat_map(|combination| {
-                                values.iter().map(move |value| {
-                                    let mut combination = combination.clone();
-                                    combination.extend(value.clone());
-                                    combination
-                                })
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .unwrap_or_default()
-                .into_iter()
-                .map(|combination| combination.join(","))
-                .collect(),
-        };
-        let mut next = Vec::new();
-        for combination in &combinations {
-            for value in &values {
-                let mut combination = combination.clone();
-                combination.push(value.clone());
-                next.push(combination);
-            }
-        }
-        combinations = next;
-    }
-    combinations
-}
-
-fn collect_enum_payload_signatures(
-    resolver: &Resolver,
-    pattern: &Pattern,
-    enum_name: &str,
-    member: &str,
-    signatures: &mut Vec<Vec<String>>,
-) {
-    if let PatternKind::Or(alternatives) = &pattern.kind {
-        for alternative in alternatives {
-            collect_enum_payload_signatures(resolver, alternative, enum_name, member, signatures);
-        }
-        return;
-    }
-    let PatternKind::Enum {
-        name,
-        member: pattern_member,
-        payload,
-    } = &pattern.kind
-    else {
-        return;
-    };
-    if entity_name_key(name) != enum_name || pattern_member.name != member {
-        return;
-    }
-    let Some(payload) = payload else {
-        signatures.push(Vec::new());
-        return;
-    };
-    let mut combinations = vec![Vec::new()];
-    for element in payload {
-        let Some(options) = payload_pattern_keys(resolver, element) else {
-            return;
-        };
-        let mut next = Vec::new();
-        for combination in &combinations {
-            for option in &options {
-                let mut combination = combination.clone();
-                combination.extend(option.clone());
-                next.push(combination);
-            }
-        }
-        combinations = next;
-    }
-    signatures.extend(combinations);
-}
-
-fn payload_pattern_keys(resolver: &Resolver, pattern: &Pattern) -> Option<Vec<Vec<String>>> {
-    match &pattern.kind {
-        PatternKind::Wildcard | PatternKind::Hole | PatternKind::Binding(_) => {
-            Some(vec![vec!["*".to_owned()]])
-        }
-        PatternKind::Rest(inner) => payload_pattern_keys(resolver, inner),
-        PatternKind::Literal(PatternLiteral::Boolean(value)) => Some(vec![vec![value.to_string()]]),
-        PatternKind::Enum { member, .. } => Some(vec![vec![member.name.clone()]]),
-        PatternKind::Or(alternatives) => {
-            let mut options = Vec::new();
-            for alternative in alternatives {
-                options.extend(payload_pattern_keys(resolver, alternative)?);
-            }
-            Some(options)
-        }
-        PatternKind::Type { type_node, .. } => match &type_node.kind {
-            TypeNodeKind::Wildcard => Some(vec![vec!["*".to_owned()]]),
-            _ if resolver.prelude_class_for_type_node(type_node) == Some("Boolean") => {
-                Some(vec![vec!["*".to_owned()]])
-            }
-            _ => None,
-        },
-        PatternKind::Array(array) => {
-            let mut combinations = vec![Vec::new()];
-            for element in &array.elements {
-                if matches!(element.kind, PatternKind::Rest(_)) {
-                    continue;
-                }
-                let options = payload_pattern_keys(resolver, element)?;
-                let mut next = Vec::new();
-                for combination in &combinations {
-                    for option in &options {
-                        let mut combination = combination.clone();
-                        combination.extend(option.clone());
-                        next.push(combination);
-                    }
-                }
-                combinations = next;
-            }
-            Some(combinations)
-        }
-        PatternKind::Literal(_) | PatternKind::SpecialConstant(_) => None,
-    }
-}
-
-fn match_domain_combinations(domain: &MatchDomain) -> Option<Vec<Vec<String>>> {
-    match domain {
-        MatchDomain::Boolean => Some(vec![
-            vec![boolean_match_value(true)],
-            vec![boolean_match_value(false)],
-        ]),
-        MatchDomain::Empty => Some(vec![Vec::new()]),
-        MatchDomain::Values(values) => {
-            Some(values.iter().map(|value| vec![value.clone()]).collect())
-        }
-        MatchDomain::Enum { members, .. } => {
-            Some(members.iter().map(|member| vec![member.clone()]).collect())
-        }
-        MatchDomain::Tuple { elements, .. } => elements
-            .iter()
-            .map(match_domain_combinations)
-            .try_fold(vec![Vec::new()], |combinations, values| {
-                let values = values?;
-                Some(
-                    combinations
-                        .into_iter()
-                        .flat_map(|combination| {
-                            values.iter().map(move |value| {
-                                let mut combination = combination.clone();
-                                combination.extend(value.clone());
-                                combination
-                            })
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            }),
-        MatchDomain::Open { label } => Some(vec![vec![open_match_value(label)]]),
-    }
-}
-
-fn pattern_combinations(resolver: &Resolver, pattern: &Pattern) -> Option<Vec<Vec<String>>> {
-    match &pattern.kind {
-        PatternKind::Wildcard | PatternKind::Hole | PatternKind::Binding(_) => {
-            Some(vec![vec!["*".to_owned()]])
-        }
-        PatternKind::Rest(inner) => pattern_combinations(resolver, inner),
-        PatternKind::Literal(literal) => Some(vec![vec![pattern_literal_match_value(literal)]]),
-        PatternKind::SpecialConstant(identifier) => match identifier.name.as_str() {
-            "NaN" | "Infinity" | "-Infinity" => {
-                Some(vec![vec![number_match_value(&identifier.name)]])
-            }
-            _ => None,
-        },
-        PatternKind::Enum { member, .. } => Some(vec![vec![member.name.clone()]]),
-        PatternKind::Or(alternatives) => alternatives
-            .iter()
-            .map(|alternative| pattern_combinations(resolver, alternative))
-            .collect::<Option<Vec<_>>>()
-            .map(|combinations| combinations.into_iter().flatten().collect()),
-        PatternKind::Type { type_node, .. } => {
-            if let Some(value) = resolver.prelude_pattern_domain(type_node) {
-                return Some(vec![vec![value.to_owned()]]);
-            }
-            match &type_node.kind {
-                TypeNodeKind::Wildcard => Some(vec![vec!["*".to_owned()]]),
-                TypeNodeKind::Named { name, .. } => {
-                    let value = match name.name.as_str() {
-                        "null" => "null",
-                        "undefined" | "void" => "undefined",
-                        _ => return None,
-                    };
-                    Some(vec![vec![value.to_owned()]])
-                }
-                _ => None,
-            }
-        }
-        PatternKind::Array(array) => array
-            .elements
-            .iter()
-            .filter(|element| !matches!(element.kind, PatternKind::Rest(_)))
-            .map(|element| pattern_combinations(resolver, element))
-            .try_fold(vec![Vec::new()], |combinations, values| {
-                let values = values?;
-                Some(
-                    combinations
-                        .into_iter()
-                        .flat_map(|combination| {
-                            values.iter().map(move |value| {
-                                let mut combination = combination.clone();
-                                combination.extend(value.clone());
-                                combination
-                            })
-                        })
-                        .collect::<Vec<_>>(),
-                )
-            }),
-    }
-}
-
 fn collect_runtime_pattern_coverage(
     resolver: &mut Resolver,
     pattern: &Pattern,
@@ -32228,6 +31862,20 @@ fn collect_runtime_pattern_coverage(
             if matches!(domain, MatchDomain::Boolean) =>
         {
             covered.insert(value.to_string());
+        }
+        PatternKind::Literal(literal) if matches!(domain, MatchDomain::Enum { .. }) => {
+            let MatchDomain::Enum { name, .. } = domain else {
+                unreachable!()
+            };
+            if let Some(info) = resolver.enums.get(name) {
+                let key = pattern_literal_match_value(literal);
+                covered.extend(
+                    info.constant_values
+                        .iter()
+                        .filter(|(_, value)| **value == key)
+                        .map(|(member, _)| member.clone()),
+                );
+            }
         }
         PatternKind::Literal(literal) if matches!(domain, MatchDomain::Values(_)) => {
             covered.insert(pattern_literal_match_value(literal));
@@ -33180,8 +32828,8 @@ fn required_callable_parameter_count(contract: &CallableContract) -> usize {
     contract
         .parameters
         .iter()
-        .take_while(|parameter| !parameter.optional && !parameter.is_rest)
-        .count()
+        .rposition(|parameter| !parameter.optional && !parameter.is_rest)
+        .map_or(0, |last| last + 1)
 }
 
 fn maximum_callable_parameter_count(contract: &CallableContract) -> Option<usize> {
@@ -33693,8 +33341,8 @@ fn required_parameter_count(signature: &FunctionSignature) -> usize {
     signature
         .parameters
         .iter()
-        .take_while(|parameter| !parameter.is_rest && !parameter.optional)
-        .count()
+        .rposition(|parameter| !parameter.is_rest && !parameter.optional)
+        .map_or(0, |last| last + 1)
 }
 
 fn maximum_parameter_count(signature: &FunctionSignature) -> Option<usize> {

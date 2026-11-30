@@ -3215,7 +3215,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             .iter()
             .map(|parameter| (parameter.name.name.as_str(), parameter.constraint.as_ref()))
             .collect::<HashMap<_, _>>();
-        let mut value_index = 0;
+        let mut arguments = values.into_iter();
         for parameter in parameters {
             let name = binding_name(&parameter.pattern).ok_or_else(|| {
                 MacroError::new(
@@ -3225,22 +3225,22 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 )
             })?;
             let value = if parameter.is_rest {
-                let rest = values.get(value_index..).unwrap_or_default().to_vec();
-                value_index = values.len();
-                MacroValue::Array(rest)
-            } else if let Some(value) = values.get(value_index).cloned() {
-                value_index += 1;
-                value
-            } else if let Some(default_value) = &parameter.default_value {
-                self.evaluate_expression(default_value)?
-            } else if parameter.optional {
-                MacroValue::Undefined
+                MacroValue::Array(arguments.by_ref().collect())
             } else {
-                return Err(MacroError::new(
-                    span,
-                    "macro-execution",
-                    format!("missing required macro argument `{name}`"),
-                ));
+                match (arguments.next(), &parameter.default_value) {
+                    (Some(MacroValue::Undefined) | None, Some(default)) => {
+                        self.evaluate_expression(default)?
+                    }
+                    (Some(value), _) => value,
+                    (None, None) if parameter.optional => MacroValue::Undefined,
+                    (None, None) => {
+                        return Err(MacroError::new(
+                            span,
+                            "macro-execution",
+                            format!("missing required macro argument `{name}`"),
+                        ))
+                    }
+                }
             };
             if let Some(type_node) = &parameter.type_node {
                 let optional_undefined =
@@ -3270,14 +3270,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             }
             self.bind(name, value);
         }
-        if value_index < values.len() {
+        if arguments.len() > 0 {
             return Err(MacroError::new(
                 span,
                 "macro-execution",
-                format!(
-                    "macro received {} extra argument(s)",
-                    values.len() - value_index
-                ),
+                format!("macro received {} extra argument(s)", arguments.len()),
             ));
         }
         Ok(())

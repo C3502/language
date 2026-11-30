@@ -1384,3 +1384,23 @@ choose(new Both())
         "ambiguous-overload",
     );
 }
+
+#[test]
+fn required_positions_after_defaults_determine_call_arity() {
+    resolve_ok(
+        r#"
+function pair(x: Number = 1, y: String): String { return y }
+const ok = pair(undefined, "value")
+const call = pair
+const alsoOk = call(undefined, "value")
+"#,
+    );
+    for source in [
+        "function pair(x: Number = 1, y: String): String { return y } pair()",
+        "function pair(x: Number = 1, y: String): String { return y } const call = pair; call(1)",
+        "class Pair { constructor(x: Number = 1, y: String) {} } new Pair(1)",
+        "class Pair { pick(x: Number = 1, y: String): String { return y } } new Pair().pick()",
+    ] {
+        assert_code(source, "argument-count");
+    }
+}

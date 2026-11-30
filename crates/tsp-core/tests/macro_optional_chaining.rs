@@ -128,3 +128,18 @@ fn grouping_and_ordinary_undefined_values_preserve_source_errors() {
         );
     }
 }
+
+#[test]
+fn omitted_and_undefined_arguments_evaluate_the_default_in_the_callee() {
+    let source = macro_source(
+        r#"
+      if (choose(1) === 1 && choose(2, undefined) === 2 && choose(1, 0) === 0) {
+        return ast.createClassDeclaration("Verified", [])
+      }
+      return target
+    "#,
+    );
+    let source = source.replace("function id(", "function choose(first: Number, second: Number = first): Number { return second }\nfunction id(");
+    let expanded = expand(&source).expect("expand with default arguments");
+    assert!(expanded.statements.iter().any(|statement| matches!(&statement.kind, StatementKind::Class(class) if class.name.name == "Verified")));
+}

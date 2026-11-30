@@ -224,3 +224,80 @@ function number(value: Maybe): Number {
 "#,
     );
 }
+
+#[test]
+fn open_runtime_subjects_require_proven_coverage() {
+    for (subject, pattern) in [
+        ("value", "(n: Number)"),
+        ("value: unknown", "(n: Number)"),
+        ("value: T", "(n: Number)"),
+        ("value: Base", "(child: Child)"),
+        ("value: Box<T>", "(box: Box<Number>)"),
+        ("value: Number[]", "[item]"),
+    ] {
+        let source = format!(
+            "class Base {{}} class Child extends Base {{}} class Box<T> {{}}\n\
+             function f<T>({subject}): Number {{ return match (value) {{ {pattern} => 0 }} }}"
+        );
+        assert_non_exhaustive(&source, "exhaustive");
+    }
+
+    resolve_ok(
+        r#"
+class Base {}
+class Box<T> {}
+function same(value: Base): Number { return match (value) { (x: Base) => 0 } }
+function generic<T>(value: Box<T>): Number { return match (value) { (x: Box<T>) => 0 } }
+function bound(value): Number { return match (value) { rest => 0 } }
+function array(value: Number[]): Number { return match (value) { [...rest] => 0 } }
+"#,
+    );
+}
+
+#[test]
+fn recursive_patterns_require_the_right_tag_and_all_its_fields() {
+    let declarations =
+        "enum Inner { Item(flag: Boolean) } enum Outer { Wrap(inner: Inner), Empty() }";
+    let source = |arms: &str| {
+        format!(
+        "{declarations}\nfunction f(value: Outer): Number {{ return match (value) {{ {arms} }} }}"
+    )
+    };
+    assert_non_exhaustive(&source("Outer.Wrap(_) => 1"), "Outer.Empty");
+    assert_non_exhaustive(
+        &source("Outer.Wrap(Inner.Item(true)) => 1, Outer.Empty() => 0"),
+        "false",
+    );
+    resolve_ok(&source(
+        "Outer.Wrap(Inner.Item(true)) => 1, Outer.Wrap(Inner.Item(false)) => 2, Outer.Empty() => 0",
+    ));
+    assert_non_exhaustive(
+        "function f(flag: Boolean): Number { return match (flag) { [_] => 1 } }",
+        "false",
+    );
+}
+
+#[test]
+fn typed_coverage_respects_guards_and_arm_order() {
+    let source = |arms: &str| {
+        format!(
+        "class Box {{}}\nfunction f(value: Box, ready: Boolean): Number {{ return match (value) {{ {arms} }} }}"
+    )
+    };
+    assert_non_exhaustive(&source("(box: Box) if (ready) => 0"), "Box");
+    resolve_ok(&source("(box: Box) if (ready) => 0, rest => 1"));
+    let diagnostics = check(&source("(box: Box) => 0, _ if (ready) => 1")).diagnostics;
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].code(), "unreachable-match-arm");
+}
+
+#[test]
+fn array_lengths_and_nested_tuple_patterns_keep_their_structure() {
+    resolve_ok("function f(items: Number[]): Number { return match (items) { [] => 0, [_, ...rest] => 1 } }");
+    assert_non_exhaustive(
+        "function f(items: Number[]): Number { return match (items) { [] => 0 } }",
+        "exhaustive",
+    );
+    assert_non_exhaustive("enum Item { Data(flag: Boolean) } function f(pair: [Item]): Number { return match (pair) { [Item.Data(true)] => 1 } }", "false");
+    resolve_ok("enum Item { Data(flag: Boolean) } function f(pair: [Item]): Number { return match (pair) { [Item.Data(true)] => 1, [Item.Data(false)] => 0 } }");
+}
