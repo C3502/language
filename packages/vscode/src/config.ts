@@ -1,7 +1,7 @@
-import type { ParseError } from 'jsonc-parser'
+import type { ParseError } from 'jsonc-parser/lib/esm/main'
 import fs from 'node:fs'
 import path from 'node:path'
-import { parse } from 'jsonc-parser'
+import { parse } from 'jsonc-parser/lib/esm/main'
 
 export interface CompilationTarget {
   platform?: string

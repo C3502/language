@@ -12,6 +12,7 @@ export default defineConfig({
     sourcemap: true,
     dts: false,
     deps: {
+      alwaysBundle: [/^jsonc-parser(?:\/|$)/],
       neverBundle: ['vscode'],
       onlyBundle: false,
     },
@@ -24,12 +25,13 @@ export default defineConfig({
       'test': {
         command: [
           'node tests/grammar/run.mjs',
+          'node tests/extension-bundle.mjs',
           'python3 tests/release_verifier_test.py',
           'vp test run tests/platform.test.mjs',
           'vp test run tests/config.test.ts',
           'node tests/server-smoke.mjs',
         ],
-        dependsOn: ['bundle'],
+        dependsOn: ['build', 'bundle'],
       },
       'test:server': {
         command: 'node tests/server-smoke.mjs',
