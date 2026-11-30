@@ -410,12 +410,12 @@ impl Parser {
             statements.push(self.parse_statement()?);
         }
 
-        Ok(SourceFile {
-            span: Span::new(0, self.source_length),
+        Ok(SourceFile::new(
+            Span::new(0, self.source_length),
             statements,
-            kind: self.kind,
-            ambient_spans: self.ambient_spans,
-        })
+            self.kind,
+            self.ambient_spans,
+        ))
     }
 
     fn parse_statement(&mut self) -> ParseResult<Statement> {
@@ -1520,18 +1520,12 @@ impl Parser {
                 kind: InterfaceMemberKind::Field(InterfaceFieldDeclaration {
                     span,
                     modifiers: MemberModifiers::default(),
-                    name: MemberName::Identifier(Identifier {
-                        span,
-                        name: token.text,
-                    }),
+                    name: MemberName::Identifier(Identifier::new(span, token.text)),
                     optional: false,
                     type_node: TypeNode {
                         span,
                         kind: TypeNodeKind::Named {
-                            name: Identifier {
-                                span,
-                                name: "unknown".to_owned(),
-                            },
+                            name: Identifier::new(span, "unknown"),
                             arguments: Vec::new(),
                         },
                     },
@@ -2111,10 +2105,7 @@ impl Parser {
                 kind: ClassMemberKind::Field(ClassFieldDeclaration {
                     span,
                     modifiers: MemberModifiers::default(),
-                    name: MemberName::Identifier(Identifier {
-                        span,
-                        name: token.text,
-                    }),
+                    name: MemberName::Identifier(Identifier::new(span, token.text)),
                     optional: false,
                     definite: false,
                     type_node: None,
@@ -3230,13 +3221,7 @@ impl Parser {
                         binding: Some(identifier),
                         type_node,
                     } => (identifier.clone(), Some(type_node.clone())),
-                    _ => (
-                        Identifier {
-                            span: Span::empty(pattern.span.start),
-                            name: String::new(),
-                        },
-                        None,
-                    ),
+                    _ => (Identifier::new(Span::empty(pattern.span.start), ""), None),
                 };
                 let guard = if self.eat_keyword(Keyword::If) {
                     self.expect_punct(Punctuation::LeftParen, "expected `(` after `if`")?;
@@ -4099,10 +4084,7 @@ impl Parser {
                     self.bump();
                     Ok(Expression {
                         span: token.span,
-                        kind: ExpressionKind::Identifier(Identifier {
-                            span: token.span,
-                            name: token.text,
-                        }),
+                        kind: ExpressionKind::Identifier(Identifier::new(token.span, token.text)),
                     })
                 }
             }
@@ -4187,10 +4169,7 @@ impl Parser {
                     self.bump();
                     Ok(Expression {
                         span: token.span,
-                        kind: ExpressionKind::Identifier(Identifier {
-                            span: token.span,
-                            name: token.text,
-                        }),
+                        kind: ExpressionKind::Identifier(Identifier::new(token.span, token.text)),
                     })
                 }
             }
@@ -4514,10 +4493,7 @@ impl Parser {
                     let span = minus.span.cover(name.span);
                     return Ok(Pattern {
                         span,
-                        kind: PatternKind::SpecialConstant(Identifier {
-                            span,
-                            name: "-Infinity".to_owned(),
-                        }),
+                        kind: PatternKind::SpecialConstant(Identifier::new(span, "-Infinity")),
                     });
                 }
                 return Err(Diagnostic::error(
@@ -4948,12 +4924,12 @@ impl Parser {
                 let end = statements
                     .last()
                     .map_or(start, |statement| statement.span.end);
-                Ok(QuoteNode::SourceFile(Box::new(SourceFile {
-                    span: Span::new(start, end),
+                Ok(QuoteNode::SourceFile(Box::new(SourceFile::new(
+                    Span::new(start, end),
                     statements,
-                    kind: SourceFileKind::Source,
-                    ambient_spans: Vec::new(),
-                })))
+                    SourceFileKind::Source,
+                    Vec::new(),
+                ))))
             }
             QuoteCategory::TypeNode => {
                 let type_node = self.parse_type_node()?;
@@ -5061,10 +5037,7 @@ impl Parser {
                     kind: StatementKind::Interface(InterfaceDeclaration {
                         span,
                         annotations: Vec::new(),
-                        name: Identifier {
-                            span,
-                            name: "__quote_interface_member".to_owned(),
-                        },
+                        name: Identifier::new(span, "__quote_interface_member"),
                         type_parameters: Vec::new(),
                         extends: Vec::new(),
                         members: vec![member],
@@ -5084,10 +5057,7 @@ impl Parser {
                     kind: StatementKind::Function(FunctionDeclaration {
                         span,
                         annotations: Vec::new(),
-                        name: Identifier {
-                            span,
-                            name: "__quote_parameter".to_owned(),
-                        },
+                        name: Identifier::new(span, "__quote_parameter"),
                         type_parameters: Vec::new(),
                         parameters: vec![parameter],
                         return_type: None,
@@ -5157,10 +5127,7 @@ impl Parser {
                             kind: StatementKind::Interface(InterfaceDeclaration {
                                 span,
                                 annotations: Vec::new(),
-                                name: Identifier {
-                                    span,
-                                    name: "__quote_interface_member".to_owned(),
-                                },
+                                name: Identifier::new(span, "__quote_interface_member"),
                                 type_parameters: Vec::new(),
                                 extends: Vec::new(),
                                 members: vec![member],
@@ -5178,10 +5145,7 @@ impl Parser {
                             kind: StatementKind::Function(FunctionDeclaration {
                                 span,
                                 annotations: Vec::new(),
-                                name: Identifier {
-                                    span,
-                                    name: "__quote_parameter".to_owned(),
-                                },
+                                name: Identifier::new(span, "__quote_parameter"),
                                 type_parameters: Vec::new(),
                                 parameters: vec![parameter],
                                 return_type: None,
@@ -5211,12 +5175,12 @@ impl Parser {
                     let end = statements
                         .last()
                         .map_or(start, |statement| statement.span.end);
-                    return Ok(QuoteNode::SourceFile(Box::new(SourceFile {
-                        span: Span::new(start, end),
+                    return Ok(QuoteNode::SourceFile(Box::new(SourceFile::new(
+                        Span::new(start, end),
                         statements,
-                        kind: SourceFileKind::Source,
-                        ambient_spans: Vec::new(),
-                    })));
+                        SourceFileKind::Source,
+                        Vec::new(),
+                    ))));
                 }
                 self.index = saved_index;
                 self.parse_class_statement(false)
@@ -7259,10 +7223,7 @@ impl Parser {
             return Err(Diagnostic::error(token.span, message));
         }
         self.bump();
-        Ok(Identifier {
-            span: token.span,
-            name: token.text,
-        })
+        Ok(Identifier::new(token.span, token.text))
     }
 
     fn expect_binding_identifier(&mut self) -> ParseResult<Identifier> {
@@ -7285,10 +7246,7 @@ impl Parser {
             return Err(Diagnostic::error(token.span, message));
         }
         self.bump();
-        Ok(Identifier {
-            span: token.span,
-            name: token.text,
-        })
+        Ok(Identifier::new(token.span, token.text))
     }
 
     fn starts_identifier(&self) -> bool {
@@ -7304,10 +7262,7 @@ impl Parser {
     }
 
     fn anonymous_identifier(&self) -> Identifier {
-        Identifier {
-            span: Span::empty(self.current().span.start),
-            name: String::new(),
-        }
+        Identifier::new(Span::empty(self.current().span.start), "")
     }
 
     fn expect_word_identifier(&mut self) -> ParseResult<Identifier> {
@@ -7319,10 +7274,7 @@ impl Parser {
             ));
         }
         self.bump();
-        Ok(Identifier {
-            span: token.span,
-            name: token.text,
-        })
+        Ok(Identifier::new(token.span, token.text))
     }
 
     fn error_current(&self, message: impl Into<String>) -> Diagnostic {

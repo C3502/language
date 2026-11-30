@@ -113,6 +113,43 @@ class Derived extends Base {
 }
 
 #[test]
+fn structural_casts_do_not_expose_nonpublic_class_members() {
+    resolve_ok(
+        r#"
+class Vault {
+  public label: String = "vault"
+  private secret: String = "hidden"
+}
+
+const vault = new Vault()
+const view = vault as { label: String }
+const label: String = view.label
+"#,
+    );
+    assert_code(
+        r#"
+class Vault {
+  private secret: String = "hidden"
+}
+const vault = new Vault()
+const view = vault as { secret: String }
+"#,
+        "impossible-cast",
+    );
+    assert_code(
+        r#"
+class Vault {
+  protected secret: String = "hidden"
+}
+class Safe extends Vault {}
+const safe = new Safe()
+const view = safe as { secret?: String }
+"#,
+        "impossible-cast",
+    );
+}
+
+#[test]
 fn enforces_static_and_instance_member_placement() {
     resolve_ok(
         r#"

@@ -351,6 +351,7 @@ pub(crate) fn filter_source_file_with_semantics(
             statements,
             kind: source_file.kind,
             ambient_spans: source_file.ambient_spans.clone(),
+            quote_modules: source_file.quote_modules.clone(),
         },
         diagnostics,
         unavailable_functions,
@@ -2275,10 +2276,7 @@ fn void_type_node(span: Span) -> TypeNode {
     TypeNode {
         span,
         kind: TypeNodeKind::Named {
-            name: Identifier {
-                span,
-                name: "void".to_owned(),
-            },
+            name: Identifier::new(span, "void"),
             arguments: Vec::new(),
         },
     }

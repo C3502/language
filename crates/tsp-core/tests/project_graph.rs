@@ -80,6 +80,88 @@ type Deferred = typeof import("./deferred-types")
 }
 
 #[test]
+fn macro_only_imports_follow_resolved_export_identities() {
+    let graph = build(&[
+        (
+            "src/main.tsp",
+            r#"
+import { Keep as Decorate, type Shape } from "./macros"
+import { LocalMacro, type LocalMacro as LocalShape } from "./macros"
+import { Alias as Named } from "./named"
+import { Alias as Star } from "./star"
+import Default from "./default"
+import { Evaluation as Standard } from "std"
+import { Alias as StandardForwarded } from "./standard"
+import { Tools } from "./namespace"
+import * as MacroNamespace from "./macros"
+import type * as TypeNamespace from "./macros"
+import {} from "./macros"
+"#,
+        ),
+        (
+            "src/macros.tsp",
+            r#"
+import type { ClassDeclaration } from "std/ast"
+export interface Shape {}
+export macro Keep(node: ClassDeclaration): ClassDeclaration { return node }
+
+interface Local {}
+macro Local(node: ClassDeclaration): ClassDeclaration { return node }
+export { Local as LocalMacro }
+"#,
+        ),
+        (
+            "src/named.tsp",
+            r#"
+import { Keep as Local } from "./macros"
+export { Local as Alias }
+"#,
+        ),
+        ("src/star.tsp", r#"export * from "./named""#),
+        (
+            "src/default.tsp",
+            r#"export { Keep as default } from "./macros""#,
+        ),
+        (
+            "src/standard.tsp",
+            r#"export { Evaluation as Alias } from "std""#,
+        ),
+        ("src/namespace.tsp", r#"export * as Tools from "./macros""#),
+    ]);
+    assert!(
+        graph.parse_failures().is_empty(),
+        "{:?}",
+        graph.parse_failures()
+    );
+    assert!(graph.diagnostics().is_empty(), "{:?}", graph.diagnostics());
+
+    let main = module(&graph, "src/main.tsp");
+    assert_eq!(
+        main.static_dependencies
+            .iter()
+            .map(|dependency| (dependency.specifier.as_str(), dependency.kind))
+            .collect::<Vec<_>>(),
+        [
+            ("./macros", ModuleDependencyKind::MacroOnly),
+            ("./macros", ModuleDependencyKind::MacroOnly),
+            ("./named", ModuleDependencyKind::MacroOnly),
+            ("./star", ModuleDependencyKind::MacroOnly),
+            ("./default", ModuleDependencyKind::MacroOnly),
+            ("std", ModuleDependencyKind::MacroOnly),
+            ("./standard", ModuleDependencyKind::MacroOnly),
+            ("./namespace", ModuleDependencyKind::Static),
+            ("./macros", ModuleDependencyKind::Static),
+            ("./macros", ModuleDependencyKind::TypeOnly),
+            ("./macros", ModuleDependencyKind::Static),
+        ]
+    );
+    assert!(ModuleDependencyKind::MacroOnly.is_static());
+    assert!(main
+        .static_dependency_paths()
+        .any(|path| path == Path::new("src/named.tsp")));
+}
+
+#[test]
 fn reports_dynamic_import_resolution_and_path_errors() {
     let graph = build(&[
         (
@@ -528,15 +610,27 @@ export const b = 2
 
 #[test]
 fn conditional_imports_only_enter_the_matching_module_graph() {
-    let sources = [ProjectSource::new(
-        "src/main.tsp",
-        r#"
+    let sources = [
+        ProjectSource::new(
+            "src/main.tsp",
+            r#"
 import { Platform, PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
 import "./windows"
+
+@Platform(PlatformTarget.Windows)
+import { Keep } from "./macros"
 "#,
-    )];
+        ),
+        ProjectSource::new(
+            "src/macros.tsp",
+            r#"
+import type { ClassDeclaration } from "std/ast"
+export macro Keep(node: ClassDeclaration): ClassDeclaration { return node }
+"#,
+        ),
+    ];
     let windows_target = CompilationTarget {
         platform: Platform::Windows,
         architecture: Architecture::X64,
@@ -548,9 +642,14 @@ import "./windows"
     };
 
     let windows = build_module_graph_with_target(&sources, windows_target);
+    let windows_dependencies = &module(&windows, "src/main.tsp").static_dependencies;
     assert_eq!(
-        dependency_specifiers(&module(&windows, "src/main.tsp").static_dependencies),
-        ["std", "./windows"]
+        dependency_specifiers(windows_dependencies),
+        ["std", "./windows", "./macros"]
+    );
+    assert_eq!(
+        windows_dependencies[2].kind,
+        ModuleDependencyKind::MacroOnly
     );
 
     let linux = build_module_graph_with_target(&sources, linux_target);

@@ -1,9 +1,12 @@
-use crate::annotations::{declared_value_bindings, BuiltinMacro};
+use crate::annotations::{
+    declared_value_bindings, index_utf16_string, push_cooked_utf16_quasi, BuiltinMacro, Utf16String,
+};
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 const MAX_EXPANSION_DEPTH: usize = 64;
 const MAX_EXECUTION_STEPS: usize = 100_000;
@@ -146,17 +149,39 @@ struct ModuleInfo {
     functions: Vec<FunctionDeclaration>,
     function_names: HashMap<String, usize>,
     value_bindings: HashSet<String>,
-    ast_types: HashMap<String, String>,
-    ast_type_aliases: HashMap<String, TypeNode>,
-    ast_type_namespaces: HashSet<String>,
+    types: MacroTypeBindings,
     resolved_imports: HashMap<String, usize>,
     exports: HashMap<String, ImportBinding>,
     imports: HashMap<String, ImportBinding>,
 }
 
+#[derive(Debug, Clone, Default)]
+struct MacroTypeBindings {
+    named: HashMap<String, Option<&'static str>>,
+    aliases: HashMap<String, TypeNode>,
+    namespaces: HashMap<String, String>,
+}
+
 #[derive(Debug)]
 pub(crate) struct World {
     modules: Vec<ModuleInfo>,
+}
+
+impl World {
+    fn quote_definition_module(&self, origin: &QuoteOrigin, caller: usize) -> Option<usize> {
+        match &origin.module {
+            QuoteModule::Local => Some(caller),
+            QuoteModule::Linked(path) => self
+                .modules
+                .iter()
+                .position(|module| module.path.as_ref() == Some(path)),
+            QuoteModule::Unlinked(specifier) => self
+                .modules
+                .iter()
+                .position(|module| module.path.is_none() && module.specifier == *specifier),
+            QuoteModule::Prelude | QuoteModule::CompileTimeOnly => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -177,8 +202,8 @@ pub(crate) enum MacroNode {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct MacroDiagnostic {
-    message: String,
-    code: Option<String>,
+    message: Utf16String,
+    code: Option<Utf16String>,
 }
 
 impl MacroNode {
@@ -213,6 +238,7 @@ pub(crate) enum MacroValue {
     Boolean(bool),
     Number(f64),
     String(String),
+    UnpairedString(Utf16String),
     BigInt(String),
     PreludeClass(&'static str),
     Array(Vec<MacroValue>),
@@ -226,6 +252,22 @@ pub(crate) enum MacroValue {
 }
 
 impl MacroValue {
+    fn from_utf16_string(value: Utf16String) -> Self {
+        match value.to_utf8() {
+            Ok(text) => Self::String(text),
+            Err(_) => Self::UnpairedString(value),
+        }
+    }
+
+    fn string_units(&self) -> Option<impl Iterator<Item = u16> + Clone + '_> {
+        let (text, units): (&str, &[u16]) = match self {
+            Self::String(text) => (text, &[]),
+            Self::UnpairedString(value) => ("", value.units()),
+            _ => return None,
+        };
+        Some(text.encode_utf16().chain(units.iter().copied()))
+    }
+
     fn type_description(&self) -> &'static str {
         match self {
             Self::Undefined => "undefined",
@@ -233,7 +275,7 @@ impl MacroValue {
             Self::Null => "null",
             Self::Boolean(_) => "Boolean",
             Self::Number(_) => "Number",
-            Self::String(_) => "String",
+            Self::String(_) | Self::UnpairedString(_) => "String",
             Self::BigInt(_) => "BigInt",
             Self::PreludeClass(_) => "Class",
             Self::Array(_) => "Array",
@@ -276,6 +318,7 @@ pub(crate) struct ExpansionState {
     diagnostics: Vec<Diagnostic>,
     steps: usize,
     next_hygiene_id: usize,
+    quote_modules: BTreeSet<QuoteModule>,
 }
 
 impl ExpansionState {
@@ -284,6 +327,7 @@ impl ExpansionState {
             diagnostics: Vec::new(),
             steps: 0,
             next_hygiene_id: 0,
+            quote_modules: BTreeSet::new(),
         }
     }
 
@@ -317,10 +361,6 @@ impl ExpansionState {
     pub(crate) fn take_diagnostics(&mut self) -> Vec<Diagnostic> {
         std::mem::take(&mut self.diagnostics)
     }
-}
-
-pub(crate) fn expand_file(source_file: &SourceFile, modules: &[MacroModule]) -> MacroExpansion {
-    expand_file_with_source(source_file, "", None, modules)
 }
 
 pub(crate) fn build_import_macro_world(
@@ -358,10 +398,10 @@ pub(crate) fn execute_import_macro_value(
     reference: MacroReference,
     declaration: &MacroDeclaration,
     annotation: &Annotation,
-    target: MacroValue,
+    target: MacroNode,
     state: &mut ExpansionState,
 ) -> MacroResult<MacroValue> {
-    execute_macro(
+    let value = execute_macro(
         world,
         calling_module,
         reference,
@@ -369,7 +409,21 @@ pub(crate) fn execute_import_macro_value(
         annotation,
         target,
         state,
-    )
+    )?;
+    let source = match &value {
+        MacroValue::Array(values) => values.iter().find(|value| match value {
+            MacroValue::String(_) | MacroValue::UnpairedString(_) => true,
+            MacroValue::Node(MacroNode::Statement(statement)) => {
+                matches!(statement.kind, StatementKind::Import(_))
+            }
+            _ => false,
+        }),
+        value => Some(value),
+    };
+    if matches!(source, Some(MacroValue::UnpairedString(_))) {
+        return Err(unpaired_string_error(annotation.span, "an import macro"));
+    }
+    Ok(value)
 }
 
 pub(crate) fn expand_file_with_source(
@@ -428,12 +482,14 @@ fn expand_loaded_source(
     state.diagnostics.extend(diagnostics);
     let root = world.modules[0].source_file.clone();
     let statements = expand_statement_list(&world, 0, root.statements, 0, &mut state);
+    state.quote_modules.extend(root.quote_modules);
     MacroExpansion {
         source_file: SourceFile {
             span: root.span,
             statements,
             kind: root.kind,
             ambient_spans: root.ambient_spans,
+            quote_modules: state.quote_modules,
         },
         diagnostics: state.diagnostics,
     }
@@ -822,8 +878,8 @@ impl ModuleInfo {
             .enumerate()
             .map(|(index, declaration)| (declaration.name.name.clone(), index))
             .collect();
-        let (ast_types, ast_type_aliases, ast_type_namespaces) =
-            collect_ast_type_bindings(&module.source_file.statements);
+        let mut types = MacroTypeBindings::default();
+        types.collect(&module.source_file.statements, "");
         let value_bindings = declared_value_bindings(&module.source_file.statements);
         Self {
             specifier: module.specifier,
@@ -835,9 +891,7 @@ impl ModuleInfo {
             functions,
             function_names,
             value_bindings,
-            ast_types,
-            ast_type_aliases,
-            ast_type_namespaces,
+            types,
             resolved_imports: module.resolved_imports,
             exports: HashMap::new(),
             imports: HashMap::new(),
@@ -1242,144 +1296,155 @@ fn collect_imports(
     }
 }
 
-fn collect_ast_type_bindings(
-    statements: &[Statement],
-) -> (
-    HashMap<String, String>,
-    HashMap<String, TypeNode>,
-    HashSet<String>,
-) {
-    let mut types = HashMap::new();
-    let mut aliases = HashMap::new();
-    let mut namespaces = HashSet::new();
-    collect_ast_type_bindings_in(statements, "", &mut types, &mut aliases, &mut namespaces);
-    (types, aliases, namespaces)
-}
-
-fn collect_ast_type_bindings_in(
-    statements: &[Statement],
-    prefix: &str,
-    types: &mut HashMap<String, String>,
-    aliases: &mut HashMap<String, TypeNode>,
-    namespaces: &mut HashSet<String>,
-) {
-    for statement in statements {
-        match &statement.kind {
-            StatementKind::Import(import) if import.source.value == "std/ast" => {
-                if let Some(namespace) = &import.namespace_import {
-                    namespaces.insert(namespace.name.clone());
+impl MacroTypeBindings {
+    fn collect(&mut self, statements: &[Statement], prefix: &str) {
+        for statement in statements {
+            match &statement.kind {
+                StatementKind::Import(import) => self.collect_import(import, prefix),
+                StatementKind::Class(declaration) => {
+                    self.collect_local(prefix, &declaration.name.name);
                 }
-                for imported in &import.named_imports {
-                    let imported_name = module_export_name(&imported.imported);
-                    if !is_ast_type_name(&imported_name) {
-                        continue;
+                StatementKind::Interface(declaration) => {
+                    self.collect_local(prefix, &declaration.name.name);
+                }
+                StatementKind::Enum(declaration) => {
+                    self.collect_local(prefix, &declaration.name.name);
+                }
+                StatementKind::TypeAlias(alias) => {
+                    self.aliases
+                        .entry(qualify_type_binding_name(prefix, &alias.name.name))
+                        .or_insert_with(|| alias.type_node.clone());
+                }
+                StatementKind::Namespace(namespace) => {
+                    let name = entity_name_path(&namespace.name);
+                    if let Some(first) = namespace.name.segments.first() {
+                        self.collect_local(prefix, &first.name);
                     }
-                    let local = imported
-                        .local
-                        .as_ref()
-                        .map_or_else(|| imported_name.clone(), |local| local.name.clone());
-                    types.insert(local, imported_name);
+                    self.collect(&namespace.body, &qualify_type_binding_name(prefix, &name));
                 }
-            }
-            StatementKind::TypeAlias(alias) => {
-                aliases
-                    .entry(qualify_type_binding_name(prefix, &alias.name.name))
-                    .or_insert_with(|| alias.type_node.clone());
-                aliases
-                    .entry(alias.name.name.clone())
-                    .or_insert_with(|| alias.type_node.clone());
-            }
-            StatementKind::Namespace(namespace) => {
-                let namespace_name = entity_name_path(&namespace.name);
-                collect_ast_type_bindings_in(
-                    &namespace.body,
-                    &qualify_type_binding_name(prefix, &namespace_name),
-                    types,
-                    aliases,
-                    namespaces,
-                );
-            }
-            StatementKind::Export(export) => match &export.kind {
-                ExportKind::Declaration(declaration)
-                | ExportKind::DefaultDeclaration(declaration) => {
-                    collect_ast_type_bindings_in(
-                        std::slice::from_ref(declaration.as_ref()),
-                        prefix,
-                        types,
-                        aliases,
-                        namespaces,
-                    );
-                }
+                StatementKind::Export(export) => match &export.kind {
+                    ExportKind::Declaration(declaration)
+                    | ExportKind::DefaultDeclaration(declaration) => {
+                        self.collect(std::slice::from_ref(declaration), prefix);
+                    }
+                    _ => {}
+                },
+                StatementKind::DeclareGlobal(global) => self.collect(&global.body, prefix),
                 _ => {}
-            },
-            StatementKind::DeclareGlobal(global) => {
-                collect_ast_type_bindings_in(&global.body, prefix, types, aliases, namespaces);
             }
-            _ => {}
         }
+    }
+
+    fn collect_local(&mut self, prefix: &str, name: &str) {
+        self.named
+            .entry(qualify_type_binding_name(prefix, name))
+            .or_insert(None);
+    }
+
+    fn collect_import(&mut self, import: &ImportDeclaration, prefix: &str) {
+        let source = import.source.value.as_str();
+        if let Some(namespace) = &import.namespace_import {
+            let local = qualify_type_binding_name(prefix, &namespace.name);
+            self.namespaces.insert(local.clone(), source.to_owned());
+            self.named.insert(local, None);
+        }
+        if let Some(default) = &import.default_import {
+            self.collect_local(prefix, &default.name);
+        }
+        for specifier in &import.named_imports {
+            let name = module_export_name(&specifier.imported);
+            let canonical = standard_macro_type_name(source, &name);
+            if canonical.is_some() || crate::stdlib::export_has_type(source, &name) != Some(false) {
+                let local = specifier.local.as_ref().map_or(&name, |local| &local.name);
+                self.named
+                    .insert(qualify_type_binding_name(prefix, local), canonical);
+            }
+        }
+    }
+
+    fn resolve(&self, type_node: &TypeNode) -> Option<&'static str> {
+        self.resolve_inner(type_node, "", &mut HashSet::new())
+    }
+
+    fn resolve_inner(
+        &self,
+        type_node: &TypeNode,
+        scope: &str,
+        visiting: &mut HashSet<String>,
+    ) -> Option<&'static str> {
+        match &type_node.kind {
+            TypeNodeKind::Named { name, .. } => self.resolve_name(&name.name, scope, visiting),
+            TypeNodeKind::Qualified { name, .. } => {
+                self.resolve_name(&entity_name_path(name), scope, visiting)
+            }
+            TypeNodeKind::Parenthesized(inner) => self.resolve_inner(inner, scope, visiting),
+            _ => None,
+        }
+    }
+
+    fn resolve_name(
+        &self,
+        name: &str,
+        mut scope: &str,
+        visiting: &mut HashSet<String>,
+    ) -> Option<&'static str> {
+        loop {
+            let qualified = qualify_type_binding_name(scope, name);
+            if let Some(alias) = self.aliases.get(&qualified) {
+                return self.resolve_alias(&qualified, alias, visiting);
+            }
+            if let Some((namespace, export)) = qualified.rsplit_once('.') {
+                if let Some(source) = self.namespaces.get(namespace) {
+                    return standard_macro_type_name(source, export);
+                }
+            }
+            if let Some(canonical) = self.named.get(&qualified) {
+                return *canonical;
+            }
+            if scope.is_empty() {
+                return canonical_prelude_type_name(name);
+            }
+            scope = scope.rsplit_once('.').map_or("", |(parent, _)| parent);
+        }
+    }
+
+    fn resolve_alias(
+        &self,
+        name: &str,
+        alias: &TypeNode,
+        visiting: &mut HashSet<String>,
+    ) -> Option<&'static str> {
+        if !visiting.insert(name.to_owned()) {
+            return None;
+        }
+        let scope = name.rsplit_once('.').map_or("", |(scope, _)| scope);
+        let result = self.resolve_inner(alias, scope, visiting);
+        visiting.remove(name);
+        result
     }
 }
 
-fn resolve_ast_type_name(world: &World, module: usize, type_node: &TypeNode) -> Option<String> {
-    resolve_ast_type_name_inner(world, module, type_node, &mut HashSet::new())
-}
-
-fn resolve_ast_type_name_inner(
-    world: &World,
-    module: usize,
-    type_node: &TypeNode,
-    visiting: &mut HashSet<String>,
-) -> Option<String> {
-    let module_info = world.modules.get(module)?;
-    match &type_node.kind {
-        TypeNodeKind::Named { name, .. } => {
-            if let Some(alias) = module_info.ast_type_aliases.get(&name.name) {
-                if !visiting.insert(name.name.clone()) {
-                    return None;
-                }
-                let resolved = resolve_ast_type_name_inner(world, module, alias, visiting);
-                visiting.remove(&name.name);
-                return resolved;
-            }
-            module_info.ast_types.get(&name.name).cloned()
-        }
-        TypeNodeKind::Qualified { name, .. } => {
-            let qualified = entity_name_path(name);
-            if let Some(alias) = module_info.ast_type_aliases.get(&qualified) {
-                if !visiting.insert(qualified.clone()) {
-                    return None;
-                }
-                let resolved = resolve_ast_type_name_inner(world, module, alias, visiting);
-                visiting.remove(&qualified);
-                return resolved;
-            }
-            if let Some(alias) = name
-                .segments
-                .last()
-                .and_then(|last| module_info.ast_type_aliases.get(&last.name))
-            {
-                let last = name.segments.last()?;
-                if !visiting.insert(last.name.clone()) {
-                    return None;
-                }
-                let resolved = resolve_ast_type_name_inner(world, module, alias, visiting);
-                visiting.remove(&last.name);
-                return resolved;
-            }
-            let first = name.segments.first()?;
-            let last = name.segments.last()?;
-            if !module_info.ast_type_namespaces.contains(&first.name)
-                || !is_ast_type_name(&last.name)
-            {
-                return None;
-            }
-            Some(last.name.clone())
-        }
-        TypeNodeKind::Parenthesized(inner) => {
-            resolve_ast_type_name_inner(world, module, inner, visiting)
-        }
+fn standard_macro_type_name(source: &str, name: &str) -> Option<&'static str> {
+    match source {
+        "std" => canonical_prelude_type_name(name),
+        "std/ast" => crate::stdlib::export(source, name)
+            .filter(|export| is_ast_type_name(export.name))
+            .map(|export| export.name),
         _ => None,
     }
+}
+
+fn canonical_prelude_type_name(name: &str) -> Option<&'static str> {
+    if !crate::stdlib::PRELUDE_TYPES.contains(&name) {
+        return None;
+    }
+    let module = crate::project::standard_declaration_module("std")?;
+    let crate::project::LinkedType::Class { canonical, .. } =
+        module.exports.get(name)?.ty.as_ref()?
+    else {
+        return None;
+    };
+    crate::project::std_prelude_class_name(canonical)
 }
 
 fn qualify_type_binding_name(prefix: &str, name: &str) -> String {
@@ -1559,6 +1624,10 @@ fn resolve_annotation_macro<'a>(
     module: usize,
     annotation: &Annotation,
 ) -> Option<(MacroReference, &'a MacroDeclaration)> {
+    let mut module = module;
+    if let Some(origin) = annotation.name.segments.first()?.quote_origin.as_deref() {
+        module = world.quote_definition_module(origin, module)?;
+    }
     match annotation.name.segments.as_slice() {
         [name] => resolve_macro(world, module, &name.name),
         [namespace, name] => {
@@ -2095,20 +2164,13 @@ fn execute_statement_macro(
     target: &mut Statement,
     state: &mut ExpansionState,
 ) -> MacroResult<Vec<Statement>> {
-    validate_macro_target(
-        world,
-        reference.module,
-        declaration,
-        &MacroNode::Statement(Box::new(target.clone())),
-    )?;
-    let target_value = MacroValue::Node(MacroNode::Statement(Box::new(target.clone())));
     let value = execute_macro(
         world,
         module,
         *reference,
         declaration,
         annotation,
-        target_value,
+        MacroNode::Statement(Box::new(target.clone())),
         state,
     )?;
     validate_macro_return(world, reference.module, declaration, &value)?;
@@ -2124,20 +2186,13 @@ fn execute_class_member_macro(
     target: &mut ClassMember,
     state: &mut ExpansionState,
 ) -> MacroResult<Vec<ClassMember>> {
-    validate_macro_target(
-        world,
-        reference.module,
-        declaration,
-        &MacroNode::ClassMember(target.clone()),
-    )?;
-    let target_value = MacroValue::Node(MacroNode::ClassMember(target.clone()));
     let value = execute_macro(
         world,
         module,
         *reference,
         declaration,
         annotation,
-        target_value,
+        MacroNode::ClassMember(target.clone()),
         state,
     )?;
     validate_macro_return(world, reference.module, declaration, &value)?;
@@ -2153,20 +2208,13 @@ fn execute_interface_member_macro(
     target: &mut InterfaceMember,
     state: &mut ExpansionState,
 ) -> MacroResult<Vec<InterfaceMember>> {
-    validate_macro_target(
-        world,
-        reference.module,
-        declaration,
-        &MacroNode::InterfaceMember(target.clone()),
-    )?;
-    let target_value = MacroValue::Node(MacroNode::InterfaceMember(target.clone()));
     let value = execute_macro(
         world,
         module,
         *reference,
         declaration,
         annotation,
-        target_value,
+        MacroNode::InterfaceMember(target.clone()),
         state,
     )?;
     validate_macro_return(world, reference.module, declaration, &value)?;
@@ -2182,20 +2230,13 @@ fn execute_parameter_macro(
     target: &mut Parameter,
     state: &mut ExpansionState,
 ) -> MacroResult<Vec<Parameter>> {
-    validate_macro_target(
-        world,
-        reference.module,
-        declaration,
-        &MacroNode::Parameter(target.clone()),
-    )?;
-    let target_value = MacroValue::Node(MacroNode::Parameter(target.clone()));
     let value = execute_macro(
         world,
         module,
         *reference,
         declaration,
         annotation,
-        target_value,
+        MacroNode::Parameter(target.clone()),
         state,
     )?;
     validate_macro_return(world, reference.module, declaration, &value)?;
@@ -2440,13 +2481,15 @@ fn macro_target_matches_type(
                 seen.remove(&name.name);
                 return matches;
             }
-            let Some(expected) = resolve_ast_type_name(world, module, type_node) else {
-                return false;
-            };
-            node_matches_type_name(target, &expected)
+            world.modules[module]
+                .types
+                .resolve(type_node)
+                .is_some_and(|expected| node_matches_type_name(target, expected))
         }
-        TypeNodeKind::Qualified { .. } => resolve_ast_type_name(world, module, type_node)
-            .is_some_and(|expected| node_matches_type_name(target, &expected)),
+        TypeNodeKind::Qualified { .. } => world.modules[module]
+            .types
+            .resolve(type_node)
+            .is_some_and(|expected| node_matches_type_name(target, expected)),
         TypeNodeKind::Parenthesized(inner) => {
             macro_target_matches_type(world, module, inner, target, constraints, seen)
         }
@@ -2508,41 +2551,42 @@ fn macro_value_matches_type(
                     macro_value_matches_type(world, module, value, constraint, constraints)
                 });
             }
+            if let Some(expected) = world.modules[module].types.resolve(type_node) {
+                return macro_value_matches_named_type(
+                    value,
+                    expected,
+                    arguments,
+                    world,
+                    module,
+                    constraints,
+                );
+            }
             match name.name.as_str() {
                 "void" => matches!(value, MacroValue::Void | MacroValue::Undefined),
                 "unknown" => true,
-                "Array" => match value {
-                    MacroValue::Array(values) => arguments.first().is_none_or(|element_type| {
-                        values.iter().all(|value| {
-                            macro_value_matches_type(
-                                world,
-                                module,
-                                value,
-                                element_type,
-                                constraints,
-                            )
-                        })
-                    }),
-                    _ => false,
-                },
-                type_name => {
-                    let Some(expected) = resolve_ast_type_name(world, module, type_node) else {
-                        return primitive_macro_value_matches(value, type_name);
-                    };
-                    macro_value_matches_named_type(
-                        value,
-                        &expected,
-                        arguments,
-                        world,
-                        module,
-                        constraints,
-                    )
-                }
+                "Array" => macro_value_matches_named_type(
+                    value,
+                    "Array",
+                    arguments,
+                    world,
+                    module,
+                    constraints,
+                ),
+                type_name => primitive_macro_value_matches(value, type_name),
             }
         }
-        TypeNodeKind::Qualified { .. } => resolve_ast_type_name(world, module, type_node)
+        TypeNodeKind::Qualified { arguments, .. } => world.modules[module]
+            .types
+            .resolve(type_node)
             .is_some_and(|expected| {
-                macro_value_matches_named_type(value, &expected, &[], world, module, constraints)
+                macro_value_matches_named_type(
+                    value,
+                    expected,
+                    arguments,
+                    world,
+                    module,
+                    constraints,
+                )
             }),
         TypeNodeKind::Array(element_type) => match value {
             MacroValue::Array(values) => values.iter().all(|value| {
@@ -2559,10 +2603,6 @@ fn macro_value_matches_type(
 
 fn primitive_macro_value_matches(value: &MacroValue, type_name: &str) -> bool {
     match value {
-        MacroValue::String(_) => type_name == "String",
-        MacroValue::Number(_) => type_name == "Number",
-        MacroValue::Boolean(_) => type_name == "Boolean",
-        MacroValue::BigInt(_) => type_name == "BigInt",
         MacroValue::Null => type_name == "null",
         MacroValue::Undefined => type_name == "undefined",
         MacroValue::Context => type_name == "MacroContext",
@@ -2594,7 +2634,7 @@ fn macro_value_matches_named_type(
     match value {
         MacroValue::Node(MacroNode::SourceFile(_)) => type_name == "SourceFile",
         MacroValue::Node(node) => node_matches_type_name(node, type_name),
-        MacroValue::String(_) => type_name == "String",
+        MacroValue::String(_) | MacroValue::UnpairedString(_) => type_name == "String",
         MacroValue::Number(_) => type_name == "Number",
         MacroValue::Boolean(_) => type_name == "Boolean",
         MacroValue::BigInt(_) => type_name == "BigInt",
@@ -2981,19 +3021,37 @@ fn execute_macro(
     reference: MacroReference,
     declaration: &MacroDeclaration,
     annotation: &Annotation,
-    target: MacroValue,
+    target: MacroNode,
     state: &mut ExpansionState,
 ) -> MacroResult<MacroValue> {
-    let hygiene_id = state.next_hygiene_id();
+    if declaration.body.span.is_empty()
+        && world.modules[reference.module]
+            .source_file
+            .is_ambient_span(declaration.span)
+    {
+        return Err(MacroError::new(
+            annotation.span,
+            "macro-implementation-missing",
+            format!(
+                "macro `{}` has no implementation and cannot be invoked",
+                declaration.name.name
+            ),
+        ));
+    }
+    validate_macro_target(world, reference.module, declaration, &target)?;
     let mut evaluator = Evaluator::new(
         world,
         calling_module,
         calling_module,
         annotation.span,
-        hygiene_id,
         state,
     );
-    evaluator.bind_macro_parameters(reference.module, declaration, annotation, target)?;
+    evaluator.bind_macro_parameters(
+        reference.module,
+        declaration,
+        annotation,
+        MacroValue::Node(target),
+    )?;
     match evaluator.execute_block(&declaration.body)? {
         Flow::Return(value) => Ok(value),
         Flow::Break | Flow::Continue => Err(MacroError::new(
@@ -3022,7 +3080,6 @@ struct Evaluator<'a, 'b> {
     state: &'b mut ExpansionState,
     call_depth: usize,
     invocation_span: Span,
-    hygiene_id: usize,
 }
 
 impl<'a, 'b> Evaluator<'a, 'b> {
@@ -3031,7 +3088,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         module: usize,
         invocation_module: usize,
         invocation_span: Span,
-        hygiene_id: usize,
         state: &'b mut ExpansionState,
     ) -> Self {
         Self {
@@ -3042,7 +3098,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             state,
             call_depth: 0,
             invocation_span,
-            hygiene_id,
         }
     }
 
@@ -3183,12 +3238,15 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         &constraints,
                     )
                 {
+                    let expected = self.world.modules[self.module]
+                        .types
+                        .resolve(type_node)
+                        .map_or_else(|| type_node_display_name(type_node), str::to_owned);
                     return Err(MacroError::new(
                         parameter.span,
                         "macro-argument-type",
                         format!(
-                            "argument `{name}` expects {}, got {}",
-                            type_node_display_name(type_node),
+                            "argument `{name}` expects {expected}, got {}",
                             value.type_description()
                         ),
                     ));
@@ -3299,7 +3357,12 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         }
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
-                if let Some(value) = self.lookup(&identifier.name) {
+                if let Some(value) = identifier
+                    .quote_origin
+                    .is_none()
+                    .then(|| self.lookup(&identifier.name))
+                    .flatten()
+                {
                     return value.clone().ok_or_else(|| {
                         MacroError::new(
                             identifier.span,
@@ -3503,17 +3566,17 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             }
             ExpressionKind::As { expression, .. } => self.evaluate_expression(expression),
             ExpressionKind::Template(template) => {
-                let mut value = String::new();
+                let mut value = Utf16String::default();
                 for (index, quasi) in template.quasis.iter().enumerate() {
-                    value.push_str(&quasi.raw);
+                    push_cooked_utf16_quasi(&mut value, &quasi.raw);
                     if let Some(expression) = template.expressions.get(index) {
-                        value.push_str(&macro_value_to_string(
+                        value.push_string(&macro_value_to_string(
                             &self.evaluate_expression(expression)?,
                             expression.span,
                         )?);
                     }
                 }
-                Ok(MacroValue::String(value))
+                Ok(MacroValue::from_utf16_string(value))
             }
             ExpressionKind::Annotation(annotation) => {
                 self.evaluate_diagnostic_annotation(annotation)
@@ -3587,31 +3650,32 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             };
             values.push(value);
         }
-        let message = match &values[0] {
-            MacroValue::String(message) => message.clone(),
-            other => {
-                return Err(MacroError::new(
+        let message = values[0]
+            .string_units()
+            .map(Iterator::collect)
+            .ok_or_else(|| {
+                MacroError::new(
                     annotation.span,
                     "macro-diagnostic",
                     format!(
                         "`@Diagnostic` message must be a String, got {}",
-                        other.type_description()
+                        values[0].type_description()
                     ),
-                ));
-            }
-        };
+                )
+            })?;
         let code = values
             .get(1)
-            .map(|value| match value {
-                MacroValue::String(code) => Ok(code.clone()),
-                other => Err(MacroError::new(
-                    annotation.span,
-                    "macro-diagnostic",
-                    format!(
-                        "`@Diagnostic` code must be a String, got {}",
-                        other.type_description()
-                    ),
-                )),
+            .map(|value| {
+                value.string_units().map(Iterator::collect).ok_or_else(|| {
+                    MacroError::new(
+                        annotation.span,
+                        "macro-diagnostic",
+                        format!(
+                            "`@Diagnostic` code must be a String, got {}",
+                            value.type_description()
+                        ),
+                    )
+                })
             })
             .transpose()?;
         Ok(MacroValue::Diagnostic(MacroDiagnostic { message, code }))
@@ -3621,6 +3685,18 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
                 let name = &identifier.name;
+                if let Some(origin) = identifier.quote_origin.as_deref() {
+                    if origin.module == QuoteModule::Prelude {
+                        return prelude_binding(name);
+                    }
+                    let index = self
+                        .world
+                        .quote_definition_module(origin, self.invocation_module)?;
+                    let module = &self.world.modules[index];
+                    return local_declaration_binding(index, module, name)
+                        .or_else(|| module.imports.get(name).copied())
+                        .or_else(|| prelude_binding(name));
+                }
                 if let Some(value) = self.lookup(name) {
                     return match value {
                         Some(MacroValue::PreludeClass(name)) => {
@@ -3785,7 +3861,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         arguments: Vec<MacroValue>,
     ) -> MacroResult<MacroValue> {
         match name {
-            "String" => Ok(MacroValue::String(
+            "String" => Ok(MacroValue::from_utf16_string(
                 arguments
                     .first()
                     .map(|value| macro_value_to_string(value, span))
@@ -3872,6 +3948,12 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 "`parseAst` requires a source String and an AST category String",
             ));
         }
+        if arguments
+            .iter()
+            .any(|value| matches!(value, MacroValue::UnpairedString(_)))
+        {
+            return Err(unpaired_string_error(span, "`parseAst`"));
+        }
         let mut arguments = arguments.into_iter();
         let (Some(MacroValue::String(source)), Some(MacroValue::String(category))) =
             (arguments.next(), arguments.next())
@@ -3922,10 +4004,22 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         ),
                     ));
                 };
+                let message = diagnostic.message.to_utf8();
+                let code = diagnostic
+                    .code
+                    .as_ref()
+                    .map(Utf16String::to_utf8)
+                    .transpose();
+                let (Ok(message), Ok(code)) = (message, code) else {
+                    return Err(unpaired_string_error(
+                        self.invocation_span,
+                        "`MacroContext.report`",
+                    ));
+                };
                 let reported = Diagnostic::error_with_code(
                     self.invocation_span,
-                    diagnostic.code.as_deref().unwrap_or("macro-reported"),
-                    diagnostic.message.clone(),
+                    code.as_deref().unwrap_or("macro-reported"),
+                    message,
                 );
                 if !self.state.diagnostics.contains(&reported) {
                     self.state.diagnostics.push(reported);
@@ -4114,7 +4208,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             state: &mut *self.state,
             call_depth: self.call_depth + 1,
             invocation_span: self.invocation_span,
-            hygiene_id: self.hygiene_id,
         };
         evaluator.bind_parameters(
             &function.parameters,
@@ -4134,12 +4227,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn read_member(&self, span: Span, object: MacroValue, name: &str) -> MacroResult<MacroValue> {
+        if name == "length" {
+            if let Some(units) = object.string_units() {
+                return Ok(MacroValue::Number(units.count() as f64));
+            }
+        }
         match object {
             MacroValue::Array(values) if name == "length" => {
                 Ok(MacroValue::Number(values.len() as f64))
-            }
-            MacroValue::String(value) if name == "length" => {
-                Ok(MacroValue::Number(value.chars().count() as f64))
             }
             MacroValue::Node(MacroNode::Identifier(identifier)) if name == "name" => {
                 Ok(MacroValue::String(identifier.name))
@@ -4216,10 +4311,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 format!("TypeChecker does not expose macro field `{name}`"),
             )),
             MacroValue::Diagnostic(diagnostic) => match name {
-                "message" => Ok(MacroValue::String(diagnostic.message)),
+                "message" => Ok(MacroValue::from_utf16_string(diagnostic.message)),
                 "code" => Ok(diagnostic
                     .code
-                    .map(MacroValue::String)
+                    .map(MacroValue::from_utf16_string)
                     .unwrap_or(MacroValue::Undefined)),
                 _ => Err(MacroError::new(
                     span,
@@ -4245,6 +4340,15 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         object: MacroValue,
         index: MacroValue,
     ) -> MacroResult<MacroValue> {
+        if let Some(units) = object.string_units() {
+            let index = match index {
+                MacroValue::Number(index) => Some(index),
+                _ => None,
+            };
+            return index_utf16_string(units, index)
+                .map(MacroValue::from_utf16_string)
+                .map_err(|message| MacroError::new(span, "macro-execution", message));
+        }
         match (object, index) {
             (MacroValue::Array(values), MacroValue::Number(index))
                 if index >= 0.0 && index.fract() == 0.0 =>
@@ -4252,15 +4356,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 Ok(values
                     .get(index as usize)
                     .cloned()
-                    .unwrap_or(MacroValue::Undefined))
-            }
-            (MacroValue::String(value), MacroValue::Number(index))
-                if index >= 0.0 && index.fract() == 0.0 =>
-            {
-                Ok(value
-                    .chars()
-                    .nth(index as usize)
-                    .map(|character| MacroValue::String(character.to_string()))
                     .unwrap_or(MacroValue::Undefined))
             }
             (other, _) => Err(MacroError::new(
@@ -4367,7 +4462,57 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 value: Some(value),
             });
         }
-        let mut node = hygienize_quote_node((**node).clone(), self.hygiene_id);
+        let definition = &self.world.modules[self.module];
+        let module = if self.module == self.invocation_module {
+            QuoteModule::Local
+        } else if let Some(path) = &definition.path {
+            QuoteModule::Linked(path.clone())
+        } else {
+            QuoteModule::Unlinked(definition.specifier.clone())
+        };
+        let origin = Arc::new(QuoteOrigin {
+            module,
+            invocation: self.invocation_span,
+        });
+        let prelude = Arc::new(QuoteOrigin {
+            module: QuoteModule::Prelude,
+            invocation: self.invocation_span,
+        });
+        let compile_time = Arc::new(QuoteOrigin {
+            module: QuoteModule::CompileTimeOnly,
+            invocation: self.invocation_span,
+        });
+        let placeholders = interpolations
+            .iter()
+            .map(|interpolation| interpolation.span)
+            .collect();
+        let mut node = (**node).clone();
+        let hygiene_id = self.state.next_hygiene_id();
+        let mut mark = |identifier: &mut Identifier, value_reference: bool| {
+            let name = &identifier.name;
+            let origin = if value_reference
+                && self
+                    .scopes
+                    .iter()
+                    .rev()
+                    .any(|scope| scope.contains_key(name))
+            {
+                &compile_time
+            } else if origin.module != QuoteModule::Local
+                && !definition.value_bindings.contains(name)
+                && !definition.imports.contains_key(name)
+                && !definition.types.named.contains_key(name)
+                && !definition.types.aliases.contains_key(name)
+            {
+                &prelude
+            } else {
+                &origin
+            };
+            identifier.quote_origin = Some(origin.clone());
+            self.state.quote_modules.insert(origin.module.clone());
+        };
+        let mut hygienizer = Hygienizer::new(Some(hygiene_id), placeholders, &mut mark);
+        hygienizer.quote_node(&mut node, quote.category);
         if quote.category == QuoteCategory::ClassMember {
             if let QuoteNode::Expression(expression) = &mut node {
                 if let ExpressionKind::Class(class) = &mut expression.kind {
@@ -4407,85 +4552,180 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 }
 
-fn hygienize_quote_node(node: QuoteNode, hygiene_id: usize) -> QuoteNode {
-    let mut hygienizer = Hygienizer::new(hygiene_id);
-    let mut node = node;
-    match &mut node {
-        QuoteNode::SourceFile(_) => {}
-        QuoteNode::Type(_) => {}
-        QuoteNode::Statement(statement) => hygienizer.statement(statement),
-        QuoteNode::Expression(expression) => hygienizer.expression(expression),
-        QuoteNode::Pattern(pattern) => hygienizer.pattern(pattern),
-        QuoteNode::Identifier(identifier) => hygienizer.identifier(identifier),
-        QuoteNode::Annotation(annotation) => hygienizer.annotation(annotation),
-    }
-    node
+pub(crate) fn visit_quote_references(
+    source: &mut SourceFile,
+    visit: &mut dyn FnMut(&mut Identifier),
+) {
+    let mut visit = |identifier: &mut Identifier, _| visit(identifier);
+    Hygienizer::new(None, HashSet::new(), &mut visit).statement_list(&mut source.statements, true);
 }
 
-struct Hygienizer {
-    scopes: Vec<HashMap<String, String>>,
-    hygiene_id: usize,
+#[derive(Default)]
+struct QuoteLexicalScope {
+    values: HashMap<String, String>,
+    types: HashSet<String>,
+    annotations: HashSet<String>,
+}
+
+struct Hygienizer<'a> {
+    scopes: Vec<QuoteLexicalScope>,
+    hygiene_id: Option<usize>,
     next_binding: usize,
+    placeholders: HashSet<Span>,
+    reference: &'a mut dyn FnMut(&mut Identifier, bool),
 }
 
-impl Hygienizer {
-    fn new(hygiene_id: usize) -> Self {
+impl<'a> Hygienizer<'a> {
+    fn new(
+        hygiene_id: Option<usize>,
+        placeholders: HashSet<Span>,
+        reference: &'a mut dyn FnMut(&mut Identifier, bool),
+    ) -> Self {
         Self {
-            scopes: vec![HashMap::new()],
+            scopes: vec![QuoteLexicalScope::default()],
             hygiene_id,
             next_binding: 0,
+            placeholders,
+            reference,
+        }
+    }
+
+    fn quote_node(&mut self, node: &mut QuoteNode, category: QuoteCategory) {
+        match node {
+            QuoteNode::SourceFile(source) => self.statement_list(&mut source.statements, true),
+            QuoteNode::Type(type_node) => self.type_node(type_node),
+            QuoteNode::Statement(statement) if category == QuoteCategory::Parameter => {
+                if let StatementKind::Function(function) = &mut statement.kind {
+                    self.parameters(&mut function.parameters, true);
+                }
+            }
+            QuoteNode::Statement(statement) => {
+                self.statement_list(std::slice::from_mut(statement.as_mut()), true);
+            }
+            QuoteNode::Expression(expression) => self.expression(expression),
+            QuoteNode::Pattern(pattern) => self.pattern(pattern),
+            QuoteNode::Identifier(_) => {}
+            QuoteNode::Annotation(annotation) => self.annotation(annotation),
         }
     }
 
     fn push_scope(&mut self) {
-        self.scopes.push(HashMap::new());
+        self.scopes.push(QuoteLexicalScope::default());
     }
 
     fn pop_scope(&mut self) {
         self.scopes.pop();
     }
 
-    fn bind_name(&mut self, name: &str) -> Option<String> {
-        if name.starts_with("__qs") {
-            return None;
+    fn declare_value(&mut self, identifier: &Identifier, preserve: bool) {
+        let Some(hygiene_id) = self.hygiene_id else {
+            return;
+        };
+        if self.placeholders.contains(&identifier.span) {
+            return;
         }
-        if let Some(existing) = self.scopes.last().and_then(|scope| scope.get(name)) {
-            return Some(existing.clone());
+        let name = &identifier.name;
+        let scope = self.scopes.last_mut().expect("quote scope");
+        if scope.values.contains_key(name) {
+            return;
         }
-        let fresh = format!(
-            "{name}__tsp_hygiene_{}_{}",
-            self.hygiene_id, self.next_binding
-        );
-        self.next_binding += 1;
-        if let Some(scope) = self.scopes.last_mut() {
-            scope.insert(name.to_owned(), fresh.clone());
+        let replacement = if preserve {
+            name.clone()
+        } else {
+            let replacement = format!("{name}__tsp_hygiene_{hygiene_id}_{}", self.next_binding);
+            self.next_binding += 1;
+            replacement
+        };
+        scope.values.insert(name.clone(), replacement);
+    }
+
+    fn declare_type(&mut self, identifier: &Identifier) {
+        if self.hygiene_id.is_some() && !self.placeholders.contains(&identifier.span) {
+            self.scopes
+                .last_mut()
+                .expect("quote scope")
+                .types
+                .insert(identifier.name.clone());
         }
-        Some(fresh)
+    }
+
+    fn declare_annotation(&mut self, identifier: &Identifier) {
+        if !self.placeholders.contains(&identifier.span) {
+            self.scopes
+                .last_mut()
+                .expect("quote scope")
+                .annotations
+                .insert(identifier.name.clone());
+        }
+    }
+
+    fn rename_binding(&self, identifier: &mut Identifier) {
+        if self.placeholders.contains(&identifier.span) {
+            return;
+        }
+        if let Some(name) = self
+            .scopes
+            .last()
+            .and_then(|scope| scope.values.get(&identifier.name))
+        {
+            identifier.name.clone_from(name);
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<&str> {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.get(name).map(String::as_str))
+            .find_map(|scope| scope.values.get(name).map(String::as_str))
     }
 
     fn identifier(&mut self, identifier: &mut Identifier) {
-        if identifier.name.starts_with("__qs") {
+        if self.placeholders.contains(&identifier.span) {
             return;
         }
         if let Some(replacement) = self.lookup(&identifier.name) {
             identifier.name = replacement.to_owned();
+        } else {
+            (self.reference)(identifier, true);
+        }
+    }
+
+    fn type_identifier(&mut self, identifier: &mut Identifier) {
+        if identifier.name == "this" || self.placeholders.contains(&identifier.span) {
+            return;
+        }
+        if !self
+            .scopes
+            .iter()
+            .rev()
+            .any(|scope| scope.types.contains(&identifier.name))
+        {
+            (self.reference)(identifier, false);
+        }
+    }
+
+    fn declare_pattern(&mut self, pattern: &BindingPattern, preserve: bool) {
+        match pattern {
+            BindingPattern::Identifier(identifier) => self.declare_value(identifier, preserve),
+            BindingPattern::Array(array) => {
+                for element in &array.elements {
+                    match element {
+                        ArrayBindingElement::Binding { pattern, .. } => {
+                            self.declare_pattern(pattern, preserve);
+                        }
+                        ArrayBindingElement::Rest(rest) => {
+                            self.declare_pattern(&rest.pattern, preserve);
+                        }
+                        ArrayBindingElement::Hole(_) => {}
+                    }
+                }
+            }
         }
     }
 
     fn binding_pattern(&mut self, pattern: &mut BindingPattern) {
         match pattern {
-            BindingPattern::Identifier(identifier) => {
-                if let Some(replacement) = self.bind_name(&identifier.name) {
-                    identifier.name = replacement;
-                }
-            }
+            BindingPattern::Identifier(identifier) => self.rename_binding(identifier),
             BindingPattern::Array(array) => {
                 for element in &mut array.elements {
                     match element {
@@ -4509,8 +4749,16 @@ impl Hygienizer {
         }
     }
 
-    fn parameters(&mut self, parameters: &mut [Parameter]) {
+    fn parameters(&mut self, parameters: &mut [Parameter], preserve: bool) {
+        for parameter in parameters.iter() {
+            self.declare_pattern(
+                &parameter.pattern,
+                preserve || !parameter.modifiers.is_empty(),
+            );
+        }
         for parameter in parameters {
+            self.annotations(&mut parameter.annotations);
+            self.optional_type(&mut parameter.type_node);
             if let Some(default_value) = &mut parameter.default_value {
                 self.expression(default_value);
             }
@@ -4520,15 +4768,107 @@ impl Hygienizer {
 
     fn block(&mut self, block: &mut BlockStatement) {
         self.push_scope();
-        for statement in &mut block.statements {
+        self.statement_list(&mut block.statements, false);
+        self.pop_scope();
+    }
+
+    fn statement_list(&mut self, statements: &mut [Statement], preserve: bool) {
+        if self.hygiene_id.is_some() {
+            for statement in statements.iter() {
+                self.declare_statement(statement, preserve);
+            }
+        }
+        for statement in statements {
             self.statement(statement);
         }
-        self.pop_scope();
+    }
+
+    fn declare_statement(&mut self, statement: &Statement, preserve: bool) {
+        match &statement.kind {
+            StatementKind::Import(import) => {
+                for name in import.default_import.iter().chain(&import.namespace_import) {
+                    self.declare_type(name);
+                    if !import.is_type_only {
+                        self.declare_value(name, true);
+                        self.declare_annotation(name);
+                    }
+                }
+                for specifier in &import.named_imports {
+                    if let Some(name) = specifier
+                        .local
+                        .as_ref()
+                        .or_else(|| specifier.imported.as_identifier())
+                    {
+                        self.declare_type(name);
+                        if !import.is_type_only && !specifier.is_type_only {
+                            self.declare_value(name, true);
+                            self.declare_annotation(name);
+                        }
+                    }
+                }
+            }
+            StatementKind::Export(export) => {
+                if let ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) =
+                    &export.kind
+                {
+                    self.declare_statement(inner, true);
+                }
+            }
+            StatementKind::Function(function) => self.declare_value(&function.name, preserve),
+            StatementKind::Class(class) => {
+                self.declare_value(&class.name, true);
+                self.declare_type(&class.name);
+            }
+            StatementKind::Enum(enum_declaration) => {
+                self.declare_value(&enum_declaration.name, true);
+                self.declare_type(&enum_declaration.name);
+            }
+            StatementKind::Interface(interface) => self.declare_type(&interface.name),
+            StatementKind::TypeAlias(alias) => self.declare_type(&alias.name),
+            StatementKind::Annotation(annotation) => {
+                self.declare_value(&annotation.name, true);
+                self.declare_annotation(&annotation.name);
+            }
+            StatementKind::Macro(macro_declaration) => {
+                self.declare_value(&macro_declaration.name, true);
+                self.declare_annotation(&macro_declaration.name);
+            }
+            StatementKind::Namespace(namespace) => {
+                if let Some(root) = namespace.name.segments.first() {
+                    self.declare_type(root);
+                    self.declare_value(root, true);
+                    self.declare_annotation(root);
+                }
+            }
+            StatementKind::Variable(variable) => self.declare_variables(variable, preserve),
+            StatementKind::Using(using) => {
+                for declaration in &using.declarations {
+                    self.declare_value(&declaration.name, preserve);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn declare_variables(&mut self, variable: &VariableStatement, preserve: bool) {
+        for declaration in &variable.declarations {
+            self.declare_pattern(&declaration.pattern, preserve);
+        }
+    }
+
+    fn variable(&mut self, variable: &mut VariableStatement) {
+        for declaration in &mut variable.declarations {
+            self.optional_type(&mut declaration.type_node);
+            if let Some(initializer) = &mut declaration.initializer {
+                self.expression(initializer);
+            }
+            self.binding_pattern(&mut declaration.pattern);
+        }
     }
 
     fn statement(&mut self, statement: &mut Statement) {
         match &mut statement.kind {
-            StatementKind::Import(_) => {}
+            StatementKind::Import(import) => self.annotations(&mut import.annotations),
             StatementKind::Export(export) => match &mut export.kind {
                 ExportKind::Declaration(declaration)
                 | ExportKind::DefaultDeclaration(declaration) => self.statement(declaration),
@@ -4536,42 +4876,90 @@ impl Hygienizer {
                 ExportKind::Named { .. } | ExportKind::All { .. } => {}
             },
             StatementKind::Function(function) => {
+                self.annotations(&mut function.annotations);
+                self.rename_binding(&mut function.name);
                 self.push_scope();
-                self.parameters(&mut function.parameters);
+                self.type_parameters(&mut function.type_parameters);
+                self.parameters(&mut function.parameters, false);
+                self.optional_type(&mut function.return_type);
                 self.block(&mut function.body);
                 self.pop_scope();
             }
             StatementKind::Class(class) => {
+                self.annotations(&mut class.annotations);
+                self.push_scope();
+                self.type_parameters(&mut class.type_parameters);
+                self.class_heritage(&mut class.extends, &mut class.implements);
                 for member in &mut class.members {
                     self.class_member(member);
                 }
+                self.pop_scope();
             }
-            StatementKind::Enum(_) | StatementKind::Interface(_) => {}
-            StatementKind::TypeAlias(_)
-            | StatementKind::Annotation(_)
-            | StatementKind::Macro(_) => {}
-            StatementKind::Namespace(namespace) => {
+            StatementKind::Enum(enum_declaration) => {
+                self.annotations(&mut enum_declaration.annotations);
                 self.push_scope();
-                for statement in &mut namespace.body {
-                    self.statement(statement);
+                self.type_parameters(&mut enum_declaration.type_parameters);
+                for member in &mut enum_declaration.members {
+                    self.types(&mut member.type_arguments);
+                    if let Some(fields) = &mut member.fields {
+                        for field in fields {
+                            self.type_node(&mut field.type_node);
+                        }
+                    }
+                    if let Some(initializer) = &mut member.initializer {
+                        self.expression(initializer);
+                    }
                 }
+                self.pop_scope();
+            }
+            StatementKind::Interface(interface) => {
+                self.annotations(&mut interface.annotations);
+                self.push_scope();
+                self.type_parameters(&mut interface.type_parameters);
+                self.types(&mut interface.extends);
+                for member in &interface.members {
+                    if let InterfaceMemberKind::TypeAlias(alias) = &member.kind {
+                        self.declare_type(&alias.name);
+                    }
+                }
+                for member in &mut interface.members {
+                    self.interface_member(member);
+                }
+                if let Some(block) = &mut interface.type_computation {
+                    self.type_computation_block(block);
+                }
+                self.pop_scope();
+            }
+            StatementKind::TypeAlias(alias) => self.type_alias(alias),
+            StatementKind::Annotation(annotation) => {
+                self.annotations(&mut annotation.annotations);
+                if let Some(constructor) = &mut annotation.constructor {
+                    self.push_scope();
+                    self.parameters(&mut constructor.parameters, true);
+                    self.pop_scope();
+                }
+            }
+            StatementKind::Macro(macro_declaration) => {
+                self.annotations(&mut macro_declaration.annotations);
+                self.push_scope();
+                self.type_parameters(&mut macro_declaration.type_parameters);
+                self.parameters(&mut macro_declaration.parameters, false);
+                self.optional_type(&mut macro_declaration.return_type);
+                self.block(&mut macro_declaration.body);
+                self.pop_scope();
+            }
+            StatementKind::Namespace(namespace) => {
+                self.annotations(&mut namespace.annotations);
+                self.push_scope();
+                self.statement_list(&mut namespace.body, true);
                 self.pop_scope();
             }
             StatementKind::DeclareGlobal(global) => {
                 self.push_scope();
-                for statement in &mut global.body {
-                    self.statement(statement);
-                }
+                self.statement_list(&mut global.body, true);
                 self.pop_scope();
             }
-            StatementKind::Variable(variable) => {
-                for declaration in &mut variable.declarations {
-                    if let Some(initializer) = &mut declaration.initializer {
-                        self.expression(initializer);
-                    }
-                    self.binding_pattern(&mut declaration.pattern);
-                }
-            }
+            StatementKind::Variable(variable) => self.variable(variable),
             StatementKind::Return(return_statement) => {
                 if let Some(argument) = &mut return_statement.argument {
                     self.expression(argument);
@@ -4597,12 +4985,8 @@ impl Hygienizer {
                 if let Some(initializer) = &mut for_statement.initializer {
                     match initializer {
                         ForInitializer::Variable(variable) => {
-                            for declaration in &mut variable.declarations {
-                                if let Some(initializer) = &mut declaration.initializer {
-                                    self.expression(initializer);
-                                }
-                                self.binding_pattern(&mut declaration.pattern);
-                            }
+                            self.declare_variables(variable, false);
+                            self.variable(variable);
                         }
                         ForInitializer::Expression(expression) => self.expression(expression),
                     }
@@ -4636,9 +5020,9 @@ impl Hygienizer {
                 for clause in &mut try_statement.catch_clauses {
                     self.push_scope();
                     if let Some(parameter) = &mut clause.parameter {
-                        if let Some(replacement) = self.bind_name(&parameter.name.name) {
-                            parameter.name.name = replacement;
-                        }
+                        self.declare_value(&parameter.name, false);
+                        self.rename_binding(&mut parameter.name);
+                        self.optional_type(&mut parameter.type_node);
                         if let Some(pattern) = &mut parameter.pattern {
                             self.pattern(pattern);
                         }
@@ -4655,10 +5039,9 @@ impl Hygienizer {
             }
             StatementKind::Using(using) => {
                 for declaration in &mut using.declarations {
+                    self.optional_type(&mut declaration.type_node);
                     self.expression(&mut declaration.initializer);
-                    if let Some(replacement) = self.bind_name(&declaration.name.name) {
-                        declaration.name.name = replacement;
-                    }
+                    self.rename_binding(&mut declaration.name);
                 }
             }
             StatementKind::Block(block) => self.block(block),
@@ -4669,21 +5052,19 @@ impl Hygienizer {
     fn for_each_binding(&mut self, binding: &mut ForEachBinding) {
         match binding {
             ForEachBinding::Variable(variable) => {
-                for declaration in &mut variable.declarations {
-                    if let Some(initializer) = &mut declaration.initializer {
-                        self.expression(initializer);
-                    }
-                    self.binding_pattern(&mut declaration.pattern);
-                }
+                self.declare_variables(variable, false);
+                self.variable(variable);
             }
             ForEachBinding::Expression(expression) => self.expression(expression),
         }
     }
 
     fn class_member(&mut self, member: &mut ClassMember) {
+        self.annotations(&mut member.annotations);
         match &mut member.kind {
             ClassMemberKind::Field(field) => {
                 self.member_name(&mut field.name);
+                self.optional_type(&mut field.type_node);
                 if let Some(initializer) = &mut field.initializer {
                     self.expression(initializer);
                 }
@@ -4691,14 +5072,17 @@ impl Hygienizer {
             ClassMemberKind::Method(method) => {
                 self.member_name(&mut method.name);
                 self.push_scope();
-                self.parameters(&mut method.parameters);
+                self.type_parameters(&mut method.type_parameters);
+                self.parameters(&mut method.parameters, false);
+                self.optional_type(&mut method.return_type);
                 self.block(&mut method.body);
                 self.pop_scope();
             }
             ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
                 self.member_name(&mut accessor.name);
                 self.push_scope();
-                self.parameters(&mut accessor.parameters);
+                self.parameters(&mut accessor.parameters, false);
+                self.optional_type(&mut accessor.return_type);
                 if let Some(body) = &mut accessor.body {
                     self.block(body);
                 }
@@ -4706,13 +5090,62 @@ impl Hygienizer {
             }
             ClassMemberKind::Constructor(constructor) => {
                 self.push_scope();
-                self.parameters(&mut constructor.parameters);
+                self.type_parameters(&mut constructor.type_parameters);
+                self.parameters(&mut constructor.parameters, false);
                 self.block(&mut constructor.body);
                 self.pop_scope();
             }
-            ClassMemberKind::IndexSignature(_) => {}
+            ClassMemberKind::IndexSignature(index) => self.index_signature(index),
             ClassMemberKind::StaticBlock(block) => self.block(&mut block.body),
         }
+    }
+
+    fn class_heritage(&mut self, extends: &mut Option<ClassHeritage>, implements: &mut [TypeNode]) {
+        match extends {
+            Some(ClassHeritage::Type(type_node)) => self.type_node(type_node),
+            Some(ClassHeritage::Expression(expression)) => self.expression(expression),
+            None => {}
+        }
+        self.types(implements);
+    }
+
+    fn interface_member(&mut self, member: &mut InterfaceMember) {
+        self.annotations(&mut member.annotations);
+        match &mut member.kind {
+            InterfaceMemberKind::Field(field) => {
+                self.member_name(&mut field.name);
+                self.type_node(&mut field.type_node);
+            }
+            InterfaceMemberKind::Method(method)
+            | InterfaceMemberKind::Getter(method)
+            | InterfaceMemberKind::Setter(method) => {
+                self.member_name(&mut method.name);
+                self.push_scope();
+                self.type_parameters(&mut method.type_parameters);
+                self.parameters(&mut method.parameters, false);
+                self.optional_type(&mut method.return_type);
+                if let Some(body) = &mut method.body {
+                    self.block(body);
+                }
+                self.pop_scope();
+            }
+            InterfaceMemberKind::CallSignature(signature)
+            | InterfaceMemberKind::ConstructSignature(signature) => {
+                self.push_scope();
+                self.type_parameters(&mut signature.type_parameters);
+                self.parameters(&mut signature.parameters, true);
+                self.type_node(&mut signature.return_type);
+                self.pop_scope();
+            }
+            InterfaceMemberKind::IndexSignature(index) => self.index_signature(index),
+            InterfaceMemberKind::Return(return_type) => self.type_node(&mut return_type.type_node),
+            InterfaceMemberKind::TypeAlias(alias) => self.type_alias(alias),
+        }
+    }
+
+    fn index_signature(&mut self, index: &mut IndexSignatureDeclaration) {
+        self.type_node(&mut index.parameter_type);
+        self.type_node(&mut index.type_node);
     }
 
     fn member_name(&mut self, name: &mut MemberName) {
@@ -4749,7 +5182,10 @@ impl Hygienizer {
                 self.expression(left);
                 self.expression(right);
             }
-            ExpressionKind::InstanceOf { value, .. } => self.expression(value),
+            ExpressionKind::InstanceOf { value, type_node } => {
+                self.expression(value);
+                self.type_node(type_node);
+            }
             ExpressionKind::Conditional {
                 condition,
                 when_true,
@@ -4765,11 +5201,19 @@ impl Hygienizer {
             }
             ExpressionKind::Call {
                 callee,
+                type_arguments,
                 arguments,
                 trailing_closure,
                 ..
+            }
+            | ExpressionKind::New {
+                callee,
+                type_arguments,
+                arguments,
+                trailing_closure,
             } => {
                 self.expression(callee);
+                self.types(type_arguments);
                 for argument in arguments {
                     match argument {
                         CallArgument::Expression(expression) => self.expression(expression),
@@ -4785,23 +5229,6 @@ impl Hygienizer {
                 self.expression(object);
                 self.expression(index);
             }
-            ExpressionKind::New {
-                callee,
-                arguments,
-                trailing_closure,
-                ..
-            } => {
-                self.expression(callee);
-                for argument in arguments {
-                    match argument {
-                        CallArgument::Expression(expression) => self.expression(expression),
-                        CallArgument::Spread(spread) => self.expression(&mut spread.argument),
-                    }
-                }
-                if let Some(closure) = trailing_closure {
-                    self.arrow(closure);
-                }
-            }
             ExpressionKind::Yield(yield_expression) => {
                 if let Some(argument) = &mut yield_expression.argument {
                     self.expression(argument);
@@ -4811,21 +5238,36 @@ impl Hygienizer {
             ExpressionKind::Function(function) => {
                 self.push_scope();
                 if let Some(name) = &mut function.name {
-                    if let Some(replacement) = self.bind_name(&name.name) {
-                        name.name = replacement;
-                    }
+                    self.declare_value(name, false);
+                    self.rename_binding(name);
                 }
-                self.parameters(&mut function.parameters);
+                self.type_parameters(&mut function.type_parameters);
+                self.parameters(&mut function.parameters, false);
+                self.optional_type(&mut function.return_type);
                 self.block(&mut function.body);
                 self.pop_scope();
             }
             ExpressionKind::Class(class) => {
+                self.push_scope();
+                if let Some(name) = &class.name {
+                    self.declare_value(name, true);
+                    self.declare_type(name);
+                }
+                self.type_parameters(&mut class.type_parameters);
+                self.class_heritage(&mut class.extends, &mut class.implements);
                 for member in &mut class.members {
                     self.class_member(member);
                 }
+                self.pop_scope();
             }
             ExpressionKind::Import(import) => self.expression(&mut import.argument),
-            ExpressionKind::As { expression, .. } => self.expression(expression),
+            ExpressionKind::As {
+                expression,
+                type_node,
+            } => {
+                self.expression(expression);
+                self.type_node(type_node);
+            }
             ExpressionKind::Match(match_expression) => {
                 self.expression(&mut match_expression.subject);
                 for arm in &mut match_expression.arms {
@@ -4846,14 +5288,22 @@ impl Hygienizer {
                     self.expression(expression);
                 }
             }
-            ExpressionKind::Quote(_) => {}
+            ExpressionKind::Quote(quote) => {
+                for item in &mut quote.body.items {
+                    if let QuoteItem::Interpolation(interpolation) = item {
+                        self.expression(&mut interpolation.expression);
+                    }
+                }
+            }
             ExpressionKind::Annotation(annotation) => self.annotation(annotation),
         }
     }
 
     fn arrow(&mut self, arrow: &mut ArrowFunctionExpression) {
         self.push_scope();
-        self.parameters(&mut arrow.parameters);
+        self.type_parameters(&mut arrow.type_parameters);
+        self.parameters(&mut arrow.parameters, false);
+        self.optional_type(&mut arrow.return_type);
         match &mut arrow.body {
             ArrowFunctionBody::Block(block) => self.block(block),
             ArrowFunctionBody::Expression(expression) => self.expression(expression),
@@ -4868,15 +5318,14 @@ impl Hygienizer {
             | PatternKind::Literal(_)
             | PatternKind::SpecialConstant(_) => {}
             PatternKind::Binding(identifier) => {
-                if let Some(replacement) = self.bind_name(&identifier.name) {
-                    identifier.name = replacement;
-                }
+                self.declare_value(identifier, false);
+                self.rename_binding(identifier);
             }
-            PatternKind::Type { binding, .. } => {
+            PatternKind::Type { binding, type_node } => {
+                self.type_node(type_node);
                 if let Some(binding) = binding {
-                    if let Some(replacement) = self.bind_name(&binding.name) {
-                        binding.name = replacement;
-                    }
+                    self.declare_value(binding, false);
+                    self.rename_binding(binding);
                 }
             }
             PatternKind::Or(patterns) => {
@@ -4889,7 +5338,10 @@ impl Hygienizer {
                     self.pattern(element);
                 }
             }
-            PatternKind::Enum { payload, .. } => {
+            PatternKind::Enum { name, payload, .. } => {
+                if let Some(root) = name.segments.first_mut() {
+                    self.type_identifier(root);
+                }
                 if let Some(payload) = payload {
                     for pattern in payload {
                         self.pattern(pattern);
@@ -4900,13 +5352,231 @@ impl Hygienizer {
         }
     }
 
+    fn annotations(&mut self, annotations: &mut [Annotation]) {
+        for annotation in annotations {
+            self.annotation(annotation);
+        }
+    }
+
     fn annotation(&mut self, annotation: &mut Annotation) {
+        if self.hygiene_id.is_some() {
+            if let Some(root) = annotation.name.segments.first_mut() {
+                if !self.placeholders.contains(&root.span)
+                    && !self
+                        .scopes
+                        .iter()
+                        .rev()
+                        .any(|scope| scope.annotations.contains(&root.name))
+                {
+                    (self.reference)(root, false);
+                }
+            }
+        }
         for argument in &mut annotation.arguments {
             match argument {
                 AnnotationArgument::Expression(expression) => self.expression(expression),
                 AnnotationArgument::Spread(spread) => self.expression(&mut spread.argument),
-                AnnotationArgument::Type(_) => {}
+                AnnotationArgument::Type(type_node) => self.type_node(type_node),
             }
+        }
+    }
+
+    fn type_parameters(&mut self, parameters: &mut [TypeParameter]) {
+        for parameter in parameters.iter() {
+            self.declare_type(&parameter.name);
+        }
+        for parameter in parameters {
+            self.optional_type(&mut parameter.constraint);
+            self.optional_type(&mut parameter.default);
+        }
+    }
+
+    fn type_alias(&mut self, alias: &mut TypeAliasDeclaration) {
+        self.annotations(&mut alias.annotations);
+        self.push_scope();
+        self.type_parameters(&mut alias.type_parameters);
+        self.type_node(&mut alias.type_node);
+        self.pop_scope();
+    }
+
+    fn types(&mut self, types: &mut [TypeNode]) {
+        for type_node in types {
+            self.type_node(type_node);
+        }
+    }
+
+    fn optional_type(&mut self, type_node: &mut Option<TypeNode>) {
+        if let Some(type_node) = type_node {
+            self.type_node(type_node);
+        }
+    }
+
+    fn type_function(&mut self, function: &mut TypeFunction) {
+        self.push_scope();
+        self.type_parameters(&mut function.type_parameters);
+        for parameter in &mut function.parameters {
+            self.type_node(&mut parameter.type_node);
+        }
+        self.type_node(&mut function.type_node);
+        self.pop_scope();
+    }
+
+    fn type_node(&mut self, type_node: &mut TypeNode) {
+        match &mut type_node.kind {
+            TypeNodeKind::Named { name, arguments } => {
+                self.type_identifier(name);
+                self.types(arguments);
+            }
+            TypeNodeKind::Qualified { name, arguments } => {
+                if let Some(root) = name.segments.first_mut() {
+                    self.type_identifier(root);
+                }
+                self.types(arguments);
+            }
+            TypeNodeKind::TypeQuery(query) => {
+                if let TypeQueryOperand::EntityName(name) = &mut query.operand {
+                    if let Some(root) = name.segments.first_mut() {
+                        self.identifier(root);
+                    }
+                }
+            }
+            TypeNodeKind::Infer { constraint, .. } => {
+                if let Some(constraint) = constraint {
+                    self.type_node(constraint);
+                }
+            }
+            TypeNodeKind::Wildcard | TypeNodeKind::Literal(_) => {}
+            TypeNodeKind::Array(inner)
+            | TypeNodeKind::Readonly(inner)
+            | TypeNodeKind::Optional(inner)
+            | TypeNodeKind::Rest(inner)
+            | TypeNodeKind::Parenthesized(inner)
+            | TypeNodeKind::NamedTupleElement {
+                type_node: inner, ..
+            } => self.type_node(inner),
+            TypeNodeKind::Tuple(types) => self.types(types),
+            TypeNodeKind::IndexedAccess {
+                object_type,
+                index_type,
+            } => {
+                self.type_node(object_type);
+                self.type_node(index_type);
+            }
+            TypeNodeKind::Function(function) => self.type_function(function),
+            TypeNodeKind::Conditional {
+                check_type,
+                extends_type,
+                true_type,
+                false_type,
+            } => {
+                self.type_node(check_type);
+                self.type_node(extends_type);
+                self.push_inferred_types(extends_type);
+                self.type_node(true_type);
+                self.pop_scope();
+                self.type_node(false_type);
+            }
+            TypeNodeKind::Comparison { left, right, .. } => {
+                self.type_node(left);
+                self.type_node(right);
+            }
+            TypeNodeKind::Object(object) => {
+                for member in &mut object.members {
+                    match &mut member.kind {
+                        TypeMemberKind::Property(property) => {
+                            self.type_node(&mut property.type_node)
+                        }
+                        TypeMemberKind::Method(method)
+                        | TypeMemberKind::Getter(method)
+                        | TypeMemberKind::Setter(method) => {
+                            self.push_scope();
+                            self.type_parameters(&mut method.type_parameters);
+                            for parameter in &mut method.parameters {
+                                self.type_node(&mut parameter.type_node);
+                            }
+                            self.optional_type(&mut method.return_type);
+                            self.pop_scope();
+                        }
+                        TypeMemberKind::IndexSignature(index) => self.index_signature(index),
+                        TypeMemberKind::CallSignature(function)
+                        | TypeMemberKind::ConstructSignature(function) => {
+                            self.type_function(function)
+                        }
+                    }
+                }
+            }
+            TypeNodeKind::Mapped(mapped) => {
+                self.type_node(&mut mapped.constraint);
+                self.push_scope();
+                self.declare_type(&mapped.type_parameter);
+                if let Some(name_type) = &mut mapped.name_type {
+                    self.type_node(name_type);
+                }
+                self.type_node(&mut mapped.value_type);
+                self.pop_scope();
+            }
+            TypeNodeKind::TemplateLiteral(template) => self.types(&mut template.types),
+            TypeNodeKind::Match(type_match) => {
+                self.type_node(&mut type_match.subject);
+                for arm in &mut type_match.arms {
+                    self.type_node(&mut arm.pattern);
+                    self.push_inferred_types(&arm.pattern);
+                    self.optional_type(&mut arm.guard);
+                    match &mut arm.body {
+                        TypeMatchArmBody::Type(type_node) => self.type_node(type_node),
+                        TypeMatchArmBody::Block(block) => {
+                            for statement in &mut block.statements {
+                                match statement {
+                                    TypeMatchBlockStatement::Yield { type_node, .. }
+                                    | TypeMatchBlockStatement::Return { type_node, .. }
+                                    | TypeMatchBlockStatement::Expression { type_node, .. } => {
+                                        self.type_node(type_node);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    self.pop_scope();
+                }
+            }
+        }
+    }
+
+    fn push_inferred_types(&mut self, type_node: &TypeNode) {
+        self.push_scope();
+        if self.hygiene_id.is_some() {
+            self.scopes.last_mut().expect("quote scope").types =
+                crate::resolve::inferred_type_names(type_node);
+        }
+    }
+
+    fn type_computation_block(&mut self, block: &mut TypeComputationBlock) {
+        self.push_scope();
+        for statement in &block.statements {
+            if let TypeComputationStatement::TypeAlias(alias) = statement {
+                self.declare_type(&alias.name);
+            }
+        }
+        for statement in &mut block.statements {
+            self.type_computation_statement(statement);
+        }
+        self.pop_scope();
+    }
+
+    fn type_computation_statement(&mut self, statement: &mut TypeComputationStatement) {
+        match statement {
+            TypeComputationStatement::TypeAlias(alias) => self.type_alias(alias),
+            TypeComputationStatement::Return(return_type) => {
+                self.type_node(&mut return_type.type_node)
+            }
+            TypeComputationStatement::If(branch) => {
+                self.type_node(&mut branch.condition);
+                self.type_computation_block(&mut branch.then_branch);
+                if let Some(branch) = &mut branch.else_branch {
+                    self.type_computation_statement(branch);
+                }
+            }
+            TypeComputationStatement::Block(block) => self.type_computation_block(block),
         }
     }
 }
@@ -4934,7 +5604,7 @@ fn type_name_for_macro_value(value: &MacroValue) -> String {
         MacroValue::Null => "null".to_owned(),
         MacroValue::Boolean(_) => "Boolean".to_owned(),
         MacroValue::Number(_) => "Number".to_owned(),
-        MacroValue::String(_) => "String".to_owned(),
+        MacroValue::String(_) | MacroValue::UnpairedString(_) => "String".to_owned(),
         MacroValue::BigInt(_) => "BigInt".to_owned(),
         MacroValue::PreludeClass(_) => "Class".to_owned(),
         MacroValue::Array(_) => "Array".to_owned(),
@@ -5046,7 +5716,8 @@ fn truthy(value: &MacroValue) -> bool {
         MacroValue::Number(value) => *value != 0.0 && !value.is_nan(),
         MacroValue::String(value) => !value.is_empty(),
         MacroValue::BigInt(value) => value != "0",
-        MacroValue::Array(_)
+        MacroValue::UnpairedString(_)
+        | MacroValue::Array(_)
         | MacroValue::Node(_)
         | MacroValue::PreludeClass(_)
         | MacroValue::Context
@@ -5078,9 +5749,18 @@ fn evaluate_binary(
                 Ok(MacroValue::Number(left + right))
             }
             (MacroValue::String(left), MacroValue::String(right)) => {
-                Ok(MacroValue::String(format!("{left}{right}")))
+                Ok(MacroValue::String(left + &right))
             }
-            (left, right) => Err(binary_type_error(span, "+", &left, &right)),
+            (left, right) => {
+                let (Some(left_units), Some(right_units)) =
+                    (left.string_units(), right.string_units())
+                else {
+                    return Err(binary_type_error(span, "+", &left, &right));
+                };
+                Ok(MacroValue::from_utf16_string(
+                    left_units.chain(right_units).collect(),
+                ))
+            }
         },
         BinaryOperator::Subtract
         | BinaryOperator::Multiply
@@ -5138,9 +5818,13 @@ fn evaluate_binary(
         | BinaryOperator::GreaterEqual => {
             let ordering = match (&left, &right) {
                 (MacroValue::Number(left), MacroValue::Number(right)) => left.partial_cmp(right),
-                (MacroValue::String(left), MacroValue::String(right)) => Some(left.cmp(right)),
                 _ => {
-                    return Err(binary_type_error(span, "comparison", &left, &right));
+                    let (Some(left_units), Some(right_units)) =
+                        (left.string_units(), right.string_units())
+                    else {
+                        return Err(binary_type_error(span, "comparison", &left, &right));
+                    };
+                    Some(left_units.cmp(right_units))
                 }
             };
             let Some(ordering) = ordering else {
@@ -5185,6 +5869,7 @@ fn macro_values_equal(left: &MacroValue, right: &MacroValue) -> bool {
         (MacroValue::Boolean(left), MacroValue::Boolean(right)) => left == right,
         (MacroValue::Number(left), MacroValue::Number(right)) => left == right,
         (MacroValue::String(left), MacroValue::String(right)) => left == right,
+        (MacroValue::UnpairedString(left), MacroValue::UnpairedString(right)) => left == right,
         (MacroValue::BigInt(left), MacroValue::BigInt(right)) => left == right,
         (MacroValue::PreludeClass(left), MacroValue::PreludeClass(right)) => left == right,
         (MacroValue::SemanticType(left), MacroValue::SemanticType(right)) => left == right,
@@ -5206,14 +5891,15 @@ fn macro_nodes_equal(left: &MacroNode, right: &MacroNode) -> bool {
     }
 }
 
-fn macro_value_to_string(value: &MacroValue, span: Span) -> MacroResult<String> {
+fn macro_value_to_string(value: &MacroValue, span: Span) -> MacroResult<Utf16String> {
     match value {
-        MacroValue::String(value) => Ok(value.clone()),
-        MacroValue::Number(value) => Ok(format_number(*value)),
-        MacroValue::BigInt(value) => Ok(value.clone()),
-        MacroValue::Boolean(value) => Ok(value.to_string()),
-        MacroValue::Null => Ok("null".to_owned()),
-        MacroValue::Undefined | MacroValue::Void => Ok("undefined".to_owned()),
+        MacroValue::String(value) => Ok(value.as_str().into()),
+        MacroValue::UnpairedString(value) => Ok(value.clone()),
+        MacroValue::Number(value) => Ok(format_number(*value).into()),
+        MacroValue::BigInt(value) => Ok(value.as_str().into()),
+        MacroValue::Boolean(value) => Ok(value.to_string().into()),
+        MacroValue::Null => Ok("null".into()),
+        MacroValue::Undefined | MacroValue::Void => Ok("undefined".into()),
         other => Err(MacroError::new(
             span,
             "macro-execution",
@@ -5223,6 +5909,14 @@ fn macro_value_to_string(value: &MacroValue, span: Span) -> MacroResult<String> 
             ),
         )),
     }
+}
+
+fn unpaired_string_error(span: Span, operation: &str) -> MacroError {
+    MacroError::new(
+        span,
+        "macro-execution",
+        format!("{operation} cannot accept a String with unpaired UTF-16 surrogates"),
+    )
 }
 
 fn format_number(value: f64) -> String {
@@ -5235,10 +5929,8 @@ fn format_number(value: f64) -> String {
 
 fn identifier_from_value(value: &MacroValue, span: Span) -> MacroResult<Identifier> {
     match value {
-        MacroValue::String(name) => Ok(Identifier {
-            span,
-            name: name.clone(),
-        }),
+        MacroValue::String(name) => Ok(Identifier::new(span, name.clone())),
+        MacroValue::UnpairedString(_) => Err(unpaired_string_error(span, "an Identifier factory")),
         MacroValue::Node(MacroNode::Identifier(identifier)) => Ok(identifier.clone()),
         other => Err(MacroError::new(
             span,
@@ -5419,10 +6111,7 @@ fn create_type_alias_declaration(arguments: &[MacroValue], span: Span) -> MacroR
         .unwrap_or(TypeNode {
             span,
             kind: TypeNodeKind::Named {
-                name: Identifier {
-                    span,
-                    name: "void".to_owned(),
-                },
+                name: Identifier::new(span, "void"),
                 arguments: Vec::new(),
             },
         });
@@ -5443,10 +6132,10 @@ fn create_type_alias_declaration(arguments: &[MacroValue], span: Span) -> MacroR
 fn create_namespace_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
     let name = match arguments.first() {
         Some(MacroValue::Node(MacroNode::Identifier(identifier))) => identifier.clone(),
-        Some(MacroValue::String(value)) => Identifier {
-            span,
-            name: value.clone(),
-        },
+        Some(MacroValue::String(value)) => Identifier::new(span, value.clone()),
+        Some(MacroValue::UnpairedString(_)) => {
+            return Err(unpaired_string_error(span, "`createNamespaceDeclaration`"));
+        }
         Some(value) => {
             return Err(MacroError::new(
                 span,
@@ -5488,6 +6177,9 @@ fn create_import_declaration(arguments: &[MacroValue], span: Span) -> MacroResul
             span,
             value: value.clone(),
         },
+        Some(MacroValue::UnpairedString(_)) => {
+            return Err(unpaired_string_error(span, "`createImportDeclaration`"));
+        }
         Some(value) => {
             return Err(MacroError::new(
                 span,
@@ -6190,6 +6882,7 @@ fn substitute_quote_node(
                 statements: substitute_statement_list(source_file.statements, interpolations)?,
                 kind: source_file.kind,
                 ambient_spans: source_file.ambient_spans,
+                quote_modules: source_file.quote_modules,
             }))
         }
         QuoteNode::Type(type_node) => {

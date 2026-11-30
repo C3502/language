@@ -301,6 +301,52 @@ async function lostAsync(): Promise<Number, never> {
 }
 
 #[test]
+fn respects_disposal_constraints_on_generic_resources() {
+    assert_ok(
+        r#"
+import { type Disposable, RangeError } from "std"
+import { Promise } from "std/async"
+
+function close<Sync extends Disposable<void>, Resource extends Sync>(value: Resource): void {
+  using resource = value
+}
+
+async function closeLater<Resource extends Disposable<Promise<void, RangeError>>>(
+  value: Resource,
+): Promise<void, RangeError> {
+  await using resource = value
+}
+"#,
+    );
+
+    assert_code(
+        r#"
+import type { Disposable } from "std"
+import { Promise } from "std/async"
+
+function closeTooSoon<Resource extends Disposable<Promise<void>>>(value: Resource): void {
+  using resource = value
+}
+"#,
+        "using-resource-type",
+    );
+
+    assert_code(
+        r#"
+import { type Disposable, RangeError } from "std"
+import { Promise } from "std/async"
+
+async function closeWithoutEffect<Resource extends Disposable<Promise<void, RangeError>>>(
+  value: Resource,
+): Promise<void> {
+  await using resource = value
+}
+"#,
+        "promise-error-mismatch",
+    );
+}
+
+#[test]
 fn flattens_nested_promises_and_awaitable_unions() {
     assert_ok(&source(
         r#"

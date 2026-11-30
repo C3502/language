@@ -53,6 +53,47 @@ const converted = 1 as Number
 }
 
 #[test]
+fn checks_default_values_against_parameter_types() {
+    resolve_ok(
+        r#"
+function pick(first: Number, second: Number = first): Number { return second }
+const arrow = (value: Number = 0): Number => value
+const result: Number = pick(1)
+"#,
+    );
+    for source in [
+        r#"function pick(value: Number = "bad"): Number { return value }"#,
+        r#"const pick = (value: Number = "bad"): Number => value"#,
+        r#"class Box { constructor(value: Number = "bad") {} }"#,
+        r#"function pick([value]: [Number] = ["bad"]): Number { return value }"#,
+    ] {
+        assert_code(source, "parameter-default-type-mismatch");
+    }
+}
+
+#[test]
+fn never_functions_cannot_finish_normally() {
+    resolve_ok(
+        r#"
+function stop(): never { while (true) {} }
+function abort(): never { (stop()) }
+function terminate(flag: Boolean): Number {
+  if (flag) { stop() } else { return 1 }
+}
+"#,
+    );
+    assert_code("function stop(): never {}", "missing-return");
+    assert_code("function stop(): never { return }", "missing-return-value");
+    assert_code(
+        r#"
+import type { Promise } from "std/async"
+async function stop(): Promise<never> {}
+"#,
+        "missing-return",
+    );
+}
+
+#[test]
 fn checks_array_destructuring_assignment_element_types() {
     resolve_ok(
         r#"
@@ -1115,6 +1156,71 @@ const value = match (flag) {
 }
 "#,
         "match-result-type",
+    );
+}
+
+#[test]
+fn checks_yields_on_early_and_fallthrough_match_paths() {
+    let source = r#"
+function read(flag: Boolean): Number {
+  return match (flag) {
+    _ => {
+      if (flag) { yield 1 }
+      yield 2
+    },
+  }
+}
+"#;
+    resolve_ok(source);
+    resolve_ok(&source.replace("yield 1", r#""ignored""#));
+    resolve_ok(&source.replace("yield 1", "(yield 1);"));
+    assert_code(&source.replace("yield 2", "2;"), "match-missing-value");
+    assert_code(
+        &source.replace("yield 1", r#"yield "wrong""#),
+        "return-type-mismatch",
+    );
+    assert_code(
+        "const result: Number = match (true) { _ => {} }",
+        "match-missing-value",
+    );
+}
+
+#[test]
+fn checks_match_results_through_loops_and_finally() {
+    resolve_ok(
+        r#"
+function first(): Number {
+  return match (true) { _ => { do { yield 1 } while (false) } }
+}
+function finalValue(): Number {
+  return match (true) {
+    _ => { try { yield "discarded" } finally { yield 1 } },
+  }
+}
+function retainValue(): Number {
+  return match (true) { _ => { while (false) { yield "unreachable" } yield 1 } }
+}
+"#,
+    );
+    assert_code(
+        r#"function read(flag: Boolean): Number {
+  return match (flag) { _ => { while (flag) { yield 1 } } }
+}"#,
+        "match-missing-value",
+    );
+    assert_code(
+        r#"function read(flag: Boolean): Number {
+  return match (flag) { _ => { for (;;) { if (flag) { break } yield 1 } } }
+}"#,
+        "match-missing-value",
+    );
+    assert_code(
+        r#"function read(flag: Boolean): Number {
+  return match (flag) {
+    _ => { try { yield 1 } finally { if (flag) { yield "wrong" } } },
+  }
+}"#,
+        "return-type-mismatch",
     );
 }
 

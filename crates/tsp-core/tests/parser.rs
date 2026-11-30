@@ -411,12 +411,14 @@ fn spans_cover_the_original_source_text() {
 }
 
 #[test]
-fn rejects_removed_statements_at_the_first_token() {
+fn rejects_removed_syntax_at_the_first_token() {
     for (source, token) in [
         ("var count = 0", "var"),
         ("switch (value) {}", "switch"),
         ("with (value) {}", "with"),
         ("throw(Error(\"boom\"))", "throw"),
+        ("const value = delete other", "delete"),
+        ("const value = void other", "void"),
     ] {
         let diagnostics = tsp::parse_syntax(source).expect_err("expected a syntax error");
         let [diagnostic] = diagnostics.as_slice() else {
@@ -440,6 +442,8 @@ fn rejects_object_literals_at_the_opening_brace() {
         "const user = { ...other }",
         "const user = { name() {} }",
         "const createUser = () => ({ name })",
+        "function createUser() { return { name } }",
+        "createUser({ name })",
     ] {
         let diagnostics = tsp::parse_syntax(source).expect_err("expected a syntax error");
         let [diagnostic] = diagnostics.as_slice() else {

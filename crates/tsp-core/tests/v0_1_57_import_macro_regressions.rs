@@ -218,3 +218,127 @@ export macro Redirect(
         "an import macro in a non-entry module must use world module zero: {diagnostics:#?}"
     );
 }
+
+#[test]
+fn declaration_import_macro_signatures_never_delete_their_import() {
+    let sources = [
+        ProjectSource::new(
+            "src/main.tsp",
+            r#"
+import { Stop } from "./signatures"
+
+@Stop
+import { value } from "./real"
+
+const result: Number = value
+"#,
+        ),
+        ProjectSource::new(
+            "src/signatures.d.tsp",
+            r#"
+import type { ImportDeclaration as ImportNode } from "std/ast"
+
+export macro Stop(target: ImportNode): void
+"#,
+        ),
+        ProjectSource::new("src/real.tsp", "export const value: Number = 1"),
+    ];
+
+    let graph = build_module_graph_with_target(&sources, target());
+    assert!(
+        graph.diagnostics().iter().any(|diagnostic| {
+            diagnostic.diagnostic.code.as_deref() == Some("macro-implementation-missing")
+                && diagnostic
+                    .diagnostic
+                    .message
+                    .contains("macro `Stop` has no implementation")
+        }),
+        "expected a normal missing-implementation diagnostic, got {:#?}",
+        graph.diagnostics()
+    );
+    let module = graph
+        .module("src/main.tsp")
+        .expect("expected the entry module");
+    assert!(
+        module
+            .static_dependencies
+            .iter()
+            .any(|dependency| dependency.specifier == "./real"),
+        "the declaration-only import macro must not delete its target: {:#?}",
+        module.static_dependencies
+    );
+    let diagnostics = check_project_sources(&sources);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
+    assert_eq!(diagnostics[0].path, std::path::Path::new("src/main.tsp"));
+    assert_eq!(
+        diagnostics[0].diagnostic.code.as_deref(),
+        Some("macro-implementation-missing")
+    );
+}
+
+#[test]
+fn import_macro_aliases_use_canonical_std_type_identities() {
+    let sources = [
+        ProjectSource::new(
+            "src/main.tsp",
+            r#"
+import { Redirect } from "./macros"
+
+@Redirect(1, "ok")
+import { value } from "./real"
+
+const result: Number = value
+"#,
+        ),
+        ProjectSource::new(
+            "src/macros.tsp",
+            r#"
+import type { ImportDeclaration as ImportNode } from "std/ast"
+import type { Number as Numeric, String as Text } from "std"
+
+export macro Redirect(
+  target: ImportNode,
+  count: Numeric,
+  label: Text,
+): ImportNode {
+  return quote {
+    import { value } from "./virtual"
+  }
+}
+"#,
+        ),
+        ProjectSource::new("src/virtual.tsp", "export const value: Number = 1"),
+        ProjectSource::new("src/real.tsp", "export const value: Number = 2"),
+    ];
+
+    let graph = build_module_graph_with_target(&sources, target());
+    assert!(
+        graph.diagnostics().is_empty(),
+        "aliased std identities must be accepted: {:#?}",
+        graph.diagnostics()
+    );
+    let module = graph
+        .module("src/main.tsp")
+        .expect("expected the entry module");
+    assert!(
+        module
+            .static_dependencies
+            .iter()
+            .any(|dependency| dependency.specifier == "./virtual"),
+        "the aliased import target must run the import macro: {:#?}",
+        module.static_dependencies
+    );
+    assert!(
+        !module
+            .static_dependencies
+            .iter()
+            .any(|dependency| dependency.specifier == "./real"),
+        "the original import must be rewritten: {:#?}",
+        module.static_dependencies
+    );
+    let diagnostics = check_project_sources(&sources);
+    assert!(
+        diagnostics.is_empty(),
+        "the project must check using the rewritten import: {diagnostics:#?}"
+    );
+}

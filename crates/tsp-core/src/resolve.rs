@@ -5,14 +5,14 @@ use crate::project::{
     core_std_origin, global_interface_declarations, linked_origin, std_prelude_class_name,
     GlobalInterfaceExtension, LinkedExport, LinkedExportSemantic, LinkedImport,
     LinkedImportEnvironment, LinkedModule, LinkedNamespace, LinkedNamespaceImport,
-    LinkedSemanticFunctionParameter, LinkedSemanticFunctionSignature, LinkedSemanticLiteral,
-    LinkedSemanticType, LinkedSemanticTypeParameter, LinkedType, LinkedValue,
-    CORE_STD_DECLARATION_PATH,
+    LinkedQuoteBinding, LinkedSemanticFunctionParameter, LinkedSemanticFunctionSignature,
+    LinkedSemanticLiteral, LinkedSemanticType, LinkedSemanticTypeParameter, LinkedType,
+    LinkedValue, CORE_STD_DECLARATION_PATH,
 };
 use crate::span::Span;
 use crate::stdlib;
 use crate::target::{CompilationTarget, FilteredSource};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -153,6 +153,7 @@ enum BindingKind {
     Enum,
     Namespace,
     Annotation,
+    Macro,
     Parameter,
     Import,
 }
@@ -211,6 +212,10 @@ enum NamespaceValueDeclaration {
         type_node: Option<TypeNode>,
         initializer: Option<Expression>,
     },
+    Export {
+        namespace: String,
+        name: String,
+    },
     Expression(Expression),
 }
 
@@ -218,11 +223,24 @@ enum NamespaceValueDeclaration {
 struct QualifiedValue {
     kind: BindingKind,
     namespace: bool,
-    exported: bool,
     constructible: bool,
     span: Span,
     declaration: Option<NamespaceValueDeclaration>,
     type_id: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NamespaceBlock {
+    path: String,
+    private_path: String,
+    enclosing_scope_id: usize,
+    parent: Option<Rc<NamespaceBlock>>,
+}
+
+#[derive(Debug, Clone)]
+struct NamespaceDeclarationBinding {
+    root: String,
+    block: NamespaceBlock,
 }
 
 #[derive(Debug, Clone)]
@@ -325,6 +343,7 @@ fn binding_kind_label(kind: BindingKind) -> &'static str {
         BindingKind::Enum => "enum",
         BindingKind::Namespace => "namespace",
         BindingKind::Annotation => "annotation",
+        BindingKind::Macro => "macro",
         BindingKind::Parameter => "parameter",
         BindingKind::Import => "import",
     }
@@ -556,6 +575,16 @@ fn match_value_key_covers(signature: &str, value: &str) -> bool {
             .is_some_and(|prefix| !prefix.is_empty() && value.starts_with(prefix))
 }
 
+fn open_scalar_match_key(static_type: &StaticType) -> Option<&'static str> {
+    match static_type {
+        StaticType::Number => Some("number:*"),
+        StaticType::String => Some("string:*"),
+        StaticType::BigInt => Some("bigint:*"),
+        StaticType::Symbol => Some("symbol:*"),
+        _ => None,
+    }
+}
+
 fn open_match_value(label: &str) -> String {
     match label {
         "Number" => "number:*".to_owned(),
@@ -574,6 +603,7 @@ fn display_match_value(value: &str) -> String {
         "number:*" => "Number".to_owned(),
         "string:*" => "String".to_owned(),
         "bigint:*" => "BigInt".to_owned(),
+        "symbol:*" => "Symbol".to_owned(),
         "bool:*" => "Boolean".to_owned(),
         _ => value
             .strip_prefix("number:")
@@ -617,10 +647,27 @@ enum TypeEvaluationFlow {
 #[derive(Debug, Clone, Default)]
 struct MatchValueInfo {
     values: Vec<usize>,
-    exits: bool,
-    missing: bool,
     unknown: bool,
     missing_span: Option<Span>,
+    breaks: bool,
+    continues: bool,
+}
+
+impl MatchValueInfo {
+    fn falls_through(span: Span) -> Self {
+        Self {
+            missing_span: Some(span),
+            ..Self::default()
+        }
+    }
+
+    fn merge_alternative(&mut self, other: Self) {
+        self.values.extend(other.values);
+        self.unknown |= other.unknown;
+        self.missing_span = self.missing_span.or(other.missing_span);
+        self.breaks |= other.breaks;
+        self.continues |= other.continues;
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -722,10 +769,7 @@ impl EnumInfo {
                 .iter()
                 .map(|name| TypeParameter {
                     span: Span::empty(0),
-                    name: Identifier {
-                        span: Span::empty(0),
-                        name: (*name).to_owned(),
-                    },
+                    name: Identifier::new(Span::empty(0), *name),
                     constraint: None,
                     default: None,
                 })
@@ -905,6 +949,7 @@ struct PropertyContract {
 struct CallableContract {
     span: Span,
     descriptor_owner: Option<DescriptorCallable>,
+    namespace_block: Option<NamespaceBlock>,
     access: MemberAccess,
     type_parameters: Vec<TypeParameter>,
     parameters: Vec<ParameterContract>,
@@ -1119,6 +1164,8 @@ struct Scope {
     is_function_boundary: bool,
     values: HashMap<String, Binding>,
     types: HashMap<String, TypeBinding>,
+    namespace_roots: HashMap<String, String>,
+    namespace_block: Option<NamespaceBlock>,
     type_only_imports: HashSet<String>,
     unresolved_value_types: HashMap<String, UnresolvedTypeReference>,
     type_aliases: HashMap<String, TypeAliasDeclaration>,
@@ -1129,13 +1176,25 @@ struct Scope {
     function_contracts: HashMap<String, Vec<CallableContract>>,
 }
 
+struct QuoteLookup {
+    spelling: String,
+    module: QuoteModule,
+    span: Span,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum GeneratorYield {
+    Annotated(Option<usize>),
+    Inferred,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Context {
     returns_allowed: bool,
     return_value_required: bool,
     return_type: Option<usize>,
     return_promise_type: Option<usize>,
-    generator_yield: Option<usize>,
+    generator_yield: Option<GeneratorYield>,
     await_allowed: bool,
     this_allowed: bool,
     super_allowed: bool,
@@ -1170,13 +1229,14 @@ struct CatchScope {
 struct Resolver {
     diagnostics: Vec<Diagnostic>,
     scopes: Vec<Scope>,
+    quote_lookups: HashMap<String, QuoteLookup>,
+    registered_quote_modules: HashSet<PathBuf>,
     import_type_query_names: HashMap<String, String>,
-    import_type_query_aliases: HashMap<String, TypeAliasDeclaration>,
-    import_type_query_modules: HashMap<String, Rc<LinkedModule>>,
     module_namespace_types: HashMap<usize, Rc<LinkedModule>>,
     module_namespace_type_ids: HashMap<PathBuf, usize>,
     module_initialization_error_type_ids: HashMap<PathBuf, usize>,
     contexts: Vec<Context>,
+    inferred_generator_yields: Vec<Vec<Option<usize>>>,
     class_contexts: Vec<ClassContext>,
     classes: HashMap<String, ClassInfo>,
     class_definitions: HashSet<String>,
@@ -1186,8 +1246,9 @@ struct Resolver {
     annotation_semantics: AnnotationSemantics,
     qualified_types: HashMap<String, TypeBinding>,
     qualified_type_aliases: HashMap<String, TypeAliasDeclaration>,
-    qualified_type_exports: HashMap<String, bool>,
-    collected_namespace_declarations: HashSet<(usize, usize)>,
+    namespace_declarations: HashMap<Span, NamespaceDeclarationBinding>,
+    namespace_type_alias_blocks: HashMap<String, NamespaceBlock>,
+    namespace_private_paths: HashMap<String, Vec<String>>,
     namespace_members: HashMap<String, HashMap<String, QualifiedValue>>,
     std_namespaces: HashMap<String, StdNamespaceImport>,
     linked_imports: Option<LinkedImportEnvironment>,
@@ -1198,10 +1259,10 @@ struct Resolver {
     type_only_import_names: HashSet<String>,
     type_only_namespaces: HashSet<String>,
     readonly_namespace_roots: HashSet<String>,
-    namespace_path: Vec<String>,
     types: Vec<StaticType>,
     object_types: Vec<StaticObjectType>,
     next_type_parameter_id: usize,
+    type_parameter_constraints: HashMap<usize, usize>,
     runtime_type_parameters: HashMap<usize, DescriptorParameter>,
     runtime_type_imports: HashMap<String, bool>,
     runtime_descriptors: DescriptorAnalysis,
@@ -1237,9 +1298,9 @@ impl Resolver {
         Self {
             diagnostics: Vec::new(),
             scopes: Vec::new(),
+            quote_lookups: HashMap::new(),
+            registered_quote_modules: HashSet::new(),
             import_type_query_names: HashMap::new(),
-            import_type_query_aliases: HashMap::new(),
-            import_type_query_modules: HashMap::new(),
             module_namespace_types: HashMap::new(),
             module_namespace_type_ids: HashMap::new(),
             module_initialization_error_type_ids: HashMap::new(),
@@ -1256,6 +1317,7 @@ impl Resolver {
                 continue_allowed: false,
                 catch_depth: 0,
             }],
+            inferred_generator_yields: Vec::new(),
             class_contexts: Vec::new(),
             classes: HashMap::new(),
             class_definitions: HashSet::new(),
@@ -1265,8 +1327,9 @@ impl Resolver {
             annotation_semantics: AnnotationSemantics::default(),
             qualified_types: HashMap::new(),
             qualified_type_aliases: HashMap::new(),
-            qualified_type_exports: HashMap::new(),
-            collected_namespace_declarations: HashSet::new(),
+            namespace_declarations: HashMap::new(),
+            namespace_type_alias_blocks: HashMap::new(),
+            namespace_private_paths: HashMap::new(),
             namespace_members: HashMap::new(),
             std_namespaces: HashMap::new(),
             linked_imports: None,
@@ -1277,10 +1340,10 @@ impl Resolver {
             type_only_import_names: HashSet::new(),
             type_only_namespaces: HashSet::new(),
             readonly_namespace_roots: HashSet::new(),
-            namespace_path: Vec::new(),
             types: Vec::new(),
             object_types: Vec::new(),
             next_type_parameter_id: 0,
+            type_parameter_constraints: HashMap::new(),
             runtime_type_parameters: HashMap::new(),
             runtime_type_imports: HashMap::new(),
             runtime_descriptors: DescriptorAnalysis::default(),
@@ -1330,7 +1393,8 @@ impl Resolver {
         self.install_global_extensions(source_file);
         self.push_scope();
 
-        self.collect_namespace_bindings(&source_file.statements, "");
+        let lowered = self.lower_quote_references(source_file);
+        let source_file = lowered.as_ref().unwrap_or(source_file);
         self.predeclare_scope_bindings(&source_file.statements);
         for statement in &source_file.statements {
             self.resolve_statement(statement, true);
@@ -1341,6 +1405,157 @@ impl Resolver {
         self.pop_scope();
         if tracks_module_initialization {
             self.module_initialization_error = self.finish_promise_effects();
+        }
+        for diagnostic in &mut self.diagnostics {
+            if diagnostic.message.contains('\0') {
+                for (key, lookup) in &self.quote_lookups {
+                    diagnostic.message = diagnostic.message.replace(key, &lookup.spelling);
+                }
+            }
+        }
+    }
+
+    fn lower_quote_references(&mut self, source_file: &SourceFile) -> Option<SourceFile> {
+        if source_file.quote_modules.is_empty() {
+            return None;
+        }
+        let mut source_file = source_file.clone();
+        let mut keys = BTreeMap::new();
+        crate::macros::visit_quote_references(&mut source_file, &mut |identifier| {
+            let Some(origin) = identifier.quote_origin.take() else {
+                return;
+            };
+            if origin.module != QuoteModule::Local {
+                identifier.span = origin.invocation;
+            }
+            let identity = (origin.module.clone(), identifier.name.clone());
+            let next = keys.len();
+            let key = keys.entry(identity).or_insert_with(|| {
+                let key = format!("\0quote{next}\0");
+                self.quote_lookups.insert(
+                    key.clone(),
+                    QuoteLookup {
+                        spelling: identifier.name.clone(),
+                        module: origin.module.clone(),
+                        span: identifier.span,
+                    },
+                );
+                key
+            });
+            identifier.name.clone_from(key);
+        });
+        if keys.is_empty() {
+            return None;
+        }
+        let Some(environment) = self.linked_imports.clone() else {
+            return Some(source_file);
+        };
+        for ((module, name), key) in keys {
+            let QuoteModule::Linked(path) = module else {
+                continue;
+            };
+            let Some(binding) = environment.project.quote_scope_binding(&path, &name) else {
+                continue;
+            };
+            let alias = Identifier::new(self.quote_lookups[&key].span, key);
+            self.predeclare_quote_binding(alias, binding);
+        }
+        Some(source_file)
+    }
+
+    fn predeclare_quote_binding(&mut self, alias: Identifier, binding: LinkedQuoteBinding) {
+        match binding {
+            LinkedQuoteBinding::Named { import, local } => {
+                self.register_quote_module_types(&import.module);
+                let mutable = local
+                    && matches!(
+                        import.export.value,
+                        Some(LinkedValue::Variable {
+                            kind: VariableKind::Let,
+                            ..
+                        })
+                    );
+                self.predeclare_linked_named_import(&alias, *import);
+                if mutable {
+                    if let Some(binding) = self
+                        .scopes
+                        .last_mut()
+                        .and_then(|scope| scope.values.get_mut(&alias.name))
+                    {
+                        binding.kind = BindingKind::Let;
+                    }
+                }
+            }
+            LinkedQuoteBinding::Namespace(import) => {
+                self.predeclare_linked_namespace_import(
+                    &alias,
+                    &import.module,
+                    &LinkedNamespace {
+                        members: import.module.exports.clone(),
+                    },
+                    import.type_only,
+                );
+            }
+            LinkedQuoteBinding::Standard {
+                specifier,
+                member,
+                type_only,
+            } => {
+                let span = alias.span;
+                let mut import = ImportDeclaration {
+                    span,
+                    annotations: Vec::new(),
+                    is_type_only: type_only,
+                    default_import: None,
+                    namespace_import: None,
+                    named_imports: Vec::new(),
+                    source: StringLiteral {
+                        span,
+                        value: specifier,
+                    },
+                };
+                if let Some(member) = member {
+                    import.named_imports.push(ImportSpecifier {
+                        span,
+                        is_type_only: false,
+                        imported: ModuleExportName::Identifier(Identifier::new(span, member)),
+                        local: Some(alias),
+                    });
+                } else {
+                    import.namespace_import = Some(alias);
+                }
+                self.predeclare_import(&import);
+            }
+        }
+    }
+
+    fn register_quote_module_types(&mut self, module: &LinkedModule) {
+        if self.registered_quote_modules.insert(module.path.clone()) {
+            for export in module.locals.values() {
+                self.register_linked_export_types(export, module);
+            }
+        }
+    }
+
+    fn quote_lookup_scope<'scope, 'name>(
+        &'scope self,
+        name: &'name str,
+    ) -> (&'name str, &'scope [Scope])
+    where
+        'scope: 'name,
+    {
+        match self.quote_lookups.get(name) {
+            Some(QuoteLookup {
+                module: QuoteModule::Local,
+                spelling,
+                ..
+            }) => (spelling, &self.scopes[..self.scopes.len().min(2)]),
+            Some(QuoteLookup {
+                module: QuoteModule::Prelude,
+                spelling,
+                ..
+            }) => (spelling, &self.scopes[..self.scopes.len().min(1)]),
+            _ => (name, &self.scopes),
         }
     }
 
@@ -1360,6 +1575,8 @@ impl Resolver {
             is_function_boundary,
             values: HashMap::new(),
             types: HashMap::new(),
+            namespace_roots: HashMap::new(),
+            namespace_block: None,
             type_only_imports: HashSet::new(),
             unresolved_value_types: HashMap::new(),
             type_aliases: HashMap::new(),
@@ -1401,10 +1618,7 @@ impl Resolver {
                 continue;
             };
             self.predeclare_linked_named_import(
-                &Identifier {
-                    name: name.to_owned(),
-                    span: Span::empty(0),
-                },
+                &Identifier::new(Span::empty(0), name),
                 LinkedImport {
                     module: module.clone(),
                     export,
@@ -1473,12 +1687,22 @@ impl Resolver {
     }
 
     fn predeclare_scope_bindings(&mut self, statements: &[Statement]) {
+        let scope = self.scopes.last().expect("scope exists");
+        if scope.namespace_block.is_none() {
+            let local_scope = (self.scopes.len() > 2).then_some(scope.id);
+            self.collect_namespace_bindings(statements, None, local_scope);
+        }
         for statement in statements {
             self.predeclare_statement_binding(statement);
         }
     }
 
-    fn collect_namespace_bindings(&mut self, statements: &[Statement], parent: &str) {
+    fn collect_namespace_bindings(
+        &mut self,
+        statements: &[Statement],
+        block: Option<&NamespaceBlock>,
+        local_scope: Option<usize>,
+    ) {
         for statement in statements {
             let (inner, exported) = match &statement.kind {
                 StatementKind::Export(export) => match &export.kind {
@@ -1488,192 +1712,341 @@ impl Resolver {
                 },
                 _ => (statement, false),
             };
+            let parent = block.map(|block| {
+                if exported {
+                    block.path.as_str()
+                } else {
+                    block.private_path.as_str()
+                }
+            });
 
             match &inner.kind {
-                StatementKind::Annotation(annotation) if !parent.is_empty() => {
-                    self.insert_namespace_member(
-                        parent,
-                        annotation.name.name.clone(),
-                        QualifiedValue {
-                            kind: BindingKind::Annotation,
-                            namespace: false,
-                            exported,
-                            constructible: false,
-                            span: annotation.name.span,
-                            declaration: None,
-                            type_id: None,
-                        },
-                    );
-                }
                 StatementKind::Namespace(namespace) => {
-                    self.collected_namespace_declarations
-                        .insert((namespace.span.start, namespace.span.end));
-                    let mut path = parent.to_owned();
-                    for (index, segment) in namespace.name.segments.iter().enumerate() {
-                        let next_path = join_namespace_path(&path, &segment.name);
-                        let member_exported =
-                            (index == 0 && path.is_empty()) || index > 0 || exported;
-                        if !path.is_empty() {
-                            self.insert_namespace_member(
-                                &path,
-                                segment.name.clone(),
-                                QualifiedValue {
-                                    kind: BindingKind::Namespace,
-                                    namespace: true,
-                                    exported: member_exported,
-                                    constructible: false,
-                                    span: segment.span,
-                                    declaration: None,
-                                    type_id: None,
-                                },
-                            );
-                        }
-                        self.qualified_type_exports
-                            .insert(next_path.clone(), member_exported);
-                        path = next_path;
-                    }
-                    self.collect_namespace_bindings(&namespace.body, &path);
+                    self.collect_namespace_declaration(namespace, block, exported, local_scope);
                 }
-                StatementKind::Class(class) if !parent.is_empty() => {
-                    let canonical = join_namespace_path(parent, &class.name.name);
-                    self.register_class(
-                        &canonical,
-                        self.descriptor_callable(&canonical, class.span),
-                        class.is_abstract,
-                        class.extends.as_ref(),
-                        &class.type_parameters,
-                        &class.implements,
-                        &class.members,
-                    );
-                    self.insert_qualified_type_binding(
-                        &canonical,
-                        class.name.span,
-                        TypeBindingKind::Class,
-                        Some(type_parameter_arity(&class.type_parameters)),
-                    );
-                    self.collect_namespace_value(
-                        parent,
-                        &class.name,
-                        BindingKind::Class,
-                        exported,
-                        true,
-                        Some(NamespaceValueDeclaration::Class {
-                            canonical: canonical.clone(),
-                        }),
-                    );
-                    self.qualified_type_exports.insert(canonical, exported);
-                }
-                StatementKind::Function(function) if !parent.is_empty() => {
-                    let mut contract = callable_contract(
-                        function.span,
-                        MemberAccess::Public,
-                        &function.type_parameters,
-                        &function.parameters,
-                        function.return_type.as_ref(),
-                        false,
-                        function.is_async,
-                        false,
-                    );
-                    if !function.type_parameters.is_empty() {
-                        let qualified = join_namespace_path(parent, &function.name.name);
-                        contract.descriptor_owner =
-                            Some(self.descriptor_callable(&qualified, function.span));
-                    }
-                    self.collect_namespace_value(
-                        parent,
-                        &function.name,
-                        BindingKind::Function,
-                        exported,
-                        false,
-                        Some(NamespaceValueDeclaration::Function(vec![contract])),
-                    );
-                }
-                StatementKind::Enum(enum_declaration) if !parent.is_empty() => {
-                    let canonical = join_namespace_path(parent, &enum_declaration.name.name);
-                    let mut registered = enum_declaration.clone();
-                    registered.name.name = canonical.clone();
-                    self.register_enum(&registered);
-                    self.insert_qualified_type_binding(
-                        &canonical,
-                        enum_declaration.name.span,
-                        TypeBindingKind::Enum,
-                        Some(type_parameter_arity(&enum_declaration.type_parameters)),
-                    );
-                    self.collect_namespace_value(
-                        parent,
-                        &enum_declaration.name,
-                        BindingKind::Enum,
-                        exported,
-                        false,
-                        Some(NamespaceValueDeclaration::Enum {
-                            canonical: canonical.clone(),
-                        }),
-                    );
-                    self.qualified_type_exports.insert(canonical, exported);
-                }
-                StatementKind::Interface(interface) if !parent.is_empty() => {
-                    let canonical = join_namespace_path(parent, &interface.name.name);
-                    let mut registered = interface.clone();
-                    registered.name.name = canonical.clone();
-                    self.register_interface(&registered);
-                    self.insert_qualified_type_binding(
-                        &canonical,
-                        interface.name.span,
-                        TypeBindingKind::Interface,
-                        Some(type_parameter_arity(&interface.type_parameters)),
-                    );
-                    self.qualified_type_exports.insert(canonical, exported);
-                }
-                StatementKind::TypeAlias(type_alias) if !parent.is_empty() => {
-                    let canonical = join_namespace_path(parent, &type_alias.name.name);
-                    if self.insert_qualified_type_binding(
-                        &canonical,
-                        type_alias.name.span,
-                        TypeBindingKind::TypeAlias,
-                        Some(type_parameter_arity(&type_alias.type_parameters)),
-                    ) {
-                        self.qualified_type_aliases
-                            .insert(canonical.clone(), type_alias.clone());
-                    }
-                    self.qualified_type_exports.insert(canonical, exported);
-                }
-                StatementKind::Variable(variable) if !parent.is_empty() => {
-                    let kind = match variable.kind {
-                        VariableKind::Let => BindingKind::Let,
-                        VariableKind::Const => BindingKind::Const,
-                    };
-                    for declaration in &variable.declarations {
-                        for identifier in binding_pattern_identifiers(&declaration.pattern) {
-                            self.collect_namespace_value(
-                                parent,
-                                identifier,
-                                kind,
-                                exported,
-                                false,
-                                Some(NamespaceValueDeclaration::Variable {
-                                    type_node: declaration.type_node.clone(),
-                                    initializer: declaration.initializer.clone(),
-                                }),
-                            );
-                        }
+                _ => {
+                    if let (Some(parent), Some(block)) = (parent, block) {
+                        self.collect_namespace_member(inner, parent, block);
                     }
                 }
-                StatementKind::Using(using_statement) if !parent.is_empty() => {
-                    for declaration in &using_statement.declarations {
+            }
+        }
+        if let Some(block) = block {
+            self.collect_namespace_export_lists(statements, block);
+        }
+    }
+
+    fn collect_namespace_declaration(
+        &mut self,
+        namespace: &NamespaceDeclaration,
+        parent: Option<&NamespaceBlock>,
+        exported: bool,
+        local_scope: Option<usize>,
+    ) {
+        let Some((first, rest)) = namespace.name.segments.split_first() else {
+            return;
+        };
+        let root = match parent {
+            Some(parent) => {
+                let container = if exported {
+                    &parent.path
+                } else {
+                    &parent.private_path
+                };
+                self.collect_namespace_segment(container, first)
+            }
+            None => match local_scope {
+                Some(scope_id) => format!("{}#scope{scope_id}", first.name),
+                None => first.name.clone(),
+            },
+        };
+        self.namespace_private_paths
+            .entry(root.clone())
+            .or_default();
+        let mut path = root.clone();
+        for segment in rest {
+            path = self.collect_namespace_segment(&path, segment);
+        }
+        let private_path = format!(
+            "{path}#block{}:{}",
+            namespace.span.start, namespace.span.end
+        );
+        self.namespace_private_paths
+            .entry(path.clone())
+            .or_default()
+            .push(private_path.clone());
+        let enclosing_scope_id = parent.map_or_else(
+            || self.scopes.last().expect("scope exists").id,
+            |parent| parent.enclosing_scope_id,
+        );
+        let block = NamespaceBlock {
+            path,
+            private_path,
+            enclosing_scope_id,
+            parent: parent.map(|parent| Rc::new(parent.clone())),
+        };
+        self.namespace_declarations.insert(
+            namespace.span,
+            NamespaceDeclarationBinding {
+                root,
+                block: block.clone(),
+            },
+        );
+        self.collect_namespace_bindings(&namespace.body, Some(&block), None);
+    }
+
+    fn collect_namespace_segment(&mut self, parent: &str, segment: &Identifier) -> String {
+        self.insert_namespace_member(
+            parent,
+            segment.name.clone(),
+            QualifiedValue {
+                kind: BindingKind::Namespace,
+                namespace: true,
+                constructible: false,
+                span: segment.span,
+                declaration: None,
+                type_id: None,
+            },
+        );
+        let path = join_namespace_path(parent, &segment.name);
+        self.insert_qualified_type_binding(&path, segment.span, TypeBindingKind::Namespace, None);
+        self.namespace_private_paths
+            .entry(path.clone())
+            .or_default();
+        path
+    }
+
+    fn collect_namespace_member(
+        &mut self,
+        statement: &Statement,
+        parent: &str,
+        block: &NamespaceBlock,
+    ) {
+        match &statement.kind {
+            StatementKind::Annotation(annotation) => self.collect_namespace_value(
+                parent,
+                &annotation.name,
+                BindingKind::Annotation,
+                false,
+                None,
+            ),
+            StatementKind::Macro(declaration) => self.collect_namespace_value(
+                parent,
+                &declaration.name,
+                BindingKind::Macro,
+                false,
+                None,
+            ),
+            StatementKind::Class(class) => {
+                let canonical = join_namespace_path(parent, &class.name.name);
+                self.register_class(
+                    &canonical,
+                    self.descriptor_callable(&canonical, class.span),
+                    class.is_abstract,
+                    class.extends.as_ref(),
+                    &class.type_parameters,
+                    &class.implements,
+                    &class.members,
+                );
+                self.insert_qualified_type_binding(
+                    &canonical,
+                    class.name.span,
+                    TypeBindingKind::Class,
+                    Some(type_parameter_arity(&class.type_parameters)),
+                );
+                self.collect_namespace_value(
+                    parent,
+                    &class.name,
+                    BindingKind::Class,
+                    true,
+                    Some(NamespaceValueDeclaration::Class {
+                        canonical: canonical.clone(),
+                    }),
+                );
+            }
+            StatementKind::Function(function) => {
+                let mut contract = callable_contract(
+                    function.span,
+                    MemberAccess::Public,
+                    &function.type_parameters,
+                    &function.parameters,
+                    function.return_type.as_ref(),
+                    false,
+                    function.is_async && !function.is_generator,
+                    false,
+                );
+                contract.namespace_block = Some(block.clone());
+                if !function.type_parameters.is_empty() {
+                    let qualified = join_namespace_path(parent, &function.name.name);
+                    contract.descriptor_owner =
+                        Some(self.descriptor_callable(&qualified, function.span));
+                }
+                self.collect_namespace_value(
+                    parent,
+                    &function.name,
+                    BindingKind::Function,
+                    false,
+                    Some(NamespaceValueDeclaration::Function(vec![contract])),
+                );
+            }
+            StatementKind::Enum(enum_declaration) => {
+                let canonical = join_namespace_path(parent, &enum_declaration.name.name);
+                let mut registered = enum_declaration.clone();
+                registered.name.name = canonical.clone();
+                self.register_enum(&registered);
+                self.insert_qualified_type_binding(
+                    &canonical,
+                    enum_declaration.name.span,
+                    TypeBindingKind::Enum,
+                    Some(type_parameter_arity(&enum_declaration.type_parameters)),
+                );
+                self.collect_namespace_value(
+                    parent,
+                    &enum_declaration.name,
+                    BindingKind::Enum,
+                    false,
+                    Some(NamespaceValueDeclaration::Enum {
+                        canonical: canonical.clone(),
+                    }),
+                );
+            }
+            StatementKind::Interface(interface) => {
+                let canonical = join_namespace_path(parent, &interface.name.name);
+                let mut registered = interface.clone();
+                registered.name.name = canonical.clone();
+                self.register_interface(&registered);
+                self.insert_qualified_type_binding(
+                    &canonical,
+                    interface.name.span,
+                    TypeBindingKind::Interface,
+                    Some(type_parameter_arity(&interface.type_parameters)),
+                );
+            }
+            StatementKind::TypeAlias(type_alias) => {
+                let canonical = join_namespace_path(parent, &type_alias.name.name);
+                if self.insert_qualified_type_binding(
+                    &canonical,
+                    type_alias.name.span,
+                    TypeBindingKind::TypeAlias,
+                    Some(type_parameter_arity(&type_alias.type_parameters)),
+                ) {
+                    let mut type_alias = type_alias.clone();
+                    type_alias.name.name = canonical.clone();
+                    self.qualified_type_aliases
+                        .insert(canonical.clone(), type_alias);
+                    self.namespace_type_alias_blocks
+                        .insert(canonical, block.clone());
+                }
+            }
+            StatementKind::Variable(variable) => {
+                let kind = match variable.kind {
+                    VariableKind::Let => BindingKind::Let,
+                    VariableKind::Const => BindingKind::Const,
+                };
+                for declaration in &variable.declarations {
+                    for identifier in binding_pattern_identifiers(&declaration.pattern) {
                         self.collect_namespace_value(
                             parent,
-                            &declaration.name,
-                            BindingKind::Const,
-                            exported,
+                            identifier,
+                            kind,
                             false,
                             Some(NamespaceValueDeclaration::Variable {
                                 type_node: declaration.type_node.clone(),
-                                initializer: Some(declaration.initializer.clone()),
+                                initializer: declaration.initializer.clone(),
                             }),
                         );
                     }
                 }
-                _ => {}
+            }
+            StatementKind::Using(using_statement) => {
+                for declaration in &using_statement.declarations {
+                    self.collect_namespace_value(
+                        parent,
+                        &declaration.name,
+                        BindingKind::Const,
+                        false,
+                        Some(NamespaceValueDeclaration::Variable {
+                            type_node: declaration.type_node.clone(),
+                            initializer: Some(declaration.initializer.clone()),
+                        }),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_namespace_export_lists(&mut self, statements: &[Statement], block: &NamespaceBlock) {
+        for statement in statements {
+            let StatementKind::Export(export) = &statement.kind else {
+                continue;
+            };
+            let ExportKind::Named {
+                is_type_only,
+                specifiers,
+                source: None,
+            } = &export.kind
+            else {
+                continue;
+            };
+            for specifier in specifiers {
+                let Some(local) = specifier.local.as_identifier() else {
+                    continue;
+                };
+                let exported = specifier
+                    .exported
+                    .as_ref()
+                    .map_or(local.name.as_str(), module_export_name);
+                let span = specifier
+                    .exported
+                    .as_ref()
+                    .map_or(local.span, ModuleExportName::span);
+
+                if !is_type_only && !specifier.is_type_only {
+                    let value = self
+                        .namespace_member_at(&block.private_path, &local.name)
+                        .or_else(|| self.namespace_member_at(&block.path, &local.name));
+                    if let Some((namespace, name, member)) = value {
+                        if namespace != block.path || name != exported {
+                            let mut member = member.clone();
+                            member.span = span;
+                            member.declaration = Some(NamespaceValueDeclaration::Export {
+                                namespace: namespace.to_owned(),
+                                name: name.to_owned(),
+                            });
+                            self.insert_namespace_member(&block.path, exported.to_owned(), member);
+                        }
+                    }
+                }
+
+                let path = join_namespace_path(&block.path, exported);
+                let binding = self
+                    .qualified_types
+                    .get(&join_namespace_path(&block.private_path, &local.name))
+                    .or_else(|| {
+                        self.qualified_types
+                            .get(&join_namespace_path(&block.path, &local.name))
+                    })
+                    .cloned();
+                if let Some(binding) = binding {
+                    let already_exported = self
+                        .qualified_types
+                        .get(&path)
+                        .is_some_and(|existing| existing.canonical == binding.canonical);
+                    if !already_exported
+                        && self.insert_qualified_type_binding(
+                            &path,
+                            span,
+                            binding.kind,
+                            binding.arity,
+                        )
+                    {
+                        self.qualified_types
+                            .get_mut(&path)
+                            .expect("qualified type binding exists")
+                            .canonical = binding.canonical;
+                    }
+                }
             }
         }
     }
@@ -1683,7 +2056,6 @@ impl Resolver {
         namespace: &str,
         name: &Identifier,
         kind: BindingKind,
-        exported: bool,
         constructible: bool,
         declaration: Option<NamespaceValueDeclaration>,
     ) {
@@ -1693,7 +2065,6 @@ impl Resolver {
             QualifiedValue {
                 kind,
                 namespace: false,
-                exported,
                 constructible,
                 span: name.span,
                 declaration,
@@ -1712,7 +2083,6 @@ impl Resolver {
             if existing.kind == BindingKind::Namespace && value.kind != BindingKind::Namespace {
                 existing.kind = value.kind;
                 existing.namespace = true;
-                existing.exported |= value.exported;
                 existing.constructible = value.constructible;
                 existing.span = value.span;
                 existing.declaration = value.declaration;
@@ -1728,7 +2098,6 @@ impl Resolver {
             }
             if value.kind == BindingKind::Namespace && existing.kind != BindingKind::Namespace {
                 existing.namespace = true;
-                existing.exported |= value.exported;
                 if let Some(member) = self
                     .namespace_members
                     .get_mut(namespace)
@@ -1739,14 +2108,6 @@ impl Resolver {
                 return;
             }
             if value.kind == BindingKind::Namespace && existing.kind == BindingKind::Namespace {
-                existing.exported |= value.exported;
-                if let Some(member) = self
-                    .namespace_members
-                    .get_mut(namespace)
-                    .and_then(|members| members.get_mut(&name))
-                {
-                    *member = existing;
-                }
                 return;
             }
             if namespace_value_kinds_conflict(existing.kind, value.kind) {
@@ -1754,7 +2115,8 @@ impl Resolver {
                     value.span,
                     "namespace-member-conflict",
                     format!(
-                        "namespace member `{namespace}.{name}` conflicts with its earlier definition as `{}` and cannot also be declared as `{}`",
+                        "namespace member `{}.{name}` conflicts with its earlier definition as `{}` and cannot also be declared as `{}`",
+                        display_namespace_path(namespace),
                         binding_kind_label(existing.kind),
                         binding_kind_label(value.kind)
                     ),
@@ -1775,7 +2137,8 @@ impl Resolver {
                             self.diagnostics.push(Diagnostic::error(
                                 incoming.span,
                                 format!(
-                                    "duplicate function overload `{namespace}.{name}` with the same parameter signature"
+                                    "duplicate function overload `{}.{name}` with the same parameter signature",
+                                    display_namespace_path(namespace)
                                 ),
                             ));
                             continue;
@@ -1787,7 +2150,6 @@ impl Resolver {
                         .get_mut(namespace)
                         .and_then(|members| members.get_mut(&name))
                     {
-                        member.exported |= value.exported;
                         member.type_id = None;
                         member.declaration =
                             Some(NamespaceValueDeclaration::Function(existing_contracts));
@@ -1806,9 +2168,18 @@ impl Resolver {
         match &statement.kind {
             StatementKind::Import(import) => self.predeclare_import(import),
             StatementKind::Function(function) => self.declare_function(function),
+            StatementKind::Macro(declaration) => {
+                self.declare(&declaration.name, BindingKind::Macro, true);
+            }
             StatementKind::Namespace(namespace) => {
-                self.record_namespace_path(&namespace.name.segments);
                 if let Some(segment) = namespace.name.segments.first() {
+                    if let Some(binding) = self.namespace_declarations.get(&namespace.span) {
+                        self.scopes
+                            .last_mut()
+                            .expect("scope exists")
+                            .namespace_roots
+                            .insert(segment.name.clone(), binding.root.clone());
+                    }
                     self.declare_type_name(segment, TypeBindingKind::Namespace, None);
                     let mergeable = self.current_scope_contains(&segment.name)
                         && self
@@ -1842,11 +2213,6 @@ impl Resolver {
                     Some(type_parameter_arity(&class.type_parameters)),
                 );
                 self.set_type_binding_canonical(&class.name.name, Some(canonical.clone()));
-                self.record_qualified_type(
-                    &class.name,
-                    TypeBindingKind::Class,
-                    Some(type_parameter_arity(&class.type_parameters)),
-                );
                 self.record_generic_type_parameters(&class.name.name, &class.type_parameters);
             }
             StatementKind::Interface(interface) => {
@@ -1860,11 +2226,6 @@ impl Resolver {
                     Some(type_parameter_arity(&interface.type_parameters)),
                 );
                 self.set_type_binding_canonical(&interface.name.name, Some(canonical.clone()));
-                self.record_qualified_type(
-                    &interface.name,
-                    TypeBindingKind::Interface,
-                    Some(type_parameter_arity(&interface.type_parameters)),
-                );
                 self.record_generic_type_parameters(
                     &interface.name.name,
                     &interface.type_parameters,
@@ -1885,11 +2246,6 @@ impl Resolver {
                     &enum_declaration.name.name,
                     Some(canonical.clone()),
                 );
-                self.record_qualified_type(
-                    &enum_declaration.name,
-                    TypeBindingKind::Enum,
-                    Some(type_parameter_arity(&enum_declaration.type_parameters)),
-                );
                 self.record_generic_type_parameters(
                     &enum_declaration.name.name,
                     &enum_declaration.type_parameters,
@@ -1902,30 +2258,7 @@ impl Resolver {
                     TypeBindingKind::TypeAlias,
                     Some(type_parameter_arity(&type_alias.type_parameters)),
                 );
-                if declared && matches!(type_alias.type_node.kind, TypeNodeKind::TypeQuery(_)) {
-                    self.import_type_query_aliases
-                        .insert(type_alias.name.name.clone(), type_alias.clone());
-                }
-                if declared {
-                    if let TypeNodeKind::TypeQuery(query) = &type_alias.type_node.kind {
-                        if let TypeQueryOperand::Import(source) = &query.operand {
-                            if let Some(module) = self.linked_module_for_specifier(&source.value) {
-                                self.import_type_query_modules
-                                    .insert(type_alias.name.name.clone(), module);
-                            }
-                        }
-                    }
-                }
                 self.set_type_binding_canonical(&type_alias.name.name, Some(canonical.clone()));
-                self.record_qualified_type(
-                    &type_alias.name,
-                    TypeBindingKind::TypeAlias,
-                    Some(type_parameter_arity(&type_alias.type_parameters)),
-                );
-                if !self.namespace_path.is_empty() {
-                    self.qualified_type_aliases
-                        .insert(canonical, type_alias.clone());
-                }
                 if declared {
                     self.record_type_alias(type_alias);
                     self.record_generic_type_parameters(
@@ -2149,7 +2482,9 @@ impl Resolver {
                     }
                 }
                 if !is_type_import {
-                    let value_kind = if self.annotation_semantics.is_annotation_name(&local.name) {
+                    let value_kind = if export.kind.is_builtin_macro() {
+                        BindingKind::Macro
+                    } else if self.annotation_semantics.is_annotation_name(&local.name) {
                         BindingKind::Annotation
                     } else {
                         BindingKind::Import
@@ -2341,7 +2676,7 @@ impl Resolver {
                 self.declare_type_name(local, TypeBindingKind::Annotation, None);
             }
             Some(LinkedValue::Macro(_)) => {
-                self.declare(local, BindingKind::Function, true);
+                self.declare(local, BindingKind::Macro, true);
             }
             Some(LinkedValue::Variable {
                 kind,
@@ -2413,6 +2748,21 @@ impl Resolver {
         if !self.registered_linked_modules.insert(module.path.clone()) {
             return;
         }
+        for origin in &module.quote_modules {
+            match origin {
+                QuoteModule::Local => self.register_quote_module_types(module),
+                QuoteModule::Linked(path) => {
+                    if let Some(definition) = self
+                        .linked_imports
+                        .as_ref()
+                        .and_then(|imports| imports.project.quote_module(path))
+                    {
+                        self.register_quote_module_types(&definition);
+                    }
+                }
+                QuoteModule::Prelude | QuoteModule::Unlinked(_) | QuoteModule::CompileTimeOnly => {}
+            }
+        }
         let prefix = self
             .import_type_query_names
             .get(&*module.path.to_string_lossy())
@@ -2422,6 +2772,9 @@ impl Resolver {
                 members: module.exports.clone(),
             };
             self.register_linked_module_type_query_members(&prefix, &namespace, module);
+        }
+        for ty in module.namespace_local_types() {
+            self.register_linked_type(ty, module);
         }
         for export in module.exports.values() {
             self.register_linked_export_types(export, module);
@@ -2460,6 +2813,20 @@ impl Resolver {
         }
     }
 
+    fn register_linked_namespace_member_module(
+        &mut self,
+        origin: Option<&str>,
+        module: &LinkedModule,
+    ) -> Option<Rc<LinkedModule>> {
+        let (path, member) = origin?.rsplit_once("::")?;
+        if !member.contains('.') || Path::new(path) == module.path {
+            return None;
+        }
+        let definition = self.linked_imports.as_ref()?.project.module(path)?;
+        self.register_linked_module_types(&definition);
+        Some(definition)
+    }
+
     fn register_linked_module_type_query_members(
         &mut self,
         prefix: &str,
@@ -2493,6 +2860,8 @@ impl Resolver {
     }
 
     fn register_linked_type(&mut self, ty: &LinkedType, module: &LinkedModule) {
+        let definition = self.register_linked_namespace_member_module(ty.canonical(), module);
+        let module = definition.as_deref().unwrap_or(module);
         match ty {
             LinkedType::Class {
                 declaration,
@@ -2598,6 +2967,9 @@ impl Resolver {
     ) {
         for (name, export) in &namespace.members {
             let path = join_namespace_path(prefix, name);
+            let definition =
+                self.register_linked_namespace_member_module(export.origin.as_deref(), module);
+            let module = definition.as_deref().unwrap_or(module);
             if let Some(ty) = &export.ty {
                 self.record_runtime_type_import(ty, !values || export.value.is_none());
                 match ty {
@@ -2674,7 +3046,7 @@ impl Resolver {
                                 &function.parameters,
                                 function.return_type.as_ref(),
                                 false,
-                                function.is_async,
+                                function.is_async && !function.is_generator,
                                 false,
                             )];
                             if !function.type_parameters.is_empty() {
@@ -2691,7 +3063,6 @@ impl Resolver {
                             QualifiedValue {
                                 kind: BindingKind::Function,
                                 namespace: false,
-                                exported: true,
                                 constructible: false,
                                 span: function.name.span,
                                 declaration: Some(NamespaceValueDeclaration::Function(contracts)),
@@ -2701,7 +3072,6 @@ impl Resolver {
                         LinkedValue::Class { canonical, .. } => QualifiedValue {
                             kind: BindingKind::Class,
                             namespace: false,
-                            exported: true,
                             constructible: std_prelude_class_name(canonical).is_none(),
                             span: export_span(export),
                             declaration: Some(NamespaceValueDeclaration::Class {
@@ -2712,7 +3082,6 @@ impl Resolver {
                         LinkedValue::Enum { canonical, .. } => QualifiedValue {
                             kind: BindingKind::Enum,
                             namespace: false,
-                            exported: true,
                             constructible: false,
                             span: export_span(export),
                             declaration: Some(NamespaceValueDeclaration::Enum {
@@ -2723,16 +3092,14 @@ impl Resolver {
                         LinkedValue::Annotation(_) => QualifiedValue {
                             kind: BindingKind::Annotation,
                             namespace: false,
-                            exported: true,
                             constructible: false,
                             span: export_span(export),
                             declaration: None,
                             type_id: None,
                         },
                         LinkedValue::Macro(_) => QualifiedValue {
-                            kind: BindingKind::Function,
+                            kind: BindingKind::Macro,
                             namespace: false,
-                            exported: true,
                             constructible: false,
                             span: export_span(export),
                             declaration: None,
@@ -2748,7 +3115,6 @@ impl Resolver {
                                 VariableKind::Const => BindingKind::Const,
                             },
                             namespace: false,
-                            exported: true,
                             constructible: false,
                             span: export_span(export),
                             declaration: Some(NamespaceValueDeclaration::Variable {
@@ -2762,7 +3128,6 @@ impl Resolver {
                         LinkedValue::Namespace => QualifiedValue {
                             kind: BindingKind::Namespace,
                             namespace: true,
-                            exported: true,
                             constructible: false,
                             span: export_span(export),
                             declaration: None,
@@ -2771,7 +3136,6 @@ impl Resolver {
                         LinkedValue::Expression(expression) => QualifiedValue {
                             kind: BindingKind::Const,
                             namespace: false,
-                            exported: true,
                             constructible: false,
                             span: export_span(export),
                             declaration: Some(NamespaceValueDeclaration::Expression(
@@ -2872,6 +3236,8 @@ impl Resolver {
                 return Some(type_id);
             }
         }
+        let definition = self.register_linked_namespace_member_module(origin, module);
+        let module = definition.as_deref().unwrap_or(module);
         match value {
             LinkedValue::Variable {
                 type_node,
@@ -2895,12 +3261,13 @@ impl Resolver {
             LinkedValue::Annotation(_) | LinkedValue::Macro(_) => None,
             LinkedValue::Function(function) => {
                 let function = self.rewrite_linked_function(function, module);
-                self.callable_static_type(
+                Some(self.callable_static_type(
                     &function.type_parameters,
                     &function.parameters,
                     function.return_type.as_ref(),
-                    function.is_async,
-                )
+                    None,
+                    function.is_async && !function.is_generator,
+                ))
             }
             LinkedValue::Expression(expression) => {
                 let expression = self.rewrite_linked_expression(expression)?;
@@ -3001,10 +3368,7 @@ impl Resolver {
         let name = |name: String, arguments: Vec<TypeNode>| TypeNode {
             span: Span::empty(0),
             kind: TypeNodeKind::Named {
-                name: Identifier {
-                    span: Span::empty(0),
-                    name,
-                },
+                name: Identifier::new(Span::empty(0), name),
                 arguments,
             },
         };
@@ -3119,10 +3483,7 @@ impl Resolver {
         Some(nodes.into_iter().fold(first, |left, right| TypeNode {
             span: Span::empty(0),
             kind: TypeNodeKind::Named {
-                name: Identifier {
-                    span: Span::empty(0),
-                    name: "Union".to_owned(),
-                },
+                name: Identifier::new(Span::empty(0), "Union"),
                 arguments: vec![left, right],
             },
         }))
@@ -3177,10 +3538,7 @@ impl Resolver {
                 self.static_type_for_annotation(&TypeNode {
                     span: Span::new(0, 0),
                     kind: TypeNodeKind::Named {
-                        name: Identifier {
-                            span: Span::new(0, 0),
-                            name: canonical.clone(),
-                        },
+                        name: Identifier::new(Span::empty(0), canonical.clone()),
                         arguments: Vec::new(),
                     },
                 })
@@ -3228,6 +3586,40 @@ impl Resolver {
         self.rewrite_linked_type_node_with_parameters(type_node, module, &HashSet::new())
     }
 
+    fn quote_type_canonical(
+        &self,
+        identifier: &Identifier,
+        suffix: &[String],
+        module: &LinkedModule,
+    ) -> Option<String> {
+        let origin = identifier.quote_origin.as_ref()?;
+        let name = &identifier.name;
+        let source = match &origin.module {
+            QuoteModule::Local => Some(module.path.as_path()),
+            QuoteModule::Linked(path) => Some(path.as_path()),
+            QuoteModule::Prelude => None,
+            QuoteModule::Unlinked(_) | QuoteModule::CompileTimeOnly => return None,
+        };
+        if let Some(source) = source {
+            if let Some(binding) = self
+                .linked_imports
+                .as_ref()
+                .and_then(|imports| imports.project.quote_scope_binding(source, name))
+            {
+                return binding.type_canonical(suffix);
+            }
+        }
+        if suffix.is_empty() {
+            if stdlib::PRELUDE_VALUES.contains(&name.as_str()) {
+                return Some(core_std_origin(name));
+            }
+            if stdlib::LANGUAGE_TYPES.contains(&name.as_str()) {
+                return Some(name.clone());
+            }
+        }
+        None
+    }
+
     fn rewrite_linked_type_node_with_parameters(
         &self,
         type_node: &TypeNode,
@@ -3247,8 +3639,23 @@ impl Resolver {
                     })
                     .collect::<Vec<_>>();
                 let mut name = name.clone();
-                if !type_parameters.contains(&name.name) {
-                    match module.type_reference(std::slice::from_ref(&name.name)) {
+                if name.quote_origin.is_some() {
+                    name.name = self
+                        .quote_type_canonical(&name, &[], module)
+                        .unwrap_or_else(|| format!("\0{}\0", name.name));
+                    name.quote_origin = None;
+                } else if !type_parameters.contains(&name.name) {
+                    let segments = std::slice::from_ref(&name.name);
+                    let local = module
+                        .namespace_type_reference(type_node.span, segments)
+                        .cloned()
+                        .or_else(|| {
+                            self.registered_quote_modules
+                                .contains(&module.path)
+                                .then(|| module.local_type_reference(segments))
+                                .flatten()
+                        });
+                    match local.or_else(|| module.type_reference(segments)) {
                         Some(ty) => {
                             if let Some(canonical) = ty.canonical() {
                                 name.name = canonical.to_owned();
@@ -3273,6 +3680,28 @@ impl Resolver {
                         )
                     })
                     .collect::<Vec<_>>();
+                if let Some(root) = name
+                    .segments
+                    .first()
+                    .filter(|root| root.quote_origin.is_some())
+                {
+                    let suffix = name
+                        .segments
+                        .iter()
+                        .skip(1)
+                        .map(|segment| segment.name.clone())
+                        .collect::<Vec<_>>();
+                    let canonical = self
+                        .quote_type_canonical(root, &suffix, module)
+                        .unwrap_or_else(|| format!("\0{}\0", entity_name_key(name)));
+                    return TypeNode {
+                        span: type_node.span,
+                        kind: TypeNodeKind::Named {
+                            name: Identifier::new(name.span, canonical),
+                            arguments,
+                        },
+                    };
+                }
                 let segments = name
                     .segments
                     .iter()
@@ -3282,15 +3711,16 @@ impl Resolver {
                     .first()
                     .is_some_and(|segment| type_parameters.contains(segment))
                 {
-                    if let Some(ty) = module.type_reference(&segments) {
+                    let ty = module
+                        .namespace_type_reference(type_node.span, &segments)
+                        .cloned()
+                        .or_else(|| module.type_reference(&segments));
+                    if let Some(ty) = ty {
                         if let Some(canonical) = ty.canonical() {
                             return TypeNode {
                                 span: type_node.span,
                                 kind: TypeNodeKind::Named {
-                                    name: Identifier {
-                                        span: name.span,
-                                        name: canonical.to_owned(),
-                                    },
+                                    name: Identifier::new(name.span, canonical),
                                     arguments,
                                 },
                             };
@@ -4194,17 +4624,41 @@ impl Resolver {
     }
 
     fn lookup_type_alias(&self, name: &str) -> Option<TypeAliasDeclaration> {
+        let (name, scopes) = self.quote_lookup_scope(name);
+        if scopes.len() != self.scopes.len() {
+            return scopes
+                .iter()
+                .rev()
+                .find_map(|scope| scope.type_aliases.get(name).cloned());
+        }
         self.local_type_aliases
             .iter()
             .rev()
             .find_map(|aliases| aliases.get(name).cloned())
             .or_else(|| {
-                self.scopes
-                    .iter()
-                    .rev()
-                    .find_map(|scope| scope.type_aliases.get(name).cloned())
+                let (scope, binding) = scopes.iter().rev().find_map(|scope| {
+                    self.scope_type_binding(scope, name)
+                        .map(|binding| (scope, binding))
+                })?;
+                binding
+                    .canonical
+                    .as_deref()
+                    .filter(|canonical| self.namespace_type_alias_blocks.contains_key(*canonical))
+                    .and_then(|canonical| self.qualified_type_aliases.get(canonical).cloned())
+                    .or_else(|| scope.type_aliases.get(name).cloned())
             })
             .or_else(|| self.qualified_type_aliases.get(name).cloned())
+    }
+
+    fn import_type_query_source(&self, name: &str) -> Option<String> {
+        let alias = self.lookup_type_alias(name)?;
+        let TypeNodeKind::TypeQuery(query) = alias.type_node.kind else {
+            return None;
+        };
+        let TypeQueryOperand::Import(source) = query.operand else {
+            return None;
+        };
+        Some(source.value)
     }
 
     fn record_generic_type_parameters(&mut self, name: &str, parameters: &[TypeParameter]) {
@@ -4219,7 +4673,8 @@ impl Resolver {
     }
 
     fn lookup_generic_type_parameters(&self, name: &str) -> Option<Vec<TypeParameter>> {
-        self.scopes
+        let (name, scopes) = self.quote_lookup_scope(name);
+        scopes
             .iter()
             .rev()
             .find_map(|scope| scope.generic_type_parameters.get(name).cloned())
@@ -4257,49 +4712,6 @@ impl Resolver {
         stdlib::type_contract_for_export(&namespace.specifier, export.name)
     }
 
-    fn record_qualified_type(
-        &mut self,
-        name: &Identifier,
-        kind: TypeBindingKind,
-        arity: Option<TypeArity>,
-    ) {
-        if self.namespace_path.is_empty() {
-            return;
-        }
-        let qualified = format!("{}.{}", self.namespace_path.join("."), name.name);
-        let canonical = qualified.clone();
-        self.qualified_types.insert(
-            qualified,
-            TypeBinding {
-                span: name.span,
-                kind,
-                arity,
-                canonical: Some(canonical),
-            },
-        );
-    }
-
-    fn record_namespace_path(&mut self, segments: &[Identifier]) {
-        let mut path = self.namespace_path.clone();
-        path.extend(segments.iter().map(|segment| segment.name.clone()));
-        if path.is_empty() {
-            return;
-        }
-        let name = path.join(".");
-        let span = segments
-            .first()
-            .map_or_else(|| Span::new(0, 0), |segment| segment.span);
-        self.qualified_types.insert(
-            name.clone(),
-            TypeBinding {
-                span,
-                kind: TypeBindingKind::Namespace,
-                arity: None,
-                canonical: Some(name),
-            },
-        );
-    }
-
     fn insert_qualified_type_binding(
         &mut self,
         canonical: &str,
@@ -4324,8 +4736,8 @@ impl Resolver {
                 .get_mut(canonical)
                 .expect("qualified type binding exists");
             if kind == TypeBindingKind::Class || existing.kind != TypeBindingKind::Class {
-                if kind == TypeBindingKind::Class {
-                    binding.kind = TypeBindingKind::Class;
+                if kind == TypeBindingKind::Class || existing.kind == TypeBindingKind::Namespace {
+                    binding.kind = kind;
                     binding.span = span;
                 }
                 if binding.arity.is_some() && arity.is_some() && binding.arity != arity {
@@ -4356,11 +4768,54 @@ impl Resolver {
     }
 
     fn declaration_canonical_name(&self, name: &str) -> String {
-        if self.namespace_path.is_empty() {
-            name.to_owned()
-        } else {
-            join_namespace_path(&self.namespace_path.join("."), name)
+        self.current_namespace_block().map_or_else(
+            || name.to_owned(),
+            |block| self.namespace_type_member_path(&block.path, name),
+        )
+    }
+
+    fn current_namespace_block(&self) -> Option<&NamespaceBlock> {
+        self.scopes.last()?.namespace_block.as_ref()
+    }
+
+    fn with_namespace_block<Output>(
+        &mut self,
+        block: &NamespaceBlock,
+        resolve: impl FnOnce(&mut Self) -> Output,
+    ) -> Output {
+        let mut missing = Vec::new();
+        let mut current = Some(block);
+        let scope_count = loop {
+            let Some(block) = current else {
+                break self
+                    .scopes
+                    .iter()
+                    .position(|scope| scope.id == block.enclosing_scope_id)
+                    .map_or(self.scopes.len().min(2), |index| index + 1);
+            };
+            if let Some(index) = self.scopes.iter().position(|scope| {
+                scope
+                    .namespace_block
+                    .as_ref()
+                    .is_some_and(|active| active.private_path == block.private_path)
+            }) {
+                break index + 1;
+            }
+            missing.push(block);
+            current = block.parent.as_deref();
+        };
+        let caller_scopes = self.scopes.split_off(scope_count);
+        for block in missing.into_iter().rev() {
+            self.push_scope();
+            self.scopes
+                .last_mut()
+                .expect("scope exists")
+                .namespace_block = Some(block.clone());
         }
+        let result = resolve(self);
+        self.scopes.truncate(scope_count);
+        self.scopes.extend(caller_scopes);
+        result
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4438,7 +4893,7 @@ impl Resolver {
                             &method.parameters,
                             method.return_type.as_ref(),
                             false,
-                            method.is_async,
+                            method.is_async && !method.is_generator,
                             false,
                         );
                         if !method.type_parameters.is_empty() {
@@ -4794,7 +5249,7 @@ impl Resolver {
                             &method.parameters,
                             method.return_type.as_ref(),
                             method.optional,
-                            method.is_async,
+                            method.is_async && !method.is_generator,
                             false,
                         );
                         methods
@@ -6174,7 +6629,19 @@ impl Resolver {
         };
         match static_type {
             StaticType::Unknown | StaticType::Never => DisposeSupport::Unknown,
-            StaticType::TypeParameter { .. } => DisposeSupport::Invalid,
+            StaticType::TypeParameter { .. } => {
+                let Some(constraint) = self.type_parameter_constraints.get(&type_id).copied()
+                else {
+                    return DisposeSupport::Invalid;
+                };
+                let key = format!("dispose-parameter:{type_id}");
+                if !visited.insert(key.clone()) {
+                    return DisposeSupport::Invalid;
+                }
+                let support = self.dispose_support_for_static_type(constraint, visited);
+                visited.remove(&key);
+                support
+            }
             StaticType::Null | StaticType::Undefined => DisposeSupport::Sync,
             StaticType::Class(name) => self.class_dispose_support(&name, &[], visited),
             StaticType::GenericClass { name, arguments } => {
@@ -6483,6 +6950,13 @@ impl Resolver {
                 support
             }
             Some(StaticType::Unknown | StaticType::Never) => DisposeSupport::Unknown,
+            Some(StaticType::TypeParameter { .. }) => self
+                .type_parameter_constraints
+                .get(&type_id)
+                .copied()
+                .map_or(DisposeSupport::Invalid, |constraint| {
+                    self.dispose_support_for_result_type(constraint, visited)
+                }),
             Some(_) => DisposeSupport::Invalid,
             None => DisposeSupport::Unknown,
         }
@@ -6515,7 +6989,16 @@ impl Resolver {
             StaticType::Null | StaticType::Undefined | StaticType::Unknown | StaticType::Never => {
                 Vec::new()
             }
-            StaticType::TypeParameter { .. } => Vec::new(),
+            StaticType::TypeParameter { .. } => {
+                let Some(constraint) = self.type_parameter_constraints.get(&type_id).copied()
+                else {
+                    return Vec::new();
+                };
+                if !visited.insert(format!("dispose-errors:parameter:{type_id}")) {
+                    return Vec::new();
+                }
+                self.dispose_errors_for_static_type(constraint, visited)
+            }
             StaticType::Class(name) => self.class_dispose_errors(&name, &[], visited),
             StaticType::GenericClass { name, arguments } => {
                 self.class_dispose_errors(&name, &arguments, visited)
@@ -6625,7 +7108,7 @@ impl Resolver {
                 let Some(result_type) = arguments.first().copied() else {
                     return Vec::new();
                 };
-                return self.dispose_errors_for_result_type(result_type);
+                return self.dispose_errors_for_result_type(result_type, &mut HashSet::new());
             }
             Some("Generator") => return Vec::new(),
             Some(_) => return Vec::new(),
@@ -6672,10 +7155,17 @@ impl Resolver {
         else {
             return Vec::new();
         };
-        self.dispose_errors_for_result_type(type_id)
+        self.dispose_errors_for_result_type(type_id, &mut HashSet::new())
     }
 
-    fn dispose_errors_for_result_type(&mut self, type_id: usize) -> Vec<usize> {
+    fn dispose_errors_for_result_type(
+        &mut self,
+        type_id: usize,
+        visited: &mut HashSet<usize>,
+    ) -> Vec<usize> {
+        if !visited.insert(type_id) {
+            return Vec::new();
+        }
         match self.types.get(type_id).cloned() {
             Some(StaticType::Promise { error, .. }) => {
                 if matches!(self.types.get(error), Some(StaticType::Never)) {
@@ -6687,10 +7177,17 @@ impl Resolver {
             Some(StaticType::Union(members)) => {
                 let mut errors = Vec::new();
                 for member in members {
-                    errors.extend(self.dispose_errors_for_result_type(member));
+                    errors.extend(self.dispose_errors_for_result_type(member, visited));
                 }
                 errors
             }
+            Some(StaticType::TypeParameter { .. }) => self
+                .type_parameter_constraints
+                .get(&type_id)
+                .copied()
+                .map_or_else(Vec::new, |constraint| {
+                    self.dispose_errors_for_result_type(constraint, visited)
+                }),
             _ => Vec::new(),
         }
     }
@@ -7099,10 +7596,7 @@ impl Resolver {
         let named = |name: &str, arguments: Vec<TypeNode>| TypeNode {
             span,
             kind: TypeNodeKind::Named {
-                name: Identifier {
-                    span,
-                    name: name.to_owned(),
-                },
+                name: Identifier::new(span, name),
                 arguments,
             },
         };
@@ -7428,8 +7922,9 @@ impl Resolver {
             ExpressionKind::Identifier(identifier) => {
                 let binding = self.lookup(&identifier.name)?;
                 if binding.kind == BindingKind::Class {
+                    let class_name = self.value_class_name(&identifier.name)?;
                     Some(KnownReceiver::named(KnownReceiverMember {
-                        class_name: identifier.name.clone(),
+                        class_name,
                         class_arguments: Vec::new(),
                         is_static: true,
                         instance_class: None,
@@ -7453,7 +7948,7 @@ impl Resolver {
                 let local_class = direct_identifier(callee)
                     .map(|identifier| identifier.name.clone())
                     .filter(|name| self.classes.contains_key(name));
-                self.static_type_for_expression(expression)
+                self.static_type_during_chain(expression)
                     .and_then(|type_id| self.receiver_from_static_type(type_id))
                     .or_else(|| {
                         let class_name = local_class?;
@@ -7477,7 +7972,7 @@ impl Resolver {
             | ExpressionKind::BooleanLiteral(_)
             | ExpressionKind::StringLiteral(_)
             | ExpressionKind::Template(_) => self
-                .static_type_for_expression(expression)
+                .static_type_during_chain(expression)
                 .and_then(|type_id| self.receiver_from_static_type(type_id)),
             _ => None,
         }
@@ -7556,6 +8051,17 @@ impl Resolver {
                     .flat_map(|receiver| receiver.members)
                     .collect(),
             ),
+            StaticType::Union(members) => {
+                let mut present = members
+                    .iter()
+                    .copied()
+                    .filter(|member| !self.static_type_is_nullish(*member));
+                let type_id = present.next()?;
+                if present.next().is_some() {
+                    return None;
+                }
+                self.receiver_from_static_type(type_id)
+            }
             _ => None,
         }
     }
@@ -7661,6 +8167,12 @@ impl Resolver {
         is_static: bool,
         visited: &mut HashSet<String>,
     ) -> Vec<ReceiverMemberView> {
+        if !is_static && self.std_interface_identity(name) == Some("Generator") {
+            return self
+                .generator_member_view(arguments, member)
+                .into_iter()
+                .collect();
+        }
         let Some(contract) = self.interfaces.get(name).cloned() else {
             return Vec::new();
         };
@@ -8062,17 +8574,35 @@ impl Resolver {
         }
     }
 
-    fn tuple_element_type_ids_for_expression(
-        &mut self,
-        expression: &Expression,
-    ) -> Option<Vec<usize>> {
-        let type_id = self.static_type_for_expression(expression)?;
-        match self.types.get(type_id).cloned() {
-            Some(StaticType::Tuple(elements) | StaticType::ReadonlyTuple(elements)) => {
-                Some(elements)
-            }
-            _ => None,
+    fn is_tuple_receiver(&mut self, expression: &Expression) -> bool {
+        self.present_chain_operand_type(expression)
+            .is_some_and(|type_id| {
+                matches!(
+                    self.types.get(type_id),
+                    Some(StaticType::Tuple(_) | StaticType::ReadonlyTuple(_))
+                )
+            })
+    }
+
+    fn check_access_receiver(&mut self, receiver: &Expression, optional: bool) -> bool {
+        if optional {
+            return true;
         }
+        let Some(type_id) = self.static_type_during_chain(receiver) else {
+            return true;
+        };
+        if !self.static_type_may_be_nullish(type_id) {
+            return true;
+        }
+        self.diagnostics.push(Diagnostic::error_with_code(
+            receiver.span,
+            "nullish-access",
+            format!(
+                "receiver of type `{}` may be null or undefined; narrow it or use `?.`",
+                self.display_static_type(type_id)
+            ),
+        ));
+        false
     }
 
     fn check_member_access(
@@ -8086,7 +8616,7 @@ impl Resolver {
             self.check_member_access(inner, member, span, allow_index_signature);
             return;
         }
-        if self.tuple_element_type_ids_for_expression(object).is_some() {
+        if self.is_tuple_receiver(object) {
             if member == "length" {
                 return;
             }
@@ -8106,17 +8636,20 @@ impl Resolver {
             .and_then(|object_type| self.module_namespace_types.get(&object_type).cloned())
         {
             let path = [member.to_owned()];
-            let resolved = Self::linked_export_at_path(&module, &path)
-                .is_some_and(|export| export.value.is_some() || export.namespace.is_some());
-            if !resolved {
-                self.diagnostics.push(Diagnostic::error_with_code(
+            match Self::linked_export_at_path(&module, &path) {
+                Some(LinkedExport {
+                    value: Some(LinkedValue::Macro(_)),
+                    ..
+                }) => self.report_macro_as_value(span, member),
+                Some(export) if export.value.is_some() || export.namespace.is_some() => {}
+                _ => self.diagnostics.push(Diagnostic::error_with_code(
                     span,
                     "namespace-member-missing",
                     format!(
                         "module `{}` has no exported member `{member}`",
                         module.path.display()
                     ),
-                ));
+                )),
             }
             return;
         }
@@ -8524,6 +9057,13 @@ impl Resolver {
 
     fn match_domain(&mut self, subject: &Expression) -> Option<MatchDomain> {
         let type_id = self.static_type_for_expression(subject)?;
+        self.runtime_match_domain_for_static_type(type_id)
+    }
+
+    fn runtime_match_domain_for_static_type(&self, type_id: usize) -> Option<MatchDomain> {
+        if let Some(key) = self.types.get(type_id).and_then(open_scalar_match_key) {
+            return Some(MatchDomain::Values(HashSet::from([key.to_owned()])));
+        }
         self.match_domain_for_static_type(type_id, false)
     }
 
@@ -8579,9 +9119,11 @@ impl Resolver {
             StaticType::Union(members) => {
                 let mut domain = MatchDomain::Empty;
                 for member in members {
-                    let member_domain =
-                        self.match_domain_for_static_type(*member, open_unsupported);
-                    let member_domain = member_domain?;
+                    let member_domain = if open_unsupported {
+                        self.match_domain_for_static_type(*member, true)?
+                    } else {
+                        self.runtime_match_domain_for_static_type(*member)?
+                    };
                     domain = match merge_match_domains(domain, member_domain) {
                         Some(next) => next,
                         None => {
@@ -8725,19 +9267,21 @@ impl Resolver {
     }
 
     fn runtime_match_value_satisfies_type(&self, value: &str, type_id: usize) -> bool {
-        match self.types.get(type_id) {
-            Some(StaticType::Unknown) => true,
-            Some(StaticType::Literal(literal)) => static_literal_match_value(literal) == value,
-            Some(StaticType::Boolean) => match_value_key_covers("bool:*", value),
-            Some(StaticType::Number) => match_value_key_covers("number:*", value),
-            Some(StaticType::String) => match_value_key_covers("string:*", value),
-            Some(StaticType::Union(members)) => members
+        let Some(static_type) = self.types.get(type_id) else {
+            return false;
+        };
+        match static_type {
+            StaticType::Unknown => true,
+            StaticType::Literal(literal) => static_literal_match_value(literal) == value,
+            StaticType::Boolean => match_value_key_covers("bool:*", value),
+            StaticType::Union(members) => members
                 .iter()
                 .any(|member| self.runtime_match_value_satisfies_type(value, *member)),
-            Some(StaticType::Intersection(members)) => members
+            StaticType::Intersection(members) => members
                 .iter()
                 .all(|member| self.runtime_match_value_satisfies_type(value, *member)),
-            _ => false,
+            _ => open_scalar_match_key(static_type)
+                .is_some_and(|key| match_value_key_covers(key, value)),
         }
     }
 
@@ -9918,11 +10462,13 @@ impl Resolver {
     }
 
     fn current_qualified_name(&self, name: &str) -> String {
-        if self.namespace_path.is_empty() {
-            name.to_owned()
-        } else {
-            join_namespace_path(&self.namespace_path.join("."), name)
-        }
+        let Some(block) = self.current_namespace_block() else {
+            return name.to_owned();
+        };
+        self.namespace_member_entry(&block.path, name).map_or_else(
+            || join_namespace_path(&block.path, name),
+            |(container, name, _)| join_namespace_path(container, name),
+        )
     }
 
     fn linked_origin_for_name(&self, qualified: &str) -> Option<String> {
@@ -9988,7 +10534,7 @@ impl Resolver {
                 &function.parameters,
                 function.return_type.as_ref(),
                 false,
-                function.is_async,
+                function.is_async && !function.is_generator,
                 false,
             );
             contract.inferred_return_type = inferred_return;
@@ -10002,16 +10548,24 @@ impl Resolver {
         self.capture_linked_value_type(&qualified, value_type);
     }
 
-    fn capture_variable_semantics(&self, variable: &VariableStatement) {
+    fn capture_variable_semantics(&mut self, variable: &VariableStatement) {
         for declaration in &variable.declarations {
-            let Some(identifier) = declaration.pattern.as_identifier() else {
-                continue;
-            };
-            let type_id = self
-                .lookup(&identifier.name)
-                .and_then(|binding| binding.type_id);
-            let qualified = self.current_qualified_name(&identifier.name);
-            self.capture_linked_value_type(&qualified, type_id);
+            for identifier in binding_pattern_identifiers(&declaration.pattern) {
+                let type_id = self
+                    .lookup(&identifier.name)
+                    .and_then(|binding| binding.type_id);
+                let qualified = self.current_qualified_name(&identifier.name);
+                if let Some((namespace, name)) = qualified.rsplit_once('.') {
+                    if let Some(member) = self
+                        .namespace_members
+                        .get_mut(namespace)
+                        .and_then(|members| members.get_mut(name))
+                    {
+                        member.type_id = type_id;
+                    }
+                }
+                self.capture_linked_value_type(&qualified, type_id);
+            }
         }
     }
 
@@ -10747,21 +11301,36 @@ impl Resolver {
             })
     }
 
+    fn static_type_is_nullish(&self, type_id: usize) -> bool {
+        matches!(
+            self.types.get(type_id),
+            Some(StaticType::Null | StaticType::Undefined)
+        )
+    }
+
+    fn static_type_may_be_nullish(&self, type_id: usize) -> bool {
+        match self.types.get(type_id) {
+            Some(StaticType::Union(members)) => members
+                .iter()
+                .any(|member| self.static_type_is_nullish(*member)),
+            _ => self.static_type_is_nullish(type_id),
+        }
+    }
+
     fn non_nullish_type(&mut self, type_id: usize) -> Option<usize> {
-        let static_type = self.types.get(type_id).cloned()?;
-        match static_type {
+        match self.types.get(type_id)? {
             StaticType::Null | StaticType::Undefined => Some(self.intern_type(StaticType::Never)),
             StaticType::Union(members) => {
                 let remaining = members
-                    .into_iter()
-                    .filter(|member| {
-                        !matches!(
-                            self.types.get(*member),
-                            Some(StaticType::Null | StaticType::Undefined)
-                        )
-                    })
+                    .iter()
+                    .copied()
+                    .filter(|member| !self.static_type_is_nullish(*member))
                     .collect::<Vec<_>>();
-                Some(self.intern_union(remaining))
+                if remaining.len() == members.len() {
+                    Some(type_id)
+                } else {
+                    Some(self.intern_union(remaining))
+                }
             }
             _ => Some(type_id),
         }
@@ -11026,6 +11595,25 @@ impl Resolver {
         self.constructor_owner_for_static_type(binding.type_id?)
     }
 
+    fn has_construct_signature(&self, type_id: usize) -> bool {
+        match self.types.get(type_id) {
+            Some(StaticType::Function { signatures }) => {
+                signatures.iter().any(|signature| signature.is_construct)
+            }
+            Some(StaticType::Interface(name) | StaticType::GenericInterface { name, .. }) => self
+                .interfaces
+                .get(name)
+                .is_some_and(|contract| !contract.construct_signatures.is_empty()),
+            Some(StaticType::Union(members)) => members
+                .iter()
+                .all(|member| self.has_construct_signature(*member)),
+            Some(StaticType::Intersection(members)) => members
+                .iter()
+                .any(|member| self.has_construct_signature(*member)),
+            _ => false,
+        }
+    }
+
     fn function_value_static_type(&mut self, name: &str) -> Option<usize> {
         let contracts = self.lookup_function_contracts(name)?;
         if contracts.is_empty() {
@@ -11043,46 +11631,67 @@ impl Resolver {
     }
 
     fn is_local_namespace_path(&self, path: &str) -> bool {
-        let mut segments = path.split('.');
-        let Some(root) = segments.next() else {
-            return false;
-        };
-        if root.is_empty()
-            || self.readonly_namespace_roots.contains(root)
-            || self.std_namespaces.contains_key(root)
-        {
-            return false;
-        }
-        let root_is_namespace = self
-            .lookup(root)
-            .is_some_and(|binding| binding.kind == BindingKind::Namespace)
-            || self
-                .qualified_types
-                .get(root)
-                .is_some_and(|binding| binding.kind == TypeBindingKind::Namespace)
-            || self.namespace_members.contains_key(root);
-        if !root_is_namespace {
-            return false;
-        }
+        self.namespace_private_paths.contains_key(path)
+    }
 
-        let mut current = root.to_owned();
-        for segment in segments {
-            let next = join_namespace_path(&current, segment);
-            let is_namespace = self
-                .namespace_members
-                .get(&current)
-                .and_then(|members| members.get(segment))
-                .is_some_and(|member| member.namespace)
-                || self
-                    .qualified_types
-                    .get(&next)
-                    .is_some_and(|binding| binding.kind == TypeBindingKind::Namespace);
-            if !is_namespace {
-                return false;
-            }
-            current = next;
+    fn active_namespace_block(&self, path: &str) -> Option<&NamespaceBlock> {
+        self.scopes
+            .iter()
+            .rev()
+            .filter_map(|scope| scope.namespace_block.as_ref())
+            .find(|block| block.path == path)
+    }
+
+    fn namespace_member_entry<'path>(
+        &'path self,
+        namespace: &'path str,
+        name: &'path str,
+    ) -> Option<(&'path str, &'path str, &'path QualifiedValue)> {
+        self.active_namespace_block(namespace)
+            .and_then(|block| self.namespace_member_at(&block.private_path, name))
+            .or_else(|| self.namespace_member_at(namespace, name))
+    }
+
+    fn namespace_member_at<'path>(
+        &'path self,
+        namespace: &'path str,
+        name: &'path str,
+    ) -> Option<(&'path str, &'path str, &'path QualifiedValue)> {
+        let member = self.namespace_members.get(namespace)?.get(name)?;
+        if let Some(NamespaceValueDeclaration::Export { namespace, name }) = &member.declaration {
+            let member = self.namespace_members.get(namespace)?.get(name)?;
+            return Some((namespace, name, member));
         }
-        true
+        Some((namespace, name, member))
+    }
+
+    fn namespace_has_private_value(&self, namespace: &str, name: &str) -> bool {
+        self.namespace_private_paths
+            .get(namespace)
+            .is_some_and(|paths| {
+                paths.iter().any(|path| {
+                    self.namespace_members
+                        .get(path)
+                        .is_some_and(|members| members.contains_key(name))
+                })
+            })
+    }
+
+    fn namespace_type_member_path(&self, namespace: &str, name: &str) -> String {
+        if let Some(block) = self.active_namespace_block(namespace) {
+            let local = join_namespace_path(&block.private_path, name);
+            if self.qualified_types.contains_key(&local) {
+                return local;
+            }
+        }
+        join_namespace_path(namespace, name)
+    }
+
+    fn namespace_child_path(&self, namespace: &str, name: &str) -> Option<String> {
+        let (container, name, member) = self.namespace_member_entry(namespace, name)?;
+        member
+            .namespace
+            .then(|| join_namespace_path(container, name))
     }
 
     fn namespace_member_access(&self, expression: &Expression) -> Option<(String, String)> {
@@ -11106,32 +11715,88 @@ impl Resolver {
     }
 
     fn namespace_member_function_contracts(
-        &self,
+        &mut self,
         expression: &Expression,
     ) -> Option<(String, Vec<CallableContract>)> {
         let (namespace, member) = self.namespace_member_access(expression)?;
-        let value = self
-            .namespace_members
-            .get(&namespace)
-            .and_then(|members| members.get(&member))?;
+        let (_, _, value) = self.namespace_member_entry(&namespace, &member)?;
         let NamespaceValueDeclaration::Function(contracts) = value.declaration.as_ref()? else {
             return None;
         };
-        Some((join_namespace_path(&namespace, &member), contracts.clone()))
+        let contracts = contracts.clone();
+        Some((
+            display_namespace_path(&join_namespace_path(&namespace, &member)),
+            self.bind_namespace_callable_contracts(contracts),
+        ))
+    }
+
+    fn bind_namespace_callable_contracts(
+        &mut self,
+        mut contracts: Vec<CallableContract>,
+    ) -> Vec<CallableContract> {
+        for contract in &mut contracts {
+            let Some(block) = contract.namespace_block.take() else {
+                continue;
+            };
+            self.with_namespace_block(&block, |resolver| {
+                let parameters = contract
+                    .type_parameters
+                    .iter()
+                    .map(|parameter| parameter.name.name.clone())
+                    .collect::<HashSet<_>>();
+                let qualify = |root: &Identifier, suffix: &[Identifier]| {
+                    resolver.namespace_signature_type_name(root, suffix)
+                };
+                for parameter in &mut contract.type_parameters {
+                    bind_signature_type_parameter(parameter, &parameters, &qualify);
+                }
+                for parameter in &mut contract.parameters {
+                    if let Some(type_node) = &mut parameter.type_node {
+                        bind_signature_type(type_node, &parameters, &qualify);
+                    }
+                }
+                if let Some(type_node) = &mut contract.return_type {
+                    bind_signature_type(type_node, &parameters, &qualify);
+                }
+            });
+        }
+        contracts
+    }
+
+    fn namespace_signature_type_name(
+        &self,
+        root: &Identifier,
+        suffix: &[Identifier],
+    ) -> Option<String> {
+        if root.quote_origin.is_some() {
+            return None;
+        }
+        if suffix.is_empty() {
+            return self.lookup_type_binding(&root.name)?.canonical;
+        }
+        let name = EntityName {
+            span: root.span,
+            segments: std::iter::once(root).chain(suffix).cloned().collect(),
+        };
+        if let Some(canonical) = self.canonical_std_type_name(&name) {
+            return Some(canonical.to_owned());
+        }
+        let path = self.qualified_type_path(&name).ok()??;
+        self.qualified_types.get(&path)?.canonical.clone()
     }
 
     fn namespace_member_static_type(&mut self, namespace: &str, member: &str) -> Option<usize> {
-        let value = self
-            .namespace_members
-            .get(namespace)
-            .and_then(|members| members.get(member))
-            .cloned()?;
+        let (container, member, value) = self.namespace_member_entry(namespace, member)?;
         if let Some(type_id) = value.type_id {
             return Some(type_id);
         }
+        let container = container.to_owned();
+        let member = member.to_owned();
+        let value = value.clone();
         let mut type_id = match value.declaration.as_ref()? {
             NamespaceValueDeclaration::Function(contracts) => {
-                let signatures = contracts
+                let signatures = self
+                    .bind_namespace_callable_contracts(contracts.clone())
                     .iter()
                     .map(|contract| self.static_function_signature_for_contract(contract))
                     .collect();
@@ -11157,14 +11822,15 @@ impl Resolver {
             NamespaceValueDeclaration::Expression(expression) => {
                 self.static_type_for_expression(expression)?
             }
+            NamespaceValueDeclaration::Export { .. } => return None,
         };
         if value.kind == BindingKind::Let {
             type_id = self.widen_literal_type(type_id);
         }
         if let Some(stored) = self
             .namespace_members
-            .get_mut(namespace)
-            .and_then(|members| members.get_mut(member))
+            .get_mut(&container)
+            .and_then(|members| members.get_mut(&member))
         {
             stored.type_id = Some(type_id);
         }
@@ -11181,22 +11847,14 @@ impl Resolver {
                 object, property, ..
             } => {
                 let base = self.namespace_path_key(object)?;
-                self.namespace_members
-                    .get(&base)
-                    .and_then(|members| members.get(&property.name))
-                    .filter(|member| member.namespace)
-                    .map(|_| join_namespace_path(&base, &property.name))
+                self.namespace_child_path(&base, &property.name)
             }
             ExpressionKind::Index { object, index, .. } => {
                 let ExpressionKind::StringLiteral(property) = &index.kind else {
                     return None;
                 };
                 let base = self.namespace_path_key(object)?;
-                self.namespace_members
-                    .get(&base)
-                    .and_then(|members| members.get(&property.value))
-                    .filter(|member| member.namespace)
-                    .map(|_| join_namespace_path(&base, &property.value))
+                self.namespace_child_path(&base, &property.value)
             }
             _ => None,
         }
@@ -11309,11 +11967,13 @@ impl Resolver {
         type_parameters: &[TypeParameter],
         parameters: &[Parameter],
         return_type: Option<&TypeNode>,
+        inferred_return_type: Option<usize>,
         is_async: bool,
-    ) -> Option<usize> {
+    ) -> usize {
         let contract = CallableContract {
             span: Span::empty(0),
             descriptor_owner: None,
+            namespace_block: None,
             access: MemberAccess::Public,
             type_parameters: type_parameters.to_vec(),
             parameters: parameters
@@ -11326,15 +11986,15 @@ impl Resolver {
                 })
                 .collect(),
             return_type: return_type.cloned(),
-            inferred_return_type: None,
+            inferred_return_type,
             optional: false,
             is_async,
             is_construct: false,
         };
         let signature = self.static_function_signature_for_contract(&contract);
-        Some(self.intern_type(StaticType::Function {
+        self.intern_type(StaticType::Function {
             signatures: vec![signature],
-        }))
+        })
     }
 
     fn arrow_function_static_type(
@@ -11441,13 +12101,6 @@ impl Resolver {
                     return Some(type_id);
                 }
             }
-            if let Some(alias) = self.import_type_query_aliases.get(&name.name).cloned() {
-                return self.static_type_for_annotation_inner(
-                    &alias.type_node,
-                    substitutions,
-                    expanding_aliases,
-                );
-            }
             if let Some(type_alias) = self.lookup_type_alias(&name.name) {
                 return self.static_type_for_alias_annotation(
                     &type_alias,
@@ -11521,6 +12174,13 @@ impl Resolver {
             }
         }
         if let TypeNodeKind::Qualified { name, arguments } = &type_node.kind {
+            if self.canonical_std_type_name(name) == Some("Generator") {
+                return self.generator_type_from_annotation(
+                    arguments,
+                    substitutions,
+                    expanding_aliases,
+                );
+            }
             if let Some(utility) = self
                 .canonical_std_type_name(name)
                 .and_then(standard_type_utility_name)
@@ -11533,40 +12193,13 @@ impl Resolver {
                 );
             }
             if let Some((first, rest)) = name.segments.split_first() {
-                if let Some(module) = self.import_type_query_modules.get(&first.name).cloned() {
+                if let Some(source) = self.import_type_query_source(&first.name) {
+                    let module = self.linked_module_for_specifier(&source)?;
                     let path = rest
                         .iter()
                         .map(|segment| segment.name.clone())
                         .collect::<Vec<_>>();
                     return self.module_type_path_static_type(&module, &path);
-                }
-                if let Some(alias) = self.import_type_query_aliases.get(&first.name).cloned() {
-                    let TypeNodeKind::TypeQuery(query) = &alias.type_node.kind else {
-                        return None;
-                    };
-                    let is_import_query = matches!(query.operand, TypeQueryOperand::Import(_));
-                    if is_import_query {
-                        let parts = [alias.name.name.clone()]
-                            .into_iter()
-                            .chain(rest.iter().map(|segment| segment.name.clone()))
-                            .collect::<Vec<_>>();
-                        let qualified = parts.join(".");
-                        let named = TypeNode {
-                            span: type_node.span,
-                            kind: TypeNodeKind::Named {
-                                name: Identifier {
-                                    span: type_node.span,
-                                    name: qualified.clone(),
-                                },
-                                arguments: arguments.clone(),
-                            },
-                        };
-                        return self.static_type_for_annotation_inner(
-                            &named,
-                            substitutions,
-                            expanding_aliases,
-                        );
-                    }
                 }
             }
             if let Some(enum_name) = self.enum_key_for_entity_name(name) {
@@ -11585,17 +12218,19 @@ impl Resolver {
                 }
                 return Some(self.intern_type(StaticType::Enum(enum_name)));
             }
-            let qualified = entity_name_key(name);
-            if let Some(binding) = self.qualified_types.get(&qualified).cloned() {
+            let qualified = self.qualified_type_path(name).ok().flatten();
+            if let Some((qualified, binding)) = qualified.as_ref().and_then(|path| {
+                self.qualified_types
+                    .get(path)
+                    .cloned()
+                    .map(|binding| (path, binding))
+            }) {
                 if binding.kind != TypeBindingKind::Namespace {
                     let canonical = binding.canonical.unwrap_or(qualified.clone());
                     let named = TypeNode {
                         span: type_node.span,
                         kind: TypeNodeKind::Named {
-                            name: Identifier {
-                                span: name.span,
-                                name: canonical,
-                            },
+                            name: Identifier::new(name.span, canonical),
                             arguments: arguments.clone(),
                         },
                     };
@@ -11753,6 +12388,9 @@ impl Resolver {
                         let Some(mut arguments) = arguments else {
                             return Some(self.intern_type(StaticType::Enum(enum_name)));
                         };
+                        if self.enums[&enum_name].standard_name == Some("IteratorResult") {
+                            return Some(self.enum_type_with_arguments(&enum_name, arguments));
+                        }
                         let parameter_count = self
                             .enums
                             .get(&enum_name)
@@ -11839,6 +12477,13 @@ impl Resolver {
                                 StaticType::Class(name.to_owned())
                             }
                         }
+                    }
+                    "Generator" => {
+                        return self.generator_type_from_annotation(
+                            arguments,
+                            substitutions,
+                            expanding_aliases,
+                        );
                     }
                     name if stdlib::export_by_name(name)
                         .is_some_and(|export| export.has_type()) =>
@@ -12063,29 +12708,46 @@ impl Resolver {
             return None;
         }
 
-        let mut alias_substitutions = substitutions.clone();
-        for (index, parameter) in type_alias.type_parameters.iter().enumerate() {
-            let argument = arguments.get(index).or(parameter.default.as_ref());
-            let Some(argument) = argument else {
-                expanding_aliases.remove(&alias_name);
-                return None;
+        let result = (|| {
+            let block = self.namespace_type_alias_blocks.get(&alias_name).cloned();
+            let mut alias_substitutions = if block.is_some() {
+                HashMap::new()
+            } else {
+                substitutions.clone()
             };
-            let Some(type_id) = self.static_type_for_annotation_inner(
-                argument,
-                &alias_substitutions,
-                expanding_aliases,
-            ) else {
-                expanding_aliases.remove(&alias_name);
-                return None;
+            for (index, parameter) in type_alias.type_parameters.iter().enumerate() {
+                let explicit = arguments.get(index);
+                let argument = explicit.or(parameter.default.as_ref())?;
+                let argument_substitutions = if block.is_some() && explicit.is_some() {
+                    substitutions
+                } else {
+                    &alias_substitutions
+                };
+                let mut evaluate = |resolver: &mut Self| {
+                    resolver.static_type_for_annotation_inner(
+                        argument,
+                        argument_substitutions,
+                        expanding_aliases,
+                    )
+                };
+                let type_id = match (&block, explicit) {
+                    (Some(block), None) => self.with_namespace_block(block, evaluate),
+                    _ => evaluate(self),
+                }?;
+                alias_substitutions.insert(parameter.name.name.clone(), type_id);
+            }
+            let mut evaluate = |resolver: &mut Self| {
+                resolver.static_type_for_annotation_inner(
+                    &type_alias.type_node,
+                    &alias_substitutions,
+                    expanding_aliases,
+                )
             };
-            alias_substitutions.insert(parameter.name.name.clone(), type_id);
-        }
-
-        let result = self.static_type_for_annotation_inner(
-            &type_alias.type_node,
-            &alias_substitutions,
-            expanding_aliases,
-        );
+            match &block {
+                Some(block) => self.with_namespace_block(block, evaluate),
+                None => evaluate(self),
+            }
+        })();
         expanding_aliases.remove(&alias_name);
         result
     }
@@ -13353,34 +14015,21 @@ impl Resolver {
             .lookup_type_binding(name)
             .and_then(|binding| binding.canonical)
             .unwrap_or_else(|| name.to_owned());
-        let actual = self.types.get(subject_type).cloned()?;
-        let (actual_name, actual_arguments) = match (canonical.as_str(), actual) {
-            ("Promise", StaticType::Promise { value, error }) => {
-                (String::from("Promise"), vec![value, error])
-            }
-            ("Array", StaticType::Array(element)) => (String::from("Array"), vec![element]),
+        let actual_arguments = match (canonical.as_str(), self.types.get(subject_type)?) {
+            ("Promise", StaticType::Promise { value, error }) => vec![*value, *error],
+            ("Array", StaticType::Array(element)) => vec![*element],
             ("ReadonlyArray", StaticType::Array(element) | StaticType::ReadonlyArray(element)) => {
-                (String::from("ReadonlyArray"), vec![element])
+                vec![*element]
             }
             (
                 _,
-                StaticType::GenericClass {
-                    name: actual_name,
-                    arguments: actual_arguments,
-                }
-                | StaticType::GenericInterface {
-                    name: actual_name,
-                    arguments: actual_arguments,
-                },
-            ) => (actual_name, actual_arguments),
-            (_, StaticType::Class(actual_name) | StaticType::Interface(actual_name)) => {
-                (actual_name, Vec::new())
-            }
+                StaticType::Class(_)
+                | StaticType::GenericClass { .. }
+                | StaticType::Interface(_)
+                | StaticType::GenericInterface { .. },
+            ) => self.inferred_named_type_arguments(subject_type, &canonical)?,
             _ => return None,
         };
-        if canonical != actual_name && !self.interface_derives_from(&actual_name, &canonical) {
-            return None;
-        }
         let mut bindings = HashMap::new();
         for (index, pattern_argument) in arguments.iter().enumerate() {
             let actual_argument = *actual_arguments.get(index)?;
@@ -15350,32 +15999,21 @@ impl Resolver {
             .get(&cache_key)
             .cloned()
             .unwrap_or_else(|| {
-                let mut info = MatchValueInfo {
-                    exits: !match_expression.arms.is_empty(),
-                    ..MatchValueInfo::default()
-                };
-                let arms = match_expression.arms.clone();
-                for arm in &arms {
-                    let arm_info = self.match_arm_value_info(arm);
-                    info.values.extend(arm_info.values);
-                    info.exits &= arm_info.exits;
-                    info.missing |= arm_info.missing;
-                    info.unknown |= arm_info.unknown;
-                    if info.missing_span.is_none() {
-                        info.missing_span = arm_info.missing_span;
-                    }
+                let mut info = MatchValueInfo::default();
+                for arm in &match_expression.arms {
+                    info.merge_alternative(self.match_arm_value_info(arm));
                 }
                 info
             });
 
-        if info.missing {
+        if info.missing_span.is_some() {
             if report_missing {
                 self.report_match_missing_value(&info);
             }
             return None;
         }
         if info.values.is_empty() {
-            if info.exits {
+            if !info.unknown && !match_expression.arms.is_empty() {
                 return Some(self.intern_type(StaticType::Never));
             }
             return Some(self.intern_type(StaticType::Void));
@@ -15415,30 +16053,19 @@ impl Resolver {
                     return Some(type_id);
                 }
                 if binding.kind == BindingKind::Class {
-                    return Some(self.constructor_static_type(&first.name));
+                    let class_name = self.value_class_name(&first.name)?;
+                    return Some(self.constructor_static_type(&class_name));
                 }
             }
             if self.function_value_static_type(&first.name).is_some() {
                 return self.function_value_static_type(&first.name);
             }
-            if self.is_local_namespace_path(&first.name) {
-                return Some(self.namespace_static_type(&first.name));
+            if let Some(path) = self.namespace_identifier_path(&first.name) {
+                return Some(self.namespace_static_type(&path));
             }
             return Some(self.intern_type(StaticType::Unknown));
         }
 
-        let qualified = name
-            .segments
-            .iter()
-            .map(|segment| segment.name.as_str())
-            .collect::<Vec<_>>()
-            .join(".");
-        if self.classes.contains_key(&qualified) {
-            return Some(self.constructor_static_type(&qualified));
-        }
-        if self.is_local_namespace_path(&qualified) {
-            return Some(self.namespace_static_type(&qualified));
-        }
         if let Some(import) = self.linked_namespace_import(&first.name) {
             let path = name
                 .segments
@@ -15450,71 +16077,100 @@ impl Resolver {
             if matches!(&export.value, Some(LinkedValue::Namespace))
                 || (export.value.is_none() && export.namespace.is_some())
             {
-                return Some(self.namespace_static_type(&qualified));
+                return Some(self.namespace_static_type(&entity_name_key(name)));
             }
             return self.module_value_path_static_type(&import.module, &path);
         }
         if let Some((namespace, member)) = self.namespace_member_for_type_query(name) {
-            if let Some(type_id) = self.namespace_member_static_type(&namespace, &member) {
+            if let Some(type_id) = self.namespace_member_static_type(&namespace, &member.name) {
                 return Some(type_id);
+            }
+            if let Some(path) = self.namespace_child_path(&namespace, &member.name) {
+                return Some(self.namespace_static_type(&path));
             }
         }
         None
     }
 
     fn linked_namespace_import(&self, name: &str) -> Option<LinkedNamespaceImport> {
+        let scope = self.value_binding_scope(name)?;
+        let (name, _) = self.quote_lookup_scope(name);
+        let binding = scope.values.get(name)?;
+        if binding.kind != BindingKind::Import {
+            return None;
+        }
         self.linked_imports.as_ref()?.namespaces.get(name).cloned()
     }
 
-    fn namespace_member_for_type_query(&self, name: &EntityName) -> Option<(String, String)> {
-        let (member, namespace) = name.segments.split_last()?;
-        if namespace.is_empty() {
-            return None;
+    fn namespace_member_for_type_query<'ast>(
+        &self,
+        name: &'ast EntityName,
+    ) -> Option<(String, &'ast Identifier)> {
+        let (root, rest) = name.segments.split_first()?;
+        let (member, namespace) = rest.split_last()?;
+        let mut path = self.namespace_identifier_path(&root.name)?;
+        for segment in namespace {
+            path = self.namespace_child_path(&path, &segment.name)?;
         }
-        let namespace = namespace
-            .iter()
-            .map(|segment| segment.name.as_str())
-            .collect::<Vec<_>>()
-            .join(".");
-        self.is_local_namespace_path(&namespace)
-            .then(|| (namespace, member.name.clone()))
+        Some((path, member))
+    }
+
+    fn macro_name_in_type_query<'ast>(&self, name: &'ast EntityName) -> Option<&'ast Identifier> {
+        let first = name.segments.first()?;
+        if self.lookup(&first.name)?.kind == BindingKind::Macro {
+            return Some(first);
+        }
+        let (namespace, member) = self.namespace_member_for_type_query(name)?;
+        let is_macro =
+            self.namespace_member_entry(&namespace, &member.name)
+                .is_some_and(|(_, _, value)| value.kind == BindingKind::Macro)
+                || self
+                    .std_namespaces
+                    .get(&namespace)
+                    .is_some_and(|namespace| {
+                        namespace.exports.iter().any(|export| {
+                            export.name == member.name && export.kind.is_builtin_macro()
+                        })
+                    });
+        is_macro.then_some(member)
     }
 
     fn report_missing_namespace_member_for_type_query(&mut self, name: &EntityName) {
         let Some(first) = name.segments.first() else {
             return;
         };
-        if !self.is_local_namespace_path(&first.name) {
+        let Some(mut namespace) = self.namespace_identifier_path(&first.name) else {
+            return;
+        };
+        if !self.is_local_namespace_path(&namespace) {
             return;
         }
-        let mut namespace = first.name.clone();
         for member in &name.segments[1..] {
-            let member_exists = self
-                .namespace_members
-                .get(&namespace)
-                .is_some_and(|members| members.contains_key(&member.name));
-            if !member_exists {
-                if self
+            let Some((container, name, value)) =
+                self.namespace_member_entry(&namespace, &member.name)
+            else {
+                if self.namespace_has_private_value(&namespace, &member.name) {
+                    self.report_private_namespace_member(&namespace, &member.name, member.span);
+                } else if self
                     .reported_type_query_member_errors
                     .insert((member.span.start, member.span.end))
                 {
                     self.diagnostics.push(Diagnostic::error_with_code(
                         member.span,
                         "namespace-member-missing",
-                        format!("namespace `{namespace}` has no member `{}`", member.name),
+                        format!(
+                            "namespace `{}` has no member `{}`",
+                            display_namespace_path(&namespace),
+                            member.name
+                        ),
                     ));
                 }
                 return;
-            }
-            let is_namespace = self
-                .namespace_members
-                .get(&namespace)
-                .and_then(|members| members.get(&member.name))
-                .is_some_and(|member| member.namespace);
-            if !is_namespace {
+            };
+            if !value.namespace {
                 return;
             }
-            namespace = join_namespace_path(&namespace, &member.name);
+            namespace = join_namespace_path(container, name);
         }
     }
 
@@ -15881,171 +16537,167 @@ impl Resolver {
 
     fn match_arm_value_info(&mut self, arm: &MatchArm) -> MatchValueInfo {
         match &arm.body {
-            MatchArmBody::Expression(expression) => {
-                if let Some(type_id) = self.static_type_for_expression(expression) {
-                    MatchValueInfo {
-                        values: vec![type_id],
-                        ..MatchValueInfo::default()
-                    }
-                } else {
-                    MatchValueInfo {
-                        unknown: true,
-                        ..MatchValueInfo::default()
-                    }
-                }
-            }
-            MatchArmBody::Block(block) => self.match_block_value_info(&block.statements),
+            MatchArmBody::Expression(expression) => self.match_expression_value_info(expression),
+            MatchArmBody::Block(block) => self.match_block_value_info(block, true),
         }
     }
 
-    fn match_block_value_info(&mut self, statements: &[Statement]) -> MatchValueInfo {
-        let mut info = MatchValueInfo::default();
-        for (index, statement) in statements.iter().enumerate() {
-            match &statement.kind {
-                StatementKind::Return(_) => {
-                    info.exits = true;
-                    return info;
-                }
-                StatementKind::Expression(expression_statement) => {
-                    if let ExpressionKind::Yield(yield_expression) =
-                        &expression_statement.expression.kind
-                    {
-                        if let Some(argument) = &yield_expression.argument {
-                            match self.static_type_for_expression(argument) {
-                                Some(type_id) => info.values.push(type_id),
-                                None => info.unknown = true,
-                            }
-                        } else {
-                            let undefined = self.intern_type(StaticType::Undefined);
-                            info.values.push(undefined);
-                        }
-                        return info;
-                    }
-                    if index + 1 == statements.len() && !expression_statement.has_semicolon {
-                        match self.static_type_for_expression(&expression_statement.expression) {
-                            Some(type_id) => info.values.push(type_id),
-                            None => info.unknown = true,
-                        }
-                        return info;
-                    }
-                }
-                StatementKind::Block(block) => {
-                    let nested = self.match_block_value_info(&block.statements);
-                    if merge_match_value_info(&mut info, nested) {
-                        return info;
-                    }
-                }
-                StatementKind::If(if_statement) => {
-                    let then_info = self.match_statement_value_info(&if_statement.then_branch);
-                    let else_info = if_statement.else_branch.as_deref().map_or_else(
-                        || MatchValueInfo {
-                            missing: true,
-                            missing_span: Some(if_statement.span),
-                            ..MatchValueInfo::default()
-                        },
-                        |else_branch| self.match_statement_value_info(else_branch),
-                    );
-                    let then_complete = then_info.exits || !then_info.values.is_empty();
-                    let else_complete = else_info.exits || !else_info.values.is_empty();
-                    let combined = MatchValueInfo {
-                        values: then_info
-                            .values
-                            .into_iter()
-                            .chain(else_info.values)
-                            .collect(),
-                        exits: then_info.exits && else_info.exits,
-                        missing: then_info.missing || else_info.missing,
-                        unknown: then_info.unknown || else_info.unknown,
-                        missing_span: then_info
-                            .missing_span
-                            .or(else_info.missing_span)
-                            .or(Some(if_statement.span)),
-                    };
-                    if then_complete && else_complete {
-                        merge_match_value_info(&mut info, combined);
-                        return info;
-                    }
-                    merge_match_value_info(&mut info, combined);
-                }
-                _ => {}
+    fn match_expression_value_info(&mut self, expression: &Expression) -> MatchValueInfo {
+        let type_id = match &expression.kind {
+            ExpressionKind::Parenthesized(inner) => return self.match_expression_value_info(inner),
+            ExpressionKind::Yield(yield_expression) => match &yield_expression.argument {
+                Some(argument) => self.static_type_for_expression(argument),
+                None => Some(self.intern_type(StaticType::Undefined)),
+            },
+            _ => self.static_type_for_expression(expression),
+        };
+        if type_id.is_some_and(|type_id| matches!(self.types.get(type_id), Some(StaticType::Never)))
+        {
+            return MatchValueInfo::default();
+        }
+        MatchValueInfo {
+            values: type_id.into_iter().collect(),
+            unknown: type_id.is_none(),
+            ..MatchValueInfo::default()
+        }
+    }
+
+    fn match_block_value_info(
+        &mut self,
+        block: &BlockStatement,
+        has_implicit_result: bool,
+    ) -> MatchValueInfo {
+        let mut info = MatchValueInfo::falls_through(block.span);
+        for (index, statement) in block.statements.iter().enumerate() {
+            let implicit_result = has_implicit_result && index + 1 == block.statements.len();
+            info.missing_span = None;
+            info.merge_alternative(self.match_statement_value_info(statement, implicit_result));
+            if info.missing_span.is_none() {
+                break;
             }
         }
-        info.missing = true;
-        info.missing_span = statements
-            .last()
-            .map(|statement| statement.span)
-            .or(info.missing_span);
         info
     }
 
-    fn match_statement_value_info(&mut self, statement: &Statement) -> MatchValueInfo {
+    fn match_statement_value_info(
+        &mut self,
+        statement: &Statement,
+        implicit_result: bool,
+    ) -> MatchValueInfo {
         match &statement.kind {
-            StatementKind::Return(_) => MatchValueInfo {
-                exits: true,
+            StatementKind::Return(_) => MatchValueInfo::default(),
+            StatementKind::Break(_) => MatchValueInfo {
+                breaks: true,
                 ..MatchValueInfo::default()
             },
-            StatementKind::Block(block) => self.match_block_value_info(&block.statements),
+            StatementKind::Continue(_) => MatchValueInfo {
+                continues: true,
+                ..MatchValueInfo::default()
+            },
+            StatementKind::Block(block) => self.match_block_value_info(block, false),
             StatementKind::Expression(expression_statement) => {
-                if let ExpressionKind::Yield(yield_expression) =
-                    &expression_statement.expression.kind
+                let mut expression = &expression_statement.expression;
+                while let ExpressionKind::Parenthesized(inner) = &expression.kind {
+                    expression = inner;
+                }
+                if matches!(expression.kind, ExpressionKind::Yield(_))
+                    || (implicit_result && !expression_statement.has_semicolon)
                 {
-                    let value = yield_expression
-                        .argument
-                        .as_deref()
-                        .and_then(|argument| self.static_type_for_expression(argument));
-                    return MatchValueInfo {
-                        unknown: value.is_none(),
-                        values: value.into_iter().collect(),
-                        ..MatchValueInfo::default()
-                    };
+                    return self.match_expression_value_info(expression);
                 }
-                if !expression_statement.has_semicolon {
-                    let value = self.static_type_for_expression(&expression_statement.expression);
-                    return MatchValueInfo {
-                        unknown: value.is_none(),
-                        values: value.into_iter().collect(),
-                        ..MatchValueInfo::default()
-                    };
+                if self.expression_is_known_never(&expression_statement.expression) {
+                    return MatchValueInfo::default();
                 }
-                MatchValueInfo {
-                    missing: true,
-                    missing_span: Some(statement.span),
-                    ..MatchValueInfo::default()
-                }
+                MatchValueInfo::falls_through(statement.span)
             }
             StatementKind::If(if_statement) => {
-                let then_info = self.match_statement_value_info(&if_statement.then_branch);
-                let Some(else_branch) = if_statement.else_branch.as_deref() else {
-                    return MatchValueInfo {
-                        values: then_info.values,
-                        missing: !then_info.exits,
-                        missing_span: Some(if_statement.span),
-                        unknown: then_info.unknown,
-                        ..MatchValueInfo::default()
-                    };
-                };
-                let else_info = self.match_statement_value_info(else_branch);
-                MatchValueInfo {
-                    values: then_info
-                        .values
-                        .into_iter()
-                        .chain(else_info.values)
-                        .collect(),
-                    exits: then_info.exits && else_info.exits,
-                    missing: then_info.missing || else_info.missing,
-                    unknown: then_info.unknown || else_info.unknown,
-                    missing_span: then_info
-                        .missing_span
-                        .or(else_info.missing_span)
-                        .or(Some(if_statement.span)),
+                let condition = expression_boolean_literal(&if_statement.condition);
+                let mut info = MatchValueInfo::default();
+                if condition != Some(false) {
+                    info.merge_alternative(
+                        self.match_statement_value_info(&if_statement.then_branch, false),
+                    );
                 }
+                if condition != Some(true) {
+                    let else_info = if_statement.else_branch.as_deref().map_or_else(
+                        || MatchValueInfo::falls_through(if_statement.span),
+                        |branch| self.match_statement_value_info(branch, false),
+                    );
+                    info.merge_alternative(else_info);
+                }
+                info
             }
-            _ => MatchValueInfo {
-                missing: true,
-                missing_span: Some(statement.span),
-                ..MatchValueInfo::default()
-            },
+            StatementKind::Try(try_statement) => {
+                let mut info = self.match_block_value_info(&try_statement.body, false);
+                for catch_clause in &try_statement.catch_clauses {
+                    info.merge_alternative(self.match_block_value_info(&catch_clause.body, false));
+                }
+                if let Some(finally_body) = &try_statement.finally_body {
+                    let finally_info = self.match_block_value_info(finally_body, false);
+                    if finally_info.missing_span.is_none() {
+                        return finally_info;
+                    }
+                    let missing_span = info.missing_span;
+                    info.merge_alternative(finally_info);
+                    info.missing_span = missing_span;
+                }
+                info
+            }
+            StatementKind::While(while_statement) => self.match_loop_value_info(
+                &while_statement.body,
+                while_statement.span,
+                expression_boolean_literal(&while_statement.condition),
+                false,
+            ),
+            StatementKind::DoWhile(do_while_statement) => self.match_loop_value_info(
+                &do_while_statement.body,
+                do_while_statement.span,
+                expression_boolean_literal(&do_while_statement.condition),
+                true,
+            ),
+            StatementKind::For(for_statement) => self.match_loop_value_info(
+                &for_statement.body,
+                for_statement.span,
+                for_statement
+                    .condition
+                    .as_ref()
+                    .map_or(Some(true), expression_boolean_literal),
+                false,
+            ),
+            StatementKind::ForIn(for_in_statement) => self.match_loop_value_info(
+                &for_in_statement.body,
+                for_in_statement.span,
+                None,
+                false,
+            ),
+            StatementKind::ForOf(for_of_statement) => self.match_loop_value_info(
+                &for_of_statement.body,
+                for_of_statement.span,
+                None,
+                false,
+            ),
+            _ => MatchValueInfo::falls_through(statement.span),
         }
+    }
+
+    fn match_loop_value_info(
+        &mut self,
+        body: &Statement,
+        span: Span,
+        condition: Option<bool>,
+        runs_at_least_once: bool,
+    ) -> MatchValueInfo {
+        if !runs_at_least_once && condition == Some(false) {
+            return MatchValueInfo::falls_through(span);
+        }
+        let mut info = self.match_statement_value_info(body, false);
+        let reaches_condition =
+            !runs_at_least_once || info.missing_span.is_some() || info.continues;
+        let can_finish = info.breaks || (condition != Some(true) && reaches_condition);
+        info.missing_span = can_finish.then_some(span);
+        info.breaks = false;
+        info.continues = false;
+        info
     }
 
     fn method_contracts(
@@ -16608,6 +17260,53 @@ impl Resolver {
     }
 
     fn static_type_for_expression(&mut self, expression: &Expression) -> Option<usize> {
+        let type_id = self.static_type_during_chain(expression);
+        let Some(guarded_type) = self.optional_chain_nullish_operand_type(expression) else {
+            return type_id;
+        };
+        let undefined = self.intern_type(StaticType::Undefined);
+        if let Some(type_id) = type_id {
+            return Some(self.intern_union([type_id, undefined]));
+        }
+        let present_type = self.non_nullish_type(guarded_type)?;
+        matches!(self.types.get(present_type), Some(StaticType::Never)).then_some(undefined)
+    }
+
+    fn optional_chain_nullish_operand_type(
+        &mut self,
+        mut expression: &Expression,
+    ) -> Option<usize> {
+        loop {
+            let (operand, optional) = match &expression.kind {
+                ExpressionKind::Member {
+                    object, optional, ..
+                }
+                | ExpressionKind::Index {
+                    object, optional, ..
+                } => (object.as_ref(), *optional),
+                ExpressionKind::Call {
+                    callee, optional, ..
+                } => (callee.as_ref(), *optional),
+                _ => return None,
+            };
+            if optional {
+                if let Some(type_id) = self
+                    .static_type_during_chain(operand)
+                    .filter(|type_id| self.static_type_may_be_nullish(*type_id))
+                {
+                    return Some(type_id);
+                }
+            }
+            expression = operand;
+        }
+    }
+
+    fn present_chain_operand_type(&mut self, expression: &Expression) -> Option<usize> {
+        let type_id = self.static_type_during_chain(expression)?;
+        self.non_nullish_type(type_id)
+    }
+
+    fn static_type_during_chain(&mut self, expression: &Expression) -> Option<usize> {
         if let Some(type_id) = self
             .expression_static_types
             .get(&(expression.span.start, expression.span.end))
@@ -16645,15 +17344,17 @@ impl Resolver {
                     return Some(type_id);
                 }
                 if binding.kind == BindingKind::Namespace
-                    && self.is_local_namespace_path(&identifier.name)
+                    && self.namespace_identifier_path(&identifier.name).is_some()
                 {
-                    return Some(self.namespace_static_type(&identifier.name));
+                    let path = self.namespace_identifier_path(&identifier.name)?;
+                    return Some(self.namespace_static_type(&path));
                 }
                 if binding.kind == BindingKind::Function {
                     return self.function_value_static_type(&identifier.name);
                 }
                 if binding.kind == BindingKind::Class {
-                    return Some(self.constructor_static_type(&identifier.name));
+                    let class_name = self.value_class_name(&identifier.name)?;
+                    return Some(self.constructor_static_type(&class_name));
                 }
                 return None;
             }
@@ -16720,15 +17421,35 @@ impl Resolver {
                 type_arguments,
                 arguments,
                 trailing_closure,
-                ..
+                optional,
             } => {
-                return self.call_expression_type(
+                let contextual_return_type = self.expected_type_for_expression(expression);
+                let result = self.call_expression_type(
                     callee,
                     type_arguments,
                     arguments,
                     trailing_closure.as_deref(),
-                    self.expected_type_for_expression(expression),
+                    contextual_return_type,
                 );
+                if result.is_some() {
+                    return result;
+                }
+                if *optional || self.optional_chain_nullish_operand_type(callee).is_some() {
+                    let type_id = self.static_type_during_chain(callee)?;
+                    let type_id = if *optional {
+                        self.non_nullish_type(type_id)?
+                    } else {
+                        type_id
+                    };
+                    return self.callable_static_type_call_return(
+                        type_id,
+                        type_arguments,
+                        arguments,
+                        trailing_closure.is_some(),
+                        contextual_return_type,
+                    );
+                }
+                return None;
             }
             ExpressionKind::New {
                 callee,
@@ -16748,9 +17469,7 @@ impl Resolver {
                 property,
                 optional: _,
             } => {
-                if property.name == "length"
-                    && self.tuple_element_type_ids_for_expression(object).is_some()
-                {
+                if property.name == "length" && self.is_tuple_receiver(object) {
                     return Some(self.intern_type(StaticType::Number));
                 }
                 if let Some(module) = self
@@ -16788,9 +17507,7 @@ impl Resolver {
             }
             ExpressionKind::Index { object, index, .. } => {
                 if let ExpressionKind::StringLiteral(property) = &index.kind {
-                    if property.value == "length"
-                        && self.tuple_element_type_ids_for_expression(object).is_some()
-                    {
+                    if property.value == "length" && self.is_tuple_receiver(object) {
                         return Some(self.intern_type(StaticType::Number));
                     }
                     if let Some(module) =
@@ -16820,7 +17537,7 @@ impl Resolver {
                         }
                     }
                 }
-                let object_type = self.static_type_for_expression(object)?;
+                let object_type = self.present_chain_operand_type(object)?;
                 return match self.index_read_resolution(object_type, index) {
                     OperatorTypeResolution::Known(type_id) => Some(type_id),
                     OperatorTypeResolution::Unsupported | OperatorTypeResolution::Unknown => None,
@@ -16902,12 +17619,13 @@ impl Resolver {
             } => return self.binary_expression_type(left, right, *operator),
             ExpressionKind::Arrow(arrow) => return self.arrow_function_static_type(arrow, None),
             ExpressionKind::Function(function) => {
-                return self.callable_static_type(
+                return Some(self.callable_static_type(
                     &function.type_parameters,
                     &function.parameters,
                     function.return_type.as_ref(),
-                    function.is_async,
-                );
+                    None,
+                    function.is_async && !function.is_generator,
+                ));
             }
             _ => {}
         }
@@ -17711,7 +18429,7 @@ impl Resolver {
     }
 
     fn check_index_read(&mut self, object: &Expression, index: &Expression, span: Span) {
-        let Some(object_type) = self.static_type_for_expression(object) else {
+        let Some(object_type) = self.present_chain_operand_type(object) else {
             return;
         };
         match self.index_read_resolution(object_type, index) {
@@ -18158,6 +18876,9 @@ impl Resolver {
         let Some(object_type) = self.static_type_for_expression(object) else {
             return;
         };
+        if self.static_type_may_be_nullish(object_type) {
+            return;
+        }
         let Some(object_type_value) = self.types.get(object_type).cloned() else {
             return;
         };
@@ -18480,10 +19201,18 @@ impl Resolver {
     }
 
     fn value_class_name(&self, name: &str) -> Option<String> {
-        if self.class_definitions.contains(name) {
-            return Some(name.to_owned());
-        }
         let binding = self.lookup(name)?;
+        if binding.kind == BindingKind::Class {
+            let scope = self.value_binding_scope(name)?;
+            let (name, _) = self.quote_lookup_scope(name);
+            let canonical = self
+                .scope_type_binding(scope, name)
+                .and_then(|binding| binding.canonical.as_deref())
+                .unwrap_or(name);
+            if self.class_definitions.contains(canonical) {
+                return Some(canonical.to_owned());
+            }
+        }
         if !binding.constructible {
             return None;
         }
@@ -18517,7 +19246,7 @@ impl Resolver {
             &function.parameters,
             function.return_type.as_ref(),
             false,
-            function.is_async,
+            function.is_async && !function.is_generator,
             false,
         );
         if !function.type_parameters.is_empty() {
@@ -18567,7 +19296,7 @@ impl Resolver {
             &function.parameters,
             function.return_type.as_ref(),
             false,
-            function.is_async,
+            function.is_async && !function.is_generator,
             false,
         );
         if !function.type_parameters.is_empty() {
@@ -18695,11 +19424,28 @@ impl Resolver {
     }
 
     fn lookup_type_binding(&self, name: &str) -> Option<TypeBinding> {
-        self.scopes
+        let (spelling, scopes) = self.quote_lookup_scope(name);
+        scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.types.get(name).cloned())
+            .find_map(|scope| self.scope_type_binding(scope, spelling).cloned())
             .or_else(|| self.qualified_types.get(name).cloned())
+    }
+
+    fn scope_type_binding<'scope>(
+        &'scope self,
+        scope: &'scope Scope,
+        name: &str,
+    ) -> Option<&'scope TypeBinding> {
+        scope.types.get(name).or_else(|| {
+            let block = scope.namespace_block.as_ref()?;
+            self.qualified_types
+                .get(&join_namespace_path(&block.private_path, name))
+                .or_else(|| {
+                    self.qualified_types
+                        .get(&join_namespace_path(&block.path, name))
+                })
+        })
     }
 
     fn canonical_std_type_name(&self, name: &EntityName) -> Option<&'static str> {
@@ -18766,6 +19512,11 @@ impl Resolver {
         for parameter in type_parameters {
             if let Some(constraint) = &parameter.constraint {
                 self.resolve_type_node(constraint);
+                if let Some(type_id) = self.lookup_runtime_type_parameter(&parameter.name.name) {
+                    if let Some(constraint) = self.static_type_for_annotation(constraint) {
+                        self.type_parameter_constraints.insert(type_id, constraint);
+                    }
+                }
             }
             if let Some(default) = &parameter.default {
                 if allow_receiver_default
@@ -18799,7 +19550,10 @@ impl Resolver {
                 let Some(first) = name.segments.first() else {
                     return;
                 };
-                if let Some(module) = self.import_type_query_modules.get(&first.name).cloned() {
+                if let Some(source) = self.import_type_query_source(&first.name) {
+                    let Some(module) = self.linked_module_for_specifier(&source) else {
+                        return;
+                    };
                     let path = name
                         .segments
                         .iter()
@@ -18821,30 +19575,25 @@ impl Resolver {
                     }
                     return;
                 }
-                if let Some(alias) = self.import_type_query_aliases.get(&first.name).cloned() {
-                    if let TypeNodeKind::TypeQuery(query) = &alias.type_node.kind {
-                        if matches!(query.operand, TypeQueryOperand::Import(_)) {
-                            return;
-                        }
+                if let Some(namespace) = self.std_namespaces.get(&first.name).cloned() {
+                    if self.namespace_type_root(&first.name).as_deref() == Some(first.name.as_str())
+                    {
+                        self.check_std_namespace_type_access(&namespace, &name.segments, arguments);
+                        return;
                     }
                 }
-                let qualified = name
-                    .segments
-                    .iter()
-                    .map(|segment| segment.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(".");
-                if let Some(namespace) = self.std_namespaces.get(&first.name).cloned() {
-                    self.check_std_namespace_type_access(&namespace, &name.segments, arguments);
-                    return;
-                }
-                if let Some(binding) = self.qualified_types.get(&qualified).cloned() {
-                    self.check_qualified_type_visibility(
-                        &qualified,
-                        name.segments
-                            .last()
-                            .map_or(first.span, |segment| segment.span),
-                    );
+                let qualified = match self.qualified_type_path(name) {
+                    Ok(path) => path,
+                    Err((namespace, member)) => {
+                        self.report_private_namespace_member(&namespace, &member.name, member.span);
+                        return;
+                    }
+                };
+                if let Some((qualified, binding)) = qualified.as_ref().and_then(|path| {
+                    self.qualified_types
+                        .get(path)
+                        .map(|binding| (path, binding))
+                }) {
                     if let Some(arity) = binding
                         .arity
                         .filter(|arity| !arity.accepts(arguments.len()))
@@ -18860,24 +19609,13 @@ impl Resolver {
                                 .map_or(first.span, |segment| segment.span),
                             "type-argument-count",
                             format!(
-                                "type `{qualified}` expects {expected} type argument(s), but {} were provided",
+                                "type `{}` expects {expected} type argument(s), but {} were provided",
+                                display_namespace_path(qualified),
                                 arguments.len()
                             ),
                         ));
                     }
                     return;
-                }
-                if self
-                    .qualified_type_exports
-                    .keys()
-                    .any(|path| qualified.starts_with(&format!("{path}.")))
-                {
-                    self.check_qualified_type_visibility(
-                        &qualified,
-                        name.segments
-                            .last()
-                            .map_or(first.span, |segment| segment.span),
-                    );
                 }
                 let first_binding = self.lookup_type_binding(&first.name);
                 let known_namespace = first_binding
@@ -18910,7 +19648,7 @@ impl Resolver {
                 }
                 if known_namespace {
                     self.unknown_type(
-                        &qualified,
+                        &entity_name_key(name),
                         name.segments.last().map_or(first.span, |s| s.span),
                     );
                 } else {
@@ -18946,6 +19684,8 @@ impl Resolver {
                                 format!("cannot find name `{}`", first.name),
                             ));
                         }
+                    } else if let Some(identifier) = self.macro_name_in_type_query(name) {
+                        self.report_macro_as_value(identifier.span, &identifier.name);
                     } else {
                         self.report_missing_namespace_member_for_type_query(name);
                     }
@@ -19102,9 +19842,6 @@ impl Resolver {
         }
 
         let Some(binding) = self.lookup_type_binding(&name.name) else {
-            if self.import_type_query_aliases.contains_key(&name.name) {
-                return;
-            }
             self.unknown_type(&name.name, name.span);
             return;
         };
@@ -19252,93 +19989,144 @@ impl Resolver {
         ));
     }
 
-    fn check_qualified_type_visibility(&mut self, qualified: &str, span: Span) {
-        let mut prefix = String::new();
-        for segment in qualified.split('.') {
-            prefix = join_namespace_path(&prefix, segment);
-            if self.qualified_type_exports.get(&prefix) == Some(&false)
-                && !self.inside_namespace(&prefix)
-            {
-                self.diagnostics.push(Diagnostic::error_with_code(
-                    span,
-                    "namespace-member-not-exported",
-                    format!("namespace member `{prefix}` is not exported"),
-                ));
-                return;
-            }
-        }
-    }
-
-    fn inside_namespace(&self, namespace: &str) -> bool {
-        let current = self.namespace_path.join(".");
-        current == namespace || current.starts_with(&format!("{namespace}."))
-    }
-
-    fn namespace_path_is_namespace(&self, path: &str) -> bool {
-        self.namespace_members.contains_key(path)
-            || self
-                .qualified_types
-                .get(path)
-                .is_some_and(|binding| binding.kind == TypeBindingKind::Namespace)
-    }
-
-    fn relative_namespace_identifier(&self, name: &str) -> Option<String> {
-        if self.namespace_path.is_empty() {
-            return None;
-        }
-        let candidate = join_namespace_path(&self.namespace_path.join("."), name);
-        self.namespace_path_is_namespace(&candidate)
-            .then_some(candidate)
-    }
-
-    fn namespace_identifier_path(&self, name: &str) -> Option<String> {
-        if self.std_namespaces.contains_key(name) {
-            return Some(name.to_owned());
-        }
-        if let Some(relative) = self.relative_namespace_identifier(name) {
-            return Some(relative);
-        }
-        if let Some(binding) = self.lookup(name) {
-            if binding.kind == BindingKind::Namespace {
-                return Some(name.to_owned());
-            }
-            if let Some(path) = binding
-                .type_id
-                .and_then(|type_id| self.types.get(type_id))
-                .and_then(|static_type| match static_type {
-                    StaticType::Namespace(path) => Some(path.clone()),
-                    _ => None,
-                })
-            {
-                return Some(path);
-            }
-            let namespace_import = self
-                .lookup_type_binding(name)
-                .is_some_and(|binding| binding.kind == TypeBindingKind::Namespace);
-            let merged_namespace = self.namespace_members.contains_key(name)
-                && matches!(
-                    binding.kind,
-                    BindingKind::Class
-                        | BindingKind::Enum
-                        | BindingKind::Function
-                        | BindingKind::Annotation
-                        | BindingKind::Import
-                );
-            if !namespace_import && !merged_namespace {
+    fn namespace_type_root(&self, name: &str) -> Option<String> {
+        let (name, scopes) = self.quote_lookup_scope(name);
+        for scope in scopes.iter().rev() {
+            if scope.type_parameters.contains(name) {
                 return None;
             }
-        }
-        if self.namespace_members.contains_key(name) {
-            return Some(name.to_owned());
+            if let Some(path) = scope.namespace_roots.get(name) {
+                return Some(path.clone());
+            }
+            if let Some(binding) = scope.types.get(name) {
+                return if matches!(
+                    binding.kind,
+                    TypeBindingKind::Namespace | TypeBindingKind::Import
+                ) || binding
+                    .canonical
+                    .as_deref()
+                    .is_some_and(|path| path.contains("::"))
+                {
+                    Some(name.to_owned())
+                } else {
+                    None
+                };
+            }
+            if let Some(block) = &scope.namespace_block {
+                let path = self.namespace_type_member_path(&block.path, name);
+                if self.qualified_types.contains_key(&path) {
+                    return Some(path);
+                }
+            }
         }
         None
     }
 
+    fn qualified_type_path<'ast>(
+        &self,
+        name: &'ast EntityName,
+    ) -> Result<Option<String>, (String, &'ast Identifier)> {
+        let Some((first, rest)) = name.segments.split_first() else {
+            return Ok(None);
+        };
+        let Some(mut path) = self.namespace_type_root(&first.name) else {
+            return Ok(None);
+        };
+        for segment in rest {
+            if let Some(canonical) = self
+                .qualified_types
+                .get(&path)
+                .and_then(|binding| binding.canonical.as_ref())
+                .filter(|canonical| self.is_local_namespace_path(canonical))
+            {
+                path = canonical.clone();
+            }
+            let member = self.namespace_type_member_path(&path, &segment.name);
+            if !self.qualified_types.contains_key(&member)
+                && self
+                    .namespace_private_paths
+                    .get(&path)
+                    .is_some_and(|paths| {
+                        paths.iter().any(|private| {
+                            self.qualified_types
+                                .contains_key(&join_namespace_path(private, &segment.name))
+                        })
+                    })
+            {
+                return Err((path, segment));
+            }
+            path = member;
+        }
+        Ok(Some(path))
+    }
+
+    fn namespace_identifier_path(&self, name: &str) -> Option<String> {
+        let (name, scopes) = self.quote_lookup_scope(name);
+        for scope in scopes.iter().rev() {
+            if let Some(path) = scope.namespace_roots.get(name) {
+                return Some(path.clone());
+            }
+            if let Some(binding) = scope.values.get(name) {
+                if let Some(StaticType::Namespace(path)) =
+                    binding.type_id.and_then(|type_id| self.types.get(type_id))
+                {
+                    return Some(path.clone());
+                }
+                let namespace_import = binding.kind == BindingKind::Import
+                    && (self.std_namespaces.contains_key(name)
+                        || self.namespace_members.contains_key(name)
+                        || scope
+                            .types
+                            .get(name)
+                            .is_some_and(|ty| ty.kind == TypeBindingKind::Namespace));
+                return (namespace_import || binding.kind == BindingKind::Namespace)
+                    .then(|| name.to_owned());
+            }
+            if self.type_only_namespaces.contains(name)
+                && scope
+                    .types
+                    .get(name)
+                    .is_some_and(|ty| ty.kind == TypeBindingKind::Namespace)
+            {
+                return Some(name.to_owned());
+            }
+            if let Some((path, name, member)) = self.scope_namespace_member(scope, name) {
+                return member.namespace.then(|| join_namespace_path(path, name));
+            }
+        }
+        None
+    }
+
+    fn scope_namespace_member<'scope>(
+        &'scope self,
+        scope: &'scope Scope,
+        name: &'scope str,
+    ) -> Option<(&'scope str, &'scope str, &'scope QualifiedValue)> {
+        let block = scope.namespace_block.as_ref()?;
+        self.namespace_member_at(&block.private_path, name)
+            .or_else(|| self.namespace_member_at(&block.path, name))
+    }
+
+    fn value_binding_scope(&self, name: &str) -> Option<&Scope> {
+        let (name, scopes) = self.quote_lookup_scope(name);
+        scopes.iter().rev().find(|scope| {
+            scope.values.contains_key(name) || self.scope_namespace_member(scope, name).is_some()
+        })
+    }
+
     fn lookup(&self, name: &str) -> Option<Binding> {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.values.get(name).copied())
+        let scope = self.value_binding_scope(name)?;
+        let (name, _) = self.quote_lookup_scope(name);
+        scope.values.get(name).copied().or_else(|| {
+            let (_, _, member) = self.scope_namespace_member(scope, name)?;
+            Some(Binding {
+                kind: member.kind,
+                initialized: true,
+                scope_id: scope.id,
+                type_id: member.type_id,
+                constructible: member.constructible,
+            })
+        })
     }
 
     fn check_binding_initialized(&mut self, identifier: &Identifier, binding: Binding) {
@@ -19370,7 +20158,11 @@ impl Resolver {
 
     fn resolve_identifier(&mut self, identifier: &Identifier) {
         if let Some(binding) = self.lookup(&identifier.name) {
-            self.check_binding_initialized(identifier, binding);
+            if binding.kind == BindingKind::Macro {
+                self.report_macro_as_value(identifier.span, &identifier.name);
+            } else {
+                self.check_binding_initialized(identifier, binding);
+            }
         } else if self.type_only_import_names.contains(&identifier.name) {
             self.diagnostics.push(Diagnostic::error_with_code(
                 identifier.span,
@@ -19404,24 +20196,15 @@ impl Resolver {
         };
 
         if let Some(binding) = self.lookup(&identifier.name) {
+            if binding.kind == BindingKind::Macro {
+                self.report_macro_as_value(identifier.span, &identifier.name);
+                return true;
+            }
             self.check_binding_initialized(identifier, binding);
             let has_construct_signature = is_new
-                && self
-                    .binding_static_type(binding)
-                    .is_some_and(|static_type| match static_type {
-                        StaticType::Function { signatures } => {
-                            signatures.iter().any(|signature| signature.is_construct)
-                        }
-                        StaticType::Interface(name) => self
-                            .interfaces
-                            .get(&name)
-                            .is_some_and(|contract| !contract.construct_signatures.is_empty()),
-                        StaticType::GenericInterface { name, .. } => self
-                            .interfaces
-                            .get(&name)
-                            .is_some_and(|contract| !contract.construct_signatures.is_empty()),
-                        _ => false,
-                    });
+                && binding
+                    .type_id
+                    .is_some_and(|type_id| self.has_construct_signature(type_id));
             if is_new
                 && binding.kind != BindingKind::Class
                 && !binding.constructible
@@ -19450,7 +20233,10 @@ impl Resolver {
                 ));
             }
             if binding.kind == BindingKind::Class {
-                self.check_constructor_access(&identifier.name, false, identifier.span);
+                let class_name = self
+                    .value_class_name(&identifier.name)
+                    .unwrap_or_else(|| identifier.name.clone());
+                self.check_constructor_access(&class_name, false, identifier.span);
             } else if let Some(owner) = self.binding_constructor_owner(binding) {
                 self.check_constructor_access(&owner, false, identifier.span);
             }
@@ -19482,11 +20268,14 @@ impl Resolver {
     }
 
     fn conditional_function_name(&self, name: &str) -> String {
-        if self.namespace_path.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{}.{name}", self.namespace_path.join("."))
-        }
+        self.scopes
+            .iter()
+            .rev()
+            .find_map(|scope| scope.namespace_block.as_ref())
+            .map_or_else(
+                || name.to_owned(),
+                |block| format!("{}.{name}", display_namespace_path(&block.path)),
+            )
     }
 
     fn conditional_function_unavailable(&self, name: &str) -> bool {
@@ -19506,14 +20295,16 @@ impl Resolver {
         ));
     }
 
-    fn lookup_function_contracts(&self, name: &str) -> Option<Vec<CallableContract>> {
-        self.scopes
-            .iter()
-            .rev()
-            .find(|scope| scope.values.contains_key(name))?
-            .function_contracts
-            .get(name)
-            .cloned()
+    fn lookup_function_contracts(&mut self, name: &str) -> Option<Vec<CallableContract>> {
+        let scope = self.value_binding_scope(name)?;
+        let (name, _) = self.quote_lookup_scope(name);
+        if let Some((_, _, member)) = self.scope_namespace_member(scope, name) {
+            if let Some(NamespaceValueDeclaration::Function(contracts)) = &member.declaration {
+                let contracts = contracts.clone();
+                return Some(self.bind_namespace_callable_contracts(contracts));
+            }
+        }
+        scope.function_contracts.get(name).cloned()
     }
 
     fn callable_contracts_for_callee(
@@ -19522,8 +20313,8 @@ impl Resolver {
         is_new: bool,
     ) -> Option<Vec<CallableContractInstance>> {
         if let Some(identifier) = direct_identifier(callee) {
-            if is_new || self.class_definitions.contains(&identifier.name) {
-                if let Some(info) = self.classes.get(&identifier.name) {
+            if let Some(class_name) = self.value_class_name(&identifier.name) {
+                if let Some(info) = self.classes.get(&class_name) {
                     if !info.constructors.is_empty() {
                         return Some(
                             info.constructors
@@ -21813,10 +22604,7 @@ impl Resolver {
                 .static_type_for_annotation(&TypeNode {
                     span: expression.span,
                     kind: TypeNodeKind::Named {
-                        name: Identifier {
-                            span: expression.span,
-                            name: "Error".to_owned(),
-                        },
+                        name: Identifier::new(expression.span, "Error"),
                         arguments: Vec::new(),
                     },
                 })
@@ -22657,6 +23445,11 @@ impl Resolver {
             })
     }
 
+    fn has_nonpublic_instance_member(&self, class_name: &str, member: &str) -> bool {
+        self.find_member_with_position(class_name, member, false)
+            .is_some_and(|(_, _, access)| !access.is_public())
+    }
+
     fn named_index_signature_contracts(&self, name: &str) -> Vec<IndexSignatureContract> {
         self.interfaces
             .get(name)
@@ -22683,6 +23476,9 @@ impl Resolver {
         };
         let substitutions = self.named_type_shape_substitutions(actual_name, actual_arguments);
         for (name, expected_property) in &expected.properties {
+            if self.has_nonpublic_instance_member(actual_name, name) {
+                return false;
+            }
             let Some(actual_property) = self.named_property_contract(actual_name, name) else {
                 if expected_property.optional {
                     continue;
@@ -22733,6 +23529,13 @@ impl Resolver {
         let Some(actual) = self.object_types.get(*actual_index) else {
             return false;
         };
+        if actual
+            .properties
+            .iter()
+            .any(|(name, _)| self.has_nonpublic_instance_member(expected_name, name))
+        {
+            return false;
+        }
         let substitutions = self.named_type_shape_substitutions(expected_name, expected_arguments);
         let expected_properties = self
             .interfaces
@@ -24265,7 +25068,7 @@ impl Resolver {
             StaticType::Never => "never".to_owned(),
             StaticType::Void => "void".to_owned(),
             StaticType::Object => "Object".to_owned(),
-            StaticType::Namespace(path) => format!("typeof {path}"),
+            StaticType::Namespace(path) => format!("typeof {}", display_namespace_path(path)),
             StaticType::Function { signatures } => signatures
                 .iter()
                 .map(|signature| {
@@ -24313,29 +25116,14 @@ impl Resolver {
                 self.display_static_type(*value),
                 self.display_static_type(*error)
             ),
-            StaticType::Class(name) | StaticType::Enum(name) => name.clone(),
-            StaticType::GenericEnum { name, arguments } => format!(
+            StaticType::Class(name) | StaticType::Enum(name) | StaticType::Interface(name) => {
+                display_namespace_path(name)
+            }
+            StaticType::GenericEnum { name, arguments }
+            | StaticType::GenericClass { name, arguments }
+            | StaticType::GenericInterface { name, arguments } => format!(
                 "{}<{}>",
-                name,
-                arguments
-                    .iter()
-                    .map(|argument| self.display_static_type(*argument))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            StaticType::GenericClass { name, arguments } => format!(
-                "{}<{}>",
-                name,
-                arguments
-                    .iter()
-                    .map(|argument| self.display_static_type(*argument))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            StaticType::Interface(name) => name.clone(),
-            StaticType::GenericInterface { name, arguments } => format!(
-                "{}<{}>",
-                name,
+                display_namespace_path(name),
                 arguments
                     .iter()
                     .map(|argument| self.display_static_type(*argument))
@@ -24422,7 +25210,7 @@ impl Resolver {
             let Some(info) = self.match_value_cache.get(&cache_key).cloned() else {
                 return;
             };
-            if info.missing {
+            if info.missing_span.is_some() {
                 self.report_match_missing_value(&info);
                 return;
             }
@@ -24454,6 +25242,118 @@ impl Resolver {
                 self.display_static_type(actual)
             ),
         ));
+    }
+
+    fn resolve_generator_yield(
+        &mut self,
+        generator: GeneratorYield,
+        yield_expression: &YieldExpression,
+    ) {
+        let argument = yield_expression.argument.as_deref();
+        let delegate = yield_expression.delegate;
+        let span = argument.map_or(yield_expression.span, |argument| argument.span);
+        if let (false, Some(argument), GeneratorYield::Annotated(expected)) =
+            (delegate, argument, generator)
+        {
+            self.check_expression_assignable(
+                expected,
+                argument,
+                span,
+                "yield-type-mismatch",
+                "yield value",
+            );
+            return;
+        }
+
+        let mut yielded_type = match argument {
+            Some(argument) => self.static_type_for_expression(argument),
+            None => Some(self.intern_type(StaticType::Undefined)),
+        };
+        if let (true, Some(source_type)) = (delegate, yielded_type) {
+            let Some(element) = self.generator_iteration_element(source_type, &mut HashSet::new())
+            else {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "yield-delegate-not-iterable",
+                    format!(
+                        "`yield*` requires an Iterable or Iterator, but received `{}`",
+                        self.display_static_type(source_type)
+                    ),
+                ));
+                return;
+            };
+            if !self.context().await_allowed && element.semantics != IterationSemantics::Sync {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "yield-delegate-async",
+                    "`yield*` with asynchronous iterator steps requires an async generator",
+                ));
+                return;
+            }
+            yielded_type = Some(element.element_type);
+        }
+
+        match (generator, yielded_type) {
+            (GeneratorYield::Inferred, yielded_type) => self
+                .inferred_generator_yields
+                .last_mut()
+                .expect("generator yield inference frame exists")
+                .push(yielded_type),
+            (GeneratorYield::Annotated(Some(expected)), Some(actual))
+                if !self.static_types_compatible(expected, actual) =>
+            {
+                let subject = if delegate {
+                    "delegated yield element"
+                } else {
+                    "yield value"
+                };
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "yield-type-mismatch",
+                    format!(
+                        "{subject} expects `{}`, but received `{}`",
+                        self.display_static_type(expected),
+                        self.display_static_type(actual)
+                    ),
+                ));
+            }
+            (GeneratorYield::Annotated(_), _) => {}
+        }
+    }
+
+    fn generator_iteration_element(
+        &mut self,
+        source_type: usize,
+        visited_parameters: &mut HashSet<usize>,
+    ) -> Option<IterationElement> {
+        match self.types.get(source_type).cloned()? {
+            StaticType::Union(members) => {
+                let mut members = members.into_iter();
+                let first =
+                    self.generator_iteration_element(members.next()?, visited_parameters)?;
+                members.try_fold(first, |previous, member| {
+                    let next = self.generator_iteration_element(member, visited_parameters)?;
+                    Some(self.combine_iteration_elements(previous, next))
+                })
+            }
+            StaticType::TypeParameter { .. } => {
+                let constraint = self.type_parameter_constraints.get(&source_type).copied()?;
+                if !visited_parameters.insert(source_type) {
+                    return None;
+                }
+                let result = self.generator_iteration_element(constraint, visited_parameters);
+                visited_parameters.remove(&source_type);
+                result
+            }
+            StaticType::Never => Some(IterationElement {
+                element_type: source_type,
+                semantics: IterationSemantics::Sync,
+                error_type: None,
+            }),
+            _ => self
+                .iteration_source_element(source_type, &mut HashSet::new())
+                .or_else(|| self.iteration_iterator_element(source_type, &mut HashSet::new())),
+        }
     }
 
     fn static_array_literal_accepts_type(
@@ -24533,7 +25433,7 @@ impl Resolver {
             let Some(info) = self.match_value_cache.get(&cache_key).cloned() else {
                 return;
             };
-            if info.missing {
+            if info.missing_span.is_some() {
                 self.report_match_missing_value(&info);
                 return;
             }
@@ -25060,10 +25960,10 @@ impl Resolver {
                                 &method.type_parameters,
                                 &method.parameters,
                                 method.return_type.as_ref(),
-                                &body.statements,
+                                Some(&body.statements),
                                 true,
                                 method.is_async,
-                                method.is_generator,
+                                method.is_generator.then_some(method.span),
                                 None,
                             );
                             if let (Some(inferred_return), Some(name)) =
@@ -25085,6 +25985,17 @@ impl Resolver {
                                 method.is_generator,
                                 false,
                             );
+                        } else if method.is_generator {
+                            self.resolve_callable(
+                                &method.type_parameters,
+                                &method.parameters,
+                                method.return_type.as_ref(),
+                                None,
+                                true,
+                                method.is_async,
+                                Some(method.span),
+                                None,
+                            );
                         } else {
                             self.resolve_interface_member_signature(method);
                         }
@@ -25096,39 +26007,30 @@ impl Resolver {
             }
             StatementKind::TypeAlias(type_alias) => self.resolve_type_alias(type_alias),
             StatementKind::Namespace(namespace) => {
+                if !self.namespace_declarations.contains_key(&namespace.span) {
+                    let scope = self.scopes.last().expect("scope exists");
+                    let local_scope = (self.scopes.len() > 2).then_some(scope.id);
+                    self.collect_namespace_declaration(namespace, None, false, local_scope);
+                    self.predeclare_statement_binding(statement);
+                }
                 if let Some(segment) = namespace.name.segments.first() {
                     self.ensure_declared_initialized(segment, BindingKind::Namespace);
                 }
-                if self
-                    .collected_namespace_declarations
-                    .insert((namespace.span.start, namespace.span.end))
-                {
-                    let mut path = self.namespace_path.clone();
-                    path.extend(
-                        namespace
-                            .name
-                            .segments
-                            .iter()
-                            .map(|segment| segment.name.clone()),
-                    );
-                    self.collect_namespace_bindings(&namespace.body, &path.join("."));
-                }
-                let previous_path_len = self.namespace_path.len();
-                self.namespace_path.extend(
-                    namespace
-                        .name
-                        .segments
-                        .iter()
-                        .map(|segment| segment.name.clone()),
-                );
+                let block = self
+                    .namespace_declarations
+                    .get(&namespace.span)
+                    .map(|declaration| declaration.block.clone());
                 self.push_scope();
+                self.scopes
+                    .last_mut()
+                    .expect("scope exists")
+                    .namespace_block = block;
                 self.predeclare_scope_bindings(&namespace.body);
                 for statement in &namespace.body {
                     self.resolve_statement(statement, true);
                 }
                 self.resolve_export_lists(&namespace.body);
                 self.pop_scope();
-                self.namespace_path.truncate(previous_path_len);
             }
             StatementKind::Annotation(annotation) => {
                 self.declare(&annotation.name, BindingKind::Annotation, true);
@@ -25137,24 +26039,23 @@ impl Resolver {
                         &[],
                         &constructor.parameters,
                         None,
-                        &constructor.body.statements,
+                        Some(&constructor.body.statements),
                         true,
                         false,
-                        false,
+                        None,
                         None,
                     );
                 }
             }
             StatementKind::Macro(macro_declaration) => {
-                self.declare(&macro_declaration.name, BindingKind::Function, true);
                 self.resolve_callable(
                     &macro_declaration.type_parameters,
                     &macro_declaration.parameters,
                     macro_declaration.return_type.as_ref(),
-                    &macro_declaration.body.statements,
+                    Some(&macro_declaration.body.statements),
                     false,
                     false,
-                    false,
+                    None,
                     None,
                 );
                 if !ambient {
@@ -25206,6 +26107,8 @@ impl Resolver {
                     self.resolve_expression_with_expected(argument, expected);
                     self.check_return_assignable(argument);
                     if let Some(type_id) = self.static_type_for_expression(argument) {
+                        self.expression_static_types
+                            .insert((argument.span.start, argument.span.end), type_id);
                         self.record_promise_errors(type_id, false);
                     }
                 }
@@ -25361,7 +26264,26 @@ impl Resolver {
             }
             StatementKind::Block(block) => self.resolve_block(block),
             StatementKind::Expression(expression_statement) => {
-                self.resolve_expression(&expression_statement.expression);
+                let expression = &expression_statement.expression;
+                self.resolve_expression(expression);
+                let mut operand = expression;
+                while let ExpressionKind::Parenthesized(inner) = &operand.kind {
+                    operand = inner;
+                }
+                if matches!(
+                    operand.kind,
+                    ExpressionKind::Call { .. } | ExpressionKind::Await(_)
+                ) {
+                    let never_type =
+                        self.static_type_for_expression(expression)
+                            .filter(|type_id| {
+                                matches!(self.types.get(*type_id), Some(StaticType::Never))
+                            });
+                    if let Some(type_id) = never_type {
+                        self.expression_static_types
+                            .insert((expression.span.start, expression.span.end), type_id);
+                    }
+                }
             }
             StatementKind::Empty => {}
         }
@@ -26534,10 +27456,7 @@ impl Resolver {
         let type_node = TypeNode {
             span: Span::new(0, 0),
             kind: TypeNodeKind::Named {
-                name: Identifier {
-                    span: Span::new(0, 0),
-                    name: name.to_owned(),
-                },
+                name: Identifier::new(Span::empty(0), name),
                 arguments: Vec::new(),
             },
         };
@@ -26571,31 +27490,26 @@ impl Resolver {
         self.intern_type(StaticType::GenericClass { name, arguments })
     }
 
-    fn standard_generic_interface_type(
-        &mut self,
-        name: &str,
-        arguments: impl IntoIterator<Item = usize>,
-    ) -> Option<usize> {
-        let export = stdlib::export_by_name(name)?;
-        let canonical = export.name;
-        let arguments = arguments.into_iter().collect::<Vec<_>>();
-        Some(self.intern_type(StaticType::GenericInterface {
-            name: canonical.to_owned(),
-            arguments,
-        }))
-    }
-
     fn canonical_type_name(&self, name: &str) -> Option<&str> {
         self.scopes
             .iter()
             .rev()
-            .find_map(|scope| scope.types.get(name))
+            .find_map(|scope| self.scope_type_binding(scope, name))
             .or_else(|| self.qualified_types.get(name))
             .and_then(|binding| binding.canonical.as_deref())
     }
 
     fn canonical_type_node_name(&self, type_node: &TypeNode) -> Option<String> {
-        let name = type_node_type_name(type_node)?;
+        let name = match &type_node.kind {
+            TypeNodeKind::Qualified { name, .. } => {
+                self.qualified_type_path(name)
+                    .ok()
+                    .flatten()
+                    .or_else(|| self.canonical_std_type_name(name).map(str::to_owned))?
+            }
+            TypeNodeKind::Parenthesized(inner) => return self.canonical_type_node_name(inner),
+            _ => type_node_type_name(type_node)?,
+        };
         Some(self.canonical_type_name(&name).unwrap_or(&name).to_owned())
     }
 
@@ -26611,6 +27525,111 @@ impl Resolver {
     }
 
     fn resolve_try(&mut self, try_statement: &TryStatement) {
+        let Some(finally_body) = &try_statement.finally_body else {
+            self.resolve_try_and_catches(try_statement);
+            return;
+        };
+
+        let context = self.context();
+        let catch_count = self.catch_scopes.len();
+        let catch_start = catch_count.saturating_sub(context.catch_depth);
+        let pending_catches = self.catch_scopes[catch_start..]
+            .iter()
+            .map(|scope| CatchScope {
+                handlers: scope.handlers.clone(),
+                ..CatchScope::default()
+            })
+            .collect::<Vec<_>>();
+        self.catch_scopes.extend(pending_catches);
+        let tracks_effects =
+            self.begin_promise_effects(None, try_statement.span, !self.promise_effects.is_empty());
+        let return_promise_type =
+            context
+                .return_promise_type
+                .zip(context.return_type)
+                .map(|(_, value)| {
+                    let error = self.intern_type(StaticType::Unknown);
+                    self.intern_type(StaticType::Promise { value, error })
+                });
+        self.push_context(Context {
+            return_promise_type,
+            ..context
+        });
+        self.resolve_try_and_catches(try_statement);
+        self.pop_context();
+        let pending_effects =
+            tracks_effects.then(|| self.promise_effects.pop().expect("try effect frame exists"));
+        let pending_catches = self.catch_scopes.split_off(catch_count);
+
+        self.resolve_block(finally_body);
+        if self.finally_overrides_exit(&finally_body.statements) {
+            return;
+        }
+
+        for (scope, pending) in self.catch_scopes[catch_start..]
+            .iter_mut()
+            .zip(pending_catches)
+        {
+            scope.seen_errors.extend(pending.seen_errors);
+            scope.unknown_errors |= pending.unknown_errors;
+        }
+        if let (Some(pending), Some(frame)) = (pending_effects, self.promise_effects.last_mut()) {
+            frame.inferred_errors.extend(pending.inferred_errors);
+            frame.caught_errors.extend(pending.caught_errors);
+            frame
+                .caught_release_errors
+                .extend(pending.caught_release_errors);
+            let release_errors = std::mem::take(&mut frame.pending_release_errors);
+            let release_errors = pending
+                .pending_release_errors
+                .into_iter()
+                .fold(release_errors, |errors, error| {
+                    self.merge_rejection_errors(errors, error)
+                });
+            if let Some(frame) = self.promise_effects.last_mut() {
+                frame.pending_release_errors = release_errors;
+            }
+        }
+    }
+
+    fn finally_overrides_exit(&self, statements: &[Statement]) -> bool {
+        statements
+            .iter()
+            .any(|statement| self.finally_statement_exits(statement))
+    }
+
+    fn finally_statement_exits(&self, statement: &Statement) -> bool {
+        match &statement.kind {
+            StatementKind::Break(_) | StatementKind::Continue(_) => true,
+            StatementKind::Block(block) => self.finally_overrides_exit(&block.statements),
+            StatementKind::If(if_statement) => {
+                if_statement
+                    .else_branch
+                    .as_deref()
+                    .is_some_and(|else_branch| {
+                        self.finally_statement_exits(&if_statement.then_branch)
+                            && self.finally_statement_exits(else_branch)
+                    })
+            }
+            StatementKind::Try(try_statement) => {
+                try_statement
+                    .finally_body
+                    .as_ref()
+                    .is_some_and(|body| self.finally_overrides_exit(&body.statements))
+                    || (self.finally_overrides_exit(&try_statement.body.statements)
+                        && try_statement
+                            .catch_clauses
+                            .iter()
+                            .all(|clause| self.finally_overrides_exit(&clause.body.statements)))
+            }
+            _ => {
+                self.callable_body_flow(std::slice::from_ref(statement), false)
+                    == BlockFlow::Returns
+            }
+        }
+    }
+
+    fn resolve_try_and_catches(&mut self, try_statement: &TryStatement) {
         let (seen_errors, unknown_errors) = if try_statement.catch_clauses.is_empty() {
             self.resolve_block(&try_statement.body);
             (Vec::new(), false)
@@ -26751,10 +27770,6 @@ impl Resolver {
                     .retain(|error| !newly_caught.contains(error));
                 frame.caught_release_errors.extend(newly_caught);
             }
-        }
-
-        if let Some(finally_body) = &try_statement.finally_body {
-            self.resolve_block(finally_body);
         }
     }
 
@@ -26923,6 +27938,46 @@ impl Resolver {
         }
     }
 
+    fn exclude_match_pattern_type(
+        &mut self,
+        subject_type: Option<usize>,
+        pattern: &Pattern,
+    ) -> Option<usize> {
+        let subject_type = subject_type?;
+        let Some(StaticType::Union(members)) = self.types.get(subject_type).cloned() else {
+            return Some(subject_type);
+        };
+        let remaining = members
+            .into_iter()
+            .filter(|member| !self.match_pattern_covers_type(pattern, *member))
+            .collect::<Vec<_>>();
+        Some(self.intern_union(remaining))
+    }
+
+    fn match_pattern_covers_type(&mut self, pattern: &Pattern, type_id: usize) -> bool {
+        let Some(domain) = self.runtime_match_domain_for_static_type(type_id) else {
+            return false;
+        };
+        let mut covered = HashSet::new();
+        let mut catch_all = false;
+        let mut uncertain = false;
+        collect_runtime_pattern_coverage(
+            self,
+            pattern,
+            &domain,
+            &mut covered,
+            &mut catch_all,
+            &mut uncertain,
+        );
+        catch_all
+            || match domain {
+                MatchDomain::Boolean => covered.contains("true") && covered.contains("false"),
+                MatchDomain::Values(values) => values.is_subset(&covered),
+                MatchDomain::Enum { members, .. } => members.is_subset(&covered),
+                _ => false,
+            }
+    }
+
     fn narrow_to_pattern_type(
         &mut self,
         subject_type: Option<usize>,
@@ -27085,7 +28140,7 @@ impl Resolver {
         for statement in &block.statements {
             self.resolve_statement(statement, false);
         }
-        let info = self.match_block_value_info(&block.statements);
+        let info = self.match_block_value_info(block, true);
         self.pop_scope();
         info
     }
@@ -27095,23 +28150,19 @@ impl Resolver {
             &function.type_parameters,
             &function.parameters,
             function.return_type.as_ref(),
-            &function.body.statements,
+            (!ambient || !function.is_generator).then_some(function.body.statements.as_slice()),
             false,
             function.is_async,
-            function.is_generator,
+            function.is_generator.then_some(function.span),
             Some(self.function_descriptor_callable(function)),
         );
         if let Some(inferred_return) = inferred_return {
             self.set_function_inferred_return(&function.name.name, function.span, inferred_return);
-            if !self.namespace_path.is_empty() {
-                let namespace = self.namespace_path.join(".");
-                self.set_namespace_function_inferred_return(
-                    &namespace,
-                    &function.name.name,
-                    function.span,
-                    inferred_return,
-                );
-            }
+            self.set_namespace_function_inferred_return(
+                &function.name.name,
+                function.span,
+                inferred_return,
+            );
         }
         if !ambient {
             self.check_return_paths(
@@ -27128,15 +28179,22 @@ impl Resolver {
 
     fn set_namespace_function_inferred_return(
         &mut self,
-        namespace: &str,
         name: &str,
         span: Span,
         inferred_return: usize,
     ) {
+        let Some(block) = self.current_namespace_block() else {
+            return;
+        };
+        let Some((container, name, _)) = self.namespace_member_entry(&block.path, name) else {
+            return;
+        };
+        let container = container.to_owned();
+        let name = name.to_owned();
         let Some(member) = self
             .namespace_members
-            .get_mut(namespace)
-            .and_then(|members| members.get_mut(name))
+            .get_mut(&container)
+            .and_then(|members| members.get_mut(&name))
         else {
             return;
         };
@@ -27154,27 +28212,50 @@ impl Resolver {
         type_parameters: &[TypeParameter],
         parameters: &[Parameter],
         return_type: Option<&TypeNode>,
-        body: &[Statement],
+        body: Option<&[Statement]>,
         this_allowed: bool,
         await_allowed: bool,
-        is_generator: bool,
+        generator_span: Option<Span>,
         descriptor_owner: Option<DescriptorCallable>,
     ) -> Option<usize> {
         self.push_function_scope();
         if let Some(owner) = &descriptor_owner {
             self.bind_runtime_type_parameters(type_parameters, owner);
         }
-        let return_value_required =
-            !is_generator && return_type_requires_value(return_type, await_allowed);
+        let is_generator = generator_span.is_some();
         let annotated_return_type =
             return_type.and_then(|type_node| self.static_type_for_annotation(type_node));
-        let generator_yield = if is_generator {
-            annotated_return_type.and_then(|return_type| self.generator_yield_type(return_type))
-        } else {
-            None
+        let generator_types = match (generator_span, return_type, annotated_return_type) {
+            (Some(_), Some(annotation), Some(type_id)) => {
+                self.check_generator_annotation(type_id, annotation.span, await_allowed)
+            }
+            _ => None,
         };
+        let generator_yield = generator_span.filter(|_| body.is_some()).map(|_| {
+            if return_type.is_none() {
+                self.inferred_generator_yields.push(Vec::new());
+                GeneratorYield::Inferred
+            } else {
+                GeneratorYield::Annotated(generator_types.map(|(element, _)| element))
+            }
+        });
         let mut return_type_id = annotated_return_type;
         let mut return_promise_type = None;
+        let return_value_required = if is_generator {
+            return_type_id = generator_types.map(|(_, completion)| completion);
+            if let (true, Some(value)) = (await_allowed, return_type_id) {
+                let error = self.intern_type(StaticType::Unknown);
+                return_promise_type = Some(self.intern_type(StaticType::Promise { value, error }));
+            }
+            return_type_id.is_some_and(|type_id| {
+                !matches!(
+                    self.types.get(type_id),
+                    Some(StaticType::Void | StaticType::Undefined)
+                )
+            })
+        } else {
+            return_type_requires_value(return_type, await_allowed)
+        };
         if await_allowed && !is_generator {
             if let Some(annotated) = annotated_return_type {
                 if let Some(StaticType::Promise { value, .. }) = self.types.get(annotated) {
@@ -27183,14 +28264,19 @@ impl Resolver {
                 }
             }
         }
-        let effect_span = return_type
-            .map(|type_node| type_node.span)
+        let effect_span = generator_span
+            .or_else(|| return_type.map(|type_node| type_node.span))
             .or_else(|| parameters.first().map(|parameter| parameter.span))
-            .unwrap_or_else(|| Span::new(0, 0));
+            .unwrap_or_else(|| Span::empty(0));
+        let promise_annotation = if is_generator {
+            None
+        } else {
+            annotated_return_type
+        };
         let tracks_promise_effects = self.begin_promise_effects(
-            annotated_return_type,
+            promise_annotation,
             effect_span,
-            await_allowed && !is_generator,
+            await_allowed || is_generator,
         );
         self.push_context(Context {
             returns_allowed: true,
@@ -27210,29 +28296,58 @@ impl Resolver {
         if let Some(return_type) = return_type {
             self.resolve_type_node(return_type);
         }
-        self.predeclare_scope_bindings(body);
-        for statement in body {
-            self.resolve_statement(statement, false);
-        }
-        let inferred_return = if return_type.is_none() && !is_generator {
-            self.infer_callable_return_type(effect_span, body, false, await_allowed)
-        } else {
-            None
-        };
+        let inferred_return = body.and_then(|body| {
+            self.predeclare_scope_bindings(body);
+            for statement in body {
+                self.resolve_statement(statement, false);
+            }
+            if let Some(span) = generator_span {
+                if return_value_required {
+                    self.check_generator_return_paths(span, body);
+                }
+                if matches!(generator_yield, Some(GeneratorYield::Inferred)) {
+                    let yields = self
+                        .inferred_generator_yields
+                        .pop()
+                        .expect("generator yield inference frame exists");
+                    let element = self.infer_generator_yield_type(span, yields)?;
+                    let completion = self.infer_callable_completion_type(
+                        span,
+                        body,
+                        false,
+                        await_allowed,
+                        true,
+                    )?;
+                    let output = if await_allowed {
+                        let value = self.generator_iterator_result_type(element, completion);
+                        let error = self.intern_type(StaticType::Never);
+                        Some(self.intern_type(StaticType::Promise { value, error }))
+                    } else {
+                        None
+                    };
+                    return Some(self.generator_type(element, completion, output));
+                }
+                return None;
+            }
+            if return_type.is_none() {
+                self.infer_callable_return_type(effect_span, body, false, await_allowed)
+            } else {
+                None
+            }
+        });
         let inferred_errors = if tracks_promise_effects {
             self.finish_promise_effects()
         } else {
             None
         };
-        let inferred_return = inferred_return.map(|inferred_return| {
-            self.merge_inferred_promise_errors(inferred_return, inferred_errors)
-        });
         self.pop_scope();
         self.pop_context();
         if is_generator {
-            self.infer_generator_return_type(effect_span, body)
-        } else {
             inferred_return
+        } else {
+            inferred_return.map(|inferred_return| {
+                self.merge_inferred_promise_errors(inferred_return, inferred_errors)
+            })
         }
     }
 
@@ -27291,12 +28406,42 @@ impl Resolver {
         implicit_tail: bool,
         is_async: bool,
     ) -> Option<usize> {
-        let flow = block_flow(body, implicit_tail);
-        let mut collected = CollectedReturnValues::default();
+        let value =
+            self.infer_callable_completion_type(span, body, implicit_tail, false, is_async)?;
+        if is_async {
+            let error = self.intern_type(StaticType::Never);
+            Some(self.intern_type(StaticType::Promise { value, error }))
+        } else {
+            Some(value)
+        }
+    }
+
+    fn infer_callable_completion_type(
+        &mut self,
+        span: Span,
+        body: &[Statement],
+        implicit_tail: bool,
+        await_returns: bool,
+        allow_finally_override: bool,
+    ) -> Option<usize> {
+        let flow = self.callable_body_flow(body, implicit_tail);
+        let finally_overrides_exit = |statements: &[Statement]| {
+            allow_finally_override && self.finally_overrides_exit(statements)
+        };
+        let mut collected = CollectedReturnValues {
+            values: Vec::new(),
+            bare_return: false,
+            finally_overrides_exit: &finally_overrides_exit,
+        };
         collect_return_values(body, implicit_tail, &mut collected);
+        let CollectedReturnValues {
+            values: return_expressions,
+            bare_return,
+            ..
+        } = collected;
 
         let mut values = Vec::new();
-        for expression in collected.values {
+        for expression in return_expressions {
             let Some(type_id) = self.static_type_for_expression(expression) else {
                 if self.reported_expression_errors.insert((
                     span.start,
@@ -27311,10 +28456,14 @@ impl Resolver {
                 }
                 return None;
             };
-            values.push(type_id);
+            values.push(if await_returns {
+                self.awaited_type(type_id)?
+            } else {
+                type_id
+            });
         }
 
-        let has_void_path = collected.bare_return || flow != BlockFlow::Returns;
+        let has_void_path = bare_return || flow != BlockFlow::Returns;
         let success_type = if values.is_empty() {
             if has_void_path {
                 self.intern_type(StaticType::Void)
@@ -27359,23 +28508,17 @@ impl Resolver {
             common
         };
 
-        if is_async {
-            let error = self.intern_type(StaticType::Never);
-            Some(self.intern_type(StaticType::Promise {
-                value: success_type,
-                error,
-            }))
-        } else {
-            Some(success_type)
-        }
+        Some(success_type)
     }
 
-    fn infer_generator_return_type(&mut self, span: Span, body: &[Statement]) -> Option<usize> {
-        let mut values = Vec::new();
-        collect_yield_values(body, &mut values);
+    fn infer_generator_yield_type(
+        &mut self,
+        span: Span,
+        values: Vec<Option<usize>>,
+    ) -> Option<usize> {
         let mut yielded = Vec::new();
-        for expression in values {
-            let Some(type_id) = self.static_type_for_expression(expression) else {
+        for type_id in values {
+            let Some(type_id) = type_id else {
                 if self.reported_expression_errors.insert((
                     span.start,
                     span.end,
@@ -27389,7 +28532,9 @@ impl Resolver {
                 }
                 return None;
             };
-            yielded.push(type_id);
+            if !matches!(self.types.get(type_id), Some(StaticType::Never)) {
+                yielded.push(type_id);
+            }
         }
         let element = if yielded.is_empty() {
             self.intern_type(StaticType::Never)
@@ -27417,19 +28562,145 @@ impl Resolver {
             };
             common
         };
-        self.standard_generic_interface_type("Generator", [element])
+        Some(element)
     }
 
-    fn generator_yield_type(&mut self, return_type: usize) -> Option<usize> {
-        let canonical = stdlib::export_by_name("Generator").map(|export| export.name)?;
-        match self.types.get(return_type).cloned()? {
-            StaticType::GenericInterface { name, arguments } if name == canonical => {
-                arguments.first().copied()
+    fn generator_type_from_annotation(
+        &mut self,
+        arguments: &[TypeNode],
+        substitutions: &HashMap<String, usize>,
+        expanding_aliases: &mut HashSet<String>,
+    ) -> Option<usize> {
+        let arguments = arguments
+            .iter()
+            .map(|argument| {
+                self.static_type_for_annotation_inner(argument, substitutions, expanding_aliases)
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let element = *arguments.first()?;
+        let completion = arguments
+            .get(1)
+            .copied()
+            .unwrap_or_else(|| self.intern_type(StaticType::Void));
+        Some(self.generator_type(element, completion, arguments.get(2).copied()))
+    }
+
+    fn generator_type(
+        &mut self,
+        element: usize,
+        completion: usize,
+        output: Option<usize>,
+    ) -> usize {
+        let output =
+            output.unwrap_or_else(|| self.generator_iterator_result_type(element, completion));
+        self.intern_type(StaticType::GenericInterface {
+            name: "Generator".to_owned(),
+            arguments: vec![element, completion, output],
+        })
+    }
+
+    fn generator_iterator_result_type(&mut self, element: usize, completion: usize) -> usize {
+        let export = stdlib::export_by_name("IteratorResult").expect("standard iterator result");
+        self.enums.entry(export.name.to_owned()).or_insert_with(|| {
+            EnumInfo::from_std(
+                export.name,
+                export.enum_members.expect("iterator result enum members"),
+                export.type_parameter_names,
+            )
+        });
+        self.enum_type_with_arguments(export.name, vec![element, completion])
+    }
+
+    fn generator_member_view(
+        &mut self,
+        arguments: &[usize],
+        member: &str,
+    ) -> Option<ReceiverMemberView> {
+        let &[element, completion, output] = arguments else {
+            return None;
+        };
+        let return_type = match member {
+            "next" => output,
+            "iterator" => self.generator_type(element, completion, Some(output)),
+            _ => return None,
+        };
+        let mut contract = callable_contract(
+            Span::empty(0),
+            MemberAccess::Public,
+            &[],
+            &[],
+            None,
+            false,
+            false,
+            false,
+        );
+        contract.inferred_return_type = Some(return_type);
+        Some(ReceiverMemberView {
+            owner: "Generator".to_owned(),
+            is_static: false,
+            contract: ClassMemberContract::Method(vec![contract]),
+            substitutions: HashMap::new(),
+        })
+    }
+
+    fn check_generator_annotation(
+        &mut self,
+        return_type: usize,
+        span: Span,
+        is_async: bool,
+    ) -> Option<(usize, usize)> {
+        let StaticType::GenericInterface { name, arguments } = self.types.get(return_type)? else {
+            return None;
+        };
+        if self.std_interface_identity(name) != Some("Generator") {
+            return None;
+        }
+        let &[element, completion, output] = arguments.as_slice() else {
+            return None;
+        };
+        let expected_mode = if is_async {
+            IterationSemantics::Async
+        } else {
+            IterationSemantics::Sync
+        };
+        let output_mode = self
+            .iteration_next_output_element(output, &mut HashSet::new())
+            .map(|step| step.semantics);
+        if output_mode != Some(expected_mode) {
+            let message = if is_async {
+                "an async generator requires promised iterator steps"
+            } else {
+                "a synchronous generator requires synchronous iterator steps"
+            };
+            self.diagnostics.push(Diagnostic::error_with_code(
+                span,
+                "generator-output-mode",
+                message,
+            ));
+        } else if let Some(actual) = self.awaited_type(output) {
+            let expected = self.generator_iterator_result_type(element, completion);
+            if !self.static_types_compatible(expected, actual) {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    span,
+                    "generator-output-type",
+                    format!(
+                        "generator steps expect `{}`, but the annotation produces `{}`",
+                        self.display_static_type(expected),
+                        self.display_static_type(actual)
+                    ),
+                ));
             }
-            StaticType::GenericClass { name, arguments } if name == canonical => {
-                arguments.first().copied()
-            }
-            _ => None,
+        }
+        Some((element, completion))
+    }
+
+    fn check_generator_return_paths(&mut self, span: Span, body: &[Statement]) {
+        if self.callable_body_flow(body, false) == BlockFlow::FallsThrough {
+            self.diagnostics.push(Diagnostic::error_with_code(
+                span,
+                "missing-return",
+                "not all code paths return a value required by the generator's completion type",
+            ));
         }
     }
 
@@ -27445,7 +28716,7 @@ impl Resolver {
         if is_generator || !return_type_requires_value(return_type, is_async) {
             return;
         }
-        if block_flow(body, implicit_tail) == BlockFlow::FallsThrough {
+        if self.callable_body_flow(body, implicit_tail) == BlockFlow::FallsThrough {
             self.diagnostics.push(Diagnostic::error_with_code(
                 span,
                 "missing-return",
@@ -27454,12 +28725,25 @@ impl Resolver {
         }
     }
 
+    fn callable_body_flow(&self, body: &[Statement], implicit_tail: bool) -> BlockFlow {
+        block_flow(body, implicit_tail, &|expression| {
+            self.expression_is_known_never(expression)
+        })
+    }
+
+    fn expression_is_known_never(&self, expression: &Expression) -> bool {
+        self.expression_static_types
+            .get(&(expression.span.start, expression.span.end))
+            .is_some_and(|type_id| matches!(self.types.get(*type_id), Some(StaticType::Never)))
+    }
+
     fn resolve_parameters(
         &mut self,
         parameters: &[Parameter],
         contextual: Option<&[StaticFunctionParameter]>,
     ) {
         let mut optional_seen = false;
+        let mut parameter_types = Vec::with_capacity(parameters.len());
 
         let parent_context = self.context();
         self.push_context(Context {
@@ -27492,40 +28776,44 @@ impl Resolver {
             optional_seen |= parameter.optional;
 
             self.declare_binding_pattern(&parameter.pattern, BindingKind::Parameter, false);
-            if let Some(type_node) = &parameter.type_node {
+            let type_id = if let Some(type_node) = &parameter.type_node {
                 self.resolve_type_node(type_node);
-                let type_id = self.static_type_for_annotation(type_node).map(|type_id| {
+                self.static_type_for_annotation(type_node).map(|type_id| {
                     if parameter.optional {
                         let undefined = self.intern_type(StaticType::Undefined);
                         self.intern_union([type_id, undefined])
                     } else {
                         type_id
                     }
-                });
-                if let Some(identifier) = parameter.pattern.as_identifier() {
-                    self.set_binding_type(&identifier.name, type_id);
-                    if type_id.is_none() && !parameter.optional {
+                })
+            } else {
+                contextual
+                    .and_then(|parameters| parameters.get(index))
+                    .map(|parameter| parameter.type_id)
+            };
+            if let Some(identifier) = parameter.pattern.as_identifier() {
+                self.set_binding_type(&identifier.name, type_id);
+                if type_id.is_none() && !parameter.optional {
+                    if let Some(type_node) = &parameter.type_node {
                         self.record_unresolved_value_type(identifier, type_node);
                     }
-                } else {
-                    self.apply_binding_pattern_type(&parameter.pattern, type_id, false);
                 }
-            } else if let Some(type_id) = contextual.and_then(|parameters| parameters.get(index)) {
-                if let Some(identifier) = parameter.pattern.as_identifier() {
-                    self.set_binding_type(&identifier.name, Some(type_id.type_id));
-                } else {
-                    self.apply_binding_pattern_type(
-                        &parameter.pattern,
-                        Some(type_id.type_id),
-                        false,
-                    );
-                }
+            } else {
+                self.apply_binding_pattern_type(&parameter.pattern, type_id, false);
             }
+            parameter_types.push(type_id);
         }
 
-        for parameter in parameters {
+        for (parameter, expected) in parameters.iter().zip(parameter_types) {
             if let Some(default_value) = &parameter.default_value {
-                self.resolve_expression(default_value);
+                self.resolve_expression_with_expected(default_value, expected);
+                self.check_expression_assignable(
+                    expected,
+                    default_value,
+                    default_value.span,
+                    "parameter-default-type-mismatch",
+                    "parameter default value",
+                );
             }
             self.resolve_binding_pattern_defaults(&parameter.pattern);
         }
@@ -27691,10 +28979,11 @@ impl Resolver {
                         &method.type_parameters,
                         &method.parameters,
                         method.return_type.as_ref(),
-                        &method.body.statements,
+                        (!ambient || !method.is_generator)
+                            .then_some(method.body.statements.as_slice()),
                         true,
                         method.is_async,
-                        method.is_generator,
+                        method.is_generator.then_some(method.span),
                         method_descriptor_owner,
                     );
                     if let (Some(inferred_return), Some(name)) =
@@ -27732,10 +29021,10 @@ impl Resolver {
                             &[],
                             &accessor.parameters,
                             accessor.return_type.as_ref(),
-                            &body.statements,
+                            Some(&body.statements),
                             true,
                             accessor.is_async,
-                            false,
+                            None,
                             None,
                         );
                         if !ambient {
@@ -27774,10 +29063,10 @@ impl Resolver {
                         &constructor.type_parameters,
                         &constructor.parameters,
                         None,
-                        &constructor.body.statements,
+                        Some(&constructor.body.statements),
                         true,
                         false,
-                        false,
+                        None,
                         descriptor_owner
                             .as_ref()
                             .map(|owner| owner.member("constructor", constructor.span)),
@@ -28082,7 +29371,7 @@ impl Resolver {
         match &target.kind {
             ExpressionKind::Identifier(identifier) => {
                 if let Some(binding) = self.lookup(&identifier.name) {
-                    if !binding.kind.is_assignable() {
+                    if !binding.kind.is_assignable() && binding.kind != BindingKind::Macro {
                         self.diagnostics.push(Diagnostic::error(
                             identifier.span,
                             format!("cannot assign to `{}`", identifier.name),
@@ -28142,10 +29431,17 @@ impl Resolver {
                     }
                 }
             }
-            ExpressionKind::Index { object, index, .. } => {
+            ExpressionKind::Index {
+                object,
+                index,
+                optional,
+            } => {
                 self.resolve_expression(object);
+                let valid_receiver = self.check_access_receiver(object, *optional);
                 if let ExpressionKind::StringLiteral(property) = &index.kind {
-                    self.check_member_access(object, &property.value, property.span, true);
+                    if valid_receiver {
+                        self.check_member_access(object, &property.value, property.span, true);
+                    }
                     if property.value == "prototype" || property.value == "__proto__" {
                         self.diagnostics.push(Diagnostic::error(
                             property.span,
@@ -28157,7 +29453,9 @@ impl Resolver {
                     }
                 }
                 self.resolve_expression(index);
-                self.check_sequence_index(object, index);
+                if valid_receiver {
+                    self.check_sequence_index(object, index);
+                }
             }
             ExpressionKind::Parenthesized(inner) => {
                 self.resolve_assignment_target_expression(inner);
@@ -28183,17 +29481,15 @@ impl Resolver {
         property: &str,
         span: Span,
     ) {
-        let Some(namespace) = self.resolve_namespace_path(object) else {
+        let Some(namespace) = self.namespace_path_key(object) else {
             return;
         };
         if self.std_namespaces.contains_key(&namespace) {
             return;
         }
         let Some(member) = self
-            .namespace_members
-            .get(&namespace)
-            .and_then(|members| members.get(property))
-            .cloned()
+            .namespace_member_entry(&namespace, property)
+            .map(|(_, _, member)| member.clone())
         else {
             return;
         };
@@ -28223,10 +29519,12 @@ impl Resolver {
     fn std_namespace_root(&self, expression: &Expression) -> Option<String> {
         match &expression.kind {
             ExpressionKind::Identifier(identifier)
-                if self
-                    .std_namespaces
-                    .get(&identifier.name)
-                    .is_some_and(|namespace| namespace.has_value) =>
+                if self.namespace_identifier_path(&identifier.name).as_deref()
+                    == Some(identifier.name.as_str())
+                    && self
+                        .std_namespaces
+                        .get(&identifier.name)
+                        .is_some_and(|namespace| namespace.has_value) =>
             {
                 Some(identifier.name.clone())
             }
@@ -28247,7 +29545,7 @@ impl Resolver {
         property: &str,
         span: Span,
     ) {
-        if self.tuple_element_type_ids_for_expression(object).is_some() {
+        if self.is_tuple_receiver(object) {
             if property == "length" {
                 self.diagnostics.push(Diagnostic::error_with_code(
                     span,
@@ -28297,10 +29595,15 @@ impl Resolver {
         }
 
         if let Some(context) = self.class_context() {
-            if context.readonly_initialization {
-                let writes_own_field = context.name == owner;
-                let same_staticness = context.is_static == is_static;
-                if writes_own_field && same_staticness {
+            if context.readonly_initialization
+                && context.name == owner
+                && context.is_static == is_static
+            {
+                let mut receiver = object;
+                while let ExpressionKind::Parenthesized(inner) = &receiver.kind {
+                    receiver = inner;
+                }
+                if is_static || matches!(receiver.kind, ExpressionKind::This) {
                     return;
                 }
             }
@@ -28369,7 +29672,7 @@ impl Resolver {
     }
 
     fn check_sequence_index(&mut self, object: &Expression, index: &Expression) {
-        let Some(object_type) = self.static_type_for_expression(object) else {
+        let Some(object_type) = self.present_chain_operand_type(object) else {
             return;
         };
         if let ExpressionKind::StringLiteral(property) = &index.kind {
@@ -28507,6 +29810,13 @@ impl Resolver {
                 .contains_key(&identifier.name)
                 .then(|| identifier.name.clone());
         }
+        if let Some((namespace, member)) = self.namespace_member_access(expression) {
+            if let Some((_, _, value)) = self.namespace_member_entry(&namespace, &member) {
+                if let Some(NamespaceValueDeclaration::Enum { canonical }) = &value.declaration {
+                    return Some(canonical.clone());
+                }
+            }
+        }
         let key = self.std_object_path(expression)?;
         self.enums.contains_key(&key).then_some(key)
     }
@@ -28519,7 +29829,23 @@ impl Resolver {
         canonical.or_else(|| self.enums.contains_key(name).then(|| name.to_owned()))
     }
 
-    fn enum_type_with_arguments(&mut self, name: &str, arguments: Vec<usize>) -> usize {
+    fn enum_type_with_arguments(&mut self, name: &str, mut arguments: Vec<usize>) -> usize {
+        let name = if self
+            .enums
+            .get(name)
+            .is_some_and(|info| info.standard_name == Some("IteratorResult"))
+        {
+            if arguments.len() == 1 {
+                arguments.push(self.intern_type(StaticType::Void));
+            }
+            if !self.enums.contains_key("IteratorResult") {
+                let info = self.enums[name].clone();
+                self.enums.insert("IteratorResult".to_owned(), info);
+            }
+            "IteratorResult"
+        } else {
+            name
+        };
         if arguments.is_empty() {
             self.intern_type(StaticType::Enum(name.to_owned()))
         } else {
@@ -28670,14 +29996,13 @@ impl Resolver {
     }
 
     fn enum_key_for_entity_name(&self, name: &EntityName) -> Option<String> {
-        let qualified = name
-            .segments
-            .iter()
-            .map(|segment| segment.name.as_str())
-            .collect::<Vec<_>>()
-            .join(".");
-        if self.enums.contains_key(&qualified) {
-            return Some(qualified);
+        if let Some(path) = self.qualified_type_path(name).ok()? {
+            if self.is_local_namespace_path(&self.namespace_type_root(&name.segments[0].name)?) {
+                return self.canonical_enum_type_name(&path);
+            }
+            if let Some(canonical) = self.canonical_enum_type_name(&path) {
+                return Some(canonical);
+            }
         }
         let last = name.segments.last()?.name.as_str();
         self.enums.contains_key(last).then(|| last.to_owned())
@@ -28884,14 +30209,18 @@ impl Resolver {
             ExpressionKind::Member {
                 object,
                 property,
-                optional: _,
+                optional,
             } => {
                 self.check_forbidden_function_member(object, property);
-                let namespace_member = self.check_namespace_value_member(object, property);
+                let namespace_member =
+                    self.check_namespace_value_member(object, &property.name, property.span);
                 let enum_member =
                     !namespace_member && self.check_enum_member_access(object, property);
                 self.resolve_expression(object);
-                if !namespace_member && !enum_member {
+                if !namespace_member
+                    && !enum_member
+                    && self.check_access_receiver(object, *optional)
+                {
                     self.check_member_access(object, &property.name, property.span, false);
                 }
                 if property.name == "prototype" || property.name == "__proto__" {
@@ -28907,11 +30236,16 @@ impl Resolver {
             ExpressionKind::Index {
                 object,
                 index,
-                optional: _,
+                optional,
             } => {
                 self.resolve_expression(object);
+                let valid_receiver = self.check_access_receiver(object, *optional);
                 if let ExpressionKind::StringLiteral(property) = &index.kind {
-                    self.check_member_access(object, &property.value, property.span, true);
+                    if !self.check_namespace_value_member(object, &property.value, property.span)
+                        && valid_receiver
+                    {
+                        self.check_member_access(object, &property.value, property.span, true);
+                    }
                     if property.value == "prototype" || property.value == "__proto__" {
                         self.diagnostics.push(Diagnostic::error(
                             property.span,
@@ -28921,21 +30255,23 @@ impl Resolver {
                             ),
                         ));
                     }
-                } else {
+                } else if valid_receiver {
                     self.check_index_read(object, index, expression.span);
                 }
                 self.resolve_expression(index);
-                self.check_sequence_index(object, index);
+                if valid_receiver {
+                    self.check_sequence_index(object, index);
+                }
             }
             ExpressionKind::Call {
                 callee,
                 type_arguments,
                 arguments,
                 trailing_closure,
-                optional: _,
+                optional,
             } => {
                 let contextual_return_type = self.expected_type_for_expression(expression);
-                self.check_callable_expression(callee);
+                self.check_callable_expression(callee, *optional);
                 if matches!(&callee.kind, ExpressionKind::Super) {
                     self.check_super_constructor_access(callee.span);
                 }
@@ -29106,7 +30442,7 @@ impl Resolver {
                     self.resolve_expression(callee);
                     let qualified = member_access_callee(callee).and_then(|(object, member, _)| {
                         Some(join_namespace_path(
-                            &self.resolve_namespace_path(object)?,
+                            &self.namespace_path_key(object)?,
                             member,
                         ))
                     });
@@ -29126,7 +30462,7 @@ impl Resolver {
                     ));
                 } else if !self.resolve_direct_callee(callee, true) {
                     self.resolve_expression(callee);
-                    self.check_qualified_constructor(callee);
+                    self.check_expression_constructor(callee);
                 }
                 for type_argument in type_arguments {
                     self.resolve_type_node(type_argument);
@@ -29209,28 +30545,33 @@ impl Resolver {
             ExpressionKind::Yield(yield_expression) => {
                 if let Some(argument) = &yield_expression.argument {
                     self.resolve_expression(argument);
-                    if let Some(expected) = self.context().generator_yield {
-                        self.check_expression_assignable(
-                            Some(expected),
-                            argument,
-                            argument.span,
-                            "yield-type-mismatch",
-                            "yield value",
-                        );
-                    }
+                }
+                if let Some(generator) = self.context().generator_yield {
+                    self.resolve_generator_yield(generator, yield_expression);
                 }
             }
             ExpressionKind::Function(function) => {
-                self.resolve_callable(
+                let inferred_return = self.resolve_callable(
                     &function.type_parameters,
                     &function.parameters,
                     function.return_type.as_ref(),
-                    &function.body.statements,
+                    Some(&function.body.statements),
                     false,
                     function.is_async,
-                    function.is_generator,
+                    function.is_generator.then_some(function.span),
                     None,
                 );
+                if let Some(inferred_return) = inferred_return {
+                    let type_id = self.callable_static_type(
+                        &function.type_parameters,
+                        &function.parameters,
+                        function.return_type.as_ref(),
+                        Some(inferred_return),
+                        function.is_async && !function.is_generator,
+                    );
+                    self.expression_static_types
+                        .insert((expression.span.start, expression.span.end), type_id);
+                }
                 self.check_return_paths(
                     function.span,
                     function.return_type.as_ref(),
@@ -29304,56 +30645,57 @@ impl Resolver {
             ExpressionKind::Match(match_expression) => {
                 self.resolve_expression(&match_expression.subject);
                 let subject_type = self.static_type_for_expression(&match_expression.subject);
-                let mut analysis = MatchValueInfo {
-                    exits: !match_expression.arms.is_empty(),
-                    ..MatchValueInfo::default()
-                };
+                let subject_identifier = direct_identifier(&match_expression.subject);
+                let subject_binding =
+                    subject_identifier.and_then(|identifier| self.lookup(&identifier.name));
+                let mut remaining_type = subject_type;
+                let mut subject_may_have_changed = false;
+                let mut analysis = MatchValueInfo::default();
+                self.push_context(Context {
+                    generator_yield: None,
+                    ..self.context()
+                });
                 for arm in &match_expression.arms {
                     self.push_scope();
                     self.resolve_pattern_types(&arm.pattern);
                     self.declare_match_pattern_bindings(&arm.pattern);
-                    let narrowed_subject =
-                        self.narrow_match_subject_type(subject_type, &arm.pattern);
-                    if let Some(identifier) = direct_identifier(&match_expression.subject) {
-                        if !match_pattern_binds_name(&arm.pattern, &identifier.name) {
-                            if let Some(binding) = self.lookup(&identifier.name) {
-                                if !self.current_scope_contains(&identifier.name) {
-                                    self.declare(identifier, binding.kind, true);
-                                }
-                                self.set_binding_type(&identifier.name, narrowed_subject);
-                            }
+                    let body_may_change_subject = !match_arm_is_simple_read(&arm.body);
+                    subject_may_have_changed |= arm
+                        .guard
+                        .as_ref()
+                        .is_some_and(|guard| !match_expression_is_simple_read(guard));
+                    if let (Some(identifier), Some(binding)) = (subject_identifier, subject_binding)
+                    {
+                        let immutable =
+                            !binding.kind.is_assignable() && binding.kind != BindingKind::Import;
+                        if (immutable || !subject_may_have_changed)
+                            && !match_pattern_binds_name(&arm.pattern, &identifier.name)
+                        {
+                            let narrowed_subject =
+                                self.narrow_match_subject_type(remaining_type, &arm.pattern);
+                            self.declare(identifier, binding.kind, true);
+                            self.set_binding_type(&identifier.name, narrowed_subject);
                         }
                     }
-                    self.apply_match_pattern_types(&arm.pattern, subject_type);
+                    self.apply_match_pattern_types(&arm.pattern, remaining_type);
                     if let Some(guard) = &arm.guard {
                         self.resolve_expression(guard);
+                    } else {
+                        remaining_type =
+                            self.exclude_match_pattern_type(remaining_type, &arm.pattern);
                     }
                     let arm_info = match &arm.body {
                         MatchArmBody::Expression(expression) => {
                             self.resolve_expression(expression);
-                            if let Some(type_id) = self.static_type_for_expression(expression) {
-                                MatchValueInfo {
-                                    values: vec![type_id],
-                                    ..MatchValueInfo::default()
-                                }
-                            } else {
-                                MatchValueInfo {
-                                    unknown: true,
-                                    ..MatchValueInfo::default()
-                                }
-                            }
+                            self.match_expression_value_info(expression)
                         }
                         MatchArmBody::Block(block) => self.resolve_match_arm_block(block),
                     };
-                    analysis.values.extend(arm_info.values);
-                    analysis.exits &= arm_info.exits;
-                    analysis.missing |= arm_info.missing;
-                    analysis.unknown |= arm_info.unknown;
-                    if analysis.missing_span.is_none() {
-                        analysis.missing_span = arm_info.missing_span;
-                    }
+                    analysis.merge_alternative(arm_info);
+                    subject_may_have_changed |= body_may_change_subject;
                     self.pop_scope();
                 }
+                self.pop_context();
                 self.match_value_cache.insert(
                     (match_expression.span.start, match_expression.span.end),
                     analysis,
@@ -29436,7 +30778,10 @@ impl Resolver {
             }
     }
 
-    fn check_callable_expression(&mut self, callee: &Expression) {
+    fn check_callable_expression(&mut self, callee: &Expression, optional: bool) {
+        if !self.check_access_receiver(callee, optional) {
+            return;
+        }
         let callee = match &callee.kind {
             ExpressionKind::Parenthesized(inner) => inner.as_ref(),
             _ => callee,
@@ -29451,10 +30796,10 @@ impl Resolver {
                 if matches!(callee.kind, ExpressionKind::Member { .. }) {
                     None
                 } else {
-                    self.static_type_for_expression(callee)
+                    self.static_type_during_chain(callee)
                 }
             });
-        let Some(type_id) = type_id else {
+        let Some(type_id) = type_id.and_then(|type_id| self.non_nullish_type(type_id)) else {
             return;
         };
         let Some(static_type) = self.types.get(type_id) else {
@@ -29495,220 +30840,217 @@ impl Resolver {
         }
     }
 
-    fn resolve_namespace_path(&mut self, expression: &Expression) -> Option<String> {
-        match &expression.kind {
-            ExpressionKind::Parenthesized(inner) => self.resolve_namespace_path(inner),
-            ExpressionKind::Identifier(identifier) => {
-                self.namespace_identifier_path(&identifier.name)
-            }
-            ExpressionKind::Member {
-                object, property, ..
-            } => {
-                let base = self.resolve_namespace_path(object)?;
-                if self.std_namespaces.contains_key(&base) {
-                    return None;
-                }
-                let member = self
-                    .namespace_members
-                    .get(&base)
-                    .and_then(|members| members.get(&property.name))
-                    .cloned();
-                let Some(member) = member else {
-                    self.diagnostics.push(Diagnostic::error_with_code(
-                        property.span,
-                        "namespace-member-missing",
-                        format!("namespace `{base}` has no member `{}`", property.name),
-                    ));
-                    return None;
-                };
-                if !member.exported && !self.inside_namespace(&base) {
-                    self.diagnostics.push(Diagnostic::error_with_code(
-                        property.span,
-                        "namespace-member-not-exported",
-                        format!(
-                            "namespace member `{base}.{}` is not exported",
-                            property.name
-                        ),
-                    ));
-                    return None;
-                }
-                member
-                    .namespace
-                    .then(|| join_namespace_path(&base, &property.name))
-            }
-            _ => None,
-        }
-    }
-
-    fn check_namespace_value_member(&mut self, object: &Expression, property: &Identifier) -> bool {
-        let Some(base) = self.resolve_namespace_path(object) else {
+    fn check_namespace_value_member(
+        &mut self,
+        object: &Expression,
+        member: &str,
+        span: Span,
+    ) -> bool {
+        let Some(base) = self.namespace_path_key(object) else {
             return false;
         };
         let root = base.split('.').next().unwrap_or(base.as_str());
         if self.type_only_namespaces.contains(root) {
             self.diagnostics.push(Diagnostic::error_with_code(
-                property.span,
+                span,
                 "type-only-namespace-value",
                 format!(
-                    "namespace import `{root}` is type-only and cannot access `{}` as a value",
-                    property.name
+                    "namespace import `{root}` is type-only and cannot access `{member}` as a value"
                 ),
             ));
             return true;
         }
         if let Some(namespace) = self.std_namespaces.get(&base).cloned() {
-            self.check_std_namespace_value_access(&namespace, property);
+            self.check_std_namespace_value_access(&namespace, member, span);
             return true;
         }
-        let member = self
-            .namespace_members
-            .get(&base)
-            .and_then(|members| members.get(&property.name))
-            .cloned();
-        let Some(member) = member else {
-            let backed_by_value = self.lookup(&base).is_some_and(|binding| {
-                matches!(
-                    binding.kind,
-                    BindingKind::Class | BindingKind::Function | BindingKind::Enum
-                )
-            }) || self
-                .namespace_member_backing_value_kind(&base)
-                .is_some_and(|kind| {
-                    matches!(
-                        kind,
-                        BindingKind::Class | BindingKind::Function | BindingKind::Enum
-                    )
-                });
-            if backed_by_value {
-                return false;
+        if let Some((_, _, value)) = self.namespace_member_entry(&base, member) {
+            if value.kind == BindingKind::Macro {
+                self.report_macro_as_value(span, member);
             }
-            let qualified = join_namespace_path(&base, &property.name);
-            if self.unavailable_functions.contains(&qualified) {
-                self.diagnostics.push(Diagnostic::error_with_code(
-                    property.span,
-                    "conditional-implementation-unavailable",
-                    format!(
-                        "no conditional implementation of `{qualified}` is available for target `{}`",
-                        self.target
-                    ),
-                ));
-                return true;
-            }
-            if self.namespace_members.contains_key(&qualified) {
-                return true;
-            }
-            self.diagnostics.push(Diagnostic::error_with_code(
-                property.span,
-                "namespace-member-missing",
-                format!("namespace `{base}` has no member `{}`", property.name),
-            ));
             return true;
-        };
-        if !member.exported && !self.inside_namespace(&base) {
+        }
+        if self.namespace_has_private_value(&base, member) {
+            self.report_private_namespace_member(&base, member, span);
+            return true;
+        }
+        let backed_by_value = self.namespace_member_backing_value_kind(&base).or_else(|| {
+            let identifier = direct_identifier(object)?;
+            self.lookup(&identifier.name).map(|binding| binding.kind)
+        });
+        if matches!(
+            backed_by_value,
+            Some(BindingKind::Class | BindingKind::Function | BindingKind::Enum)
+        ) {
+            return false;
+        }
+        let namespace = display_namespace_path(&base);
+        let qualified = join_namespace_path(&namespace, member);
+        if self.unavailable_functions.contains(&qualified) {
             self.diagnostics.push(Diagnostic::error_with_code(
-                property.span,
-                "namespace-member-not-exported",
+                span,
+                "conditional-implementation-unavailable",
                 format!(
-                    "namespace member `{base}.{}` is not exported",
-                    property.name
+                    "no conditional implementation of `{qualified}` is available for target `{}`",
+                    self.target
                 ),
             ));
+            return true;
         }
+        self.diagnostics.push(Diagnostic::error_with_code(
+            span,
+            "namespace-member-missing",
+            format!("namespace `{namespace}` has no member `{member}`"),
+        ));
         true
+    }
+
+    fn report_private_namespace_member(&mut self, namespace: &str, member: &str, span: Span) {
+        self.diagnostics.push(Diagnostic::error_with_code(
+            span,
+            "namespace-member-not-exported",
+            format!(
+                "namespace member `{}.{member}` is not exported",
+                display_namespace_path(namespace)
+            ),
+        ));
+    }
+
+    fn report_macro_as_value(&mut self, span: Span, name: &str) {
+        self.diagnostics.push(Diagnostic::error_with_code(
+            span,
+            "macro-runtime-value",
+            format!("macro `{name}` can only be invoked with `@`"),
+        ));
     }
 
     fn namespace_member_backing_value_kind(&self, path: &str) -> Option<BindingKind> {
         let (parent, name) = path.rsplit_once('.')?;
-        let member = self.namespace_members.get(parent)?.get(name)?;
+        let (_, _, member) = self.namespace_member_entry(parent, name)?;
         (member.namespace && member.kind != BindingKind::Namespace).then_some(member.kind)
     }
 
     fn check_std_namespace_value_access(
         &mut self,
         namespace: &StdNamespaceImport,
-        property: &Identifier,
+        member: &str,
+        span: Span,
     ) {
         let Some(export) = namespace
             .exports
             .iter()
-            .find(|export| export.name == property.name)
+            .find(|export| export.name == member)
         else {
             self.diagnostics.push(Diagnostic::error_with_code(
-                property.span,
+                span,
                 "unknown-std-export",
                 format!(
-                    "standard module `{}` does not export `{}`",
-                    namespace.specifier, property.name
+                    "standard module `{}` does not export `{member}`",
+                    namespace.specifier
                 ),
             ));
             return;
         };
-        if export.kind == stdlib::StdExportKind::Type {
+        if export.kind.is_builtin_macro() {
+            self.report_macro_as_value(span, member);
+        } else if export.kind == stdlib::StdExportKind::Type {
             self.diagnostics.push(Diagnostic::error_with_code(
-                property.span,
+                span,
                 "std-type-only-access",
                 format!(
-                    "`{}` is a type-only export of `{}` and cannot be used as a value",
-                    property.name, namespace.specifier
+                    "`{member}` is a type-only export of `{}` and cannot be used as a value",
+                    namespace.specifier
                 ),
             ));
         }
     }
 
-    fn check_qualified_constructor(&mut self, callee: &Expression) {
-        let ExpressionKind::Member {
-            object, property, ..
-        } = &callee.kind
-        else {
+    fn check_expression_constructor(&mut self, callee: &Expression) {
+        match &callee.kind {
+            ExpressionKind::Parenthesized(inner) => {
+                return self.check_expression_constructor(inner);
+            }
+            ExpressionKind::Conditional {
+                when_true,
+                when_false,
+                ..
+            } => {
+                self.check_expression_constructor(when_true);
+                self.check_expression_constructor(when_false);
+                return;
+            }
+            _ => {}
+        }
+        if self.check_qualified_constructor(callee) {
+            return;
+        }
+        let Some(type_id) = self.static_type_for_expression(callee) else {
             return;
         };
-        let Some(base) = self.resolve_namespace_path(object) else {
-            return;
+        if !self.has_construct_signature(type_id) {
+            self.diagnostics.push(Diagnostic::error_with_code(
+                callee.span,
+                "not-constructible",
+                format!(
+                    "value of type `{}` does not have a construct signature",
+                    self.display_static_type(type_id)
+                ),
+            ));
+        } else if let Some(owner) = self.constructor_owner_for_static_type(type_id) {
+            self.check_constructor_access(&owner, false, callee.span);
+        }
+    }
+
+    fn check_qualified_constructor(&mut self, callee: &Expression) -> bool {
+        let Some((object, property, span)) = member_access_callee(callee) else {
+            return false;
         };
-        if let Some(namespace) = self.std_namespaces.get(&base).cloned() {
+        let Some(base) = self.namespace_path_key(object) else {
+            return false;
+        };
+        if let Some(namespace) = self.std_namespaces.get(&base) {
             let Some(export) = namespace
                 .exports
                 .iter()
-                .find(|export| export.name == property.name)
+                .find(|export| export.name == property)
             else {
-                return;
+                return true;
             };
-            if export.kind != stdlib::StdExportKind::Type && !export.constructible {
+            if export.kind != stdlib::StdExportKind::Type
+                && !export.kind.is_builtin_macro()
+                && !export.constructible
+            {
                 self.diagnostics.push(Diagnostic::error_with_code(
-                    property.span,
+                    span,
                     "not-constructible",
-                    format!(
-                        "value `{base}.{}` does not have a construct signature",
-                        property.name
-                    ),
+                    format!("value `{base}.{property}` does not have a construct signature"),
                 ));
             }
-            return;
+            return true;
         }
         let Some(member) = self
-            .namespace_members
-            .get(&base)
-            .and_then(|members| members.get(&property.name))
-            .cloned()
+            .namespace_member_entry(&base, property)
+            .map(|(_, _, member)| member.clone())
         else {
-            return;
+            return false;
         };
+        if member.kind == BindingKind::Macro {
+            return true;
+        }
         if member.kind != BindingKind::Class || !member.constructible {
             self.diagnostics.push(Diagnostic::error_with_code(
-                property.span,
+                span,
                 "not-constructible",
-                format!(
-                    "value `{base}.{}` does not have a construct signature",
-                    property.name
-                ),
+                format!("value `{base}.{property}` does not have a construct signature"),
             ));
-            return;
+            return true;
         }
         let class_name = match member.declaration.as_ref() {
             Some(NamespaceValueDeclaration::Class { canonical }) => canonical.clone(),
-            _ => join_namespace_path(&base, &property.name),
+            _ => join_namespace_path(&base, property),
         };
-        self.check_constructor_access(&class_name, false, member.span);
+        self.check_constructor_access(&class_name, false, span);
+        true
     }
 
     fn resolve_pattern_types(&mut self, pattern: &Pattern) {
@@ -30005,16 +31347,31 @@ fn import_type_bindings(import: &ImportDeclaration) -> Vec<&Identifier> {
     bindings
 }
 
-#[derive(Default)]
-struct CollectedReturnValues<'a> {
+struct CollectedReturnValues<'a, 'flow> {
     values: Vec<&'a Expression>,
     bare_return: bool,
+    finally_overrides_exit: &'flow dyn Fn(&[Statement]) -> bool,
+}
+
+impl<'a> CollectedReturnValues<'a, '_> {
+    fn collect_try(&mut self, try_statement: &'a TryStatement) {
+        let finally_body = try_statement.finally_body.as_ref();
+        if !finally_body.is_some_and(|body| (self.finally_overrides_exit)(&body.statements)) {
+            collect_return_values(&try_statement.body.statements, false, self);
+            for catch_clause in &try_statement.catch_clauses {
+                collect_return_values(&catch_clause.body.statements, false, self);
+            }
+        }
+        if let Some(finally_body) = finally_body {
+            collect_return_values(&finally_body.statements, false, self);
+        }
+    }
 }
 
 fn collect_return_values<'a>(
     statements: &'a [Statement],
     implicit_tail: bool,
-    collected: &mut CollectedReturnValues<'a>,
+    collected: &mut CollectedReturnValues<'a, '_>,
 ) {
     for (index, statement) in statements.iter().enumerate() {
         match &statement.kind {
@@ -30049,15 +31406,7 @@ fn collect_return_values<'a>(
             StatementKind::ForOf(for_of_statement) => {
                 collect_return_values_from_statement(&for_of_statement.body, collected);
             }
-            StatementKind::Try(try_statement) => {
-                collect_return_values(&try_statement.body.statements, false, collected);
-                for catch_clause in &try_statement.catch_clauses {
-                    collect_return_values(&catch_clause.body.statements, false, collected);
-                }
-                if let Some(finally_body) = &try_statement.finally_body {
-                    collect_return_values(&finally_body.statements, false, collected);
-                }
-            }
+            StatementKind::Try(try_statement) => collected.collect_try(try_statement),
             StatementKind::Expression(expression_statement) => {
                 if implicit_tail
                     && index + 1 == statements.len()
@@ -30094,57 +31443,9 @@ fn collect_return_values<'a>(
     }
 }
 
-fn collect_yield_values<'a>(statements: &'a [Statement], values: &mut Vec<&'a Expression>) {
-    for statement in statements {
-        match &statement.kind {
-            StatementKind::Expression(expression_statement) => {
-                if let ExpressionKind::Yield(yield_expression) =
-                    &expression_statement.expression.kind
-                {
-                    if let Some(argument) = &yield_expression.argument {
-                        values.push(argument);
-                    }
-                }
-            }
-            StatementKind::Block(block) => collect_yield_values(&block.statements, values),
-            StatementKind::If(if_statement) => {
-                collect_yield_values(std::slice::from_ref(&if_statement.then_branch), values);
-                if let Some(else_branch) = &if_statement.else_branch {
-                    collect_yield_values(std::slice::from_ref(else_branch), values);
-                }
-            }
-            StatementKind::While(while_statement) => {
-                collect_yield_values(std::slice::from_ref(&while_statement.body), values)
-            }
-            StatementKind::DoWhile(do_while_statement) => {
-                collect_yield_values(std::slice::from_ref(&do_while_statement.body), values)
-            }
-            StatementKind::For(for_statement) => {
-                collect_yield_values(std::slice::from_ref(&for_statement.body), values)
-            }
-            StatementKind::ForIn(for_in_statement) => {
-                collect_yield_values(std::slice::from_ref(&for_in_statement.body), values)
-            }
-            StatementKind::ForOf(for_of_statement) => {
-                collect_yield_values(std::slice::from_ref(&for_of_statement.body), values)
-            }
-            StatementKind::Try(try_statement) => {
-                collect_yield_values(&try_statement.body.statements, values);
-                for catch_clause in &try_statement.catch_clauses {
-                    collect_yield_values(&catch_clause.body.statements, values);
-                }
-                if let Some(finally_body) = &try_statement.finally_body {
-                    collect_yield_values(&finally_body.statements, values);
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
 fn collect_return_values_from_statement<'a>(
     statement: &'a Statement,
-    collected: &mut CollectedReturnValues<'a>,
+    collected: &mut CollectedReturnValues<'a, '_>,
 ) {
     match &statement.kind {
         StatementKind::Block(block) => {
@@ -30171,15 +31472,7 @@ fn collect_return_values_from_statement<'a>(
         StatementKind::ForOf(for_of_statement) => {
             collect_return_values_from_statement(&for_of_statement.body, collected);
         }
-        StatementKind::Try(try_statement) => {
-            collect_return_values(&try_statement.body.statements, false, collected);
-            for catch_clause in &try_statement.catch_clauses {
-                collect_return_values(&catch_clause.body.statements, false, collected);
-            }
-            if let Some(finally_body) = &try_statement.finally_body {
-                collect_return_values(&finally_body.statements, false, collected);
-            }
-        }
+        StatementKind::Try(try_statement) => collected.collect_try(try_statement),
         StatementKind::Return(return_statement) => {
             if let Some(argument) = &return_statement.argument {
                 collected.values.push(argument);
@@ -30316,9 +31609,7 @@ fn function_type_signature(type_node: &TypeNode) -> Option<&TypeFunction> {
 
 fn type_requires_value(type_node: &TypeNode) -> bool {
     match &type_node.kind {
-        TypeNodeKind::Named { name, .. }
-            if matches!(name.name.as_str(), "void" | "undefined" | "never") =>
-        {
+        TypeNodeKind::Named { name, .. } if matches!(name.name.as_str(), "void" | "undefined") => {
             false
         }
         TypeNodeKind::Parenthesized(inner) => type_requires_value(inner),
@@ -30326,7 +31617,11 @@ fn type_requires_value(type_node: &TypeNode) -> bool {
     }
 }
 
-fn block_flow(statements: &[Statement], implicit_tail: bool) -> BlockFlow {
+fn block_flow(
+    statements: &[Statement],
+    implicit_tail: bool,
+    expression_is_never: &impl Fn(&Expression) -> bool,
+) -> BlockFlow {
     let mut uncertain = false;
     for (index, statement) in statements.iter().enumerate() {
         let is_tail = implicit_tail
@@ -30338,7 +31633,7 @@ fn block_flow(statements: &[Statement], implicit_tail: bool) -> BlockFlow {
                     ..
                 })
             );
-        match statement_flow(statement, is_tail) {
+        match statement_flow(statement, is_tail, expression_is_never) {
             BlockFlow::Returns => return BlockFlow::Returns,
             BlockFlow::FallsThrough => {}
             BlockFlow::Unknown => uncertain = true,
@@ -30351,31 +31646,38 @@ fn block_flow(statements: &[Statement], implicit_tail: bool) -> BlockFlow {
     }
 }
 
-fn statement_flow(statement: &Statement, implicit_tail: bool) -> BlockFlow {
+fn statement_flow(
+    statement: &Statement,
+    implicit_tail: bool,
+    expression_is_never: &impl Fn(&Expression) -> bool,
+) -> BlockFlow {
     match &statement.kind {
         StatementKind::Return(_) => BlockFlow::Returns,
-        StatementKind::Block(block) => block_flow(&block.statements, false),
+        StatementKind::Block(block) => block_flow(&block.statements, false, expression_is_never),
         StatementKind::If(if_statement) => {
             let Some(else_branch) = &if_statement.else_branch else {
                 return BlockFlow::FallsThrough;
             };
             combine_flows(
-                statement_flow(&if_statement.then_branch, false),
-                statement_flow(else_branch, false),
+                statement_flow(&if_statement.then_branch, false, expression_is_never),
+                statement_flow(else_branch, false, expression_is_never),
             )
         }
         StatementKind::Try(try_statement) => {
             if let Some(finally_body) = &try_statement.finally_body {
-                match block_flow(&finally_body.statements, false) {
+                match block_flow(&finally_body.statements, false, expression_is_never) {
                     BlockFlow::Returns => return BlockFlow::Returns,
                     BlockFlow::Unknown => return BlockFlow::Unknown,
                     BlockFlow::FallsThrough => {}
                 }
             }
 
-            let mut flow = block_flow(&try_statement.body.statements, false);
+            let mut flow = block_flow(&try_statement.body.statements, false, expression_is_never);
             for catch_clause in &try_statement.catch_clauses {
-                flow = combine_flows(flow, block_flow(&catch_clause.body.statements, false));
+                flow = combine_flows(
+                    flow,
+                    block_flow(&catch_clause.body.statements, false, expression_is_never),
+                );
             }
             flow
         }
@@ -30409,12 +31711,14 @@ fn statement_flow(statement: &Statement, implicit_tail: bool) -> BlockFlow {
             }
         }
         StatementKind::Expression(expression_statement) => {
-            if implicit_tail && !expression_statement.has_semicolon {
+            if (implicit_tail && !expression_statement.has_semicolon)
+                || expression_is_never(&expression_statement.expression)
+            {
                 BlockFlow::Returns
             } else {
                 match &expression_statement.expression.kind {
                     ExpressionKind::Match(match_expression) => {
-                        match_expression_flow(match_expression)
+                        match_expression_flow(match_expression, expression_is_never)
                     }
                     _ => BlockFlow::FallsThrough,
                 }
@@ -30441,7 +31745,10 @@ fn statement_flow(statement: &Statement, implicit_tail: bool) -> BlockFlow {
     }
 }
 
-fn match_expression_flow(match_expression: &MatchExpression) -> BlockFlow {
+fn match_expression_flow(
+    match_expression: &MatchExpression,
+    expression_is_never: &impl Fn(&Expression) -> bool,
+) -> BlockFlow {
     if match_expression.arms.is_empty() {
         return BlockFlow::Unknown;
     }
@@ -30449,7 +31756,7 @@ fn match_expression_flow(match_expression: &MatchExpression) -> BlockFlow {
     for arm in &match_expression.arms {
         let flow = match &arm.body {
             MatchArmBody::Expression(_) => BlockFlow::FallsThrough,
-            MatchArmBody::Block(block) => block_flow(&block.statements, false),
+            MatchArmBody::Block(block) => block_flow(&block.statements, false, expression_is_never),
         };
         if flow != BlockFlow::Returns {
             all_return = false;
@@ -30474,10 +31781,14 @@ fn combine_flows(left: BlockFlow, right: BlockFlow) -> BlockFlow {
 }
 
 fn expression_is_literal_true(expression: &Expression) -> bool {
+    expression_boolean_literal(expression) == Some(true)
+}
+
+fn expression_boolean_literal(expression: &Expression) -> Option<bool> {
     match &expression.kind {
-        ExpressionKind::BooleanLiteral(true) => true,
-        ExpressionKind::Parenthesized(inner) => expression_is_literal_true(inner),
-        _ => false,
+        ExpressionKind::BooleanLiteral(value) => Some(*value),
+        ExpressionKind::Parenthesized(inner) => expression_boolean_literal(inner),
+        _ => None,
     }
 }
 
@@ -30583,10 +31894,7 @@ fn standard_contract_type_parameters(contract: stdlib::StdTypeContract) -> Vec<T
             }
             Some(TypeParameter {
                 span: Span::empty(0),
-                name: Identifier {
-                    span: Span::empty(0),
-                    name: name.to_owned(),
-                },
+                name: Identifier::new(Span::empty(0), name),
                 constraint: constraint.and_then(std_type_node),
                 default: default.and_then(std_type_node),
             })
@@ -30606,6 +31914,58 @@ fn pattern_is_irrefutable(pattern: &Pattern) -> bool {
         PatternKind::Rest(inner) => pattern_is_irrefutable(inner),
         PatternKind::Or(alternatives) => alternatives.iter().any(pattern_is_irrefutable),
         _ => false,
+    }
+}
+
+fn match_expression_is_simple_read(expression: &Expression) -> bool {
+    match &expression.kind {
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::NumberLiteral(_)
+        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::StringLiteral(_)
+        | ExpressionKind::BooleanLiteral(_)
+        | ExpressionKind::NullLiteral
+        | ExpressionKind::UndefinedLiteral => true,
+        ExpressionKind::Parenthesized(inner) => match_expression_is_simple_read(inner),
+        _ => false,
+    }
+}
+
+fn match_arm_is_simple_read(body: &MatchArmBody) -> bool {
+    match body {
+        MatchArmBody::Expression(expression) => match_expression_is_simple_read(expression),
+        MatchArmBody::Block(block) => {
+            for statement in &block.statements {
+                match &statement.kind {
+                    StatementKind::Expression(expression)
+                        if !match_expression_is_simple_read(&expression.expression) =>
+                    {
+                        return false;
+                    }
+                    StatementKind::Return(return_statement) => {
+                        return return_statement
+                            .argument
+                            .as_ref()
+                            .is_none_or(match_expression_is_simple_read);
+                    }
+                    StatementKind::Variable(variable)
+                        if variable.declarations.iter().any(|declaration| {
+                            !matches!(declaration.pattern, BindingPattern::Identifier(_))
+                                || declaration.initializer.as_ref().is_some_and(|initializer| {
+                                    !match_expression_is_simple_read(initializer)
+                                })
+                        }) =>
+                    {
+                        return false;
+                    }
+                    StatementKind::Expression(_)
+                    | StatementKind::Variable(_)
+                    | StatementKind::Empty => {}
+                    _ => return false,
+                }
+            }
+            true
+        }
     }
 }
 
@@ -30944,14 +32304,6 @@ fn collect_runtime_type_pattern_coverage(
     catch_all: &mut bool,
     uncertain: &mut bool,
 ) {
-    if resolver.prelude_class_for_type_node(type_node) == Some("Boolean") {
-        if matches!(domain, MatchDomain::Boolean) {
-            *catch_all = true;
-        } else {
-            *uncertain = true;
-        }
-        return;
-    }
     if let MatchDomain::Values(values) = domain {
         if let Some(pattern_type) = resolver.static_type_for_annotation(type_node) {
             covered.extend(
@@ -30964,6 +32316,14 @@ fn collect_runtime_type_pattern_coverage(
             );
             return;
         }
+    }
+    if resolver.prelude_class_for_type_node(type_node) == Some("Boolean") {
+        if matches!(domain, MatchDomain::Boolean) {
+            *catch_all = true;
+        } else {
+            *uncertain = true;
+        }
+        return;
     }
     match &type_node.kind {
         TypeNodeKind::Wildcard => *catch_all = true,
@@ -31060,7 +32420,7 @@ fn collect_type_pattern_coverage(
     }
 }
 
-fn inferred_type_names(type_node: &TypeNode) -> HashSet<String> {
+pub(crate) fn inferred_type_names(type_node: &TypeNode) -> HashSet<String> {
     let mut names = HashSet::new();
     collect_inferred_type_names(type_node, &mut names);
     names
@@ -31084,18 +32444,6 @@ fn merge_infer_bindings(
         }
     }
     Some(())
-}
-
-fn merge_match_value_info(target: &mut MatchValueInfo, incoming: MatchValueInfo) -> bool {
-    let complete = incoming.exits || (!incoming.values.is_empty() && !incoming.missing);
-    target.exits |= incoming.exits;
-    target.values.extend(incoming.values);
-    target.missing |= incoming.missing;
-    target.unknown |= incoming.unknown;
-    if target.missing_span.is_none() {
-        target.missing_span = incoming.missing_span;
-    }
-    complete
 }
 
 fn match_pattern_binds_name(pattern: &Pattern, name: &str) -> bool {
@@ -31959,6 +33307,21 @@ fn join_namespace_path(parent: &str, name: &str) -> String {
     }
 }
 
+fn display_namespace_path(path: &str) -> String {
+    if !path.contains('#') {
+        return path.to_owned();
+    }
+    path.split('.')
+        .map(|segment| {
+            segment
+                .split_once("#scope")
+                .or_else(|| segment.split_once("#block"))
+                .map_or(segment, |(name, _)| name)
+        })
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
 fn binding_pattern_identifiers(pattern: &BindingPattern) -> Vec<&Identifier> {
     let mut identifiers = Vec::new();
     match pattern {
@@ -32049,6 +33412,7 @@ fn callable_contract(
     CallableContract {
         span,
         descriptor_owner: None,
+        namespace_block: None,
         access,
         type_parameters: type_parameters.to_vec(),
         parameters: parameters
@@ -32065,6 +33429,164 @@ fn callable_contract(
         optional,
         is_async,
         is_construct,
+    }
+}
+
+fn bind_signature_type_parameter(
+    parameter: &mut TypeParameter,
+    parameters: &HashSet<String>,
+    qualify: &impl Fn(&Identifier, &[Identifier]) -> Option<String>,
+) {
+    for type_node in parameter
+        .constraint
+        .iter_mut()
+        .chain(&mut parameter.default)
+    {
+        bind_signature_type(type_node, parameters, qualify);
+    }
+}
+
+fn bind_signature_function_type(
+    type_parameters: &mut [TypeParameter],
+    arguments: &mut [TypeFunctionParameter],
+    return_type: Option<&mut TypeNode>,
+    parameters: &HashSet<String>,
+    qualify: &impl Fn(&Identifier, &[Identifier]) -> Option<String>,
+) {
+    let mut scoped_parameters = parameters.clone();
+    scoped_parameters.extend(
+        type_parameters
+            .iter()
+            .map(|parameter| parameter.name.name.clone()),
+    );
+    for parameter in type_parameters {
+        bind_signature_type_parameter(parameter, &scoped_parameters, qualify);
+    }
+    for argument in arguments {
+        bind_signature_type(&mut argument.type_node, &scoped_parameters, qualify);
+    }
+    if let Some(return_type) = return_type {
+        bind_signature_type(return_type, &scoped_parameters, qualify);
+    }
+}
+
+fn bind_signature_type(
+    type_node: &mut TypeNode,
+    parameters: &HashSet<String>,
+    qualify: &impl Fn(&Identifier, &[Identifier]) -> Option<String>,
+) {
+    let bind = |type_node: &mut TypeNode| bind_signature_type(type_node, parameters, qualify);
+    let resolve = |root: &Identifier, suffix: &[Identifier]| {
+        if root.quote_origin.is_none() && parameters.contains(&root.name) {
+            return None;
+        }
+        qualify(root, suffix)
+    };
+    match &mut type_node.kind {
+        TypeNodeKind::Named { name, arguments } => {
+            arguments.iter_mut().for_each(bind);
+            if let Some(canonical) = resolve(name, &[]) {
+                *name = Identifier::new(name.span, canonical);
+            }
+        }
+        TypeNodeKind::Qualified { name, arguments } => {
+            arguments.iter_mut().for_each(bind);
+            if let Some((root, suffix)) = name.segments.split_first() {
+                if let Some(canonical) = resolve(root, suffix) {
+                    type_node.kind = TypeNodeKind::Named {
+                        name: Identifier::new(name.span, canonical),
+                        arguments: std::mem::take(arguments),
+                    };
+                }
+            }
+        }
+        TypeNodeKind::Array(inner)
+        | TypeNodeKind::Readonly(inner)
+        | TypeNodeKind::Optional(inner)
+        | TypeNodeKind::Rest(inner)
+        | TypeNodeKind::NamedTupleElement {
+            type_node: inner, ..
+        }
+        | TypeNodeKind::Parenthesized(inner) => bind(inner),
+        TypeNodeKind::Tuple(items) => items.iter_mut().for_each(bind),
+        TypeNodeKind::IndexedAccess {
+            object_type,
+            index_type,
+        } => {
+            bind(object_type);
+            bind(index_type);
+        }
+        TypeNodeKind::Infer { constraint, .. } => {
+            if let Some(constraint) = constraint {
+                bind(constraint);
+            }
+        }
+        TypeNodeKind::Function(function) => bind_signature_function_type(
+            &mut function.type_parameters,
+            &mut function.parameters,
+            Some(&mut function.type_node),
+            parameters,
+            qualify,
+        ),
+        TypeNodeKind::Conditional {
+            check_type,
+            extends_type,
+            true_type,
+            false_type,
+        } => {
+            let mut true_parameters = parameters.clone();
+            true_parameters.extend(inferred_type_names(extends_type));
+            bind(check_type);
+            bind(extends_type);
+            bind_signature_type(true_type, &true_parameters, qualify);
+            bind(false_type);
+        }
+        TypeNodeKind::Comparison { left, right, .. } => {
+            bind(left);
+            bind(right);
+        }
+        TypeNodeKind::Object(object) => {
+            for member in &mut object.members {
+                match &mut member.kind {
+                    TypeMemberKind::Property(property) => bind(&mut property.type_node),
+                    TypeMemberKind::Method(method)
+                    | TypeMemberKind::Getter(method)
+                    | TypeMemberKind::Setter(method) => bind_signature_function_type(
+                        &mut method.type_parameters,
+                        &mut method.parameters,
+                        method.return_type.as_mut(),
+                        parameters,
+                        qualify,
+                    ),
+                    TypeMemberKind::IndexSignature(signature) => {
+                        bind(&mut signature.parameter_type);
+                        bind(&mut signature.type_node);
+                    }
+                    TypeMemberKind::CallSignature(function)
+                    | TypeMemberKind::ConstructSignature(function) => bind_signature_function_type(
+                        &mut function.type_parameters,
+                        &mut function.parameters,
+                        Some(&mut function.type_node),
+                        parameters,
+                        qualify,
+                    ),
+                }
+            }
+        }
+        TypeNodeKind::Mapped(mapped) => {
+            bind(&mut mapped.constraint);
+            let mut mapped_parameters = parameters.clone();
+            mapped_parameters.insert(mapped.type_parameter.name.clone());
+            if let Some(name_type) = &mut mapped.name_type {
+                bind_signature_type(name_type, &mapped_parameters, qualify);
+            }
+            bind_signature_type(&mut mapped.value_type, &mapped_parameters, qualify);
+        }
+        TypeNodeKind::TemplateLiteral(template) => template.types.iter_mut().for_each(bind),
+        TypeNodeKind::Wildcard
+        | TypeNodeKind::Literal(_)
+        | TypeNodeKind::TypeQuery(_)
+        | TypeNodeKind::Match(_) => {}
     }
 }
 

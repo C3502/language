@@ -1,4 +1,7 @@
 use crate::span::Span;
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 pub(crate) const AST_API_TYPE_NAMES: &[&str] = &[
     "Diagnostic",
@@ -155,9 +158,25 @@ pub struct SourceFile {
     pub statements: Vec<Statement>,
     pub kind: SourceFileKind,
     pub ambient_spans: Vec<Span>,
+    pub(crate) quote_modules: BTreeSet<QuoteModule>,
 }
 
 impl SourceFile {
+    pub fn new(
+        span: Span,
+        statements: Vec<Statement>,
+        kind: SourceFileKind,
+        ambient_spans: Vec<Span>,
+    ) -> Self {
+        Self {
+            span,
+            statements,
+            kind,
+            ambient_spans,
+            quote_modules: BTreeSet::new(),
+        }
+    }
+
     pub fn is_declaration_file(&self) -> bool {
         self.kind.is_declaration()
     }
@@ -241,6 +260,32 @@ pub enum StatementKind {
 pub struct Identifier {
     pub span: Span,
     pub name: String,
+    pub(crate) quote_origin: Option<Arc<QuoteOrigin>>,
+}
+
+impl Identifier {
+    pub fn new(span: Span, name: impl Into<String>) -> Self {
+        Self {
+            span,
+            name: name.into(),
+            quote_origin: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum QuoteModule {
+    Local,
+    Prelude,
+    Linked(PathBuf),
+    Unlinked(String),
+    CompileTimeOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct QuoteOrigin {
+    pub(crate) module: QuoteModule,
+    pub(crate) invocation: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

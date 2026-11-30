@@ -4,7 +4,7 @@ use crate::span::Span;
 use crate::static_module_path::{DynamicImportPaths, StaticModulePathResolver};
 use crate::target::{CompilationTarget, FilteredSource};
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 
@@ -38,6 +38,7 @@ pub struct ProjectParseFailure {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModuleDependencyKind {
     Static,
+    MacroOnly,
     TypeOnly,
     TypeQuery,
     Dynamic,
@@ -45,7 +46,10 @@ pub enum ModuleDependencyKind {
 
 impl ModuleDependencyKind {
     pub fn is_static(self) -> bool {
-        matches!(self, Self::Static | Self::TypeOnly | Self::TypeQuery)
+        matches!(
+            self,
+            Self::Static | Self::MacroOnly | Self::TypeOnly | Self::TypeQuery
+        )
     }
 }
 
@@ -103,6 +107,14 @@ pub(crate) struct LinkedExport {
 impl LinkedExport {
     pub(crate) fn has_type(&self) -> bool {
         self.ty.is_some()
+    }
+
+    fn type_reference(&self, suffix: &[String]) -> Option<LinkedType> {
+        let mut export = self;
+        for segment in suffix {
+            export = export.namespace.as_ref()?.members.get(segment)?;
+        }
+        export.ty.clone()
     }
 
     fn retain_types(&mut self) {
@@ -324,24 +336,86 @@ pub(crate) struct LinkedModule {
     pub path: PathBuf,
     pub exports: BTreeMap<String, LinkedExport>,
     pub initialization_errors: Vec<TypeNode>,
+    pub(crate) locals: BTreeMap<String, LinkedExport>,
+    namespace_scopes: LinkedNamespaceScopes,
+    imports: HashMap<String, LinkedImportBinding>,
+    pub(crate) quote_modules: BTreeSet<QuoteModule>,
 }
 
 impl LinkedModule {
     pub(crate) fn type_reference(&self, segments: &[String]) -> Option<LinkedType> {
         let (first, rest) = segments.split_first()?;
-        let export = self.exports.get(first)?;
-        if rest.is_empty() {
-            return export.ty.clone();
+        self.exports.get(first)?.type_reference(rest)
+    }
+
+    pub(crate) fn local_type_reference(&self, segments: &[String]) -> Option<LinkedType> {
+        let (first, rest) = segments.split_first()?;
+        self.locals.get(first)?.type_reference(rest)
+    }
+
+    pub(crate) fn namespace_type_reference(
+        &self,
+        span: Span,
+        segments: &[String],
+    ) -> Option<&LinkedType> {
+        let (first, rest) = segments.split_first()?;
+        let mut active = self
+            .namespace_scopes
+            .blocks
+            .iter()
+            .filter(|block| block.span.start <= span.start && span.end <= block.span.end)
+            .collect::<Vec<_>>();
+        if active.is_empty() {
+            return None;
         }
-        let mut namespace = export.namespace.as_ref()?;
-        for (index, segment) in rest.iter().enumerate() {
-            let member = namespace.members.get(segment)?;
-            if index + 1 == rest.len() {
-                return member.ty.clone();
-            }
-            namespace = member.namespace.as_ref()?;
+        active.sort_unstable_by_key(|block| block.span.end - block.span.start);
+        let mut export = active
+            .iter()
+            .find_map(|block| {
+                block
+                    .locals
+                    .get(first)
+                    .filter(|export| export.has_type())
+                    .or_else(|| {
+                        self.namespace_scopes
+                            .members
+                            .get(&block.origin)?
+                            .members
+                            .get(first)
+                            .filter(|export| export.has_type())
+                    })
+            })
+            .or_else(|| self.locals.get(first).filter(|export| export.has_type()))?;
+        for segment in rest {
+            let origin = export.origin.as_deref();
+            export = active
+                .iter()
+                .find(|block| Some(block.origin.as_str()) == origin)
+                .and_then(|block| block.locals.get(segment))
+                .filter(|export| export.has_type())
+                .or_else(|| {
+                    self.namespace_scopes
+                        .members
+                        .get(origin?)?
+                        .members
+                        .get(segment)
+                })
+                .or_else(|| export.namespace.as_ref()?.members.get(segment))?;
         }
-        None
+        export.ty.as_ref()
+    }
+
+    pub(crate) fn namespace_local_types(&self) -> impl Iterator<Item = &LinkedType> {
+        self.namespace_scopes
+            .blocks
+            .iter()
+            .flat_map(|block| block.locals.values())
+            .chain(
+                self.locals
+                    .values()
+                    .filter(|_| !self.namespace_scopes.blocks.is_empty()),
+            )
+            .filter_map(|export| export.ty.as_ref())
     }
 }
 
@@ -367,6 +441,61 @@ impl LinkedProject {
 
     pub(crate) fn module(&self, path: impl AsRef<Path>) -> Option<Rc<LinkedModule>> {
         self.modules.get(&normalize_path(path.as_ref())).cloned()
+    }
+
+    pub(crate) fn quote_module(&self, path: &Path) -> Option<Rc<LinkedModule>> {
+        self.module(path).or_else(|| {
+            let directory = std::env::current_dir().ok()?;
+            self.module(path.strip_prefix(directory).ok()?)
+        })
+    }
+
+    pub(crate) fn quote_scope_binding(
+        &self,
+        path: &Path,
+        name: &str,
+    ) -> Option<LinkedQuoteBinding> {
+        let module = self.quote_module(path)?;
+        if let Some(export) = module.locals.get(name).cloned() {
+            return Some(LinkedQuoteBinding::Named {
+                import: Box::new(LinkedImport {
+                    module,
+                    export,
+                    type_only: false,
+                }),
+                local: true,
+            });
+        }
+        let import = module.imports.get(name)?;
+        if crate::stdlib::is_std_specifier(&import.source) {
+            return Some(LinkedQuoteBinding::Standard {
+                specifier: import.source.clone(),
+                member: (!import.namespace).then(|| import.imported.clone()),
+                type_only: import.type_only,
+            });
+        }
+        let target = self.resolve_module(&module.path, &import.source)?;
+        if import.namespace {
+            return Some(LinkedQuoteBinding::Namespace(LinkedNamespaceImport {
+                module: target,
+                type_only: import.type_only,
+            }));
+        }
+        let export = target.exports.get(&import.imported)?.clone();
+        let definition = export
+            .origin
+            .as_deref()
+            .and_then(|origin| origin.rsplit_once("::"))
+            .and_then(|(path, _)| self.module(path))
+            .unwrap_or(target);
+        Some(LinkedQuoteBinding::Named {
+            import: Box::new(LinkedImport {
+                module: definition,
+                export,
+                type_only: import.type_only,
+            }),
+            local: false,
+        })
     }
 
     pub(crate) fn resolve_module(&self, from: &Path, specifier: &str) -> Option<Rc<LinkedModule>> {
@@ -618,6 +747,50 @@ pub(crate) struct LinkedNamespaceImport {
     pub type_only: bool,
 }
 
+pub(crate) enum LinkedQuoteBinding {
+    Named {
+        import: Box<LinkedImport>,
+        local: bool,
+    },
+    Namespace(LinkedNamespaceImport),
+    Standard {
+        specifier: String,
+        member: Option<String>,
+        type_only: bool,
+    },
+}
+
+impl LinkedQuoteBinding {
+    pub(crate) fn type_canonical(&self, suffix: &[String]) -> Option<String> {
+        match self {
+            Self::Named { import, .. } => Some(
+                import
+                    .export
+                    .type_reference(suffix)?
+                    .canonical()?
+                    .to_owned(),
+            ),
+            Self::Namespace(import) => Some(
+                import
+                    .module
+                    .type_reference(suffix)?
+                    .canonical()?
+                    .to_owned(),
+            ),
+            Self::Standard {
+                specifier, member, ..
+            } => {
+                let name = match (member, suffix) {
+                    (Some(member), []) | (None, [member]) => member,
+                    _ => return None,
+                };
+                let export = crate::stdlib::export(specifier, name)?;
+                export.has_type().then(|| export.identity.to_owned())
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GlobalInterfaceExtension {
     pub module: PathBuf,
@@ -800,19 +973,32 @@ struct ExportEntry {
 struct ExportIdentity {
     module: PathBuf,
     span: Span,
+    is_macro: bool,
+}
+
+impl ExportIdentity {
+    fn declaration(module: &Path, span: Span, statement: &Statement) -> Self {
+        Self {
+            module: module.to_path_buf(),
+            span,
+            is_macro: matches!(&statement.kind, StatementKind::Macro(_)),
+        }
+    }
 }
 
 fn namespace_export_identity(module: &Path) -> ExportIdentity {
     ExportIdentity {
         module: normalize_path(module),
         span: Span::empty(0),
+        is_macro: false,
     }
 }
 
-fn std_export_identity(specifier: &str, identity: &str) -> ExportIdentity {
+fn std_export_identity(specifier: &str, export: &crate::stdlib::StdExport) -> ExportIdentity {
     ExportIdentity {
-        module: PathBuf::from(format!("<std:{specifier}:{identity}>")),
+        module: PathBuf::from(format!("<std:{specifier}:{}>", export.identity)),
         span: Span::empty(0),
+        is_macro: export.kind.is_builtin_macro(),
     }
 }
 
@@ -827,6 +1013,7 @@ fn std_namespace_export_identity(specifier: &str) -> ExportIdentity {
     ExportIdentity {
         module: PathBuf::from(format!("<std:{specifier}>")),
         span: Span::empty(0),
+        is_macro: false,
     }
 }
 
@@ -853,6 +1040,12 @@ struct ImportBinding {
     imported: String,
     type_only: bool,
     namespace: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+struct LocalExport {
+    value: Option<ExportIdentity>,
+    ty: Option<ExportIdentity>,
 }
 
 #[derive(Debug, Clone)]
@@ -885,8 +1078,7 @@ struct ModuleIndex {
     pending_local_reexports: Vec<PendingLocalReexport>,
     star_exports: Vec<StarExport>,
     namespace_reexports: Vec<NamespaceReexport>,
-    local_kinds: HashMap<String, ExportKinds>,
-    local_identities: HashMap<String, ExportIdentity>,
+    locals: HashMap<String, LocalExport>,
     imports: Vec<ImportDeclaration>,
 }
 
@@ -929,6 +1121,19 @@ struct LinkedNamespaceReexport {
 type LinkedExports = BTreeMap<String, LinkedExport>;
 type LoadExports<'a> = dyn FnMut(&str) -> LinkedExports + 'a;
 
+#[derive(Debug, Clone)]
+struct LinkedNamespaceBlock {
+    span: Span,
+    origin: String,
+    locals: LinkedExports,
+}
+
+#[derive(Debug, Clone, Default)]
+struct LinkedNamespaceScopes {
+    blocks: Vec<LinkedNamespaceBlock>,
+    members: BTreeMap<String, LinkedNamespace>,
+}
+
 fn linked_canonical(module_path: &Path, qualified: &str) -> String {
     format!("{}::{qualified}", normalize_path(module_path).display())
 }
@@ -953,7 +1158,18 @@ fn linked_std_exports() -> LinkedExports {
     for export in crate::stdlib::module_exports("std").into_iter().flatten() {
         let canonical = export.identity.to_owned();
         let linked = match export.kind {
-            StdExportKind::BuiltinMacro | StdExportKind::MetaAnnotation => LinkedExport {
+            StdExportKind::BuiltinMacro => {
+                let Some(mut declaration) = core
+                    .as_ref()
+                    .and_then(|module| module.exports.get(export.name))
+                    .cloned()
+                else {
+                    continue;
+                };
+                declaration.origin = Some(canonical);
+                declaration
+            }
+            StdExportKind::MetaAnnotation => LinkedExport {
                 value: Some(LinkedValue::Variable {
                     kind: VariableKind::Const,
                     type_node: None,
@@ -970,10 +1186,7 @@ fn linked_std_exports() -> LinkedExports {
                 let declaration = EnumDeclaration {
                     span,
                     annotations: Vec::new(),
-                    name: Identifier {
-                        span,
-                        name: export.name.to_owned(),
-                    },
+                    name: Identifier::new(span, export.name),
                     type_parameters: Vec::new(),
                     members: members
                         .iter()
@@ -991,10 +1204,7 @@ fn linked_std_exports() -> LinkedExports {
                             };
                             Some(EnumMember {
                                 span,
-                                name: Identifier {
-                                    span,
-                                    name: member.name.to_owned(),
-                                },
+                                name: Identifier::new(span, member.name),
                                 type_arguments: Vec::new(),
                                 fields: None,
                                 initializer: Some(Expression { span, kind }),
@@ -1053,6 +1263,7 @@ fn merge_linked_export(
         .or_insert(export);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn linked_export_for_declaration(
     statement: &Statement,
     module_path: &Path,
@@ -1061,6 +1272,7 @@ fn linked_export_for_declaration(
     file_statements: &[Statement],
     by_path: &HashMap<PathBuf, usize>,
     load: &mut LoadExports<'_>,
+    namespaces: &mut LinkedNamespaceScopes,
 ) -> Option<LinkedExport> {
     let qualified = if parent.is_empty() {
         name.to_owned()
@@ -1141,22 +1353,40 @@ fn linked_export_for_declaration(
             origin: Some(canonical),
         }),
         StatementKind::Namespace(namespace) => {
-            let members = linked_scope_exports(
+            let mut path = qualified.clone();
+            let mut prefixes = Vec::new();
+            for segment in namespace.name.segments.iter().skip(1) {
+                prefixes.push((path.clone(), segment.name.clone()));
+                path.push('.');
+                path.push_str(&segment.name);
+            }
+            let scope = linked_scope_bindings(
                 &namespace.body,
                 module_path,
-                &qualified,
+                &path,
+                Some(namespace.span),
                 file_statements,
                 by_path,
                 load,
+                namespaces,
             );
-            Some(LinkedExport {
-                value: Some(LinkedValue::Namespace),
-                ty: Some(LinkedType::Namespace(LinkedNamespace {
-                    members: members.clone(),
-                })),
-                namespace: Some(LinkedNamespace { members }),
-                origin: Some(canonical),
-            })
+            let origin = linked_canonical(module_path, &path);
+            namespaces.blocks.push(LinkedNamespaceBlock {
+                span: namespace.span,
+                origin: origin.clone(),
+                locals: scope.locals,
+            });
+            let mut members = scope.exports;
+            for (prefix, name) in prefixes.into_iter().rev() {
+                let export = linked_namespace_declaration(
+                    linked_canonical(module_path, &path),
+                    members,
+                    namespaces,
+                );
+                members = BTreeMap::from([(name, export)]);
+                path = prefix;
+            }
+            Some(linked_namespace_declaration(canonical, members, namespaces))
         }
         StatementKind::Variable(variable) => {
             let declaration = variable.declarations.iter().find(|declaration| {
@@ -1195,6 +1425,26 @@ fn linked_export_for_declaration(
     }
 }
 
+fn linked_namespace_declaration(
+    origin: String,
+    members: LinkedExports,
+    namespaces: &mut LinkedNamespaceScopes,
+) -> LinkedExport {
+    let namespace = LinkedNamespace { members };
+    namespaces
+        .members
+        .entry(origin.clone())
+        .or_default()
+        .merge(namespace.clone());
+    LinkedExport {
+        value: Some(LinkedValue::Namespace),
+        ty: Some(LinkedType::Namespace(namespace.clone())),
+        namespace: Some(namespace),
+        origin: Some(origin),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn add_linked_declaration(
     exports: &mut BTreeMap<String, LinkedExport>,
     statement: &Statement,
@@ -1203,6 +1453,7 @@ fn add_linked_declaration(
     file_statements: &[Statement],
     by_path: &HashMap<PathBuf, usize>,
     load: &mut LoadExports<'_>,
+    namespaces: &mut LinkedNamespaceScopes,
 ) {
     for (name, _, _) in declaration_export_names(statement) {
         if let Some(export) = linked_export_for_declaration(
@@ -1213,50 +1464,49 @@ fn add_linked_declaration(
             file_statements,
             by_path,
             load,
+            namespaces,
         ) {
             merge_linked_export(exports, name, export);
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_linked_locals(
     statements: &[Statement],
     module_path: &Path,
     parent: &str,
+    block_span: Option<Span>,
     file_statements: &[Statement],
     by_path: &HashMap<PathBuf, usize>,
     load: &mut LoadExports<'_>,
+    namespaces: &mut LinkedNamespaceScopes,
 ) -> BTreeMap<String, LinkedExport> {
     let mut locals = BTreeMap::new();
+    let private_parent =
+        block_span.map(|span| format!("{parent}#block{}:{}", span.start, span.end));
+    let private_parent = private_parent.as_deref().unwrap_or(parent);
     for statement in statements {
-        match &statement.kind {
+        let (declaration, parent) = match &statement.kind {
             StatementKind::Export(export) => match &export.kind {
-                ExportKind::Declaration(declaration)
-                | ExportKind::DefaultDeclaration(declaration) => {
-                    add_linked_declaration(
-                        &mut locals,
-                        declaration,
-                        module_path,
-                        parent,
-                        file_statements,
-                        by_path,
-                        load,
-                    );
+                ExportKind::Declaration(declaration) => (declaration.as_ref(), parent),
+                ExportKind::DefaultDeclaration(declaration) => {
+                    (declaration.as_ref(), private_parent)
                 }
-                ExportKind::DefaultExpression(_)
-                | ExportKind::Named { .. }
-                | ExportKind::All { .. } => {}
+                _ => continue,
             },
-            _ => add_linked_declaration(
-                &mut locals,
-                statement,
-                module_path,
-                parent,
-                file_statements,
-                by_path,
-                load,
-            ),
-        }
+            _ => (statement, private_parent),
+        };
+        add_linked_declaration(
+            &mut locals,
+            declaration,
+            module_path,
+            parent,
+            file_statements,
+            by_path,
+            load,
+            namespaces,
+        );
     }
     locals
 }
@@ -1305,29 +1555,54 @@ pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedMo
                     &file.statements,
                     &path,
                     "",
+                    None,
                     &file.statements,
                     &HashMap::new(),
                     &mut |_| BTreeMap::new(),
+                    &mut LinkedNamespaceScopes::default(),
                 );
                 Some(Rc::new(LinkedModule {
                     path,
                     exports,
                     initialization_errors: Vec::new(),
+                    locals: BTreeMap::new(),
+                    namespace_scopes: LinkedNamespaceScopes::default(),
+                    imports: HashMap::new(),
+                    quote_modules: BTreeSet::new(),
                 }))
             })
             .clone()
     })
 }
 
-fn linked_scope_exports(
+#[derive(Clone, Default)]
+struct LinkedScopeBindings {
+    exports: LinkedExports,
+    locals: LinkedExports,
+    imports: HashMap<String, LinkedImportBinding>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn linked_scope_bindings(
     statements: &[Statement],
     path: &Path,
     parent: &str,
+    block_span: Option<Span>,
     file_statements: &[Statement],
     by_path: &HashMap<PathBuf, usize>,
     load: &mut LoadExports<'_>,
-) -> LinkedExports {
-    let locals = build_linked_locals(statements, path, parent, file_statements, by_path, load);
+    namespaces: &mut LinkedNamespaceScopes,
+) -> LinkedScopeBindings {
+    let locals = build_linked_locals(
+        statements,
+        path,
+        parent,
+        block_span,
+        file_statements,
+        by_path,
+        load,
+        namespaces,
+    );
     let import_bindings = collect_linked_import_bindings(statements);
     let mut direct = BTreeMap::new();
     let mut reexports = Vec::new();
@@ -1359,6 +1634,7 @@ fn linked_scope_exports(
                             file_statements,
                             by_path,
                             load,
+                            namespaces,
                         )
                     })
                     .or_else(|| {
@@ -1524,7 +1800,11 @@ fn linked_scope_exports(
             exports.insert(name, result);
         }
     }
-    exports
+    LinkedScopeBindings {
+        exports,
+        locals,
+        imports: import_bindings,
+    }
 }
 
 fn collect_linked_import_bindings(
@@ -1639,33 +1919,46 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
         .map(|(index, (path, _))| (normalize_path(path), index))
         .collect();
     let standard_exports = std::cell::OnceCell::new();
-    let exports = module_export_maps(files.len(), |index, load| {
-        let (path, file) = &files[index];
-        linked_scope_exports(
-            &file.statements,
-            path,
-            "",
-            &file.statements,
-            &by_path,
-            &mut |source| {
-                if source == "std" {
-                    return standard_exports.get_or_init(linked_std_exports).clone();
-                }
-                resolve_module_index(path, source, &by_path)
-                    .map(&mut *load)
-                    .unwrap_or_default()
-            },
-        )
-    });
+    let bindings = module_export_maps::<Rc<(LinkedScopeBindings, LinkedNamespaceScopes)>>(
+        files.len(),
+        |index, load| {
+            let (path, file) = &files[index];
+            let mut namespaces = LinkedNamespaceScopes::default();
+            let bindings = linked_scope_bindings(
+                &file.statements,
+                path,
+                "",
+                None,
+                &file.statements,
+                &by_path,
+                &mut |source| {
+                    if source == "std" {
+                        return standard_exports.get_or_init(linked_std_exports).clone();
+                    }
+                    resolve_module_index(path, source, &by_path)
+                        .map(&mut *load)
+                        .map(|bindings| bindings.0.exports.clone())
+                        .unwrap_or_default()
+                },
+                &mut namespaces,
+            );
+            Rc::new((bindings, namespaces))
+        },
+    );
     let mut linked_modules = BTreeMap::new();
-    for ((path, _), exports) in files.iter().zip(exports) {
+    for ((path, file), bindings) in files.iter().zip(bindings) {
         let path = normalize_path(path);
+        let (bindings, namespace_scopes) = Rc::unwrap_or_clone(bindings);
         linked_modules.insert(
             path.clone(),
             Rc::new(LinkedModule {
                 path,
-                exports,
+                exports: bindings.exports,
                 initialization_errors: Vec::new(),
+                locals: bindings.locals,
+                namespace_scopes,
+                imports: bindings.imports,
+                quote_modules: file.quote_modules.clone(),
             }),
         );
     }
@@ -1872,7 +2165,7 @@ pub(crate) fn build_module_graph_from_rewritten_sources(
             }
         })
         .collect::<Vec<_>>();
-    diagnose_module_initialization(&modules, &by_path, &mut diagnostics);
+    diagnose_module_initialization(&modules, &by_path, &export_candidates, &mut diagnostics);
     let (global_extensions, global_extension_conflicts) =
         collect_global_extensions(&modules, &mut diagnostics);
 
@@ -1919,9 +2212,44 @@ struct ModuleTdzDiagnosticKey {
     binding_name: String,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct InitializationFlow(u8);
+
+impl InitializationFlow {
+    const NONE: Self = Self(0);
+    const NORMAL: Self = Self(1 << 0);
+    const BREAK: Self = Self(1 << 1);
+    const CONTINUE: Self = Self(1 << 2);
+    const RETURN: Self = Self(1 << 3);
+    const YIELD: Self = Self(1 << 4);
+    const REPEATS: Self = Self(1 << 5);
+    const LOOP_TAIL: Self = Self::NORMAL.union(Self::CONTINUE);
+
+    const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    fn without(self, other: Self) -> Self {
+        Self(self.0 & !other.0)
+    }
+
+    fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    fn replace(self, from: Self, to: Self) -> Self {
+        if self.intersects(from) {
+            self.without(from).union(to)
+        } else {
+            self
+        }
+    }
+}
+
 struct ModuleInitializationAnalyzer<'a> {
     modules: &'a [ProjectModuleNode],
     by_path: &'a HashMap<PathBuf, usize>,
+    exports: &'a [BTreeMap<String, NamespaceCandidate>],
     runtime_imports: Vec<ModuleRuntimeImports>,
     runtime_dependencies: Vec<Vec<usize>>,
     local_scopes: Vec<(HashSet<String>, ModuleRuntimeImports)>,
@@ -1930,14 +2258,21 @@ struct ModuleInitializationAnalyzer<'a> {
     diagnostics: Vec<ProjectDiagnostic>,
     seen: HashSet<ModuleTdzDiagnosticKey>,
     suspensions: usize,
+    flow: InitializationFlow,
+    definite: bool,
     active_function_calls: HashSet<(usize, String)>,
 }
 
 impl<'a> ModuleInitializationAnalyzer<'a> {
-    fn new(modules: &'a [ProjectModuleNode], by_path: &'a HashMap<PathBuf, usize>) -> Self {
+    fn new(
+        modules: &'a [ProjectModuleNode],
+        by_path: &'a HashMap<PathBuf, usize>,
+        exports: &'a [BTreeMap<String, NamespaceCandidate>],
+    ) -> Self {
         let mut analyzer = Self {
             modules,
             by_path,
+            exports,
             runtime_imports: Vec::new(),
             runtime_dependencies: Vec::new(),
             local_scopes: Vec::new(),
@@ -1946,6 +2281,8 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             diagnostics: Vec::new(),
             seen: HashSet::new(),
             suspensions: 0,
+            flow: InitializationFlow::NORMAL,
+            definite: true,
             active_function_calls: HashSet::new(),
         };
         analyzer.runtime_dependencies = (0..modules.len())
@@ -1991,7 +2328,9 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         let mut targets = self.modules[module]
             .static_dependencies
             .iter()
-            .filter(|dependency| dependency.specifier == specifier)
+            .filter(|dependency| {
+                dependency.kind == ModuleDependencyKind::Static && dependency.specifier == specifier
+            })
             .filter_map(|dependency| {
                 let ModuleDependencyTarget::Project(path) = &dependency.target else {
                     return None;
@@ -2023,7 +2362,11 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             let Some(target) = self.dependency_target(module, &import.source.value) else {
                 continue;
             };
-            if let Some(default) = &import.default_import {
+            if let Some(default) = import
+                .default_import
+                .as_ref()
+                .filter(|_| !export_is_macro(&self.exports[target], "default"))
+            {
                 imports.named.insert(
                     default.name.clone(),
                     NamedRuntimeImport {
@@ -2040,6 +2383,9 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                     continue;
                 }
                 let imported = module_export_name(&specifier.imported);
+                if export_is_macro(&self.exports[target], &imported) {
+                    continue;
+                }
                 let local = specifier
                     .local
                     .as_ref()
@@ -2071,14 +2417,60 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         }
         self.evaluation_states[module] = ModuleEvaluationState::Evaluating;
         self.suspensions = 0;
+        self.flow = InitializationFlow::NORMAL;
         let statements = self.modules[module].ast.statements.clone();
         self.execute_statements(module, &statements);
         self.evaluation_states[module] = ModuleEvaluationState::Evaluated;
     }
 
+    fn execute_path(
+        &mut self,
+        definite: bool,
+        execute: impl FnOnce(&mut Self),
+    ) -> InitializationFlow {
+        let previous_flow = std::mem::replace(&mut self.flow, InitializationFlow::NORMAL);
+        let previous_definite = self.definite;
+        self.definite &= definite;
+        execute(self);
+        self.definite = previous_definite;
+        std::mem::replace(&mut self.flow, previous_flow)
+    }
+
+    fn execute_on_completion(
+        &mut self,
+        completions: InitializationFlow,
+        execute: impl FnOnce(&mut Self),
+    ) {
+        if self.flow.intersects(completions) {
+            let bypassed = self.flow.without(completions);
+            let executed = self.execute_path(bypassed == InitializationFlow::NONE, execute);
+            self.flow = bypassed.union(executed);
+        }
+    }
+
+    fn execute_conditional(
+        &mut self,
+        condition: Option<bool>,
+        when_true: impl FnOnce(&mut Self),
+        when_false: impl FnOnce(&mut Self),
+    ) {
+        self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| match condition {
+            Some(true) => when_true(analyzer),
+            Some(false) => when_false(analyzer),
+            None => {
+                let taken = analyzer.execute_path(false, when_true);
+                let skipped = analyzer.execute_path(false, when_false);
+                analyzer.flow = taken.union(skipped);
+            }
+        });
+    }
+
     fn execute_statements(&mut self, module: usize, statements: &[Statement]) {
         let mut async_dispose = false;
         for statement in statements {
+            if !self.flow.intersects(InitializationFlow::NORMAL) {
+                break;
+            }
             self.execute_statement(module, statement);
             async_dispose |= matches!(&statement.kind, StatementKind::Using(declaration) if declaration.is_await);
         }
@@ -2114,6 +2506,12 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
     }
 
     fn execute_statement(&mut self, module: usize, statement: &Statement) {
+        self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
+            analyzer.execute_statement_kind(module, statement);
+        });
+    }
+
+    fn execute_statement_kind(&mut self, module: usize, statement: &Statement) {
         match &statement.kind {
             StatementKind::Export(export) => self.execute_export(module, export),
             StatementKind::Function(function) => {
@@ -2123,16 +2521,9 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                     &function.name.name
                 };
                 self.initialize_binding(module, name);
-                for parameter in &function.parameters {
-                    if let Some(default_value) = &parameter.default_value {
-                        self.check_definite_expression(module, default_value);
-                    }
-                }
             }
             StatementKind::Class(class) => {
-                self.check_class_heritage(module, class.extends.as_ref());
-                self.suspensions +=
-                    usize::from(class_contains_top_level_await(None, &class.members));
+                self.execute_class(module, class.extends.as_ref(), &class.members);
                 let name = if class.name.name.is_empty() {
                     "default"
                 } else {
@@ -2157,17 +2548,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 self.execute_scope(module, &namespace.body);
             }
             StatementKind::Variable(variable) => {
-                for declaration in &variable.declarations {
-                    if let Some(initializer) = &declaration.initializer {
-                        self.check_definite_expression(module, initializer);
-                    }
-                    self.suspensions += usize::from(binding_pattern_contains_top_level_await(
-                        &declaration.pattern,
-                    ));
-                    for (name, _) in binding_names(&declaration.pattern) {
-                        self.initialize_binding(module, &name);
-                    }
-                }
+                self.execute_variable(module, variable);
             }
             StatementKind::Using(using_statement) => {
                 for declaration in &using_statement.declarations {
@@ -2181,58 +2562,186 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             StatementKind::Block(block) => self.execute_scope(module, &block.statements),
             StatementKind::If(branch) => {
                 self.check_definite_expression(module, &branch.condition);
-                match definite_boolean(&branch.condition) {
-                    Some(true) => self.execute_statement(module, &branch.then_branch),
-                    Some(false) => {
+                self.execute_conditional(
+                    definite_boolean(&branch.condition),
+                    |analyzer| analyzer.execute_statement(module, &branch.then_branch),
+                    |analyzer| {
                         if let Some(otherwise) = &branch.else_branch {
-                            self.execute_statement(module, otherwise);
+                            analyzer.execute_statement(module, otherwise);
                         }
-                    }
-                    None => {
-                        self.suspensions += usize::from(
-                            statement_contains_top_level_await(&branch.then_branch)
-                                || branch
-                                    .else_branch
-                                    .as_deref()
-                                    .is_some_and(statement_contains_top_level_await),
-                        );
-                    }
-                }
+                    },
+                );
             }
             StatementKind::While(loop_statement) => {
-                self.check_definite_expression(module, &loop_statement.condition);
-                if definite_boolean(&loop_statement.condition) != Some(false) {
-                    self.suspensions +=
-                        usize::from(statement_contains_top_level_await(&loop_statement.body));
-                }
+                self.execute_pretested_loop(
+                    module,
+                    Some(&loop_statement.condition),
+                    &loop_statement.body,
+                    None,
+                );
             }
+            StatementKind::DoWhile(loop_statement) => {
+                self.execute_statement(module, &loop_statement.body);
+                self.execute_on_completion(InitializationFlow::LOOP_TAIL, |analyzer| {
+                    analyzer.check_definite_expression(module, &loop_statement.condition);
+                    if definite_boolean(&loop_statement.condition) == Some(true) {
+                        analyzer.flow = analyzer
+                            .flow
+                            .replace(InitializationFlow::NORMAL, InitializationFlow::REPEATS);
+                    }
+                });
+                self.flow = self
+                    .flow
+                    .replace(InitializationFlow::BREAK, InitializationFlow::NORMAL);
+            }
+            StatementKind::For(loop_statement) => self.execute_for(module, loop_statement),
+            StatementKind::ForIn(loop_statement) => {
+                self.execute_unproven_loop(module, statement, &loop_statement.body);
+            }
+            StatementKind::ForOf(loop_statement) => {
+                self.execute_unproven_loop(module, statement, &loop_statement.body);
+            }
+            StatementKind::Try(try_statement) => self.execute_try(module, try_statement),
+            StatementKind::Break(_) => self.flow = InitializationFlow::BREAK,
+            StatementKind::Continue(_) => self.flow = InitializationFlow::CONTINUE,
             StatementKind::Import(_)
             | StatementKind::Interface(_)
             | StatementKind::TypeAlias(_)
             | StatementKind::Annotation(_)
             | StatementKind::Macro(_)
             | StatementKind::DeclareGlobal(_)
-            | StatementKind::DoWhile(_)
-            | StatementKind::For(_)
-            | StatementKind::ForIn(_)
-            | StatementKind::ForOf(_)
-            | StatementKind::Break(_)
-            | StatementKind::Continue(_)
-            | StatementKind::Try(_)
-            | StatementKind::Empty => {
-                self.suspensions += usize::from(statement_contains_top_level_await(statement))
-            }
+            | StatementKind::Empty => {}
             StatementKind::Return(return_statement) => {
                 if let Some(argument) = &return_statement.argument {
                     self.check_definite_expression(module, argument);
                 }
-                self.suspensions += usize::from(statement_contains_top_level_await(statement));
+                self.flow = self
+                    .flow
+                    .replace(InitializationFlow::NORMAL, InitializationFlow::RETURN);
             }
         }
     }
 
+    fn execute_variable(&mut self, module: usize, variable: &VariableStatement) {
+        for declaration in &variable.declarations {
+            if let Some(initializer) = &declaration.initializer {
+                self.check_definite_expression(module, initializer);
+            }
+            if self.flow.intersects(InitializationFlow::NORMAL) {
+                self.suspensions += usize::from(binding_pattern_contains_top_level_await(
+                    &declaration.pattern,
+                ));
+            }
+            for (name, _) in binding_names(&declaration.pattern) {
+                self.initialize_binding(module, &name);
+            }
+        }
+    }
+
+    fn execute_for(&mut self, module: usize, loop_statement: &ForStatement) {
+        let names = match &loop_statement.initializer {
+            Some(ForInitializer::Variable(variable)) => variable
+                .declarations
+                .iter()
+                .flat_map(|declaration| binding_names(&declaration.pattern))
+                .map(|(name, _)| name)
+                .collect(),
+            _ => HashSet::new(),
+        };
+        self.local_scopes
+            .push((names, ModuleRuntimeImports::default()));
+        match &loop_statement.initializer {
+            Some(ForInitializer::Variable(variable)) => self.execute_variable(module, variable),
+            Some(ForInitializer::Expression(expression)) => {
+                self.check_definite_expression(module, expression);
+            }
+            None => {}
+        }
+        self.execute_pretested_loop(
+            module,
+            loop_statement.condition.as_ref(),
+            &loop_statement.body,
+            loop_statement.update.as_ref(),
+        );
+        self.local_scopes.pop();
+    }
+
+    fn execute_pretested_loop(
+        &mut self,
+        module: usize,
+        condition: Option<&Expression>,
+        body: &Statement,
+        update: Option<&Expression>,
+    ) {
+        if let Some(condition) = condition {
+            self.check_definite_expression(module, condition);
+        }
+        let condition = condition.map_or(Some(true), definite_boolean);
+        self.execute_conditional(
+            condition,
+            |analyzer| {
+                analyzer.execute_statement(module, body);
+                analyzer.execute_on_completion(InitializationFlow::LOOP_TAIL, |analyzer| {
+                    if let Some(update) = update {
+                        analyzer.check_definite_expression(module, update);
+                    }
+                    if condition == Some(true) {
+                        analyzer.flow = analyzer
+                            .flow
+                            .replace(InitializationFlow::LOOP_TAIL, InitializationFlow::REPEATS);
+                    }
+                });
+                analyzer.flow = analyzer
+                    .flow
+                    .replace(InitializationFlow::BREAK, InitializationFlow::NORMAL);
+            },
+            |_| {},
+        );
+    }
+
+    fn execute_unproven_loop(&mut self, module: usize, statement: &Statement, body: &Statement) {
+        self.suspensions += usize::from(statement_contains_top_level_await(statement));
+        let iteration = self.execute_path(false, |analyzer| {
+            analyzer.execute_statement(module, body);
+        });
+        self.flow = InitializationFlow::NORMAL.union(
+            iteration.without(InitializationFlow::LOOP_TAIL.union(InitializationFlow::BREAK)),
+        );
+    }
+
+    fn execute_try(&mut self, module: usize, try_statement: &TryStatement) {
+        let before_try = self.suspensions;
+        self.execute_scope(module, &try_statement.body.statements);
+        if self.suspensions != before_try {
+            for clause in &try_statement.catch_clauses {
+                let handled = self.execute_path(false, |analyzer| {
+                    let guard = clause
+                        .parameter
+                        .as_ref()
+                        .and_then(|parameter| parameter.guard.as_ref());
+                    if let Some(guard) = guard {
+                        analyzer.check_definite_expression(module, guard);
+                    }
+                    analyzer.execute_conditional(
+                        guard.map_or(Some(true), definite_boolean),
+                        |analyzer| analyzer.execute_scope(module, &clause.body.statements),
+                        |_| {},
+                    );
+                });
+                self.flow = self.flow.union(handled);
+            }
+        }
+        if let Some(finally) = &try_statement.finally_body {
+            let exits = self.flow.without(InitializationFlow::REPEATS);
+            self.execute_on_completion(exits, |analyzer| {
+                analyzer.execute_scope(module, &finally.statements);
+                analyzer.flow = analyzer.flow.replace(InitializationFlow::NORMAL, exits);
+            });
+        }
+    }
+
     fn execute_scope(&mut self, module: usize, statements: &[Statement]) {
-        let names = statements
+        let mut names = statements
             .iter()
             .flat_map(|statement| {
                 let declaration = match &statement.kind {
@@ -2246,7 +2755,17 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                     .into_iter()
                     .filter_map(|(name, kinds, _)| kinds.has_value().then_some(name))
             })
-            .collect();
+            .collect::<HashSet<_>>();
+        for statement in statements {
+            if let StatementKind::Using(using) = &statement.kind {
+                names.extend(
+                    using
+                        .declarations
+                        .iter()
+                        .map(|declaration| declaration.name.name.clone()),
+                );
+            }
+        }
         let imports = self.collect_runtime_imports(module, statements);
         self.local_scopes.push((names, imports));
         self.execute_statements(module, statements);
@@ -2266,20 +2785,52 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         }
     }
 
-    fn check_class_heritage(&mut self, module: usize, heritage: Option<&ClassHeritage>) {
+    fn execute_class(
+        &mut self,
+        module: usize,
+        heritage: Option<&ClassHeritage>,
+        members: &[ClassMember],
+    ) {
         if let Some(ClassHeritage::Expression(expression)) = heritage {
             self.check_definite_expression(module, expression);
+        }
+        for name in members
+            .iter()
+            .filter_map(|member| computed_class_member_name(&member.kind))
+        {
+            self.check_definite_expression(module, name);
+        }
+        for member in members {
+            match &member.kind {
+                ClassMemberKind::Field(field) if field.modifiers.is_static => {
+                    if let Some(initializer) = &field.initializer {
+                        self.check_definite_expression(module, initializer);
+                    }
+                }
+                ClassMemberKind::StaticBlock(block) => {
+                    self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
+                        analyzer.execute_scope(module, &block.body.statements);
+                    });
+                }
+                _ => {}
+            }
         }
     }
 
     fn initialize_binding(&mut self, module: usize, name: &str) {
-        if self.local_scopes.is_empty() {
+        if self.definite && self.flow == InitializationFlow::NORMAL && self.local_scopes.is_empty()
+        {
             self.initialized_bindings[module].insert(name.to_owned());
         }
     }
 
     fn check_definite_expression(&mut self, module: usize, expression: &Expression) {
-        self.check_definite_call(module, expression);
+        self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
+            analyzer.execute_expression_kind(module, expression);
+        });
+    }
+
+    fn execute_expression_kind(&mut self, module: usize, expression: &Expression) {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
                 self.check_imported_identifier(module, identifier, identifier.span);
@@ -2323,13 +2874,11 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                     BinaryOperator::NullishCoalescing => None,
                     _ => Some(true),
                 };
-                match evaluate_right {
-                    Some(true) => self.check_definite_expression(module, right),
-                    Some(false) => {}
-                    None => {
-                        self.suspensions += usize::from(expression_contains_top_level_await(right))
-                    }
-                }
+                self.execute_conditional(
+                    evaluate_right,
+                    |analyzer| analyzer.check_definite_expression(module, right),
+                    |_| {},
+                );
             }
             ExpressionKind::InstanceOf { value, .. } => {
                 self.check_definite_expression(module, value);
@@ -2340,16 +2889,11 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 when_false,
             } => {
                 self.check_definite_expression(module, condition);
-                match definite_boolean(condition) {
-                    Some(true) => self.check_definite_expression(module, when_true),
-                    Some(false) => self.check_definite_expression(module, when_false),
-                    None => {
-                        self.suspensions += usize::from(
-                            expression_contains_top_level_await(when_true)
-                                || expression_contains_top_level_await(when_false),
-                        )
-                    }
-                }
+                self.execute_conditional(
+                    definite_boolean(condition),
+                    |analyzer| analyzer.check_definite_expression(module, when_true),
+                    |analyzer| analyzer.check_definite_expression(module, when_false),
+                );
             }
             ExpressionKind::Assignment {
                 target,
@@ -2357,16 +2901,17 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 value,
             } => {
                 self.check_definite_expression(module, target);
-                if !matches!(
+                let conditional = matches!(
                     operator,
                     AssignmentOperator::LogicalAndAssign
                         | AssignmentOperator::LogicalOrAssign
                         | AssignmentOperator::NullishAssign
-                ) {
-                    self.check_definite_expression(module, value);
-                } else {
-                    self.suspensions += usize::from(expression_contains_top_level_await(value));
-                }
+                );
+                self.execute_conditional(
+                    (!conditional).then_some(true),
+                    |analyzer| analyzer.check_definite_expression(module, value),
+                    |_| {},
+                );
             }
             ExpressionKind::Call {
                 callee,
@@ -2375,21 +2920,11 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 ..
             } => {
                 self.check_definite_expression(module, callee);
-                if *optional {
-                    self.suspensions +=
-                        usize::from(expression_contains_top_level_await(expression));
-                    return;
-                }
-                for argument in arguments {
-                    match argument {
-                        CallArgument::Expression(expression) => {
-                            self.check_definite_expression(module, expression);
-                        }
-                        CallArgument::Spread(spread) => {
-                            self.check_definite_expression(module, &spread.argument);
-                        }
-                    }
-                }
+                self.execute_conditional(
+                    (!*optional).then_some(true),
+                    |analyzer| analyzer.execute_call(module, expression, arguments),
+                    |_| {},
+                );
             }
             ExpressionKind::Member {
                 object, property, ..
@@ -2419,41 +2954,37 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 } else {
                     self.check_definite_expression(module, object);
                 }
-                if !*optional {
-                    self.check_definite_expression(module, index);
-                } else {
-                    self.suspensions += usize::from(expression_contains_top_level_await(index));
-                }
+                self.execute_conditional(
+                    (!*optional).then_some(true),
+                    |analyzer| analyzer.check_definite_expression(module, index),
+                    |_| {},
+                );
             }
             ExpressionKind::New {
                 callee, arguments, ..
             } => {
                 self.check_definite_expression(module, callee);
-                for argument in arguments {
-                    match argument {
-                        CallArgument::Expression(expression) => {
-                            self.check_definite_expression(module, expression);
-                        }
-                        CallArgument::Spread(spread) => {
-                            self.check_definite_expression(module, &spread.argument);
-                        }
-                    }
-                }
+                self.execute_call(module, expression, arguments);
             }
             ExpressionKind::Await(inner) => {
                 self.check_definite_expression(module, inner);
-                self.suspensions += 1;
+                self.suspensions += usize::from(self.flow.intersects(InitializationFlow::NORMAL));
             }
             ExpressionKind::Yield(yield_expression) => {
                 if let Some(argument) = &yield_expression.argument {
                     self.check_definite_expression(module, argument);
                 }
+                self.flow = self
+                    .flow
+                    .replace(InitializationFlow::NORMAL, InitializationFlow::YIELD);
             }
             ExpressionKind::Arrow(_) | ExpressionKind::Function(_) => {}
             ExpressionKind::Class(class) => {
-                self.check_class_heritage(module, class.extends.as_ref());
-                self.suspensions +=
-                    usize::from(class_contains_top_level_await(None, &class.members));
+                let names = class.name.iter().map(|name| name.name.clone()).collect();
+                self.local_scopes
+                    .push((names, ModuleRuntimeImports::default()));
+                self.execute_class(module, class.extends.as_ref(), &class.members);
+                self.local_scopes.pop();
             }
             ExpressionKind::Import(import) => {
                 self.check_definite_expression(module, &import.argument)
@@ -2464,7 +2995,9 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             }
             ExpressionKind::Match(match_expression) => {
                 self.check_definite_expression(module, &match_expression.subject);
-                self.suspensions += usize::from(expression_contains_top_level_await(expression));
+                self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
+                    analyzer.execute_match_arms(module, match_expression);
+                });
             }
             ExpressionKind::Template(template) => {
                 for expression in &template.expressions {
@@ -2474,7 +3007,74 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         }
     }
 
+    fn execute_match_arms(&mut self, module: usize, match_expression: &MatchExpression) {
+        let subject = initialization_literal(&match_expression.subject);
+        let mut exits = InitializationFlow::NONE;
+        for arm in &match_expression.arms {
+            let matches = definite_pattern_match(&arm.pattern, subject.as_ref());
+            if matches == Some(false) {
+                continue;
+            }
+            let mut try_next = matches.is_none();
+            let selected = self.execute_path(
+                matches == Some(true) && exits == InitializationFlow::NONE,
+                |analyzer| {
+                    let names = pattern_names(&arm.pattern).into_iter().collect();
+                    analyzer
+                        .local_scopes
+                        .push((names, ModuleRuntimeImports::default()));
+                    if let Some(guard) = &arm.guard {
+                        analyzer.check_definite_expression(module, guard);
+                    }
+                    analyzer.execute_conditional(
+                        arm.guard.as_ref().map_or(Some(true), definite_boolean),
+                        |analyzer| match &arm.body {
+                            MatchArmBody::Expression(expression) => {
+                                analyzer.check_definite_expression(module, expression);
+                            }
+                            MatchArmBody::Block(block) => {
+                                analyzer.execute_scope(module, &block.statements);
+                            }
+                        },
+                        |analyzer| {
+                            try_next = true;
+                            analyzer.flow = InitializationFlow::NONE;
+                        },
+                    );
+                    analyzer.local_scopes.pop();
+                },
+            );
+            exits = exits.union(selected);
+            if !try_next {
+                self.flow = exits.replace(InitializationFlow::YIELD, InitializationFlow::NORMAL);
+                return;
+            }
+        }
+        self.flow = exits
+            .replace(InitializationFlow::YIELD, InitializationFlow::NORMAL)
+            .union(InitializationFlow::NORMAL);
+    }
+
+    fn execute_call(&mut self, module: usize, expression: &Expression, arguments: &[CallArgument]) {
+        for argument in arguments {
+            match argument {
+                CallArgument::Expression(expression) => {
+                    self.check_definite_expression(module, expression);
+                }
+                CallArgument::Spread(spread) => {
+                    self.check_definite_expression(module, &spread.argument);
+                }
+            }
+        }
+        self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
+            analyzer.check_definite_call(module, expression);
+        });
+    }
+
     fn check_definite_call(&mut self, module: usize, expression: &Expression) {
+        if !self.definite {
+            return;
+        }
         let (callee, arguments, trailing_closure) = match &expression.kind {
             ExpressionKind::Call {
                 callee,
@@ -2493,121 +3093,66 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         let ExpressionKind::Identifier(identifier) = &callee.kind else {
             return;
         };
-        let (target_module, function_name, function) = if let Some(import) = self
-            .imports_for_name(module, &identifier.name)
-            .and_then(|imports| imports.named.get(&identifier.name))
-            .cloned()
-        {
-            let binding = RuntimeBindingKey {
-                module: import.target,
-                name: import.imported.clone(),
-            };
-            self.check_binding_read(module, identifier.span, &binding);
-            let Some(function) = self
-                .local_function_declaration(import.target, &import.imported)
-                .cloned()
-            else {
-                return;
-            };
-            (import.target, import.imported.clone(), function)
-        } else if let Some(function) = self
-            .local_function_declaration(module, &identifier.name)
-            .cloned()
-        {
-            self.check_binding_read(
-                module,
-                identifier.span,
-                &RuntimeBindingKey {
-                    module,
-                    name: identifier.name.clone(),
-                },
-            );
-            (module, identifier.name.clone(), function)
-        } else {
+        let Some(imports) = self.imports_for_name(module, &identifier.name) else {
             return;
         };
+        let (target_module, function_name, function) =
+            if let Some(import) = imports.named.get(&identifier.name) {
+                let Some(function) = self
+                    .local_function_declaration(import.target, &import.imported)
+                    .cloned()
+                else {
+                    return;
+                };
+                (import.target, import.imported.clone(), function)
+            } else if let Some(function) = self
+                .local_function_declaration(module, &identifier.name)
+                .cloned()
+            {
+                self.check_binding_read(
+                    module,
+                    identifier.span,
+                    &RuntimeBindingKey {
+                        module,
+                        name: identifier.name.clone(),
+                    },
+                );
+                (module, identifier.name.clone(), function)
+            } else {
+                return;
+            };
+        if function.is_generator {
+            return;
+        }
         let call_key = (target_module, function_name);
         if self.active_function_calls.insert(call_key.clone()) {
             let caller_suspensions = self.suspensions;
-            let names = function
-                .parameters
-                .iter()
-                .flat_map(|parameter| binding_names(&parameter.pattern))
-                .map(|(name, _)| name)
-                .collect();
-            let mut imports = self.runtime_imports[target_module].clone();
-            for (name, import) in self
-                .collect_runtime_imports(target_module, &function.body.statements)
-                .named
-            {
-                imports.named.insert(name, import);
-            }
-            self.local_scopes.push((names, imports));
-            for statement in &function.body.statements {
-                self.execute_statement(target_module, statement);
-            }
+            let caller_scopes = std::mem::take(&mut self.local_scopes);
+            let names = parameter_names(&function.parameters).into_iter().collect();
+            self.local_scopes
+                .push((names, ModuleRuntimeImports::default()));
+            let call_flow = self.execute_path(true, |analyzer| {
+                for (index, parameter) in function.parameters.iter().enumerate() {
+                    let takes_default = match arguments.get(index) {
+                        Some(CallArgument::Spread(_)) => break,
+                        Some(CallArgument::Expression(argument)) => matches!(
+                            initialization_literal(argument),
+                            Some(crate::annotations::ConstantValue::Undefined)
+                        ),
+                        None => index != arguments.len() || trailing_closure.is_none(),
+                    };
+                    if let (true, Some(default_value)) = (takes_default, &parameter.default_value) {
+                        analyzer.check_definite_expression(target_module, default_value);
+                    }
+                }
+                analyzer.execute_scope(target_module, &function.body.statements);
+            });
             self.suspensions = caller_suspensions;
-            self.local_scopes.pop();
+            self.local_scopes = caller_scopes;
             self.active_function_calls.remove(&call_key);
-        }
-        for (index, parameter) in function.parameters.iter().enumerate() {
-            let Some(argument) = arguments.get(index) else {
-                continue;
-            };
-            if parameter.default_value.is_some() || parameter.is_rest {
-                continue;
-            }
-            if let CallArgument::Expression(argument) = argument {
-                Self::check_definite_binding_pattern(&parameter.pattern, argument);
-            }
-        }
-        if let Some(closure) = trailing_closure {
-            if let Some(parameter) = function.parameters.last() {
-                if parameter.default_value.is_none() && !parameter.is_rest {
-                    match &closure.body {
-                        ArrowFunctionBody::Block(block) => {
-                            for statement in &block.statements {
-                                self.execute_statement(module, statement);
-                            }
-                        }
-                        ArrowFunctionBody::Expression(expression) => {
-                            self.check_definite_expression(module, expression);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    fn check_definite_binding_pattern(pattern: &BindingPattern, argument: &Expression) {
-        match pattern {
-            BindingPattern::Identifier(_) => {}
-            BindingPattern::Array(array) => {
-                let ExpressionKind::ArrayLiteral(elements) = &argument.kind else {
-                    return;
-                };
-                for (binding, element) in array.elements.iter().zip(elements) {
-                    match binding {
-                        ArrayBindingElement::Binding { pattern, .. } => {
-                            let element = match element {
-                                ArrayElement::Expression(expression) => expression,
-                                ArrayElement::Spread(spread) => &spread.argument,
-                                ArrayElement::Hole => continue,
-                            };
-                            Self::check_definite_binding_pattern(pattern, element);
-                        }
-                        ArrayBindingElement::Rest(BindingRestElement { pattern, .. }) => {
-                            for element in
-                                elements.iter().skip(array.elements.len().saturating_sub(1))
-                            {
-                                if let ArrayElement::Expression(expression) = element {
-                                    Self::check_definite_binding_pattern(pattern, expression);
-                                }
-                            }
-                        }
-                        ArrayBindingElement::Hole(_) => {}
-                    }
-                }
+            if !function.is_async {
+                self.flow =
+                    call_flow.replace(InitializationFlow::RETURN, InitializationFlow::NORMAL);
             }
         }
     }
@@ -2713,6 +3258,9 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         span: Span,
         binding: &RuntimeBindingKey,
     ) {
+        if !self.definite {
+            return;
+        }
         let binding_module_state = self.evaluation_states[binding.module];
         let reading_module_state = self.evaluation_states[reading_module];
         let active = !matches!(binding_module_state, ModuleEvaluationState::Evaluated)
@@ -2775,6 +3323,9 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         exported: &str,
         visiting: &mut HashSet<(usize, String)>,
     ) -> Option<RuntimeBindingKey> {
+        if export_is_macro(&self.exports[module], exported) {
+            return None;
+        }
         let mut explicit = Vec::new();
         let mut saw_explicit = false;
         let mut star_sources = Vec::new();
@@ -2954,6 +3505,67 @@ fn definite_boolean(expression: &Expression) -> Option<bool> {
     }
 }
 
+fn initialization_literal(expression: &Expression) -> Option<crate::annotations::ConstantValue> {
+    use crate::annotations::{parse_bigint_literal, parse_number_literal, ConstantValue};
+
+    match &expression.kind {
+        ExpressionKind::NumberLiteral(text) => {
+            parse_number_literal(text).map(ConstantValue::Number)
+        }
+        ExpressionKind::BigIntLiteral(text) => {
+            parse_bigint_literal(text).map(ConstantValue::BigInt)
+        }
+        ExpressionKind::StringLiteral(string) => {
+            Some(ConstantValue::String(string.value.as_str().into()))
+        }
+        ExpressionKind::NullLiteral => Some(ConstantValue::Null),
+        ExpressionKind::UndefinedLiteral => Some(ConstantValue::Undefined),
+        ExpressionKind::Parenthesized(inner) => initialization_literal(inner),
+        ExpressionKind::Unary {
+            operator: UnaryOperator::Negate,
+            operand,
+        } => match initialization_literal(operand)? {
+            ConstantValue::Number(number) => Some(ConstantValue::Number(-number)),
+            ConstantValue::BigInt(number) => number.checked_neg().map(ConstantValue::BigInt),
+            _ => None,
+        },
+        _ => definite_boolean(expression).map(ConstantValue::Boolean),
+    }
+}
+
+fn definite_pattern_match(
+    pattern: &Pattern,
+    subject: Option<&crate::annotations::ConstantValue>,
+) -> Option<bool> {
+    use crate::annotations::{
+        constant_matches_pattern_literal, parse_bigint_literal, parse_number_literal,
+    };
+
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Binding(_) => Some(true),
+        PatternKind::Literal(literal) => {
+            let comparable = match literal {
+                PatternLiteral::Number(text) => parse_number_literal(text).is_some(),
+                PatternLiteral::BigInt(text) => parse_bigint_literal(text).is_some(),
+                _ => true,
+            };
+            comparable.then_some(constant_matches_pattern_literal(subject?, literal))
+        }
+        PatternKind::Or(alternatives) => {
+            let mut result = Some(false);
+            for alternative in alternatives {
+                match definite_pattern_match(alternative, subject) {
+                    Some(true) => return Some(true),
+                    Some(false) => {}
+                    None => result = None,
+                }
+            }
+            result
+        }
+        _ => None,
+    }
+}
+
 fn statement_contains_top_level_await(statement: &Statement) -> bool {
     match &statement.kind {
         StatementKind::Import(_)
@@ -3118,7 +3730,7 @@ fn class_contains_top_level_await(
         ClassHeritage::Type(_) => false,
         ClassHeritage::Expression(expression) => expression_contains_top_level_await(expression),
     }) || members.iter().any(|member| {
-        member_name_contains_top_level_await(&member.kind)
+        computed_class_member_name(&member.kind).is_some_and(expression_contains_top_level_await)
             || match &member.kind {
                 ClassMemberKind::Field(field) => {
                     field.modifiers.is_static
@@ -3139,21 +3751,19 @@ fn class_contains_top_level_await(
     })
 }
 
-fn member_name_contains_top_level_await(kind: &ClassMemberKind) -> bool {
+fn computed_class_member_name(kind: &ClassMemberKind) -> Option<&Expression> {
     let name = match kind {
-        ClassMemberKind::Field(field) => Some(&field.name),
-        ClassMemberKind::Method(method) => Some(&method.name),
-        ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
-            Some(&accessor.name)
-        }
+        ClassMemberKind::Field(field) => &field.name,
+        ClassMemberKind::Method(method) => &method.name,
+        ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => &accessor.name,
         ClassMemberKind::Constructor(_)
         | ClassMemberKind::IndexSignature(_)
-        | ClassMemberKind::StaticBlock(_) => None,
+        | ClassMemberKind::StaticBlock(_) => return None,
     };
-    name.is_some_and(|name| match name {
-        MemberName::Computed(expression) => expression_contains_top_level_await(expression),
-        MemberName::Identifier(_) | MemberName::String(_) | MemberName::Number { .. } => false,
-    })
+    match name {
+        MemberName::Computed(expression) => Some(expression),
+        MemberName::Identifier(_) | MemberName::String(_) | MemberName::Number { .. } => None,
+    }
 }
 
 fn expression_contains_top_level_await(expression: &Expression) -> bool {
@@ -3275,9 +3885,10 @@ fn default_declaration_binding_name(statement: &Statement) -> Option<String> {
 fn diagnose_module_initialization(
     modules: &[ProjectModuleNode],
     by_path: &HashMap<PathBuf, usize>,
+    exports: &[BTreeMap<String, NamespaceCandidate>],
     diagnostics: &mut Vec<ProjectDiagnostic>,
 ) {
-    let analyzed = ModuleInitializationAnalyzer::new(modules, by_path).analyze();
+    let analyzed = ModuleInitializationAnalyzer::new(modules, by_path, exports).analyze();
     diagnostics.extend(analyzed);
 }
 
@@ -3383,31 +3994,31 @@ impl ModuleResolver<'_> {
     fn collect_static_dependencies(&mut self, module: &ProjectModule, index: &ModuleIndex) {
         for import in &index.imports {
             let target = self.resolve_dependency(module, &import.source.value, import.source.span);
+            let kind = if import_is_type_only(import) {
+                ModuleDependencyKind::TypeOnly
+            } else if self.imports_only_macros(import, &target) {
+                ModuleDependencyKind::MacroOnly
+            } else {
+                ModuleDependencyKind::Static
+            };
             self.record_static_dependency(
                 module,
                 &import.source.value,
                 import.source.span,
-                if import_is_type_only(import) {
-                    ModuleDependencyKind::TypeOnly
-                } else {
-                    ModuleDependencyKind::Static
-                },
+                kind,
                 target,
             );
         }
         for reexport in &index.reexports {
             let target = self.resolve_dependency(module, &reexport.source, reexport.span);
-            self.record_static_dependency(
-                module,
-                &reexport.source,
-                reexport.span,
-                if reexport.type_only {
-                    ModuleDependencyKind::TypeOnly
-                } else {
-                    ModuleDependencyKind::Static
-                },
-                target,
-            );
+            let kind = if reexport.type_only {
+                ModuleDependencyKind::TypeOnly
+            } else if self.is_macro_export(&target, &reexport.source, &reexport.imported) {
+                ModuleDependencyKind::MacroOnly
+            } else {
+                ModuleDependencyKind::Static
+            };
+            self.record_static_dependency(module, &reexport.source, reexport.span, kind, target);
         }
         for star in &index.star_exports {
             let target = self.resolve_dependency(module, &star.source, star.span);
@@ -3437,6 +4048,39 @@ impl ModuleResolver<'_> {
                 target,
             );
         }
+    }
+
+    fn imports_only_macros(
+        &self,
+        import: &ImportDeclaration,
+        target: &ModuleDependencyTarget,
+    ) -> bool {
+        if import.namespace_import.is_some() {
+            return false;
+        }
+        let mut names = import
+            .default_import
+            .iter()
+            .map(|_| "default".to_owned())
+            .chain(
+                import
+                    .named_imports
+                    .iter()
+                    .filter(|specifier| !specifier.is_type_only)
+                    .map(|specifier| module_export_name(&specifier.imported)),
+            )
+            .peekable();
+        names.peek().is_some()
+            && names.all(|name| self.is_macro_export(target, &import.source.value, &name))
+    }
+
+    fn is_macro_export(&self, target: &ModuleDependencyTarget, source: &str, name: &str) -> bool {
+        if let Some(index) = self.target_index(target) {
+            return export_is_macro(&self.exports[index], name);
+        }
+        *target == ModuleDependencyTarget::StandardLibrary
+            && crate::stdlib::export(source, name)
+                .is_some_and(|export| export.kind.is_builtin_macro())
     }
 
     fn record_static_dependency(
@@ -3748,11 +4392,15 @@ impl ModuleResolver<'_> {
             StatementKind::Namespace(namespace) => {
                 self.visit_annotations(module, &namespace.annotations, bindings);
                 let mut index = ModuleIndex::default();
+                let merged_namespaces = adjacent_exported_namespace_origins(&namespace.body);
                 for statement in &namespace.body {
                     match &statement.kind {
-                        StatementKind::Export(export) => {
-                            index_export(&mut index, export, &module.path)
-                        }
+                        StatementKind::Export(export) => index_export(
+                            &mut index,
+                            export,
+                            &module.path,
+                            merged_namespaces.get(&statement.span).copied(),
+                        ),
                         StatementKind::Import(import) => index.imports.push(import.clone()),
                         _ => {}
                     }
@@ -4972,6 +5620,12 @@ impl NamespaceCandidate {
     }
 }
 
+fn export_is_macro(exports: &BTreeMap<String, NamespaceCandidate>, name: &str) -> bool {
+    exports
+        .get(name)
+        .is_some_and(|candidate| matches!(candidate.values.as_slice(), [origin] if origin.is_macro))
+}
+
 fn namespace_export_from_candidate(name: String, candidate: NamespaceCandidate) -> ModuleExport {
     let mut kinds = ExportKinds::default();
     if !candidate.values.is_empty() {
@@ -5046,10 +5700,7 @@ fn namespace_exports_for_module(
                 kinds = kinds.type_only();
             }
             let mut candidate = NamespaceCandidate::default();
-            candidate.add(
-                kinds,
-                &std_export_identity(&reexport.source, export.identity),
-            );
+            candidate.add(kinds, &std_export_identity(&reexport.source, &export));
             if !candidate.is_empty() {
                 result
                     .entry(reexport.exported.clone())
@@ -5120,7 +5771,7 @@ fn namespace_exports_for_module(
                     let mut candidate = NamespaceCandidate::default();
                     candidate.add(
                         std_export_kinds(export),
-                        &std_export_identity(&star.source, export.identity),
+                        &std_export_identity(&star.source, export),
                     );
                     (export.name.to_owned(), candidate)
                 })
@@ -5210,45 +5861,54 @@ fn namespace_path(
 
 fn build_module_index(file: &SourceFile, module_path: &Path) -> ModuleIndex {
     let mut index = ModuleIndex::default();
-    for statement in &file.statements {
-        match &statement.kind {
-            StatementKind::Export(export) => match &export.kind {
-                ExportKind::Declaration(declaration)
-                | ExportKind::DefaultDeclaration(declaration) => {
-                    index_local_declaration(
-                        &mut index.local_kinds,
-                        &mut index.local_identities,
-                        declaration,
-                        module_path,
-                    );
-                }
-                ExportKind::DefaultExpression(_)
-                | ExportKind::Named { .. }
-                | ExportKind::All { .. } => {}
-            },
-            _ => index_local_declaration(
-                &mut index.local_kinds,
-                &mut index.local_identities,
-                statement,
-                module_path,
-            ),
-        }
-    }
+    let merged_namespaces = adjacent_exported_namespace_origins(&file.statements);
     for statement in &file.statements {
         match &statement.kind {
             StatementKind::Import(import) => index.imports.push(import.clone()),
-            StatementKind::Export(export) => index_export(&mut index, export, module_path),
-            _ => index_local_declaration(
-                &mut index.local_kinds,
-                &mut index.local_identities,
-                statement,
+            StatementKind::Export(export) => index_export(
+                &mut index,
+                export,
                 module_path,
+                merged_namespaces.get(&statement.span).copied(),
             ),
+            _ => index_local_declaration(&mut index, statement, module_path),
         }
     }
     resolve_pending_local_reexports(&mut index, module_path);
     merge_namespace_declaration_exports(&mut index, file);
     index
+}
+
+pub(crate) fn adjacent_exported_namespace_origins(statements: &[Statement]) -> HashMap<Span, Span> {
+    let mut origins = HashMap::new();
+    let mut previous_name = None;
+    let mut first_export = None;
+    for statement in statements {
+        let (declaration, exported) = match &statement.kind {
+            StatementKind::Export(ExportDeclaration {
+                kind: ExportKind::Declaration(declaration),
+                ..
+            }) => (declaration.as_ref(), true),
+            _ => (statement, false),
+        };
+        let root = match &declaration.kind {
+            StatementKind::Namespace(namespace) => namespace.name.segments.first(),
+            _ => None,
+        };
+        let name = root.map(|root| root.name.as_str());
+        if name != previous_name {
+            previous_name = name;
+            first_export = None;
+        }
+        if let (true, Some(root)) = (exported, root) {
+            if let Some(origin) = first_export {
+                origins.insert(statement.span, origin);
+            } else {
+                first_export = Some(root.span);
+            }
+        }
+    }
+    origins
 }
 
 fn resolve_pending_local_reexports(index: &mut ModuleIndex, module_path: &Path) {
@@ -5274,31 +5934,34 @@ fn resolve_pending_local_reexports(index: &mut ModuleIndex, module_path: &Path) 
             }
             continue;
         }
-        let kinds = index
-            .local_kinds
-            .get(&reexport.imported)
-            .copied()
-            .unwrap_or(ExportKinds::BOTH);
-        let identity = index
-            .local_identities
-            .get(&reexport.imported)
-            .cloned()
-            .unwrap_or_else(|| ExportIdentity {
-                module: module_path.to_path_buf(),
-                span: reexport.span,
-            });
-        insert_direct(
-            index,
-            reexport.exported,
-            ExportEntry {
+        let entries = index.direct.entry(reexport.exported).or_default();
+        if let Some(local) = index.locals.get(&reexport.imported) {
+            let value = local.value.as_ref().filter(|_| !reexport.type_only);
+            for (kinds, identity) in [
+                (ExportKinds::VALUE, value),
+                (ExportKinds::TYPE, local.ty.as_ref()),
+            ] {
+                if let Some(identity) = identity {
+                    entries.push(ExportEntry {
+                        kinds,
+                        identity: identity.clone(),
+                    });
+                }
+            }
+        } else {
+            entries.push(ExportEntry {
                 kinds: if reexport.type_only {
-                    kinds.type_only()
+                    ExportKinds::TYPE
                 } else {
-                    kinds
+                    ExportKinds::BOTH
                 },
-                identity,
-            },
-        );
+                identity: ExportIdentity {
+                    module: module_path.to_path_buf(),
+                    span: reexport.span,
+                    is_macro: false,
+                },
+            });
+        }
     }
 }
 
@@ -5391,36 +6054,32 @@ fn insert_direct(index: &mut ModuleIndex, name: String, entry: ExportEntry) {
     index.direct.entry(name).or_default().push(entry);
 }
 
-fn index_export(index: &mut ModuleIndex, export: &ExportDeclaration, module_path: &Path) {
+fn index_export(
+    index: &mut ModuleIndex,
+    export: &ExportDeclaration,
+    module_path: &Path,
+    namespace_origin: Option<Span>,
+) {
     match &export.kind {
         ExportKind::Declaration(declaration) => {
-            index_local_declaration(
-                &mut index.local_kinds,
-                &mut index.local_identities,
-                declaration,
-                module_path,
-            );
+            index_local_declaration(index, declaration, module_path);
             for (name, kinds, span) in declaration_export_names(declaration) {
                 insert_direct(
                     index,
                     name,
                     ExportEntry {
                         kinds,
-                        identity: ExportIdentity {
-                            module: module_path.to_path_buf(),
-                            span,
-                        },
+                        identity: ExportIdentity::declaration(
+                            module_path,
+                            namespace_origin.unwrap_or(span),
+                            declaration,
+                        ),
                     },
                 );
             }
         }
         ExportKind::DefaultDeclaration(declaration) => {
-            index_local_declaration(
-                &mut index.local_kinds,
-                &mut index.local_identities,
-                declaration,
-                module_path,
-            );
+            index_local_declaration(index, declaration, module_path);
             let kinds = declaration_export_names(declaration)
                 .into_iter()
                 .next()
@@ -5430,10 +6089,11 @@ fn index_export(index: &mut ModuleIndex, export: &ExportDeclaration, module_path
                 "default".to_owned(),
                 ExportEntry {
                     kinds,
-                    identity: ExportIdentity {
-                        module: module_path.to_path_buf(),
-                        span: declaration.span,
-                    },
+                    identity: ExportIdentity::declaration(
+                        module_path,
+                        declaration.span,
+                        declaration,
+                    ),
                 },
             );
         }
@@ -5446,6 +6106,7 @@ fn index_export(index: &mut ModuleIndex, export: &ExportDeclaration, module_path
                     identity: ExportIdentity {
                         module: module_path.to_path_buf(),
                         span: expression.span,
+                        is_macro: false,
                     },
                 },
             );
@@ -5504,26 +6165,22 @@ fn index_export(index: &mut ModuleIndex, export: &ExportDeclaration, module_path
     }
 }
 
-fn index_local_declaration(
-    kinds: &mut HashMap<String, ExportKinds>,
-    identities: &mut HashMap<String, ExportIdentity>,
-    statement: &Statement,
-    module_path: &Path,
-) {
-    for (name, export_kinds, span) in declaration_export_names(statement) {
+fn index_local_declaration(index: &mut ModuleIndex, statement: &Statement, module_path: &Path) {
+    for (name, kinds, span) in declaration_export_names(statement) {
         if name == "default" {
             continue;
         }
-        identities
-            .entry(name.clone())
-            .or_insert_with(|| ExportIdentity {
-                module: module_path.to_path_buf(),
-                span,
-            });
-        kinds
-            .entry(name)
-            .and_modify(|existing| *existing = existing.merge(export_kinds))
-            .or_insert(export_kinds);
+        let local = index.locals.entry(name).or_default();
+        if kinds.has_value() {
+            local
+                .value
+                .get_or_insert_with(|| ExportIdentity::declaration(module_path, span, statement));
+        }
+        if kinds.has_type() {
+            local
+                .ty
+                .get_or_insert_with(|| ExportIdentity::declaration(module_path, span, statement));
+        }
     }
 }
 

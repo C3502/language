@@ -422,10 +422,7 @@ pub fn std_type_node(text: &str) -> Option<TypeNode> {
         return Some(TypeNode {
             span: Span::empty(0),
             kind: TypeNodeKind::Named {
-                name: Identifier {
-                    span: Span::empty(0),
-                    name: name.to_owned(),
-                },
+                name: Identifier::new(Span::empty(0), name),
                 arguments,
             },
         });
@@ -433,10 +430,7 @@ pub fn std_type_node(text: &str) -> Option<TypeNode> {
     is_type_identifier(text).then(|| TypeNode {
         span: Span::empty(0),
         kind: TypeNodeKind::Named {
-            name: Identifier {
-                span: Span::empty(0),
-                name: text.to_owned(),
-            },
+            name: Identifier::new(Span::empty(0), text),
             arguments: Vec::new(),
         },
     })

@@ -338,6 +338,74 @@ const unexpected: AwaitedError<typeof loading> = new UnexpectedError()
 }
 
 #[test]
+fn dynamic_import_errors_exclude_macro_only_dependencies() {
+    let main = r#"
+import { MacroModuleError } from "./macros"
+import type { AwaitedError } from "std/async"
+
+const macroOnly = import("./macro-only")
+const mixed = import("./mixed")
+const cannotReject: AwaitedError<typeof macroOnly> = new MacroModuleError()
+const canReject: AwaitedError<typeof mixed> = new MacroModuleError()
+"#;
+    let diagnostics = check(&[
+        (
+            "src/macros.tsp",
+            r#"
+import { Error } from "std"
+import { Promise } from "std/async"
+import type { ClassDeclaration } from "std/ast"
+
+export class MacroModuleError extends Error {}
+export macro Keep(node: ClassDeclaration): ClassDeclaration { return node }
+
+async function initialize(): Promise<Number, MacroModuleError> {
+  return Promise.reject(new MacroModuleError())
+}
+
+await initialize()
+"#,
+        ),
+        (
+            "src/barrel.tsp",
+            r#"export { Keep as Decorate } from "./macros""#,
+        ),
+        (
+            "src/macro-only.tsp",
+            r#"
+import { Decorate } from "./barrel"
+@Decorate
+class Model {}
+"#,
+        ),
+        (
+            "src/mixed.tsp",
+            r#"
+import { Keep, MacroModuleError } from "./macros"
+@Keep
+class Model {}
+"#,
+        ),
+        ("src/main.tsp", main),
+    ]);
+
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{:#?}", messages(&diagnostics));
+    };
+    assert_eq!(
+        diagnostic.diagnostic.code.as_deref(),
+        Some("initializer-type-mismatch")
+    );
+    let span = diagnostic.diagnostic.span;
+    let line_start = main.find("const cannotReject").unwrap();
+    let line_end = main.find("const canReject").unwrap();
+    assert!(
+        (line_start..line_end).contains(&span.start),
+        "{diagnostic:?}"
+    );
+}
+
+#[test]
 fn dynamic_import_initialization_errors_handle_cycles_and_duplicate_dependencies() {
     let diagnostics = check(&[
         (

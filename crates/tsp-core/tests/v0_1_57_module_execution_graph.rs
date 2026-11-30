@@ -104,6 +104,210 @@ const afterPossibleAwait = ready"#,
 }
 
 #[test]
+fn class_static_members_execute_in_order_and_instance_initializers_are_deferred() {
+    assert_cycle_reads(
+        r#"
+class Declaration {
+  instance = ready
+  static first = ready;
+  [ready] = ready
+  static {
+    const inBlock = ready
+    { const ready = 0; const local = ready }
+  }
+  static last = ready
+}
+const Expression = class ready { static self = ready }
+export default class { static defaultField = ready }"#,
+        &[
+            "[ready]",
+            "first = ready",
+            "inBlock = ready",
+            "last = ready",
+            "defaultField = ready",
+        ],
+    );
+}
+
+#[test]
+fn static_initializers_observe_suspension_in_member_order() {
+    assert_cycle_reads(
+        r#"
+class Example {
+  static first = ready
+  static { await ready }
+  static last = ready
+}
+const afterClass = ready"#,
+        &["first = ready", "await ready"],
+    );
+}
+
+#[test]
+fn static_calls_evaluate_arguments_before_the_callee_body() {
+    assert_cycle_reads(
+        r#"
+function read(value: Number): Number { return ready }
+class Example { static field = read(await ready) }
+const afterClass = ready"#,
+        &["await ready"],
+    );
+}
+
+#[test]
+fn deferred_class_definitions_are_checked_only_when_reached() {
+    assert_cycle_reads(
+        r#"
+function deferred(value = class { static unused = ready }) {}
+function initialize(value = class { static defaultField = ready }) {}
+function keep(callback: () => void) {}
+keep() { class Deferred { static callbackField = ready } }
+function* create() { class Deferred { static generatorField = ready }; yield 1 }
+create()
+initialize()"#,
+        &["defaultField = ready"],
+    );
+}
+
+#[test]
+fn try_and_finally_execute_but_catch_is_conditional() {
+    assert_cycle_reads(
+        r#"
+try { const inTry = ready } finally { const cleanup = ready }
+try { await ready } catch { const onRejection = ready } finally { const afterAwait = ready }
+const afterTry = ready"#,
+        &["inTry = ready", "cleanup = ready", "await ready"],
+    );
+}
+
+#[test]
+fn finally_runs_when_a_loop_body_breaks_or_continues() {
+    assert_cycle_reads(
+        r#"
+function maybe(): Boolean { return false }
+do {
+  try {
+    if (maybe()) { break }
+    continue
+  } finally { const cleanup = ready }
+  const skipped = ready
+} while (ready > 0)
+const afterLoop = ready"#,
+        &["cleanup = ready", "afterLoop = ready"],
+    );
+}
+
+#[test]
+fn a_return_from_a_match_arm_runs_finally_and_leaves_the_callee() {
+    assert_cycle_reads(
+        r#"
+function run(): Number {
+  try {
+    const value = match (true) { true => { return 0 }, _ => ready }
+    const skipped = ready
+  } finally { const onReturn = ready }
+  return ready
+}
+run()
+const afterCall = ready"#,
+        &["onReturn = ready", "afterCall = ready"],
+    );
+}
+
+#[test]
+fn do_while_checks_the_first_body_and_only_reachable_conditions() {
+    assert_cycle_reads(
+        r#"
+do { const first = ready; continue; const skipped = ready } while (ready > 0)
+do { break } while (ready > 1)
+do { await ready } while (ready > 2)
+const afterLoop = ready"#,
+        &["first = ready", "ready > 0", "await ready"],
+    );
+}
+
+#[test]
+fn classic_for_checks_the_initializer_condition_and_proven_first_iteration() {
+    assert_cycle_reads(
+        r#"
+for (let initial = ready; ready > 0; ready) { const conditional = ready }
+for (let ready = 0; ready < 1; ready++) { const local = ready }
+for (ready; false; ready) { await 0; const skipped = ready }
+for (; true; ready) { const beforeBreak = ready; break }
+for (;;) { const unconditional = ready; break }
+for (; !false; ready + 1) { const beforeContinue = ready; continue }
+const unreachable = ready"#,
+        &[
+            "initial = ready",
+            "ready > 0",
+            "for (ready; false",
+            "beforeBreak = ready",
+            "unconditional = ready",
+            "beforeContinue = ready",
+            "ready + 1",
+        ],
+    );
+}
+
+#[test]
+fn classic_for_skips_conditional_updates_and_tracks_possible_suspension() {
+    assert_cycle_reads(
+        r#"
+function maybe(): Boolean { return false }
+for (; true; ready + 1) {
+  if (maybe()) { break }
+  const afterPossibleBreak = ready
+  break
+}
+const beforePossibleAwait = ready
+for (; maybe(); await 0) { const conditional = ready }
+const afterPossibleAwait = ready"#,
+        &["beforePossibleAwait = ready"],
+    );
+    assert_cycle_reads(
+        r#"
+function maybe(): Boolean { return false }
+for (; true; ready + 1) {
+  if (maybe()) { break }
+  continue
+}
+const afterPossibleRepeat = ready"#,
+        &[],
+    );
+}
+
+#[test]
+fn known_match_checks_only_the_selected_arm_and_its_binding_scope() {
+    assert_cycle_reads(
+        r#"
+const selected = match ((0)) {
+  1 => await 0,
+  (0 || 2) if (false) => ready,
+  0 if (!false) => { const inArm = ready; yield ready; const skipped = ready },
+  _ => ready
+}
+const shadowed = match (true) { ready => ready }
+const afterMatch = ready"#,
+        &["inArm = ready", "yield ready", "afterMatch = ready"],
+    );
+}
+
+#[test]
+fn unknown_match_guards_and_patterns_keep_later_arms_conditional() {
+    assert_cycle_reads(
+        r#"
+function maybe(): Boolean { return false }
+const guarded = match (true) {
+  true if (ready > 0) => ready,
+  _ => ready
+}
+const unknown = match (maybe()) { true => await 0, _ => ready }
+const afterPossibleAwait = ready"#,
+        &["ready > 0"],
+    );
+}
+
+#[test]
 fn global_conflicts_span_static_and_type_only_edges_and_exclude_dynamic_targets() {
     let graph = build_module_graph(&sources(&[
         ("main.tsp", "import \"./left\"\nimport type { Marker } from \"./right\"\nconst later = import(\"./lazy\")"),

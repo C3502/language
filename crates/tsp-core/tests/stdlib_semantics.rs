@@ -561,9 +561,6 @@ const platform: PlatformTarget = PlatformTarget.Windows
 const architecture: ArchitectureTarget = ArchitectureTarget.X64
 let importDeclaration: ImportDeclaration
 let typeReference: TypeReference
-const evaluationMacro = Evaluation
-const platformMacro = Platform
-const architectureMacro = Architecture
 "#,
     );
 
@@ -573,7 +570,7 @@ import { Evaluation } from "std"
 new Evaluation()
 "#,
     );
-    assert_message(&messages, "does not have a construct signature");
+    assert_message(&messages, "macro `Evaluation` can only be invoked with `@`");
 }
 
 #[test]

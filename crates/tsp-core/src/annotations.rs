@@ -1,6 +1,9 @@
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
-use crate::project::{LinkedExport, LinkedImportEnvironment, LinkedNamespace, LinkedValue};
+use crate::project::{
+    LinkedExport, LinkedImportEnvironment, LinkedNamespace, LinkedProject, LinkedQuoteBinding,
+    LinkedValue,
+};
 use crate::span::Span;
 use crate::stdlib;
 use std::collections::{HashMap, HashSet};
@@ -297,9 +300,9 @@ fn std_prelude_value(name: &str) -> Option<&'static str> {
     crate::project::std_prelude_class_name(canonical)
 }
 
-fn callee_path<'a>(callee: &'a Expression, members: &mut Vec<&'a str>) -> Option<&'a str> {
+fn callee_path<'a>(callee: &'a Expression, members: &mut Vec<&'a str>) -> Option<&'a Identifier> {
     let (object, member) = match &strip_parenthesized(callee).kind {
-        ExpressionKind::Identifier(identifier) => return Some(&identifier.name),
+        ExpressionKind::Identifier(identifier) => return Some(identifier),
         ExpressionKind::Member {
             object,
             property,
@@ -334,6 +337,7 @@ pub(crate) struct AnnotationSemantics {
     namespaces: HashMap<String, AnnotationNamespace>,
     unresolved_relative_imports: HashSet<String>,
     constant_imports: HashMap<String, ConstantImport>,
+    quote_project: Option<LinkedProject>,
 }
 
 impl AnnotationSemantics {
@@ -349,6 +353,9 @@ impl AnnotationSemantics {
         imports: Option<&LinkedImportEnvironment>,
     ) -> Self {
         let mut semantics = Self::default();
+        if !source_file.quote_modules.is_empty() {
+            semantics.quote_project = imports.map(|imports| imports.project.clone());
+        }
         semantics.collect_constant_imports(&source_file.statements, imports);
         semantics.collect_import_bindings(&source_file.statements, imports);
         semantics.collect_local_declarations(
@@ -371,7 +378,21 @@ impl AnnotationSemantics {
         is_shadowed: impl FnOnce(&str) -> bool,
     ) -> Option<&'static str> {
         let mut members = Vec::new();
-        let name = callee_path(callee, &mut members)?;
+        let root = callee_path(callee, &mut members)?;
+        let name = root.name.as_str();
+        if let Some(origin) = root.quote_origin.as_deref() {
+            match origin.module {
+                QuoteModule::Local => {}
+                QuoteModule::Prelude => {
+                    return if members.is_empty() {
+                        std_prelude_value(name)
+                    } else {
+                        None
+                    };
+                }
+                _ => return None,
+            }
+        }
         if is_shadowed(name) {
             return None;
         }
@@ -498,6 +519,24 @@ impl AnnotationSemantics {
         let Some((first, rest)) = name.segments.split_first() else {
             return AnnotationSymbol::Unknown;
         };
+        if let Some(origin) = first.quote_origin.as_deref() {
+            match &origin.module {
+                QuoteModule::Local => {}
+                QuoteModule::Linked(path) => {
+                    let binding = self
+                        .quote_project
+                        .as_ref()
+                        .and_then(|project| project.quote_scope_binding(path, &first.name));
+                    return Self::resolve_quoted_annotation(binding, rest);
+                }
+                QuoteModule::Prelude if first.name == "Diagnostic" && rest.is_empty() => {
+                    return AnnotationSymbol::Diagnostic;
+                }
+                QuoteModule::Prelude | QuoteModule::Unlinked(_) | QuoteModule::CompileTimeOnly => {
+                    return AnnotationSymbol::Unknown;
+                }
+            }
+        }
         if rest.is_empty() {
             return self.resolve_simple_symbol(&first.name);
         }
@@ -509,6 +548,45 @@ impl AnnotationSemantics {
             };
         };
         let mut symbol = AnnotationSymbol::Namespace(namespace.clone());
+        for segment in rest {
+            let AnnotationSymbol::Namespace(namespace) = symbol else {
+                return AnnotationSymbol::Unknown;
+            };
+            symbol = namespace.resolve_member(&segment.name);
+        }
+        symbol
+    }
+
+    fn resolve_quoted_annotation(
+        binding: Option<LinkedQuoteBinding>,
+        rest: &[Identifier],
+    ) -> AnnotationSymbol {
+        let mut symbol = match binding {
+            Some(LinkedQuoteBinding::Named { import, .. }) if !import.type_only => {
+                symbol_from_linked_export(&import.export)
+            }
+            Some(LinkedQuoteBinding::Namespace(import)) if !import.type_only => {
+                AnnotationSymbol::Namespace(AnnotationNamespace::Project(LinkedNamespace {
+                    members: import.module.exports.clone(),
+                }))
+            }
+            Some(LinkedQuoteBinding::Standard {
+                specifier,
+                member,
+                type_only: false,
+            }) => {
+                return match (specifier.as_str(), member.as_deref(), rest) {
+                    ("std", Some(member), []) => std_annotation_symbol(member),
+                    ("std", None, [member]) => std_annotation_symbol(&member.name),
+                    ("std/ast", Some("Diagnostic"), []) => AnnotationSymbol::Diagnostic,
+                    ("std/ast", None, [member]) if member.name == "Diagnostic" => {
+                        AnnotationSymbol::Diagnostic
+                    }
+                    _ => AnnotationSymbol::Unknown,
+                };
+            }
+            _ => return AnnotationSymbol::Unknown,
+        };
         for segment in rest {
             let AnnotationSymbol::Namespace(namespace) = symbol else {
                 return AnnotationSymbol::Unknown;
@@ -561,18 +639,30 @@ impl AnnotationSemantics {
 
     fn resolve_expression_symbol(&self, expression: &Expression) -> AnnotationSymbol {
         match &strip_parenthesized(expression).kind {
-            ExpressionKind::Identifier(identifier) => self
-                .std_enums
-                .get(&identifier.name)
-                .copied()
-                .map(AnnotationSymbol::StdEnum)
-                .or_else(|| {
-                    self.namespaces
-                        .get(&identifier.name)
-                        .cloned()
-                        .map(AnnotationSymbol::Namespace)
-                })
-                .unwrap_or(AnnotationSymbol::Unknown),
+            ExpressionKind::Identifier(identifier) => {
+                if let Some(origin) = identifier.quote_origin.as_deref() {
+                    if let QuoteModule::Linked(path) = &origin.module {
+                        let binding = self.quote_project.as_ref().and_then(|project| {
+                            project.quote_scope_binding(path, &identifier.name)
+                        });
+                        return Self::resolve_quoted_annotation(binding, &[]);
+                    }
+                    if origin.module != QuoteModule::Local {
+                        return AnnotationSymbol::Unknown;
+                    }
+                }
+                self.std_enums
+                    .get(&identifier.name)
+                    .copied()
+                    .map(AnnotationSymbol::StdEnum)
+                    .or_else(|| {
+                        self.namespaces
+                            .get(&identifier.name)
+                            .cloned()
+                            .map(AnnotationSymbol::Namespace)
+                    })
+                    .unwrap_or(AnnotationSymbol::Unknown)
+            }
             ExpressionKind::Member {
                 object, property, ..
             } => {
@@ -943,6 +1033,7 @@ pub(crate) enum ConstantValue {
     Number(f64),
     BigInt(i128),
     String(String),
+    UnpairedString(Utf16String),
     Boolean(bool),
     Null,
     Undefined,
@@ -957,12 +1048,71 @@ pub(crate) enum ConstantValue {
     },
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Utf16String(Vec<u16>);
+
+impl Utf16String {
+    pub(crate) fn units(&self) -> &[u16] {
+        &self.0
+    }
+
+    pub(crate) fn push_string(&mut self, value: &Self) {
+        self.0.extend_from_slice(value.units());
+    }
+
+    pub(crate) fn push_str(&mut self, value: &str) {
+        self.0.extend(value.encode_utf16());
+    }
+
+    pub(crate) fn to_utf8(&self) -> Result<String, std::string::FromUtf16Error> {
+        String::from_utf16(self.units())
+    }
+}
+
+impl From<&str> for Utf16String {
+    fn from(value: &str) -> Self {
+        value.encode_utf16().collect()
+    }
+}
+
+impl From<String> for Utf16String {
+    fn from(value: String) -> Self {
+        value.as_str().into()
+    }
+}
+
+impl FromIterator<u16> for Utf16String {
+    fn from_iter<T: IntoIterator<Item = u16>>(units: T) -> Self {
+        Self(units.into_iter().collect())
+    }
+}
+
 impl ConstantValue {
-    fn category(&self) -> &'static str {
+    pub(crate) fn from_utf16_string(value: Utf16String) -> Self {
+        match value.to_utf8() {
+            Ok(text) => Self::String(text),
+            Err(_) => Self::UnpairedString(value),
+        }
+    }
+
+    fn string_units(&self) -> Option<impl Iterator<Item = u16> + Clone + '_> {
+        let (text, units): (&str, &[u16]) = match self {
+            Self::String(text) => (text, &[]),
+            Self::UnpairedString(value) => ("", value.units()),
+            _ => return None,
+        };
+        Some(text.encode_utf16().chain(units.iter().copied()))
+    }
+
+    pub(crate) fn is_string(&self) -> bool {
+        matches!(self, Self::String(_) | Self::UnpairedString(_))
+    }
+
+    pub(crate) fn category(&self) -> &'static str {
         match self {
             Self::Number(_) => "Number",
             Self::BigInt(_) => "BigInt",
-            Self::String(_) => "String",
+            Self::String(_) | Self::UnpairedString(_) => "String",
             Self::Boolean(_) => "Boolean",
             Self::Null => "null",
             Self::Undefined => "undefined",
@@ -3327,12 +3477,49 @@ impl<'a> AnnotationValidator<'a> {
             .find_map(|(index, scope)| scope.get(name).map(|binding| (index, binding)))
     }
 
+    fn identifier_constant_binding(
+        &self,
+        identifier: &Identifier,
+    ) -> Option<(usize, &ConstantBinding<'a>)> {
+        match identifier
+            .quote_origin
+            .as_deref()
+            .map(|origin| &origin.module)
+        {
+            None => self.constant_binding(&identifier.name),
+            Some(QuoteModule::Local) => {
+                Some((0, self.constant_scopes.first()?.get(&identifier.name)?))
+            }
+            Some(_) => None,
+        }
+    }
+
     fn evaluate_constant_identifier(
         &mut self,
         identifier: &Identifier,
         span: Span,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
-        match self.constant_binding(&identifier.name) {
+        if let Some(origin) = identifier.quote_origin.as_deref() {
+            if origin.module != QuoteModule::Local {
+                return self.compile_time.as_ref().map_or_else(
+                    || {
+                        Err(ConstantEvaluationError::new(
+                            origin.invocation,
+                            format!(
+                                "cannot find quoted constant `{}` in its definition scope",
+                                identifier.name
+                            ),
+                        ))
+                    },
+                    |context| {
+                        context
+                            .quoted_constant(identifier, origin)
+                            .map_err(crate::compile_time::into_constant_error)
+                    },
+                );
+            }
+        }
+        match self.identifier_constant_binding(identifier) {
             Some((_, ConstantBinding::Value(value))) => Ok(value.clone()),
             Some((scope_index, &ConstantBinding::Initializer(initializer))) => {
                 self.evaluate_constant_binding(identifier, span, scope_index, initializer)
@@ -3476,11 +3663,19 @@ impl<'a> AnnotationValidator<'a> {
                 expression.span,
             ),
             ExpressionKind::Member {
-                object, property, ..
+                object,
+                property,
+                optional,
             } => {
                 if let ExpressionKind::Identifier(namespace) = &object.kind {
+                    let foreign_quote = namespace
+                        .quote_origin
+                        .as_deref()
+                        .is_some_and(|origin| origin.module != QuoteModule::Local);
                     if let Some(initializer) = self.compile_time.as_ref().and_then(|context| {
-                        context.imported_constant(&namespace.name, &property.name)
+                        (!foreign_quote)
+                            .then(|| context.imported_constant(&namespace.name, &property.name))
+                            .flatten()
                     }) {
                         return self.evaluate_constant_binding(
                             property,
@@ -3490,7 +3685,7 @@ impl<'a> AnnotationValidator<'a> {
                         );
                     }
                 }
-                self.evaluate_constant_member(object, property, expression.span)
+                self.evaluate_constant_member(object, property, *optional, expression.span)
             }
             ExpressionKind::Index {
                 object,
@@ -3844,16 +4039,43 @@ impl<'a> AnnotationValidator<'a> {
         optional: bool,
         span: Span,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
+        let mut members = Vec::new();
+        let quote_origin = callee_path(callee, &mut members).and_then(|root| {
+            root.quote_origin
+                .as_deref()
+                .map(|origin| (&root.name, origin))
+        });
+        if let Some((name, origin)) = quote_origin {
+            if !matches!(origin.module, QuoteModule::Local | QuoteModule::Prelude) {
+                return Err(ConstantEvaluationError::new(
+                    origin.invocation,
+                    format!(
+                        "cannot evaluate quoted annotation callee `{name}` in its definition scope"
+                    ),
+                ));
+            }
+        }
         let standard = self
             .semantics
-            .prelude_callee(callee, |name| self.constant_binding(name).is_some());
+            .prelude_callee(callee, |name| match quote_origin {
+                Some((_, origin)) if origin.module == QuoteModule::Local => self
+                    .constant_scopes
+                    .first()
+                    .is_some_and(|scope| scope.contains_key(name)),
+                Some(_) => false,
+                None => self.constant_binding(name).is_some(),
+            });
         let Some(conversion) = standard.and_then(ConstantConversion::from_std_name) else {
-            if standard.is_none() {
+            if standard.is_none()
+                && quote_origin.is_none_or(|(_, origin)| origin.module != QuoteModule::Prelude)
+            {
                 if let Some(compile_time) = &self.compile_time {
                     if let Some(callee_name) =
                         compile_time.compile_time_callee_name(callee, |name| {
-                            self.constant_binding(name)
-                                .is_some_and(|(index, _)| index != 0)
+                            quote_origin.is_none()
+                                && self
+                                    .constant_binding(name)
+                                    .is_some_and(|(index, _)| index != 0)
                         })
                     {
                         let local_bindings = self
@@ -3912,21 +4134,32 @@ impl<'a> AnnotationValidator<'a> {
     }
 
     fn evaluate_constant_member(
-        &self,
-        object: &Expression,
+        &mut self,
+        object: &'a Expression,
         property: &Identifier,
+        optional: bool,
         span: Span,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
-        let Some(identifier) = (match &object.kind {
-            ExpressionKind::Identifier(identifier) => Some(identifier),
-            _ => None,
-        }) else {
-            return Err(ConstantEvaluationError::new(
-                span,
-                "annotation values must be compile-time constants; only constant enum member access is supported",
-            ));
-        };
-        self.constant_enum_member(identifier, property, span)
+        if let ExpressionKind::Identifier(identifier) = &object.kind {
+            if property.name != "length"
+                || !matches!(
+                    self.identifier_constant_binding(identifier),
+                    Some((
+                        _,
+                        ConstantBinding::Initializer(_) | ConstantBinding::Value(_)
+                    ))
+                )
+            {
+                return self.constant_enum_member(identifier, property, span);
+            }
+        }
+        if property.name == "length" && !optional {
+            return evaluate_constant_string_length(self.evaluate_constant(object)?, span);
+        }
+        Err(ConstantEvaluationError::new(
+            span,
+            "annotation values must be compile-time constants; only constant enum members and String.length are supported",
+        ))
     }
 
     fn constant_enum_member(
@@ -3935,6 +4168,17 @@ impl<'a> AnnotationValidator<'a> {
         property: &Identifier,
         span: Span,
     ) -> Result<ConstantValue, ConstantEvaluationError> {
+        if let Some(origin) = identifier.quote_origin.as_deref() {
+            if origin.module != QuoteModule::Local {
+                return Err(ConstantEvaluationError::new(
+                    origin.invocation,
+                    format!(
+                        "cannot evaluate quoted annotation member `{}.{}` in its definition scope",
+                        identifier.name, property.name
+                    ),
+                ));
+            }
+        }
         if identifier.name == "Promise" {
             return Err(ConstantEvaluationError::new(
                 span,
@@ -3947,7 +4191,7 @@ impl<'a> AnnotationValidator<'a> {
                 "annotation values cannot contain Symbol values",
             ));
         }
-        if let Some((_, binding)) = self.constant_binding(&identifier.name) {
+        if let Some((_, binding)) = self.identifier_constant_binding(identifier) {
             let ConstantBinding::Enum(declaration) = binding else {
                 return Err(ConstantEvaluationError::new(
                     span,
@@ -4017,9 +4261,9 @@ impl<'a> AnnotationValidator<'a> {
                 "malformed template literal in annotation constant expression",
             ));
         }
-        let mut value = String::new();
+        let mut value = Utf16String::default();
         for (index, quasi) in template.quasis.iter().enumerate() {
-            value.push_str(&cook_template_quasi(&quasi.raw));
+            push_cooked_utf16_quasi(&mut value, &quasi.raw);
             if let Some(expression) = template.expressions.get(index) {
                 let expression_value = self.evaluate_constant(expression)?;
                 let Some(expression_string) = constant_to_string(&expression_value) else {
@@ -4031,10 +4275,10 @@ impl<'a> AnnotationValidator<'a> {
                         ),
                     ));
                 };
-                value.push_str(&expression_string);
+                value.push_string(&expression_string);
             }
         }
-        Ok(ConstantValue::String(value))
+        Ok(ConstantValue::from_utf16_string(value))
     }
 
     fn constant_matches_type(
@@ -4114,7 +4358,7 @@ impl<'a> AnnotationValidator<'a> {
                     imported.map_or(name.name.as_str(), |imported| imported.canonical.as_str());
                 match canonical {
                     "Number" => matches!(value, ConstantValue::Number(_)),
-                    "String" => matches!(value, ConstantValue::String(_)),
+                    "String" => value.is_string(),
                     "Boolean" => matches!(value, ConstantValue::Boolean(_)),
                     "BigInt" => matches!(value, ConstantValue::BigInt(_)),
                     "null" => matches!(value, ConstantValue::Null),
@@ -4159,7 +4403,7 @@ impl<'a> AnnotationValidator<'a> {
                 }
                 match last.name.as_str() {
                     "Number" => matches!(value, ConstantValue::Number(_)),
-                    "String" => matches!(value, ConstantValue::String(_)),
+                    "String" => value.is_string(),
                     "Boolean" => matches!(value, ConstantValue::Boolean(_)),
                     "BigInt" => matches!(value, ConstantValue::BigInt(_)),
                     "null" => matches!(value, ConstantValue::Null),
@@ -4323,30 +4567,33 @@ pub(crate) fn constant_is_truthy(value: &ConstantValue) -> bool {
         ConstantValue::String(value) => !value.is_empty(),
         ConstantValue::Boolean(value) => *value,
         ConstantValue::Null | ConstantValue::Undefined => false,
-        ConstantValue::Array(_) | ConstantValue::Enum { .. } | ConstantValue::Annotation { .. } => {
-            true
-        }
+        ConstantValue::UnpairedString(_)
+        | ConstantValue::Array(_)
+        | ConstantValue::Enum { .. }
+        | ConstantValue::Annotation { .. } => true,
     }
 }
 
-pub(crate) fn constant_to_string(value: &ConstantValue) -> Option<String> {
+pub(crate) fn constant_to_string(value: &ConstantValue) -> Option<Utf16String> {
     match value {
-        ConstantValue::Number(value) => Some(number_to_string(*value)),
-        ConstantValue::BigInt(value) => Some(value.to_string()),
-        ConstantValue::String(value) => Some(value.clone()),
-        ConstantValue::Boolean(value) => Some(value.to_string()),
-        ConstantValue::Null => Some("null".to_owned()),
-        ConstantValue::Undefined => Some("undefined".to_owned()),
+        ConstantValue::Number(value) => Some(number_to_string(*value).into()),
+        ConstantValue::BigInt(value) => Some(value.to_string().into()),
+        ConstantValue::String(value) => Some(value.as_str().into()),
+        ConstantValue::UnpairedString(value) => Some(value.clone()),
+        ConstantValue::Boolean(value) => Some(value.to_string().into()),
+        ConstantValue::Null => Some("null".into()),
+        ConstantValue::Undefined => Some("undefined".into()),
         ConstantValue::Array(elements) => {
-            let mut values = Vec::with_capacity(elements.len());
-            for element in elements.iter() {
+            let mut value = Utf16String::default();
+            for (index, element) in elements.iter().enumerate() {
+                if index != 0 {
+                    value.push_str(",");
+                }
                 if !matches!(element, ConstantValue::Null | ConstantValue::Undefined) {
-                    values.push(constant_to_string(element)?);
-                } else {
-                    values.push(String::new());
+                    value.push_string(&constant_to_string(element)?);
                 }
             }
-            Some(values.join(","))
+            Some(value)
         }
         ConstantValue::Enum { .. } | ConstantValue::Annotation { .. } => None,
     }
@@ -4462,11 +4709,11 @@ pub(crate) fn apply_constant_binary(
 ) -> Result<ConstantValue, ConstantEvaluationError> {
     match operator {
         BinaryOperator::Add => match (left, right) {
-            (left, right)
-                if matches!(&left, ConstantValue::String(_))
-                    || matches!(&right, ConstantValue::String(_)) =>
-            {
-                let Some(left) = constant_to_string(&left) else {
+            (ConstantValue::String(left), ConstantValue::String(right)) => {
+                Ok(ConstantValue::String(left + &right))
+            }
+            (left, right) if left.is_string() || right.is_string() => {
+                let Some(mut left) = constant_to_string(&left) else {
                     return Err(ConstantEvaluationError::new(
                         span,
                         "annotation string concatenation requires convertable constant operands",
@@ -4478,7 +4725,8 @@ pub(crate) fn apply_constant_binary(
                         "annotation string concatenation requires convertable constant operands",
                     ));
                 };
-                Ok(ConstantValue::String(left + &right))
+                left.push_string(&right);
+                Ok(ConstantValue::from_utf16_string(left))
             }
             (ConstantValue::Number(left), ConstantValue::Number(right)) => {
                 finite_number(left + right, span)
@@ -4678,13 +4926,15 @@ fn constant_ordering(
                 )
             })
         }
-        (ConstantValue::String(left), ConstantValue::String(right)) => Ok(left.cmp(right)),
         (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) => Ok(left.cmp(right)),
         (ConstantValue::Boolean(left), ConstantValue::Boolean(right)) => Ok(left.cmp(right)),
-        _ => Err(ConstantEvaluationError::new(
-            span,
-            "annotation comparison requires two compatible primitive constants",
-        )),
+        _ => match (left.string_units(), right.string_units()) {
+            (Some(left), Some(right)) => Ok(left.cmp(right)),
+            _ => Err(ConstantEvaluationError::new(
+                span,
+                "annotation comparison requires two compatible primitive constants",
+            )),
+        },
     }
 }
 
@@ -4812,6 +5062,10 @@ pub(crate) fn apply_constant_conversion(
                 };
                 finite_number(value, span)
             }
+            ConstantValue::UnpairedString(_) => Err(ConstantEvaluationError::new(
+                span,
+                "annotation Number conversion requires a valid numeric String",
+            )),
             ConstantValue::Boolean(value) => Ok(ConstantValue::Number(f64::from(u8::from(value)))),
             ConstantValue::Null => Ok(ConstantValue::Number(0.0)),
             ConstantValue::Undefined => Err(ConstantEvaluationError::new(
@@ -4827,7 +5081,7 @@ pub(crate) fn apply_constant_conversion(
             )),
         },
         ConstantConversion::String => constant_to_string(&value)
-            .map(ConstantValue::String)
+            .map(ConstantValue::from_utf16_string)
             .ok_or_else(|| {
                 ConstantEvaluationError::new(
                     span,
@@ -4854,6 +5108,10 @@ pub(crate) fn apply_constant_conversion(
                         "annotation BigInt conversion requires an integer String within the supported constant range",
                     )
                 }),
+            ConstantValue::UnpairedString(_) => Err(ConstantEvaluationError::new(
+                span,
+                "annotation BigInt conversion requires an integer String within the supported constant range",
+            )),
             ConstantValue::Number(value)
                 if value.is_finite()
                     && value.fract() == 0.0
@@ -4877,26 +5135,56 @@ pub(crate) fn apply_constant_conversion(
     }
 }
 
+pub(crate) fn evaluate_constant_string_length(
+    object: ConstantValue,
+    span: Span,
+) -> Result<ConstantValue, ConstantEvaluationError> {
+    let Some(units) = object.string_units() else {
+        return Err(ConstantEvaluationError::new(
+            span,
+            "String.length requires a constant String receiver",
+        ));
+    };
+    Ok(ConstantValue::Number(units.count() as f64))
+}
+
+pub(crate) fn index_utf16_string(
+    units: impl Iterator<Item = u16> + Clone,
+    index: Option<f64>,
+) -> Result<Utf16String, String> {
+    let Some(index) =
+        index.filter(|index| index.is_finite() && *index >= 0.0 && index.fract() == 0.0)
+    else {
+        return Err("string index must be a finite non-negative integer Number".to_owned());
+    };
+    let unit = units.clone().nth(index as usize).ok_or_else(|| {
+        format!(
+            "string index {index} is out of bounds; the string has {} UTF-16 code unit(s)",
+            units.count()
+        )
+    })?;
+    Ok(Utf16String(vec![unit]))
+}
+
 pub(crate) fn evaluate_constant_index(
     object: &ConstantValue,
     index: &ConstantValue,
     span: Span,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
+    if let Some(units) = object.string_units() {
+        let index = match index {
+            ConstantValue::Number(index) => Some(*index),
+            _ => None,
+        };
+        return index_utf16_string(units, index)
+            .map(ConstantValue::from_utf16_string)
+            .map_err(|message| ConstantEvaluationError::new(span, message));
+    }
     let index = constant_index_value(index, span)?;
     match object {
         ConstantValue::Array(elements) => elements.get(index).cloned().ok_or_else(|| {
             ConstantEvaluationError::new(span, "annotation constant array index is out of bounds")
         }),
-        ConstantValue::String(value) => value
-            .chars()
-            .nth(index)
-            .map(|character| ConstantValue::String(character.to_string()))
-            .ok_or_else(|| {
-                ConstantEvaluationError::new(
-                    span,
-                    "annotation constant string index is out of bounds",
-                )
-            }),
         value => Err(ConstantEvaluationError::new(
             span,
             format!(
@@ -4907,7 +5195,7 @@ pub(crate) fn evaluate_constant_index(
     }
 }
 
-fn constant_index_value(
+pub(crate) fn constant_index_value(
     index: &ConstantValue,
     span: Span,
 ) -> Result<usize, ConstantEvaluationError> {
@@ -4965,79 +5253,70 @@ pub(crate) fn constant_matches_pattern_literal(
 
 pub(crate) fn cook_template_quasi(raw: &str) -> String {
     let mut result = String::with_capacity(raw.len());
+    cook_template_quasi_with(raw, |value| {
+        if let Some(character) = char::from_u32(value) {
+            result.push(character);
+        }
+    });
+    result
+}
+
+pub(crate) fn push_cooked_utf16_quasi(result: &mut Utf16String, raw: &str) {
+    cook_template_quasi_with(raw, |value| {
+        if let Ok(unit) = u16::try_from(value) {
+            result.0.push(unit);
+        } else if let Some(character) = char::from_u32(value) {
+            result
+                .0
+                .extend_from_slice(character.encode_utf16(&mut [0; 2]));
+        }
+    });
+}
+
+fn cook_template_quasi_with(raw: &str, mut push: impl FnMut(u32)) {
     let mut chars = raw.chars().peekable();
     while let Some(character) = chars.next() {
         if character != '\\' {
-            result.push(character);
+            push(u32::from(character));
             continue;
         }
         let Some(escaped) = chars.next() else {
             break;
         };
-        match escaped {
-            'b' => result.push('\u{0008}'),
-            'f' => result.push('\u{000C}'),
-            'n' => result.push('\n'),
-            'r' => result.push('\r'),
-            't' => result.push('\t'),
-            'v' => result.push('\u{000B}'),
-            '0' => result.push('\0'),
-            '\\' => result.push('\\'),
-            '`' => result.push('`'),
-            '$' => result.push('$'),
-            '\'' => result.push('\''),
-            '"' => result.push('"'),
-            '\n' | '\u{2028}' | '\u{2029}' => {}
+        let character = match escaped {
+            'b' => '\u{0008}',
+            'f' => '\u{000C}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'v' => '\u{000B}',
+            '0' => '\0',
+            '\n' | '\u{2028}' | '\u{2029}' => continue,
             '\r' => {
                 if chars.peek() == Some(&'\n') {
                     chars.next();
                 }
+                continue;
             }
-            'x' => {
-                let mut digits = String::new();
-                for _ in 0..2 {
-                    if let Some(digit) = chars.next() {
-                        digits.push(digit);
-                    }
-                }
-                if let Ok(value) = u32::from_str_radix(&digits, 16) {
-                    if let Some(character) = char::from_u32(value) {
-                        result.push(character);
-                    }
-                }
-            }
-            'u' => {
-                let digits = if chars.peek() == Some(&'{') {
+            'x' | 'u' => {
+                let digits: String = if escaped == 'u' && chars.peek() == Some(&'{') {
                     chars.next();
-                    let mut digits = String::new();
-                    for digit in chars.by_ref() {
-                        if digit == '}' {
-                            break;
-                        }
-                        digits.push(digit);
-                    }
-                    Some(digits)
+                    chars.by_ref().take_while(|digit| *digit != '}').collect()
                 } else {
-                    let mut digits = String::new();
-                    for _ in 0..4 {
-                        if let Some(digit) = chars.next() {
-                            digits.push(digit);
-                        }
-                    }
-                    Some(digits)
+                    chars
+                        .by_ref()
+                        .take(if escaped == 'x' { 2 } else { 4 })
+                        .collect()
                 };
-                if let Some(digits) = digits {
-                    if let Ok(value) = u32::from_str_radix(&digits, 16) {
-                        if let Some(character) = char::from_u32(value) {
-                            result.push(character);
-                        }
-                    }
+                if let Ok(value) = u32::from_str_radix(&digits, 16) {
+                    push(value);
                 }
+                continue;
             }
-            other => result.push(other),
-        }
+            other => other,
+        };
+        push(u32::from(character));
     }
-    result
 }
 
 fn annotation_type_display(type_node: &TypeNode) -> String {

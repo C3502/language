@@ -155,9 +155,9 @@ export macro Transparent(declaration: InterfaceDeclaration): InterfaceDeclaratio
     let diagnostics =
         tsp::check_project_sources(&[ProjectSource::new(declaration_path("std"), source)]);
     assert!(
-        diagnostics
-            .iter()
-            .any(|entry| entry.diagnostic.code.as_deref() == Some("macro-return-type")),
+        diagnostics.iter().any(|entry| {
+            entry.diagnostic.code.as_deref() == Some("macro-implementation-missing")
+        }),
         "{diagnostics:#?}"
     );
 }

@@ -105,6 +105,30 @@ new Factory()
 }
 
 #[test]
+fn checks_constructibility_for_parenthesized_and_conditional_callees() {
+    for source in [
+        "const value = new (() => 1)()",
+        "const value = new (true ? (() => 1) : (() => 2))()",
+        "function getValue(): unknown { return 1 }\nconst value = new (getValue())()",
+    ] {
+        assert_resolve_error_contains(source, "construct signature");
+    }
+
+    resolve_ok(
+        r#"
+class Box {
+  constructor(value: Number) {}
+}
+function pick(): typeof Box { return Box }
+const Callable = Box
+new (Callable)(1)
+new (true ? Box : Box)(1)
+const value: Box = new (pick())(1)
+"#,
+    );
+}
+
+#[test]
 fn rejects_type_parameters_as_value_calls_and_constructors() {
     for source in [
         "function make<T>(): T { return new T() }",

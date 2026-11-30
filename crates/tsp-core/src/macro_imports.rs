@@ -536,6 +536,7 @@ fn execute_import_macro(
             .collect(),
         kind: source_file.kind,
         ambient_spans: source_file.ambient_spans.clone(),
+        quote_modules: source_file.quote_modules.clone(),
     };
 
     let world =
@@ -545,36 +546,26 @@ fn execute_import_macro(
     else {
         return ImportMacroOutcome::NotApplicable;
     };
-    let Some(first) = declaration.parameters.first() else {
-        return ImportMacroOutcome::NotApplicable;
-    };
-    let accepts_import = first
-        .type_node
-        .as_ref()
-        .is_some_and(type_node_accepts_import);
-    if !accepts_import {
-        return ImportMacroOutcome::NotApplicable;
-    }
-
     let mut state = crate::macros::ExpansionState::new();
-    let target =
-        crate::macros::MacroValue::Node(crate::macros::MacroNode::Import(Box::new(import.clone())));
-    let value = crate::macros::execute_import_macro_value(
+    let value = match crate::macros::execute_import_macro_value(
         &world,
         0,
         reference,
         declaration,
         annotation,
-        target,
+        crate::macros::MacroNode::Import(Box::new(import.clone())),
         &mut state,
-    );
+    ) {
+        Ok(value) => value,
+        Err(error) => {
+            state.push_error(error);
+            return ImportMacroOutcome::Diagnostics(state.take_diagnostics());
+        }
+    };
     let diagnostics = state.take_diagnostics();
     if !diagnostics.is_empty() {
         return ImportMacroOutcome::Diagnostics(diagnostics);
     }
-    let Ok(value) = value else {
-        return ImportMacroOutcome::NotApplicable;
-    };
     match value {
         crate::macros::MacroValue::Void | crate::macros::MacroValue::Undefined => {
             ImportMacroOutcome::Delete
@@ -616,22 +607,6 @@ fn execute_import_macro(
         }
         _ => ImportMacroOutcome::Keep,
     }
-}
-
-fn type_node_accepts_import(type_node: &crate::ast::TypeNode) -> bool {
-    let name = match &type_node.kind {
-        crate::ast::TypeNodeKind::Named { name, .. } => name.name.as_str(),
-        crate::ast::TypeNodeKind::Qualified { name, .. } => name
-            .segments
-            .last()
-            .map(|segment| segment.name.as_str())
-            .unwrap_or_default(),
-        _ => return false,
-    };
-    matches!(
-        name,
-        "ImportDeclaration" | "Declaration" | "Statement" | "Node"
-    )
 }
 
 #[derive(Clone)]

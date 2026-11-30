@@ -157,3 +157,140 @@ const widened: Promise<Number, Error> = narrow()
 "#
     ));
 }
+
+fn finally_source(body: &str) -> String {
+    format!(
+        r#"
+import {{ Promise }} from "std/async"
+{ERROR_TYPES}
+
+function request(): Promise<Number, NetworkError> {{
+  return Promise.reject(new NetworkError())
+}}
+
+{body}
+"#
+    )
+}
+
+#[test]
+fn finally_overrides_pending_rejections_when_every_path_exits() {
+    resolve_ok(&finally_source(
+        r#"
+async function recover(flag: Boolean): Promise<Number, never> {
+  try {
+    await request()
+  } catch (error) {
+    const network: NetworkError = error
+    await Promise.reject(new ProtocolError())
+  } finally {
+    if (flag) { return 1 }
+    else { return 2 }
+  }
+}
+
+async function forward(): Promise<Number, never> {
+  try { return request() }
+  finally { return 1 }
+}
+
+async function inferred() {
+  try { return request() }
+  finally { return 1 }
+}
+
+const accepted: Promise<Number, never> = inferred()
+"#,
+    ));
+}
+
+#[test]
+fn finally_keeps_pending_rejections_when_it_can_complete_normally() {
+    let body = r#"
+async function recover(flag: Boolean): Promise<Number, NetworkError> {
+  try { return await request() }
+  finally { if (flag) { return 1 } }
+}
+"#;
+    resolve_ok(&finally_source(body));
+    assert_code(
+        &finally_source(&body.replace("Promise<Number, NetworkError>", "Promise<Number, never>")),
+        "promise-error-mismatch",
+    );
+}
+
+#[test]
+fn finally_propagates_its_own_rejection_when_await_never_succeeds() {
+    let body = r#"
+async function fail(): Promise<Number, ProtocolError> {
+  try { return await request() }
+  finally { await Promise.reject(new ProtocolError()) }
+}
+"#;
+    resolve_ok(&finally_source(body));
+    assert_code(
+        &finally_source(&body.replace("Promise<Number, ProtocolError>", "Promise<Number, never>")),
+        "promise-error-mismatch",
+    );
+}
+
+#[test]
+fn finally_loop_jumps_override_rejections_only_when_they_leave_the_block() {
+    resolve_ok(&finally_source(
+        r#"
+async function exits(flag: Boolean): Promise<void, never> {
+  while (true) {
+    try { await request() }
+    finally {
+      if (flag) { break }
+      else { continue }
+    }
+  }
+}
+"#,
+    ));
+    assert_code(
+        &finally_source(
+            r#"
+async function fallsThrough(): Promise<void, never> {
+  try { await request() }
+  finally { while (true) { break } }
+}
+"#,
+        ),
+        "promise-error-mismatch",
+    );
+}
+
+#[test]
+fn only_surviving_rejections_are_visible_in_an_outer_catch() {
+    resolve_ok(&finally_source(
+        r#"
+async function recover(): Promise<Number, never> {
+  try {
+    try { return await request() }
+    finally { await Promise.reject(new ProtocolError()) }
+  } catch (error) {
+    const protocol: ProtocolError = error
+    return 1
+  }
+}
+"#,
+    ));
+}
+
+#[test]
+fn finally_keeps_rejections_recorded_before_the_try_statement() {
+    assert_code(
+        &finally_source(
+            r#"
+async function recover(): Promise<Number, never> {
+  await request()
+  try { await request() }
+  finally { return 1 }
+}
+"#,
+        ),
+        "promise-error-mismatch",
+    );
+}

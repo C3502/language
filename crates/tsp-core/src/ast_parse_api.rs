@@ -199,19 +199,16 @@ fn validation_interface_member_source_file(member: &InterfaceMember) -> SourceFi
 }
 
 fn source_file_with_statements(statement: Statement) -> SourceFile {
-    SourceFile {
-        span: statement.span,
-        statements: vec![statement],
-        kind: SourceFileKind::Source,
-        ambient_spans: Vec::new(),
-    }
+    SourceFile::new(
+        statement.span,
+        vec![statement],
+        SourceFileKind::Source,
+        Vec::new(),
+    )
 }
 
 fn synthetic_identifier(span: Span, name: &str) -> Identifier {
-    Identifier {
-        span,
-        name: name.to_owned(),
-    }
+    Identifier::new(span, name)
 }
 
 fn categorize(name: &str) -> Result<AstParseCategory, String> {

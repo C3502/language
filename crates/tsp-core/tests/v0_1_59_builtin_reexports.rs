@@ -54,6 +54,83 @@ fn project_sources(files: &[(&str, &str)]) -> Vec<ProjectSource> {
 }
 
 #[test]
+fn macro_bindings_survive_imports_and_reexports_without_becoming_runtime_values() {
+    let files = [
+        (
+            "macros.tsp",
+            r#"
+import type { ClassDeclaration } from "std/ast"
+export macro Keep(node: ClassDeclaration): ClassDeclaration { return node }
+export { Evaluation as Select } from "std"
+"#,
+        ),
+        ("barrel.tsp", r#"export * from "./macros""#),
+        (
+            "main.tsp",
+            r#"
+import { Keep, Select } from "./barrel"
+import * as Macros from "./barrel"
+import * as Standard from "std"
+
+@Keep
+class Subject {}
+
+function shadow(): Number {
+  const Keep = 1
+  const Select = 2
+  return Keep + Select
+}
+"#,
+        ),
+    ];
+
+    for (statement, name) in [
+        ("const value = Keep", "Keep"),
+        ("Keep()", "Keep"),
+        ("new Select()", "Select"),
+        ("const value = Macros.Keep", "Keep"),
+        (r#"const value = Macros["Select"]"#, "Select"),
+        ("new Standard.Evaluation()", "Evaluation"),
+        ("type MacroType = typeof Keep", "Keep"),
+        ("type MacroType = typeof Macros.Select", "Select"),
+        ("type MacroType = typeof Standard.Evaluation", "Evaluation"),
+    ] {
+        let mut sources = project_sources(&files);
+        sources[2] = ProjectSource::new("main.tsp", format!("{}\n{statement}", files[2].1));
+        let diagnostics = check_project_sources_with_target(&sources, target(Platform::Windows));
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("{statement}: {diagnostics:#?}");
+        };
+        assert_eq!(diagnostic.path, std::path::Path::new("main.tsp"));
+        assert_eq!(
+            diagnostic.diagnostic.code.as_deref(),
+            Some("macro-runtime-value"),
+            "{statement}: {diagnostic:?}"
+        );
+        assert!(
+            diagnostic.diagnostic.message.contains(&format!("`{name}`")),
+            "{diagnostic:?}"
+        );
+    }
+}
+
+#[test]
+fn checks_local_macro_identity_even_before_its_declaration() {
+    let diagnostics = tsp::check(
+        r#"
+import type { ClassDeclaration } from "std/ast"
+const reference = Keep
+macro Keep(node: ClassDeclaration): ClassDeclaration { return node }
+"#,
+    )
+    .diagnostics;
+    let [diagnostic] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}");
+    };
+    assert_eq!(diagnostic.code(), "macro-runtime-value");
+}
+
+#[test]
 fn checks_and_expands_named_star_and_namespace_builtin_reexports() {
     let files = [
         (

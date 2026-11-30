@@ -237,3 +237,50 @@ type StringArrayResult = ExtractNumber<Array<String>>
 "#,
     );
 }
+
+const INHERITED_TYPE_PATTERNS: &str = r#"
+interface Parent<Key, Value> {
+  readonly key: Key
+  readonly value: Value
+}
+
+interface Reversed<Value, Key> extends Parent<Key, Value> {}
+interface StringKey<Value> extends Reversed<Value, String> {}
+
+interface ParentArguments<T> {
+  return match (T) {
+    Parent<infer Key, infer Value> => [Key, Value],
+    _ => never,
+  }
+}
+"#;
+
+#[test]
+fn infers_reordered_parent_arguments_in_type_patterns() {
+    resolve_ok(&format!(
+        r#"{INHERITED_TYPE_PATTERNS}
+const mapped: ParentArguments<Reversed<Number, String>> = ["key", 1]
+"#,
+    ));
+}
+
+#[test]
+fn infers_parent_arguments_through_multiple_inheritance_steps() {
+    resolve_ok(&format!(
+        r#"{INHERITED_TYPE_PATTERNS}
+const mapped: ParentArguments<StringKey<Number>> = ["key", 1]
+"#,
+    ));
+}
+
+#[test]
+fn rejects_values_matching_child_argument_order_instead_of_parent_order() {
+    assert_code(
+        &format!(
+            r#"{INHERITED_TYPE_PATTERNS}
+const wrong: ParentArguments<Reversed<Number, String>> = [1, "key"]
+"#,
+        ),
+        "initializer-type-mismatch",
+    );
+}

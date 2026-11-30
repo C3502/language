@@ -1,11 +1,14 @@
 use crate::annotations::{
-    collect_binding_names, declared_value_bindings, ConstantConversion, ConstantValue,
+    collect_binding_names, declared_value_bindings, ConstantConversion, ConstantValue, Utf16String,
 };
 use crate::ast::*;
-use crate::project::{normalize_project_path, LinkedImportEnvironment, LinkedProject};
+use crate::project::{
+    normalize_project_path, LinkedExport, LinkedImportEnvironment, LinkedProject, LinkedValue,
+};
 use crate::span::Span;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub(crate) const COMPILE_TIME_DIAGNOSTIC_CODE: &str = "compile-time-evaluation";
 
@@ -64,9 +67,16 @@ struct ModuleState<'a> {
     imports: LinkedImportEnvironment,
     semantics: crate::annotations::AnnotationSemantics,
     value_bindings: HashSet<String>,
+    unavailable_functions: HashSet<String>,
     functions: HashMap<String, FunctionDeclaration>,
     constants: HashMap<String, &'a Expression>,
     enums: HashMap<String, &'a EnumDeclaration>,
+}
+
+impl ModuleState<'_> {
+    fn declares_value(&self, name: &str) -> bool {
+        self.value_bindings.contains(name) || self.unavailable_functions.contains(name)
+    }
 }
 
 #[derive(Debug)]
@@ -91,7 +101,11 @@ impl<'a> Context<'a> {
         self.clone()
     }
 
-    pub(crate) fn new(modules: &'a [(PathBuf, SourceFile)], linked: LinkedProject) -> Self {
+    pub(crate) fn new(
+        modules: &'a [(PathBuf, SourceFile)],
+        linked: LinkedProject,
+        mut unavailable_functions: HashMap<PathBuf, HashSet<String>>,
+    ) -> Self {
         let module_states = modules
             .iter()
             .map(|(path, source_file)| {
@@ -102,6 +116,7 @@ impl<'a> Context<'a> {
                     Some(&imports),
                 );
                 let mut state = ModuleState {
+                    unavailable_functions: unavailable_functions.remove(&path).unwrap_or_default(),
                     path,
                     imports,
                     semantics,
@@ -126,14 +141,76 @@ impl<'a> Context<'a> {
         self
     }
 
+    fn quote_definition(&self, origin: &QuoteOrigin) -> Option<&ModuleState<'a>> {
+        match &origin.module {
+            QuoteModule::Local => self.modules.get(&self.current_path),
+            QuoteModule::Linked(path) => {
+                let module = self.linked.quote_module(path)?;
+                self.modules.get(&module.path)
+            }
+            QuoteModule::Prelude | QuoteModule::Unlinked(_) | QuoteModule::CompileTimeOnly => None,
+        }
+    }
+
+    pub(crate) fn quoted_constant(
+        &self,
+        identifier: &Identifier,
+        origin: &QuoteOrigin,
+    ) -> Result<ConstantValue, EvalError> {
+        let module = self.quote_definition(origin).ok_or_else(|| {
+            EvalError::new(
+                origin.invocation,
+                format!(
+                    "cannot find quoted constant `{}` in its definition scope",
+                    identifier.name
+                ),
+            )
+        })?;
+        Evaluator::new(self, module).lookup(&identifier.name, origin.invocation)
+    }
+
     pub(crate) fn imported_constant(&self, namespace: &str, name: &str) -> Option<&'a Expression> {
         let caller = self.modules.get(&self.current_path)?;
+        let export = self.namespace_export(caller, namespace, name)?;
+        let (module, name) = self.export_owner(export)?;
+        module.constants.get(name).copied()
+    }
+
+    fn namespace_export<'b>(
+        &self,
+        caller: &'b ModuleState<'a>,
+        namespace: &str,
+        name: &str,
+    ) -> Option<&'b LinkedExport> {
         let import = caller.imports.namespaces.get(namespace)?;
         if import.type_only {
             return None;
         }
-        let module = self.modules.get(&import.module.path)?;
-        module.constants.get(name).copied()
+        import.module.exports.get(name)
+    }
+
+    fn export_owner<'b>(
+        &'b self,
+        export: &'b LinkedExport,
+    ) -> Option<(&'b ModuleState<'a>, &'b str)> {
+        let (path, name) = export.origin.as_deref()?.rsplit_once("::")?;
+        Some((self.modules.get(Path::new(path))?, name))
+    }
+
+    fn exported_constant<'b>(
+        &'b self,
+        export: &'b LinkedExport,
+    ) -> Option<(&'b ModuleState<'a>, &'b str, &'a Expression)> {
+        let LinkedValue::Variable {
+            kind: VariableKind::Const,
+            ..
+        } = export.value.as_ref()?
+        else {
+            return None;
+        };
+        let (module, name) = self.export_owner(export)?;
+        let initializer = module.constants.get(name).copied()?;
+        Some((module, name, initializer))
     }
 
     pub(crate) fn compile_time_callee_name(
@@ -153,16 +230,11 @@ impl<'a> Context<'a> {
                     return Some(name.clone());
                 }
                 let import = caller.imports.named.get(name)?;
-                if import.type_only || caller.value_bindings.contains(name) {
+                if import.type_only || caller.declares_value(name) {
                     return None;
                 }
-                let crate::project::LinkedValue::Function(function) =
-                    import.export.value.as_ref()?
-                else {
-                    return None;
-                };
-                let is_compile_time = self.function_is_compile_time(function);
-                is_compile_time.then(|| name.clone())
+                (self.export_callee_kind(&import.export) == Some(CalleeKind::CompileTime))
+                    .then(|| name.clone())
             }
             ExpressionKind::Member {
                 object, property, ..
@@ -171,7 +243,7 @@ impl<'a> Context<'a> {
                 else {
                     return None;
                 };
-                if is_shadowed(&namespace.name) || caller.value_bindings.contains(&namespace.name) {
+                if is_shadowed(&namespace.name) || caller.declares_value(&namespace.name) {
                     return None;
                 }
                 let import = caller.imports.namespaces.get(&namespace.name)?;
@@ -186,11 +258,11 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn export_callee_kind(&self, export: &crate::project::LinkedExport) -> Option<CalleeKind> {
-        let crate::project::LinkedValue::Function(function) = export.value.as_ref()? else {
+    fn export_callee_kind(&self, export: &LinkedExport) -> Option<CalleeKind> {
+        let LinkedValue::Function(function) = export.value.as_ref()? else {
             return Some(CalleeKind::Runtime);
         };
-        Some(if self.function_is_compile_time(function) {
+        Some(if self.function_owner(export, function).is_some() {
             CalleeKind::CompileTime
         } else {
             CalleeKind::Runtime
@@ -227,31 +299,7 @@ impl<'a> Context<'a> {
                     format!("namespace does not export `{property}`"),
                 )
             })?;
-            let crate::project::LinkedValue::Function(function) =
-                export.value.as_ref().ok_or_else(|| {
-                    EvalError::new(
-                        Span::empty(0),
-                        format!("namespace member `{property}` is not a function"),
-                    )
-                })?
-            else {
-                return Err(EvalError::new(
-                    Span::empty(0),
-                    format!("namespace member `{property}` is not a function"),
-                ));
-            };
-            if !self.function_is_compile_time(function) {
-                return Err(EvalError::new(
-                    Span::empty(0),
-                    format!("namespace function `{name}` is not marked @Evaluation(CompileTime)"),
-                ));
-            }
-            let owner = self.function_owner(function).ok_or_else(|| {
-                EvalError::new(
-                    Span::empty(0),
-                    format!("namespace function `{name}` has no project declaration"),
-                )
-            })?;
+            let (owner, function) = self.resolve_exported_function(export, name)?;
             return Ok(FunctionKey::Namespace {
                 path: owner.path.clone(),
                 local: function.name.name.clone(),
@@ -269,36 +317,41 @@ impl<'a> Context<'a> {
                 format!("compile-time function `{name}` was imported as a type-only binding"),
             ));
         }
-        let crate::project::LinkedValue::Function(function) =
-            import.export.value.as_ref().ok_or_else(|| {
-                EvalError::new(
-                    Span::empty(0),
-                    format!("imported binding `{name}` is not a function"),
-                )
-            })?
-        else {
-            return Err(EvalError::new(
-                Span::empty(0),
-                format!("imported binding `{name}` is not a function"),
-            ));
-        };
-        if !self.function_is_compile_time(function) {
-            return Err(EvalError::new(
-                Span::empty(0),
-                format!("imported function `{name}` is not marked @Evaluation(CompileTime)"),
-            ));
-        }
-        let owner = self.function_owner(function).ok_or_else(|| {
-            EvalError::new(
-                Span::empty(0),
-                format!("imported function `{name}` has no project declaration"),
-            )
-        })?;
+        let (owner, function) = self.resolve_exported_function(&import.export, name)?;
         Ok(FunctionKey::Module {
             path: owner.path.clone(),
             local: name.to_owned(),
             exported: function.name.name.clone(),
         })
+    }
+
+    fn resolve_exported_function<'b>(
+        &'b self,
+        export: &'b LinkedExport,
+        name: &str,
+    ) -> Result<(&'b ModuleState<'a>, &'b FunctionDeclaration), EvalError> {
+        let not_compile_time = || {
+            EvalError::new(
+                Span::empty(0),
+                format!("imported function `{name}` is not marked @Evaluation(CompileTime)"),
+            )
+        };
+        if let Some(LinkedValue::Function(function)) = &export.value {
+            let owner = self
+                .function_owner(export, function)
+                .ok_or_else(not_compile_time)?;
+            return Ok((owner, function));
+        }
+        if self
+            .export_owner(export)
+            .is_some_and(|(module, local)| module.unavailable_functions.contains(local))
+        {
+            return Err(not_compile_time());
+        }
+        Err(EvalError::new(
+            Span::empty(0),
+            format!("imported binding `{name}` is not a function"),
+        ))
     }
 
     fn function_entry<'b>(
@@ -372,14 +425,13 @@ impl<'a> Context<'a> {
         }
     }
 
-    fn function_owner(&self, function: &FunctionDeclaration) -> Option<&ModuleState<'a>> {
-        self.modules
-            .values()
-            .find(|state| state.functions.get(&function.name.name) == Some(function))
-    }
-
-    fn function_is_compile_time(&self, function: &FunctionDeclaration) -> bool {
-        self.function_owner(function).is_some()
+    fn function_owner<'b>(
+        &'b self,
+        export: &'b LinkedExport,
+        function: &FunctionDeclaration,
+    ) -> Option<&'b ModuleState<'a>> {
+        let (module, _) = self.export_owner(export)?;
+        (module.functions.get(&function.name.name) == Some(function)).then_some(module)
     }
 
     pub(crate) fn call_named(
@@ -1002,7 +1054,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 expression: inner, ..
             } => self.evaluate_expression(inner),
             ExpressionKind::Identifier(identifier) => {
-                self.lookup(&identifier.name, expression.span)
+                self.lookup_identifier(identifier, expression.span)
             }
             ExpressionKind::ArrayLiteral(elements) => {
                 let mut values = Vec::with_capacity(elements.len());
@@ -1149,8 +1201,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             ExpressionKind::Template(template) => self.evaluate_template(template),
             ExpressionKind::Match(match_expression) => self.evaluate_match(match_expression),
             ExpressionKind::Member {
-                object, property, ..
-            } => self.evaluate_member(object, property, expression.span),
+                object,
+                property,
+                optional,
+            } => self.evaluate_member(object, property, *optional, expression.span),
             ExpressionKind::Await(_)
             | ExpressionKind::Import(_)
             | ExpressionKind::New { .. }
@@ -1184,7 +1238,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             .module
             .semantics
             .prelude_callee(callee, |name| {
-                self.has_frame_binding(name) || self.module.value_bindings.contains(name)
+                self.has_frame_binding(name) || self.module.declares_value(name)
             })
             .and_then(ConstantConversion::from_std_name);
         if let Some(conversion) = conversion {
@@ -1198,26 +1252,54 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             return crate::annotations::apply_constant_conversion(conversion, value, span)
                 .map_err(annotated_eval_error);
         }
-        let ExpressionKind::Identifier(identifier) = &callee.kind else {
-            return Err(EvalError::new(
+        let invalid_callee = || {
+            EvalError::new(
                 span,
                 "compile-time calls must target a named compile-time function or conversion",
-            ));
+            )
         };
-        if self.has_frame_binding(&identifier.name) {
-            return Err(EvalError::new(
-                span,
-                format!(
-                    "compile-time binding `{}` is not a compile-time function",
-                    identifier.name
-                ),
-            ));
-        }
+        let (name, binding_module) = match &callee.kind {
+            ExpressionKind::Identifier(identifier) => {
+                let module = self.binding_module(identifier).ok_or_else(invalid_callee)?;
+                if identifier.quote_origin.is_none() && self.has_frame_binding(&identifier.name) {
+                    return Err(EvalError::new(
+                        span,
+                        format!(
+                            "compile-time binding `{}` is not a compile-time function",
+                            identifier.name
+                        ),
+                    ));
+                }
+                (Cow::Borrowed(identifier.name.as_str()), module)
+            }
+            ExpressionKind::Member {
+                object,
+                property,
+                optional: false,
+            } => {
+                let ExpressionKind::Identifier(namespace) = &strip_parenthesized(object).kind
+                else {
+                    return Err(invalid_callee());
+                };
+                let module = self.binding_module(namespace).ok_or_else(invalid_callee)?;
+                if (namespace.quote_origin.is_none() && self.has_frame_binding(&namespace.name))
+                    || module.declares_value(&namespace.name)
+                    || !module.imports.namespaces.contains_key(&namespace.name)
+                {
+                    return Err(invalid_callee());
+                }
+                (
+                    Cow::Owned(format!("{}.{}", namespace.name, property.name)),
+                    module,
+                )
+            }
+            _ => return Err(invalid_callee()),
+        };
         let key = self
             .context
-            .resolve_local(self.module, &identifier.name)
+            .resolve_local(binding_module, &name)
             .map_err(|error| EvalError::new(span, error.message))?;
-        let (entry, module) = self.context.function_entry(self.module, &key)?;
+        let (entry, module) = self.context.function_entry(binding_module, &key)?;
         self.call_entry(key, entry, module, arguments, type_arguments, span)
     }
 
@@ -1227,17 +1309,61 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             .any(|frame| frame.values.contains_key(name) || frame.bindings.contains(name))
     }
 
+    fn binding_module(&self, identifier: &Identifier) -> Option<&'b ModuleState<'a>> {
+        match identifier.quote_origin.as_deref() {
+            Some(origin) => self.context.quote_definition(origin),
+            None => Some(self.module),
+        }
+    }
+
     fn lookup(&mut self, name: &str, span: Span) -> Result<ConstantValue, EvalError> {
         if let Some(value) = self.lookup_optional(name) {
             return Ok(value);
         }
-        if let Some(value) = self.lookup_module_constant(name)? {
-            return Ok(value);
+        let module = self.module;
+        if !self.has_frame_binding(name) {
+            if let Some(initializer) = module.constants.get(name).copied() {
+                return self.evaluate_module_constant(module, name, initializer);
+            }
+            if let Some((owner, name, initializer)) = module
+                .imports
+                .named
+                .get(name)
+                .filter(|import| !import.type_only && !module.declares_value(name))
+                .and_then(|import| self.context.exported_constant(&import.export))
+            {
+                return self.evaluate_module_constant(owner, name, initializer);
+            }
         }
         Err(EvalError::new(
             span,
             format!("unknown compile-time binding `{name}`"),
         ))
+    }
+
+    fn lookup_identifier(
+        &mut self,
+        identifier: &Identifier,
+        span: Span,
+    ) -> Result<ConstantValue, EvalError> {
+        let Some(origin) = identifier.quote_origin.as_deref() else {
+            return self.lookup(&identifier.name, span);
+        };
+        let definition = self.binding_module(identifier).ok_or_else(|| {
+            EvalError::new(
+                origin.invocation,
+                format!(
+                    "cannot find quoted constant `{}` in its definition scope",
+                    identifier.name
+                ),
+            )
+        })?;
+        let previous = std::mem::replace(&mut self.module, definition);
+        let frames = std::mem::take(&mut self.frames);
+        let result = self.lookup(&identifier.name, origin.invocation);
+        self.frames = frames;
+        self.module = previous;
+        result
     }
 
     fn lookup_optional(&self, name: &str) -> Option<ConstantValue> {
@@ -1247,18 +1373,20 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             .find_map(|frame| frame.values.get(name).cloned())
     }
 
-    fn lookup_module_constant(&mut self, name: &str) -> Result<Option<ConstantValue>, EvalError> {
-        let Some(initializer) = self.module.constants.get(name).copied() else {
-            return Ok(None);
-        };
-        let key = (self.module.path.clone(), name.to_owned());
+    fn evaluate_module_constant(
+        &mut self,
+        module: &'b ModuleState<'a>,
+        name: &str,
+        initializer: &Expression,
+    ) -> Result<ConstantValue, EvalError> {
+        let key = (module.path.clone(), name.to_owned());
         if let Some(value) = self
             .constant_cache
             .iter()
             .find(|(cached_key, _)| cached_key == &key)
             .map(|(_, value)| value.clone())
         {
-            return Ok(Some(value));
+            return Ok(value);
         }
         if self.active_constants.contains(&key) {
             return Err(EvalError::new(
@@ -1267,14 +1395,16 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             ));
         }
         self.active_constants.push(key.clone());
+        let previous_module = std::mem::replace(&mut self.module, module);
         let frames = std::mem::take(&mut self.frames);
         let result = self.evaluate_expression(initializer);
         self.frames = frames;
+        self.module = previous_module;
         self.active_constants.pop();
         let value = result?;
         self.charge_value(&value, initializer.span)?;
         self.constant_cache.push((key, value.clone()));
-        Ok(Some(value))
+        Ok(value)
     }
 
     fn assign_expression(
@@ -1309,7 +1439,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 let object_value = self.evaluate_expression(object)?;
                 let index_value = self.evaluate_expression(index)?;
-                let index = assignment_index(&index_value, index.span)?;
+                let index = crate::annotations::constant_index_value(&index_value, index.span)
+                    .map_err(annotated_eval_error)?;
                 match object_value {
                     ConstantValue::Array(elements) => {
                         if index >= elements.len() {
@@ -1322,7 +1453,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         updated[index] = value;
                         self.assign_expression(object, ConstantValue::Array(updated.into()))
                     }
-                    ConstantValue::String(_) => Err(EvalError::new(
+                    value if value.is_string() => Err(EvalError::new(
                         expression.span,
                         "annotation constant String values are immutable and cannot be indexed for assignment",
                     )),
@@ -1330,7 +1461,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         expression.span,
                         format!(
                             "compile-time index assignment is not supported for `{}` values",
-                            constant_category(&other)
+                            other.category()
                         ),
                     )),
                 }
@@ -1400,7 +1531,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             (operator, left, right) => {
                 let value = crate::annotations::apply_constant_binary(operator, left, right, span)
                     .map_err(annotated_eval_error)?;
-                if matches!(&value, ConstantValue::String(_)) {
+                if value.is_string() {
                     self.charge_value(&value, span)?;
                 }
                 Ok(value)
@@ -1412,9 +1543,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         &mut self,
         template: &TemplateLiteral,
     ) -> Result<ConstantValue, EvalError> {
-        let mut value = String::new();
+        let mut value = Utf16String::default();
         for (index, quasi) in template.quasis.iter().enumerate() {
-            value.push_str(&crate::annotations::cook_template_quasi(&quasi.raw));
+            crate::annotations::push_cooked_utf16_quasi(&mut value, &quasi.raw);
             if let Some(expression) = template.expressions.get(index) {
                 let expression_value = self.evaluate_expression(expression)?;
                 let Some(text) = crate::annotations::constant_to_string(&expression_value) else {
@@ -1423,10 +1554,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         "compile-time template interpolation cannot convert the value to String",
                     ));
                 };
-                value.push_str(&text);
+                value.push_string(&text);
             }
         }
-        let value = ConstantValue::String(value);
+        let value = ConstantValue::from_utf16_string(value);
         self.charge_value(&value, template.span)?;
         Ok(value)
     }
@@ -1621,26 +1752,49 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         &mut self,
         object: &Expression,
         property: &Identifier,
+        optional: bool,
         span: Span,
     ) -> Result<ConstantValue, EvalError> {
-        let ExpressionKind::Identifier(identifier) = &strip_parenthesized(object).kind else {
-            return Err(EvalError::new(
-                span,
-                "compile-time member access requires a constant enum binding",
-            ));
+        let binding = match &strip_parenthesized(object).kind {
+            ExpressionKind::Identifier(identifier)
+                if identifier.quote_origin.is_some()
+                    || !self.has_frame_binding(&identifier.name) =>
+            {
+                self.binding_module(identifier)
+                    .map(|module| (identifier, module))
+            }
+            _ => None,
         };
-        if let Some(value) = self.lookup_optional(&identifier.name) {
-            let _ = value;
-            return Err(EvalError::new(
-                span,
-                "compile-time member access requires a constant enum binding",
-            ));
+        if let Some((identifier, module)) = binding {
+            if !optional && !module.declares_value(&identifier.name) {
+                if let Some((owner, name, initializer)) = self
+                    .context
+                    .namespace_export(module, &identifier.name, &property.name)
+                    .and_then(|export| self.context.exported_constant(export))
+                {
+                    return self.evaluate_module_constant(owner, name, initializer);
+                }
+            }
         }
-        let Some(enum_declaration) = self.module.enums.get(&identifier.name) else {
-            return Err(EvalError::new(
-                span,
-                format!("unknown compile-time binding `{}`", identifier.name),
-            ));
+        let enum_binding = binding.and_then(|(identifier, module)| {
+            module
+                .enums
+                .get(&identifier.name)
+                .map(|declaration| (identifier, declaration))
+        });
+        let Some((identifier, enum_declaration)) = enum_binding else {
+            if property.name == "length" && !optional {
+                let value = self.evaluate_expression(object)?;
+                return crate::annotations::evaluate_constant_string_length(value, span)
+                    .map_err(annotated_eval_error);
+            }
+            let message = match binding {
+                Some((identifier, _)) => {
+                    format!("unknown compile-time binding `{}`", identifier.name)
+                }
+                None => "compile-time member access requires a constant enum binding".to_owned(),
+            };
+            return Err(EvalError::new(span, message));
         };
         let member = enum_declaration
             .members
@@ -1774,39 +1928,6 @@ fn parse_bigint(text: &str, span: Span) -> Result<ConstantValue, EvalError> {
         .ok_or_else(|| EvalError::new(span, "compile-time BigInt literal is out of range"))
 }
 
-fn assignment_index(index: &ConstantValue, span: Span) -> Result<usize, EvalError> {
-    let index = match index {
-        ConstantValue::Number(value)
-            if value.is_finite() && *value >= 0.0 && value.fract() == 0.0 =>
-        {
-            usize::try_from(*value as u128).ok()
-        }
-        ConstantValue::BigInt(value) if *value >= 0 => usize::try_from(*value).ok(),
-        ConstantValue::String(value) => value.parse::<usize>().ok(),
-        _ => None,
-    };
-    index.ok_or_else(|| {
-        EvalError::new(
-            span,
-            "annotation constant index must be a non-negative integer",
-        )
-    })
-}
-
-fn constant_category(value: &ConstantValue) -> &'static str {
-    match value {
-        ConstantValue::Number(_) => "Number",
-        ConstantValue::BigInt(_) => "BigInt",
-        ConstantValue::String(_) => "String",
-        ConstantValue::Boolean(_) => "Boolean",
-        ConstantValue::Null => "null",
-        ConstantValue::Undefined => "undefined",
-        ConstantValue::Array(_) => "Array",
-        ConstantValue::Enum { .. } => "constant enum",
-        ConstantValue::Annotation { .. } => "nested annotation",
-    }
-}
-
 fn type_node_name(node: &TypeNode) -> String {
     match &node.kind {
         TypeNodeKind::Named { name, .. } => name.name.clone(),
@@ -1823,6 +1944,7 @@ fn type_node_name(node: &TypeNode) -> String {
 fn value_size(value: &ConstantValue) -> usize {
     match value {
         ConstantValue::String(value) => value.len() + 1,
+        ConstantValue::UnpairedString(value) => std::mem::size_of_val(value.units()) + 1,
         ConstantValue::Array(values) => 1 + values.iter().map(value_size).sum::<usize>(),
         ConstantValue::Annotation { arguments, .. } => {
             1 + arguments.iter().map(value_size).sum::<usize>()
@@ -1835,7 +1957,8 @@ fn value_fingerprint(value: &ConstantValue) -> String {
     match value {
         ConstantValue::Number(value) => format!("n:{value:?}"),
         ConstantValue::BigInt(value) => format!("i:{value}"),
-        ConstantValue::String(value) => format!("s:{value}"),
+        ConstantValue::String(value) => format!("s:{value:?}"),
+        ConstantValue::UnpairedString(value) => format!("s:{:?}", value.units()),
         ConstantValue::Boolean(value) => format!("b:{value}"),
         ConstantValue::Null => "null".to_owned(),
         ConstantValue::Undefined => "undefined".to_owned(),

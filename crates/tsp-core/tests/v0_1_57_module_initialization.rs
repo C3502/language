@@ -253,3 +253,41 @@ export const result = value
 
     assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }
+
+#[test]
+fn macro_only_edges_do_not_create_runtime_cycles() {
+    let macros = r#"
+import type { ClassDeclaration } from "std/ast"
+import { ready } from "./main"
+
+export macro Keep(node: ClassDeclaration): ClassDeclaration { return node }
+export const probe = ready
+"#;
+
+    for (declarations, has_runtime_edge) in [
+        (r#"import { Keep as Decorate } from "./macros""#, false),
+        (r#"export { Keep as Decorate } from "./macros""#, false),
+        (r#"import { Keep, probe } from "./macros""#, true),
+        (r#"import * as Macros from "./macros""#, true),
+        (
+            "import { Keep } from \"./macros\"\nimport \"./macros\"",
+            true,
+        ),
+        (r#"export { Keep, probe } from "./macros""#, true),
+        (r#"export * from "./macros""#, true),
+        (r#"export * as Macros from "./macros""#, true),
+    ] {
+        let main = format!("{declarations}\nexport const ready: Number = 1");
+        let diagnostics = check(&[("src/main.tsp", &main), ("src/macros.tsp", macros)]);
+        if has_runtime_edge {
+            let [diagnostic] = diagnostics.as_slice() else {
+                panic!("{declarations}: {diagnostics:?}");
+            };
+            assert_eq!(diagnostic.path, PathBuf::from("src/macros.tsp"));
+            assert_eq!(diagnostic.diagnostic.code.as_deref(), Some("module-tdz"));
+            assert!(diagnostic.diagnostic.message.contains("`ready`"));
+        } else {
+            assert!(diagnostics.is_empty(), "{declarations}: {diagnostics:?}");
+        }
+    }
+}

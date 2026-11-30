@@ -960,3 +960,101 @@ fn project_entry_must_exist() {
     assert_eq!(diagnostics[0].code.as_deref(), Some("project-load"));
     assert!(diagnostics[0].message.contains("missing.tsp"));
 }
+
+#[test]
+fn declaration_macro_signatures_require_an_implementation() {
+    let source = r#"
+import type { ClassDeclaration } from "std/ast"
+
+declare macro Remove(target: ClassDeclaration): void
+
+@Remove
+class Kept {}
+"#;
+    let diagnostics =
+        expand(source).expect_err("a declaration-only macro must not execute its placeholder body");
+
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "{}",
+        diagnostic_messages(&diagnostics)
+    );
+    let diagnostic = &diagnostics[0];
+    assert_eq!(
+        diagnostic.code.as_deref(),
+        Some("macro-implementation-missing")
+    );
+    assert_eq!(diagnostic.span, macro_invocation_span(source, "Remove"));
+    assert!(diagnostic.message.contains("macro `Remove`"));
+}
+
+#[test]
+fn macro_parameters_resolve_renamed_prelude_types_by_canonical_identity() {
+    let project = TempProject::new();
+    project.write(
+        "main.tsp",
+        r#"
+import { Rename } from "./macros"
+
+@Rename(7, "Alias", "!", true)
+class Original {}
+"#,
+    );
+    project.write(
+        "macros.tsp",
+        r#"
+import type { ClassDeclaration } from "std/ast"
+import type { Number as Numeric, String as Number } from "std"
+import type * as Prelude from "std"
+import { createClassDeclaration, createIdentifier } from "std/ast"
+
+namespace Other {
+  export type Numeric = String
+}
+
+type Count = Numeric
+
+export macro Rename(
+  target: ClassDeclaration,
+  count: Count,
+  label: Number,
+  other: Other.Numeric,
+  enabled: Prelude.Boolean,
+): ClassDeclaration {
+  const name = createIdentifier(enabled ? label + other + String(count) : "Disabled")
+  return createClassDeclaration(name)
+}
+"#,
+    );
+
+    let expanded = expand_project(&project.root, "main.tsp").unwrap_or_else(|diagnostics| {
+        panic!(
+            "expected renamed Prelude parameter types to resolve, got {}",
+            diagnostic_messages(&diagnostics)
+        )
+    });
+    assert_eq!(class_names(&expanded), vec!["Alias!7"]);
+
+    project.write(
+        "main.tsp",
+        r#"
+import { Rename } from "./macros"
+
+@Rename(7, 8, "!", true)
+class Original {}
+"#,
+    );
+    let diagnostics =
+        expand_project(&project.root, "main.tsp").expect_err("the aliased String requires text");
+    assert!(
+        diagnostics.iter().any(|diagnostic| {
+            diagnostic.code.as_deref() == Some("macro-argument-type")
+                && diagnostic
+                    .message
+                    .contains("argument `label` expects String, got Number")
+        }),
+        "{}",
+        diagnostic_messages(&diagnostics)
+    );
+}
