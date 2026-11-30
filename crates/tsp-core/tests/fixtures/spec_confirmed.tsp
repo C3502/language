@@ -44,7 +44,18 @@ interface ReturnType<F> {
   }
 }
 
-// spec-block: 006 (1.4; normative lowercase aliases normalized to uppercase)
+// spec-block: 006 (1.3.4)
+interface Exclude<T, U> {
+  return match (T) {
+    U => never,
+    _ => T
+  }
+}
+
+type Result = Exclude<Union<Number, String>, String>
+
+// spec-block: 007 (1.4)
+// Normalize the original example's lowercase type aliases to Boolean.
 interface Equatable<Operand> {
   equals(operand: Operand): Boolean
 
@@ -61,7 +72,7 @@ class User implements Equatable<User> {
   }
 }
 
-// spec-block: 007 (1.4.1)
+// spec-block: 008 (1.4.1)
 import { Transparent } from "std"
 
 export enum Union<A, B> { A, B }
@@ -69,7 +80,7 @@ export enum Union<A, B> { A, B }
 @Transparent
 export interface Intersection<A, B> extends A, B {}
 
-// spec-block: 008 (1.5)
+// spec-block: 009 (1.5)
 class Counter {
   count = 0
 
@@ -86,14 +97,14 @@ a()
 console.log(counter.count) // 1
 console.log(a === b)       // true
 
-// spec-block: 009 (1.7)
+// spec-block: 010 (1.7)
 function sum(...values: Number[]): Number {
   return values.reduce((a, b) => a + b, 0)
 }
 
 const callback = () => doSomething()
 
-// spec-block: 010 (1.7.1)
+// spec-block: 011 (1.7.1)
 function convert(value: String): Number {
   return Number(value)
 }
@@ -101,7 +112,7 @@ function convert(value: Number): String {
   return String(value)
 }
 
-// spec-block: 011 (1.7.2)
+// spec-block: 012 (1.7.2)
 function createCounter(): () => Number {
   let count = 0
   return () => ++count
@@ -111,7 +122,7 @@ function greet(name: String = "World"): String {
   return `Hello ${name}`
 }
 
-// spec-block: 012 (1.7.3)
+// spec-block: 013 (1.7.3)
 export enum IteratorResult<T, R = void> {
   Yield(value: T),
   Done(value: R),
@@ -126,31 +137,31 @@ export interface Iterable<T, R = void,
 }
 // Generator 的完整异常泛型签名待定；同步与异步共用 Generator。
 
-// spec-block: 013 (1.7.4)
+// spec-block: 014 (1.7.4)
 export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, Error>> {
   dispose(): R
 }
-// 可恢复错误通过 Promise<T, E> 的拒绝通道传播。
+// 不存在同步异常泛型。
 
-// spec-block: 014 (1.7.5)
+// spec-block: 015 (1.7.5)
 export enum Awaitable<T, E extends Error = never> {
   T,
   Promise<T, E>,
 }
-// Promise<T, E extends Error = never> 为全局标准库类。
+// Promise<T, E extends Error = never> 为 std/async 导出的标准库类。
 
-// spec-block: 015 (1.7.6)
-try {
-  execute()
-} catch (e: IOError) {
-  handleIOError(e)
-} catch (e: ParseError) {
-  handleParseError(e)
-} catch {
-  cleanupError()
+// spec-block: 016 (1.7.6)
+async function load() {
+  try {
+    return await request()
+  } catch (e: NetworkError) {
+    return Promise.reject(e)
+  } finally {
+    await cleanup()
+  }
 }
 
-// spec-block: 016 (1.7.7)
+// spec-block: 017 (1.7.7)
 interface Constructor<T, P extends unknown[] = []> {
   new (...args: P): T
 }
@@ -161,7 +172,7 @@ function create<T, P extends unknown[]>(ctor: Constructor<T, P>, ...args: P): T 
   return ctor(...args)
 }
 
-// spec-block: 017 (1.7.8)
+// spec-block: 018 (1.7.8)
 Column {
   Text("Hello")
   Button("Continue").onClick { navigate() }.width(200)
@@ -169,19 +180,52 @@ Column {
   .padding(24)
 execute(async () => { await sleep(1000) })
 
-// spec-block: 018 (1.9)
-export interface Additive {
-  associativity: "left"
+// spec-block: 019 (1.9)
+export interface Addition<Operand = this, Output = this> {
+  add(operand: Operand): Output
 }
-
-export interface Multiplicative {
-  associativity: "left"
-  higherThan: [Additive]
+export interface Subtraction<Operand = this, Output = this> {
+  subtract(operand: Operand): Output
 }
-
 export interface Multiplication<Operand = this, Output = this> {
   multiply(operand: Operand): Output
 }
+export interface Division<Operand = this, Output = this> {
+  divide(operand: Operand): Output
+}
+export interface Remainder<Operand = this, Output = this> {
+  remainder(operand: Operand): Output
+}
+export interface Exponentiation<Operand = this, Output = this> {
+  exponentiate(operand: Operand): Output
+}
+export interface BitwiseAnd<Operand = this, Output = this> {
+  bitwiseAnd(operand: Operand): Output
+}
+export interface BitwiseOr<Operand = this, Output = this> {
+  bitwiseOr(operand: Operand): Output
+}
+export interface BitwiseXor<Operand = this, Output = this> {
+  bitwiseXor(operand: Operand): Output
+}
+export interface LeftShift<Operand = Number, Output = this> {
+  leftShift(operand: Operand): Output
+}
+export interface RightShift<Operand = Number, Output = this> {
+  rightShift(operand: Operand): Output
+}
+export interface UnsignedRightShift<Operand = Number, Output = this> {
+  unsignedRightShift(operand: Operand): Output
+}
+export interface Positive<Output = this> { positive(): Output }
+export interface Negation<Output = this> { negate(): Output }
+export interface LogicalNot { not(): Boolean }
+export interface BitwiseNot<Output = this> { bitwiseNot(): Output }
+export interface Equatable<Operand = this> { equals(operand: Operand): Boolean }
+export enum Ordering { Less = 0, Equal = 1, Greater = 2, Unordered = 3 }
+export interface Comparable<Operand = this> { compareTo(operand: Operand): Ordering }
+export interface IndexReadable<Index, Output> { get(index: Index): Output }
+export interface IndexWritable<Index, Value> { set(index: Index, value: Value): void }
 
 // spec-inline: 1.12.5
 declare global {
@@ -192,7 +236,7 @@ declare global {
   }
 }
 
-// spec-block: 019 (1.12.6)
+// spec-block: 020 (1.12.6)
 export namespace Geometry {
   export class Circle {
     constructor(public radius: Number) {}
@@ -209,7 +253,7 @@ namespace HttpClient {
 }
 const client = HttpClient(HttpClient.Config())
 
-// spec-block: 020 (1.13.2)
+// spec-block: 021 (1.13.2)
 enum AnnotationTarget {
   ClassDeclaration,
   ClassMethodDeclaration,
@@ -228,7 +272,7 @@ enum AnnotationTarget {
   FunctionParameterDeclaration
 }
 
-// spec-block: 021 (1.13.2)
+// spec-block: 022 (1.13.2)
 import { AnnotationTarget as StdAnnotationTarget, Target } from "std"
 
 @Target(StdAnnotationTarget.ClassDeclaration)
@@ -240,14 +284,14 @@ annotation Route {
 @Target(StdAnnotationTarget.FunctionParameterDeclaration)
 annotation Inject {}
 
-// spec-block: 022 (1.13.4)
+// spec-block: 023 (1.13.4)
 import { ClassDeclaration } from "std/ast"
 
 export macro Serializable(declaration: ClassDeclaration): ClassDeclaration {
   return declaration
 }
 
-// spec-block: 023 (1.13.7)
+// spec-block: 024 (1.13.7)
 enum EvaluationTarget { CompileTime = "compile-time", Runtime = "runtime" }
 enum PlatformTarget {
   Windows = "windows", MacOS = "macos", Linux = "linux", Android = "android",
@@ -258,7 +302,7 @@ enum ArchitectureTarget {
   RISCV64 = "riscv64", WASM32 = "wasm32", WASM64 = "wasm64"
 }
 
-// spec-block: 024 (1.13.7)
+// spec-block: 025 (1.13.7)
 import { Architecture, Evaluation, Platform } from "std"
 import {
   ArchitectureTarget as StdArchitectureTarget,
@@ -274,7 +318,7 @@ function calculate(): Number { return 100 }
 @Platform(StdPlatformTarget.Windows)
 import { openFile } from "./native/windows"
 
-// spec-block: 025 (1.13.8)
+// spec-block: 026 (1.13.8)
 export interface ClassDeclaration extends Declaration {
   // 具体字段待定
 }
@@ -290,3 +334,35 @@ const name = createIdentifier("User")
 const declaration: ClassDeclaration = quote {
   class ${name} {}
 }
+
+// spec-block: 027 (1.13.9)
+export interface MacroContext {
+  getTypeChecker(): TypeChecker
+  getSourceFile(): SourceFile
+  report(diagnostic: Diagnostic): void
+}
+
+// spec-block: 028 (1.14.2)
+export class SuppressedError<E extends Error = Error, S extends Error = Error> extends Error {
+  readonly error: E
+  readonly suppressed: S
+  constructor(error: E, suppressed: S) { /* runtime */ }
+}
+
+// spec-block: 029 (1.14.4)
+export interface Hashable extends Equatable {
+  hashCode(): Number
+}
+export interface Cloneable<Output = this> {
+  clone(): Output
+}
+
+// spec-block: 030 (1.15.2)
+import { RegExp, Optional } from "std"
+import { Array } from "std/collections"
+import { Promise } from "std/async"
+import { Uint8Array, TextEncoder, Base64 } from "std/binary"
+import { JSON } from "std/utils"
+import { TypeNode, useMacroContext } from "std/ast"
+const name: String = "Hello"
+const values: Array<Number> = [1, 2, 3]

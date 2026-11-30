@@ -6,7 +6,7 @@ use crate::project::{
 };
 use crate::target::{CompilationTarget, EvaluationPhase};
 use crate::{parse_syntax, resolve, MacroModule, Span};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -434,8 +434,7 @@ pub fn check_with_modules_and_target(
     check_source_text(source, target, modules)
 }
 
-/// Checks a file-backed project entry and recursively loads static relative
-/// imports needed by compile-time macros.
+/// Checks a file-backed project entry and its relative dependencies.
 pub fn check_project(root: impl AsRef<Path>, entry: impl AsRef<Path>) -> CheckResult {
     check_project_with_target(root, entry, CompilationTarget::default())
 }
@@ -446,48 +445,67 @@ pub fn check_project_with_target(
     target: CompilationTarget,
 ) -> CheckResult {
     let path = project_entry_path(root.as_ref(), entry.as_ref());
-    let sources = match load_project_sources(&path, target) {
-        Ok(sources) => sources,
-        Err(diagnostic) => {
-            return CheckResult {
-                diagnostics: vec![CheckDiagnostic {
-                    phase: CheckPhase::Validate,
-                    diagnostic,
-                }],
-            };
-        }
-    };
+    let (files, load_errors) = check_project_files_with_target(&[path], target);
+    if let Some(diagnostic) = load_errors.into_iter().next() {
+        return CheckResult {
+            diagnostics: vec![CheckDiagnostic {
+                phase: CheckPhase::Validate,
+                diagnostic,
+            }],
+        };
+    }
     CheckResult {
-        diagnostics: check_project_sources_with_target(&sources, target)
+        diagnostics: files
             .into_iter()
-            .map(|diagnostic| CheckDiagnostic {
-                phase: diagnostic.phase,
-                diagnostic: diagnostic.diagnostic,
-            })
+            .flat_map(|file| file.diagnostics)
             .collect(),
     }
 }
 
-fn load_project_sources(
-    entry: &Path,
-    target: CompilationTarget,
-) -> Result<Vec<ProjectSource>, Diagnostic> {
-    let mut sources = Vec::new();
-    let mut visited = HashSet::new();
-    let mut queue = VecDeque::from([normalize_project_path(entry)]);
-    while let Some(path) = queue.pop_front() {
-        if !visited.insert(path.clone()) {
-            continue;
-        }
-        let source = std::fs::read_to_string(&path).map_err(|error| {
-            Diagnostic::error_with_code(
-                Span::empty(0),
-                "project-load",
-                format!("failed to read project entry `{}`: {error}", path.display()),
-            )
-        })?;
-        sources.push(ProjectSource::new(path, source));
+pub struct CheckedProjectFile {
+    pub path: PathBuf,
+    pub source: String,
+    pub diagnostics: Vec<CheckDiagnostic>,
+}
 
+/// Checks all entries in one linked project. Includes transitively imported
+/// files and retains their source text for rendering diagnostics. Read errors
+/// are reported separately so other readable entries can still be checked.
+pub fn check_project_files_with_target(
+    entries: &[PathBuf],
+    target: CompilationTarget,
+) -> (Vec<CheckedProjectFile>, Vec<Diagnostic>) {
+    let mut sources = Vec::new();
+    let mut load_errors = Vec::new();
+    let mut entry_paths = HashMap::new();
+    let mut visited = HashSet::new();
+    let mut pending = Vec::new();
+    for entry in entries {
+        // Resolve directory aliases while keeping the source filename (and
+        // hence its declaration-file suffix) as specified by the caller.
+        let identity =
+            std::path::absolute(entry).and_then(|path| match (path.parent(), path.file_name()) {
+                (Some(parent), Some(name)) => Ok(parent.canonicalize()?.join(name)),
+                _ => Ok(path),
+            });
+        match identity {
+            Ok(identity) => {
+                if visited.insert(identity.clone()) {
+                    entry_paths.insert(identity.clone(), entry);
+                    pending.push(identity);
+                }
+            }
+            Err(error) => load_errors.push(project_load_error(entry, error)),
+        }
+    }
+
+    while !pending.is_empty() {
+        for path in pending.drain(..) {
+            match std::fs::read_to_string(&path) {
+                Ok(source) => sources.push(ProjectSource::new(path, source)),
+                Err(error) => load_errors.push(project_load_error(&path, error)),
+            }
+        }
         let graph = build_module_graph_with_target(&sources, target);
         for module in graph.modules() {
             for dependency in module
@@ -500,20 +518,49 @@ fn load_project_sources(
                 {
                     continue;
                 }
-                for candidate in
+                if let Some(path) =
                     crate::project::module_candidates(&module.path, &dependency.specifier)
+                        .into_iter()
+                        .find(|path| path.is_file())
                 {
-                    if candidate.is_file() {
-                        if !visited.contains(&candidate) {
-                            queue.push_back(candidate);
-                        }
-                        break;
+                    if visited.insert(path.clone()) {
+                        pending.push(path);
                     }
                 }
             }
         }
     }
-    Ok(sources)
+
+    let mut diagnostics = HashMap::<_, Vec<_>>::new();
+    for item in check_project_sources_with_target(&sources, target) {
+        diagnostics
+            .entry(item.path)
+            .or_default()
+            .push(CheckDiagnostic {
+                phase: item.phase,
+                diagnostic: item.diagnostic,
+            });
+    }
+    let files = sources
+        .into_iter()
+        .map(|source| CheckedProjectFile {
+            diagnostics: diagnostics.remove(&source.path).unwrap_or_default(),
+            path: entry_paths
+                .remove(&source.path)
+                .cloned()
+                .unwrap_or(source.path),
+            source: source.source,
+        })
+        .collect();
+    (files, load_errors)
+}
+
+fn project_load_error(path: &Path, error: std::io::Error) -> Diagnostic {
+    Diagnostic::error_with_code(
+        Span::empty(0),
+        "project-load",
+        format!("failed to read project entry `{}`: {error}", path.display()),
+    )
 }
 
 /// Checks a file-backed entry path.

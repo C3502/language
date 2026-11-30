@@ -1,4 +1,5 @@
 use crate::ast::*;
+use crate::control_flow::CompletionSet as InitializationFlow;
 use crate::diagnostic::Diagnostic;
 use crate::span::Span;
 use crate::static_module_path::{DynamicImportPaths, StaticModulePathResolver};
@@ -274,6 +275,7 @@ pub(crate) struct LinkedSemanticFunctionParameter {
 pub(crate) struct LinkedExportSemantic {
     pub value_type: Option<LinkedSemanticType>,
     pub callable_returns: Vec<(Span, LinkedSemanticType)>,
+    pub default_parameter_types: HashMap<Span, Vec<Option<TypeNode>>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -523,6 +525,21 @@ impl LinkedProject {
             .entry(origin)
             .or_default()
             .value_type = Some(ty);
+    }
+
+    pub(crate) fn record_default_parameter_types(
+        &self,
+        origin: String,
+        span: Span,
+        types: Vec<Option<TypeNode>>,
+    ) {
+        self.semantics
+            .borrow_mut()
+            .exports
+            .entry(origin)
+            .or_default()
+            .default_parameter_types
+            .insert(span, types);
     }
 
     pub(crate) fn record_export_callable_return(
@@ -2210,40 +2227,6 @@ struct ModuleTdzDiagnosticKey {
     span: Span,
     binding_module: usize,
     binding_name: String,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct InitializationFlow(u8);
-
-impl InitializationFlow {
-    const NONE: Self = Self(0);
-    const NORMAL: Self = Self(1 << 0);
-    const BREAK: Self = Self(1 << 1);
-    const CONTINUE: Self = Self(1 << 2);
-    const RETURN: Self = Self(1 << 3);
-    const YIELD: Self = Self(1 << 4);
-    const REPEATS: Self = Self(1 << 5);
-    const LOOP_TAIL: Self = Self::NORMAL.union(Self::CONTINUE);
-
-    const fn union(self, other: Self) -> Self {
-        Self(self.0 | other.0)
-    }
-
-    fn without(self, other: Self) -> Self {
-        Self(self.0 & !other.0)
-    }
-
-    fn intersects(self, other: Self) -> bool {
-        self.0 & other.0 != 0
-    }
-
-    fn replace(self, from: Self, to: Self) -> Self {
-        if self.intersects(from) {
-            self.without(from).union(to)
-        } else {
-            self
-        }
-    }
 }
 
 struct ModuleInitializationAnalyzer<'a> {

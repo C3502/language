@@ -1,14 +1,15 @@
 use clap::{Arg, ArgAction, Command as ClapCommand};
 use serde_json::json;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use tsp::project::{normalize_project_path, ProjectSource};
+use tsp::ast::SourceFileKind;
+use tsp::check::check_project_files_with_target;
 use tsp::{
-    check_project_sources_with_target, resolve_source_with_target, Architecture, CheckDiagnostic,
-    CompilationTarget, EvaluationPhase, Platform,
+    resolve_source_with_kind_and_target, Architecture, CheckDiagnostic, CompilationTarget,
+    EvaluationPhase, Platform,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,12 +25,6 @@ enum CliCommand {
         target: CompilationTarget,
     },
     Lsp,
-}
-
-struct CheckedFile {
-    path: PathBuf,
-    source: String,
-    diagnostics: Vec<CheckDiagnostic>,
 }
 
 fn main() -> ExitCode {
@@ -189,7 +184,7 @@ fn run_resolve(path: &str, target: CompilationTarget) -> ExitCode {
         Err(exit_code) => return exit_code,
     };
 
-    match resolve_source_with_target(&source, target) {
+    match resolve_source_with_kind_and_target(&source, SourceFileKind::detect(path), target) {
         Ok(_) => {
             println!("name resolution passed");
             ExitCode::SUCCESS
@@ -216,35 +211,8 @@ fn run_check(inputs: &[String], json_output: bool, target: CompilationTarget) ->
         return ExitCode::FAILURE;
     }
 
-    let mut files = Vec::new();
-    let mut project_sources = Vec::new();
-    for path in paths {
-        match fs::read_to_string(&path) {
-            Ok(source) => {
-                project_sources.push(ProjectSource::new(&path, source.clone()));
-                files.push(CheckedFile {
-                    path,
-                    source,
-                    diagnostics: Vec::new(),
-                });
-            }
-            Err(error) => io_errors.push(format!("could not read `{}`: {error}", path.display())),
-        }
-    }
-
-    let file_indices = files
-        .iter()
-        .enumerate()
-        .map(|(index, file)| (normalize_project_path(&file.path), index))
-        .collect::<HashMap<_, _>>();
-    for diagnostic in check_project_sources_with_target(&project_sources, target) {
-        if let Some(index) = file_indices.get(&normalize_project_path(&diagnostic.path)) {
-            files[*index].diagnostics.push(CheckDiagnostic {
-                phase: diagnostic.phase,
-                diagnostic: diagnostic.diagnostic,
-            });
-        }
-    }
+    let (files, load_errors) = check_project_files_with_target(&paths, target);
+    io_errors.extend(load_errors.into_iter().map(|error| error.message));
 
     let error_count = files
         .iter()

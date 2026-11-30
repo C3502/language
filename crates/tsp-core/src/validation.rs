@@ -226,59 +226,14 @@ fn validate_member_conflicts(
             }
             StatementKind::Interface(interface) => {
                 let mut members: HashMap<String, ClassMemberShape> = HashMap::new();
-                let mut method_signatures: HashMap<String, Vec<SignatureShape>> = HashMap::new();
-                let mut call_signatures = Vec::new();
-                let mut construct_signatures = Vec::new();
+                diagnostics.extend(interface_overload_diagnostics(
+                    interface,
+                    |types, parameters| {
+                        (!needs_parameter_type_inference(parameters))
+                            .then(|| signature_shape(types, parameters))
+                    },
+                ));
                 for member in &interface.members {
-                    match &member.kind {
-                        InterfaceMemberKind::Method(method) => {
-                            if let Some(name) = member_name_key(&method.name) {
-                                let signatures = method_signatures.entry(name.clone()).or_default();
-                                if register_signature(
-                                    signatures,
-                                    signature_shape(&method.type_parameters, &method.parameters),
-                                ) {
-                                    diagnostics.push(Diagnostic::error_with_code(
-                                        method.name.span(),
-                                        "duplicate-overload",
-                                        format!(
-                                            "duplicate interface overload `{name}` with the same parameter signature"
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                        InterfaceMemberKind::CallSignature(signature) => {
-                            if register_signature(
-                                &mut call_signatures,
-                                signature_shape(&signature.type_parameters, &signature.parameters),
-                            ) {
-                                diagnostics.push(Diagnostic::error_with_code(
-                                    signature.span,
-                                    "duplicate-overload",
-                                    "duplicate interface call signature with the same parameter signature",
-                                ));
-                            }
-                        }
-                        InterfaceMemberKind::ConstructSignature(signature) => {
-                            if register_signature(
-                                &mut construct_signatures,
-                                signature_shape(&signature.type_parameters, &signature.parameters),
-                            ) {
-                                diagnostics.push(Diagnostic::error_with_code(
-                                    signature.span,
-                                    "duplicate-overload",
-                                    "duplicate interface construct signature with the same parameter signature",
-                                ));
-                            }
-                        }
-                        InterfaceMemberKind::Field(_)
-                        | InterfaceMemberKind::Getter(_)
-                        | InterfaceMemberKind::Setter(_)
-                        | InterfaceMemberKind::IndexSignature(_)
-                        | InterfaceMemberKind::Return(_)
-                        | InterfaceMemberKind::TypeAlias(_) => {}
-                    }
                     let (shape, name) = match &member.kind {
                         InterfaceMemberKind::Field(field) => {
                             (ClassMemberShape::Field, member_name_key(&field.name))
@@ -367,6 +322,60 @@ fn validate_member_conflicts(
     }
 }
 
+pub(crate) fn interface_overload_diagnostics<S: PartialEq>(
+    interface: &InterfaceDeclaration,
+    mut signature: impl FnMut(&[TypeParameter], &[Parameter]) -> Option<S>,
+) -> Vec<Diagnostic> {
+    let mut methods: HashMap<String, Vec<S>> = HashMap::new();
+    let mut calls = Vec::new();
+    let mut constructors = Vec::new();
+    let mut diagnostics = Vec::new();
+    let mut duplicate = |seen: &mut Vec<S>, types: &[TypeParameter], params: &[Parameter]| {
+        let Some(shape) = signature(types, params) else {
+            return false;
+        };
+        if seen.contains(&shape) {
+            return true;
+        }
+        seen.push(shape);
+        false
+    };
+    for member in &interface.members {
+        let (span, description) = match &member.kind {
+            InterfaceMemberKind::Method(method) => {
+                let Some(name) = member_name_key(&method.name) else {
+                    continue;
+                };
+                if !duplicate(
+                    methods.entry(name.clone()).or_default(),
+                    &method.type_parameters,
+                    &method.parameters,
+                ) {
+                    continue;
+                }
+                (method.name.span(), format!("overload `{name}`"))
+            }
+            InterfaceMemberKind::CallSignature(call)
+                if duplicate(&mut calls, &call.type_parameters, &call.parameters) =>
+            {
+                (call.span, "call signature".to_owned())
+            }
+            InterfaceMemberKind::ConstructSignature(ctor)
+                if duplicate(&mut constructors, &ctor.type_parameters, &ctor.parameters) =>
+            {
+                (ctor.span, "construct signature".to_owned())
+            }
+            _ => continue,
+        };
+        diagnostics.push(Diagnostic::error_with_code(
+            span,
+            "duplicate-overload",
+            format!("duplicate interface {description} with the same parameter signature"),
+        ));
+    }
+    diagnostics
+}
+
 fn validate_class_member_conflicts(
     class_name: &str,
     class_members: &[ClassMember],
@@ -402,6 +411,9 @@ fn validate_class_member_conflicts(
                     }
                 } else {
                     constructor_access = Some(access);
+                }
+                if needs_parameter_type_inference(&constructor.parameters) {
+                    continue;
                 }
                 let signature =
                     signature_shape(&constructor.type_parameters, &constructor.parameters);
@@ -504,7 +516,7 @@ fn validate_function_overloads(
         let StatementKind::Function(function) = &statement.kind else {
             continue;
         };
-        if function.name.name.is_empty() {
+        if function.name.name.is_empty() || needs_parameter_type_inference(&function.parameters) {
             continue;
         }
 
@@ -554,13 +566,11 @@ fn has_conditional_implementation_annotations(
     })
 }
 
-fn register_signature(signatures: &mut Vec<SignatureShape>, signature: SignatureShape) -> bool {
-    if signatures.contains(&signature) {
-        true
-    } else {
-        signatures.push(signature);
-        false
-    }
+// The resolver compares these declarations using the parameter types in their lexical scope.
+fn needs_parameter_type_inference(parameters: &[Parameter]) -> bool {
+    parameters
+        .iter()
+        .any(|parameter| parameter.type_node.is_none() && parameter.default_value.is_some())
 }
 
 fn signature_shape(type_parameters: &[TypeParameter], parameters: &[Parameter]) -> SignatureShape {

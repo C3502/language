@@ -300,7 +300,7 @@ cargo run -p tsp-cli -- lsp
 
 测试按词法、声明、类型、结构语法、模式、控制流、模块、元编程和名称解析拆分；
 `crates/tsp-core/tests/fixtures/spec_confirmed.tsp` 汇总规范 Confirmed 区的
-全部 25 个代码块。`crates/tsp-core/tests/type_aliases.rs` 覆盖 `type` 别名的
+全部 30 个代码块。`crates/tsp-core/tests/type_aliases.rs` 覆盖 `type` 别名的
 声明、作用域、导出与 `quote` 结构；`crates/tsp-core/tests/heritage_validation.rs`
 覆盖泛型重名、重复父类型和循环继承；
 `crates/tsp-core/tests/implements_contracts.rs` 覆盖接口成员契约；

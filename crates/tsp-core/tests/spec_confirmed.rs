@@ -1,6 +1,11 @@
 use tsp::parse;
 
 const CONFIRMED_SPEC_EXAMPLES: &str = include_str!("fixtures/spec_confirmed.tsp");
+const CONFIRMED_BLOCK_SECTIONS: [&str; 30] = [
+    "1.2", "1.3", "1.3.1", "1.3.2", "1.3.2", "1.3.4", "1.4", "1.4.1", "1.5", "1.7", "1.7.1",
+    "1.7.2", "1.7.3", "1.7.4", "1.7.5", "1.7.6", "1.7.7", "1.7.8", "1.9", "1.12.6", "1.13.2",
+    "1.13.2", "1.13.4", "1.13.7", "1.13.7", "1.13.8", "1.13.9", "1.14.2", "1.14.4", "1.15.2",
+];
 
 struct ExampleBlock<'a> {
     label: &'a str,
@@ -61,14 +66,11 @@ fn parses_each_confirmed_example_block_independently() {
         .filter(|block| block.label.starts_with("// spec-block:"))
         .collect::<Vec<_>>();
 
-    assert_eq!(confirmed.len(), 25);
-    for (index, block) in confirmed.iter().enumerate() {
-        let expected_prefix = format!("// spec-block: {:03}", index + 1);
-        assert!(
-            block.label.starts_with(&expected_prefix),
-            "expected confirmed block {}, found {}",
-            expected_prefix,
-            block.label
+    assert_eq!(confirmed.len(), CONFIRMED_BLOCK_SECTIONS.len());
+    for (index, (block, section)) in confirmed.iter().zip(CONFIRMED_BLOCK_SECTIONS).enumerate() {
+        assert_eq!(
+            block.label,
+            format!("// spec-block: {:03} ({section})", index + 1)
         );
         assert!(
             !block.source.trim().is_empty(),

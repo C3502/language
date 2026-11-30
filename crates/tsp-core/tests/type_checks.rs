@@ -1404,3 +1404,98 @@ const alsoOk = call(undefined, "value")
         assert_code(source, "argument-count");
     }
 }
+
+#[test]
+fn unannotated_defaults_supply_mutable_parameter_types() {
+    resolve_ok(
+        r#"
+function f(x = 1, y = x): Number { x = 2; return y }
+const z: Number = f(undefined, 3)
+const g = (x = false) => x
+const h: Boolean = g(true)
+"#,
+    );
+    for (source, code) in [
+        (
+            "function f(x = 1): String { return x }",
+            "return-type-mismatch",
+        ),
+        ("f(true); function f(x = 1): void {}", "argument-type"),
+        (
+            "function f(x = 1, y = x): void {} f(1, true)",
+            "argument-type",
+        ),
+        ("const f = (x = 1) => x; f(true)", "argument-type"),
+        (
+            "class Box { f(x = 1): void {} } new Box().f(true)",
+            "argument-type",
+        ),
+        (
+            "class Box { constructor(x = 1) {} } new Box(true)",
+            "argument-type",
+        ),
+        ("function one(): Number { return 1 }; function perform(cb = one): Number { return cb() }; perform(true)", "argument-type"),
+        ("function seed(): Number { return 1 }; const val = seed(); call(true); function call(x = val): void {}", "argument-type"),
+        ("function seed(): Number { return 1 }; const val = seed(); class A { constructor(x = val) {} }; new A(true)", "argument-type"),
+        ("function seed(): Number { return 1 }; const val = seed(); class A { f(x = val): void {} }; new A().f(true)", "argument-type"),
+    ] {
+        assert_code(source, code);
+    }
+}
+
+#[test]
+fn captured_defaults_use_the_declaration_scope_for_calls() {
+    assert_code(
+        "const seed = 1; function pick(x = seed): Number { return x }; { const seed = true; pick(true) }",
+        "argument-type",
+    );
+    use tsp::{check_project_sources, project::ProjectSource};
+    let diagnostics = check_project_sources(&[
+        ProjectSource::new(
+            "lib.tsp",
+            "const seed = 1; export function pick(x = seed): Number { return x }",
+        ),
+        ProjectSource::new(
+            "main.tsp",
+            r#"import { pick } from "./lib"; const seed = true; pick(2); pick(true)"#,
+        ),
+    ]);
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(
+        diagnostics[0].diagnostic.code.as_deref(),
+        Some("argument-type")
+    );
+    assert!(diagnostics[0].diagnostic.message.contains("Number"));
+}
+
+#[test]
+fn post_test_loops_reach_the_condition_only_after_body_completion() {
+    for body in [
+        "do { return 1 } while (false)",
+        "do { if (ready) { return 1 } else { return 2 } } while (ready)",
+        "do { try { break } finally { return 1 } } while (false)",
+        "do { do { break } while (ready); return 1 } while (false)",
+    ] {
+        resolve_ok(&format!("function f(ready: Boolean): Number {{ {body} }}"));
+    }
+    for body in [
+        "do { if (ready) { break } return 1 } while (false)",
+        "do { if (ready) { continue } return 1 } while (false)",
+        "do { try { return 1 } finally { if (ready) { break } } } while (false)",
+    ] {
+        assert_code(
+            &format!("function f(ready: Boolean): Number {{ {body} }}"),
+            "missing-return",
+        );
+    }
+}
+
+#[test]
+fn readonly_field_initialization_permission_ends_at_the_closure_boundary() {
+    resolve_ok("class Box { readonly n: Number; constructor() { { this.n = 1 } } read(): Number { return this.n } }");
+    for source in [
+        "class Box { readonly n: Number = 0; later = () => {}; constructor() { this.later = () => { this.n = 1; } } }",
+        "class Box { readonly n: Number = 0; later = () => { this.n = 1; } }",
+        "class Box { static readonly n: Number = 0; static { const later = () => { Box.n++; } } }",
+    ] { assert_code(source, "readonly-assignment"); }
+}

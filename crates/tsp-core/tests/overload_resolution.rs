@@ -76,3 +76,136 @@ const selected = pick()
 "#,
     );
 }
+
+#[test]
+fn overloads_select_by_the_inferred_default_parameter_type() {
+    let source = r#"
+function pick(x = 1): Number { return x }
+function pick(x = "s"): String { return x }
+function visit(x = 1): void {}
+function visit(x = "s"): void {}
+visit(42)
+visit("text")
+
+class Picker {
+  constructor(x = 1) {}
+  constructor(x = "s") {}
+  pick(x = 1): Number { return x }
+  pick(x = "s"): String { return x }
+}
+const number: Number = pick(42)
+const text: String = pick("text")
+const instance = new Picker(42)
+const methodNumber: Number = instance.pick(42)
+const methodText: String = new Picker("text").pick("text")
+"#;
+    assert_ok(source);
+    let rejected = check(&format!("{source}\nvisit(true)")).diagnostics;
+    assert_eq!(rejected.len(), 1, "{rejected:?}");
+    assert_eq!(rejected[0].code(), "argument-type");
+    for (call, wrong_type) in [
+        ("pick(42)", "String"),
+        ("instance.pick(42)", "String"),
+        (r#"pick("text")"#, "Number"),
+        (r#"instance.pick("text")"#, "Number"),
+    ] {
+        let result = check(&format!("{source}\nconst wrong: {wrong_type} = {call}"));
+        assert_eq!(
+            result.diagnostics.len(),
+            1,
+            "{call}: {:?}",
+            result.diagnostics
+        );
+        assert_eq!(
+            result.diagnostics[0].code(),
+            "initializer-type-mismatch",
+            "{call}"
+        );
+    }
+}
+
+#[test]
+fn overloads_reject_equivalent_inferred_and_annotated_parameter_types() {
+    for (source, message) in [
+        (
+            "function f(x = 1) {}\nfunction f(x: Number = 2) {}",
+            "duplicate function overload `f`",
+        ),
+        (
+            "function f(x: Number = 2) {}\nfunction f(x = 1) {}",
+            "duplicate function overload `f`",
+        ),
+        (
+            "function f(x = 1) {}\nfunction f(x = 2) {}",
+            "duplicate function overload `f`",
+        ),
+        (
+            "class C { f(x = 1) {}\nf(x: Number = 2) {} }",
+            "duplicate method overload `C.f`",
+        ),
+        (
+            "class C { constructor(x = 1) {}\nconstructor(x: Number = 2) {} }",
+            "duplicate constructor",
+        ),
+    ] {
+        let result = check(source);
+        assert_eq!(
+            result.diagnostics.len(),
+            1,
+            "{source}: {:?}",
+            result.diagnostics
+        );
+        assert!(
+            result.diagnostics[0].diagnostic.message.contains(message),
+            "{source}: {:?}",
+            result.diagnostics
+        );
+    }
+}
+
+#[test]
+fn aliases_and_their_targets_have_the_same_overload_signature() {
+    for (decl, message) in [
+        (
+            "function f(x: N): Number { return x }\nfunction f(x: Number): String { return \"s\" }",
+            "duplicate function overload `f`",
+        ),
+        (
+            "function f(x: N = 2) {}\nfunction f(x = 1) {}",
+            "duplicate function overload `f`",
+        ),
+        (
+            "interface I { f(x: N): Number\nf(x: Number): String }",
+            "duplicate interface overload `f`",
+        ),
+        (
+            "interface I { (x: N): Number\n(x: Number): String }",
+            "duplicate interface call signature",
+        ),
+        (
+            "interface I { new (x: N): I\nnew (x: Number): I }",
+            "duplicate interface construct signature",
+        ),
+    ] {
+        let source = format!("{decl}\ntype N = Number");
+        let diagnostics = check(&source).diagnostics;
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+        assert_eq!(diagnostics[0].code(), "duplicate-overload");
+        assert!(
+            diagnostics[0].diagnostic.message.contains(message),
+            "{source}: {diagnostics:?}"
+        );
+    }
+
+    assert_ok(
+        r#"type N = Number
+interface I { f(x: N): Number
+              f(x: String): String }
+interface Shadow<N> { f(x: N): Number
+                      f(x: Number): Number }
+function f(x: N): Number { return x }
+function f(x: String): String { return x }
+const n: Number = f(42)
+const text: String = f("ok")"#,
+    );
+}

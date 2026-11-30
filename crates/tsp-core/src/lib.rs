@@ -5,6 +5,7 @@ pub mod ast;
 mod ast_parse_api;
 pub mod check;
 mod compile_time;
+mod control_flow;
 pub mod diagnostic;
 pub mod lexer;
 mod macro_imports;
@@ -167,7 +168,16 @@ pub fn resolve_source_with_target(
     source: &str,
     target: CompilationTarget,
 ) -> Result<ast::SourceFile, Vec<Diagnostic>> {
-    let source_file = parse_syntax(source)?;
+    resolve_source_with_kind_and_target(source, ast::SourceFileKind::Source, target)
+}
+
+/// Resolves a single source using its declaration context and compilation target.
+pub fn resolve_source_with_kind_and_target(
+    source: &str,
+    kind: ast::SourceFileKind,
+    target: CompilationTarget,
+) -> Result<ast::SourceFile, Vec<Diagnostic>> {
+    let source_file = parse_syntax_with_kind(source, kind)?;
     let semantics = annotations::AnnotationSemantics::from_source(&source_file, None);
     let filtered = target::filter_source_file_with_semantics(&source_file, target, &semantics);
     if !filtered.diagnostics.is_empty() {

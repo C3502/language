@@ -154,14 +154,9 @@ const units = text.codeUnits()
 }
 
 #[test]
-fn keeps_unknown_and_structural_receivers_conservative() {
+fn keeps_structural_receivers_conservative() {
     resolve_ok(
         r#"
-function readUnknown(value: unknown): void {
-  value.missing
-  value["missing"]
-}
-
 function readStructural(value: { present: Number }): void {
   value["missing"]
 }
