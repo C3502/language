@@ -65,7 +65,12 @@ pnpm exec vp run tsp-vscode#test:e2e
 Code 可执行文件，或用 `TSP_VSCODE_VERSION`/`TSP_VSCODE_CACHE` 固定版本和缓存
 目录。Linux 在未设置 `DISPLAY`/`WAYLAND_DISPLAY` 时会自动通过 `xvfb-run`
 重入；运行环境需预先安装 Xvfb。CI 的 `vscode-e2e` 任务在 Ubuntu 上安装
-Xvfb 后执行同一任务。
+Xvfb 后执行同一任务。CI 也会解包 Linux x64 VSIX 并启动扩展宿主，验证
+发布包能够独立激活和启动语言服务器。解包后可用同一测试套件验证本机产物：
+
+```bash
+pnpm exec vp run tsp-vscode#test:e2e:packaged /path/to/unpacked/extension
+```
 
 ## 打包
 

@@ -43,6 +43,10 @@ export default defineConfig({
         dependsOn: ['build', 'test:server'],
         cache: false,
       },
+      'test:e2e:packaged': {
+        command: 'node tests/e2e/run.mjs',
+        cache: false,
+      },
       'test:platform': 'vp test run tests/platform.test.mjs',
       'bundle': {
         command: 'node scripts/bundle-server.mjs',

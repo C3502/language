@@ -12,6 +12,9 @@ import {
 const { spawnSync } = childProcess
 const testRoot = path.dirname(url.fileURLToPath(import.meta.url))
 const packageRoot = path.resolve(testRoot, '..', '..')
+const extensionDevelopmentPath = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : packageRoot
 const fixtureWorkspace = path.join(testRoot, 'fixtures', 'workspace')
 const extensionTestsPath = path.join(testRoot, 'suite', 'index.cjs')
 
@@ -29,6 +32,7 @@ async function main() {
   verifyBuildArtifacts()
   const vscodeExecutablePath = await resolveVSCodeExecutable()
   log(`VS Code executable: ${vscodeExecutablePath}`)
+  log(`extension: ${extensionDevelopmentPath}`)
   log(`workspace: ${fixtureWorkspace}`)
 
   const configuredProfile = process.env.TSP_VSCODE_PROFILE_DIR?.trim()
@@ -58,11 +62,14 @@ async function main() {
   try {
     exitCode = await runTests({
       vscodeExecutablePath,
-      extensionDevelopmentPath: packageRoot,
+      extensionDevelopmentPath,
       extensionTestsPath,
       extensionTestsEnv: {
-        ...process.env,
+        NODE_PATH: '',
         TSP_E2E: '1',
+        TSP_LANGUAGE_SERVER_PATH: '',
+        TSP_NATIVE_MODULE: '',
+        TSP_STDLIB_DIR: '',
       },
       launchArgs,
       reuseMachineInstall: false,
@@ -106,18 +113,17 @@ async function resolveVSCodeExecutable() {
 
 function verifyBuildArtifacts() {
   const required = [
+    'package.json',
     'dist/extension.cjs',
     'server/language-server/bin.cjs',
     'server/native/index.cjs',
   ]
   const missing = required.filter(
-    relative => !fs.existsSync(path.join(packageRoot, relative)),
+    relative => !fs.existsSync(path.join(extensionDevelopmentPath, relative)),
   )
   if (missing.length > 0) {
     throw new Error(
-      `Missing E2E build artifacts: ${missing.join(', ')}. `
-      + 'Run `pnpm exec vp run tsp-vscode#build` and '
-      + '`pnpm exec vp run tsp-vscode#bundle` first.',
+      `Missing extension host artifacts in ${extensionDevelopmentPath}: ${missing.join(', ')}.`,
     )
   }
 }

@@ -1041,6 +1041,16 @@ jobs:
             exit 1
           fi
 
+      - name: Run packaged Extension Host E2E
+        if: matrix.target == 'linux-x64'
+        env:
+          TSP_VSCODE_CACHE: ${{ runner.temp }}/tsp-vscode-test-electron
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+          unzip -q "packages/vscode/tsp-vscode-linux-x64.vsix" -d "$RUNNER_TEMP/tsp-packaged-extension"
+          pnpm exec vp run tsp-vscode#test:e2e:packaged "$RUNNER_TEMP/tsp-packaged-extension/extension"
+
       - name: Upload VSIX
         uses: actions/upload-artifact@v7
         with:
