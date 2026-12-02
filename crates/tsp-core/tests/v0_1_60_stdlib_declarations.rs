@@ -232,6 +232,40 @@ fn transparent_macro_declaration_preserves_both_target_categories() {
 }
 
 #[test]
+fn imported_macro_target_unions_are_validated_in_their_defining_module() {
+    let run = |alternative: &str, target: &str| {
+        tsp::check_project_sources(&[
+            ProjectSource::new("types.tsp", format!(
+                "import type {{ InterfaceDeclaration as Face, EnumDeclaration as Enumeration }} from \"std/ast\"\n\
+                 import {{ Transparent }} from \"std\"\n@Transparent export enum Targets {{ Face, {alternative} }}"
+            )),
+            ProjectSource::new("api.tsp", "export type { Targets as Allowed } from \"./types\""),
+            ProjectSource::new("macro.tsp", "import type { Allowed } from \"./api\"\nexport macro Keep<T extends Allowed>(target: T): T { return target }"),
+            ProjectSource::new("main.tsp", format!("import {{ Keep }} from \"./macro\"\n@Keep {target}")),
+        ])
+    };
+    let allowed = run("Enumeration", "enum Color { Red = 0 }");
+    assert!(allowed.is_empty(), "{allowed:#?}");
+    let class = run("Enumeration", "class Other {}");
+    assert!(
+        class
+            .iter()
+            .any(|entry| entry.diagnostic.code.as_deref() == Some("macro-target-mismatch")),
+        "{class:#?}"
+    );
+    let invalid = run("Number", "interface Shape {}");
+    for code in ["macro-target-type", "macro-return-type"] {
+        assert!(
+            invalid
+                .iter()
+                .any(|entry| entry.path == Path::new("macro.tsp")
+                    && entry.diagnostic.code.as_deref() == Some(code)),
+            "{invalid:#?}"
+        );
+    }
+}
+
+#[test]
 fn operator_protocols_and_hashable_resolve_from_their_declarations() {
     let result = check(
         r#"

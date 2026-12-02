@@ -3183,7 +3183,7 @@ fn validate_macro_target(
     world: &World,
     module: usize,
     declaration: &MacroDeclaration,
-    target: &MacroNode,
+    target: &MacroValue,
 ) -> MacroResult<()> {
     let Some(parameter) = declaration.parameters.first() else {
         return Err(MacroError::new(
@@ -3199,19 +3199,11 @@ fn validate_macro_target(
             "the first macro parameter must declare an AST node type",
         ));
     };
-    let constraints = declaration
-        .type_parameters
-        .iter()
-        .map(|parameter| (parameter.name.name.as_str(), parameter.constraint.as_ref()))
-        .collect::<HashMap<_, _>>();
-    if macro_target_matches_type(
-        world,
-        module,
-        type_node,
-        target,
-        &constraints,
-        &mut HashSet::new(),
-    ) {
+    let types = MacroParameterTypes {
+        allow_unconstrained: false,
+        ..MacroParameterTypes::new(&world.modules[module].types, &declaration.type_parameters)
+    };
+    if types.matches(target, type_node) {
         Ok(())
     } else {
         Err(MacroError::new(
@@ -3221,47 +3213,9 @@ fn validate_macro_target(
                 "macro `{}` expects a {} target, but `{}` was provided",
                 declaration.name.name,
                 type_node_display_name(type_node),
-                target.kind_name()
+                target.type_description()
             ),
         ))
-    }
-}
-
-fn macro_target_matches_type(
-    world: &World,
-    module: usize,
-    type_node: &TypeNode,
-    target: &MacroNode,
-    constraints: &HashMap<&str, Option<&TypeNode>>,
-    seen: &mut HashSet<String>,
-) -> bool {
-    match &type_node.kind {
-        TypeNodeKind::Named { name, .. } => {
-            if let Some(constraint) = constraints.get(name.name.as_str()) {
-                let Some(constraint) = constraint else {
-                    return false;
-                };
-                if !seen.insert(name.name.clone()) {
-                    return false;
-                }
-                let matches =
-                    macro_target_matches_type(world, module, constraint, target, constraints, seen);
-                seen.remove(&name.name);
-                return matches;
-            }
-            world.modules[module]
-                .types
-                .resolve(type_node)
-                .is_some_and(|expected| node_matches_type_name(target, expected))
-        }
-        TypeNodeKind::Qualified { .. } => world.modules[module]
-            .types
-            .resolve(type_node)
-            .is_some_and(|expected| node_matches_type_name(target, expected)),
-        TypeNodeKind::Parenthesized(inner) => {
-            macro_target_matches_type(world, module, inner, target, constraints, seen)
-        }
-        _ => false,
     }
 }
 
@@ -3274,7 +3228,9 @@ fn validate_macro_return(
     let Some(return_type) = &declaration.return_type else {
         return Ok(());
     };
-    if macro_value_matches_return_type(world, module, value, return_type, declaration) {
+    let types =
+        MacroParameterTypes::new(&world.modules[module].types, &declaration.type_parameters);
+    if types.matches(value, return_type) {
         Ok(())
     } else {
         Err(MacroError::new(
@@ -3290,48 +3246,42 @@ fn validate_macro_return(
     }
 }
 
-fn macro_value_matches_return_type(
-    world: &World,
-    module: usize,
-    value: &MacroValue,
-    return_type: &TypeNode,
-    declaration: &MacroDeclaration,
-) -> bool {
-    let constraint_names = declaration
-        .type_parameters
-        .iter()
-        .map(|parameter| (parameter.name.name.as_str(), parameter.constraint.as_ref()))
-        .collect::<HashMap<_, _>>();
-    macro_value_matches_type(world, module, value, return_type, &constraint_names)
-}
-
-fn macro_value_matches_type(
-    world: &World,
-    module: usize,
-    value: &MacroValue,
-    type_node: &TypeNode,
-    constraints: &HashMap<&str, Option<&TypeNode>>,
-) -> bool {
-    let scope = MacroParameterTypes {
-        bindings: &world.modules[module].types,
-        namespace: "",
-        parameters: constraints.clone(),
-        defaults: &[],
-        parent: None,
-    };
-    scope.matches(value, type_node, 0)
-}
-
 struct MacroParameterTypes<'a> {
     bindings: &'a CastBindings,
     namespace: &'a str,
     parameters: HashMap<&'a str, Option<&'a TypeNode>>,
     defaults: &'a [TypeParameter],
     parent: Option<&'a Self>,
+    allow_unconstrained: bool,
 }
 
-impl MacroParameterTypes<'_> {
-    fn matches(&self, value: &MacroValue, ty: &TypeNode, depth: usize) -> bool {
+impl<'a> MacroParameterTypes<'a> {
+    fn new(bindings: &'a CastBindings, type_parameters: &'a [TypeParameter]) -> Self {
+        Self {
+            bindings,
+            namespace: "",
+            parameters: type_parameters
+                .iter()
+                .map(|parameter| (parameter.name.name.as_str(), parameter.constraint.as_ref()))
+                .collect(),
+            defaults: &[],
+            parent: None,
+            allow_unconstrained: true,
+        }
+    }
+
+    fn matches(&self, value: &MacroValue, ty: &TypeNode) -> bool {
+        let mut union_budget = MAX_EXECUTION_STEPS;
+        self.matches_type(value, ty, 0, &mut union_budget)
+    }
+
+    fn matches_type(
+        &self,
+        value: &MacroValue,
+        ty: &TypeNode,
+        depth: usize,
+        union_budget: &mut usize,
+    ) -> bool {
         if depth >= MAX_MACRO_CALL_DEPTH {
             return false;
         }
@@ -3339,26 +3289,31 @@ impl MacroParameterTypes<'_> {
         let (name, arguments) = match &ty.kind {
             TypeNodeKind::Named { name, arguments } => {
                 if let Some(constraint) = self.parameters.get(name.name.as_str()) {
-                    return constraint
-                        .is_none_or(|ty| self.parent.unwrap_or(self).matches(value, ty, depth));
+                    return constraint.map_or(self.allow_unconstrained, |ty| {
+                        self.parent
+                            .unwrap_or(self)
+                            .matches_type(value, ty, depth, union_budget)
+                    });
                 }
                 if let Some(parameter) = self.defaults.iter().find(|p| p.name.name == name.name) {
-                    return parameter
-                        .default
-                        .as_ref()
-                        .is_some_and(|default| self.matches(value, default, depth));
+                    return parameter.default.as_ref().is_some_and(|default| {
+                        self.matches_type(value, default, depth, union_budget)
+                    });
                 }
                 (Cow::Borrowed(name.name.as_str()), arguments)
             }
             TypeNodeKind::Qualified { name, arguments } => {
                 (Cow::Owned(entity_name_path(name)), arguments)
             }
-            TypeNodeKind::Array(element) => return self.matches_elements(value, element, depth),
+            TypeNodeKind::Array(element) => {
+                return self.matches_elements(value, element, depth, union_budget)
+            }
             TypeNodeKind::Readonly(inner) | TypeNodeKind::Parenthesized(inner) => {
-                return self.matches(value, inner, depth)
+                return self.matches_type(value, inner, depth, union_budget)
             }
             TypeNodeKind::Optional(inner) => {
-                return matches!(value, MacroValue::Undefined) || self.matches(value, inner, depth)
+                return matches!(value, MacroValue::Undefined)
+                    || self.matches_type(value, inner, depth, union_budget)
             }
             TypeNodeKind::Literal(literal) => {
                 return crate::evaluation::CastValue::matches_literal(value, literal)
@@ -3382,11 +3337,11 @@ impl MacroParameterTypes<'_> {
                         let tail = MacroValue::Array(
                             values.get(index..).unwrap_or_default().to_vec().into(),
                         );
-                        return self.matches(&tail, rest, depth);
+                        return self.matches_type(&tail, rest, depth, union_budget);
                     }
                     match values.get(index) {
                         None | Some(MacroValue::Undefined) if optional => {}
-                        Some(item) if self.matches(item, element, depth) => {}
+                        Some(item) if self.matches_type(item, element, depth, union_budget) => {}
                         _ => return false,
                     }
                 }
@@ -3396,7 +3351,18 @@ impl MacroParameterTypes<'_> {
         };
         match self.bindings.lookup(&name, self.namespace) {
             Some(MacroTypeBinding::Standard("Array" | "ReadonlyArray")) => {
-                matches!(arguments.as_slice(), [element] if self.matches_elements(value, element, depth))
+                matches!(arguments.as_slice(), [element] if self.matches_elements(value, element, depth, union_budget))
+            }
+            Some(MacroTypeBinding::Standard("Union")) => {
+                let [left, right] = arguments.as_slice() else {
+                    return false;
+                };
+                if *union_budget == 0 {
+                    return false;
+                }
+                *union_budget -= 1;
+                self.matches_type(value, left, depth, union_budget)
+                    || self.matches_type(value, right, depth, union_budget)
             }
             Some(MacroTypeBinding::Standard(canonical)) => {
                 macro_value_matches_named_type(value, canonical)
@@ -3411,6 +3377,7 @@ impl MacroParameterTypes<'_> {
                     parameters: HashMap::new(),
                     defaults: &alias.type_parameters,
                     parent: Some(self),
+                    allow_unconstrained: self.allow_unconstrained,
                 };
                 for (index, parameter) in alias.type_parameters.iter().enumerate() {
                     if let Some(argument) = arguments.get(index) {
@@ -3421,7 +3388,7 @@ impl MacroParameterTypes<'_> {
                         return false;
                     }
                 }
-                scope.matches(value, &alias.type_node, depth)
+                scope.matches_type(value, &alias.type_node, depth, union_budget)
             }
             Some(MacroTypeBinding::External(..) | MacroTypeBinding::Enum(..)) => {
                 crate::evaluation::matches_cast(value, ty, self.bindings, |_| false)
@@ -3429,18 +3396,24 @@ impl MacroParameterTypes<'_> {
             }
             None => match name.as_ref() {
                 "void" => matches!(value, MacroValue::Void | MacroValue::Undefined),
-                "unknown" => true,
+                "unknown" => self.allow_unconstrained,
                 type_name => primitive_macro_value_matches(value, type_name),
             },
         }
     }
 
-    fn matches_elements(&self, value: &MacroValue, element: &TypeNode, depth: usize) -> bool {
+    fn matches_elements(
+        &self,
+        value: &MacroValue,
+        element: &TypeNode,
+        depth: usize,
+        union_budget: &mut usize,
+    ) -> bool {
         value.as_array().is_some_and(|array| {
             array
                 .snapshot()
                 .iter()
-                .all(|item| self.matches(item, element, depth))
+                .all(|item| self.matches_type(item, element, depth, union_budget))
         })
     }
 }
@@ -3866,6 +3839,7 @@ fn execute_macro(
             ),
         ));
     }
+    let target = MacroValue::Node(target);
     validate_macro_target(world, reference.module, declaration, &target)?;
     let mut evaluator = Evaluator::new(
         world,
@@ -3874,12 +3848,7 @@ fn execute_macro(
         annotation.span,
         state,
     );
-    evaluator.bind_macro_parameters(
-        reference.module,
-        declaration,
-        annotation,
-        MacroValue::Node(target),
-    )?;
+    evaluator.bind_macro_parameters(reference.module, declaration, annotation, target)?;
     match evaluator.execute_block(&declaration.body)? {
         Flow::MatchYield(_) => Err(MacroError::new(
             declaration.span,
@@ -4097,10 +4066,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     ) -> MacroResult<()> {
         self.type_parameters
             .extend(type_parameters.iter().map(|p| p.name.name.clone()));
-        let constraints = type_parameters
-            .iter()
-            .map(|parameter| (parameter.name.name.as_str(), parameter.constraint.as_ref()))
-            .collect::<HashMap<_, _>>();
+        let types =
+            MacroParameterTypes::new(&self.world.modules[self.module].types, type_parameters);
         // All parameter names shadow outer bindings while their defaults run.
         let mut names = HashSet::new();
         for parameter in parameters {
@@ -4133,15 +4100,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             if let Some(type_node) = &parameter.type_node {
                 let optional_undefined =
                     parameter.optional && matches!(&value, MacroValue::Undefined);
-                if !optional_undefined
-                    && !macro_value_matches_type(
-                        self.world,
-                        self.module,
-                        &value,
-                        type_node,
-                        &constraints,
-                    )
-                {
+                if !optional_undefined && !types.matches(&value, type_node) {
                     let expected = self.world.modules[self.module]
                         .types
                         .resolve(type_node)

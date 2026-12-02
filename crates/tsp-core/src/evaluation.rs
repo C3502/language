@@ -371,14 +371,14 @@ enum CastDescriptor {
 
 type TypeArguments = HashMap<String, Rc<CastDescriptor>>;
 
-struct DescriptorBuilder<'a, V, F> {
+struct DescriptorBuilder<'a, N, F> {
     bindings: &'a CastBindings,
-    value: &'a V,
+    known_name: N,
     shadowed: F,
     steps: usize,
 }
 
-impl<V: CastValue, F: Fn(&str) -> bool> DescriptorBuilder<'_, V, F> {
+impl<N: Fn(&str) -> bool, F: Fn(&str) -> bool> DescriptorBuilder<'_, N, F> {
     fn descriptor(
         &mut self,
         ty: &TypeNode,
@@ -522,7 +522,7 @@ impl<V: CastValue, F: Fn(&str) -> bool> DescriptorBuilder<'_, V, F> {
                         .collect::<Option<Vec<_>>>()?;
                     Some(Rc::new(CastDescriptor::Union(members)))
                 } else {
-                    (actuals.is_empty() && self.value.matches_named(name).is_some())
+                    (actuals.is_empty() && (self.known_name)(name))
                         .then(|| Rc::new(CastDescriptor::Named(name)))
                 }
             }
@@ -631,12 +631,41 @@ pub(crate) fn matches_cast<V: CastValue>(
 ) -> Option<bool> {
     let mut builder = DescriptorBuilder {
         bindings,
-        value,
+        known_name: |name: &str| value.matches_named(name).is_some(),
         shadowed,
         steps: 0,
     };
     let descriptor = builder.descriptor(target, bindings.module, "", &HashMap::new(), true, 0)?;
     descriptor.accepts(value, &mut 100_000)
+}
+
+pub(crate) fn linked_macro_signature_type(
+    bindings: &CastBindings,
+    ty: &TypeNode,
+    returns: bool,
+    is_node: fn(&str) -> bool,
+) -> Option<bool> {
+    fn valid(ty: &CastDescriptor, returns: bool, is_node: fn(&str) -> bool) -> bool {
+        match ty {
+            CastDescriptor::Named(name) => is_node(name) || (returns && *name == "void"),
+            CastDescriptor::Union(types) => types.iter().all(|ty| valid(ty, returns, is_node)),
+            CastDescriptor::Array(element) => returns && valid(element, false, is_node),
+            CastDescriptor::Tuple(elements, rest) => {
+                returns
+                    && elements.iter().all(|(ty, _)| valid(ty, false, is_node))
+                    && rest.iter().all(|ty| valid(ty, false, is_node))
+            }
+            _ => false,
+        }
+    }
+    let mut builder = DescriptorBuilder {
+        bindings,
+        known_name: |_: &str| true,
+        shadowed: |_: &str| false,
+        steps: 0,
+    };
+    let descriptor = builder.descriptor(ty, bindings.module, "", &HashMap::new(), true, 0)?;
+    Some(valid(&descriptor, returns, is_node))
 }
 
 pub(crate) fn checked_cast<V: CastValue>(

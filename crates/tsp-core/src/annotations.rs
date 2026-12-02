@@ -2630,6 +2630,7 @@ impl<'a> AnnotationValidator<'a> {
         constraints: &HashMap<String, Option<TypeNode>>,
         substitutions: &HashMap<String, TypeNode>,
         seen: &mut HashSet<String>,
+        returns: bool,
         check_member: impl Fn(&TypeNode, &HashMap<String, TypeNode>, &mut HashSet<String>) -> bool,
     ) -> Option<bool> {
         use crate::macros::MacroTypeBinding;
@@ -2646,7 +2647,18 @@ impl<'a> AnnotationValidator<'a> {
             ),
             _ => return None,
         };
-        match self.environment.cast_types.lookup(&name, "")? {
+        let bindings = self
+            .compile_time
+            .as_ref()
+            .and_then(crate::compile_time::Context::cast_types)
+            .unwrap_or(&self.environment.cast_types);
+        match bindings.lookup(&name, "")? {
+            MacroTypeBinding::External(..) => crate::evaluation::linked_macro_signature_type(
+                bindings,
+                type_node,
+                returns,
+                is_ast_node_name,
+            ),
             MacroTypeBinding::Standard("Union") => Some(
                 arguments.len() == 2
                     && arguments
@@ -2687,6 +2699,7 @@ impl<'a> AnnotationValidator<'a> {
             constraints,
             substitutions,
             seen,
+            false,
             |member, bound, seen| self.macro_target_type_is_valid(member, constraints, bound, seen),
         ) {
             return valid;
@@ -2809,6 +2822,7 @@ impl<'a> AnnotationValidator<'a> {
             constraints,
             substitutions,
             seen,
+            true,
             |member, bound, seen| self.macro_return_type_is_valid(member, constraints, bound, seen),
         ) {
             return valid;

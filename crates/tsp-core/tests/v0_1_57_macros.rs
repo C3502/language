@@ -411,22 +411,25 @@ fn generic_macro_targets_match_both_members_of_transparent_unions() {
             "{ast_types}\nimport {{ Transparent as Mark }} from \"std\"\n@Mark export enum Targets {{ Face, Enumeration }}"
         ),
     );
-    for constraint in ["Either<Face, Enumeration>", "TargetsAlias"] {
+    for constraint in ["Either<Face, Enumeration>", "Targets", "TargetsAlias"] {
         let macros = MacroModule::new(
             "./macros",
             format!(
                 r#"
 {ast_types}
-import type {{ Union as Either }} from "std"
+import {{ type Union as Either, Transparent as Mark }} from "std"
+import {{ createClassDeclaration }} from "std/ast"
 import type {{ Targets as TargetsAlias }} from "./types"
+@Mark enum Targets {{ Face, Enumeration }}
 export macro Keep<T extends {constraint}>(target: T): T {{ return target }}
+export macro Wrong<T extends {constraint}>(target: T): T {{ return createClassDeclaration("Wrong") }}
 "#
             ),
         );
         let modules = [macros, targets.clone()];
         let apply = |declarations: &str| {
             expand_with_modules(
-                &format!("import {{ Keep as Apply }} from \"./macros\"\n{declarations}"),
+                &format!("import {{ Keep as Apply, Wrong }} from \"./macros\"\n{declarations}"),
                 &modules,
             )
         };
@@ -440,10 +443,16 @@ export macro Keep<T extends {constraint}>(target: T): T {{ return target }}
                     && color.name.name == "Color" && color.annotations.is_empty()
         ));
 
-        let errors = apply("@Apply class Other {}").expect_err(constraint);
-        assert!(matches!(
-            errors.as_slice(), [error] if error.code.as_deref() == Some("macro-target-mismatch")
-        ), "{constraint}: {errors:?}");
+        for (declaration, code) in [
+            ("@Apply class Other {}", "macro-target-mismatch"),
+            ("@Wrong interface Shape {}", "macro-return-type"),
+        ] {
+            let errors = apply(declaration).expect_err(constraint);
+            assert!(
+                matches!(errors.as_slice(), [error] if error.code.as_deref() == Some(code)),
+                "{constraint}: {errors:?}"
+            );
+        }
     }
 }
 
