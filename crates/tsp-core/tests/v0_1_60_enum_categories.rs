@@ -127,21 +127,13 @@ annotation Transparent {}
 enum Value { String, Number }
 "#,
     );
-    assert!(
-        found.iter().any(|code| code == "enum-category"),
-        "{found:#?}"
-    );
+    assert!(found.is_empty(), "{found:#?}");
 }
 
 #[test]
-fn requires_an_explicit_category_for_bare_constant_like_members() {
-    let found = codes("enum Ambiguous { Number, String }");
-    assert!(
-        found.iter().any(|code| code == "enum-category"),
-        "{found:#?}"
-    );
-
+fn bare_members_are_constant_enum_members_without_transparent() {
     for source in [
+        "enum Direction { Up, Down }",
         "enum Direction { Up = 0, Down }",
         "enum Direction { Up, Down = 1 }",
         "enum Direction { First, Second = 2, Third }",
@@ -149,17 +141,16 @@ fn requires_an_explicit_category_for_bare_constant_like_members() {
         let declaration = enum_declaration(source, "Direction");
         assert!(declaration.is_constant_enum_syntax());
         assert_eq!(declaration.category(false), EnumCategory::Constant);
-        assert!(declaration.type_members().next().is_none());
-        assert!(declaration
-            .members
-            .iter()
-            .all(|member| member.member_type.is_none()));
         assert!(
             codes(source).is_empty(),
-            "unexpected diagnostics for {source}: {:#?}",
+            "{source}: {:#?}",
             check(source).diagnostics
         );
     }
+
+    let declaration = enum_declaration("enum Named { Number, String }", "Named");
+    assert_eq!(declaration.category(false), EnumCategory::Constant);
+    assert!(codes("enum Named { Number, String }").is_empty());
 }
 
 #[test]
@@ -193,7 +184,7 @@ fn exported_enum_values_follow_the_declaration_category() {
     let declarations = r#"import * as Macros from "./macros"
 annotation Other {}
 @Other @Macros.Mark export enum Scalar { Number, String }
-export enum Code { First, Second = 2 }
+export enum Code { First, Second }
 export enum Maybe { Some(n: Number), None() }"#;
     for (use_site, allowed) in [
         ("import type { Scalar } from './api'\nconst scalar: Scalar = 1", true),
@@ -222,7 +213,7 @@ fn type_only_and_same_named_bindings_do_not_select_the_builtin() {
         "import { Transparent } from './user'",
     ] {
         let declaration =
-            format!("{import}\n@Transparent export enum Ambiguous {{ Missing, Number }}");
+            format!("{import}\n@Transparent export enum Ambiguous {{ Missing<Number>, Number }}");
         let found = project_codes(&[
             ("user.tsp", "export annotation Transparent {}"),
             ("enums.tsp", &declaration),

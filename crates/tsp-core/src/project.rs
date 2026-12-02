@@ -1369,6 +1369,54 @@ fn merge_linked_export(
         .or_insert(export);
 }
 
+fn linked_enum_category(
+    declaration: &EnumDeclaration,
+    module: &Path,
+    statements: &[Statement],
+    load: &mut LoadExports<'_>,
+) -> EnumCategory {
+    if declaration.annotations.is_empty() {
+        return declaration.category(false);
+    }
+    let bindings = collect_linked_import_bindings(statements);
+    let transparent = declaration.annotations.iter().any(|annotation| {
+        let Some((root, rest)) = annotation.name.segments.split_first() else {
+            return false;
+        };
+        if module == Path::new(CORE_STD_DECLARATION_PATH)
+            && root.name == "Transparent"
+            && rest.is_empty()
+        {
+            return true;
+        }
+        let Some(binding) = bindings
+            .get(&root.name)
+            .filter(|binding| !binding.type_only)
+        else {
+            return false;
+        };
+        let (name, rest) = if binding.namespace {
+            let Some((first, rest)) = rest.split_first() else {
+                return false;
+            };
+            (first.name.as_str(), rest)
+        } else {
+            (binding.imported.as_str(), rest)
+        };
+        if crate::stdlib::is_std_specifier(&binding.source) {
+            return binding.source == "std" && name == "Transparent" && rest.is_empty();
+        }
+        let exports = load(&binding.source);
+        let item = rest.iter().fold(exports.get(name), |item, segment| {
+            item?.namespace.as_ref()?.members.get(&segment.name)
+        });
+        item.is_some_and(|item| {
+            item.value.is_some() && item.origin.as_deref() == Some("std:BuiltinMacro.Transparent")
+        })
+    });
+    declaration.category(transparent)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn linked_export_for_declaration(
     statement: &Statement,
@@ -1406,8 +1454,7 @@ fn linked_export_for_declaration(
             origin: Some(canonical),
         }),
         StatementKind::Enum(enum_declaration) => Some(LinkedExport {
-            value: enum_declaration
-                .category(false)
+            value: linked_enum_category(enum_declaration, module_path, file_statements, load)
                 .has_value()
                 .then(|| LinkedValue::Enum {
                     declaration: enum_declaration.clone(),
@@ -7082,7 +7129,16 @@ fn declaration_export_names(statement: &Statement) -> Vec<(String, ExportKinds, 
         }
         StatementKind::Enum(enum_declaration) => vec![(
             enum_declaration.name.name.clone(),
-            if enum_declaration.category(false).has_value() {
+            if enum_declaration
+                .category(
+                    !enum_declaration.annotations.is_empty()
+                        && enum_declaration
+                            .members
+                            .iter()
+                            .any(|member| member.member_type.is_some()),
+                )
+                .has_value()
+            {
                 ExportKinds::BOTH
             } else {
                 ExportKinds::TYPE

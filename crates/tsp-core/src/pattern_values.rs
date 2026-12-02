@@ -138,3 +138,32 @@ pub(crate) fn same_enum_member(decl: &EnumDeclaration, first: &str, second: &str
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ast::StatementKind;
+
+    #[test]
+    fn numbers_bare_constants_from_zero_and_resumes_after_an_initializer() {
+        for (source, expected) in [
+            ("enum Fruit { Apple, Orange }", vec![0.0, 1.0]),
+            (
+                "enum Code { Number, String = 7, Next }",
+                vec![0.0, 7.0, 8.0],
+            ),
+        ] {
+            let file = crate::parse(source).unwrap();
+            let StatementKind::Enum(declaration) = &file.statements[0].kind else {
+                panic!("expected enum")
+            };
+            let values = enum_values(declaration);
+            for (member, number) in declaration.members.iter().zip(expected) {
+                assert_eq!(
+                    values[member.name.name.as_str()],
+                    ConstantValue::Number(number)
+                );
+            }
+        }
+    }
+}

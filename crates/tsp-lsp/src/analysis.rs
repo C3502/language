@@ -7447,7 +7447,7 @@ type Missing = Models.Hidden;
             "import { Transparent as UnionMacro, Optional } from 'std'\n",
             "class Model {}\n",
             "@UnionMacro enum Scalar { Model, Number }\n",
-            "enum Code { First, Second = 2 }\n",
+            "enum Code { First, Second }\n",
             "const sample = Optional.Undefined\n",
             "const other = Scalar.Model\n",
         );

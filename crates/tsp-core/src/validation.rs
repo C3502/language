@@ -296,7 +296,12 @@ fn validate_member_conflicts(
             }
             StatementKind::Enum(enum_declaration) => {
                 let mut member_names = HashSet::new();
-                for member in enum_declaration.value_members() {
+                let transparent =
+                    has_transparent_annotation(&enum_declaration.annotations, semantics);
+                if !enum_declaration.category(transparent).has_value() {
+                    continue;
+                }
+                for member in &enum_declaration.members {
                     if !member_names.insert(member.name.name.clone()) {
                         diagnostics.push(Diagnostic::error_with_code(
                             member.span,

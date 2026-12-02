@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.61
+
+- Recognize bare members in ordinary enums as auto-numbered constants, including members named `String` or `Number`.
+
 ## 0.1.60
 
 - Resolve operator protocols and `Ordering` from `std/operator`, including definitions in the bundled declarations.

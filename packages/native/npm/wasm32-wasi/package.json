@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-wasm32-wasi",
-  "version": "0.1.60",
+  "version": "0.1.61",
   "main": "tsp-native.wasi.cjs",
   "files": [
     "tsp-native.wasm32-wasi.wasm",

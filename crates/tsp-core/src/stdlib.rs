@@ -1,4 +1,4 @@
-//! Canonical module layout for the v0.1.60 standard library.
+//! Canonical module layout for the v0.1.61 standard library.
 //!
 //! The frontend uses these tables for import validation and for assigning
 //! type-argument arity to imported standard-library symbols. Runtime

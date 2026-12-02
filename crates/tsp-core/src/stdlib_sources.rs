@@ -1,4 +1,4 @@
-//! Embedded v0.1.60 standard library declaration files.
+//! Embedded v0.1.61 standard library declaration files.
 //!
 //! These are resource files for tooling and language servers. The frontend's
 //! canonical import tables remain in [`crate::stdlib`].

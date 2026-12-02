@@ -644,15 +644,12 @@ impl EnumDeclaration {
         })
     }
 
-    /// An initializer anywhere in the list disambiguates the other bare names.
+    /// Bare names can denote constants when the enum is not transparent.
     pub fn is_constant_enum_syntax(&self) -> bool {
-        self.members
-            .iter()
-            .any(|member| member.initializer.is_some())
-            && self
-                .members
-                .iter()
-                .all(|member| member.form() == EnumMemberForm::Constant)
+        !self.members.is_empty()
+            && self.members.iter().all(|member| {
+                member.form() == EnumMemberForm::Constant || member.is_bare_type_member()
+            })
     }
 
     /// Classifies member syntax using the macro identity resolved at the declaration site.
@@ -660,6 +657,9 @@ impl EnumDeclaration {
         let Some(first) = self.members.first() else {
             return EnumCategory::Empty;
         };
+        if !has_builtin_transparent && self.is_constant_enum_syntax() {
+            return EnumCategory::Constant;
+        }
         let form = first.form();
         if !self.members.iter().all(|member| member.form() == form) {
             return EnumCategory::Mixed;
@@ -668,9 +668,6 @@ impl EnumDeclaration {
             (EnumMemberForm::Type, true) => EnumCategory::Transparent,
             (_, true) => EnumCategory::Mixed,
             (EnumMemberForm::Tagged, false) => EnumCategory::Tagged,
-            (EnumMemberForm::Constant, false) if self.is_constant_enum_syntax() => {
-                EnumCategory::Constant
-            }
             _ => EnumCategory::Ambiguous,
         }
     }
@@ -694,7 +691,7 @@ impl EnumCategory {
 
     pub(crate) fn diagnostic(self) -> Option<&'static str> {
         match self {
-            Self::Ambiguous => Some("type members require the built-in `@Transparent` macro; a constant enum requires at least one explicit initializer"),
+            Self::Ambiguous => Some("type members require the built-in `@Transparent` macro"),
             Self::Mixed => Some("a `@Transparent` enum cannot declare constants or tagged payloads; type, constant, and tagged members cannot be mixed"),
             _ => None,
         }
@@ -739,7 +736,7 @@ impl EnumMember {
                 Some(TypeNode {
                     kind: TypeNodeKind::Named { name, arguments },
                     ..
-                }) if arguments.is_empty() && name.name == self.name.name
+                }) if arguments.is_empty() && name.span == self.span && name.name == self.name.name
             )
     }
 }

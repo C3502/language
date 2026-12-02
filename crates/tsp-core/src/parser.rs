@@ -634,7 +634,22 @@ impl Parser {
             StatementKind::Import(import) => import.annotations = annotations,
             StatementKind::Function(function) => function.annotations = annotations,
             StatementKind::Class(class) => class.annotations = annotations,
-            StatementKind::Enum(enum_declaration) => enum_declaration.annotations = annotations,
+            StatementKind::Enum(declaration) => {
+                if declaration.members.iter().all(|member| {
+                    member.form() == EnumMemberForm::Constant && member.initializer.is_none()
+                }) {
+                    for member in &mut declaration.members {
+                        member.member_type = Some(TypeNode {
+                            span: member.span,
+                            kind: TypeNodeKind::Named {
+                                name: member.name.clone(),
+                                arguments: Vec::new(),
+                            },
+                        });
+                    }
+                }
+                declaration.annotations = annotations;
+            }
             StatementKind::Interface(interface) => interface.annotations = annotations,
             StatementKind::TypeAlias(type_alias) => type_alias.annotations = annotations,
             StatementKind::Namespace(namespace) => namespace.annotations = annotations,
@@ -2079,10 +2094,9 @@ impl Parser {
             .span
             .end;
         let span = Span::new(start, end);
-        if members.iter().any(|member| member.initializer.is_some())
-            && members
-                .iter()
-                .all(|member| member.initializer.is_some() || member.is_bare_type_member())
+        if members
+            .iter()
+            .all(|member| member.initializer.is_some() || member.is_bare_type_member())
         {
             for member in &mut members {
                 member.member_type = None;

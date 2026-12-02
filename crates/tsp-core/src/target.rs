@@ -875,6 +875,14 @@ fn filter_nested_statement(
             removed_spans,
         ),
         StatementKind::Enum(enum_declaration) => {
+            let transparent = enum_declaration.annotations.iter().any(|annotation| {
+                semantics.is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
+            });
+            if enum_declaration.category(transparent) == EnumCategory::Constant {
+                for member in &mut enum_declaration.members {
+                    member.member_type = None;
+                }
+            }
             filter_annotations(
                 &mut enum_declaration.annotations,
                 namespace_path,

@@ -3894,7 +3894,7 @@ describe('tsp language server', () => {
       '}',
       'const vault = new Vault()',
       'vault.secret',
-      'enum Direction { Up = 0, Down = 1 }',
+      'enum Direction { Up, Down }',
       'function pick(direction: Direction): Number {',
       '  return match (direction) { Direction.Up => 1 }',
       '}',

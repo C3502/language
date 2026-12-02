@@ -1587,18 +1587,20 @@ impl MacroTypeBindings {
                 StatementKind::Enum(declaration) => {
                     self.collect_local(prefix, &declaration.name.name);
                     let name = qualify_type_binding_name(prefix, &declaration.name.name);
-                    if let Some(members) = declaration
-                        .members
-                        .iter()
-                        .map(|member| member.member_type.clone())
-                        .collect::<Option<Vec<_>>>()
-                        .filter(|v| !v.is_empty())
-                    {
-                        self.declarations
-                            .insert(declaration.name.span, name.clone());
-                        self.declarations.insert(statement.span, name.clone());
-                        self.enums
-                            .insert(name, (declaration.type_parameters.clone(), members));
+                    if !declaration.annotations.is_empty() {
+                        if let Some(members) = declaration
+                            .members
+                            .iter()
+                            .map(|member| member.member_type.clone())
+                            .collect::<Option<Vec<_>>>()
+                            .filter(|v| !v.is_empty())
+                        {
+                            self.declarations
+                                .insert(declaration.name.span, name.clone());
+                            self.declarations.insert(statement.span, name.clone());
+                            self.enums
+                                .insert(name, (declaration.type_parameters.clone(), members));
+                        }
                     }
                 }
                 StatementKind::TypeAlias(alias) => {

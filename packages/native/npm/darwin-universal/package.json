@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-darwin-universal",
-  "version": "0.1.60",
+  "version": "0.1.61",
   "main": "tsp-native.darwin-universal.node",
   "files": [
     "tsp-native.darwin-universal.node"

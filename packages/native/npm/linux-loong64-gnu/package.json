@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-linux-loong64-gnu",
-  "version": "0.1.60",
+  "version": "0.1.61",
   "cpu": [
     "loong64"
   ],

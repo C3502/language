@@ -1,9 +1,9 @@
 {
   "name": "@tsp/stdlib",
   "type": "commonjs",
-  "version": "0.1.60",
+  "version": "0.1.61",
   "private": true,
-  "description": "v0.1.60 standard library declaration files for the TSP compiler and editors.",
+  "description": "v0.1.61 standard library declaration files for the TSP compiler and editors.",
   "exports": {
     ".": {
       "types": "./index.d.cts",

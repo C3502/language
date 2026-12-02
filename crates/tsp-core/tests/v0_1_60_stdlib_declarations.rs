@@ -157,11 +157,8 @@ fn enum_declarations_use_explicit_categories() {
                 );
             } else {
                 assert!(
-                    declaration
-                        .members
-                        .iter()
-                        .any(|member| member.initializer.is_some()),
-                    "constant enum `{}` needs an explicit initializer",
+                    declaration.is_constant_enum_syntax(),
+                    "invalid constant members in `{}`",
                     declaration.name.name
                 );
             }
