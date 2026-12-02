@@ -97,13 +97,22 @@ impl Resolver {
             .collect();
         let mut parents = Vec::new();
         for node in contract.base_types.clone() {
+            if self.expanded_transparent_constraints(&node).is_some() {
+                continue;
+            }
             let Some(parent) =
                 self.static_type_for_annotation_inner(&node, &bindings, &mut HashSet::new())
             else {
                 continue;
             };
             match &self.types[parent] {
-                StaticType::Intersection(parts) => parents.extend(parts),
+                StaticType::Intersection(parts) => {
+                    for part in parts {
+                        if !parents.contains(part) {
+                            parents.push(*part);
+                        }
+                    }
+                }
                 _ => parents.push(parent),
             }
         }

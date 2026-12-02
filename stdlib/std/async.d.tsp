@@ -1,6 +1,7 @@
 //! Asynchronous standard library module (`std/async`).
 //!
 import type { AggregateError, Disposable, Error, Intersection, Nullable, Nullish, Optional, Union } from "std"
+import { Transparent } from "std"
 import type { Array, Iterable } from "std/collections"
 
 /**
@@ -414,11 +415,12 @@ export interface PromiseWithResolvers<T, E extends Error = never> {
  * @typeParam T The eventual success value.
  * @typeParam E The possible rejection reasons. Defaults to `never`.
  */
+@Transparent
 export enum Awaitable<T, E extends Error = never> {
-  /** An immediate value with no promise rejection. */
+  /** Supplies an immediate value of type `T`. Awaiting it resumes asynchronously. */
   T,
 
-  /** A genuine promise with the declared success and rejection types. */
+  /** Awaiting this promise yields its fulfillment value or propagates its rejection of type `E`. */
   Promise<T, E>,
 }
 

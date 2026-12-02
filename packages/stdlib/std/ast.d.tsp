@@ -8,9 +8,10 @@
 //!
 //! v0.1.59 fixes the category hierarchy, factory identities and return
 //! categories, the minimal `MacroContext`, and the exported identities of
-//! `SyntaxKind` and semantic `Type`. It intentionally does not finalize the
-//! `SyntaxKind` taxonomy, members of semantic `Type`, concrete node fields,
-//! factory parameter lists, or node update APIs.
+//! `SyntaxKind` and semantic `Type`. The readonly fields below describe what
+//! the current macro interpreter can read. The complete node schema,
+//! `SyntaxKind` taxonomy, semantic type operations, factory parameters, and
+//! node update APIs remain deferred.
 //!
 //! @example
 //! ```tsp
@@ -22,6 +23,8 @@
 //!   class ${name} {}
 //! }
 //! ```
+
+import type { Optional } from "std"
 
 /**
  * Root interface for all compiler-produced syntax nodes.
@@ -48,8 +51,8 @@ export interface SyntaxKind {}
  * Root interface for source-level declarations.
  *
  * A declaration introduces an entity such as a class, function, type, import,
- * or namespace. Concrete declaration nodes extend this interface; their
- * fields and modifiers are not part of the v0.1.59 public schema.
+ * or namespace. Each concrete declaration interface lists the fields the
+ * macro interpreter can read for that category.
  */
 export interface Declaration extends Node {}
 
@@ -57,8 +60,7 @@ export interface Declaration extends Node {}
  * Root interface for nodes in expression position.
  *
  * An expression node describes source syntax; it is not the result of
- * evaluating that syntax during macro execution. Concrete fields and
- * evaluation rules remain deferred.
+ * evaluating that syntax during macro execution.
  */
 export interface Expression extends Node {}
 
@@ -109,22 +111,48 @@ export interface Pattern extends Node {}
 export interface BindingPattern extends Pattern {}
 
 /**
- * Root node for one parsed source file.
+ * Source file containing the current macro invocation.
  *
- * A source file is a compile-time syntax snapshot returned by
- * `MacroContext.getSourceFile()`. Its members and traversal APIs are
- * intentionally not exposed in v0.1.59.
+ * `MacroContext.getSourceFile()` supplies the invocation module's metadata.
+ * Files produced by `parseAst` or `quote` support only `statementCount` and
+ * `statements`, including when annotated as `SourceFile`.
  */
-export interface SourceFile extends Node {}
+export interface SourceFile extends Node {
+  /** Number of top-level statements. */
+  readonly statementCount: Number
+
+  /** Top-level statements in source order. */
+  readonly statements: Statement[]
+
+  /** Path of the invocation module, or its specifier for an in-memory module. */
+  readonly path: String
+
+  /** Source text of the invocation module. */
+  readonly text: String
+
+  /** Number of macros in the invocation module. */
+  readonly macroCount: Number
+
+  /** Number of functions in the invocation module. */
+  readonly functionCount: Number
+
+  /** Compiler-generated summary of the invocation module's syntax. */
+  readonly astSummary: String
+}
 
 /**
  * Compiler diagnostic value accepted by `MacroContext.report()`.
  *
- * Diagnostics are created and inspected through compiler APIs; their payload,
- * severity, and source-location fields are not part of the v0.1.59 public
- * contract. Reporting a diagnostic does not turn it into a runtime error.
+ * Macros can read the message and optional code before reporting a diagnostic.
+ * Severity and source-location details remain compiler-managed.
  */
-export interface Diagnostic {}
+export interface Diagnostic {
+  /** Text reported to the user. */
+  readonly message: String
+
+  /** Code supplied with the diagnostic, or `undefined` when omitted. */
+  readonly code: Optional<String>
+}
 
 /**
  * Expression node for an identifier reference.
@@ -132,7 +160,10 @@ export interface Diagnostic {}
  * The node identifies a source-level name; binding resolution and source-range
  * access are not exposed by the v0.1.59 AST contract.
  */
-export interface Identifier extends Expression {}
+export interface Identifier extends Expression {
+  /** Spelling of the identifier. */
+  readonly name: String
+}
 
 /**
  * Base category for literal expressions.
@@ -153,17 +184,35 @@ export interface Annotation extends Node {}
 /**
  * Declaration node for a class.
  *
- * Concrete class fields, heritage clauses, member lists, modifiers, and source
- * ranges are not fixed in v0.1.59.
+ * The interpreter exposes the class name, members, and type parameter defaults.
  */
-export interface ClassDeclaration extends Declaration {}
+export interface ClassDeclaration extends Declaration {
+  /** Declared class name. */
+  readonly name: Identifier
+
+  /** Class members in source order. */
+  readonly members: ClassMember[]
+
+  /** Default type nodes of parameters that declare a default, in source order. */
+  readonly typeParameters: TypeNode[]
+}
 
 /**
  * Declaration node for a named function.
- *
- * Parameter, body, modifier, and source-range details remain deferred.
  */
-export interface FunctionDeclaration extends Declaration {}
+export interface FunctionDeclaration extends Declaration {
+  /** Declared function name. */
+  readonly name: Identifier
+
+  /** Parameters in declaration order. */
+  readonly parameters: Parameter[]
+
+  /** Explicit return type, or `undefined` when omitted. */
+  readonly returnType: Optional<TypeNode>
+
+  /** Block containing the function's statements. */
+  readonly body: BlockStatement
+}
 
 /**
  * Class member node for a method declaration.
@@ -171,15 +220,30 @@ export interface FunctionDeclaration extends Declaration {}
  * This is the member declaration category used by class bodies. It is distinct
  * from `FunctionDeclaration` and `FunctionExpression`.
  */
-export interface MethodDeclaration extends ClassMember {}
+export interface MethodDeclaration extends ClassMember {
+  /** Identifier, literal, or computed expression naming the method. */
+  readonly name: Expression
+
+  /** Parameters in declaration order. */
+  readonly parameters: Parameter[]
+
+  /** Explicit return type, or `undefined` when omitted. */
+  readonly returnType: Optional<TypeNode>
+
+  /** Block containing the method's statements. */
+  readonly body: BlockStatement
+}
 
 /**
  * Declaration node for an interface.
- *
- * Interface member lists, heritage clauses, transparency, and source ranges
- * are not part of the v0.1.59 public schema.
  */
-export interface InterfaceDeclaration extends Declaration {}
+export interface InterfaceDeclaration extends Declaration {
+  /** Declared interface name. */
+  readonly name: Identifier
+
+  /** Base types in the order written in the extends clause. */
+  readonly extends: TypeNode[]
+}
 
 /**
  * Declaration node for a transparent, constant, or tagged enum.
@@ -236,7 +300,10 @@ export interface DeclareGlobalDeclaration extends Declaration {}
  * forms. A user macro can target this node through its first parameter type;
  * dynamic `import()` is represented by `ImportExpression` instead.
  */
-export interface ImportDeclaration extends Statement {}
+export interface ImportDeclaration extends Statement {
+  /** Module specifier from the import's string literal. */
+  readonly source: String
+}
 
 /**
  * Statement node for an export declaration.
@@ -250,10 +317,15 @@ export interface ExportDeclaration extends Statement {}
  * Type node that names a type, optionally through a qualified name and type
  * arguments.
  *
- * A TypeReference preserves the written type syntax and does not itself resolve
- * the referenced declaration.
+ * The interpreter supports field reads on unqualified references only.
  */
-export interface TypeReference extends TypeNode {}
+export interface TypeReference extends TypeNode {
+  /** Identifier naming the unqualified type. */
+  readonly name: Identifier
+
+  /** Type arguments of the unqualified reference, in source order. */
+  readonly arguments: TypeNode[]
+}
 
 /**
  * Expression node for a call expression.
@@ -280,20 +352,22 @@ export interface ReturnStatement extends Statement {}
 
 /**
  * Statement node for a braced block.
- *
- * Its ordered statement list is part of the eventual AST schema but is not
- * exposed in v0.1.59.
  */
-export interface BlockStatement extends Statement {}
+export interface BlockStatement extends Statement {
+  /** Statements in the order they appear in the block. */
+  readonly statements: Statement[]
+}
 
 /**
- * Node category representing a parsed source file when produced by
- * `parseAst`.
- *
- * The relationship between this concrete parser category and the API-level
- * `SourceFile` interface is not fixed by v0.1.59.
+ * Syntax of a source file produced by `parseAst` or `quote`.
  */
-export interface SourceFileNode extends Node {}
+export interface SourceFileNode extends Node {
+  /** Number of top-level statements. */
+  readonly statementCount: Number
+
+  /** Top-level statements in source order. */
+  readonly statements: Statement[]
+}
 
 /**
  * Shared category for class member nodes.
@@ -313,11 +387,11 @@ export interface InterfaceMember extends Node {}
 
 /**
  * Node category for a function, method, constructor, or macro parameter.
- *
- * Parameter modifiers, type annotations, default values, and source ranges are
- * not exposed in v0.1.59.
  */
-export interface Parameter extends Node {}
+export interface Parameter extends Node {
+  /** Explicit parameter type, or `undefined` when omitted. */
+  readonly type: Optional<TypeNode>
+}
 
 /**
  * Type node for array type syntax.
@@ -506,10 +580,14 @@ export interface EmptyStatement extends Statement {}
 
 /**
  * Class member node for a field declaration.
- *
- * Field names, types, initializers, and modifiers remain deferred.
  */
-export interface ClassFieldDeclaration extends ClassMember {}
+export interface ClassFieldDeclaration extends ClassMember {
+  /** Identifier, literal, or computed expression naming the field. */
+  readonly name: Expression
+
+  /** Explicit field type, or `undefined` when omitted. */
+  readonly type: Optional<TypeNode>
+}
 
 /**
  * Class member node for a getter declaration.
@@ -958,9 +1036,8 @@ export interface MacroContext {
   /**
    * Returns the source file containing the current macro invocation.
    *
-   * The result is a compile-time syntax representation, not a filesystem handle
-   * or runtime module object. Source text and node traversal accessors are not
-   * included in the current public interface.
+   * The result provides the invocation module's source text, top-level
+   * statements, and metadata during macro expansion.
    *
    * @returns The source file that contains the invoking macro use.
    */
@@ -994,7 +1071,7 @@ export interface MacroContext {
  * const name = createIdentifier("User")
  * ```
  */
-export declare function createIdentifier(...args): Identifier
+export declare function createIdentifier(...args: unknown[]): Identifier
 
 /**
  * Creates an annotation node.
@@ -1006,7 +1083,7 @@ export declare function createIdentifier(...args): Identifier
  * @param args Implementation-defined annotation factory arguments.
  * @returns A new `Annotation` node.
  */
-export declare function createAnnotation(...args): Annotation
+export declare function createAnnotation(...args: unknown[]): Annotation
 
 /**
  * Creates a class declaration node.
@@ -1017,7 +1094,7 @@ export declare function createAnnotation(...args): Annotation
  * @param args Implementation-defined class declaration factory arguments.
  * @returns A new `ClassDeclaration` node.
  */
-export declare function createClassDeclaration(...args): ClassDeclaration
+export declare function createClassDeclaration(...args: unknown[]): ClassDeclaration
 
 /**
  * Creates an interface declaration node.
@@ -1028,7 +1105,7 @@ export declare function createClassDeclaration(...args): ClassDeclaration
  * @param args Implementation-defined interface declaration factory arguments.
  * @returns A new `InterfaceDeclaration` node.
  */
-export declare function createInterfaceDeclaration(...args): InterfaceDeclaration
+export declare function createInterfaceDeclaration(...args: unknown[]): InterfaceDeclaration
 
 /**
  * Creates an enum declaration node.
@@ -1039,7 +1116,7 @@ export declare function createInterfaceDeclaration(...args): InterfaceDeclaratio
  * @param args Implementation-defined enum declaration factory arguments.
  * @returns A new `EnumDeclaration` node.
  */
-export declare function createEnumDeclaration(...args): EnumDeclaration
+export declare function createEnumDeclaration(...args: unknown[]): EnumDeclaration
 
 /**
  * Creates a type alias declaration node.
@@ -1050,7 +1127,7 @@ export declare function createEnumDeclaration(...args): EnumDeclaration
  * @param args Implementation-defined type alias factory arguments.
  * @returns A new `TypeAliasDeclaration` node.
  */
-export declare function createTypeAliasDeclaration(...args): TypeAliasDeclaration
+export declare function createTypeAliasDeclaration(...args: unknown[]): TypeAliasDeclaration
 
 /**
  * Creates a namespace declaration node.
@@ -1061,7 +1138,7 @@ export declare function createTypeAliasDeclaration(...args): TypeAliasDeclaratio
  * @param args Implementation-defined namespace factory arguments.
  * @returns A new `NamespaceDeclaration` node.
  */
-export declare function createNamespaceDeclaration(...args): NamespaceDeclaration
+export declare function createNamespaceDeclaration(...args: unknown[]): NamespaceDeclaration
 
 /**
  * Creates a static import declaration node.
@@ -1073,7 +1150,7 @@ export declare function createNamespaceDeclaration(...args): NamespaceDeclaratio
  * @param args Implementation-defined import factory arguments.
  * @returns A new `ImportDeclaration` statement node.
  */
-export declare function createImportDeclaration(...args): ImportDeclaration
+export declare function createImportDeclaration(...args: unknown[]): ImportDeclaration
 
 /**
  * Creates an export declaration node.
@@ -1084,7 +1161,7 @@ export declare function createImportDeclaration(...args): ImportDeclaration
  * @param args Implementation-defined export factory arguments.
  * @returns A new `ExportDeclaration` statement node.
  */
-export declare function createExportDeclaration(...args): ExportDeclaration
+export declare function createExportDeclaration(...args: unknown[]): ExportDeclaration
 
 /**
  * Creates a function declaration node.
@@ -1095,7 +1172,7 @@ export declare function createExportDeclaration(...args): ExportDeclaration
  * @param args Implementation-defined function declaration factory arguments.
  * @returns A new `FunctionDeclaration` node.
  */
-export declare function createFunctionDeclaration(...args): FunctionDeclaration
+export declare function createFunctionDeclaration(...args: unknown[]): FunctionDeclaration
 
 /**
  * Creates a type reference node.
@@ -1106,7 +1183,7 @@ export declare function createFunctionDeclaration(...args): FunctionDeclaration
  * @param args Implementation-defined type reference factory arguments.
  * @returns A new `TypeReference` type node.
  */
-export declare function createTypeReference(...args): TypeReference
+export declare function createTypeReference(...args: unknown[]): TypeReference
 
 /**
  * Creates a call expression node.
@@ -1117,7 +1194,7 @@ export declare function createTypeReference(...args): TypeReference
  * @param args Implementation-defined call expression factory arguments.
  * @returns A new `CallExpression` node.
  */
-export declare function createCallExpression(...args): CallExpression
+export declare function createCallExpression(...args: unknown[]): CallExpression
 
 /**
  * Creates an arrow function expression node.
@@ -1128,7 +1205,7 @@ export declare function createCallExpression(...args): CallExpression
  * @param args Implementation-defined arrow function factory arguments.
  * @returns A new `ArrowFunctionExpression` node.
  */
-export declare function createArrowFunctionExpression(...args): ArrowFunctionExpression
+export declare function createArrowFunctionExpression(...args: unknown[]): ArrowFunctionExpression
 
 /**
  * Creates a return statement node.
@@ -1139,7 +1216,7 @@ export declare function createArrowFunctionExpression(...args): ArrowFunctionExp
  * @param args Implementation-defined return statement factory arguments.
  * @returns A new `ReturnStatement` node.
  */
-export declare function createReturnStatement(...args): ReturnStatement
+export declare function createReturnStatement(...args: unknown[]): ReturnStatement
 
 /**
  * Creates a block statement node.
@@ -1151,7 +1228,7 @@ export declare function createReturnStatement(...args): ReturnStatement
  * @param args Implementation-defined block statement factory arguments.
  * @returns A new `BlockStatement` node.
  */
-export declare function createBlockStatement(...args): BlockStatement
+export declare function createBlockStatement(...args: unknown[]): BlockStatement
 
 /**
  * Parses source text into an AST node during macro execution.
@@ -1168,7 +1245,7 @@ export declare function createBlockStatement(...args): BlockStatement
  * @param args Implementation-defined source text, category, and parser options.
  * @returns A parsed AST node in the category selected by the call.
  */
-export declare function parseAst(...args): Node
+export declare function parseAst(...args: unknown[]): Node
 
 /**
  * Returns the context for the macro expansion currently being executed.

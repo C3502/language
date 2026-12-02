@@ -7,6 +7,7 @@ const { version: VERSION } = require('./package.json')
 const STDLIB_DIR = __dirname
 const STDLIB_FILES = Object.freeze([
   Object.freeze({ specifier: 'std', file: 'std/index.d.tsp' }),
+  Object.freeze({ specifier: 'std/operator', file: 'std/operator.d.tsp' }),
   Object.freeze({ specifier: 'std/collections', file: 'std/collections.d.tsp' }),
   Object.freeze({ specifier: 'std/async', file: 'std/async.d.tsp' }),
   Object.freeze({ specifier: 'std/binary', file: 'std/binary.d.tsp' }),

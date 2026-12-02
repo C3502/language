@@ -106,7 +106,17 @@ describe('std definitions over LSP', () => {
       'const qualified: Std.Number = number;',
       'function useLocal(): void {',
       '  class String {}',
-      '  const local: String = new String();',
+      '  class Number {}',
+      '  class Boolean {}',
+      '  class BigInt {}',
+      '  class Symbol {}',
+      '  class Object {}',
+      '  const localString: String = new String();',
+      '  const localNumber: Number = new Number();',
+      '  const localBoolean: Boolean = new Boolean();',
+      '  const localBigInt: BigInt = new BigInt();',
+      '  const localSymbol: Symbol = new Symbol();',
+      '  const localObject: Object = new Object();',
       '}',
     ].join('\n')
     const names = ['String', 'Number', 'Boolean', 'BigInt', 'Symbol', 'Object']
@@ -116,7 +126,7 @@ describe('std definitions over LSP', () => {
       ['= Numeric(1)', 'Numeric', 'Number'],
       [': Text = text', 'Text', 'String'],
       ['Std.Number = number', 'Number', 'Number'],
-      [': String = new String()', 'String', 'String'],
+      ...names.map(name => [`new ${name}()`, name, name] as const),
     ] as const
     const textDocument = { uri: URI }
     const output = await runSession([
@@ -155,8 +165,8 @@ describe('std definitions over LSP', () => {
     const stdSource = fs.readFileSync(file('index.d.tsp'), 'utf8')
     for (const [index, [context, , className]] of references.entries()) {
       const id = 3 + index * 3
-      const target = context === ': String = new String()'
-        ? { uri: URI, range: rangeWithin(source, 'class String {}', 'String') }
+      const target = context.startsWith('new ')
+        ? { uri: URI, range: rangeWithin(source, `class ${className} {}`, className) }
         : {
             uri: fileUri('index.d.tsp'),
             range: rangeWithin(stdSource, `export declare class ${className}`, className),

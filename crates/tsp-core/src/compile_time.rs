@@ -719,7 +719,7 @@ fn namespace_callee(callee: &Expression) -> Option<(&Identifier, &str)> {
     Some((namespace, name))
 }
 
-fn strip_parenthesized(mut expression: &Expression) -> &Expression {
+pub(crate) fn strip_parenthesized(mut expression: &Expression) -> &Expression {
     while let ExpressionKind::Parenthesized(inner) = &expression.kind {
         expression = inner;
     }
@@ -788,6 +788,7 @@ fn index_function<'a>(function: &'a FunctionDeclaration, state: &mut ModuleState
 pub(crate) struct EvalError {
     span: Span,
     message: String,
+    completion: Option<Box<Completion>>,
 }
 
 impl EvalError {
@@ -795,6 +796,7 @@ impl EvalError {
         Self {
             span,
             message: message.into(),
+            completion: None,
         }
     }
 }
@@ -802,7 +804,7 @@ impl EvalError {
 #[derive(Clone, PartialEq, Eq)]
 enum ScalarKey {
     Number(u64),
-    BigInt(i128),
+    BigInt(crate::bigint::BigInt),
     String(String),
     UnpairedString(Utf16String),
     Boolean(bool),
@@ -1037,17 +1039,38 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn execute_block(&mut self, block: &BlockStatement) -> Result<Completion, EvalError> {
+        self.execute_block_with_tail(block, false)
+    }
+
+    fn execute_block_with_tail(
+        &mut self,
+        block: &BlockStatement,
+        match_tail: bool,
+    ) -> Result<Completion, EvalError> {
         self.frames.push(Frame {
             bindings: declared_value_bindings(&block.statements),
             ..Frame::default()
         });
-        let result = self.execute_statements(&block.statements);
+        let result = self.execute_statements(&block.statements, match_tail);
         self.frames.pop();
         result
     }
 
-    fn execute_statements(&mut self, statements: &[Statement]) -> Result<Completion, EvalError> {
-        for statement in statements {
+    fn execute_statements(
+        &mut self,
+        statements: &[Statement],
+        match_tail: bool,
+    ) -> Result<Completion, EvalError> {
+        for (index, statement) in statements.iter().enumerate() {
+            if match_tail && index + 1 == statements.len() {
+                if let Some(tail) = match_tail_expression(statement) {
+                    self.charge(statement.span, 1)?;
+                    return Ok(Completion::MatchYield {
+                        value: self.evaluate_expression(tail)?,
+                        span: tail.span,
+                    });
+                }
+            }
             match self.execute_statement(statement)? {
                 Completion::Normal => {}
                 completion => return Ok(completion),
@@ -1057,6 +1080,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn execute_statement(&mut self, statement: &Statement) -> Result<Completion, EvalError> {
+        self.execute_statement_inner(statement)
+            .or_else(|mut error| error.completion.take().map(|flow| *flow).ok_or(error))
+    }
+
+    fn execute_statement_inner(&mut self, statement: &Statement) -> Result<Completion, EvalError> {
         self.charge(statement.span, 1)?;
         match &statement.kind {
             StatementKind::Variable(variable) => {
@@ -1072,7 +1100,13 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         span: yield_expression.span,
                     });
                 }
-                self.evaluate_expression(&expression.expression)?;
+                if let ExpressionKind::Match(arm) =
+                    &strip_parenthesized(&expression.expression).kind
+                {
+                    self.evaluate_match(arm)?;
+                } else {
+                    self.evaluate_expression(&expression.expression)?;
+                }
                 Ok(Completion::Normal)
             }
             StatementKind::Return(return_statement) => {
@@ -1131,6 +1165,21 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 self.frames.pop();
                 result
             }
+            StatementKind::ForIn(for_in) => {
+                let source = self.evaluate_expression(&for_in.expression)?;
+                let keys =
+                    iteration_keys(source.as_array(), source.string_units()).ok_or_else(|| {
+                        EvalError::new(
+                            for_in.expression.span,
+                            "compile-time for-in requires an array or String",
+                        )
+                    })?;
+                self.execute_for_each(
+                    &for_in.binding,
+                    &for_in.body,
+                    keys.map(ConstantValue::String),
+                )
+            }
             StatementKind::ForOf(for_of) => {
                 if for_of.is_await {
                     return Err(EvalError::new(
@@ -1150,20 +1199,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         "compile-time for-of requires an array or String",
                     )
                 })?;
-                self.frames.push(Frame::default());
-                let result = (|| {
-                    for element in elements {
-                        self.bind_for_each_binding(&for_of.binding, element)?;
-                        match self.execute_statement(&for_of.body)? {
-                            Completion::Normal | Completion::Continue => {}
-                            Completion::Break => break,
-                            completion => return Ok(completion),
-                        }
-                    }
-                    Ok(Completion::Normal)
-                })();
-                self.frames.pop();
-                result
+                self.execute_for_each(&for_of.binding, &for_of.body, elements)
             }
             StatementKind::Break(_) => Ok(Completion::Break),
             StatementKind::Continue(_) => Ok(Completion::Continue),
@@ -1180,12 +1216,32 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             | StatementKind::Annotation(_)
             | StatementKind::Macro(_)
             | StatementKind::DeclareGlobal(_)
-            | StatementKind::Import(_)
-            | StatementKind::ForIn(_) => Err(EvalError::new(
+            | StatementKind::Import(_) => Err(EvalError::new(
                 statement.span,
                 "compile-time functions cannot execute this statement",
             )),
         }
+    }
+
+    fn execute_for_each(
+        &mut self,
+        binding: &ForEachBinding,
+        body: &Statement,
+        elements: impl Iterator<Item = ConstantValue>,
+    ) -> Result<Completion, EvalError> {
+        for element in elements {
+            self.frames.push(Frame::default());
+            let result = self
+                .bind_for_each_binding(binding, element)
+                .and_then(|()| self.execute_statement(body));
+            self.frames.pop();
+            match result? {
+                Completion::Normal | Completion::Continue => {}
+                Completion::Break => break,
+                completion => return Ok(completion),
+            }
+        }
+        Ok(Completion::Normal)
     }
 
     fn execute_for(&mut self, for_statement: &ForStatement) -> Result<Completion, EvalError> {
@@ -1298,9 +1354,13 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn evaluate_expression(&mut self, expression: &Expression) -> Result<ConstantValue, EvalError> {
-        Ok(self
+        let value = self
             .evaluate_chain(expression)?
-            .unwrap_or(ConstantValue::Undefined))
+            .unwrap_or(ConstantValue::Undefined);
+        if matches!(value, ConstantValue::BigInt(_)) {
+            self.charge_value(&value, expression.span)?;
+        }
+        Ok(value)
     }
 
     fn evaluate_chain(&mut self, expression: &Expression) -> Result<ChainValue, EvalError> {
@@ -1436,12 +1496,15 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 let place = self.resolve_place(operand)?;
                 let current = self.read_place(&place, operand.span)?;
                 let delta = match operator {
-                    UpdateOperator::Increment => 1.0,
-                    UpdateOperator::Decrement => -1.0,
+                    UpdateOperator::Increment => 1,
+                    UpdateOperator::Decrement => -1,
                 };
                 let value = match current {
-                    ConstantValue::Number(value) => ConstantValue::Number(value + delta),
-                    ConstantValue::BigInt(value) => ConstantValue::BigInt(value + delta as i128),
+                    ConstantValue::Number(value) => ConstantValue::Number(value + f64::from(delta)),
+                    ConstantValue::BigInt(ref value) => ConstantValue::BigInt(
+                        crate::bigint::bounded(value + delta)
+                            .map_err(|message| EvalError::new(expression.span, message))?,
+                    ),
                     _ => {
                         return Err(EvalError::new(
                             expression.span,
@@ -1480,7 +1543,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     .map_err(annotated_eval_error)
             }
             ExpressionKind::Template(template) => self.evaluate_template(template),
-            ExpressionKind::Match(match_expression) => self.evaluate_match(match_expression),
+            ExpressionKind::Match(match_expression) => {
+                self.evaluate_match(match_expression)?.ok_or_else(|| {
+                    EvalError::new(
+                        expression.span,
+                        "compile-time match arm must produce a value",
+                    )
+                })
+            }
             ExpressionKind::Member {
                 object,
                 property,
@@ -1886,7 +1956,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         Ok(value)
     }
 
-    fn evaluate_match(&mut self, expression: &MatchExpression) -> Result<ConstantValue, EvalError> {
+    fn evaluate_match(
+        &mut self,
+        expression: &MatchExpression,
+    ) -> Result<Option<ConstantValue>, EvalError> {
         let subject = self.evaluate_expression(&expression.subject)?;
         for arm in &expression.arms {
             let mut bindings = HashMap::new();
@@ -1918,15 +1991,19 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         self.evaluate_expression(expression)
                     }
                 }
-                MatchArmBody::Block(block) => match self.execute_block(block)? {
-                    Completion::Return(value) => Ok(value),
-                    Completion::MatchYield { value, .. } => Ok(value),
-                    Completion::Normal => Ok(ConstantValue::Undefined),
-                    Completion::Break | Completion::Continue => Err(EvalError::new(
-                        arm.span,
-                        "unsupported compile-time match control flow",
-                    )),
-                },
+                .map(Some),
+                MatchArmBody::Block(block) => {
+                    self.execute_block_with_tail(block, true)
+                        .and_then(|flow| match flow {
+                            Completion::MatchYield { value, .. } => Ok(Some(value)),
+                            Completion::Normal => Ok(None),
+                            completion => Err(EvalError {
+                                span: arm.span,
+                                message: "match control flow escaped its statement".to_owned(),
+                                completion: Some(Box::new(completion)),
+                            }),
+                        })
+                }
             };
             self.frames.pop();
             return result;
@@ -2193,10 +2270,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     ),
                 )
             })?;
-        if member.fields.is_some() {
+        if member.fields.is_some() || member.member_type.is_some() {
             return Err(EvalError::new(
                 span,
-                "compile-time evaluation cannot construct data-carrying enum variants",
+                "compile-time evaluation cannot construct data-carrying or transparent enum members",
             ));
         }
         Ok(Some(ConstantValue::Enum {
@@ -2208,10 +2285,27 @@ impl<'a, 'b> Evaluator<'a, 'b> {
 
 fn annotated_eval_error(error: crate::annotations::ConstantEvaluationError) -> EvalError {
     let message = error.message;
-    EvalError {
-        span: error.span,
-        message,
-    }
+    EvalError::new(error.span, message)
+}
+
+pub(crate) fn match_tail_expression(statement: &Statement) -> Option<&Expression> {
+    let StatementKind::Expression(expression) = &statement.kind else {
+        return None;
+    };
+    (!expression.has_semicolon
+        && !matches!(
+            strip_parenthesized(&expression.expression).kind,
+            ExpressionKind::Yield(_)
+        ))
+    .then_some(&expression.expression)
+}
+
+pub(crate) fn iteration_keys<T>(
+    array: Option<&EvalArray<T>>,
+    units: Option<impl Iterator<Item = u16>>,
+) -> Option<impl Iterator<Item = String>> {
+    let length = array.map(EvalArray::len).or_else(|| Some(units?.count()))?;
+    Some((0..length).map(|index| index.to_string()))
 }
 
 fn assignment_binary_operator(operator: AssignmentOperator) -> BinaryOperator {
@@ -2313,9 +2407,9 @@ fn parse_number(text: &str, span: Span) -> Result<ConstantValue, EvalError> {
 }
 
 fn parse_bigint(text: &str, span: Span) -> Result<ConstantValue, EvalError> {
-    crate::annotations::parse_bigint_literal(text)
+    crate::bigint::literal(text)
         .map(ConstantValue::BigInt)
-        .ok_or_else(|| EvalError::new(span, "compile-time BigInt literal is out of range"))
+        .map_err(|message| EvalError::new(span, message))
 }
 
 fn type_node_name(node: &TypeNode) -> String {
@@ -2336,6 +2430,7 @@ fn value_size(value: &ConstantValue) -> usize {
         match value {
             ConstantValue::String(text) => 1 + text.len(),
             ConstantValue::UnpairedString(text) => 1 + std::mem::size_of_val(text.units()),
+            ConstantValue::BigInt(integer) => 1 + integer.bits().div_ceil(8) as usize,
             _ => 1,
         }
     }
@@ -2382,7 +2477,7 @@ fn scalar_key(value: &ConstantValue) -> Option<ScalarKey> {
         ConstantValue::Number(n) => ScalarKey::Number(n.to_bits()),
         ConstantValue::String(s) => ScalarKey::String(s.clone()),
         ConstantValue::UnpairedString(s) => ScalarKey::UnpairedString(s.clone()),
-        ConstantValue::BigInt(n) => ScalarKey::BigInt(*n),
+        ConstantValue::BigInt(n) => ScalarKey::BigInt(n.clone()),
         ConstantValue::Boolean(b) => ScalarKey::Boolean(*b),
         ConstantValue::Null => ScalarKey::Null,
         ConstantValue::Undefined => ScalarKey::Undefined,

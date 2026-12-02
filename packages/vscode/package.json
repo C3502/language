@@ -2,7 +2,7 @@
   "publisher": "naily",
   "name": "tsp-vscode",
   "displayName": "TSP Language Support",
-  "version": "0.1.59",
+  "version": "0.1.60",
   "private": true,
   "description": "TSP language support powered by the TypeScript language server and Rust parser.",
   "keywords": [
@@ -19,7 +19,11 @@
     "vscode": "^1.101.0",
     "node": ">=22.13.0"
   },
-  "activationEvents": [],
+  "activationEvents": [
+    "onLanguage:tsp",
+    "onCommand:tsp.restartServer",
+    "onCommand:tsp.showServerOutput"
+  ],
   "extensionKind": [
     "workspace"
   ],

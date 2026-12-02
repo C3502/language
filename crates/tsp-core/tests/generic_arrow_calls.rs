@@ -45,7 +45,6 @@ const c: Number = create()
             "initializer-type-mismatch",
             "type-argument-constraint",
             "type-argument-constraint",
-            "initializer-type-mismatch",
         ],
     );
 }
@@ -199,8 +198,19 @@ outer('s')<Number>(1)
 "#,
         &[
             "initializer-type-mismatch",
-            "initializer-type-mismatch",
+            "type-argument-constraint",
+            "type-argument-constraint",
             "type-argument-constraint",
         ],
     );
+}
+#[test]
+fn comparisons_and_shifts_do_not_consume_a_later_generic_call_suffix() {
+    let source = r#"
+function id<T>(value: T): T { return value }
+const condition = 1 < 2 && 3 > (1)
+const mixed = (2 << 3) < id<Number>(4) || 16 >> (2) > 1
+"#;
+    let diagnostics = tsp::check(source).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
 }

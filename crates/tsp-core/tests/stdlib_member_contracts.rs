@@ -1,6 +1,6 @@
 use tsp::stdlib::{
-    contract_member, enum_member, export, type_contract, StdMember, StdMemberKind,
-    StdMemberVisibility, StdTypeContract,
+    contract_member, enum_member, export, type_contract, type_contract_for_export, StdMember,
+    StdMemberKind, StdMemberVisibility, StdTypeContract,
 };
 
 fn contract(name: &str) -> StdTypeContract {
@@ -31,7 +31,7 @@ fn exposes_required_collection_and_string_members() {
     assert_eq!(array.bases, &["IndexReadable", "IndexWritable"]);
     assert_eq!(
         member_names("Array", false),
-        vec!["at", "length", "iterator"]
+        vec!["at", "length", "iterator", "pop", "push"]
     );
     assert!(member_names("Array", true).is_empty());
     assert_eq!(
@@ -57,6 +57,18 @@ fn exposes_required_collection_and_string_members() {
     assert_eq!(
         member("Array", "iterator", false).return_type,
         Some("Iterator<T>")
+    );
+    assert_eq!(
+        member("Array", "pop", false).signature,
+        "pop(): Optional<T>"
+    );
+    assert_eq!(
+        member("Array", "push", false).signature,
+        "push(...items: T[]): Number"
+    );
+    assert_eq!(
+        member("Array", "push", false).parameters,
+        &["...items: T[]"]
     );
 
     let string = contract("String");
@@ -84,6 +96,77 @@ fn exposes_required_collection_and_string_members() {
         member("String", "graphemes", false).return_type,
         Some("Iterable<String>")
     );
+}
+
+#[test]
+fn exposes_map_and_set_collection_members() {
+    let map = contract("Map");
+    assert_eq!(map.specifier, "std/collections");
+    assert_eq!(map.type_parameters, &["K", "V"]);
+    assert_eq!(map.index_read, Some("Optional<V>"));
+    assert_eq!(
+        member_names("Map", false),
+        vec![
+            "constructor",
+            "size",
+            "clear",
+            "delete",
+            "get",
+            "has",
+            "set"
+        ]
+    );
+    assert!(member_names("Map", true).is_empty());
+    assert_eq!(
+        member("Map", "constructor", false).signature,
+        "constructor<R = void>(iterable?: Nullable<Iterable<readonly [K, V], R>>)"
+    );
+    assert_eq!(
+        member("Map", "get", false).signature,
+        "get(key: K): Optional<V>"
+    );
+    assert_eq!(
+        member("Map", "set", false).signature,
+        "set(key: K, value: V): Map<K, V>"
+    );
+    assert_eq!(
+        member("Map", "size", false).signature,
+        "readonly size: Number"
+    );
+    assert!(member("Map", "size", false).readonly);
+    assert_eq!(member("Map", "clear", false).return_type, Some("void"));
+    assert_eq!(member("Map", "delete", false).return_type, Some("Boolean"));
+    assert_eq!(member("Map", "has", false).return_type, Some("Boolean"));
+
+    let set = contract("Set");
+    assert_eq!(set.specifier, "std/collections");
+    assert_eq!(set.type_parameters, &["T"]);
+    assert_eq!(
+        member_names("Set", false),
+        vec!["constructor", "size", "add", "clear", "delete", "has"]
+    );
+    assert!(member_names("Set", true).is_empty());
+    assert_eq!(
+        member("Set", "constructor", false).signature,
+        "constructor<R = void>(iterable?: Nullable<Iterable<T, R>>)"
+    );
+    assert_eq!(
+        member("Set", "add", false).signature,
+        "add(value: T): Set<T>"
+    );
+    assert_eq!(
+        member("Set", "delete", false).signature,
+        "delete(value: T): Boolean"
+    );
+    assert_eq!(
+        member("Set", "has", false).signature,
+        "has(value: T): Boolean"
+    );
+    assert_eq!(
+        member("Set", "size", false).signature,
+        "readonly size: Number"
+    );
+    assert!(member("Set", "size", false).readonly);
 }
 
 #[test]
@@ -279,6 +362,7 @@ fn exposes_iterator_resource_and_copy_protocols() {
     let (owner, equals) = contract_member(contract("Hashable"), "equals", false)
         .expect("Hashable inherits Equatable.equals");
     assert_eq!(owner.name, "Equatable");
+    assert_eq!(owner.specifier, "std/operator");
     assert_eq!(equals.signature, "equals(operand: Operand): Boolean");
     assert_eq!(
         member("Cloneable", "clone", false).signature,
@@ -306,7 +390,11 @@ fn exposes_abort_controller_as_a_disposable_contract() {
     assert!(member("AbortController", "signal", false).readonly);
     assert_eq!(
         member("AbortController", "abort", false).signature,
-        "abort(): void"
+        "abort(reason?: Error): void"
+    );
+    assert_eq!(
+        member("AbortController", "abort", false).parameters,
+        &["reason?: Error"]
     );
     assert_eq!(
         member("AbortController", "dispose", false).signature,
@@ -325,6 +413,8 @@ fn exposes_abort_controller_as_a_disposable_contract() {
 fn assigns_required_contracts_to_their_standard_modules() {
     for (name, specifier) in [
         ("Array", "std/collections"),
+        ("Map", "std/collections"),
+        ("Set", "std/collections"),
         ("String", "std"),
         ("Object", "std"),
         ("WeakRef", "std"),
@@ -429,8 +519,10 @@ fn keeps_member_contracts_public_and_spec_syntax_clean() {
         ("IndexWritable", "set"),
     ];
     for (owner, method) in operator_methods {
+        let contract = type_contract_for_export("std/operator", owner)
+            .unwrap_or_else(|| panic!("missing std/operator contract for {owner}"));
         assert!(
-            contract_member(contract(owner), method, false).is_some(),
+            contract_member(contract, method, false).is_some(),
             "missing operator member {owner}.{method}"
         );
     }

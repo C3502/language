@@ -3,6 +3,7 @@
 mod annotations;
 pub mod ast;
 mod ast_parse_api;
+mod bigint;
 pub mod check;
 mod compile_time;
 mod control_flow;

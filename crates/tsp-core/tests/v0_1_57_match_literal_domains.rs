@@ -76,7 +76,7 @@ fn rejects_literal_patterns_outside_constant_enum_domains() {
     assert_domain_mismatch(
         r#"
 enum Direction {
-  Up,
+  Up = 0,
   Down,
 }
 
@@ -168,7 +168,7 @@ fn accepts_overlapping_literals_and_nested_enum_payload_literals() {
     assert_no_domain_mismatch(
         r#"
 enum Direction {
-  Up,
+  Up = 0,
   Down,
 }
 

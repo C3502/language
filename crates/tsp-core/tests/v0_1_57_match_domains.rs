@@ -190,7 +190,7 @@ fn checks_nested_tagged_enum_payload_domains() {
     resolve_ok(
         r#"
 enum Inner {
-  A,
+  A = 0,
   B,
 }
 
@@ -212,7 +212,7 @@ function choose(value: Outer): Number {
     assert_non_exhaustive_containing(
         r#"
 enum Inner {
-  A,
+  A = 0,
   B,
 }
 

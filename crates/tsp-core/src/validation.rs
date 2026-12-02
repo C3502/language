@@ -61,6 +61,10 @@ fn validate_with_annotation_validation(
     let semantics = &annotation_validation.semantics;
     let mut match_enums = HashMap::new();
     collect_match_enums(&source_file.statements, "", &mut match_enums);
+    let mut project_type_alias_diagnostics = Vec::new();
+    if let Some(compile_time) = compile_time.as_ref() {
+        validate_project_type_alias_cycles(compile_time, &mut project_type_alias_diagnostics);
+    }
     let mut validator = Validator {
         static_paths: ConstantStrings::new(&source_file.statements, semantics, compile_time),
         semantics: semantics.clone(),
@@ -81,6 +85,9 @@ fn validate_with_annotation_validation(
         semantics,
         &mut declare_global_diagnostics,
     );
+    validate_type_alias_cycles(&source_file.statements, &mut declare_global_diagnostics);
+    declare_global_diagnostics.extend(project_type_alias_diagnostics);
+    deduplicate_cyclic_alias_diagnostics(&mut declare_global_diagnostics);
     validate_member_conflicts(
         &source_file.statements,
         semantics,
@@ -110,6 +117,7 @@ pub(crate) fn validate_statement_fragment(statement: &Statement) -> Vec<Diagnost
         &AnnotationSemantics::default(),
         &mut diagnostics,
     );
+    validate_type_alias_cycles(statements, &mut diagnostics);
     validate_member_conflicts(
         statements,
         &AnnotationSemantics::default(),
@@ -288,7 +296,7 @@ fn validate_member_conflicts(
             }
             StatementKind::Enum(enum_declaration) => {
                 let mut member_names = HashSet::new();
-                for member in &enum_declaration.members {
+                for member in enum_declaration.value_members() {
                     if !member_names.insert(member.name.name.clone()) {
                         diagnostics.push(Diagnostic::error_with_code(
                             member.span,
@@ -1734,7 +1742,7 @@ fn match_enum_domain(name: String, declaration: &EnumDeclaration) -> MatchEnumDo
     if declaration
         .members
         .iter()
-        .any(|member| !member.type_arguments.is_empty())
+        .any(|member| member.member_type.is_some())
     {
         return MatchEnumDomain {
             name,
@@ -1813,6 +1821,332 @@ struct HeritageDeclaration {
 enum HeritageDeclarationKind {
     Class,
     Interface,
+}
+
+fn validate_type_alias_cycles(statements: &[Statement], diagnostics: &mut Vec<Diagnostic>) {
+    fn direct_alias_target(type_node: &TypeNode) -> Option<&str> {
+        match &type_node.kind {
+            TypeNodeKind::Named { name, .. } => Some(name.name.as_str()),
+            TypeNodeKind::Parenthesized(inner) => direct_alias_target(inner),
+            _ => None,
+        }
+    }
+
+    fn unwrapped_statement(statement: &Statement) -> &Statement {
+        match &statement.kind {
+            StatementKind::Export(ExportDeclaration {
+                kind: ExportKind::Declaration(child) | ExportKind::DefaultDeclaration(child),
+                ..
+            }) => unwrapped_statement(child),
+            _ => statement,
+        }
+    }
+
+    fn visit_scope(statements: &[Statement], diagnostics: &mut Vec<Diagnostic>) {
+        let mut aliases = HashMap::new();
+        for statement in statements {
+            let statement = unwrapped_statement(statement);
+            if let StatementKind::TypeAlias(alias) = &statement.kind {
+                aliases.entry(alias.name.name.as_str()).or_insert(alias);
+            }
+        }
+        let edges = aliases
+            .iter()
+            .map(|(name, alias)| {
+                let target = direct_alias_target(&alias.type_node).filter(|target| {
+                    aliases.contains_key(target)
+                        && !alias
+                            .type_parameters
+                            .iter()
+                            .any(|parameter| parameter.name.name == *target)
+                });
+                (*name, target)
+            })
+            .collect::<HashMap<_, _>>();
+        let mut states = HashMap::<&str, u8>::new();
+        let mut stack = Vec::new();
+        let mut reported = HashSet::new();
+
+        fn visit<'a>(
+            name: &'a str,
+            aliases: &HashMap<&'a str, &'a TypeAliasDeclaration>,
+            edges: &HashMap<&'a str, Option<&'a str>>,
+            states: &mut HashMap<&'a str, u8>,
+            stack: &mut Vec<&'a str>,
+            reported: &mut HashSet<String>,
+            diagnostics: &mut Vec<Diagnostic>,
+        ) {
+            states.insert(name, 1);
+            stack.push(name);
+            if let Some(Some(target)) = edges.get(name) {
+                match states.get(target).copied().unwrap_or(0) {
+                    0 => visit(target, aliases, edges, states, stack, reported, diagnostics),
+                    1 => {
+                        let cycle_start = stack
+                            .iter()
+                            .position(|candidate| *candidate == *target)
+                            .unwrap_or(0);
+                        let cycle = stack[cycle_start..]
+                            .iter()
+                            .copied()
+                            .chain(std::iter::once(*target))
+                            .collect::<Vec<_>>();
+                        for name in &cycle[..cycle.len() - 1] {
+                            if !reported.insert((*name).to_owned()) {
+                                continue;
+                            }
+                            let Some(alias) = aliases.get(name) else {
+                                continue;
+                            };
+                            diagnostics.push(Diagnostic::error_with_code(
+                                alias.name.span,
+                                "cyclic-type-alias",
+                                format!("type alias cycle: {}", cycle.join(" -> ")),
+                            ));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            stack.pop();
+            states.insert(name, 2);
+        }
+
+        for name in aliases.keys() {
+            if states.get(name).copied().unwrap_or(0) == 0 {
+                visit(
+                    name,
+                    &aliases,
+                    &edges,
+                    &mut states,
+                    &mut stack,
+                    &mut reported,
+                    diagnostics,
+                );
+            }
+        }
+
+        for statement in statements {
+            match &unwrapped_statement(statement).kind {
+                StatementKind::Namespace(namespace) => visit_scope(&namespace.body, diagnostics),
+                StatementKind::DeclareGlobal(declare_global) => {
+                    visit_scope(&declare_global.body, diagnostics);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    visit_scope(statements, diagnostics);
+}
+
+fn deduplicate_cyclic_alias_diagnostics(diagnostics: &mut Vec<Diagnostic>) {
+    let mut seen = HashSet::new();
+    diagnostics.retain(|diagnostic| {
+        diagnostic.code.as_deref() != Some("cyclic-type-alias")
+            || seen.insert((diagnostic.span.start, diagnostic.span.end))
+    });
+}
+
+#[derive(Debug, Clone)]
+struct ProjectTypeAlias {
+    module: std::path::PathBuf,
+    namespace: Vec<String>,
+    declaration: TypeAliasDeclaration,
+}
+
+fn validate_project_type_alias_cycles(
+    compile_time: &crate::compile_time::Context<'_>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    use crate::project::{LinkedExport, LinkedProject, LinkedQuoteBinding, LinkedType};
+    use std::collections::BTreeMap;
+
+    fn collect_aliases(
+        module: &std::path::Path,
+        namespace: &[String],
+        locals: &BTreeMap<String, LinkedExport>,
+        aliases: &mut BTreeMap<String, ProjectTypeAlias>,
+    ) {
+        let prefix = format!("{}::", module.display());
+        for (name, export) in locals {
+            if let Some(LinkedType::TypeAlias {
+                declaration,
+                canonical,
+            }) = &export.ty
+            {
+                if canonical.starts_with(&prefix) {
+                    aliases
+                        .entry(canonical.clone())
+                        .or_insert_with(|| ProjectTypeAlias {
+                            module: module.to_path_buf(),
+                            namespace: namespace.to_vec(),
+                            declaration: declaration.clone(),
+                        });
+                }
+            }
+            if let Some(namespace_export) = &export.namespace {
+                let mut nested = namespace.to_vec();
+                nested.push(name.clone());
+                collect_aliases(module, &nested, &namespace_export.members, aliases);
+            }
+        }
+    }
+
+    fn alias_target(export: &LinkedExport, rest: &[Identifier]) -> Option<String> {
+        let mut export = export;
+        for segment in rest {
+            export = export.namespace.as_ref()?.members.get(&segment.name)?;
+        }
+        match export.ty.as_ref()? {
+            LinkedType::TypeAlias { canonical, .. } => Some(canonical.clone()),
+            _ => None,
+        }
+    }
+
+    fn local_export<'a>(
+        module: &'a crate::project::LinkedModule,
+        namespace: &[String],
+        name: &str,
+    ) -> Option<&'a LinkedExport> {
+        let mut locals = &module.locals;
+        for segment in namespace {
+            locals = &locals.get(segment)?.namespace.as_ref()?.members;
+        }
+        locals.get(name)
+    }
+
+    fn binding_target(binding: LinkedQuoteBinding, rest: &[Identifier]) -> Option<String> {
+        match binding {
+            LinkedQuoteBinding::Named { import, .. } => alias_target(&import.export, rest),
+            LinkedQuoteBinding::Namespace(import) => {
+                let (first, rest) = rest.split_first()?;
+                let export = import.module.exports.get(&first.name)?;
+                alias_target(export, rest)
+            }
+            LinkedQuoteBinding::Standard { .. } => None,
+        }
+    }
+
+    fn resolve_alias_reference(
+        project: &LinkedProject,
+        aliases: &BTreeMap<String, ProjectTypeAlias>,
+        alias: &ProjectTypeAlias,
+        path: &[Identifier],
+    ) -> Option<String> {
+        let first = path.first()?;
+        if alias
+            .declaration
+            .type_parameters
+            .iter()
+            .any(|parameter| parameter.name.name == first.name)
+        {
+            return None;
+        }
+        let module = project.module(&alias.module)?;
+        for depth in (1..=alias.namespace.len()).rev() {
+            if let Some(export) = local_export(&module, &alias.namespace[..depth], &first.name) {
+                let target = alias_target(export, &path[1..])?;
+                return aliases.contains_key(&target).then_some(target);
+            }
+        }
+        let target = binding_target(
+            project.quote_scope_binding(&alias.module, &first.name)?,
+            &path[1..],
+        )?;
+        aliases.contains_key(&target).then_some(target)
+    }
+
+    fn direct_alias_reference(type_node: &TypeNode) -> Option<Vec<Identifier>> {
+        match &type_node.kind {
+            TypeNodeKind::Named { name, .. } => Some(vec![name.clone()]),
+            TypeNodeKind::Qualified { name, .. } => Some(name.segments.clone()),
+            TypeNodeKind::Parenthesized(inner) => direct_alias_reference(inner),
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_aliases(
+        name: &str,
+        aliases: &BTreeMap<String, ProjectTypeAlias>,
+        edges: &BTreeMap<String, String>,
+        current_module: &std::path::Path,
+        states: &mut BTreeMap<String, u8>,
+        stack: &mut Vec<String>,
+        reported: &mut std::collections::HashSet<String>,
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        states.insert(name.to_owned(), 1);
+        stack.push(name.to_owned());
+        if let Some(target) = edges.get(name) {
+            match states.get(target).copied().unwrap_or(0) {
+                0 => visit_aliases(
+                    target,
+                    aliases,
+                    edges,
+                    current_module,
+                    states,
+                    stack,
+                    reported,
+                    diagnostics,
+                ),
+                1 => {
+                    let cycle_start = stack
+                        .iter()
+                        .position(|candidate| candidate == target)
+                        .unwrap_or(0);
+                    let mut cycle = stack[cycle_start..].to_vec();
+                    cycle.push(target.clone());
+                    for canonical in &cycle[..cycle.len() - 1] {
+                        let alias = &aliases[canonical];
+                        if alias.module != current_module || !reported.insert(canonical.clone()) {
+                            continue;
+                        }
+                        diagnostics.push(Diagnostic::error_with_code(
+                            alias.declaration.name.span,
+                            "cyclic-type-alias",
+                            format!("type alias cycle: {}", cycle.join(" -> ")),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+        stack.pop();
+        states.insert(name.to_owned(), 2);
+    }
+
+    let scope = compile_time.declaration_scope();
+    let mut aliases = BTreeMap::new();
+    for module in scope.project.modules() {
+        collect_aliases(&module.path, &[], &module.locals, &mut aliases);
+    }
+    let edges = aliases
+        .iter()
+        .filter_map(|(canonical, alias)| {
+            let target = direct_alias_reference(&alias.declaration.type_node)
+                .and_then(|path| resolve_alias_reference(scope.project, &aliases, alias, &path))?;
+            Some((canonical.clone(), target))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let mut states = BTreeMap::new();
+    let mut stack = Vec::new();
+    let mut reported = std::collections::HashSet::new();
+    for canonical in aliases.keys() {
+        if states.get(canonical).copied().unwrap_or(0) == 0 {
+            visit_aliases(
+                canonical,
+                &aliases,
+                &edges,
+                scope.path,
+                &mut states,
+                &mut stack,
+                &mut reported,
+                diagnostics,
+            );
+        }
+    }
 }
 
 fn validate_heritage_declarations(
@@ -2863,16 +3197,6 @@ impl LocalHeritage<'_> {
                     if access_key(actual.modifiers.access) != 0 {
                         return false;
                     }
-                    if !actual.type_parameters.is_empty()
-                        || !required.type_parameters.is_empty()
-                        || actual
-                            .parameters
-                            .iter()
-                            .chain(&required.parameters)
-                            .any(|parameter| parameter.is_rest)
-                    {
-                        return true;
-                    }
                     let minimum = |parameters: &[Parameter]| {
                         parameters
                             .iter()
@@ -3429,11 +3753,21 @@ impl Validator<'_> {
         context: YieldContext,
         in_trailing_closure: bool,
     ) {
-        if !matches!(&statement.kind, StatementKind::Interface(_)) {
+        let declaration = match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => inner,
+                _ => statement,
+            },
+            _ => statement,
+        };
+        if !matches!(
+            declaration.kind,
+            StatementKind::Interface(_) | StatementKind::Enum(_)
+        ) {
             if let Some(span) = self.transparent_annotation_span(statement) {
                 self.error(
                     span,
-                    "`@Transparent` is only allowed on interface declarations",
+                    "`@Transparent` is only allowed on interface declarations or enum declarations",
                 );
             }
         }
@@ -3478,10 +3812,31 @@ impl Validator<'_> {
             }
             StatementKind::Enum(enum_declaration) => {
                 self.type_parameters(&enum_declaration.type_parameters);
-                for member in &enum_declaration.members {
-                    for argument in &member.type_arguments {
-                        self.type_node(argument);
+                let transparent =
+                    self.annotations_contain_transparent(&enum_declaration.annotations);
+                let category = enum_declaration.category(transparent);
+                if let Some(message) = category.diagnostic() {
+                    self.error_with_code(enum_declaration.span, "enum-category", message);
+                    return;
+                }
+                if category == EnumCategory::Transparent {
+                    for (_, member_type) in enum_declaration.type_members() {
+                        self.type_node(member_type);
                     }
+                } else if category == EnumCategory::Constant {
+                    let values = crate::pattern_values::enum_values(enum_declaration);
+                    let mut follows_string = false;
+                    for member in &enum_declaration.members {
+                        if member.initializer.is_some() {
+                            follows_string = values
+                                .get(member.name.name.as_str())
+                                .is_some_and(|value| value.is_string());
+                        } else if follows_string {
+                            self.error_with_code(member.name.span, "enum-initializer", "an enum member after a string-valued member requires an explicit initializer");
+                        }
+                    }
+                }
+                for member in &enum_declaration.members {
                     if let Some(fields) = &member.fields {
                         for field in fields {
                             self.type_node(&field.type_node);
@@ -3914,18 +4269,6 @@ impl Validator<'_> {
                         if field.modifiers.access == Some(AccessModifier::Private) {
                             self.error(member.span, "an abstract class member cannot be private");
                         }
-                    }
-                    if field.definite && field.initializer.is_some() {
-                        self.error(
-                            field.span,
-                            "a definitely assigned field cannot have an initializer",
-                        );
-                    }
-                    if field.definite && field.modifiers.is_abstract {
-                        self.error(
-                            field.span,
-                            "an abstract field cannot use a definite assignment assertion",
-                        );
                     }
                     if let Some(type_node) = &field.type_node {
                         self.type_node(type_node);
@@ -5052,11 +5395,27 @@ impl Validator<'_> {
                     match &arm.body {
                         TypeMatchArmBody::Type(type_node) => self.type_node(type_node),
                         TypeMatchArmBody::Block(block) => {
+                            let mut terminated_with_yield = false;
+                            let mut reported_unreachable = false;
                             for (index, statement) in block.statements.iter().enumerate() {
+                                let statement_span = match statement {
+                                    TypeMatchBlockStatement::Yield { span, .. }
+                                    | TypeMatchBlockStatement::Return { span, .. }
+                                    | TypeMatchBlockStatement::Expression { span, .. } => *span,
+                                };
+                                if terminated_with_yield && !reported_unreachable {
+                                    self.error_with_code(
+                                        statement_span,
+                                        "unreachable-type-computation",
+                                        "unreachable statement after `yield` in a type match block",
+                                    );
+                                    reported_unreachable = true;
+                                }
                                 match statement {
                                     TypeMatchBlockStatement::Yield { type_node, .. }
                                     | TypeMatchBlockStatement::Return { type_node, .. } => {
                                         self.type_node(type_node);
+                                        terminated_with_yield = true;
                                     }
                                     TypeMatchBlockStatement::Expression {
                                         span,
@@ -5084,7 +5443,7 @@ impl Validator<'_> {
         if self.annotations_contain_transparent(annotations) {
             self.error(
                 span,
-                "`@Transparent` is only allowed on interface declarations",
+                "`@Transparent` is only allowed on interface declarations or enum declarations",
             );
         }
     }

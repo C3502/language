@@ -78,19 +78,28 @@ impl Resolver {
                 {
                     return true;
                 }
-                match self.types.get(subject) {
-                    Some(StaticType::TypeParameter { .. }) => self
+                match (self.types.get(subject), self.types.get(target)) {
+                    (Some(StaticType::TypeParameter { .. }), _) => self
                         .type_parameter_constraints
                         .get(&subject)
                         .is_some_and(|constraint| *constraint == target),
-                    _ if matches!(
-                        self.types.get(target),
-                        Some(StaticType::TypeParameter { .. })
-                    ) =>
-                    {
-                        false
+                    (_, Some(StaticType::TypeParameter { .. })) => false,
+                    (
+                        Some(StaticType::GenericClass { name, arguments }),
+                        Some(StaticType::GenericClass {
+                            name: target_name,
+                            arguments: target_arguments,
+                        }),
+                    ) if name == target_name => arguments == target_arguments,
+                    _ => {
+                        self.static_types_compatible(target, subject)
+                            && self.static_types_with_parameter_renaming_compatible(
+                                target,
+                                subject,
+                                &HashMap::new(),
+                                &mut HashSet::new(),
+                            )
                     }
-                    _ => self.static_types_compatible(target, subject),
                 }
             }
             PatternKind::Array(array) => match self.types.get(subject) {

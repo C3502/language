@@ -192,6 +192,38 @@ const wrong: String = mixed(true)
 }
 
 #[test]
+fn class_definition_evaluates_static_initializers_and_computed_names() {
+    assert_codes(
+        r#"
+declare function stop(): never
+function field(): Number { class C { static value: Number = stop() } }
+function block(): Number { const c = class { static { stop() } } }
+function key(): Number { class C { [stop()](): void {} } }
+function instance(): Number { class C { value: Number = stop() } }
+function method(): Number { const c = class { static later(): never { return stop() } } }
+"#,
+        &["missing-return", "missing-return"],
+    );
+}
+
+#[test]
+fn literal_iteration_checks_only_reachable_loop_paths() {
+    assert_codes(
+        r#"
+function first(): Number { for (const value of [1]) { return value } }
+function spread(): Number { for (const value of [...[1]]) { return value } }
+function key(): String { for (const name in [1]) { return name } }
+function empty(): Number { for (const value of []) { return 1 } }
+function maybe(values: Number[]): Number { for (const value of [...values]) { return value } }
+function breaks(): Number { for (const value of [1]) { break } }
+function unreachable() { for (const value of []) { return "dead" } return 1 }
+const correct: Number = unreachable()
+"#,
+        &["missing-return", "missing-return", "missing-return"],
+    );
+}
+
+#[test]
 fn rejection_can_enter_finally_from_an_otherwise_infinite_loop() {
     assert_codes(
         r#"

@@ -330,7 +330,7 @@ fn evaluates_mapped_types_with_enum_keys() {
     resolve_ok(
         r#"
 enum Mode {
-  Fast,
+  Fast = 0,
   Safe,
 }
 
@@ -346,7 +346,7 @@ function read(byMode: ByMode): void {
     assert_code(
         r#"
 enum Mode {
-  Fast,
+  Fast = 0,
   Safe,
 }
 
@@ -364,7 +364,7 @@ function invalidWrite(byMode: ByMode): void {
 import { Union } from "std"
 
 enum Mode {
-  Fast,
+  Fast = 0,
   Safe,
 }
 

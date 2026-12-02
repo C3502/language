@@ -138,7 +138,7 @@ const UnknownClass = class unknown {}
 fn identifier_name_contexts_allow_reserved_words() {
     parse_ok(
         r#"
-enum KeywordMembers { if }
+enum KeywordMembers { if = 0 }
 enum KeywordFields { Some(if: Number) }
 class KeywordClass { if(): void {} }
 interface KeywordInterface { if: Number }

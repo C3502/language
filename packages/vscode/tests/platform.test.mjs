@@ -120,6 +120,17 @@ it('exposes the evaluation target to the language client', () => {
   assert.match(extension, /initializationOptions: readCompilationTarget\(\)/u)
 })
 
+it('activates for TSP documents without package scripts', () => {
+  const vscodePackageJson = readJson(path.join(packageRoot, 'package.json'))
+
+  assert.deepEqual(vscodePackageJson.activationEvents, [
+    'onLanguage:tsp',
+    'onCommand:tsp.restartServer',
+    'onCommand:tsp.showServerOutput',
+  ])
+  assert.equal(Object.hasOwn(vscodePackageJson, 'scripts'), false)
+})
+
 it('CI VSIX matrix matches native packages and target binaries', () => {
   const nativePackageJson = readJson(path.join(nativeRoot, 'package.json'))
   const workflow = fs.readFileSync(

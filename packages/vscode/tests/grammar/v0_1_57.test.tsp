@@ -7,7 +7,7 @@
   macro Build(declaration: ClassDeclaration): ClassDeclaration {
 //^^^^^ storage.type.function.tsp
 //      ^^^^^ entity.name.function.tsp
-//                                            ^^^^^^^^^^^^^^^^ support.type.primitive.tsp
+//                                            ^^^^^^^^^^^^^^^^ entity.name.type.tsp
   namespace Models {
 //^^^^^^^^^ storage.type.tsp
 //          ^^^^^^ entity.name.type.tsp
@@ -50,7 +50,7 @@
 //                                  ^^ keyword.operator.arrow.tsp
   const type: TypeNode = quote {
 //      ^^^^ variable.other.declaration.tsp
-//            ^^^^^^^^ support.type.primitive.tsp
+//            ^^^^^^^^ entity.name.type.tsp
 //                       ^^^^^ keyword.other.tsp
 //                       ^^^^^ meta.quote.tsp
     class ${name} {}
@@ -63,15 +63,15 @@
 //    ^^^ keyword.operator.spread.tsp
 //       ^^^^^^^ variable.other.readwrite.tsp
     Array<Some(value: T)>
-//  ^^^^^ support.type.primitive.tsp
+//  ^^^^^ entity.name.type.tsp
 //        ^^^^ entity.name.type.tsp
 //             ^^^^^ variable.other.readwrite.tsp
 //                    ^ entity.name.type.tsp
   }
 
-  // Removed statement words are reserved identifiers, never highlighted keywords
+  // Removed statement words are identifiers; removed operators are errors
   const checked = value satisfies Type
-//                      ^^^^^^^^^ variable.other.readwrite.tsp -keyword.control.tsp -storage.type.tsp -keyword.other.tsp -keyword.operator.tsp -invalid.deprecated.tsp
+//                      ^^^^^^^^^ invalid.illegal.satisfies.tsp -keyword.control.tsp -storage.type.tsp -keyword.other.tsp -keyword.operator.tsp -invalid.deprecated.tsp
   registry.throw
 //         ^^^^^ variable.other.property.tsp -keyword.control.tsp -storage.type.variable.tsp -invalid.deprecated.tsp
   registry.switch
@@ -111,19 +111,19 @@
 //                                       ^^^^^ support.type.primitive.tsp
 //                                                     ^^^^ support.type.primitive.tsp
   let protocols: [Addition<Number>, Comparable<Number>]
-//                ^^^^^^^^ support.type.primitive.tsp
-//                                  ^^^^^^^^^^ support.type.primitive.tsp
+//                ^^^^^^^^ entity.name.type.tsp
+//                                  ^^^^^^^^^^ entity.name.type.tsp
   let values: ReadonlyArray<Promise<Number>>
-//            ^^^^^^^^^^^^^ support.type.primitive.tsp
-//                          ^^^^^^^ support.type.primitive.tsp
+//            ^^^^^^^^^^^^^ entity.name.type.tsp
+//                          ^^^^^^^ entity.name.type.tsp
   interface Equatable<Operand> { return Operand }
 //                               ^^^^^^ keyword.control.tsp
 //                                      ^^^^^^^ entity.name.type.tsp
   let astIdentity: Identifier = name
-//                 ^^^^^^^^^^ support.type.primitive.tsp
+//                 ^^^^^^^^^^ entity.name.type.tsp
   let astAnnotations: [Annotation, InterfaceDeclaration]
-//                     ^^^^^^^^^^ support.type.primitive.tsp
-//                                 ^^^^^^^^^^^^^^^^^^^^ support.type.primitive.tsp
+//                     ^^^^^^^^^^ entity.name.type.tsp
+//                                 ^^^^^^^^^^^^^^^^^^^^ entity.name.type.tsp
 
   // Annotations, macro invocations, and trailing closures
   @Transparent
@@ -190,7 +190,7 @@
   const instance = input instanceof Entity<Number>
 //                       ^^^^^^^^^^ keyword.operator.expression.tsp
   const nested: TypeNode = quote {
-//              ^^^^^^^^ support.type.primitive.tsp
+//              ^^^^^^^^ entity.name.type.tsp
 //                         ^^^^^ meta.quote.tsp
     class ${name} { ${...members} }
 //  ^^^^^ storage.type.tsp

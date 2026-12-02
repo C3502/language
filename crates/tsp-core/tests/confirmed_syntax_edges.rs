@@ -486,12 +486,14 @@ fn rejects_mixed_enum_forms() {
 
     let source_file = parse_ok(
         r#"
-enum Transparent { A, B }
+import { Transparent } from "std"
+@Transparent
+enum Either<A, B> { A, B }
 enum Tagged { None(), Some(value: Number) }
 enum Constant { A, B = 0, C = "value" }
 "#,
     );
-    let StatementKind::Enum(transparent) = &source_file.statements[0].kind else {
+    let StatementKind::Enum(transparent) = &source_file.statements[1].kind else {
         panic!("expected a transparent enum");
     };
     assert!(transparent
@@ -499,7 +501,7 @@ enum Constant { A, B = 0, C = "value" }
         .iter()
         .all(|member| member.fields.is_none() && member.initializer.is_none()));
 
-    let StatementKind::Enum(tagged) = &source_file.statements[1].kind else {
+    let StatementKind::Enum(tagged) = &source_file.statements[2].kind else {
         panic!("expected a tagged enum");
     };
     assert!(matches!(
@@ -511,7 +513,7 @@ enum Constant { A, B = 0, C = "value" }
         Some(fields) if fields.len() == 1
     ));
 
-    let StatementKind::Enum(constant) = &source_file.statements[2].kind else {
+    let StatementKind::Enum(constant) = &source_file.statements[3].kind else {
         panic!("expected a constant enum");
     };
     assert!(constant.members[0].initializer.is_none());

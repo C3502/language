@@ -501,7 +501,7 @@ fn serves_type_definitions_for_value_declarations_and_annotations() {
     let source = concat!(
         "interface Named { name: String; }\n",
         "class Model { value: Number = 1; }\n",
-        "enum Mode { On, Off }\n",
+        "enum Mode { On = 0, Off }\n",
         "type Alias = Number;\n",
         "class Holder {\n",
         "  field: Model = new Model();\n",
@@ -1344,7 +1344,7 @@ fn serves_semantic_token_types_at_declaration_positions() {
         "    }\n",
         "  }\n",
         "  enum Color {\n",
-        "    Red,\n",
+        "    Red = 0,\n",
         "    Blue,\n",
         "  }\n",
         "  type Pair<T> = { first: T; second: T };\n",
@@ -1435,7 +1435,7 @@ fn serves_semantic_token_types_at_declaration_positions() {
 
 #[test]
 fn colors_imported_declarations_and_their_uses_in_full_and_range_requests() {
-    let models = "export interface Shape {}\nexport class Circle {}\nexport type Label = String\nexport enum Color { Red, Blue }\nexport function paint(): void {}";
+    let models = "export interface Shape {}\nexport class Circle {}\nexport type Label = String\nexport enum Color { Red = 0, Blue }\nexport function paint(): void {}";
     let source = concat!(
         "import { Shape as Form, Circle, Label, Color, paint } from \"./models\"\n",
         "import * as Models from \"./models\"\n",

@@ -33,7 +33,7 @@ import type {
   Equatable,
   IndexReadable,
   IndexWritable,
-} from "std"
+} from "std/operator"
 
 interface Count extends Addition<Number, Number> {}
 interface Key extends Equatable<String> {}
@@ -62,7 +62,7 @@ function write(value: Slot): void {
 fn requires_standard_index_writes_to_return_void() {
     assert_code(
         r#"
-import type { IndexReadable, IndexWritable } from "std"
+import type { IndexReadable, IndexWritable } from "std/operator"
 
 class Box implements IndexReadable<Number, String>, IndexWritable<Number, String> {
   get(index: Number): String {
@@ -82,7 +82,7 @@ class Box implements IndexReadable<Number, String>, IndexWritable<Number, String
 fn requires_standard_equality_to_return_boolean() {
     assert_code(
         r#"
-import type { Equatable } from "std"
+import type { Equatable } from "std/operator"
 
 class Token implements Equatable<Token> {
   equals(other: Token): Number {
@@ -98,8 +98,8 @@ class Token implements Equatable<Token> {
 fn requires_standard_comparison_to_return_ordering() {
     assert_code(
         r#"
-import { Ordering } from "std"
-import type { Comparable } from "std"
+import { Ordering } from "std/operator"
+import type { Comparable } from "std/operator"
 
 class Token implements Comparable<Token> {
   compareTo(other: Token): Boolean {
@@ -115,13 +115,13 @@ class Token implements Comparable<Token> {
 fn accepts_matching_standard_operator_implementations() {
     resolve_ok(
         r#"
-import { Ordering } from "std"
+import { Ordering } from "std/operator"
 import type {
   Equatable,
   IndexReadable,
   IndexWritable,
   Comparable,
-} from "std"
+} from "std/operator"
 
 class Token implements Equatable<Token>, Comparable<Token> {
   equals(other: Token): Boolean {

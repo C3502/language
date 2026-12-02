@@ -3,7 +3,8 @@
 //! This file is an ambient declaration surface. Every exported entity is a
 //! signature only; runtime behavior is supplied by the compiler/runtime.
 
-import type { Disposable, Hashable, IndexReadable, IndexWritable, Optional } from "std"
+import type { Disposable, Optional } from "std"
+import type { IndexReadable, IndexWritable } from "std/operator"
 import type { Error, Intersection, Nullable, RangeError, Union } from "std"
 import type { Awaitable } from "std/async"
 import type { Awaited, AwaitedError, Promise } from "std/async"
@@ -849,12 +850,11 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
 }
 
 /**
- * Mutable, insertion-ordered map. Keys satisfy the `Hashable` constraint.
- * Primitive keys compare with SameValueZero (`NaN` equals itself and signed
- * zeros share an entry with a stored key of positive zero). Reference keys
- * use identity unless they provide value hashing and equality through
- * `Hashable`. Equal keys must have equal hashes, and equality and hash state
- * must stay stable while a key is stored.
+ * Mutable, insertion-ordered map. Primitive keys compare with SameValueZero
+ * (`NaN` equals itself and signed zeros share an entry with a stored key of
+ * positive zero). Reference keys use identity unless they provide value
+ * hashing and equality through `Hashable`. Equal keys must have equal hashes,
+ * and equality and hash state must stay stable while a key is stored.
  *
  * Map aliases share updates. Iteration is live. Updating an existing entry
  * preserves its position, while deleting and reinserting it moves it to the end.
@@ -862,7 +862,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
  * @typeParam K The key type.
  * @typeParam V The stored value type.
  */
-export declare class Map<K extends Hashable, V> implements ReadonlyMap<K, V> {
+export declare class Map<K, V> implements ReadonlyMap<K, V> {
   /**
    * Creates a new map and inserts entries in iteration order. A later entry
    * with an equal key replaces the value at that key's first position.
@@ -883,7 +883,7 @@ export declare class Map<K extends Hashable, V> implements ReadonlyMap<K, V> {
    * @returns A new map with a new array per group, empty when the input is empty.
    * @example `Map.groupBy([1, 2, 3], (value) => value % 2)` puts `[1, 3]` under key `1`.
    */
-  static groupBy<T, Key extends Hashable, R = void>(items: Iterable<T, R>, callback: IndexedCallback<T, Key>): Map<Key, Array<T>>
+  static groupBy<T, Key, R = void>(items: Iterable<T, R>, callback: IndexedCallback<T, Key>): Map<Key, Array<T>>
 
   /**
    * Groups Unicode code point strings by a callback result.
@@ -893,7 +893,7 @@ export declare class Map<K extends Hashable, V> implements ReadonlyMap<K, V> {
    * @returns A new map with one array per group, preserving encounter order
    * for both the keys and the code points in each group.
    */
-  static groupBy<Key extends Hashable>(items: String, callback: IndexedCallback<String, Key>): Map<Key, Array<String>>
+  static groupBy<Key>(items: String, callback: IndexedCallback<String, Key>): Map<Key, Array<String>>
 
   /** The current number of distinct keys, including keys mapped to `undefined`. */
   readonly size: Number
@@ -998,10 +998,10 @@ export declare class Map<K extends Hashable, V> implements ReadonlyMap<K, V> {
 /**
  * Nominal, shallow read-only view of a map. Updates through a mutable alias
  * remain visible, and referenced keys or values retain their identities.
- * @typeParam K The hashable key type.
+ * @typeParam K The key type.
  * @typeParam V The stored value type.
  */
-export interface ReadonlyMap<K extends Hashable, V> extends IndexReadable<K, Optional<V>>, ReadonlySetLike<K>, Iterable<[K, V]> {
+export interface ReadonlyMap<K, V> extends IndexReadable<K, Optional<V>>, ReadonlySetLike<K>, Iterable<[K, V]> {
   /**
    * Creates a live iterator over key-value tuples in insertion order.
    * @returns A fresh cursor yielding `[key, value]` tuples.
@@ -1047,9 +1047,9 @@ export interface ReadonlyMap<K extends Hashable, V> extends IndexReadable<K, Opt
  * Nominal membership and key-iteration protocol for set operations. Maps
  * satisfy it through their keys. Custom implementations should use the same
  * equality for `has` and `keys` and keep `size` consistent with membership.
- * @typeParam T The hashable member or key type.
+ * @typeParam T The member or key type.
  */
-export interface ReadonlySetLike<T extends Hashable> {
+export interface ReadonlySetLike<T> {
   /** The number of distinct members, or positive infinity for an unbounded source. */
   readonly size: Number
 
@@ -1068,7 +1068,7 @@ export interface ReadonlySetLike<T extends Hashable> {
 }
 
 /**
- * Mutable, insertion-ordered set of distinct hashable values. Primitive
+ * Mutable, insertion-ordered set of distinct values. Primitive
  * values compare with SameValueZero (`NaN` matches itself and signed zeros
  * share a positive zero entry). Reference values use identity unless they
  * provide value hashing and equality through `Hashable`. Equal values must
@@ -1079,9 +1079,9 @@ export interface ReadonlySetLike<T extends Hashable> {
  * call methods on its other operand. Use operands whose membership
  * and keys are consistent throughout the operation.
  *
- * @typeParam T The hashable member type.
+ * @typeParam T The member type.
  */
-export declare class Set<T extends Hashable> implements ReadonlySet<T> {
+export declare class Set<T> implements ReadonlySet<T> {
   /**
    * Creates a set in source order. Later duplicate elements are skipped.
    * @typeParam R The iterable's completion type, which is ignored.
@@ -1182,7 +1182,7 @@ export declare class Set<T extends Hashable> implements ReadonlySet<T> {
    * @returns `true` for an empty operand or when every key in `other` is
    * present. A smaller receiver cannot be a superset of a larger operand.
    */
-  isSupersetOf<U extends Hashable>(other: ReadonlySetLike<U>): Boolean
+  isSupersetOf<U>(other: ReadonlySetLike<U>): Boolean
 
   /**
    * Creates a live iterator over the members in insertion order.
@@ -1198,7 +1198,7 @@ export declare class Set<T extends Hashable> implements ReadonlySet<T> {
    * order, followed by the other operand's exclusive members in key order.
    * @example `Set([1, 2]).symmetricDifference(Set([2, 3]))` iterates as `1, 3`.
    */
-  symmetricDifference<U extends Hashable>(other: ReadonlySetLike<U>): Set<Union<T, U>>
+  symmetricDifference<U>(other: ReadonlySetLike<U>): Set<Union<T, U>>
 
   /**
    * Combines both operands, keeping the first representative of each member.
@@ -1208,7 +1208,7 @@ export declare class Set<T extends Hashable> implements ReadonlySet<T> {
    * followed by previously absent keys from the other operand in key order.
    * @example `Set([1, 2]).union(Set([2, 3]))` iterates as `1, 2, 3`.
    */
-  union<U extends Hashable>(other: ReadonlySetLike<U>): Set<Union<T, U>>
+  union<U>(other: ReadonlySetLike<U>): Set<Union<T, U>>
 
   /**
    * Creates a live iterator over the members in insertion order.
@@ -1227,9 +1227,9 @@ export declare class Set<T extends Hashable> implements ReadonlySet<T> {
 /**
  * Nominal, shallow read-only view of a set. Mutations through another alias
  * remain visible. Set algebra returns new mutable sets.
- * @typeParam T The hashable member type.
+ * @typeParam T The member type.
  */
-export interface ReadonlySet<T extends Hashable> extends ReadonlySetLike<T>, Iterable<T> {
+export interface ReadonlySet<T> extends ReadonlySetLike<T>, Iterable<T> {
   /**
    * Copies members absent from another operand.
    * @param other The set-like operand to subtract.
@@ -1279,7 +1279,7 @@ export interface ReadonlySet<T extends Hashable> extends ReadonlySetLike<T>, Ite
    * @param other The set-like operand whose keys are checked.
    * @returns `true` when all keys are present, including for an empty operand.
    */
-  isSupersetOf<U extends Hashable>(other: ReadonlySetLike<U>): Boolean
+  isSupersetOf<U>(other: ReadonlySetLike<U>): Boolean
 
   /**
    * Creates a live iterator over members in insertion order.
@@ -1294,7 +1294,7 @@ export interface ReadonlySet<T extends Hashable> extends ReadonlySetLike<T>, Ite
    * @returns A new set with exclusive members of this set first, followed by
    * exclusive members from `other` in its key order.
    */
-  symmetricDifference<U extends Hashable>(other: ReadonlySetLike<U>): Set<Union<T, U>>
+  symmetricDifference<U>(other: ReadonlySetLike<U>): Set<Union<T, U>>
 
   /**
    * Combines this set with another operand.
@@ -1303,7 +1303,7 @@ export interface ReadonlySet<T extends Hashable> extends ReadonlySetLike<T>, Ite
    * @returns A new set in receiver insertion order followed by newly added
    * keys in the other operand's order.
    */
-  union<U extends Hashable>(other: ReadonlySetLike<U>): Set<Union<T, U>>
+  union<U>(other: ReadonlySetLike<U>): Set<Union<T, U>>
 
   /**
    * Creates a live iterator over members in insertion order.
@@ -1676,11 +1676,11 @@ interface IteratorReducer<T, A> {
 
 /**
  * Callback for synchronous map traversal.
- * @typeParam K The hashable key type.
+ * @typeParam K The key type.
  * @typeParam V The stored value type.
  * @typeParam Source The map receiver type visible to the callback.
  */
-interface MapCallback<K extends Hashable, V, Source> {
+interface MapCallback<K, V, Source> {
   /**
    * Visits one entry, receiving the value before the key.
    * @param value The value stored at the time of the visit.
@@ -1693,10 +1693,10 @@ interface MapCallback<K extends Hashable, V, Source> {
 
 /**
  * Callback that creates a value for an absent map key.
- * @typeParam K The hashable key type.
+ * @typeParam K The key type.
  * @typeParam V The value type.
  */
-interface MapInitializer<K extends Hashable, V> {
+interface MapInitializer<K, V> {
   /**
    * Computes the new entry's value synchronously.
    * @param key The absent key, with numeric negative zero normalized to zero.
@@ -1707,10 +1707,10 @@ interface MapInitializer<K extends Hashable, V> {
 
 /**
  * Callback for synchronous set traversal.
- * @typeParam T The hashable member type.
+ * @typeParam T The member type.
  * @typeParam Source The set receiver type visible to the callback.
  */
-interface SetCallback<T extends Hashable, Source> {
+interface SetCallback<T, Source> {
   /**
    * Visits one member. The second argument mirrors the key position in a
    * map visitor.

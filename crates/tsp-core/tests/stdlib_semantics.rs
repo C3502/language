@@ -87,6 +87,16 @@ fn assert_constant_string_members(
 fn invalid_std_imports_do_not_leave_bindings() {
     for (source, import_error, binding_error) in [
         (
+            "import type { Addition } from \"std\"\ntype Add = Addition",
+            "does not export `Addition`",
+            "cannot find type name `Addition`",
+        ),
+        (
+            "import { Ordering } from \"std\"\nconst less = Ordering.Less",
+            "does not export `Ordering`",
+            "cannot find name `Ordering`",
+        ),
+        (
             "import { Missing } from \"std\"\nMissing()",
             "does not export `Missing`",
             "cannot find name `Missing`",
@@ -125,6 +135,7 @@ fn std_namespace_supports_value_and_type_access() {
 import * as Std from "std"
 import * as Async from "std/async"
 import * as Ast from "std/ast"
+import * as Operators from "std/operator"
 
 let count: Std.Number = Std.Number("1")
 let pending: Async.Promise<Std.Number> = Async.Promise.resolve(1)
@@ -133,7 +144,7 @@ let declaration: Ast.ImportDeclaration
 let reference: Ast.TypeReference
 const identifier = Ast.createIdentifier("example")
 const error = new Std.Error("boom")
-const ordering: Std.Ordering = Std.Ordering.Less
+const ordering: Operators.Ordering = Operators.Ordering.Less
 const target: Std.AnnotationTarget = Std.AnnotationTarget.ClassDeclaration
 "#,
     );
@@ -272,10 +283,10 @@ type LocalArray = Array
 }
 
 #[test]
-fn standard_library_table_matches_v0_1_59_exports() {
+fn standard_library_table_matches_confirmed_exports() {
     for (specifier, name, type_arguments) in [
         ("std", "Union", (2, 2)),
-        ("std", "Ordering", (0, 0)),
+        ("std/operator", "Ordering", (0, 0)),
         ("std", "AnnotationTarget", (0, 0)),
         ("std", "EvaluationTarget", (0, 0)),
         ("std", "PlatformTarget", (0, 0)),
@@ -320,6 +331,18 @@ fn standard_library_table_matches_v0_1_59_exports() {
     assert_eq!(
         stdlib::enum_members("std", "RetentionPolicy")
             .expect("RetentionPolicy members")
+            .iter()
+            .map(|member| member.name)
+            .collect::<Vec<_>>(),
+        vec!["Source", "Binary", "Runtime"]
+    );
+    let annotation_retention =
+        stdlib::export("std", "AnnotationRetention").expect("AnnotationRetention alias");
+    assert_eq!(annotation_retention.kind, StdExportKind::TypeAndValue);
+    assert_eq!(annotation_retention.identity, retention.identity);
+    assert_eq!(
+        stdlib::enum_members("std", "AnnotationRetention")
+            .expect("AnnotationRetention members")
             .iter()
             .map(|member| member.name)
             .collect::<Vec<_>>(),
@@ -451,7 +474,7 @@ fn std_ast_and_async_exports_match_v0_1_59_identities() {
 #[test]
 fn std_enum_member_tables_match_v0_1_57_declarations() {
     assert_constant_number_members(
-        "std",
+        "std/operator",
         "Ordering",
         &[("Less", 0), ("Equal", 1), ("Greater", 2), ("Unordered", 3)],
     );
@@ -541,16 +564,21 @@ fn std_enum_member_tables_match_v0_1_57_declarations() {
 
 #[test]
 fn ordering_ascending_is_not_a_standard_enum_member() {
-    assert!(stdlib::has_enum_member("std", "Ordering", "Less"));
-    assert!(!stdlib::has_enum_member("std", "Ordering", "Ascending"));
-    assert!(stdlib::enum_member("std", "Ordering", "Ascending").is_none());
+    assert!(stdlib::has_enum_member("std/operator", "Ordering", "Less"));
+    assert!(!stdlib::has_enum_member(
+        "std/operator",
+        "Ordering",
+        "Ascending"
+    ));
+    assert!(stdlib::enum_member("std/operator", "Ordering", "Ascending").is_none());
 }
 
 #[test]
 fn std_enums_and_ast_macros_are_importable() {
     resolve_ok(
         r#"
-import { Ordering, AnnotationTarget, EvaluationTarget, PlatformTarget, ArchitectureTarget } from "std"
+import { Ordering } from "std/operator"
+import { AnnotationTarget, EvaluationTarget, PlatformTarget, ArchitectureTarget } from "std"
 import type { ImportDeclaration, TypeReference } from "std/ast"
 import { Evaluation, Platform, Architecture } from "std"
 
@@ -597,9 +625,9 @@ function selected(): Number {
 fn std_enums_use_their_declared_members_in_values_patterns_and_types() {
     resolve_ok(
         r#"
-import { Ordering } from "std"
+import { Ordering } from "std/operator"
 import { IteratorResult } from "std/collections"
-import * as Std from "std"
+import * as Std from "std/operator"
 import * as Collections from "std/collections"
 import { IteratorResult as Result } from "std/collections"
 
@@ -619,11 +647,10 @@ function classify(value: Std.Ordering): Number {
 "#,
     );
 
-    let messages = diagnostics(
-        r#"
-import { Ordering } from "std"
+    let source = r#"
+import { Ordering } from "std/operator"
 import { IteratorResult } from "std/collections"
-import * as Std from "std"
+import * as Std from "std/operator"
 import * as Collections from "std/collections"
 
 const missing = Ordering.Ascending
@@ -640,26 +667,36 @@ function classify(value: Std.Ordering): Number {
     Std.Ordering.Unordered => 0,
   }
 }
-"#,
-    );
-
-    assert_message(&messages, "enum `Ordering` has no member `Ascending`");
-    assert_message(&messages, "enum `Std.Ordering` has no member `Ascending`");
+"#;
+    let errors = resolve_source(source).expect_err("unknown enum members and invalid payloads");
+    for (start, member) in source.match_indices("Ascending") {
+        assert!(
+            errors.iter().any(|error| {
+                error.code.as_deref() == Some("unknown-enum-member")
+                    && error.span == tsp::Span::new(start, start + member.len())
+                    && error
+                        .message
+                        .ends_with("Ordering` has no member `Ascending`")
+            }),
+            "missing Ordering member diagnostic at byte {start}: {errors:?}"
+        );
+    }
+    let messages: Vec<_> = errors.into_iter().map(|error| error.message).collect();
     assert_message(
         &messages,
         "enum member `IteratorResult.Yield` expects 1 payload value(s), but 0 were provided",
     );
     assert_message(
         &messages,
-        "enum member `Collections.IteratorResult.Done` expects 1 payload value(s), but 2 were provided",
+        "enum member `IteratorResult.Done` expects 1 payload value(s), but 2 were provided",
     );
 }
 
 #[test]
 fn std_enum_types_participate_in_match_exhaustiveness() {
-    let messages = diagnostics(
+    let errors = resolve_source(
         r#"
-import * as Std from "std"
+import * as Std from "std/operator"
 
 function classify(value: Std.Ordering): Number {
   return match (value) {
@@ -669,16 +706,22 @@ function classify(value: Std.Ordering): Number {
   }
 }
 "#,
+    )
+    .expect_err("the match omits Ordering.Unordered");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code.as_deref(), Some("non-exhaustive-match"));
+    assert!(
+        errors[0].message.ends_with("Ordering.Unordered`"),
+        "{errors:?}"
     );
-
-    assert_message(&messages, "Std.Ordering.Unordered");
 }
 
 #[test]
 fn imported_std_types_keep_their_arity() {
     let messages = diagnostics(
         r#"
-import { Number as N, String as S, Ordering } from "std"
+import { Number as N, String as S } from "std"
+import { Ordering } from "std/operator"
 import type { Union } from "std"
 import { Array as CollectionArray } from "std/collections"
 

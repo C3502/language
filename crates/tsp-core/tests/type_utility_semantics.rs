@@ -104,9 +104,9 @@ type NamespacedValue = Async.Awaited<Promise<Number, TypeError>>
 type AliasedInstance = Instance<typeof Model>
 type NamespacedInstance = Standard.InstanceType<typeof Model>
 type TypeNamespacedInstance = TypeStandard.InstanceType<typeof Model>
-type AliasedConstructor = Ctor<typeof Model>
+type AliasedConstructor = Ctor<Model, [String]>
 type AliasedArguments = Params<typeof Model>
-type NamespacedConstructor = Standard.Constructor<typeof Model>
+type NamespacedConstructor = Standard.Constructor<Model, [String]>
 type NamespacedArguments = Standard.ConstructorParameters<typeof Model>
 
 const aliasedValue: AliasedValue = 1
@@ -175,12 +175,12 @@ type ClassInstance = InstanceType<typeof Model>
 type FunctionInstance = InstanceType<ModelFactory>
 type ClassArguments = ConstructorParameters<typeof Model>
 type FunctionArguments = ConstructorParameters<ModelFactory>
-type OneArgument = Constructor<typeof Model, [String]>
-type AnyArguments = Constructor<typeof Model, unknown[]>
+type OneArgument = Constructor<Model, [String]>
+type TwoArguments = Constructor<Model, [String, Number]>
 
 function makeWithClass(
-  ctor: Constructor<typeof Model>,
-): InstanceType<Constructor<typeof Model>> {
+  ctor: Constructor<Model, [String]>,
+): InstanceType<Constructor<Model, [String]>> {
   return new ctor("class")
 }
 
@@ -200,8 +200,8 @@ const madeClass: Model = makeWithClass(Model)
 const madeOne: Model = makeWithOneArgument(Model)
 const classArguments: ClassArguments = ["class", 1]
 const functionArguments: FunctionArguments = ["function"]
-const anyArguments: AnyArguments = Model
-const madeAny: Model = new anyArguments("any")
+const twoArguments: TwoArguments = Model
+const madeTwo: Model = new twoArguments("any", 2)
 "#,
     );
 
@@ -214,6 +214,18 @@ interface ModelFactory {
 class Model {}
 type Instance = InstanceType<ModelFactory>
 const wrong: Instance = 1
+"#,
+        "initializer-type-mismatch",
+    );
+
+    assert_code(
+        r#"
+import type { Constructor } from "std"
+class Model {
+  constructor(public name: String) {}
+}
+type AnyArguments = Constructor<Model, unknown[]>
+const acceptsAnything: AnyArguments = Model
 "#,
         "initializer-type-mismatch",
     );
@@ -254,7 +266,7 @@ import type { Constructor } from "std"
 class Pair {
   constructor(public left: String, public right: Number) {}
 }
-type LeftOnly = Constructor<typeof Pair, [String]>
+type LeftOnly = Constructor<Pair, [String]>
 function make(ctor: LeftOnly): InstanceType<LeftOnly> {
   return new ctor("left")
 }
@@ -341,7 +353,7 @@ interface DefaultFactory<P extends unknown[] = []> {
 
 type TupleArguments = ConstructorParameters<TupleFactory>
 type DefaultArguments = ConstructorParameters<DefaultFactory>
-type ExplicitConstructor = Constructor<typeof Model, ModelArguments>
+type ExplicitConstructor = Constructor<Model, ModelArguments>
 
 const tupleArguments: TupleArguments = ["name", 1]
 const defaultArguments: DefaultArguments = []
@@ -393,9 +405,10 @@ type UnknownArguments = ConstructorParameters<unknown>
 type UnknownConstructor = Constructor<unknown>
 type UnknownValue = Awaited<unknown>
 type UnknownError = AwaitedError<unknown>
+class UnknownFactory {}
 const unknownInstance: UnknownInstance = 1
 const unknownArguments: UnknownArguments = []
-const unknownConstructor: UnknownConstructor = 1
+const unknownConstructor: UnknownConstructor = UnknownFactory
 const unknownValue: UnknownValue = 1
 const unknownError: UnknownError = 1
 "#,

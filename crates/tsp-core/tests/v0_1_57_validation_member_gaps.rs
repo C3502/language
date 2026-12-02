@@ -21,7 +21,7 @@ fn parse_diagnostics(source: &str) -> Vec<Diagnostic> {
 #[test]
 fn rejects_duplicate_enum_members_and_tagged_fields() {
     for (source, expected) in [
-        ("enum E { A, A }", "duplicate enum member `A`"),
+        ("enum E { A = 0, A }", "duplicate enum member `A`"),
         (
             "enum E { A(value: Number, value: String) }",
             "duplicate enum member field `value`",

@@ -26,6 +26,8 @@ const RUST_SOURCE = fs.readFileSync(
 
 const CONTRACT_CONSTANTS: Readonly<Record<string, string>> = {
   Array: 'ARRAY_CONTRACT',
+  Map: 'MAP_CONTRACT',
+  Set: 'SET_CONTRACT',
   WeakRef: 'WEAK_REF_CONTRACT',
   SuppressedError: 'SUPPRESSED_ERROR_CONTRACT',
   AbortSignal: 'ABORT_SIGNAL_CONTRACT',
@@ -37,6 +39,7 @@ const CONTRACT_CONSTANTS: Readonly<Record<string, string>> = {
   Disposable: 'DISPOSABLE_CONTRACT',
   Hashable: 'HASHABLE_CONTRACT',
   Cloneable: 'CLONEABLE_CONTRACT',
+  Constructor: 'CONSTRUCTOR_CONTRACT',
   Addition: 'ADDITION_CONTRACT',
   Subtraction: 'SUBTRACTION_CONTRACT',
   Multiplication: 'MULTIPLICATION_CONTRACT',
@@ -172,6 +175,11 @@ describe('standard library member contracts', () => {
     expect(stdExportSemanticTokenType('std/async', 'Promise')).toBe('class')
     expect(stdExportSemanticTokenType('std/collections', 'Array')).toBe('class')
     expect(stdExportSemanticTokenType('std', 'Platform')).toBe('macro')
+    expect(stdExport('std', 'Intersection')).toMatchObject({
+      kind: 'type-and-value',
+      typeParameters: [2, 2],
+    })
+    expect(stdExportSemanticTokenType('std', 'Intersection')).toBe('interface')
     expect(stdExportSemanticTokenType('std/ast', 'MacroContext')).toBe(
       'interface',
     )
@@ -180,6 +188,12 @@ describe('standard library member contracts', () => {
     expect(stdExportSemanticTokenType('std', 'AnnotationTarget')).toBe('enum')
     expect(stdExportSemanticTokenType('std', 'RetentionPolicy')).toBe('enum')
     expect(stdEnumMembers('std', 'RetentionPolicy')).toEqual([
+      { name: 'Source', kind: 'constant', value: 'source' },
+      { name: 'Binary', kind: 'constant', value: 'binary' },
+      { name: 'Runtime', kind: 'constant', value: 'runtime' },
+    ])
+    expect(stdExportSemanticTokenType('std', 'AnnotationRetention')).toBe('enum')
+    expect(stdEnumMembers('std', 'AnnotationRetention')).toEqual([
       { name: 'Source', kind: 'constant', value: 'source' },
       { name: 'Binary', kind: 'constant', value: 'binary' },
       { name: 'Runtime', kind: 'constant', value: 'runtime' },
@@ -275,6 +289,9 @@ describe('standard library member contracts', () => {
       ['IndexWritable', 'set'],
     ] as const
     for (const [owner, memberName] of operatorMembers) {
+      expect(contract(owner).specifier).toBe('std/operator')
+      expect(stdExportSemanticTokenType('std/operator', owner)).toBe('interface')
+      expect(stdExport('std', owner)).toBeUndefined()
       expect(
         stdContractMember(contract(owner), memberName, false),
         `missing ${owner}.${memberName}`,
@@ -294,7 +311,7 @@ describe('standard library member contracts', () => {
     expect(stdContractMember(controller, 'signal', false)?.member.signature)
       .toBe('readonly signal: AbortSignal')
     expect(stdContractMember(controller, 'abort', false)?.member.signature)
-      .toBe('abort(): void')
+      .toBe('abort(reason?: Error): void')
     expect(stdContractMember(controller, 'dispose', false)?.member.signature)
       .toBe('dispose(): void')
   })
@@ -302,6 +319,8 @@ describe('standard library member contracts', () => {
   it('assigns required contracts to their standard modules', () => {
     const expected = [
       ['Array', 'std/collections'],
+      ['Map', 'std/collections'],
+      ['Set', 'std/collections'],
       ['WeakRef', 'std'],
       ['SuppressedError', 'std'],
       ['AbortSignal', 'std/async'],
@@ -600,7 +619,7 @@ function rustStringField(source: string, field: string): string {
 }
 
 function rustStringArrayField(source: string, field: string): string[] {
-  const array = new RegExp(`\\b${field}:\\s*&\\[([\\s\\S]*?)\\]`, 'u')
+  const array = new RegExp(`\\b${field}:\\s*&\\[((?:\\s*"[^"]*"\\s*,?\\s*)*)\\]`, 'u')
     .exec(source)?.[1]
   if (array === undefined) {
     throw new Error(`missing Rust field ${field}`)
@@ -643,13 +662,15 @@ function rustMember(
     if (!match) {
       throw new Error(`unparsed Rust constructor ${call}`)
     }
+    const overrides = /StdMember\s*\{([^{}]*)\.\.$/u.exec(source.slice(0, start))?.[1] ?? ''
     return canonicalMember({
-      name: 'constructor',
+      name: /\bname:\s*"([^"]+)"/u.exec(overrides)?.[1] ?? 'constructor',
       kind: 'constructor',
       isStatic: false,
       visibility: 'public',
       signature: match[1]!,
       parameters: rustStrings(match[2]!),
+      returnType: /\breturn_type:\s*Some\("([^"]+)"\)/u.exec(overrides)?.[1],
       readonly: false,
     })
   }

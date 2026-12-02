@@ -533,14 +533,6 @@ impl Parser {
             TokenKind::Keyword(Keyword::Break) => self.parse_break_statement(),
             TokenKind::Keyword(Keyword::Continue) => self.parse_continue_statement(),
             TokenKind::Keyword(Keyword::Try) => self.parse_try_statement(),
-            TokenKind::Punctuation(Punctuation::LeftBrace)
-                if self.statement_brace_starts_removed_object_literal() =>
-            {
-                Err(Diagnostic::error(
-                    token.span,
-                    "expected an expression, found `{`",
-                ))
-            }
             TokenKind::Punctuation(Punctuation::LeftBrace) => self.parse_block_statement(),
             TokenKind::Punctuation(Punctuation::Semicolon) => {
                 self.bump();
@@ -871,6 +863,7 @@ impl Parser {
                     ));
                 }
                 let parameters = self.parse_parameters(ParameterContext::AnnotationConstructor)?;
+                self.require_ambient_parameter_types(&parameters, "constructor")?;
                 let body = if self.in_ambient_declaration {
                     if self.check_punct(Punctuation::LeftBrace) {
                         return Err(Diagnostic::error_with_code(
@@ -1335,11 +1328,13 @@ impl Parser {
         };
         let type_parameters = self.parse_type_parameters()?;
         let parameters = self.parse_parameter_list()?;
+        self.require_ambient_parameter_types(&parameters, "function")?;
         let return_type = if self.eat_punct(Punctuation::Colon) {
             Some(self.parse_type_node()?)
         } else {
             None
         };
+        self.require_ambient_return_type(return_type.as_ref(), name.span, "function")?;
         let body = if self.check_punct(Punctuation::LeftBrace) {
             if self.in_ambient_declaration {
                 return Err(Diagnostic::error_with_code(
@@ -1651,11 +1646,18 @@ impl Parser {
             }
             let type_parameters = self.parse_type_parameters()?;
             let parameters = self.parse_parameter_list()?;
-            self.expect_punct(
-                Punctuation::Colon,
-                "expected a return type for the call signature",
-            )?;
-            let return_type = self.parse_member_type()?;
+            self.require_ambient_parameter_types(&parameters, "call signature")?;
+            let return_type = if self.eat_punct(Punctuation::Colon) {
+                self.parse_member_type()?
+            } else if self.in_ambient_declaration {
+                return Err(Diagnostic::error_with_code(
+                    self.current().span,
+                    "declaration-context-type-required",
+                    "a call signature requires an explicit return type",
+                ));
+            } else {
+                return Err(self.error_current("expected a return type for the call signature"));
+            };
             self.finish_member()?;
             let span = Span::new(start, self.previous().span.end);
             return Ok(InterfaceMember {
@@ -1685,11 +1687,20 @@ impl Parser {
             let construct_start = self.bump().span.start;
             let type_parameters = self.parse_type_parameters()?;
             let parameters = self.parse_parameter_list()?;
-            self.expect_punct(
-                Punctuation::Colon,
-                "expected a return type for the construct signature",
-            )?;
-            let return_type = self.parse_member_type()?;
+            self.require_ambient_parameter_types(&parameters, "construct signature")?;
+            let return_type = if self.eat_punct(Punctuation::Colon) {
+                self.parse_member_type()?
+            } else if self.in_ambient_declaration {
+                return Err(Diagnostic::error_with_code(
+                    self.current().span,
+                    "declaration-context-type-required",
+                    "a construct signature requires an explicit return type",
+                ));
+            } else {
+                return Err(
+                    self.error_current("expected a return type for the construct signature")
+                );
+            };
             self.finish_member()?;
             let span = Span::new(construct_start, self.previous().span.end);
             return Ok(InterfaceMember {
@@ -1750,6 +1761,10 @@ impl Parser {
             } else {
                 None
             };
+            self.require_ambient_parameter_types(&parameters, "accessor")?;
+            if accessor_keyword.kind == TokenKind::Keyword(Keyword::Get) {
+                self.require_ambient_return_type(return_type.as_ref(), name.span(), "getter")?;
+            }
             let body = if self.check_punct(Punctuation::LeftBrace) {
                 if self.in_ambient_declaration {
                     return Err(Diagnostic::error_with_code(
@@ -1816,6 +1831,8 @@ impl Parser {
             } else {
                 None
             };
+            self.require_ambient_parameter_types(&parameters, "method")?;
+            self.require_ambient_return_type(return_type.as_ref(), name.span(), "method")?;
             let body = if self.check_punct(Punctuation::LeftBrace) {
                 if self.in_ambient_declaration {
                     return Err(Diagnostic::error_with_code(
@@ -2046,65 +2063,8 @@ impl Parser {
         let type_parameters = self.parse_type_parameters()?;
         self.expect_punct(Punctuation::LeftBrace, "expected `{` before enum body")?;
         let mut members = Vec::new();
-        let mut has_tagged_members = false;
-        let mut has_const_initializers = false;
-        let mut has_member_type_arguments = false;
-
         while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
-            let member_start = self.current().span.start;
-            let member_name = self.expect_word_identifier()?;
-            let type_arguments = self.parse_type_arguments()?;
-            let fields = if self.eat_punct(Punctuation::LeftParen) {
-                let mut fields = Vec::new();
-                while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
-                    let field_start = self.current().span.start;
-                    let field_name = self.expect_word_identifier()?;
-                    self.expect_punct(
-                        Punctuation::Colon,
-                        "expected `:` after the enum member field name",
-                    )?;
-                    let type_node = self.parse_type_node()?;
-                    let field_end = type_node.span.end;
-                    fields.push(EnumMemberField {
-                        span: Span::new(field_start, field_end),
-                        name: field_name,
-                        type_node,
-                    });
-                    if !self.eat_punct(Punctuation::Comma) {
-                        break;
-                    }
-                }
-                self.expect_punct(
-                    Punctuation::RightParen,
-                    "expected `)` after the enum member fields",
-                )?;
-                Some(fields)
-            } else {
-                None
-            };
-            let initializer = if self.eat_punct(Punctuation::Assign) {
-                Some(self.parse_expression()?)
-            } else {
-                None
-            };
-            if fields.is_some() && initializer.is_some() {
-                return Err(Diagnostic::error(
-                    Span::new(member_start, self.previous().span.end),
-                    "a tagged enum member cannot have an initializer",
-                ));
-            }
-            has_tagged_members |= fields.is_some();
-            has_const_initializers |= initializer.is_some();
-            has_member_type_arguments |= !type_arguments.is_empty();
-            let member_end = self.previous().span.end;
-            members.push(EnumMember {
-                span: Span::new(member_start, member_end),
-                name: member_name,
-                type_arguments,
-                fields,
-                initializer,
-            });
-
+            members.push(self.parse_enum_member()?);
             if self.eat_punct(Punctuation::Comma) {
                 continue;
             }
@@ -2114,28 +2074,28 @@ impl Parser {
             return Err(self.error_current("expected `,` or a line break after the enum member"));
         }
 
-        if has_tagged_members
-            && members
-                .iter()
-                .any(|member| member.fields.is_none() || member.initializer.is_some())
-        {
-            return Err(Diagnostic::error(
-                Span::new(start, self.previous().span.end),
-                "tagged enum members cannot be mixed with transparent or constant enum members in one declaration",
-            ));
-        }
-        if has_const_initializers && has_member_type_arguments {
-            return Err(Diagnostic::error(
-                Span::new(start, self.previous().span.end),
-                "constant enum members cannot use transparent-union type arguments",
-            ));
-        }
-
         let end = self
             .expect_punct(Punctuation::RightBrace, "expected `}` after enum body")?
             .span
             .end;
         let span = Span::new(start, end);
+        if members.iter().any(|member| member.initializer.is_some())
+            && members
+                .iter()
+                .all(|member| member.initializer.is_some() || member.is_bare_type_member())
+        {
+            for member in &mut members {
+                member.member_type = None;
+            }
+        }
+        if members.iter().any(|member| member.fields.is_some())
+            && members.iter().any(|member| member.fields.is_none())
+        {
+            return Err(Diagnostic::error(
+                span,
+                "tagged enum members cannot be mixed with transparent or constant enum members in one declaration",
+            ));
+        }
         Ok(Statement {
             span,
             kind: StatementKind::Enum(EnumDeclaration {
@@ -2145,6 +2105,76 @@ impl Parser {
                 type_parameters,
                 members,
             }),
+        })
+    }
+
+    fn parse_enum_member(&mut self) -> ParseResult<EnumMember> {
+        let start = self.current().span.start;
+        let word = matches!(
+            self.current().kind,
+            TokenKind::Identifier | TokenKind::Keyword(_)
+        );
+        let suffix = self.peek(1);
+        let constant = word && suffix.kind == TokenKind::Punctuation(Punctuation::Assign);
+        let tagged = word
+            && !self.check_word("match")
+            && !self.check_keyword(Keyword::Readonly)
+            && !suffix.line_break_before
+            && suffix.kind == TokenKind::Punctuation(Punctuation::LeftParen);
+        if !constant && !tagged {
+            let member_type = self.parse_member_type()?;
+            let span = member_type.span;
+            let name = match &member_type.kind {
+                TypeNodeKind::Named { name, .. } => name.clone(),
+                _ => Identifier::new(span, &self.source[span.start..span.end]),
+            };
+            return Ok(EnumMember {
+                span,
+                name,
+                member_type: Some(member_type),
+                fields: None,
+                initializer: None,
+            });
+        }
+        let name = self.expect_word_identifier()?;
+        self.bump();
+        let mut fields = None;
+        let mut initializer = None;
+        if constant {
+            initializer = Some(self.parse_expression()?);
+        } else {
+            let mut payload = Vec::new();
+            while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
+                let name = self.expect_word_identifier()?;
+                self.expect_punct(
+                    Punctuation::Colon,
+                    "expected `:` after the enum member field name",
+                )?;
+                let type_node = self.parse_type_node()?;
+                payload.push(EnumMemberField {
+                    span: name.span.cover(type_node.span),
+                    name,
+                    type_node,
+                });
+                if !self.eat_punct(Punctuation::Comma) {
+                    break;
+                }
+            }
+            self.expect_punct(
+                Punctuation::RightParen,
+                "expected `)` after the enum member fields",
+            )?;
+            if self.check_punct(Punctuation::Assign) {
+                return Err(self.error_current("a tagged enum member cannot have an initializer"));
+            }
+            fields = Some(payload);
+        }
+        Ok(EnumMember {
+            span: Span::new(start, self.previous().span.end),
+            name,
+            member_type: None,
+            fields,
+            initializer,
         })
     }
 
@@ -2163,7 +2193,6 @@ impl Parser {
                     modifiers: MemberModifiers::default(),
                     name: MemberName::Identifier(Identifier::new(span, token.text)),
                     optional: false,
-                    definite: false,
                     type_node: None,
                     initializer: None,
                 }),
@@ -2255,6 +2284,7 @@ impl Parser {
             }
             let type_parameters = self.parse_type_parameters()?;
             let parameters = self.parse_parameters(ParameterContext::ClassConstructor)?;
+            self.require_ambient_parameter_types(&parameters, "constructor")?;
             let body = if self.check_punct(Punctuation::LeftBrace) {
                 if self.in_ambient_declaration {
                     return Err(Diagnostic::error_with_code(
@@ -2303,6 +2333,10 @@ impl Parser {
             } else {
                 None
             };
+            self.require_ambient_parameter_types(&parameters, "accessor")?;
+            if accessor_keyword.kind == TokenKind::Keyword(Keyword::Get) {
+                self.require_ambient_return_type(return_type.as_ref(), name.span(), "getter")?;
+            }
             let body = if self.check_punct(Punctuation::LeftBrace) {
                 if self.in_ambient_declaration {
                     return Err(Diagnostic::error_with_code(
@@ -2361,6 +2395,8 @@ impl Parser {
             } else {
                 None
             };
+            self.require_ambient_parameter_types(&parameters, "method")?;
+            self.require_ambient_return_type(return_type.as_ref(), name.span(), "method")?;
             let body = if self.check_punct(Punctuation::LeftBrace) {
                 if self.in_ambient_declaration {
                     return Err(Diagnostic::error_with_code(
@@ -2402,14 +2438,6 @@ impl Parser {
             return Err(Diagnostic::error(
                 Span::new(start, name.span().end),
                 "async and generator markers require a method body",
-            ));
-        }
-
-        let definite = self.eat_punct(Punctuation::Bang);
-        if optional && definite {
-            return Err(Diagnostic::error(
-                Span::new(start, self.previous().span.end),
-                "a class field cannot be both optional and definitely assigned",
             ));
         }
 
@@ -2456,7 +2484,6 @@ impl Parser {
                 modifiers,
                 name,
                 optional,
-                definite,
                 type_node,
                 initializer,
             }),
@@ -2532,7 +2559,6 @@ impl Parser {
                     | Punctuation::Less
                     | Punctuation::Colon
                     | Punctuation::Question
-                    | Punctuation::Bang
                     | Punctuation::Assign
                     | Punctuation::Semicolon
                     | Punctuation::Comma
@@ -2583,6 +2609,43 @@ impl Parser {
 
     fn parse_parameter_list(&mut self) -> ParseResult<Vec<Parameter>> {
         self.parse_parameters(ParameterContext::Ordinary)
+    }
+
+    fn require_ambient_parameter_types(
+        &self,
+        parameters: &[Parameter],
+        signature: &str,
+    ) -> ParseResult<()> {
+        if !self.in_ambient_declaration {
+            return Ok(());
+        }
+        if let Some(parameter) = parameters
+            .iter()
+            .find(|parameter| parameter.type_node.is_none())
+        {
+            return Err(Diagnostic::error_with_code(
+                parameter.span,
+                "declaration-context-type-required",
+                format!("a {signature} parameter requires an explicit type"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn require_ambient_return_type(
+        &self,
+        return_type: Option<&TypeNode>,
+        span: Span,
+        signature: &str,
+    ) -> ParseResult<()> {
+        if self.in_ambient_declaration && return_type.is_none() {
+            return Err(Diagnostic::error_with_code(
+                span,
+                "declaration-context-type-required",
+                format!("a {signature} declaration requires an explicit return type"),
+            ));
+        }
+        Ok(())
     }
 
     fn parse_parameters(&mut self, context: ParameterContext) -> ParseResult<Vec<Parameter>> {
@@ -3392,96 +3455,6 @@ impl Parser {
         })
     }
 
-    fn statement_brace_starts_removed_object_literal(&self) -> bool {
-        if !self.check_punct(Punctuation::LeftBrace) {
-            return false;
-        }
-        let next = self.peek(1);
-        if matches!(next.kind, TokenKind::Punctuation(Punctuation::Ellipsis)) {
-            return true;
-        }
-        if matches!(next.kind, TokenKind::Punctuation(Punctuation::LeftBracket)) {
-            let Some(close) =
-                self.matching_delimiter(1, Punctuation::LeftBracket, Punctuation::RightBracket)
-            else {
-                return false;
-            };
-            return matches!(
-                self.peek(close + 1).kind,
-                TokenKind::Punctuation(Punctuation::Colon)
-                    | TokenKind::Punctuation(Punctuation::LeftParen)
-            );
-        }
-        if !matches!(
-            next.kind,
-            TokenKind::Identifier | TokenKind::String | TokenKind::Number | TokenKind::BigInt
-        ) {
-            return false;
-        }
-        if matches!(
-            self.peek(2).kind,
-            TokenKind::Punctuation(Punctuation::Colon)
-        ) {
-            return true;
-        }
-        if matches!(
-            self.peek(2).kind,
-            TokenKind::Punctuation(Punctuation::LeftParen)
-        ) {
-            return self
-                .matching_delimiter(2, Punctuation::LeftParen, Punctuation::RightParen)
-                .is_some_and(|close| {
-                    matches!(
-                        self.peek(close + 1).kind,
-                        TokenKind::Punctuation(Punctuation::LeftBrace)
-                    )
-                });
-        }
-        if matches!(next.text.as_str(), "get" | "set" | "async")
-            && matches!(
-                self.peek(2).kind,
-                TokenKind::Identifier | TokenKind::String | TokenKind::Number | TokenKind::BigInt
-            )
-            && matches!(
-                self.peek(3).kind,
-                TokenKind::Punctuation(Punctuation::LeftParen)
-            )
-        {
-            return self
-                .matching_delimiter(3, Punctuation::LeftParen, Punctuation::RightParen)
-                .is_some_and(|close| {
-                    matches!(
-                        self.peek(close + 1).kind,
-                        TokenKind::Punctuation(Punctuation::LeftBrace)
-                    )
-                });
-        }
-        false
-    }
-
-    fn matching_delimiter(
-        &self,
-        start: usize,
-        open: Punctuation,
-        close: Punctuation,
-    ) -> Option<usize> {
-        let mut depth = 0usize;
-        for offset in start..self.tokens.len() {
-            match self.peek(offset).kind {
-                TokenKind::Punctuation(punctuation) if punctuation == open => depth += 1,
-                TokenKind::Punctuation(punctuation) if punctuation == close => {
-                    depth = depth.checked_sub(1)?;
-                    if depth == 0 {
-                        return Some(offset);
-                    }
-                }
-                TokenKind::Eof => return None,
-                _ => {}
-            }
-        }
-        None
-    }
-
     fn parse_embedded_statement(&mut self) -> ParseResult<Box<Statement>> {
         let statement = self.parse_statement()?;
         if matches!(
@@ -3940,10 +3913,7 @@ impl Parser {
                     continue;
                 }
 
-                if self.check_punct(Punctuation::Less)
-                    && self.looks_like_type_arguments_followed_by_call()
-                {
-                    let type_arguments = self.parse_type_arguments()?;
+                if let Some(type_arguments) = self.try_call_type_arguments() {
                     let arguments = if self.check_punct(Punctuation::LeftParen) {
                         self.parse_arguments()?
                     } else {
@@ -4011,10 +3981,7 @@ impl Parser {
                         optional: false,
                     },
                 };
-            } else if self.check_punct(Punctuation::Less)
-                && self.looks_like_type_arguments_followed_by_call()
-            {
-                let type_arguments = self.parse_type_arguments()?;
+            } else if let Some(type_arguments) = self.try_call_type_arguments() {
                 let arguments = if self.check_punct(Punctuation::LeftParen) {
                     self.parse_arguments()?
                 } else {
@@ -4497,7 +4464,8 @@ impl Parser {
             {
                 let binding = self.expect_identifier()?;
                 self.expect_punct(Punctuation::Colon, "expected `:` in the type pattern")?;
-                let type_node = self.parse_type_node()?;
+                let type_node =
+                    self.with_type_position(TypePosition::MatchPattern, Self::parse_type_node)?;
                 let end = self
                     .expect_punct(
                         Punctuation::RightParen,
@@ -5680,13 +5648,9 @@ impl Parser {
             }
         }
 
-        let type_arguments = if self.check_punct(Punctuation::Less)
-            && self.looks_like_type_arguments_followed_by_new_suffix()
-        {
-            self.parse_type_arguments()?
-        } else {
-            Vec::new()
-        };
+        let type_arguments = self
+            .try_type_arguments(Self::is_new_suffix)
+            .unwrap_or_default();
 
         let arguments = if self.check_punct(Punctuation::LeftParen) {
             self.parse_arguments()?
@@ -5841,7 +5805,7 @@ impl Parser {
 
         if self.check_punct(Punctuation::LeftParen) {
             if self.type_position == TypePosition::Ordinary && self.looks_like_arrow_parameters() {
-                return self.parse_type_function(Vec::new(), false);
+                return self.parse_type_function(Vec::new());
             }
             return self.parse_parenthesized_type();
         }
@@ -5850,7 +5814,7 @@ impl Parser {
             let saved_index = self.index;
             if let Ok(type_parameters) = self.parse_type_parameters() {
                 if self.check_punct(Punctuation::LeftParen) && self.looks_like_arrow_parameters() {
-                    return self.parse_type_function(type_parameters, false);
+                    return self.parse_type_function(type_parameters);
                 }
             }
             self.index = saved_index;
@@ -5862,10 +5826,6 @@ impl Parser {
                 return self.parse_mapped_type();
             }
             return self.parse_object_type();
-        }
-
-        if self.type_position == TypePosition::Ordinary && self.check_keyword(Keyword::New) {
-            return self.parse_construct_type();
         }
 
         if self.check_keyword(Keyword::Match) || self.check_word("match") {
@@ -5999,10 +5959,7 @@ impl Parser {
             }
             let arguments = self.parse_primary_type_arguments()?;
             let name_end = segments.last().unwrap().span.end;
-            let end = arguments
-                .last()
-                .map(|argument| argument.span.end)
-                .unwrap_or(name_end);
+            let end = self.previous().span.end;
             let name = EntityName {
                 span: Span::new(segments[0].span.start, name_end),
                 segments,
@@ -6014,10 +5971,7 @@ impl Parser {
         }
 
         let arguments = self.parse_primary_type_arguments()?;
-        let end = arguments
-            .last()
-            .map(|argument| argument.span.end)
-            .unwrap_or(first.span.end);
+        let end = self.previous().span.end;
         let span = Span::new(first.span.start, end);
 
         Ok(TypeNode {
@@ -6049,7 +6003,6 @@ impl Parser {
     fn parse_type_function(
         &mut self,
         type_parameters: Vec<TypeParameter>,
-        is_construct: bool,
     ) -> ParseResult<TypeNode> {
         let start = type_parameters
             .first()
@@ -6068,31 +6021,7 @@ impl Parser {
                 type_parameters,
                 parameters,
                 type_node: Box::new(return_type),
-                is_construct,
-            }),
-        })
-    }
-
-    fn parse_construct_type(&mut self) -> ParseResult<TypeNode> {
-        let start = self
-            .expect_keyword(Keyword::New, "expected `new`")?
-            .span
-            .start;
-        let type_parameters = self.parse_type_parameters()?;
-        let parameters = self.parse_type_function_parameters()?;
-        self.expect_punct(
-            Punctuation::Arrow,
-            "expected `=>` after the construct signature parameters",
-        )?;
-        let return_type = self.parse_type_node()?;
-        let span = Span::new(start, return_type.span.end);
-        Ok(TypeNode {
-            span,
-            kind: TypeNodeKind::Function(TypeFunction {
-                type_parameters,
-                parameters,
-                type_node: Box::new(return_type),
-                is_construct: true,
+                is_construct: false,
             }),
         })
     }
@@ -6212,29 +6141,13 @@ impl Parser {
     fn parse_type_member(&mut self) -> ParseResult<TypeMember> {
         let start = self.current().span.start;
 
-        let construct_signature = self.check_keyword(Keyword::New)
-            && matches!(
-                self.peek(1).kind,
-                TokenKind::Punctuation(Punctuation::LeftParen | Punctuation::Less)
-            );
-        if construct_signature
-            || self.check_punct(Punctuation::LeftParen)
-            || self.check_punct(Punctuation::Less)
+        if self.type_position != TypePosition::MatchPattern
+            && (self.check_punct(Punctuation::LeftParen) || self.check_punct(Punctuation::Less))
         {
-            if self.type_position == TypePosition::MatchPattern {
-                return Err(self.error_current("expected a named object type member"));
-            }
-            if construct_signature {
-                self.bump();
-            }
-            let signature = self.parse_type_member_call_signature(construct_signature)?;
+            let signature = self.parse_type_member_call_signature()?;
             return Ok(TypeMember {
                 span: Span::new(start, signature.type_node.span.end),
-                kind: if construct_signature {
-                    TypeMemberKind::ConstructSignature(signature)
-                } else {
-                    TypeMemberKind::CallSignature(signature)
-                },
+                kind: TypeMemberKind::CallSignature(signature),
             });
         }
 
@@ -6306,10 +6219,11 @@ impl Parser {
             });
         }
 
+        let name_is_new_keyword = self.check_keyword(Keyword::New);
         let name = self.parse_type_member_name()?;
         let optional = self.eat_punct(Punctuation::Question);
-        let is_callable =
-            self.check_punct(Punctuation::Less) || self.check_punct(Punctuation::LeftParen);
+        let is_callable = (!name_is_new_keyword || optional)
+            && (self.check_punct(Punctuation::Less) || self.check_punct(Punctuation::LeftParen));
 
         if is_callable {
             if readonly {
@@ -6357,10 +6271,7 @@ impl Parser {
         })
     }
 
-    fn parse_type_member_call_signature(
-        &mut self,
-        is_construct: bool,
-    ) -> ParseResult<TypeFunction> {
+    fn parse_type_member_call_signature(&mut self) -> ParseResult<TypeFunction> {
         let type_parameters = self.parse_type_parameters()?;
         let parameters = self.parse_type_function_parameters()?;
         self.expect_punct(
@@ -6372,7 +6283,7 @@ impl Parser {
             type_parameters,
             parameters,
             type_node: Box::new(return_type),
-            is_construct,
+            is_construct: false,
         })
     }
 
@@ -7160,68 +7071,32 @@ impl Parser {
         }
     }
 
-    fn looks_like_type_arguments_followed_by_call(&self) -> bool {
+    fn try_type_arguments(&mut self, accepts_suffix: fn(&Token) -> bool) -> Option<Vec<TypeNode>> {
         if !self.check_punct(Punctuation::Less) {
-            return false;
+            return None;
         }
-
-        let mut depth = 0usize;
-        let mut index = self.index;
-        loop {
-            match self.token_at(index).kind {
-                TokenKind::Punctuation(Punctuation::Less) => depth += 1,
-                TokenKind::Punctuation(Punctuation::Greater) => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        index += 1;
-                        break;
-                    }
-                }
-                TokenKind::Eof
-                | TokenKind::Punctuation(
-                    Punctuation::Semicolon
-                    | Punctuation::Arrow
-                    | Punctuation::LeftBrace
-                    | Punctuation::RightBrace,
-                ) => return false,
-                _ => {}
+        let start = self.index;
+        let observed_eof = self.observed_truncated_eof.get();
+        if let Ok(arguments) = self.parse_type_arguments() {
+            if accepts_suffix(self.current()) {
+                return Some(arguments);
             }
-            index += 1;
         }
-
-        matches!(
-            self.token_at(index).kind,
-            TokenKind::Punctuation(Punctuation::LeftParen | Punctuation::LeftBrace)
-        )
+        self.index = start;
+        self.observed_truncated_eof.set(observed_eof);
+        None
     }
 
-    fn looks_like_type_arguments_followed_by_new_suffix(&self) -> bool {
-        if !self.check_punct(Punctuation::Less) {
-            return false;
-        }
+    fn try_call_type_arguments(&mut self) -> Option<Vec<TypeNode>> {
+        self.try_type_arguments(|next| {
+            matches!(
+                next.kind,
+                TokenKind::Punctuation(Punctuation::LeftParen | Punctuation::LeftBrace)
+            )
+        })
+    }
 
-        let mut depth = 0usize;
-        let mut index = self.index;
-        loop {
-            match self.token_at(index).kind {
-                TokenKind::Punctuation(Punctuation::Less) => depth += 1,
-                TokenKind::Punctuation(Punctuation::Greater) => {
-                    depth = depth.saturating_sub(1);
-                    if depth == 0 {
-                        index += 1;
-                        break;
-                    }
-                }
-                TokenKind::Eof
-                | TokenKind::Punctuation(
-                    Punctuation::Semicolon | Punctuation::Arrow | Punctuation::RightBrace,
-                ) => return false,
-                _ => {}
-            }
-            index += 1;
-        }
-
-        let next = self.token_at(index);
+    fn is_new_suffix(next: &Token) -> bool {
         next.line_break_before
             || matches!(
                 next.kind,

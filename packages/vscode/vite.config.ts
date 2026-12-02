@@ -44,7 +44,7 @@ export default defineConfig({
         cache: false,
       },
       'test:e2e:packaged': {
-        command: 'node tests/e2e/run.mjs',
+        command: 'node tests/e2e/run.mjs --packaged',
         cache: false,
       },
       'test:platform': 'vp test run tests/platform.test.mjs',

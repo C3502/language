@@ -57,7 +57,7 @@ namespace configure {
   export const enabled = true
 }
 
-enum Mode { Fast, Safe }
+enum Mode { Fast = 0, Safe }
 namespace Mode {
   export const Default = Mode.Fast
 }

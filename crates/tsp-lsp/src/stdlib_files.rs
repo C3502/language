@@ -290,7 +290,7 @@ fn collect_declarations(
                     name_span: enumeration.name.span,
                     full_span: enumeration.span,
                 });
-                for member in &enumeration.members {
+                for member in enumeration.value_members() {
                     members.push(Member {
                         kind: MemberKind::EnumMember,
                         owner: name.clone(),

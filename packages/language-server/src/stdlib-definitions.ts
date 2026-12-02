@@ -4,6 +4,7 @@ import path from 'node:path'
 import process from 'node:process'
 import url from 'node:url'
 import { TextDocument } from 'vscode-languageserver-textdocument'
+import { stdEnumMembers, stdValueEnumMembers } from './stdlib'
 
 export interface StdDefinitionTarget {
   uri: string
@@ -90,11 +91,13 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
       if (!module) {
         return undefined
       }
-      const span = member
+      let span = member
         ? module.members.get(`${name}.${member}`)
-        ?? module.declarations.get(`${name}.${member}`)
-        ?? module.declarations.get(member) ?? module.declarations.get(name)
         : module.declarations.get(name) ?? module.members.get(name)
+      if (!span && member && !stdEnumMembers(specifier, name)) {
+        span = module.declarations.get(`${name}.${member}`)
+          ?? module.declarations.get(member) ?? module.declarations.get(name)
+      }
       return span ? { uri: module.uri, span } : undefined
     },
   }
@@ -120,7 +123,7 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
     const uri = url.pathToFileURL(filePath).href
     const document = TextDocument.create(uri, 'tsp', 0, source)
     const { declarations, exportedClasses } = indexDeclarations(source)
-    const members = indexMembers(source, declarations)
+    const members = indexMembers(specifier, source, declarations)
     const module: StdDefinitionModule = {
       uri,
       document,
@@ -171,6 +174,7 @@ function indexDeclarations(source: string) {
 }
 
 function indexMembers(
+  specifier: string,
   source: string,
   declarations: ReadonlyMap<string, SourceSpan>,
 ): Map<string, SourceSpan> {
@@ -181,6 +185,7 @@ function indexMembers(
     const next = regions[index + 1]?.start ?? source.length
     const body = source.slice(region.start, next)
     const isEnum = /^export\s+(?:declare\s+)?enum\b/.test(body)
+    const valueMembers = isEnum ? stdValueEnumMembers(specifier, region.name) : undefined
     const braceStart = body.indexOf('{')
     const braceEnd = body.lastIndexOf('}')
     const memberBody = braceStart >= 0 && braceEnd > braceStart
@@ -197,7 +202,11 @@ function indexMembers(
         ? enumMemberMatch(line)
         : typeMemberMatch(line)
       const member = match?.name
-      if (!member || member === 'constructor') {
+      if (
+        !member
+        || member === 'constructor'
+        || (valueMembers && !valueMembers.some(value => value.name === member))
+      ) {
         lineOffset += line.length + 1
         continue
       }

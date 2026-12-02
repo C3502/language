@@ -285,6 +285,46 @@ class Removed {}
 }
 
 #[test]
+fn macro_interpreter_executes_for_do_while_and_array_destructuring() {
+    let source = r#"
+import {
+  ClassDeclaration,
+  createClassDeclaration,
+} from "std/ast"
+
+macro Loop(target: ClassDeclaration): ClassDeclaration {
+  let total = 0
+  for (let [index, step] = [0, 1]; index < 4; index = index + step) {
+    if (index == 2) {
+      continue
+    }
+    total = total + index
+  }
+  do {
+    total = total + 1
+  } while (total < 5)
+
+  const [first, second = 0, ...rest] = [total, 7, 9]
+  if (first != 5 || second != 7 || rest.length != 1 || rest[0] != 9) {
+    return createClassDeclaration("Wrong")
+  }
+  return target
+}
+
+@Loop
+class Supported {}
+"#;
+
+    let expanded = expand(source).expect("macro control flow and array destructuring must run");
+    let names = expanded
+        .statements
+        .iter()
+        .filter_map(class_name)
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["Supported"]);
+}
+
+#[test]
 fn recursive_generated_macros_stop_at_the_depth_limit() {
     let source = r#"
 import { ClassDeclaration } from "std/ast"
@@ -360,6 +400,51 @@ class GenericTarget {}
         .statements
         .iter()
         .any(|statement| class_name(statement) == Some("GenericTarget")));
+}
+
+#[test]
+fn generic_macro_targets_match_both_members_of_transparent_unions() {
+    let ast_types = r#"import type { InterfaceDeclaration as Face, EnumDeclaration as Enumeration } from "std/ast""#;
+    let targets = MacroModule::new(
+        "./types",
+        format!(
+            "{ast_types}\nimport {{ Transparent as Mark }} from \"std\"\n@Mark export enum Targets {{ Face, Enumeration }}"
+        ),
+    );
+    for constraint in ["Either<Face, Enumeration>", "TargetsAlias"] {
+        let macros = MacroModule::new(
+            "./macros",
+            format!(
+                r#"
+{ast_types}
+import type {{ Union as Either }} from "std"
+import type {{ Targets as TargetsAlias }} from "./types"
+export macro Keep<T extends {constraint}>(target: T): T {{ return target }}
+"#
+            ),
+        );
+        let modules = [macros, targets.clone()];
+        let apply = |declarations: &str| {
+            expand_with_modules(
+                &format!("import {{ Keep as Apply }} from \"./macros\"\n{declarations}"),
+                &modules,
+            )
+        };
+        let expanded = apply("@Apply interface Shape {}\n@Apply enum Color { Red = 0 }")
+            .unwrap_or_else(|errors| panic!("{constraint}: {errors:?}"));
+        assert!(matches!(
+            expanded.statements.as_slice(),
+            [_, Statement { kind: StatementKind::Interface(shape), .. },
+                Statement { kind: StatementKind::Enum(color), .. }]
+                if shape.name.name == "Shape" && shape.annotations.is_empty()
+                    && color.name.name == "Color" && color.annotations.is_empty()
+        ));
+
+        let errors = apply("@Apply class Other {}").expect_err(constraint);
+        assert!(matches!(
+            errors.as_slice(), [error] if error.code.as_deref() == Some("macro-target-mismatch")
+        ), "{constraint}: {errors:?}");
+    }
 }
 
 #[test]
@@ -541,5 +626,45 @@ class RuntimeSpread {}
                 && diagnostic.message.contains("unknown macro value `values`")
         }),
         "unexpected diagnostics: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn expands_statement_macros_inside_expression_function_bodies() {
+    let source = r#"
+import type { ClassDeclaration } from "std/ast"
+
+macro Bad(target: ClassDeclaration): ClassDeclaration {
+  return quote {
+    class Made {
+      value(): Number {
+        return "bad"
+      }
+    }
+  }
+}
+
+const arrow = () => {
+  @Bad
+  class Original {}
+}
+
+const holder = class {
+  run(): void {
+    @Bad
+    class Nested {}
+  }
+}
+"#;
+
+    let diagnostics = tsp::check(source).diagnostics;
+    let phases_and_codes = diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.phase, diagnostic.code()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        phases_and_codes,
+        [(CheckPhase::Resolve, "return-type-mismatch"); 2],
+        "expected one generated declaration in each expression body to be resolved, got {diagnostics:?}"
     );
 }

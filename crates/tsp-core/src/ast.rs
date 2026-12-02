@@ -488,6 +488,21 @@ pub enum ClassMemberKind {
     StaticBlock(ClassStaticBlockDeclaration),
 }
 
+impl ClassMemberKind {
+    pub(crate) fn computed_name(&self) -> Option<&Expression> {
+        let name = match self {
+            Self::Field(field) => &field.name,
+            Self::Method(method) => &method.name,
+            Self::Getter(accessor) | Self::Setter(accessor) => &accessor.name,
+            Self::Constructor(_) | Self::IndexSignature(_) | Self::StaticBlock(_) => return None,
+        };
+        match name {
+            MemberName::Computed(expression) => Some(expression),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct MemberModifiers {
     pub access: Option<AccessModifier>,
@@ -546,7 +561,6 @@ pub struct ClassFieldDeclaration {
     pub modifiers: MemberModifiers,
     pub name: MemberName,
     pub optional: bool,
-    pub definite: bool,
     pub type_node: Option<TypeNode>,
     pub initializer: Option<Expression>,
 }
@@ -608,24 +622,125 @@ pub struct EnumDeclaration {
     pub members: Vec<EnumMember>,
 }
 
+impl EnumDeclaration {
+    pub fn value_members(&self) -> impl Iterator<Item = &EnumMember> {
+        self.members
+            .iter()
+            .filter(|member| member.member_type.is_none())
+    }
+
+    /// Iterates members declared with a type expression.
+    ///
+    /// This is the syntactic member form used by `@Transparent` enums. Whether
+    /// the declaration is actually transparent still depends on resolving the
+    /// built-in `@Transparent` identity; a same-named user macro does not make
+    /// these members valid.
+    pub fn type_members(&self) -> impl Iterator<Item = (&Identifier, &TypeNode)> {
+        self.members.iter().filter_map(|member| {
+            member
+                .member_type
+                .as_ref()
+                .map(|member_type| (&member.name, member_type))
+        })
+    }
+
+    /// An initializer anywhere in the list disambiguates the other bare names.
+    pub fn is_constant_enum_syntax(&self) -> bool {
+        self.members
+            .iter()
+            .any(|member| member.initializer.is_some())
+            && self
+                .members
+                .iter()
+                .all(|member| member.form() == EnumMemberForm::Constant)
+    }
+
+    /// Classifies member syntax using the macro identity resolved at the declaration site.
+    pub fn category(&self, has_builtin_transparent: bool) -> EnumCategory {
+        let Some(first) = self.members.first() else {
+            return EnumCategory::Empty;
+        };
+        let form = first.form();
+        if !self.members.iter().all(|member| member.form() == form) {
+            return EnumCategory::Mixed;
+        }
+        match (form, has_builtin_transparent) {
+            (EnumMemberForm::Type, true) => EnumCategory::Transparent,
+            (_, true) => EnumCategory::Mixed,
+            (EnumMemberForm::Tagged, false) => EnumCategory::Tagged,
+            (EnumMemberForm::Constant, false) if self.is_constant_enum_syntax() => {
+                EnumCategory::Constant
+            }
+            _ => EnumCategory::Ambiguous,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnumCategory {
+    Transparent,
+    Constant,
+    Tagged,
+    Ambiguous,
+    Mixed,
+    #[default]
+    Empty,
+}
+
+impl EnumCategory {
+    pub(crate) fn has_value(self) -> bool {
+        matches!(self, Self::Constant | Self::Tagged | Self::Empty)
+    }
+
+    pub(crate) fn diagnostic(self) -> Option<&'static str> {
+        match self {
+            Self::Ambiguous => Some("type members require the built-in `@Transparent` macro; a constant enum requires at least one explicit initializer"),
+            Self::Mixed => Some("a `@Transparent` enum cannot declare constants or tagged payloads; type, constant, and tagged members cannot be mixed"),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumMember {
     pub span: Span,
     pub name: Identifier,
-    pub type_arguments: Vec<TypeNode>,
+    /// Present when the member is written as a type expression.
+    pub member_type: Option<TypeNode>,
     pub fields: Option<Vec<EnumMemberField>>,
     pub initializer: Option<Expression>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnumMemberForm {
+    Type,
+    Constant,
+    Tagged,
+}
+
 impl EnumMember {
-    pub(crate) fn transparent_type(&self) -> Option<TypeNode> {
-        (self.fields.is_none() && self.initializer.is_none()).then(|| TypeNode {
-            span: self.span,
-            kind: TypeNodeKind::Named {
-                name: self.name.clone(),
-                arguments: self.type_arguments.clone(),
-            },
-        })
+    pub fn form(&self) -> EnumMemberForm {
+        if self.fields.is_some() {
+            EnumMemberForm::Tagged
+        } else if self.member_type.is_some() {
+            EnumMemberForm::Type
+        } else {
+            EnumMemberForm::Constant
+        }
+    }
+
+    /// Whether this member is a bare name that can also be an auto-numbered
+    /// constant when the declaration is classified as a constant enum.
+    pub fn is_bare_type_member(&self) -> bool {
+        self.fields.is_none()
+            && self.initializer.is_none()
+            && matches!(
+                &self.member_type,
+                Some(TypeNode {
+                    kind: TypeNodeKind::Named { name, arguments },
+                    ..
+                }) if arguments.is_empty() && name.name == self.name.name
+            )
     }
 }
 
@@ -952,6 +1067,34 @@ pub struct ExpressionStatement {
 pub struct Expression {
     pub span: Span,
     pub kind: ExpressionKind,
+}
+
+impl Expression {
+    pub(crate) fn literal_iteration_nonempty(&self, keys: bool) -> Option<bool> {
+        match &self.kind {
+            ExpressionKind::Parenthesized(inner) => inner.literal_iteration_nonempty(keys),
+            ExpressionKind::StringLiteral(literal) => Some(!literal.value.is_empty()),
+            ExpressionKind::ArrayLiteral(elements) => {
+                let mut nonempty = Some(false);
+                for element in elements {
+                    let contributes = match element {
+                        ArrayElement::Expression(_) => Some(true),
+                        ArrayElement::Hole => (!keys).then_some(true),
+                        ArrayElement::Spread(spread) => {
+                            spread.argument.literal_iteration_nonempty(false)
+                        }
+                    };
+                    match contributes {
+                        Some(true) => return Some(true),
+                        None => nonempty = None,
+                        Some(false) => {}
+                    }
+                }
+                nonempty
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

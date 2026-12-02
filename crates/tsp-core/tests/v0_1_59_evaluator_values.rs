@@ -184,6 +184,87 @@ if (ok) {{ return createClassDeclaration("Verified", []) }}"#
 }
 
 #[test]
+fn for_in_and_match_in_compile_time_functions() {
+    for body in EVALUATOR_CONTROL_FLOW {
+        let source = ct_source("", body);
+        assert_eq!(ct_diagnostics(&source), [], "{body}");
+    }
+}
+
+#[test]
+fn for_in_and_match_in_macro_helpers() {
+    for body in EVALUATOR_CONTROL_FLOW {
+        let helper = format!("function check(): Boolean {{ {body} }}");
+        assert_macro_value(&macro_source(
+            &helper,
+            r#"if (check()) { return createClassDeclaration("Verified", []) }"#,
+        ));
+    }
+}
+
+const EVALUATOR_CONTROL_FLOW: &[&str] = &[
+    r#"let keys = ""
+       let key = "outer"
+       for (const key in [9, 8, 7]) {
+         if (key === "1") { continue }
+         keys = keys + key
+       }
+       if (key !== "outer") { return false }
+       for (key in "😀a") {
+         keys = keys + key
+         if (key === "2") { break }
+       }
+       return key === "2" && keys === "02012""#,
+    r#"let count = 0
+       const result = match (4) {
+         n => {
+           count = count + 1;
+           const local = n + count
+           local
+         }
+       }
+       match (0) { _ => { count = count + 1; } }
+       return result === 5 && count === 2"#,
+    r#"const result = match (1) {
+         _ => {
+           for (const key in [9]) { yield key; }
+           "miss"
+         }
+       }
+       return result === "0""#,
+    r#"match (1) { _ => { return true } }
+       return false"#,
+    r#"let count = 0
+       match (1) { _ => { if (true) { count = count + 1 } } }
+       const nested = match (0) { _ => { match (1) { _ => { yield 4; } } } }
+       return count === 1 && nested === 4"#,
+];
+
+#[test]
+fn a_semicolon_discards_the_match_tail_in_both_evaluators() {
+    let body = "const value = match (1) { _ => { true; } }\nreturn value";
+    let source = ct_source("", body);
+    assert_error_at(
+        &source,
+        &ct_diagnostics(&source),
+        "compile-time-evaluation",
+        "match (1) { _ => { true; } }",
+        "must produce a value",
+    );
+    let source = macro_source(
+        &format!("function check(): Boolean {{ {body} }}"),
+        "check()",
+    );
+    assert_error_at(
+        &source,
+        &expand(&source).unwrap_err(),
+        "macro-execution",
+        "match (1) { _ => { true; } }",
+        "must produce a value",
+    );
+}
+
+#[test]
 fn for_of_visits_code_points_and_preserves_lone_surrogates() {
     let helper = r#"function count(text: String): Number {
       let n = 0

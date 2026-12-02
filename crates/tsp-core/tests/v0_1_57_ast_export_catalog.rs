@@ -166,6 +166,5 @@ fn every_node_category_imports_without_unknown_export_diagnostics() {
 #[test]
 fn method_declaration_extends_the_class_member_category() {
     let source = tsp::stdlib_sources::source("std/ast").expect("std/ast source");
-    assert!(source.contains("export interface MethodDeclaration extends ClassMember {}"));
-    assert!(!source.contains("export interface MethodDeclaration extends Declaration {}"));
+    assert!(source.contains("export interface MethodDeclaration extends ClassMember {"));
 }

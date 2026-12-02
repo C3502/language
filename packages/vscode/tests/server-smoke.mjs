@@ -45,6 +45,9 @@ async function main() {
     )
     const environment = { ...process.env }
     delete environment.NODE_PATH
+    delete environment.NAPI_RS_FORCE_WASI
+    delete environment.NAPI_RS_NATIVE_LIBRARY_PATH
+    delete environment.NAPI_RS_WASI_FLAVOR
     delete environment.TSP_NATIVE_MODULE
     delete environment.TSP_STDLIB_DIR
 
@@ -67,6 +70,11 @@ async function main() {
       'Language server did not return initialization capabilities.',
     )
     session.notify('initialized', {})
+    await waitForStderr(
+      () => session.stderr(),
+      output => output.includes('[tsp-language-server] native backend: native'),
+      'native backend startup',
+    )
 
     const uri = 'file:///server-smoke.tsp'
     session.notify('textDocument/didOpen', {
@@ -92,6 +100,11 @@ async function main() {
         path.join(isolatedStdlib, 'std', 'collections.d.tsp'),
       ).href,
       'Definition did not resolve to the bundled standard library.',
+    )
+    assert.doesNotMatch(
+      session.stderr(),
+      /Unable to load tsp-native|native backend: wasm32-/u,
+      'The isolated server did not use the packaged native binding.',
     )
 
     await session.request(3, 'shutdown')
@@ -140,6 +153,9 @@ function createSession(serverProcess) {
 
   return {
     closed: closePromise,
+    stderr() {
+      return stderr
+    },
     notify(method, params) {
       send({ jsonrpc: '2.0', method, params })
     },
@@ -214,4 +230,15 @@ function createSession(serverProcess) {
       `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
     )
   }
+}
+
+async function waitForStderr(read, predicate, description) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    if (predicate(read())) {
+      return
+    }
+    await new Promise(resolve => setTimeout(resolve, 50))
+  }
+  throw new Error(`Timed out waiting for ${description}.\n${read()}`)
 }

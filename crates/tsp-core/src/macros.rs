@@ -3,10 +3,12 @@ use crate::annotations::{
     BuiltinMacro, Utf16String,
 };
 use crate::ast::*;
+use crate::bigint::{self, BigInt};
 use crate::diagnostic::Diagnostic;
 use crate::evaluation::{CastBindings, EvalArray};
 use crate::project::EvaluatorTypeOrigin;
 use crate::span::Span;
+use num_traits::Zero;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -254,7 +256,7 @@ pub(crate) enum MacroValue {
     Number(f64),
     String(String),
     UnpairedString(Utf16String),
-    BigInt(String),
+    BigInt(BigInt),
     PreludeClass(&'static str),
     Array(EvalArray<MacroValue>),
     Node(MacroNode),
@@ -282,9 +284,7 @@ impl crate::evaluation::CastValue for MacroValue {
             }
             (Self::String(v), TypeLiteral::String(w)) => v == &w.value,
             (Self::BigInt(v), TypeLiteral::BigInt(w)) => {
-                crate::annotations::parse_bigint_literal(v)
-                    .zip(crate::annotations::parse_bigint_literal(w))
-                    .is_some_and(|(v, w)| v == w)
+                bigint::literal(w).is_ok_and(|literal| *v == literal)
             }
             _ => false,
         }
@@ -371,14 +371,25 @@ pub(crate) struct MacroError {
     span: Span,
     code: &'static str,
     message: String,
+    flow: Option<Box<Flow>>,
 }
 
 impl MacroError {
+    fn bigint(span: Span, message: &'static str) -> Self {
+        let code = if message == bigint::BUDGET_ERROR {
+            "macro-budget-exceeded"
+        } else {
+            "macro-execution"
+        };
+        Self::new(span, code, message)
+    }
+
     fn new(span: Span, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             span,
             code,
             message: message.into(),
+            flow: None,
         }
     }
 
@@ -412,7 +423,11 @@ impl ExpansionState {
     }
 
     pub(crate) fn tick(&mut self, span: Span) -> MacroResult<()> {
-        self.steps += 1;
+        self.charge(span, 1)
+    }
+
+    fn charge(&mut self, span: Span, steps: usize) -> MacroResult<()> {
+        self.steps += steps;
         if self.steps > MAX_EXECUTION_STEPS {
             return Err(MacroError::new(
                 span,
@@ -1575,7 +1590,7 @@ impl MacroTypeBindings {
                     if let Some(members) = declaration
                         .members
                         .iter()
-                        .map(EnumMember::transparent_type)
+                        .map(|member| member.member_type.clone())
                         .collect::<Option<Vec<_>>>()
                         .filter(|v| !v.is_empty())
                     {
@@ -2063,6 +2078,16 @@ fn expand_statement(
                     })
                     .collect()
             }
+            ExportKind::DefaultExpression(mut expression) => {
+                expand_expression_children(world, module, &mut expression, depth + 1, state);
+                vec![Statement {
+                    span: statement.span,
+                    kind: StatementKind::Export(ExportDeclaration {
+                        span: export_span,
+                        kind: ExportKind::DefaultExpression(expression),
+                    }),
+                }]
+            }
             other => vec![Statement {
                 span: statement.span,
                 kind: StatementKind::Export(ExportDeclaration {
@@ -2144,8 +2169,19 @@ fn expand_statement_children(
             );
             expand_block_children(world, module, &mut function.body, depth + 1, state);
         }
+        StatementKind::Variable(variable) => {
+            expand_variable_children(world, module, variable, depth + 1, state);
+        }
         StatementKind::Class(class) => {
+            expand_class_heritage_children(world, module, &mut class.extends, depth + 1, state);
             expand_class_members(world, module, &mut class.members, depth + 1, state);
+        }
+        StatementKind::Enum(enumeration) => {
+            for member in &mut enumeration.members {
+                if let Some(initializer) = &mut member.initializer {
+                    expand_expression_children(world, module, initializer, depth + 1, state);
+                }
+            }
         }
         StatementKind::Interface(interface) => {
             expand_interface_members(world, module, &mut interface.members, depth + 1, state);
@@ -2172,6 +2208,7 @@ fn expand_statement_children(
             expand_block_children(world, module, block, depth + 1, state);
         }
         StatementKind::If(branch) => {
+            expand_expression_children(world, module, &mut branch.condition, depth + 1, state);
             *branch.then_branch = expand_statement_children(
                 world,
                 module,
@@ -2190,6 +2227,13 @@ fn expand_statement_children(
             }
         }
         StatementKind::While(loop_statement) => {
+            expand_expression_children(
+                world,
+                module,
+                &mut loop_statement.condition,
+                depth + 1,
+                state,
+            );
             *loop_statement.body = expand_statement_children(
                 world,
                 module,
@@ -2198,7 +2242,39 @@ fn expand_statement_children(
                 state,
             );
         }
+        StatementKind::DoWhile(loop_statement) => {
+            *loop_statement.body = expand_statement_children(
+                world,
+                module,
+                (*loop_statement.body).clone(),
+                depth + 1,
+                state,
+            );
+            expand_expression_children(
+                world,
+                module,
+                &mut loop_statement.condition,
+                depth + 1,
+                state,
+            );
+        }
         StatementKind::For(loop_statement) => {
+            if let Some(initializer) = &mut loop_statement.initializer {
+                match initializer {
+                    ForInitializer::Variable(variable) => {
+                        expand_variable_children(world, module, variable, depth + 1, state);
+                    }
+                    ForInitializer::Expression(expression) => {
+                        expand_expression_children(world, module, expression, depth + 1, state);
+                    }
+                }
+            }
+            if let Some(condition) = &mut loop_statement.condition {
+                expand_expression_children(world, module, condition, depth + 1, state);
+            }
+            if let Some(update) = &mut loop_statement.update {
+                expand_expression_children(world, module, update, depth + 1, state);
+            }
             *loop_statement.body = expand_statement_children(
                 world,
                 module,
@@ -2208,6 +2284,20 @@ fn expand_statement_children(
             );
         }
         StatementKind::ForIn(loop_statement) => {
+            expand_each_binding_children(
+                world,
+                module,
+                &mut loop_statement.binding,
+                depth + 1,
+                state,
+            );
+            expand_expression_children(
+                world,
+                module,
+                &mut loop_statement.expression,
+                depth + 1,
+                state,
+            );
             *loop_statement.body = expand_statement_children(
                 world,
                 module,
@@ -2217,6 +2307,20 @@ fn expand_statement_children(
             );
         }
         StatementKind::ForOf(loop_statement) => {
+            expand_each_binding_children(
+                world,
+                module,
+                &mut loop_statement.binding,
+                depth + 1,
+                state,
+            );
+            expand_expression_children(
+                world,
+                module,
+                &mut loop_statement.expression,
+                depth + 1,
+                state,
+            );
             *loop_statement.body = expand_statement_children(
                 world,
                 module,
@@ -2228,15 +2332,289 @@ fn expand_statement_children(
         StatementKind::Try(try_statement) => {
             expand_block_children(world, module, &mut try_statement.body, depth + 1, state);
             for clause in &mut try_statement.catch_clauses {
+                if let Some(parameter) = &mut clause.parameter {
+                    if let Some(guard) = &mut parameter.guard {
+                        expand_expression_children(world, module, guard, depth + 1, state);
+                    }
+                }
                 expand_block_children(world, module, &mut clause.body, depth + 1, state);
             }
             if let Some(finally_body) = &mut try_statement.finally_body {
                 expand_block_children(world, module, finally_body, depth + 1, state);
             }
         }
+        StatementKind::Return(return_statement) => {
+            if let Some(argument) = &mut return_statement.argument {
+                expand_expression_children(world, module, argument, depth + 1, state);
+            }
+        }
+        StatementKind::Expression(expression) => {
+            expand_expression_children(world, module, &mut expression.expression, depth + 1, state);
+        }
+        StatementKind::Using(using_statement) => {
+            for declaration in &mut using_statement.declarations {
+                expand_expression_children(
+                    world,
+                    module,
+                    &mut declaration.initializer,
+                    depth + 1,
+                    state,
+                );
+            }
+        }
         _ => {}
     }
     statement
+}
+
+fn expand_each_binding_children(
+    world: &World,
+    module: usize,
+    binding: &mut ForEachBinding,
+    depth: usize,
+    state: &mut ExpansionState,
+) {
+    match binding {
+        ForEachBinding::Variable(variable) => {
+            expand_variable_children(world, module, variable, depth, state);
+        }
+        ForEachBinding::Expression(expression) => {
+            expand_expression_children(world, module, expression, depth, state);
+        }
+    }
+}
+
+fn expand_variable_children(
+    world: &World,
+    module: usize,
+    variable: &mut VariableStatement,
+    depth: usize,
+    state: &mut ExpansionState,
+) {
+    for declaration in &mut variable.declarations {
+        expand_binding_pattern_children(world, module, &mut declaration.pattern, depth, state);
+        if let Some(initializer) = &mut declaration.initializer {
+            expand_expression_children(world, module, initializer, depth, state);
+        }
+    }
+}
+
+fn expand_binding_pattern_children(
+    world: &World,
+    module: usize,
+    pattern: &mut BindingPattern,
+    depth: usize,
+    state: &mut ExpansionState,
+) {
+    let BindingPattern::Array(array) = pattern else {
+        return;
+    };
+    for element in &mut array.elements {
+        match element {
+            ArrayBindingElement::Binding {
+                pattern,
+                default_value,
+                ..
+            } => {
+                expand_binding_pattern_children(world, module, pattern, depth, state);
+                if let Some(default_value) = default_value {
+                    expand_expression_children(world, module, default_value, depth, state);
+                }
+            }
+            ArrayBindingElement::Rest(rest) => {
+                expand_binding_pattern_children(world, module, &mut rest.pattern, depth, state);
+            }
+            ArrayBindingElement::Hole(_) => {}
+        }
+    }
+}
+
+fn expand_class_heritage_children(
+    world: &World,
+    module: usize,
+    heritage: &mut Option<ClassHeritage>,
+    depth: usize,
+    state: &mut ExpansionState,
+) {
+    if let Some(ClassHeritage::Expression(expression)) = heritage {
+        expand_expression_children(world, module, expression, depth, state);
+    }
+}
+
+fn expand_expression_children(
+    world: &World,
+    module: usize,
+    expression: &mut Expression,
+    depth: usize,
+    state: &mut ExpansionState,
+) {
+    match &mut expression.kind {
+        ExpressionKind::ArrayLiteral(elements) => {
+            for element in elements {
+                match element {
+                    ArrayElement::Expression(expression) => {
+                        expand_expression_children(world, module, expression, depth, state)
+                    }
+                    ArrayElement::Spread(spread) => expand_expression_children(
+                        world,
+                        module,
+                        &mut spread.argument,
+                        depth,
+                        state,
+                    ),
+                    ArrayElement::Hole => {}
+                }
+            }
+        }
+        ExpressionKind::Parenthesized(inner)
+        | ExpressionKind::Unary { operand: inner, .. }
+        | ExpressionKind::Update { operand: inner, .. }
+        | ExpressionKind::Await(inner) => {
+            expand_expression_children(world, module, inner, depth, state);
+        }
+        ExpressionKind::Binary { left, right, .. } => {
+            expand_expression_children(world, module, left, depth, state);
+            expand_expression_children(world, module, right, depth, state);
+        }
+        ExpressionKind::InstanceOf { value, .. } => {
+            expand_expression_children(world, module, value, depth, state);
+        }
+        ExpressionKind::Conditional {
+            condition,
+            when_true,
+            when_false,
+        } => {
+            expand_expression_children(world, module, condition, depth, state);
+            expand_expression_children(world, module, when_true, depth, state);
+            expand_expression_children(world, module, when_false, depth, state);
+        }
+        ExpressionKind::Assignment { target, value, .. } => {
+            expand_expression_children(world, module, target, depth, state);
+            expand_expression_children(world, module, value, depth, state);
+        }
+        ExpressionKind::Call {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        }
+        | ExpressionKind::New {
+            callee,
+            arguments,
+            trailing_closure,
+            ..
+        } => {
+            expand_expression_children(world, module, callee, depth, state);
+            for argument in arguments {
+                match argument {
+                    CallArgument::Expression(expression) => {
+                        expand_expression_children(world, module, expression, depth, state)
+                    }
+                    CallArgument::Spread(spread) => expand_expression_children(
+                        world,
+                        module,
+                        &mut spread.argument,
+                        depth,
+                        state,
+                    ),
+                }
+            }
+            if let Some(closure) = trailing_closure {
+                expand_arrow_function_children(world, module, closure, depth, state);
+            }
+        }
+        ExpressionKind::Member { object, .. } => {
+            expand_expression_children(world, module, object, depth, state);
+        }
+        ExpressionKind::Index { object, index, .. } => {
+            expand_expression_children(world, module, object, depth, state);
+            expand_expression_children(world, module, index, depth, state);
+        }
+        ExpressionKind::Yield(yield_expression) => {
+            if let Some(argument) = &mut yield_expression.argument {
+                expand_expression_children(world, module, argument, depth, state);
+            }
+        }
+        ExpressionKind::Arrow(arrow) => {
+            expand_arrow_function_children(world, module, arrow, depth, state);
+        }
+        ExpressionKind::Function(function) => {
+            function.parameters = expand_parameters(
+                world,
+                module,
+                std::mem::take(&mut function.parameters),
+                depth + 1,
+                state,
+            );
+            expand_block_children(world, module, &mut function.body, depth + 1, state);
+        }
+        ExpressionKind::Class(class) => {
+            expand_class_heritage_children(world, module, &mut class.extends, depth + 1, state);
+            expand_class_members(world, module, &mut class.members, depth + 1, state);
+        }
+        ExpressionKind::Import(import) => {
+            expand_expression_children(world, module, &mut import.argument, depth, state);
+        }
+        ExpressionKind::As { expression, .. } => {
+            expand_expression_children(world, module, expression, depth, state);
+        }
+        ExpressionKind::Match(match_expression) => {
+            expand_expression_children(world, module, &mut match_expression.subject, depth, state);
+            for arm in &mut match_expression.arms {
+                if let Some(guard) = &mut arm.guard {
+                    expand_expression_children(world, module, guard, depth, state);
+                }
+                match &mut arm.body {
+                    MatchArmBody::Expression(expression) => {
+                        expand_expression_children(world, module, expression, depth, state)
+                    }
+                    MatchArmBody::Block(block) => {
+                        expand_block_children(world, module, block, depth + 1, state)
+                    }
+                }
+            }
+        }
+        ExpressionKind::Template(template) => {
+            for expression in &mut template.expressions {
+                expand_expression_children(world, module, expression, depth, state);
+            }
+        }
+        ExpressionKind::Quote(_) => {}
+        ExpressionKind::Identifier(_)
+        | ExpressionKind::NumberLiteral(_)
+        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::StringLiteral(_)
+        | ExpressionKind::BooleanLiteral(_)
+        | ExpressionKind::NullLiteral
+        | ExpressionKind::UndefinedLiteral
+        | ExpressionKind::This
+        | ExpressionKind::Super
+        | ExpressionKind::Annotation(_) => {}
+    }
+}
+
+fn expand_arrow_function_children(
+    world: &World,
+    module: usize,
+    arrow: &mut ArrowFunctionExpression,
+    depth: usize,
+    state: &mut ExpansionState,
+) {
+    arrow.parameters = expand_parameters(
+        world,
+        module,
+        std::mem::take(&mut arrow.parameters),
+        depth + 1,
+        state,
+    );
+    match &mut arrow.body {
+        ArrowFunctionBody::Block(block) => {
+            expand_block_children(world, module, block, depth + 1, state);
+        }
+        ArrowFunctionBody::Expression(expression) => {
+            expand_expression_children(world, module, expression, depth + 1, state);
+        }
+    }
 }
 
 fn expand_block_children(
@@ -2320,7 +2698,18 @@ fn expand_class_member_children(
     state: &mut ExpansionState,
 ) -> ClassMember {
     match &mut member.kind {
+        ClassMemberKind::Field(field) => {
+            if let MemberName::Computed(expression) = &mut field.name {
+                expand_expression_children(world, module, expression, depth + 1, state);
+            }
+            if let Some(initializer) = &mut field.initializer {
+                expand_expression_children(world, module, initializer, depth + 1, state);
+            }
+        }
         ClassMemberKind::Method(method) => {
+            if let MemberName::Computed(expression) = &mut method.name {
+                expand_expression_children(world, module, expression, depth + 1, state);
+            }
             method.parameters = expand_parameters(
                 world,
                 module,
@@ -2331,6 +2720,9 @@ fn expand_class_member_children(
             expand_block_children(world, module, &mut method.body, depth + 1, state);
         }
         ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => {
+            if let MemberName::Computed(expression) = &mut accessor.name {
+                expand_expression_children(world, module, expression, depth + 1, state);
+            }
             accessor.parameters = expand_parameters(
                 world,
                 module,
@@ -2425,9 +2817,17 @@ fn expand_interface_member_children(
     state: &mut ExpansionState,
 ) -> InterfaceMember {
     match &mut member.kind {
+        InterfaceMemberKind::Field(field) => {
+            if let MemberName::Computed(expression) = &mut field.name {
+                expand_expression_children(world, module, expression, depth + 1, state);
+            }
+        }
         InterfaceMemberKind::Method(method)
         | InterfaceMemberKind::Getter(method)
         | InterfaceMemberKind::Setter(method) => {
+            if let MemberName::Computed(expression) = &mut method.name {
+                expand_expression_children(world, module, expression, depth + 1, state);
+            }
             method.parameters = expand_parameters(
                 world,
                 module,
@@ -2473,6 +2873,8 @@ fn expand_parameters(
             .collect::<Vec<_>>();
 
         if macro_calls.is_empty() {
+            let mut parameter = parameter;
+            expand_parameter_children(world, module, &mut parameter, depth, state);
             expanded.push(parameter);
             continue;
         }
@@ -2500,10 +2902,25 @@ fn expand_parameters(
             }
             current = next;
         }
-        expanded.extend(current);
+        for mut parameter in current {
+            expand_parameter_children(world, module, &mut parameter, depth, state);
+            expanded.push(parameter);
+        }
     }
-    let _ = depth;
     expanded
+}
+
+fn expand_parameter_children(
+    world: &World,
+    module: usize,
+    parameter: &mut Parameter,
+    depth: usize,
+    state: &mut ExpansionState,
+) {
+    expand_binding_pattern_children(world, module, &mut parameter.pattern, depth, state);
+    if let Some(default_value) = &mut parameter.default_value {
+        expand_expression_children(world, module, default_value, depth, state);
+    }
 }
 
 fn execute_statement_macro(
@@ -3464,6 +3881,11 @@ fn execute_macro(
         MacroValue::Node(target),
     )?;
     match evaluator.execute_block(&declaration.body)? {
+        Flow::MatchYield(_) => Err(MacroError::new(
+            declaration.span,
+            "macro-execution",
+            "yield must belong to a match branch",
+        )),
         Flow::Return(value) => Ok(value),
         Flow::Break | Flow::Continue => Err(MacroError::new(
             declaration.span,
@@ -3479,6 +3901,7 @@ fn execute_macro(
 enum Flow {
     None,
     Return(MacroValue),
+    MatchYield(MacroValue),
     Break,
     Continue,
 }
@@ -3806,36 +4229,49 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 
     fn execute_block(&mut self, block: &BlockStatement) -> MacroResult<Flow> {
+        self.execute_block_with_tail(block, false)
+    }
+
+    fn execute_block_with_tail(
+        &mut self,
+        block: &BlockStatement,
+        match_tail: bool,
+    ) -> MacroResult<Flow> {
         self.push_block_scope(block);
-        let mut result = Flow::None;
-        for statement in &block.statements {
-            let flow = self.execute_statement(statement)?;
-            if !matches!(flow, Flow::None) {
-                result = flow;
-                break;
+        let result = (|| {
+            for (index, statement) in block.statements.iter().enumerate() {
+                if match_tail && index + 1 == block.statements.len() {
+                    if let Some(tail) = crate::compile_time::match_tail_expression(statement) {
+                        self.state.tick(statement.span)?;
+                        return self.evaluate_expression(tail).map(Flow::MatchYield);
+                    }
+                }
+                let flow = self.execute_statement(statement)?;
+                if !matches!(flow, Flow::None) {
+                    return Ok(flow);
+                }
             }
-        }
+            Ok(Flow::None)
+        })();
         self.pop_scope();
-        Ok(result)
+        result
     }
 
     fn execute_statement(&mut self, statement: &Statement) -> MacroResult<Flow> {
+        self.execute_statement_inner(statement)
+            .or_else(|mut error| error.flow.take().map(|flow| *flow).ok_or(error))
+    }
+
+    fn execute_statement_inner(&mut self, statement: &Statement) -> MacroResult<Flow> {
         self.state.tick(statement.span)?;
         match &statement.kind {
             StatementKind::Variable(variable) => {
                 for declaration in &variable.declarations {
-                    let name = binding_name(&declaration.pattern).ok_or_else(|| {
-                        MacroError::new(
-                            declaration.span,
-                            "macro-unsupported",
-                            "macro local declarations must use identifier bindings",
-                        )
-                    })?;
                     let value = match &declaration.initializer {
                         Some(initializer) => self.evaluate_expression(initializer)?,
                         None => MacroValue::Undefined,
                     };
-                    self.bind(name, value);
+                    self.bind_parameter_pattern(&declaration.pattern, value)?;
                 }
                 Ok(Flow::None)
             }
@@ -3857,18 +4293,67 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             }
             StatementKind::Block(block) => self.execute_block(block),
             StatementKind::Expression(expression) => {
-                self.evaluate_expression(&expression.expression)?;
+                match &crate::compile_time::strip_parenthesized(&expression.expression).kind {
+                    ExpressionKind::Yield(value) => {
+                        return self.evaluate_match_yield(value).map(Flow::MatchYield)
+                    }
+                    ExpressionKind::Match(arm) => {
+                        self.evaluate_match(arm.span, arm)?;
+                    }
+                    _ => {
+                        self.evaluate_expression(&expression.expression)?;
+                    }
+                }
                 Ok(Flow::None)
             }
             StatementKind::While(while_statement) => {
                 while truthy(&self.evaluate_expression(&while_statement.condition)?) {
+                    self.state.tick(while_statement.span)?;
                     match self.execute_statement(&while_statement.body)? {
                         Flow::None | Flow::Continue => {}
                         Flow::Break => break,
-                        flow @ Flow::Return(_) => return Ok(flow),
+                        flow => return Ok(flow),
                     }
                 }
                 Ok(Flow::None)
+            }
+            StatementKind::DoWhile(do_while) => {
+                loop {
+                    self.state.tick(do_while.span)?;
+                    match self.execute_statement(&do_while.body)? {
+                        Flow::None | Flow::Continue => {}
+                        Flow::Break => break,
+                        flow => return Ok(flow),
+                    }
+                    if !truthy(&self.evaluate_expression(&do_while.condition)?) {
+                        break;
+                    }
+                }
+                Ok(Flow::None)
+            }
+            StatementKind::For(for_statement) => {
+                self.scopes.push(HashMap::new());
+                let result = self.execute_for(for_statement);
+                self.pop_scope();
+                result
+            }
+            StatementKind::ForIn(loop_) => {
+                let source = self.evaluate_expression(&loop_.expression)?;
+                let keys =
+                    crate::compile_time::iteration_keys(source.as_array(), source.string_units())
+                        .ok_or_else(|| {
+                        MacroError::new(
+                            loop_.expression.span,
+                            "macro-execution",
+                            "macro for-in requires an array or String",
+                        )
+                    })?;
+                self.execute_for_each(
+                    &loop_.binding,
+                    &loop_.body,
+                    loop_.span,
+                    keys.map(MacroValue::String),
+                )
             }
             StatementKind::ForOf(loop_) if !loop_.is_await => {
                 let source = self.evaluate_expression(&loop_.expression)?;
@@ -3884,29 +4369,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         "macro for-of requires an array or String",
                     )
                 })?;
-                for value in elements {
-                    self.scopes.push(HashMap::new());
-                    let result = (|| {
-                        match &loop_.binding {
-                            ForEachBinding::Variable(declaration) => {
-                                let pattern = &declaration.declarations[0].pattern;
-                                self.bind_parameter_pattern(pattern, value)?;
-                            }
-                            ForEachBinding::Expression(target) => {
-                                let place = self.resolve_place(target)?;
-                                self.write_place(place, value, target.span)?;
-                            }
-                        }
-                        self.execute_statement(&loop_.body)
-                    })();
-                    self.pop_scope();
-                    match result? {
-                        Flow::Break => break,
-                        flow @ Flow::Return(_) => return Ok(flow),
-                        Flow::None | Flow::Continue => {}
-                    }
-                }
-                Ok(Flow::None)
+                self.execute_for_each(&loop_.binding, &loop_.body, loop_.span, elements)
             }
             StatementKind::Break(_) => Ok(Flow::Break),
             StatementKind::Continue(_) => Ok(Flow::Continue),
@@ -3922,9 +4385,78 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         }
     }
 
+    fn execute_for_each(
+        &mut self,
+        binding: &ForEachBinding,
+        body: &Statement,
+        span: Span,
+        elements: impl Iterator<Item = MacroValue>,
+    ) -> MacroResult<Flow> {
+        for value in elements {
+            self.state.tick(span)?;
+            self.scopes.push(HashMap::new());
+            let result = (|| {
+                match binding {
+                    ForEachBinding::Variable(declaration) => {
+                        self.bind_parameter_pattern(&declaration.declarations[0].pattern, value)?
+                    }
+                    ForEachBinding::Expression(target) => {
+                        let place = self.resolve_place(target)?;
+                        self.write_place(place, value, target.span)?;
+                    }
+                }
+                self.execute_statement(body)
+            })();
+            self.pop_scope();
+            match result? {
+                Flow::Break => break,
+                Flow::None | Flow::Continue => {}
+                flow => return Ok(flow),
+            }
+        }
+        Ok(Flow::None)
+    }
+
+    fn execute_for(&mut self, for_statement: &ForStatement) -> MacroResult<Flow> {
+        match &for_statement.initializer {
+            Some(ForInitializer::Variable(variable)) => {
+                self.execute_statement(&Statement {
+                    span: variable.span,
+                    kind: StatementKind::Variable(variable.clone()),
+                })?;
+            }
+            Some(ForInitializer::Expression(expression)) => {
+                self.evaluate_expression(expression)?;
+            }
+            None => {}
+        }
+        loop {
+            self.state.tick(for_statement.span)?;
+            if let Some(condition) = &for_statement.condition {
+                if !truthy(&self.evaluate_expression(condition)?) {
+                    break;
+                }
+            }
+            match self.execute_statement(&for_statement.body)? {
+                Flow::None | Flow::Continue => {}
+                Flow::Break => break,
+                flow => return Ok(flow),
+            }
+            if let Some(update) = &for_statement.update {
+                self.evaluate_expression(update)?;
+            }
+        }
+        Ok(Flow::None)
+    }
+
     fn evaluate_expression(&mut self, expression: &Expression) -> MacroResult<MacroValue> {
         let result = self.evaluate_chain(expression)?;
-        self.chain_value(result)
+        let value = self.chain_value(result)?;
+        if let MacroValue::BigInt(integer) = &value {
+            self.state
+                .charge(expression.span, integer.bits().div_ceil(64) as usize)?;
+        }
+        Ok(value)
     }
 
     fn chain_value(&self, result: ChainResult<'_>) -> MacroResult<MacroValue> {
@@ -4049,9 +4581,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 })?;
                 Ok(MacroValue::Number(parsed))
             }
-            ExpressionKind::BigIntLiteral(value) => {
-                Ok(MacroValue::BigInt(value.trim_end_matches('n').to_owned()))
-            }
+            ExpressionKind::BigIntLiteral(value) => bigint::literal(value)
+                .map(MacroValue::BigInt)
+                .map_err(|message| MacroError::bigint(expression.span, message)),
             ExpressionKind::StringLiteral(value) => Ok(MacroValue::String(value.value.clone())),
             ExpressionKind::BooleanLiteral(value) => Ok(MacroValue::Boolean(*value)),
             ExpressionKind::NullLiteral => Ok(MacroValue::Null),
@@ -4089,6 +4621,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     (UnaryOperator::Not, value) => Ok(MacroValue::Boolean(!truthy(&value))),
                     (UnaryOperator::Negate, MacroValue::Number(value)) => {
                         Ok(MacroValue::Number(-value))
+                    }
+                    (UnaryOperator::Negate, MacroValue::BigInt(value)) => {
+                        Ok(MacroValue::BigInt(-value))
+                    }
+                    (UnaryOperator::BitwiseNot, MacroValue::BigInt(value)) => {
+                        bigint::bounded(!value)
+                            .map(MacroValue::BigInt)
+                            .map_err(|message| MacroError::bigint(expression.span, message))
                     }
                     (UnaryOperator::Positive, MacroValue::Number(value)) => {
                         Ok(MacroValue::Number(value))
@@ -4189,9 +4729,15 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             ExpressionKind::Annotation(annotation) => {
                 self.evaluate_diagnostic_annotation(annotation)
             }
-            ExpressionKind::Match(match_expression) => {
-                self.evaluate_match(expression.span, match_expression)
-            }
+            ExpressionKind::Match(match_expression) => self
+                .evaluate_match(expression.span, match_expression)?
+                .ok_or_else(|| {
+                    MacroError::new(
+                        expression.span,
+                        "macro-execution",
+                        "macro match arm must produce a value",
+                    )
+                }),
             ExpressionKind::Quote(quote) => self.evaluate_quote(quote),
             _ => Err(MacroError::new(
                 expression.span,
@@ -4502,6 +5048,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 let value = arguments.first().cloned().unwrap_or(MacroValue::Undefined);
                 let number = match value {
                     MacroValue::Number(value) => value,
+                    MacroValue::BigInt(value) => bigint::to_number(&value)
+                        .map_err(|message| MacroError::bigint(span, message))?,
                     MacroValue::String(value) => value.parse::<f64>().map_err(|_| {
                         MacroError::new(
                             span,
@@ -4537,20 +5085,13 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 };
                 match value {
                     MacroValue::BigInt(value) => Ok(MacroValue::BigInt(value.clone())),
-                    MacroValue::Number(value) if value.fract() == 0.0 => {
-                        Ok(MacroValue::BigInt(format!("{value:.0}")))
-                    }
-                    MacroValue::String(value) => {
-                        if value.parse::<i128>().is_ok() {
-                            Ok(MacroValue::BigInt(value.clone()))
-                        } else {
-                            Err(MacroError::new(
-                                span,
-                                "macro-execution",
-                                format!("`BigInt({value:?})` is not an integer"),
-                            ))
-                        }
-                    }
+                    MacroValue::Number(value) => bigint::from_number(*value)
+                        .map(MacroValue::BigInt)
+                        .map_err(|message| MacroError::bigint(span, message)),
+                    MacroValue::String(value) => bigint::from_string(value)
+                        .map(MacroValue::BigInt)
+                        .map_err(|message| MacroError::bigint(span, message)),
+                    MacroValue::Boolean(value) => Ok(MacroValue::BigInt(BigInt::from(*value))),
                     _ => Err(MacroError::new(
                         span,
                         "macro-execution",
@@ -4847,6 +5388,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             function.span,
         )?;
         match evaluator.execute_block(&function.body)? {
+            Flow::MatchYield(_) => Err(MacroError::new(
+                function.span,
+                "macro-execution",
+                "yield must belong to a match branch",
+            )),
             Flow::Return(value) => Ok(value),
             Flow::Break | Flow::Continue => Err(MacroError::new(
                 function.span,
@@ -4999,47 +5545,66 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         }
     }
 
+    fn evaluate_match_yield(&mut self, expression: &YieldExpression) -> MacroResult<MacroValue> {
+        if expression.delegate {
+            return Err(MacroError::new(
+                expression.span,
+                "macro-execution",
+                "macro match cannot delegate yield",
+            ));
+        }
+        match &expression.argument {
+            Some(value) => self.evaluate_expression(value),
+            None => Ok(MacroValue::Undefined),
+        }
+    }
+
     fn evaluate_match(
         &mut self,
         span: Span,
         match_expression: &MatchExpression,
-    ) -> MacroResult<MacroValue> {
+    ) -> MacroResult<Option<MacroValue>> {
         let subject = self.evaluate_expression(&match_expression.subject)?;
         for arm in &match_expression.arms {
-            if !self.pattern_matches(&arm.pattern, &subject)? {
-                continue;
-            }
-            if let Some(guard) = &arm.guard {
-                if !truthy(&self.evaluate_expression(guard)?) {
-                    continue;
+            self.scopes.push(HashMap::new());
+            let result = (|| {
+                if !self.pattern_matches(&arm.pattern, &subject)? {
+                    return Ok(None);
                 }
-            }
-            return match &arm.body {
-                MatchArmBody::Expression(expression) => self.evaluate_expression(expression),
-                MatchArmBody::Block(block) => {
-                    let previous_len = block.statements.len();
-                    if previous_len == 0 {
-                        return Ok(MacroValue::Undefined);
+                if let Some(guard) = &arm.guard {
+                    if !truthy(&self.evaluate_expression(guard)?) {
+                        return Ok(None);
                     }
-                    self.push_block_scope(block);
-                    let result = (|| {
-                        for statement in &block.statements[..previous_len - 1] {
-                            let flow = self.execute_statement(statement)?;
-                            if let Flow::Return(value) = flow {
-                                return Ok(value);
-                            }
-                        }
-                        match &block.statements[previous_len - 1].kind {
-                            StatementKind::Expression(expression) => {
-                                self.evaluate_expression(&expression.expression)
-                            }
-                            _ => Ok(MacroValue::Undefined),
-                        }
-                    })();
-                    self.pop_scope();
-                    result
                 }
-            };
+                let value = match &arm.body {
+                    MatchArmBody::Expression(expression) => Some(
+                        match &crate::compile_time::strip_parenthesized(expression).kind {
+                            ExpressionKind::Yield(value) => self.evaluate_match_yield(value)?,
+                            _ => self.evaluate_expression(expression)?,
+                        },
+                    ),
+                    MatchArmBody::Block(block) => {
+                        match self.execute_block_with_tail(block, true)? {
+                            Flow::MatchYield(value) => Some(value),
+                            Flow::None => None,
+                            flow => {
+                                let mut error = MacroError::new(
+                                    arm.span,
+                                    "macro-execution",
+                                    "match control flow escaped its statement",
+                                );
+                                error.flow = Some(Box::new(flow));
+                                return Err(error);
+                            }
+                        }
+                    }
+                };
+                Ok(Some(value))
+            })();
+            self.pop_scope();
+            if let Some(value) = result? {
+                return Ok(value);
+            }
         }
         Err(MacroError::new(
             span,
@@ -5581,7 +6146,9 @@ impl<'a> Hygienizer<'a> {
                 self.push_scope();
                 self.type_parameters(&mut enum_declaration.type_parameters);
                 for member in &mut enum_declaration.members {
-                    self.types(&mut member.type_arguments);
+                    if let Some(member_type) = &mut member.member_type {
+                        self.type_node(member_type);
+                    }
                     if let Some(fields) = &mut member.fields {
                         for field in fields {
                             self.type_node(&mut field.type_node);
@@ -6279,12 +6846,6 @@ impl<'a> Hygienizer<'a> {
     }
 }
 
-fn binding_name(pattern: &BindingPattern) -> Option<String> {
-    pattern
-        .as_identifier()
-        .map(|identifier| identifier.name.clone())
-}
-
 fn module_ast_summary(module: &ModuleInfo) -> String {
     format!(
         "{}: {} statements, {} macros, {} functions",
@@ -6413,7 +6974,7 @@ fn truthy(value: &MacroValue) -> bool {
         MacroValue::Boolean(value) => *value,
         MacroValue::Number(value) => *value != 0.0 && !value.is_nan(),
         MacroValue::String(value) => !value.is_empty(),
-        MacroValue::BigInt(value) => value != "0",
+        MacroValue::BigInt(value) => !value.is_zero(),
         MacroValue::UnpairedString(_)
         | MacroValue::Array(_)
         | MacroValue::Node(_)
@@ -6441,6 +7002,15 @@ fn evaluate_binary(
     left: MacroValue,
     right: MacroValue,
 ) -> MacroResult<MacroValue> {
+    if let (MacroValue::BigInt(left), MacroValue::BigInt(right)) = (&left, &right) {
+        if crate::operator::is_arithmetic_operator(operator)
+            || crate::operator::is_bitwise_operator(operator)
+        {
+            return bigint::arithmetic(operator, left, right)
+                .map(MacroValue::BigInt)
+                .map_err(|message| MacroError::bigint(span, message));
+        }
+    }
     match operator {
         BinaryOperator::Add => match (left, right) {
             (MacroValue::Number(left), MacroValue::Number(right)) => {
@@ -6516,6 +7086,7 @@ fn evaluate_binary(
         | BinaryOperator::GreaterEqual => {
             let ordering = match (&left, &right) {
                 (MacroValue::Number(left), MacroValue::Number(right)) => left.partial_cmp(right),
+                (MacroValue::BigInt(left), MacroValue::BigInt(right)) => Some(left.cmp(right)),
                 _ => {
                     let (Some(left_units), Some(right_units)) =
                         (left.string_units(), right.string_units())
@@ -6607,7 +7178,7 @@ fn macro_value_to_string(value: &MacroValue, span: Span) -> MacroResult<Utf16Str
         MacroValue::String(value) => Ok(value.as_str().into()),
         MacroValue::UnpairedString(value) => Ok(value.clone()),
         MacroValue::Number(value) => Ok(format_number(*value).into()),
-        MacroValue::BigInt(value) => Ok(value.as_str().into()),
+        MacroValue::BigInt(value) => Ok(value.to_string().into()),
         MacroValue::Boolean(value) => Ok(value.to_string().into()),
         MacroValue::Null => Ok("null".into()),
         MacroValue::Undefined | MacroValue::Void => Ok("undefined".into()),
@@ -6775,7 +7346,13 @@ fn create_enum_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<
                 MacroValue::Node(MacroNode::Identifier(identifier)) => Ok(EnumMember {
                     span,
                     name: identifier.clone(),
-                    type_arguments: Vec::new(),
+                    member_type: Some(TypeNode {
+                        span: identifier.span,
+                        kind: TypeNodeKind::Named {
+                            name: identifier.clone(),
+                            arguments: Vec::new(),
+                        },
+                    }),
                     fields: None,
                     initializer: None,
                 }),
@@ -7501,8 +8078,7 @@ fn pattern_literal_matches(literal: &PatternLiteral, value: &MacroValue) -> bool
             left.parse::<f64>().is_ok_and(|left| left == *right)
         }
         (PatternLiteral::BigInt(left), MacroValue::BigInt(right)) => {
-            crate::pattern_values::canonical_bigint(left)
-                == crate::pattern_values::canonical_bigint(right)
+            bigint::literal(left).is_ok_and(|literal| literal == *right)
         }
         (PatternLiteral::String(left), MacroValue::String(right)) => left.value == *right,
         (PatternLiteral::Boolean(left), MacroValue::Boolean(right)) => left == right,
@@ -8094,9 +8670,11 @@ fn substitute_statement(
                 .map(|parameter| substitute_type_parameter(parameter, interpolations))
                 .collect::<MacroResult<Vec<_>>>()?;
             for member in &mut enum_declaration.members {
-                member.name = substitute_identifier(member.name.clone(), interpolations)?;
-                member.type_arguments =
-                    substitute_type_list(member.type_arguments.clone(), interpolations)?;
+                if let Some(member_type) = member.member_type.take() {
+                    member.member_type = Some(substitute_type_node(member_type, interpolations)?);
+                } else {
+                    member.name = substitute_identifier(member.name.clone(), interpolations)?;
+                }
                 if let Some(fields) = &mut member.fields {
                     for field in fields {
                         field.name = substitute_identifier(field.name.clone(), interpolations)?;

@@ -258,7 +258,7 @@ import { Transparent } from "std"
 interface Identifier extends String {}
 
 type Label = String
-enum Mode { Fast, Safe }
+enum Mode { Fast = 0, Safe }
 enum Code { Ok = 0 }
 
 annotation Nested {
@@ -293,7 +293,7 @@ annotation Config {
 fn accepts_compile_time_annotation_arguments() {
     parse_ok(
         r#"
-enum Mode { Fast, Safe }
+enum Mode { Fast = 0, Safe }
 
 annotation Nested {
   constructor(value: Number) {}
@@ -541,7 +541,7 @@ class C {}
 "#,
         r#"
 annotation A { constructor(value: BigInt) {} }
-@A(170141183460469231731687303715884105727n + 1n)
+@A(2n ** -1n)
 class C {}
 "#,
     ] {
@@ -644,7 +644,7 @@ fn rejects_locally_shadowed_ast_node_macro_types() {
         "class FakeDeclaration {}\nmacro M(target: FakeDeclaration): void {}",
         "interface ClassDeclaration {}\nmacro M(target: ClassDeclaration): void {}",
         "type ClassDeclaration = Number\nmacro M(target: ClassDeclaration): void {}",
-        "enum ClassDeclaration { Value }\nmacro M(target: ClassDeclaration): void {}",
+        "enum ClassDeclaration { Value = 0 }\nmacro M(target: ClassDeclaration): void {}",
         "import type { ClassDeclaration } from \"./fake\"\nmacro M(target: ClassDeclaration): void {}",
         "namespace FakeAst { export interface ClassDeclaration {} }\nmacro M(target: FakeAst.ClassDeclaration): void {}",
     ] {

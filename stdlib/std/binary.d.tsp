@@ -633,7 +633,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
   indexOf(searchElement: Element, fromIndex?: Number): Number
 
   /** Implements the TSP iteration protocol by returning a fresh values cursor. */
-  iterator(): TypedArrayIterator<Element>
+  iterator(): Iterator<Element>
 
   /**
    * Converts elements to text and joins them in element order.

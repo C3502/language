@@ -58,7 +58,6 @@ interface Unwrap<T> {
     return match (P) {
       Promise<infer V> => {
         yield V
-        return never
       },
       _ => never,
     }
@@ -252,7 +251,6 @@ interface Unwrap<T> {
     return match (T) {
       Promise<infer V> => {
         yield V
-        return never
       },
       _ => never,
     }
@@ -278,13 +276,7 @@ interface Unwrap<T> {
     assert!(matches!(
         match_expression.arms[0].body,
         TypeMatchArmBody::Block(TypeMatchBlock { ref statements, .. })
-            if matches!(
-                statements.as_slice(),
-                [
-                    TypeMatchBlockStatement::Yield { .. },
-                    TypeMatchBlockStatement::Return { .. }
-                ]
-            )
+            if matches!(statements.as_slice(), [TypeMatchBlockStatement::Yield { .. }])
     ));
 }
 
@@ -390,6 +382,42 @@ interface Nested<T> {
             messages
                 .iter()
                 .any(|message| { message.contains("unreachable statement after `return never`") }),
+            "unexpected diagnostics: {messages:?}"
+        );
+    }
+}
+
+#[test]
+fn rejects_statements_after_yield_in_the_same_type_match_block() {
+    for source in [
+        r#"
+interface YieldThenReturn<T> {
+  return match (T) {
+    Promise<infer V> => {
+      yield V
+      return never
+    },
+    _ => never,
+  }
+}
+"#,
+        r#"
+interface YieldThenExpression<T> {
+  return match (T) {
+    Promise<infer V> => {
+      yield V
+      V
+    },
+    _ => never,
+  }
+}
+"#,
+    ] {
+        let messages = parse_error_messages(source);
+        assert!(
+            messages.iter().any(|message| {
+                message.contains("unreachable statement after `yield` in a type match block")
+            }),
             "unexpected diagnostics: {messages:?}"
         );
     }

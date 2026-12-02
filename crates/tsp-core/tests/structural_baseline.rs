@@ -175,14 +175,14 @@ const plain: { readonly [K in Keys]?: Box<K> } = input
 }
 
 #[test]
-fn parses_static_blocks_definite_fields_and_override_members() {
+fn parses_static_blocks_class_fields_and_override_members() {
     let source_file = parse_ok(
         r#"
 function initialize(): void {}
 class Base { static { initialize() } }
 class C extends Base {
   static { this.initialize(); super.initialize() }
-  value!: Number
+  value: Number
   override method(): void {}
   override get current(): Number { return 1 }
   override set current(value: Number) {}
@@ -207,9 +207,8 @@ class C extends Base {
         ClassMemberKind::StaticBlock(_)
     ));
     let ClassMemberKind::Field(field) = &class.members[1].kind else {
-        panic!("expected a definite field");
+        panic!("expected a class field");
     };
-    assert!(field.definite);
     assert!(!field.optional);
     assert!(matches!(
         class.members[2].kind,
@@ -270,8 +269,8 @@ class FieldC {
 class OptionalFieldC {
   override?: String
 }
-class DefiniteFieldC {
-  override!: Boolean
+class BooleanFieldC {
+  override: Boolean
 }
 class StaticFieldC {
   static override = 1
@@ -308,10 +307,9 @@ class StaticFieldC {
     };
     assert!(!field.modifiers.is_override);
     let ClassMemberKind::Field(field) = &classes[4].members[0].kind else {
-        panic!("expected a definite field named override");
+        panic!("expected a boolean field named override");
     };
     assert!(!field.modifiers.is_override);
-    assert!(field.definite);
     let ClassMemberKind::Field(field) = &classes[5].members[0].kind else {
         panic!("expected a static field named override");
     };
@@ -325,6 +323,7 @@ fn validates_structural_baseline_constraints() {
         "class C { static [key: String]: Number }",
         "interface I { static [key: String]: Number }",
         "class C { value?!: Number }",
+        "class C { value!: Number }",
         "class C { value!: Number = 1 }",
         "abstract class C { abstract value!: Number }",
         "class C { override method(): void {} }",

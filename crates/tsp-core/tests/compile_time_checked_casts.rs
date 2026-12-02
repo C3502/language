@@ -73,8 +73,9 @@ fn reexported_aliases_use_definition_bindings_and_use_site_arguments() {
         (
             "library.tsp",
             r#"
-import type { Union as Or, Optional } from "std"
+import { type Union as Or, type Optional, Transparent } from "std"
 type Private = String
+@Transparent
 export enum Either<A, B> { A, B }
 export type Choice<T = Number> = Either<Private, Optional<T>>
 export type Pair<T> = [Private, Or<T, Boolean>]
@@ -113,6 +114,50 @@ const ok = pair === alias && text === 'ok' && absent === undefined && n === 7"#,
             Some(("true as Alternative", "failed")),
         );
     }
+}
+
+#[test]
+fn unexpanded_macro_checks_reexported_alias_defaults_and_overrides() {
+    let main = r#"
+import type { ClassDeclaration } from "std/ast"
+import type * as API from "./bridge"
+import type { Maybe as Alternative } from "./bridge"
+type Hidden = Boolean
+macro Unused(c: ClassDeclaration): ClassDeclaration {
+    const named = "ok" as Alternative
+    const qualified = "ok" as API.Maybe
+    const explicit = true as API.Maybe<Hidden>
+    const wrongNamed = false as Alternative
+    const wrongQualified = true as API.Maybe
+    const wrongExplicit = "wrong" as API.Maybe<Hidden>
+    return c
+}
+"#;
+    let errors = check_project_sources(&[
+        ProjectSource::new("main.tsp", main),
+        ProjectSource::new(
+            "bridge.tsp",
+            r#"export type { Choice as Maybe } from "./library""#,
+        ),
+        ProjectSource::new(
+            "library.tsp",
+            "type Hidden = String\nexport type Choice<T = Hidden, U = T> = U",
+        ),
+    ]);
+    let operands = errors
+        .iter()
+        .map(|error| {
+            assert_eq!(error.phase, CheckPhase::Resolve, "{errors:#?}");
+            assert_eq!(
+                error.diagnostic.code.as_deref(),
+                Some("impossible-cast"),
+                "{errors:#?}"
+            );
+            let span = error.diagnostic.span;
+            &main[span.start..span.end]
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(operands, ["false", "true", r#""wrong""#], "{errors:#?}");
 }
 
 #[test]
@@ -210,9 +255,9 @@ fn uncheckable_targets_are_rejected_even_for_empty_arrays_or_matching_union_arms
 class Hidden {}
 type Opaque = Hidden
 type Ambiguous = Union<Number, Opaque>
-type Cycle = Cycle"#;
+type Fn = (value: Number) => Boolean"#;
     for entry in [Entry::Macro, Entry::Evaluation] {
-        for expr in ["[] as Opaque[]", "1 as Ambiguous", "1 as Cycle"] {
+        for expr in ["[] as Opaque[]", "1 as Ambiguous", "1 as Fn"] {
             check_cast(
                 entry,
                 types,

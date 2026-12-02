@@ -151,7 +151,7 @@ fn reports_tdz_for_lexical_declarations() {
         "export const value = 1",
         "export let value = 1",
         "export class value {}",
-        "export enum value { A }",
+        "export enum value { A = 0 }",
     ] {
         let diagnostics = tdz_diagnostics(&[
             (

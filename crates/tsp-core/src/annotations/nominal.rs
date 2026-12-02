@@ -20,30 +20,6 @@ impl<'a> DeclarationScope<'a> {
         }
     }
 
-    /// Follow type-only aliases in their definition scope until the nominal declaration is found.
-    pub fn nominal_type(self, ty: &TypeNode) -> Option<LinkedType> {
-        fn resolve(
-            scope: DeclarationScope<'_>,
-            ty: &TypeNode,
-            seen: &mut HashSet<String>,
-        ) -> Option<LinkedType> {
-            if let TypeNodeKind::Parenthesized(inner) = &ty.kind {
-                return resolve(scope, inner, seen);
-            }
-            match scope.lookup(type_path(ty)?, ty.span, false)? {
-                ty @ (LinkedType::Annotation { .. } | LinkedType::Enum { .. }) => Some(ty),
-                LinkedType::TypeAlias {
-                    declaration,
-                    canonical,
-                } if declaration.type_parameters.is_empty() && seen.insert(canonical.clone()) => {
-                    resolve(scope.for_identity(&canonical), &declaration.type_node, seen)
-                }
-                _ => None,
-            }
-        }
-        resolve(self, ty, &mut HashSet::new())
-    }
-
     pub fn lookup(
         self,
         names: &[Identifier],
@@ -119,7 +95,10 @@ pub(crate) fn member_path(expr: &Expression) -> Option<Vec<Identifier>> {
 }
 
 pub(crate) fn enum_identity(canonical: &str, declaration: &EnumDeclaration) -> String {
-    if canonical.starts_with("std:") {
+    if canonical.starts_with("std:")
+        || canonical.starts_with("<std:std>::")
+        || canonical.starts_with("<std:std/operator>::")
+    {
         declaration.name.name.clone()
     } else {
         canonical.to_owned()
@@ -131,10 +110,10 @@ pub(crate) fn enum_constant(
     canonical: &str,
     member: &Identifier,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
-    if declaration.members.iter().any(|m| m.fields.is_some()) {
+    if !declaration.is_constant_enum_syntax() {
         return Err(ConstantEvaluationError::new(
             member.span,
-            "annotation values cannot reference data-carrying enum variants",
+            "annotation values may only reference members of a constant enum",
         ));
     }
     if !declaration
@@ -154,14 +133,4 @@ pub(crate) fn enum_constant(
         name: enum_identity(canonical, declaration),
         member: member.name.clone(),
     })
-}
-
-fn type_path(ty: &TypeNode) -> Option<&[Identifier]> {
-    match &ty.kind {
-        TypeNodeKind::Named { name, arguments } if arguments.is_empty() => {
-            Some(std::slice::from_ref(name))
-        }
-        TypeNodeKind::Qualified { name, arguments } if arguments.is_empty() => Some(&name.segments),
-        _ => None,
-    }
 }

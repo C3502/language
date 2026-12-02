@@ -90,7 +90,7 @@ class Hidden {}
 "#,
         r#"
 @Architecture(ArchitectureTarget.X64)
-enum Hidden { Value }
+enum Hidden { Value = 0 }
 "#,
         r#"
 @Evaluation(EvaluationTarget.CompileTime)

@@ -199,6 +199,36 @@ class Original {}
 }
 
 #[test]
+fn splices_a_type_node_into_a_transparent_enum() {
+    let expanded = expand(
+        r#"
+import { Transparent } from "std"
+import type { EnumDeclaration, TypeNode } from "std/ast"
+macro Make(_target: EnumDeclaration): EnumDeclaration {
+  const alternative: TypeNode = quote { [Number, String] }
+  return quote { @Transparent enum Generated { ${alternative}, Boolean } }
+}
+@Make enum Input { Tag() }
+"#,
+    )
+    .unwrap();
+    let generated = expanded
+        .statements
+        .iter()
+        .find_map(|statement| match &statement.kind {
+            StatementKind::Enum(declaration) if declaration.name.name == "Generated" => {
+                Some(declaration)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert!(matches!(
+        &generated.members[0].member_type.as_ref().unwrap().kind,
+        TypeNodeKind::Tuple(elements) if elements.len() == 2
+    ));
+}
+
+#[test]
 fn expands_quote_interpolations_in_interface_declaration_bodies() {
     let expanded = expand(
         r#"

@@ -10,7 +10,7 @@ describe('real stdlib definitions', () => {
   const resolver = createStdDefinitionResolver(ROOT)
 
   it('resolves std modules to real .d.tsp files', () => {
-    for (const specifier of ['std', 'std/collections', 'std/async', 'std/binary', 'std/utils', 'std/ast']) {
+    for (const specifier of ['std', 'std/operator', 'std/collections', 'std/async', 'std/binary', 'std/utils', 'std/ast']) {
       const uri = resolver.resolveModuleUri(specifier)
       const relative = specifier === 'std' ? 'std/index' : specifier
       expect(uri, specifier).toBe(url.pathToFileURL(path.join(ROOT, `${relative}.d.tsp`)).href)
@@ -28,6 +28,15 @@ describe('real stdlib definitions', () => {
   it('locates enum members', () => {
     const target = resolver.resolve('std', 'PlatformTarget', 'Windows')
     expect(sourceText(target!)).toBe('Windows')
+    expect(sourceText(resolver.resolve('std/operator', 'Ordering', 'Less')!)).toBe('Less')
+    expect(sourceText(resolver.resolve('std/collections', 'IteratorResult', 'Yield')!)).toBe('Yield')
+  })
+
+  it('does not resolve transparent enum members as values', () => {
+    expect(resolver.resolve('std', 'Optional', 'Undefined')).toBeUndefined()
+    expect(resolver.resolve('std', 'Optional', 'undefined')).toBeUndefined()
+    expect(resolver.resolve('std', 'Optional.T')).toBeUndefined()
+    expect(resolver.resolve('std/async', 'Awaitable', 'Promise')).toBeUndefined()
   })
 
   it('locates interface and class members', () => {

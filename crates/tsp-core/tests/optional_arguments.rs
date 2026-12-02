@@ -18,7 +18,8 @@ fn assert_codes(source: &str, expected: &[&str]) {
 fn forwards_optional_values_to_optional_and_default_parameters() {
     assert_codes(
         r#"
-import type { Optional } from "std"
+import { type Optional, Transparent } from "std"
+@Transparent
 enum Maybe<T> { T, undefined }
 function read(value?: Number): String { return "ok" }
 class Reader {
@@ -190,7 +191,7 @@ function forward(n: Optional<Number>, bad: Optional<String>): void {
 "#,
         &[
             "initializer-type-mismatch",
-            "initializer-type-mismatch",
+            "type-argument-constraint",
             "initializer-type-mismatch",
             "type-argument-constraint",
         ],
@@ -201,6 +202,8 @@ function forward(n: Optional<Number>, bad: Optional<String>): void {
 fn explicitly_undefined_capable_required_parameters_still_require_a_position() {
     assert_codes(
         r#"
+import { Transparent } from "std"
+@Transparent
 enum Maybe<T> { T, undefined }
 function read(value: Maybe<Number>): void {}
 const ref = read

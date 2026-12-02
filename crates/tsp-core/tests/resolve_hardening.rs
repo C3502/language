@@ -216,7 +216,7 @@ fn enforces_declaration_before_access_while_preserving_function_hoisting() {
         "value\nconst value = 1",
         "using resource = resource",
         "Box\nclass Box {}",
-        "Direction\nenum Direction { A }",
+        "Direction\nenum Direction { A = 0 }",
         "Imported\nimport { Imported } from \"./module\"",
         "{\n  value\n  let value = 1\n}",
         "function read(): Number {\n  value\n  let value = 1\n  return value\n}",

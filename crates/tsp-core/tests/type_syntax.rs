@@ -124,7 +124,8 @@ const mapped: { readonly [K in Key]?: Value } = value
 const tuple: [first: Number, second?: String, ...rest: Boolean[]] = value
 const qualified: Namespace.Type<Number> = value
 const readonlyArray: readonly Number[] = value
-const constructed: new <T>(value: T) => Box<T> = Box
+const constructed: BoxConstructor = Box
+interface BoxConstructor { new <T>(value: T): Box<T> }
 "#,
     );
 
@@ -154,10 +155,15 @@ const constructed: new <T>(value: T) => Box<T> = Box
     ));
     assert!(matches!(
         variable_type(&source_file, 6).kind,
-        TypeNodeKind::Function(TypeFunction {
-            is_construct: true,
-            ..
-        })
+        TypeNodeKind::Named { ref name, .. } if name.name == "BoxConstructor"
+    ));
+
+    let StatementKind::Interface(constructor) = &source_file.statements[7].kind else {
+        panic!("expected a named constructor interface");
+    };
+    assert!(matches!(
+        constructor.members[0].kind,
+        InterfaceMemberKind::ConstructSignature(_)
     ));
 }
 

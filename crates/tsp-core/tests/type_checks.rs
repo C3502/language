@@ -25,6 +25,30 @@ fn assert_code(source: &str, expected: &str) {
 }
 
 #[test]
+fn field_initializers_obey_their_declared_types() {
+    resolve_ok(r#"class Box { pair: [Number, String] = [1, "ok"]; static label: String = "ok" }"#);
+    for source in [
+        r#"class Box { value: Number = "wrong" }"#,
+        r#"class Box { static value: Number = "wrong" }"#,
+        r#"const Box = class { value: Number = "wrong" }"#,
+    ] {
+        assert_code(source, "initializer-type-mismatch");
+    }
+}
+
+#[test]
+fn indexed_access_requires_a_known_object_contract() {
+    for source in [
+        r#"type Invalid = unknown[String]; const value: Invalid = "text""#,
+        "type Invalid = unknown[0]; let value: Invalid",
+        "type Item<T> = T[0]; const value: Item<unknown> = 1",
+    ] {
+        assert_code(source, "indexed-access-unsupported");
+    }
+    resolve_ok("type Item<T> = T[0]; const value: Item<[String]> = 'ok'");
+}
+
+#[test]
 fn checks_literal_assignability_for_variables_returns_assignments_and_casts() {
     resolve_ok(
         r#"
@@ -739,7 +763,7 @@ function defaulted<T = String>(): T {
   return "text"
 }
 
-const numeric: Number = defaulted()
+const numeric: Number = defaulted<String>()
 "#,
         "initializer-type-mismatch",
     );

@@ -14,7 +14,6 @@ import {
   stdAstTypeContract,
   stdContractMember,
   stdContractMemberCompletions,
-  stdEnumMember,
   stdEnumMemberCompletions,
   stdEnumMembers,
   stdExport,
@@ -25,6 +24,7 @@ import {
   stdModuleCompletions,
   stdTypeContract,
   stdTypeContractForExport,
+  stdValueEnumMembers,
 } from './stdlib'
 import { createStdDefinitionResolver } from './stdlib-definitions'
 
@@ -1091,7 +1091,8 @@ export function stdEnumMemberReferenceAtWord(
     return undefined
   }
   const stdEnum = stdEnumAtReceiver(analysis, word.receiver, word.span.start)
-  if (!stdEnum || !stdEnumMember(stdEnum.specifier, stdEnum.enumName, word.text)) {
+  if (!stdEnum || !stdValueEnumMembers(stdEnum.specifier, stdEnum.enumName)
+    ?.some(member => member.name === word.text)) {
     return undefined
   }
   return {

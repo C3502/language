@@ -25,8 +25,10 @@ function test<T>(raw: unknown): Boolean { return raw instanceof collections.Arra
     );
     assert_codes(
         r#"
-class Box<T> {}
+import { Transparent } from "std"
+@Transparent
 enum Scalar { Number, String }
+class Box<T> {}
 function test<T>(value: unknown): Boolean {
   const generic: Boolean = value instanceof Box<T>
   const scalar: Boolean = value instanceof Scalar
@@ -56,7 +58,9 @@ function test<T>(value: unknown): Boolean {
 fn safe_impossible_and_dynamic_casts_have_distinct_requirements() {
     assert_codes(
         r#"
-import { Union } from "std"
+import { Transparent, Union } from "std"
+@Transparent
+enum Scalar { Number, String }
 class Base {}
 class Child extends Base {}
 function narrow(value: Union<Number, String>, base: Base): void {
@@ -65,7 +69,6 @@ function narrow(value: Union<Number, String>, base: Base): void {
   const wide = child as Base
   const opaque = number as unknown
 }
-enum Scalar { Number, String }
 function narrowScalar(value: Scalar): Number { return value as Number }
 const scalar = 2 as Scalar
 "#,

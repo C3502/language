@@ -565,7 +565,7 @@ mod tests {
             ("class Parsed {}", "ClassDeclaration"),
             ("function parsed(): void {}", "FunctionDeclaration"),
             ("interface Parsed {}", "InterfaceDeclaration"),
-            ("enum Parsed { Value }", "EnumDeclaration"),
+            ("enum Parsed { Value = 0 }", "EnumDeclaration"),
             ("type Parsed = Number", "TypeAliasDeclaration"),
             ("namespace Parsed {}", "NamespaceDeclaration"),
             (
@@ -780,7 +780,7 @@ mod tests {
     fn rejects_semantically_invalid_nodes() {
         for (source, category, expected) in [
             (
-                "enum Duplicate { Value, Value }",
+                "enum Duplicate { Value = 0, Value }",
                 "EnumDeclaration",
                 "duplicate enum member `Value`",
             ),

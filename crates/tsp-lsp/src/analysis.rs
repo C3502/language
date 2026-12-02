@@ -1305,8 +1305,10 @@ impl Analysis {
             let module = std_namespace_import(declaration)?;
             (module, *enum_name)
         };
-        tsp_stdlib::enum_members(module, enum_name)?;
-        Some((module.to_owned(), enum_name.to_owned()))
+        tsp_stdlib::enum_members(module, enum_name)?
+            .iter()
+            .any(|member| member.kind != tsp_stdlib::StdEnumMemberKind::Transparent)
+            .then(|| (module.to_owned(), enum_name.to_owned()))
     }
 
     fn std_value_at_receiver(&self, receiver: &str, offset: usize) -> Option<(String, String)> {
@@ -2178,15 +2180,6 @@ pub fn ast_contract_description(type_name: &str) -> Option<&'static str> {
     }
 }
 
-const STD_MODULES: &[&str] = &[
-    "std",
-    "std/collections",
-    "std/async",
-    "std/binary",
-    "std/utils",
-    "std/ast",
-];
-
 pub fn std_export_completion_kind(export: &tsp_stdlib::StdExport) -> u8 {
     match export.kind {
         tsp_stdlib::StdExportKind::Type => 8,
@@ -2389,6 +2382,9 @@ fn std_contract_signature(
 
 fn std_enum_signature(module: &str, enum_name: &str, member_name: &str) -> Option<Signature> {
     let member = tsp_stdlib::enum_member(module, enum_name, member_name)?;
+    if member.kind != tsp_stdlib::StdEnumMemberKind::Tagged {
+        return None;
+    }
     let parameters = member
         .fields
         .iter()
@@ -2462,11 +2458,10 @@ fn signature_from_label(
 }
 
 fn std_module_completions(prefix: &str) -> Vec<Completion> {
-    let mut completions = STD_MODULES
-        .iter()
-        .filter(|module| module.starts_with(prefix))
-        .map(|module| Completion {
-            label: (*module).to_owned(),
+    let mut completions = tsp::stdlib_sources::sources()
+        .filter(|(module, _)| module.starts_with(prefix))
+        .map(|(module, _)| Completion {
+            label: module.to_owned(),
             kind: 9,
             detail: format!("standard library module `{module}`"),
         })
@@ -2587,7 +2582,7 @@ fn module_reference_keyword(before_quote: &str) -> Option<&str> {
 }
 
 fn is_std_module_prefix(prefix: &str) -> bool {
-    STD_MODULES.iter().any(|module| module.starts_with(prefix))
+    tsp::stdlib_sources::sources().any(|(module, _)| module.starts_with(prefix))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3577,6 +3572,10 @@ impl<'source> IndexBuilder<'source> {
                     enum_declaration.span,
                 );
                 for member in &enum_declaration.members {
+                    if let Some(member_type) = &member.member_type {
+                        self.visit_type(member_type, enum_declaration.span);
+                        continue;
+                    }
                     let detail = enum_member_detail(enum_declaration, member);
                     let declaration_index = self.push(
                         &member.name,
@@ -6157,8 +6156,7 @@ fn outline_statement(source: &str, statement: &Statement, output: &mut Vec<Outli
             span: enum_declaration.span,
             selection_span: enum_declaration.name.span,
             children: enum_declaration
-                .members
-                .iter()
+                .value_members()
                 .map(|member| OutlineSymbol {
                     name: member.name.name.clone(),
                     detail: format!("{}.{}", enum_declaration.name.name, member.name.name),
@@ -7349,6 +7347,7 @@ type Missing = Models.Hidden;
         for (specifier, expected, expected_kind) in [
             ("std", "Number", 7),
             ("std", "Union", 7),
+            ("std/operator", "Addition", 8),
             ("std/collections", "Array", 7),
             ("std/async", "Promise", 7),
             ("std/async", "setTimeout", 6),
@@ -7380,6 +7379,8 @@ type Missing = Models.Hidden;
             .collect::<Vec<_>>();
         assert!(labels.contains(&"Error".to_owned()));
         assert!(!labels.contains(&"Array".to_owned()));
+        assert!(!labels.contains(&"Addition".to_owned()));
+        assert!(!labels.contains(&"Ordering".to_owned()));
 
         let source = "import * as Std from \"std/collections\";\nStd.Arr";
         let source_file = parse(source).expect("namespace import should parse");
@@ -7403,8 +7404,8 @@ type Missing = Models.Hidden;
     #[test]
     fn completes_hovers_and_classifies_std_enum_members() {
         let source = concat!(
-            "import { Ordering } from \"std\";\n",
-            "import * as Std from \"std\";\n",
+            "import { Ordering } from \"std/operator\";\n",
+            "import * as Std from \"std/operator\";\n",
             "const direct = Ordering.Le\n",
             "const qualified = Std.Ordering.Le\n",
             "const value = Ordering.Less;\n",
@@ -7425,7 +7426,7 @@ type Missing = Models.Hidden;
         let offset = source.rfind("Less").unwrap();
         let word = word_at(source, offset).expect("enum member word");
         let info = analysis.std_word_info(&word).expect("std enum member info");
-        assert_eq!(info.module, "std");
+        assert_eq!(info.module, "std/operator");
         assert_eq!(info.enum_name.as_deref(), Some("Ordering"));
         assert_eq!(info.enum_member.map(|member| member.name), Some("Less"));
 
@@ -7441,6 +7442,46 @@ type Missing = Models.Hidden;
     }
 
     #[test]
+    fn transparent_enum_alternatives_are_type_references_in_the_editor() {
+        let source = concat!(
+            "import { Transparent as UnionMacro, Optional } from 'std'\n",
+            "class Model {}\n",
+            "@UnionMacro enum Scalar { Model, Number }\n",
+            "enum Code { First, Second = 2 }\n",
+            "const sample = Optional.Undefined\n",
+            "const other = Scalar.Model\n",
+        );
+        let syntax = parse(source).unwrap();
+        let analysis = Analysis::new(source, &syntax);
+        let word = word_at(source, source.find("Model,").unwrap()).unwrap();
+        let declaration = &analysis.declarations[analysis.resolve_word(&word).unwrap()];
+        assert_eq!(declaration.kind, super::SymbolKind::Class);
+        assert_eq!(declaration.name, "Model");
+        let scalar = analysis
+            .outline
+            .iter()
+            .find(|symbol| symbol.name == "Scalar")
+            .unwrap();
+        assert!(scalar.children.is_empty());
+        let code = analysis
+            .outline
+            .iter()
+            .find(|symbol| symbol.name == "Code")
+            .unwrap();
+        assert_eq!(code.children.len(), 2);
+        for (receiver, name) in [("Optional.", "Undefined"), ("Scalar.", "Model")] {
+            let offset = source.find(receiver).unwrap() + receiver.len();
+            let member = word_at(source, offset + 1).unwrap();
+            assert!(analysis.std_word_info(&member).is_none());
+            assert!(analysis.resolve_word(&member).is_none());
+            assert!(!analysis
+                .completions(source, offset)
+                .iter()
+                .any(|item| item.label == name));
+        }
+    }
+
+    #[test]
     fn completes_std_module_specifiers() {
         let source = "import { Value } from \"std\";\n";
         let source_file = parse(source).expect("std import should parse");
@@ -7453,6 +7494,9 @@ type Missing = Models.Hidden;
         assert!(completions
             .iter()
             .any(|completion| completion.label == "std/ast"));
+        assert!(completions
+            .iter()
+            .any(|completion| completion.label == "std/operator" && completion.kind == 9));
 
         let source = "export { Value } from \"std/async\";\n";
         let source_file = parse(source).expect("std export should parse");

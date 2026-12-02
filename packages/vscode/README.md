@@ -38,7 +38,10 @@ pnpm exec vp run vscode:prepare
 服务器并重新分析已打开文档。`tsp.trace.server` 可设为 `messages` 或
 `verbose`，协议 trace 会写入独立的 “TSP Language Server Trace” 输出通道。
 
-语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供，覆盖 v0.1.59 的关键字、
+v0.1.60 将 20 个运算符协议和 `Ordering` 移至 `std/operator`。透明联合枚举使用从
+`std` 导入的 `@Transparent`，其成员按类型引用处理。常量枚举至少有一个显式初始化器，标签枚举的每个成员都带括号。
+
+语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供，覆盖 v0.1.60 的关键字、
 标准类型与协议、注解/宏调用、`quote` 插值和展开、尾随闭包、可选链、空值
 合并、match 箭头与标签枚举。`language-configuration.json` 提供括号、注释、
 自动闭合和缩进规则。运行下面的任务会用 `vscode-textmate` 和 Oniguruma
@@ -71,6 +74,14 @@ Xvfb 后执行同一任务。CI 也会解包 Linux x64 VSIX 并启动扩展宿�
 
 ```bash
 pnpm exec vp run tsp-vscode#test:e2e:packaged /path/to/unpacked/extension
+```
+
+验证实际安装路径时，传入本机平台的 VSIX。任务会用 VS Code CLI 将它安装到
+隔离的扩展目录，再由独立的测试扩展启动套件。测试会核对 TSP 扩展的加载目录，
+并在宿主内检查 TextMate 作用域、跨文件语义标记及语言服务。
+
+```bash
+pnpm exec vp run tsp-vscode#test:e2e:packaged /path/to/tsp-vscode-<target>.vsix
 ```
 
 ## 打包

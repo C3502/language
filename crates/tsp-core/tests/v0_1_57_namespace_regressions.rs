@@ -428,7 +428,7 @@ const leaked = Local.first
         ),
         (
             r#"
-namespace Local { export enum Value { Global } }
+namespace Local { export enum Value { Global = 0 } }
 
 function first() {
   namespace Local {
@@ -545,15 +545,11 @@ Module.Models.read("wrong")
 fn project_keeps_namespace_export_conflicts_as_errors() {
     for (source, expected) in [
         (
-            "export namespace Models {}\nconst boundary = 0\nexport namespace Models {}",
-            "duplicate export name `Models`",
-        ),
-        (
             "export namespace Models {}\nexport namespace Models {}\nconst other = 0\nexport { other as Models }",
             "duplicate export name `Models`",
         ),
         (
-            "export namespace Models { export type Item = Number }\nexport namespace Models { export type Item = String }",
+            "export namespace Models { export type Item = Number }\nconst boundary = 0\nexport namespace Models { export type Item = String }",
             "duplicate type declaration `Item`",
         ),
     ] {
@@ -565,6 +561,32 @@ fn project_keeps_namespace_export_conflicts_as_errors() {
             "{source}\n{diagnostics:#?}"
         );
     }
+}
+
+#[test]
+fn project_merges_exported_namespaces_across_intervening_declarations() {
+    let diagnostics = check_project_sources(&[ProjectSource::new(
+        "src/main.tsp",
+        r#"
+export namespace Models {
+  class Hidden {}
+  export const first: Number = 1
+}
+
+const boundary = 0
+
+export namespace Models {
+  export const second: Number = 2
+  export function total(): Number { return Models.first + Models.second }
+}
+
+const first: Number = Models.first
+const second: Number = Models.second
+const total: Number = Models.total()
+const boundaryValue: Number = boundary
+"#,
+    )]);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
 }
 
 #[test]

@@ -35,7 +35,7 @@ namespace Members {
     return "ok"
   }
   export enum Kind {
-    First,
+    First = 0,
     Second,
   }
   export class Item {
@@ -76,7 +76,7 @@ fn qualified_typeof_does_not_widen_namespace_value_members_to_object() {
 namespace Members {
   export const count: Number = 1
   export enum Kind {
-    First,
+    First = 0,
   }
   export class Item {}
 }

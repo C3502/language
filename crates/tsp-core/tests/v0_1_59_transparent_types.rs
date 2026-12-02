@@ -9,8 +9,24 @@ fn expect(source: &str, codes: &[&str]) {
 const STD: &str = "import type { Intersection, Union } from 'std';";
 
 #[test]
+fn transparent_alternatives_with_a_shared_type_name_keep_their_arguments() {
+    let source = r#"
+import { Transparent } from "std"
+class Box<T> { constructor(public readonly value: T) {} }
+@Transparent enum Boxes { Box<String>, Box<Number>, Box<String> }
+const text: Boxes = new Box<String>("ok")
+const number: Boxes = new Box<Number>(2)
+"#;
+    expect(source, &[]);
+    expect(
+        &format!("{source} const other: Boxes = new Box<Boolean>(true)"),
+        &["initializer-type-mismatch"],
+    );
+}
+
+#[test]
 fn transparent_enum_values_use_their_member_types() {
-    let enums = "enum Scalar { Number, String } enum Wrapped<T> { T, Boolean }";
+    let enums = "import { Transparent } from 'std'; @Transparent enum Scalar { Number, String } @Transparent enum Wrapped<T> { T, Boolean }";
     expect(
         &format!(
             "{STD} {enums}
@@ -81,7 +97,9 @@ fn generic_local_alias_distinguishes_captured_and_explicit_arguments() {
 
 #[test]
 fn intersection_distributes_through_transparent_unions() {
-    let defs = format!("{STD} enum Scalar {{ Number, String }}");
+    let defs = format!(
+        "{STD} import {{ Transparent }} from 'std'; @Transparent enum Scalar {{ Number, String }}"
+    );
     for operands in [
         "Boolean,Scalar",
         "Union<Number,String>,Boolean",
@@ -183,8 +201,11 @@ fn project_imports_use_the_declaring_modules_types() {
     let model = ProjectSource::new(
         "model.tsp",
         "
+        import { Transparent } from 'std'
         export class Model {}
+        @Transparent
         export enum Value<T = Model> { T, String }
+        @Transparent
         export enum ModelOrText { Model, String }
         export interface Parent<T> extends T {}
     ",
@@ -234,6 +255,28 @@ fn inherited_member_conflicts_are_checked_in_parameter_annotations() {
     expect(
         &format!("{defs} function bad(x: Pair<Text,Count>): void {{}}"),
         &["inherited-member-conflict"],
+    );
+}
+
+#[test]
+fn ordinary_interfaces_only_extend_transparent_object_constraints() {
+    let defs = "import { Transparent } from 'std'
+        interface A { a: Number }
+        class C {}
+        @Transparent interface ObjectBoth<X, Y> extends X, Y {}
+        @Transparent interface WithClass<X> extends X, C {}
+        @Transparent interface WithString<X> extends X, String {}";
+    expect(
+        &format!("{defs} interface Good extends ObjectBoth<A, A> {{}}"),
+        &[],
+    );
+    expect(
+        &format!("{defs} interface Bad extends WithClass<A> {{}}"),
+        &["invalid-transparent-heritage"],
+    );
+    expect(
+        &format!("{defs} interface Bad extends WithString<A> {{}}"),
+        &["invalid-transparent-heritage"],
     );
 }
 

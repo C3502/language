@@ -70,7 +70,7 @@ annotation Marker {
 #[test]
 fn rejects_unknown_annotation_argument_types() {
     let source = r#"
-enum Direction { Left, Right }
+enum Direction { Left = 0, Right }
 
 interface Unknown {}
 
@@ -445,7 +445,7 @@ fn evaluates_match_guards_bindings_and_block_results() {
     assert_ok(
         r#"
 annotation Marker { constructor(value: 42) {} }
-enum Direction { Left, Right }
+enum Direction { Left = 0, Right }
 const direction = Direction.Right
 const result = match (direction) {
   Direction.Left => 0,

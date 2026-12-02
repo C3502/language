@@ -32,23 +32,41 @@ fn pattern_identifier_name(pattern: &BindingPattern) -> &str {
 }
 
 #[test]
-fn rejects_standalone_object_literals_at_the_opening_brace() {
-    for source in [
-        "{ name: \"Zero\" }",
-        "{ [key]: 1 }",
-        "{ ...source }",
-        "{ method() {} }",
+fn parses_braces_in_statement_position_as_blocks() {
+    for (source, statement_count) in [
+        ("{}", 0),
+        ("{ name }", 1),
+        ("{ const value = 1 }", 1),
+        ("{ method() {} }", 1),
+        ("{ method()\n{} }", 2),
+        ("{ [key](value) }", 1),
     ] {
-        let diagnostics = parse_syntax(source).expect_err("expected an object-literal error");
-        let diagnostic = diagnostics.first().expect("a parse diagnostic");
-        assert_eq!(diagnostic.span.start, 0, "{source}");
+        let file = parse_ok(source);
+        let StatementKind::Block(block) = &file.statements[0].kind else {
+            panic!("expected a block for {source}");
+        };
+        assert_eq!(block.statements.len(), statement_count, "{source}");
+    }
+}
+
+#[test]
+fn reports_invalid_tokens_inside_statement_blocks() {
+    for (source, token) in [
+        (r#"{ name: "Zero" }"#, ":"),
+        ("{ [key]: 1 }", ":"),
+        ("{ ...source }", "..."),
+    ] {
+        let diagnostics = parse_syntax(source).expect_err("expected invalid block contents");
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one syntax error for {source}, got {diagnostics:?}");
+        };
         assert_eq!(
-            diagnostic.message, "expected an expression, found `{`",
+            &source[diagnostic.span.start..diagnostic.span.end],
+            token,
             "{source}"
         );
+        assert_eq!(diagnostic.code, None, "{source}");
     }
-
-    parse_ok("{ const value = 1 }");
 }
 
 #[test]
@@ -456,14 +474,15 @@ fn rejects_removed_syntax_at_the_first_token() {
 }
 
 #[test]
-fn rejects_object_literals_at_the_opening_brace() {
+fn rejects_object_literals_in_expression_position() {
     for source in [
         "const user = {}",
         "const user = { name }",
         r#"const user = { name: "Zero" }"#,
         "const user = { [name]: value }",
         "const user = { ...other }",
-        "const user = { name() {} }",
+        "const user = { method() {} }",
+        "({ method() {} })",
         "const createUser = () => ({ name })",
         "function createUser() { return { name } }",
         "createUser({ name })",
@@ -472,8 +491,71 @@ fn rejects_object_literals_at_the_opening_brace() {
         let [diagnostic] = diagnostics.as_slice() else {
             panic!("expected one syntax error, got {diagnostics:?}");
         };
-        assert_eq!(diagnostic.message, "expected an expression, found `{`");
-        assert_eq!(&source[diagnostic.span.start..diagnostic.span.end], "{");
+        assert_eq!(
+            diagnostic.message, "expected an expression, found `{`",
+            "{source}"
+        );
+        assert_eq!(
+            &source[diagnostic.span.start..diagnostic.span.end],
+            "{",
+            "{source}"
+        );
+        assert_eq!(diagnostic.code, None, "{source}");
+    }
+}
+
+#[test]
+fn rejects_definite_assignment_assertions_at_parse_time() {
+    for source in [
+        "class C { value!: Number }",
+        "class C { value!: Number = 1 }",
+        "class C { override!: Number }",
+        "abstract class C { abstract value!: Number }",
+        "interface I { value!: Number }",
+    ] {
+        let diagnostics = tsp::parse_syntax(source).expect_err("expected a syntax error");
+        let [diagnostic] = diagnostics.as_slice() else {
+            panic!("expected one syntax error, got {diagnostics:?}");
+        };
+        assert_eq!(diagnostic.code, None, "{source}: {diagnostic:?}");
+        assert!(
+            diagnostic.message.contains("`!`"),
+            "{source}: {}",
+            diagnostic.message
+        );
+        assert!(
+            !diagnostic.message.to_ascii_lowercase().contains("removed"),
+            "{source}: {}",
+            diagnostic.message
+        );
+    }
+}
+
+#[test]
+fn rejects_all_removed_syntax_without_explanatory_diagnostics() {
+    for source in [
+        "const value = { name: 1 }",
+        "switch (value) {}",
+        "throw Error(\"failure\")",
+        "var value = 1",
+        "with (value) {}",
+        "delete value",
+        "const value = typeof other",
+        "const value = maybe!",
+        "declare module \"missing\" {}",
+        "const { name } = value",
+        "function destructure({ value }: Options): void {}",
+        "const value = input satisfies Number",
+        "const value = input as const",
+        "class C { value!: Number }",
+    ] {
+        let diagnostics = tsp::parse_syntax(source).expect_err("expected a syntax error");
+        assert!(
+            diagnostics
+                .iter()
+                .all(|diagnostic| !diagnostic.message.to_ascii_lowercase().contains("removed")),
+            "{source}: {diagnostics:#?}"
+        );
     }
 }
 

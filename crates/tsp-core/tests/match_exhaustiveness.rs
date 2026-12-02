@@ -246,11 +246,16 @@ fn open_runtime_subjects_require_proven_coverage() {
         r#"
 class Base {}
 class Box<T> {}
+function widened<T>(value: Box<T>): Number { return match (value) { (x: Object) => 0 } }
 function same(value: Base): Number { return match (value) { (x: Base) => 0 } }
 function generic<T>(value: Box<T>): Number { return match (value) { (x: Box<T>) => 0 } }
 function bound(value): Number { return match (value) { rest => 0 } }
 function array(value: Number[]): Number { return match (value) { [...rest] => 0 } }
 "#,
+    );
+    assert_non_exhaustive(
+        "class Pair<A,B> {} function swap<A,B>(v: Pair<A,B>): Number { return match(v) { (p: Pair<B,A>) => 0 } }",
+        "exhaustive",
     );
 }
 

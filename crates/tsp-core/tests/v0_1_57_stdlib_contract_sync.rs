@@ -65,8 +65,6 @@ fn std_module_exports_match_confirmed_placement() {
         "WeakRef",
         "Cloneable",
         "Hashable",
-        "LogicalNot",
-        "Ordering",
         "Transparent",
         "Evaluation",
         "Platform",
@@ -76,6 +74,7 @@ fn std_module_exports_match_confirmed_placement() {
     }
 
     for (specifier, name) in [
+        ("std/operator", "Ordering"),
         ("std/collections", "Array"),
         ("std/collections", "ReadonlyArray"),
         ("std/collections", "Map"),
@@ -114,6 +113,7 @@ fn std_module_exports_match_confirmed_placement() {
     }
 
     for (specifier, name) in [
+        ("std", "Ordering"),
         ("std", "Array"),
         ("std", "Promise"),
         ("std", "JSON"),
@@ -129,6 +129,7 @@ fn std_module_exports_match_confirmed_placement() {
     }
 
     assert_eq!(module_exports("std/core"), None);
+    assert_eq!(module_exports("std/operators"), None);
     assert_eq!(module_exports("std/text"), None);
     assert_eq!(module_exports("std/compiler"), None);
 }
@@ -167,7 +168,12 @@ fn confirmed_generic_export_arities_are_stable() {
     assert_export("std", "WeakRef", StdExportKind::TypeAndValue, Some((1, 1)));
     assert_export("std", "Cloneable", StdExportKind::Type, Some((0, 1)));
     assert_export("std", "Hashable", StdExportKind::Type, Some((0, 0)));
-    assert_export("std", "LogicalNot", StdExportKind::Type, Some((0, 0)));
+    assert_export(
+        "std/operator",
+        "LogicalNot",
+        StdExportKind::Type,
+        Some((0, 0)),
+    );
     assert_export("std", "Optional", StdExportKind::TypeAndValue, Some((1, 1)));
     assert_export("std", "Nullable", StdExportKind::TypeAndValue, Some((1, 1)));
     assert_export("std", "Nullish", StdExportKind::TypeAndValue, Some((1, 1)));
@@ -199,14 +205,14 @@ fn confirmed_generic_export_arities_are_stable() {
 #[test]
 fn confirmed_enum_members_and_values_match_the_spec() {
     assert_eq!(
-        enum_member_names("std", "Ordering"),
+        enum_member_names("std/operator", "Ordering"),
         ["Less", "Equal", "Greater", "Unordered"]
     );
     for (name, value) in ["Less", "Equal", "Greater", "Unordered"]
         .into_iter()
         .zip([0, 1, 2, 3])
     {
-        let member = tsp::stdlib::enum_member("std", "Ordering", name).unwrap();
+        let member = tsp::stdlib::enum_member("std/operator", "Ordering", name).unwrap();
         assert_eq!(member.kind, StdEnumMemberKind::Constant);
         assert_eq!(member.value, Some(StdEnumMemberValue::Number(value)));
     }
@@ -249,7 +255,7 @@ fn confirmed_enum_members_and_values_match_the_spec() {
     }
 
     assert!(!tsp::stdlib::has_enum_member(
-        "std",
+        "std/operator",
         "Ordering",
         "Ascending"
     ));
@@ -347,7 +353,12 @@ fn confirmed_contract_signatures_match_the_spec() {
 
     let controller = type_contract_for_export("std/async", "AbortController").unwrap();
     assert_eq!(controller.bases, ["Disposable"]);
-    assert_method_signature("AbortController", "abort", false, "abort(): void");
+    assert_method_signature(
+        "AbortController",
+        "abort",
+        false,
+        "abort(reason?: Error): void",
+    );
     assert_method_signature("AbortController", "dispose", false, "dispose(): void");
     assert_member_signature(
         "AbortController",
@@ -389,6 +400,15 @@ fn binary_and_utils_exports_use_confirmed_modules() {
 
 #[test]
 fn operator_protocol_table_has_the_confirmed_twenty_members() {
+    for &name in operator_protocols() {
+        assert!(export("std", name).is_none(), "unexpected std.{name}");
+        assert_eq!(
+            export("std/operator", name).unwrap().kind,
+            StdExportKind::Type,
+            "{name} export kind"
+        );
+        assert!(type_contract_for_export("std", name).is_none(), "{name}");
+    }
     assert_eq!(
         operator_protocols(),
         [

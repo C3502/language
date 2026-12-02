@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-linux-s390x-gnu",
-  "version": "0.1.59",
+  "version": "0.1.60",
   "cpu": [
     "s390x"
   ],

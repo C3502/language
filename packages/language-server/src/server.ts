@@ -80,6 +80,7 @@ import { loadBinding } from './binding'
 import { moduleReferencesForAnalysis } from './module-references'
 import {
   isStdSpecifier,
+  STD_MODULES,
   STD_PRELUDE,
   stdContractMemberHoverMarkdown,
   stdEnumMemberHoverMarkdown,
@@ -1708,7 +1709,7 @@ function createCrossFileSymbols(
   }
 
   function stdSpecifierForUri(uri: string): string | undefined {
-    for (const specifier of ['std', 'std/collections', 'std/async', 'std/binary', 'std/utils', 'std/ast']) {
+    for (const { specifier } of STD_MODULES) {
       if (stdDefinitions.resolveModuleUri(specifier) === uri) {
         return specifier
       }

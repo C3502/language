@@ -171,6 +171,61 @@ const ARRAY_CONTRACT: StdTypeContract = {
       [],
       'Iterator<T>',
     ),
+    method('pop', 'pop(): Optional<T>', [], 'Optional<T>'),
+    method(
+      'push',
+      'push(...items: T[]): Number',
+      ['...items: T[]'],
+      'Number',
+    ),
+  ],
+}
+
+const MAP_CONTRACT: StdTypeContract = {
+  specifier: 'std/collections',
+  name: 'Map',
+  typeParameters: ['K', 'V'],
+  indexRead: 'Optional<V>',
+  bases: [],
+  members: [
+    constructorMember(
+      'constructor<R = void>(iterable?: Nullable<Iterable<readonly [K, V], R>>)',
+      ['iterable?: Nullable<Iterable<readonly [K, V], R>>'],
+    ),
+    readonlyProperty('size', 'readonly size: Number', 'Number'),
+    method('clear', 'clear(): void', [], 'void'),
+    method('delete', 'delete(key: K): Boolean', ['key: K'], 'Boolean'),
+    method('get', 'get(key: K): Optional<V>', ['key: K'], 'Optional<V>'),
+    method('has', 'has(key: K): Boolean', ['key: K'], 'Boolean'),
+    method(
+      'set',
+      'set(key: K, value: V): Map<K, V>',
+      ['key: K', 'value: V'],
+      'Map<K, V>',
+    ),
+  ],
+}
+
+const SET_CONTRACT: StdTypeContract = {
+  specifier: 'std/collections',
+  name: 'Set',
+  typeParameters: ['T'],
+  bases: [],
+  members: [
+    constructorMember(
+      'constructor<R = void>(iterable?: Nullable<Iterable<T, R>>)',
+      ['iterable?: Nullable<Iterable<T, R>>'],
+    ),
+    readonlyProperty('size', 'readonly size: Number', 'Number'),
+    method('add', 'add(value: T): Set<T>', ['value: T'], 'Set<T>'),
+    method('clear', 'clear(): void', [], 'void'),
+    method(
+      'delete',
+      'delete(value: T): Boolean',
+      ['value: T'],
+      'Boolean',
+    ),
+    method('has', 'has(value: T): Boolean', ['value: T'], 'Boolean'),
   ],
 }
 
@@ -226,7 +281,12 @@ const ABORT_CONTROLLER_CONTRACT: StdTypeContract = {
   members: [
     constructorMember('constructor()', []),
     readonlyProperty('signal', 'readonly signal: AbortSignal', 'AbortSignal'),
-    method('abort', 'abort(): void', [], 'void'),
+    method(
+      'abort',
+      'abort(reason?: Error): void',
+      ['reason?: Error'],
+      'void',
+    ),
     method('dispose', 'dispose(): void', [], 'void'),
   ],
 }
@@ -388,6 +448,14 @@ const GENERATOR_CONTRACT: StdTypeContract = {
   members: [method('dispose', 'dispose(): void', [], 'void')],
 }
 
+const CONSTRUCTOR_CONTRACT: StdTypeContract = {
+  specifier: 'std',
+  name: 'Constructor',
+  typeParameters: ['T', 'P extends unknown[] = []'],
+  bases: [],
+  members: [member('new', 'constructor', false, 'new (...args: P): T', ['...args: P'], 'T')],
+}
+
 const DISPOSABLE_CONTRACT: StdTypeContract = {
   specifier: 'std',
   name: 'Disposable',
@@ -494,7 +562,7 @@ const BITWISE_NOT_CONTRACT: StdTypeContract = unaryOperatorContract(
   'Output = this',
 )
 const EQUATABLE_CONTRACT: StdTypeContract = {
-  specifier: 'std',
+  specifier: 'std/operator',
   name: 'Equatable',
   typeParameters: ['Operand = this'],
   bases: [],
@@ -508,7 +576,7 @@ const EQUATABLE_CONTRACT: StdTypeContract = {
   ],
 }
 const COMPARABLE_CONTRACT: StdTypeContract = {
-  specifier: 'std',
+  specifier: 'std/operator',
   name: 'Comparable',
   typeParameters: ['Operand = this'],
   bases: [],
@@ -522,7 +590,7 @@ const COMPARABLE_CONTRACT: StdTypeContract = {
   ],
 }
 const INDEX_READABLE_CONTRACT: StdTypeContract = {
-  specifier: 'std',
+  specifier: 'std/operator',
   name: 'IndexReadable',
   typeParameters: ['Index', 'Output'],
   bases: [],
@@ -536,7 +604,7 @@ const INDEX_READABLE_CONTRACT: StdTypeContract = {
   ],
 }
 const INDEX_WRITABLE_CONTRACT: StdTypeContract = {
-  specifier: 'std',
+  specifier: 'std/operator',
   name: 'IndexWritable',
   typeParameters: ['Index', 'Value'],
   bases: [],
@@ -552,6 +620,8 @@ const INDEX_WRITABLE_CONTRACT: StdTypeContract = {
 
 export const STD_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
   ARRAY_CONTRACT,
+  MAP_CONTRACT,
+  SET_CONTRACT,
   WEAK_REF_CONTRACT,
   SUPPRESSED_ERROR_CONTRACT,
   ABORT_SIGNAL_CONTRACT,
@@ -560,6 +630,7 @@ export const STD_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
   ITERATOR_CONTRACT,
   ITERABLE_CONTRACT,
   GENERATOR_CONTRACT,
+  CONSTRUCTOR_CONTRACT,
   DISPOSABLE_CONTRACT,
   HASHABLE_CONTRACT,
   CLONEABLE_CONTRACT,
@@ -625,7 +696,11 @@ const STD_EXPORTS: readonly StdExport[] = [
   typeExport('RegExpReplacementCallback'),
   classExport('WeakRef', 1, 1),
   enumExport('Union', 2, 2, UNION_MEMBERS),
-  typeExport('Intersection', 2, 2),
+  {
+    name: 'Intersection',
+    kind: 'type-and-value',
+    typeParameters: [2, 2],
+  },
   enumExport('Optional', 1, 1, OPTIONAL_MEMBERS),
   enumExport('Nullable', 1, 1, NULLABLE_MEMBERS),
   enumExport('Nullish', 1, 1, NULLISH_MEMBERS),
@@ -635,28 +710,9 @@ const STD_EXPORTS: readonly StdExport[] = [
   typeExport('Disposable', 0, 1),
   typeExport('Cloneable', 0, 1),
   typeExport('Hashable'),
-  typeExport('Addition'),
-  typeExport('Subtraction'),
-  typeExport('Multiplication'),
-  typeExport('Division'),
-  typeExport('Remainder'),
-  typeExport('Exponentiation'),
-  typeExport('BitwiseAnd'),
-  typeExport('BitwiseOr'),
-  typeExport('BitwiseXor'),
-  typeExport('LeftShift'),
-  typeExport('RightShift'),
-  typeExport('UnsignedRightShift'),
-  typeExport('Positive'),
-  typeExport('Negation'),
-  typeExport('LogicalNot'),
-  typeExport('BitwiseNot'),
-  typeExport('IndexReadable'),
-  typeExport('IndexWritable'),
-  typeExport('Equatable'),
-  typeExport('Comparable'),
   enumExport('AnnotationTarget', 0, 0, ANNOTATION_TARGET_MEMBERS),
   enumExport('RetentionPolicy', 0, 0, RETENTION_POLICY_MEMBERS),
+  enumExport('AnnotationRetention', 0, 0, RETENTION_POLICY_MEMBERS),
   enumExport('EvaluationTarget', 0, 0, EVALUATION_TARGET_MEMBERS),
   enumExport('PlatformTarget', 0, 0, PLATFORM_TARGET_MEMBERS),
   enumExport('ArchitectureTarget', 0, 0, ARCHITECTURE_TARGET_MEMBERS),
@@ -668,6 +724,16 @@ const STD_EXPORTS: readonly StdExport[] = [
   builtinMacroExport('Evaluation'),
   builtinMacroExport('Platform'),
   builtinMacroExport('Architecture'),
+]
+
+const OPERATOR_EXPORTS: readonly StdExport[] = [
+  ...STD_MEMBER_CONTRACTS.filter(contract => contract.specifier === 'std/operator').map(contract =>
+    typeExport(
+      contract.name,
+      contract.typeParameters.filter(parameter => !parameter.includes('=')).length,
+      contract.typeParameters.length,
+    ),
+  ),
   enumExport('Ordering', 0, 0, ORDERING_MEMBERS),
 ]
 
@@ -898,6 +964,7 @@ const AST_EXPORTS: readonly StdExport[] = [
 
 export const STD_MODULES: readonly StdModule[] = [
   { specifier: 'std', exports: STD_EXPORTS },
+  { specifier: 'std/operator', exports: OPERATOR_EXPORTS },
   { specifier: 'std/collections', exports: COLLECTION_EXPORTS },
   { specifier: 'std/async', exports: ASYNC_EXPORTS },
   { specifier: 'std/binary', exports: BINARY_EXPORTS },
@@ -999,6 +1066,7 @@ const STD_FUNCTIONS = new Set([
 const STD_INTERFACE_EXPORTS = new Set([
   'Cloneable',
   'Comparable',
+  'Constructor',
   'Disposable',
   'Equatable',
   'Generator',
@@ -1006,6 +1074,7 @@ const STD_INTERFACE_EXPORTS = new Set([
   'IndexedArraySource',
   'IndexReadable',
   'IndexWritable',
+  'Intersection',
   'Iterable',
   'Iterator',
   'NumberFormatOptions',
@@ -1058,7 +1127,7 @@ export function stdExportSemanticTokenType(
   ) {
     return 'interface'
   }
-  if (STD_INTERFACE_EXPORTS.has(name)) {
+  if (specifier === 'std/operator' || STD_INTERFACE_EXPORTS.has(name)) {
     return 'interface'
   }
   if (AST_FUNCTIONS.has(name) || STD_FUNCTIONS.has(name)) {
@@ -1089,6 +1158,13 @@ export function stdEnumMember(
     ?.find(member => member.name === memberName)
 }
 
+export function stdValueEnumMembers(
+  specifier: string,
+  name: string,
+): readonly StdEnumMember[] | undefined {
+  return stdEnumMembers(specifier, name)?.filter(member => member.kind !== 'transparent')
+}
+
 export function stdHasEnumMember(
   specifier: string,
   name: string,
@@ -1102,7 +1178,7 @@ export function stdEnumMemberCompletions(
   name: string,
   prefix: string,
 ): StdCompletion[] | undefined {
-  const members = stdEnumMembers(specifier, name)
+  const members = stdValueEnumMembers(specifier, name)
   if (!members) {
     return undefined
   }
@@ -1121,15 +1197,14 @@ export function stdEnumMemberHoverMarkdown(
   name: string,
   memberName: string,
 ): string {
-  const member = stdEnumMember(specifier, name, memberName)
+  const member = stdValueEnumMembers(specifier, name)
+    ?.find(candidate => candidate.name === memberName)
   if (!member) {
     return ''
   }
   const detail = member.kind === 'constant'
     ? ` = ${JSON.stringify(member.value)}`
-    : member.kind === 'tagged'
-      ? `(${member.fields?.map(field => `${field.name}: ${field.typeName}`).join(', ') ?? ''})`
-      : ` = ${member.typeName ?? 'unknown'}`
+    : `(${member.fields?.map(field => `${field.name}: ${field.typeName}`).join(', ') ?? ''})`
   return `standard enum member \`${name}.${member.name}${detail}\`\n\nModule: \`${specifier}\``
 }
 
@@ -1493,7 +1568,7 @@ function operatorContract(
   typeParameters: readonly string[],
 ): StdTypeContract {
   return {
-    specifier: 'std',
+    specifier: 'std/operator',
     name,
     typeParameters,
     bases: [],
@@ -1514,7 +1589,7 @@ function unaryOperatorContract(
   typeParameter?: string,
 ): StdTypeContract {
   return {
-    specifier: 'std',
+    specifier: 'std/operator',
     name,
     typeParameters: typeParameter ? [typeParameter] : [],
     bases: [],

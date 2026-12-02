@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-linux-x64-gnu",
-  "version": "0.1.59",
+  "version": "0.1.60",
   "cpu": [
     "x64"
   ],

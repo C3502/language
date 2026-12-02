@@ -812,6 +812,7 @@ class Verifier:
                     "extension/syntaxes/tsp.tmLanguage.json",
                     "extension/server/language-server/bin.cjs",
                     "extension/server/language-server/stdlib/std/index.d.tsp",
+                    "extension/server/language-server/stdlib/std/operator.d.tsp",
                     "extension/server/language-server/stdlib/std/collections.d.tsp",
                     "extension/server/language-server/stdlib/std/async.d.tsp",
                     "extension/server/language-server/stdlib/std/binary.d.tsp",

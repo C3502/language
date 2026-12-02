@@ -14,6 +14,8 @@ name = "tsp"
 path = "src/lib.rs"
 
 [dependencies]
+num-bigint = "0.4"
+num-traits = "0.2"
 unicode-ident = "1.0"
 
 [lints]

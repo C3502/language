@@ -19,7 +19,20 @@ fn declaration_path(specifier: &str) -> PathBuf {
 
 #[test]
 fn all_embedded_sources_are_valid_declaration_files() {
-    assert_eq!(STDLIB_SOURCES.len(), 6);
+    let expected = HashSet::from([
+        "std",
+        "std/operator",
+        "std/collections",
+        "std/async",
+        "std/binary",
+        "std/utils",
+        "std/ast",
+    ]);
+    assert_eq!(STDLIB_SOURCES.len(), expected.len());
+    assert_eq!(
+        sources().map(|(name, _)| name).collect::<HashSet<_>>(),
+        expected
+    );
     for (specifier, text) in sources() {
         assert!(!text.trim().is_empty(), "{specifier} must not be empty");
         let path = declaration_path(specifier);
@@ -123,13 +136,111 @@ let math: Utils.MathOperations
 "#,
     );
     assert!(
-        result
-            .diagnostics
-            .iter()
-            .any(|item| item.diagnostic.message.contains("Utils.MathOperations")),
+        result.diagnostics.iter().any(|item| item
+            .diagnostic
+            .message
+            .contains("does not export `MathOperations`")),
         "{:#?}",
         result.diagnostics
     );
+}
+
+#[test]
+fn checks_source_file_and_class_fields_during_macro_expansion() {
+    let result = tsp::check(
+        r#"
+import type { Optional } from "std"
+import type { ClassDeclaration, ClassMember, Diagnostic, SourceFileNode, Statement, TypeNode } from "std/ast"
+import { useMacroContext } from "std/ast"
+
+macro Inspect(target: ClassDeclaration, failure: Diagnostic): ClassDeclaration {
+  const context = useMacroContext()
+  const source = context.getSourceFile()
+  const metadata: String[] = [source.path, source.text, source.astSummary, failure.message]
+  const counts: Number[] = [source.macroCount, source.functionCount]
+  const code: Optional<String> = failure.code
+  const statements: Statement[] = source.statements
+  const parsed: SourceFileNode = quote { class First {} class Second {} }
+  if (source.statementCount != statements.length || parsed.statementCount != 2 || parsed.statements.length != 2) {
+    context.report(failure)
+  }
+
+  const name: String = target.name.name
+  const members: ClassMember[] = target.members
+  const defaults: TypeNode[] = target.typeParameters
+  if (name != "Example" || members.length != 1 || defaults.length != 1) {
+    context.report(failure)
+  }
+  return target
+}
+
+@Inspect(@Diagnostic("unexpected macro AST field value"))
+class Example<T, U = Number> { value: Number = 1 }
+"#,
+    );
+    assert!(result.is_empty(), "{:#?}", result.diagnostics);
+}
+
+#[test]
+fn checks_concrete_macro_node_field_types() {
+    let result = tsp::check(
+        r#"
+import type { Optional } from "std"
+import type {
+  BlockStatement, ClassFieldDeclaration, Expression, FunctionDeclaration, Identifier,
+  ImportDeclaration, InterfaceDeclaration, MethodDeclaration, Parameter, Statement, TypeNode, TypeReference,
+} from "std/ast"
+
+function inspect(fnNode: FunctionDeclaration, method: MethodDeclaration, field: ClassFieldDeclaration,
+                 iface: InterfaceDeclaration, ref: TypeReference, imported: ImportDeclaration): void {
+  const identifiers: Identifier[] = [fnNode.name, iface.name, ref.name]
+  const memberNames: Expression[] = [field.name, method.name]
+  const parameter: Parameter = fnNode.parameters[0]
+  const methodParameters: Parameter[] = method.parameters
+  const annotations: Optional<TypeNode>[] = [parameter.type, field.type, fnNode.returnType, method.returnType]
+  const body: BlockStatement = fnNode.body
+  const statements: Statement[] = method.body.statements
+  const bases: TypeNode[] = iface.extends
+  const arguments: TypeNode[] = ref.arguments
+  const specifier: String = imported.source
+}
+"#,
+    );
+    assert!(result.is_empty(), "{:#?}", result.diagnostics);
+}
+
+#[test]
+fn rejects_incorrect_ast_field_types_writes_and_deferred_operations() {
+    for (statement, expected) in [
+        (
+            "const count: String = file.statementCount",
+            "initializer-type-mismatch",
+        ),
+        (
+            "const first: Number = target.members[0]",
+            "initializer-type-mismatch",
+        ),
+        ("target.members = []", "readonly-assignment"),
+        ("syntax.path", "member-not-found"),
+        ("file.getStatementCount()", "member-not-found"),
+        ("target.update()", "member-not-found"),
+        ("semantic.name", "member-not-found"),
+    ] {
+        let result = tsp::check(&format!(
+            r#"
+import type {{ ClassDeclaration, SourceFile, SourceFileNode, Type }} from "std/ast"
+function inspect(target: ClassDeclaration, file: SourceFile, syntax: SourceFileNode, semantic: Type): void {{
+  {statement}
+}}
+"#
+        ));
+        let codes: Vec<_> = result
+            .diagnostics
+            .iter()
+            .map(|entry| entry.code())
+            .collect();
+        assert_eq!(codes, [expected], "{statement}: {:#?}", result.diagnostics);
+    }
 }
 
 #[test]
@@ -195,7 +306,9 @@ fn sources_express_confirmed_cross_module_and_protocol_contracts() {
     assert!(collections.contains("export enum IteratorResult<T, R = void>"));
 
     let async_source = source("std/async").expect("std/async source");
-    assert!(async_source.contains("export enum Awaitable<T, E extends Error = never>"));
+    assert!(
+        async_source.contains("@Transparent\nexport enum Awaitable<T, E extends Error = never>")
+    );
     assert!(async_source.contains("class AbortController implements Disposable<void>"));
     assert!(async_source.contains("dispose(): void"));
 }

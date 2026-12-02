@@ -11174,7 +11174,7 @@ class Admin extends User {}
         let mut server = Server::new();
         let uri = "file:///stdlib-definition.tsp";
         let source = r#"import { Array } from "std/collections"
-import { Ordering } from "std"
+import { Ordering } from "std/operator"
 
 const value = Array<Number>()
 const order = Ordering.Less
@@ -11183,7 +11183,7 @@ const order = Ordering.Less
 
         for (name, file_name, declaration) in [
             ("Array", "collections.d.tsp", "export declare class Array"),
-            ("Less", "index.d.tsp", "\n  Less"),
+            ("Less", "operator.d.tsp", "\n  Less"),
         ] {
             let definition = language_request_at(
                 &mut server,

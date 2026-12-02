@@ -57,7 +57,7 @@ class Model {
   constructor(public name: String, public count: Number) {}
 }
 
-type ModelConstructor = Constructor<typeof Model>
+type ModelConstructor = Constructor<Model, [String, Number]>
 type ModelInstance = InstanceType<typeof Model>
 type ModelParameters = ConstructorParameters<typeof Model>
 

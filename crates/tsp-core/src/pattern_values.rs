@@ -63,7 +63,7 @@ pub(crate) fn matches_special_number(name: &str, value: f64) -> bool {
 /// auto-increment sequence until the next known numeric initializer.
 pub(crate) fn enum_values(decl: &EnumDeclaration) -> HashMap<&str, ConstantValue> {
     let mut values = HashMap::new();
-    if !decl.members.iter().any(|m| m.initializer.is_some()) {
+    if !decl.is_constant_enum_syntax() {
         return values;
     }
     // The resolver qualifies imported declarations as "module::Namespace.Enum".

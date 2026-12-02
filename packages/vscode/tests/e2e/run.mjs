@@ -6,15 +6,20 @@ import process from 'node:process'
 import url from 'node:url'
 import {
   downloadAndUnzipVSCode,
+  resolveCliPathFromVSCodeExecutablePath,
   runTests,
 } from '@vscode/test-electron'
 
 const { spawnSync } = childProcess
 const testRoot = path.dirname(url.fileURLToPath(import.meta.url))
 const packageRoot = path.resolve(testRoot, '..', '..')
-const extensionDevelopmentPath = process.argv[2]
-  ? path.resolve(process.argv[2])
-  : packageRoot
+const packaged = process.argv[2] === '--packaged'
+const input = process.argv[packaged ? 3 : 2]
+if (packaged && !input) {
+  throw new Error('Pass a VSIX file or an unpacked extension directory.')
+}
+const extensionPath = input ? path.resolve(input) : packageRoot
+const installVsix = extensionPath.toLowerCase().endsWith('.vsix')
 const fixtureWorkspace = path.join(testRoot, 'fixtures', 'workspace')
 const extensionTestsPath = path.join(testRoot, 'suite', 'index.cjs')
 
@@ -29,26 +34,31 @@ void main().catch((error) => {
 })
 
 async function main() {
-  verifyBuildArtifacts()
+  if (!installVsix) {
+    verifyBuildArtifacts()
+  }
   const vscodeExecutablePath = await resolveVSCodeExecutable()
   log(`VS Code executable: ${vscodeExecutablePath}`)
-  log(`extension: ${extensionDevelopmentPath}`)
+  log(`extension: ${extensionPath}`)
   log(`workspace: ${fixtureWorkspace}`)
 
   const configuredProfile = process.env.TSP_VSCODE_PROFILE_DIR?.trim()
   const profileRoot
     = configuredProfile
       || fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-vscode-e2e-'))
+  const profileArgs = [
+    `--extensions-dir=${path.join(profileRoot, 'extensions')}`,
+    `--user-data-dir=${path.join(profileRoot, 'user-data')}`,
+  ]
   const launchArgs = [
     fixtureWorkspace,
-    '--disable-extensions',
+    ...(installVsix ? [] : ['--disable-extensions']),
     '--disable-workspace-trust',
     '--skip-welcome',
     '--skip-release-notes',
     '--disable-updates',
     '--disable-telemetry',
-    `--extensions-dir=${path.join(profileRoot, 'extensions')}`,
-    `--user-data-dir=${path.join(profileRoot, 'user-data')}`,
+    ...profileArgs,
   ]
   if (process.platform === 'linux') {
     launchArgs.push('--disable-gpu', '--disable-dev-shm-usage')
@@ -60,13 +70,27 @@ async function main() {
 
   let exitCode
   try {
+    if (installVsix) {
+      const cli = resolveCliPathFromVSCodeExecutablePath(vscodeExecutablePath)
+      const cliArgs = [...profileArgs, '--install-extension', extensionPath, '--force']
+      if (process.platform === 'win32') {
+        childProcess.execFileSync(vscodeExecutablePath, [
+          path.resolve(path.dirname(cli), '../resources/app/out/cli.js'),
+          ...cliArgs,
+        ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, stdio: 'inherit' })
+      }
+      else {
+        childProcess.execFileSync(cli, cliArgs, { stdio: 'inherit' })
+      }
+    }
     exitCode = await runTests({
       vscodeExecutablePath,
-      extensionDevelopmentPath,
+      extensionDevelopmentPath: installVsix ? path.dirname(extensionTestsPath) : extensionPath,
       extensionTestsPath,
       extensionTestsEnv: {
         NODE_PATH: '',
         TSP_E2E: '1',
+        TSP_E2E_INSTALLED_DIR: installVsix ? path.resolve(profileRoot, 'extensions') : '',
         TSP_LANGUAGE_SERVER_PATH: '',
         TSP_NATIVE_MODULE: '',
         TSP_STDLIB_DIR: '',
@@ -119,11 +143,11 @@ function verifyBuildArtifacts() {
     'server/native/index.cjs',
   ]
   const missing = required.filter(
-    relative => !fs.existsSync(path.join(extensionDevelopmentPath, relative)),
+    relative => !fs.existsSync(path.join(extensionPath, relative)),
   )
   if (missing.length > 0) {
     throw new Error(
-      `Missing extension host artifacts in ${extensionDevelopmentPath}: ${missing.join(', ')}.`,
+      `Missing extension host artifacts in ${extensionPath}: ${missing.join(', ')}.`,
     )
   }
 }

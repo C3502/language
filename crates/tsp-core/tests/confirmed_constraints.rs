@@ -129,7 +129,15 @@ fn rejects_inline_function_types_in_interfaces_and_type_match_patterns() {
             ")",
         ),
         ("type Bad<T> = match (T) { { (): String } => never }", "("),
-        ("type Bad<T> = match (T) { { new (): T } => never }", "new"),
+        ("type Bad<T> = match (T) { { <U>(x: U): U } => never }", "<"),
+        ("type Bad<T> = match (T) { new () => T => never }", "new"),
+        ("type Bad<T> = match (T) { { new (): T } => never }", "("),
+        (
+            "match (input) { (f: { (): String }) => f, _ => input }",
+            "(",
+        ),
+        ("match (input) { (f: () => String) => f, _ => input }", ")"),
+        ("try {} catch (f: { new (): Box }) {}", "("),
     ] {
         let errors = tsp::parse_syntax(source).expect_err(source);
         let [error] = errors.as_slice() else {
@@ -145,6 +153,8 @@ fn rejects_inline_function_types_in_interfaces_and_type_match_patterns() {
 interface Callable<P, R> {
   (...args: P): R
 }
+interface Factory<R> { new (): R }
+type Instance<F> = match (F) { Factory<infer R> => R, _ => never }
 
 interface Methods {
   const: String
@@ -153,6 +163,7 @@ interface Methods {
 }
 type Grouped<T> = match (T) { (String) => () => Number, _ => T }
 function createCounter(): () => Number { return () => 1 }
+const matched = match (input) { (f: Callable<[], Number>) => f(), _ => 0 }
 
 function valid<T>(): match (T) {
   Callable<infer P, infer R> => R,

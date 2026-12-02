@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict')
+const path = require('node:path')
 const process = require('node:process')
 const vscode = require('vscode')
 
@@ -15,10 +16,23 @@ async function run() {
     `Extension ${EXTENSION_ID} is not present in the development host.`,
   )
 
-  const api = await withTimeout(
-    extension.activate(),
-    'extension activation',
+  const workspaceFolder = vscode.workspace.workspaceFolders?.[0]
+  if (process.env.TSP_E2E_INSTALLED_DIR) {
+    assert.equal(path.dirname(extension.extensionPath), process.env.TSP_E2E_INSTALLED_DIR)
+    log(`installed extension: ${extension.extensionPath}`)
+  }
+  assert.ok(workspaceFolder, 'The E2E workspace folder was not opened.')
+
+  const fixtureUri = vscode.Uri.joinPath(workspaceFolder.uri, FIXTURE_FILE)
+  const fixtureDocument = await withTimeout(
+    vscode.workspace.openTextDocument(fixtureUri),
+    `opening ${FIXTURE_FILE} to trigger TSP activation`,
   )
+  await withTimeout(
+    vscode.window.showTextDocument(fixtureDocument),
+    `showing ${FIXTURE_FILE} to trigger TSP activation`,
+  )
+  const api = await waitForExtensionActivation(extension)
   assert.equal(extension.isActive, true, 'Extension did not stay active.')
   assert.ok(api, 'Extension activation did not return its API.')
 
@@ -29,16 +43,29 @@ async function run() {
     `Language server did not reach the running state: ${status.error ?? 'no error reported'}`,
   )
   log('extension active; language server running')
-
-  const workspaceFolder = vscode.workspace.workspaceFolders?.[0]
-  assert.ok(workspaceFolder, 'The E2E workspace folder was not opened.')
+  assert.equal(fixtureDocument.languageId, 'tsp')
+  const syntaxTokens = await withTimeout(
+    vscode.commands.executeCommand('_workbench.captureSyntaxTokens', fixtureUri),
+    'capturing TextMate tokens',
+  )
+  assert.ok(syntaxTokens.some(token => token.c === 'const' && token.t.split(' ').includes('storage.type.variable.tsp')))
+  log('TextMate grammar classified `const` as storage.type.variable.tsp')
 
   await verifySingleFileLanguageFeatures(workspaceFolder, extension.extensionUri)
+  await verifyEnumMembers(workspaceFolder, extension.extensionUri)
   await verifyRelativeNamespaceMembers(workspaceFolder)
   await verifyWorkspaceSymbolsAcrossFiles(workspaceFolder)
   await verifyCrossFileSemanticTokens(workspaceFolder)
   await verifyModuleImportQuickFix(workspaceFolder)
   await verifyObjectLiteralDiagnostic(workspaceFolder)
+}
+
+async function waitForExtensionActivation(extension) {
+  return waitForResult(
+    () => (extension.isActive ? extension.exports : undefined),
+    value => Boolean(value),
+    `automatic activation of ${EXTENSION_ID} for a TSP document`,
+  )
 }
 
 async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
@@ -164,6 +191,54 @@ async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
   assert.equal(declarationDocument.languageId, 'tsp')
   assert.equal(declarationDocument.getText(definition.range), 'TypeNode')
   log('standard library definition received: TypeNode in ast.d.tsp')
+}
+
+async function verifyEnumMembers(workspaceFolder, extensionUri) {
+  const uri = vscode.Uri.joinPath(workspaceFolder.uri, 'enums.tsp')
+  assert.ok(!vscode.workspace.textDocuments.some(document => uriEquals(document.uri, uri)))
+  const symbols = await withTimeout(
+    vscode.commands.executeCommand('vscode.executeWorkspaceSymbolProvider', ''),
+    'indexing enums in the unopened workspace file',
+  )
+  const members = symbols.filter(symbol =>
+    uriEquals(symbol.location.uri, uri) && symbol.kind === vscode.SymbolKind.EnumMember,
+  )
+  assert.deepEqual(members.map(symbol => `${symbol.containerName}.${symbol.name}`).sort(), ['Code.Ready', 'Reply.Empty'])
+
+  const { document } = await openFixture(workspaceFolder, 'enums.tsp')
+  const operatorUri = vscode.Uri.joinPath(extensionUri, 'server', 'language-server', 'stdlib', 'std', 'operator.d.tsp')
+  const [legend, encoded] = await withTimeout(Promise.all([
+    vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', uri),
+    vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', uri),
+  ]), 'reading enum semantic tokens')
+  const tokens = decodeSemanticTokens(legend, encoded)
+  for (const [owner, name, target] of [
+    ['Ordering', 'Less', operatorUri],
+    ['Code', 'Ready', uri],
+    ['Reply', 'Empty', uri],
+    ['Optional', 'Undefined', null],
+    ['Scalar', 'Number', null],
+  ]) {
+    const expression = `${owner}.${name}`
+    const start = positionAfterText(document, `${owner}.`)
+    const [completions, definitions] = await withTimeout(Promise.all([
+      vscode.commands.executeCommand('vscode.executeCompletionItemProvider', uri, start, '.'),
+      vscode.commands.executeCommand('vscode.executeDefinitionProvider', uri, start.translate(0, 1)),
+    ]), `querying ${expression}`)
+    assert.equal(completionLabels(completions).includes(name), Boolean(target), `${expression} completion`)
+    assert.equal(hasSemanticToken(tokens, start, name.length, 'enumMember'), Boolean(target), `${expression} highlighting`)
+    const locations = definitionLocations(definitions)
+    if (target) {
+      assert.equal(locations.length, 1, `${expression} definition`)
+      assert.ok(uriEquals(locations[0].uri, target), `${expression} definition file`)
+      const declaration = await vscode.workspace.openTextDocument(target)
+      assert.equal(declaration.getText(locations[0].range), name, `${expression} definition range`)
+    }
+    else {
+      assert.deepEqual(locations, [], `${expression} definition`)
+    }
+  }
+  log('enum symbols, completions, definitions and highlighting checked, including bundled std/operator')
 }
 
 async function verifyRelativeNamespaceMembers(workspaceFolder) {

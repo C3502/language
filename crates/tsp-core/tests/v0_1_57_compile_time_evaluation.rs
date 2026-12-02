@@ -475,7 +475,7 @@ fn executes_other_compile_time_functions_and_constant_enums() {
         &format!(
             r#"
 {IMPL}
-enum Scale {{ Small, Large }}
+enum Scale {{ Small = 0, Large }}
 
 {CT}
 export function inner(value: Number): Number {{ return value + 1 }}

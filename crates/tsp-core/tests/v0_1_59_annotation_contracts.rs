@@ -9,7 +9,7 @@ fn check(files: &[(&str, &str)]) -> Vec<tsp::ProjectCheckDiagnostic> {
 }
 
 const DECL: &str = r#"
-export enum Shade { Red, Blue }
+export enum Shade { Red = 0, Blue }
 export annotation Inner { constructor(public n: Number = 1) {} }
 export annotation Outer { constructor(public inner: Inner, shades: Shade[]) {} }
 "#;
@@ -36,7 +36,7 @@ annotation Local { constructor(shade: T, leaf: B.Leaf) {} }
             r#"
 import {{ Leaf as Alias, Tree, Color }} from "./barrel"
 annotation Inner {{}}
-enum Shade {{ Red }}
+enum Shade {{ Red = 0 }}
 @Tree({arg}, [{wrong}]) class Bad {{}}
 "#
         );

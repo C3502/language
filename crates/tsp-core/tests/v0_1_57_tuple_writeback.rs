@@ -88,7 +88,7 @@ text[0] ??= "next"
 fn checks_nullish_assignment_writeback_against_indexed_storage() {
     assert_code(
         r#"
-import type { IndexReadable, IndexWritable } from "std"
+import type { IndexReadable, IndexWritable } from "std/operator"
 
 class Box implements IndexReadable<Number, String>, IndexWritable<Number, String> {
   get(index: Number): String {
@@ -109,7 +109,7 @@ box[0] ??= 1
 fn requires_compound_assignment_results_to_match_storage_types() {
     assert_code(
         r#"
-import type { Addition } from "std"
+import type { Addition } from "std/operator"
 
 class TextValue implements Addition<Number, String> {
   add(step: Number): String {

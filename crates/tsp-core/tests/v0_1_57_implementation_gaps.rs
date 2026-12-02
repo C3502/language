@@ -69,7 +69,7 @@ namespace factory {
 const made: Number = factory()
 const version: Number = factory.version
 
-enum Color { Red, Blue }
+enum Color { Red = 0, Blue }
 namespace Color {
   export const primary: Color = Color.Red
   export function label(): String { return "color" }

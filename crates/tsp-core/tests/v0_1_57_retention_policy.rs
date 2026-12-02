@@ -52,6 +52,17 @@ import * as Std from "std"
 annotation RuntimeOnly {}
 "#,
     );
+
+    assert_ok(
+        r#"
+import { AnnotationRetention, Retention } from "std"
+
+const binary: AnnotationRetention = AnnotationRetention.Binary
+
+@Retention(AnnotationRetention.Binary)
+annotation BinaryOnly {}
+"#,
+    );
 }
 
 #[test]
@@ -60,7 +71,7 @@ fn rejects_non_std_retention_policy_names_and_members() {
         r#"
 import { Retention } from "std"
 
-enum RetentionPolicy { Runtime }
+enum RetentionPolicy { Runtime = 0 }
 
 @Retention(RetentionPolicy.Runtime)
 annotation RuntimeOnly {}

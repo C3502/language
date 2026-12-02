@@ -155,7 +155,7 @@ fn rejects_duplicate_runtime_type_patterns_and_covers_runtime_literals() {
     let codes = error_codes(
         r#"
 enum Direction {
-  Up,
+  Up = 0,
   Down,
 }
 
@@ -210,7 +210,7 @@ const value = match (input) {
     check_ok(
         r#"
 enum Direction {
-  Up,
+  Up = 0,
   Down,
 }
 
@@ -356,7 +356,7 @@ fn nested_patterns_use_recursive_containment() {
     let codes = error_codes(
         r#"
 enum Inner {
-  A,
+  A = 0,
   B,
 }
 
@@ -377,7 +377,7 @@ const value = match (input) {
     let codes = error_codes(
         r#"
 enum Inner {
-  A,
+  A = 0,
   B,
 }
 
@@ -398,7 +398,7 @@ const value = match (input) {
     let codes = error_codes(
         r#"
 enum Inner {
-  A,
+  A = 0,
   B,
 }
 

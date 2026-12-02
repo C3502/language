@@ -1048,7 +1048,7 @@ describe('tsp language server', () => {
     const text = [
       'interface Named { name: String; }',
       'class Model { value: Number = 1; }',
-      'enum Mode { On, Off }',
+      'enum Mode { On = 0, Off }',
       'type Alias = Number;',
       'class Holder {',
       '  field: Model = new Model();',
@@ -1541,7 +1541,7 @@ describe('tsp language server', () => {
       '  rename(next: String): void { this.name = next; }',
       '  static create(id: Number): User { return new User(id); }',
       '}',
-      'export enum Role { Admin, Member }',
+      'export enum Role { Admin = 0, Member }',
       'export namespace Space {',
       '  export class Widget {',
       '    title: String = "widget";',
@@ -4050,7 +4050,7 @@ describe('tsp language server', () => {
 
   it('defines precise standard enum members and export identities', () => {
     const enumExports = [
-      ['std', 'Ordering', [0, 0]],
+      ['std/operator', 'Ordering', [0, 0]],
       ['std', 'Union', [2, 2]],
       ['std', 'AnnotationTarget', [0, 0]],
       ['std', 'EvaluationTarget', [0, 0]],
@@ -4076,7 +4076,8 @@ describe('tsp language server', () => {
     expect(stdExport('std/async', 'Union')).toBeUndefined()
     expect(stdExport('std/async', 'IteratorResult')).toBeUndefined()
 
-    expect(stdEnumMembers('std', 'Ordering')).toEqual([
+    expect(stdExport('std', 'Ordering')).toBeUndefined()
+    expect(stdEnumMembers('std/operator', 'Ordering')).toEqual([
       { name: 'Less', kind: 'constant', value: 0 },
       { name: 'Equal', kind: 'constant', value: 1 },
       { name: 'Greater', kind: 'constant', value: 2 },
@@ -4147,9 +4148,9 @@ describe('tsp language server', () => {
       },
     ])
 
-    expect(stdHasEnumMember('std', 'Ordering', 'Less')).toBe(true)
-    expect(stdHasEnumMember('std', 'Ordering', 'Ascending')).toBe(false)
-    expect(stdEnumMember('std', 'Ordering', 'Ascending')).toBeUndefined()
+    expect(stdHasEnumMember('std/operator', 'Ordering', 'Less')).toBe(true)
+    expect(stdHasEnumMember('std/operator', 'Ordering', 'Ascending')).toBe(false)
+    expect(stdEnumMember('std/operator', 'Ordering', 'Ascending')).toBeUndefined()
     expect(stdEnumMembers('std', 'Optional')).toEqual([
       { name: 'T', kind: 'transparent', typeName: 'T' },
       { name: 'Undefined', kind: 'transparent', typeName: 'undefined' },
@@ -4214,7 +4215,7 @@ describe('tsp language server', () => {
       'utf8',
     )
     const enumTables = [
-      ['std', 'Ordering', 'ORDERING_MEMBERS'],
+      ['std/operator', 'Ordering', 'ORDERING_MEMBERS'],
       ['std', 'Union', 'UNION_MEMBERS'],
       ['std', 'AnnotationTarget', 'ANNOTATION_TARGET_MEMBERS'],
       ['std', 'EvaluationTarget', 'EVALUATION_TARGET_MEMBERS'],
@@ -4439,6 +4440,7 @@ describe('tsp language server', () => {
       'std/async',
       'std/binary',
       'std/collections',
+      'std/operator',
       'std/utils',
     ])
     const collectionsModule = moduleItems.find(
@@ -4659,47 +4661,28 @@ describe('tsp language server', () => {
 
   it('completes and hovers standard enum members', async () => {
     const text = [
-      'import { Ordering } from "std";',
-      'import * as Std from "std";',
+      'import { Ordering } from "std/operator";',
+      'import * as Std from "std/operator";',
       'const direct = Ordering.Le',
       'const qualified = Std.Ordering.Le',
       'const value = Ordering.Less;',
       '',
     ].join('\n')
-    const directPosition = {
-      line: 2,
-      character: 'const direct = Ordering.Le'.length,
-    }
-    const qualifiedPosition = {
-      line: 3,
-      character: 'const qualified = Std.Ordering.Le'.length,
-    }
+    const textDocument = { uri: URI }
     const output = await runSession([
-      request(1, 'initialize', {
-        processId: null,
-        rootUri: null,
-        capabilities: {},
-        workspaceFolders: null,
-      }),
+      request(1, 'initialize', { capabilities: {} }),
       notification('initialized', {}),
-      notification('textDocument/didOpen', {
-        textDocument: {
-          uri: URI,
-          version: 1,
-          languageId: 'tsp',
-          text,
-        },
-      }),
+      ...openDocuments([[URI, text]]),
       request(2, 'textDocument/completion', {
-        textDocument: { uri: URI },
-        position: directPosition,
+        textDocument,
+        position: afterText(text, 'direct = Ordering.Le'),
       }),
       request(3, 'textDocument/completion', {
-        textDocument: { uri: URI },
-        position: qualifiedPosition,
+        textDocument,
+        position: afterText(text, 'Std.Ordering.Le'),
       }),
       request(4, 'textDocument/hover', {
-        textDocument: { uri: URI },
+        textDocument,
         position: positionOf(text, 'Less'),
       }),
       request(5, 'shutdown'),
@@ -4712,10 +4695,84 @@ describe('tsp language server', () => {
     expect(completionItems(output, 3).map(item => item.label)).toEqual([
       'Less',
     ])
-
     const hover = hoverValue(output, 4)
     expect(hover).toContain('standard enum member `Ordering.Less = 0`')
-    expect(hover).toContain('Module: `std`')
+    expect(hover).toContain('Module: `std/operator`')
+  }, 15_000)
+
+  it('exposes only value-bearing enum members in completions, definitions and workspace symbols', async () => {
+    const text = [
+      'import { Optional, Transparent as TypeUnion } from "std"',
+      'import * as Core from "std"',
+      'import * as Async from "std/async"',
+      'import { IteratorResult } from "std/collections"',
+      'import { Ordering } from "std/operator"',
+      '@TypeUnion enum Scalar { Number, String }',
+      'enum Code { Ready = 1 }',
+      'enum Reply { Ok(value: Number), Empty() }',
+      'const a = Optional.Undefined',
+      'const b = Core.Optional.T',
+      'const c = Async.Awaitable.Promise',
+      'const d = Scalar.Number',
+      'const e = Code.Ready',
+      'const f = Reply.Empty()',
+      'const g = IteratorResult.Yield(1)',
+      'const h = Ordering.Less',
+    ].join('\n')
+    const stdFile = (name: string) =>
+      url.pathToFileURL(path.resolve(__dirname, '../../../stdlib/std', name)).href
+    const cases = [
+      ['Optional', 'Undefined', null],
+      ['Core.Optional', 'T', null],
+      ['Async.Awaitable', 'Promise', null],
+      ['Scalar', 'Number', null],
+      ['Code', 'Ready', URI],
+      ['Reply', 'Empty', URI],
+      ['IteratorResult', 'Yield', stdFile('collections.d.tsp')],
+      ['Ordering', 'Less', stdFile('operator.d.tsp')],
+    ] as const
+    const textDocument = { uri: URI }
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, text]]),
+      request(2, 'workspace/symbol', { query: '' }),
+      ...cases.flatMap(([owner, name], index) => {
+        const position = afterText(text, `${owner}.${name[0]}`)
+        const id = 3 + index * 3
+        return [
+          request(id, 'textDocument/completion', { textDocument, position }),
+          request(id + 1, 'textDocument/definition', { textDocument, position }),
+          request(id + 2, 'textDocument/hover', { textDocument, position }),
+        ]
+      }),
+      request(100, 'shutdown'),
+      notification('exit', {}),
+    ])
+    const symbols = output.find(message => message.id === 2)?.result
+    expect(symbols).toEqual(expect.any(Array))
+    for (const [index, [owner, name, definitionUri]] of cases.entries()) {
+      const id = 3 + index * 3
+      const expression = `${owner}.${name}`
+      const items = output.find(message => message.id === id)?.result?.items
+      const definition = output.find(message => message.id === id + 1)?.result
+      const containerName = owner.split('.').at(-1)
+      const symbol = expect.objectContaining({ name, kind: 22, containerName })
+      if (definitionUri === null) {
+        expect(items, expression).toEqual([])
+        expect(definition, expression).toBeNull()
+        expect(output.find(message => message.id === id + 2)?.result, expression).toBeNull()
+        expect(symbols, expression).not.toContainEqual(symbol)
+        continue
+      }
+      expect(items, expression).toContainEqual(expect.objectContaining({ label: name, kind: 20 }))
+      expect(definition?.uri, expression).toBe(definitionUri)
+      const source = definitionUri === URI ? text : fs.readFileSync(url.fileURLToPath(definitionUri), 'utf8')
+      const { start, end } = definition.range
+      expect(source.split('\n')[start.line]?.slice(start.character, end.character), expression).toBe(name)
+      expect(hoverValue(output, id + 2), expression).toContain(name)
+      expect(symbols, expression).toContainEqual(symbol)
+    }
   }, 15_000)
 
   it('rejects reserved words in rename', async () => {
@@ -4778,7 +4835,7 @@ describe('tsp language server', () => {
   it('serves semantic tokens for declarations and references', async () => {
     const text = [
       'namespace Models {',
-      '  export enum Kind { User, Admin }',
+      '  export enum Kind { User = 0, Admin }',
       '  export type Id = Number',
       '  export interface Person<T> {',
       '    id: T',

@@ -1,6 +1,6 @@
 # TSP compiler frontend
 
-这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.59 的
+这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.60 的
 `Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析和静态检查实现；Node
 语言服务器通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。
 当前实现覆盖词法、语法、名称解析、类型检查、编译期宏执行、标准库身份表、
@@ -16,7 +16,7 @@ LSP 和跨平台 CLI，尚不实现代码生成或运行时。
   `export type * as`、字符串模块名和 `export default`。
 - 声明：`let`/`const`、`using`/`await using`、函数、类、interface、不可变
   `type` 别名、enum、namespace、annotation、macro、`declare global`；类支持
-  `static {}` 初始化块、明确赋值字段、`override` 和索引签名。
+  `static {}` 初始化块、`override` 和索引签名。
 - 类型语法：命名/限定类型、泛型实参、模块/namespace/泛型/类型计算接口局部
   `type` 别名、数组、元组、字面量、静态 `typeof`、函数/构造签名、条件类型、
   映射类型及键 `as` 重映射、索引访问类型、对象/interface 索引签名、类型比较
@@ -38,15 +38,15 @@ LSP 和跨平台 CLI，尚不实现代码生成或运行时。
 在 `{` 处报告 `` expected an expression, found `{` ``。`parse()` 在构建 AST 后
 执行本地校验，并可以返回多个诊断。当前覆盖：
 
-- enum 三种形式消歧：全裸成员为透明枚举；含初始化器时为常量枚举，允许裸成员
-  与初始化成员共存；带标签成员必须全部使用括号，不能与其他形式混用。
-- interface 五种形式不得混用；禁止内联箭头函数类型；`@Transparent` 仅用于
-  interface 且接口体必须为空。
+- 透明联合枚举须使用 `std` 导出的 `@Transparent`，成员保留各自的类型和值语义。
+  常量枚举至少有一个显式初始化器，带标签枚举的每个成员都带参数列表（包括 `()`）。
+  全部为裸成员且缺少宏的枚举会报错。
+- interface 五种形式不得混用。函数签名使用具名接口；透明接口的接口体必须为空。
 - 索引签名仅允许单个标识符参数；interface/class 不允许 `static`、访问控制、
   `abstract` 或 `override` 修饰索引签名，class 索引签名另不允许 `async`/
   generator。
 - `static {}` 初始化块不得带访问控制、`readonly`、`abstract` 或 `override`；
-  明确赋值字段不得同时可选或带初始化器，也不能用于 `abstract` 字段。
+  字段声明支持可选标记和初始化器。
 - `override` 仅可用于有基类的类的成员，不能用于构造器；普通成员名
   `override` 仍按上下文正确消歧。
 - 每个模块最多一个 `export default`。
@@ -91,7 +91,7 @@ LSP 和跨平台 CLI，尚不实现代码生成或运行时。
   只导入宏绑定的语句仅产生编译期依赖。宏通过 `@` 调用。
 - 动态 `import()` 会解析编译期可确定的字符串路径，包括常量绑定和模板字符串，
   并根据目标模块推导 Promise 的命名空间类型和初始化拒绝类型。
-- 校验 `std`、`std/collections`、`std/async`、`std/binary`、`std/utils`、
+- 校验 `std`、`std/operator`、`std/collections`、`std/async`、`std/binary`、`std/utils`、
   `std/ast` 的导出、类型实参、标准 enum 成员与带标签成员载荷数量；命名导入、
   命名空间导入和重新导出共享同一套规范身份表。
 - `Number`、`String`、`Boolean`、`BigInt`、`Symbol` 和 `Object` 的 Prelude
@@ -100,6 +100,8 @@ LSP 和跨平台 CLI，尚不实现代码生成或运行时。
   `readonly` 字段同样受检查。静态长度元组的数字索引会在编译期检测越界。
 - 检查显式返回类型的所有正常路径。`void`、`undefined` 与 `Promise<void>`
   允许无值结束。`never` 和 `Promise<never>` 要求函数体没有正常完成路径。
+  返回路径分析会区分类定义时执行的静态初始化和实例化时执行的字段初始化，也会判断
+  数组或字符串字面量是否一定进入 `for...of` 或 `for...in` 的循环体。
 - 检查 `override` 目标及静态/实例放置，支持完整基类链。
 - 检查类是否以公开实例成员满足 interface 契约；可选成员和 interface 默认方法
   不要求实现，参数属性计入实例成员，未知外部接口与索引/调用签名接口会跳过。
@@ -298,7 +300,7 @@ cargo run -p tsp-cli -- lsp
 - `src/project.rs`：目录级模块解析、导入导出图和跨模块诊断。
 - `src/resolve.rs`：名称解析、保守静态检查与规范类型身份，公开 `resolve` 与
   `resolve_source`。
-- `src/stdlib.rs`：v0.1.59 标准库模块、导出、enum 成员和内建宏身份表。
+- `src/stdlib.rs`：标准库模块、导出、enum 成员和内建宏身份表。
 
 测试按词法、声明、类型、结构语法、模式、控制流、模块、元编程和名称解析拆分；
 `crates/tsp-core/tests/fixtures/spec_confirmed.tsp` 汇总规范 Confirmed 区的

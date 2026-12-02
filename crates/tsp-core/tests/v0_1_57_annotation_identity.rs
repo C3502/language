@@ -204,7 +204,7 @@ annotation ClassOnly {}
 import { Target } from "std"
 
 enum AnnotationTarget {
-  ClassDeclaration,
+  ClassDeclaration = 0,
 }
 
 @Target(AnnotationTarget.ClassDeclaration)

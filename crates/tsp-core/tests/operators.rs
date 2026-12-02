@@ -54,8 +54,8 @@ const inverted: Boolean = !false
 fn resolves_custom_arithmetic_and_unary_protocols() {
     resolve_ok(
         r#"
-import type { Addition, Negation, Comparable } from "std"
-import { Ordering } from "std"
+import type { Addition, Negation, Comparable } from "std/operator"
+import { Ordering } from "std/operator"
 
 class Vector implements Addition<Vector, Vector>, Negation<Vector>, Comparable<Vector> {
   constructor(public x: Number) {}
@@ -100,7 +100,7 @@ const value = new Plain(1) + new Plain(2)
 
     assert_message(
         r#"
-import type { Equatable } from "std"
+import type { Equatable } from "std/operator"
 
 class Left implements Equatable<Left> {
   equals(other: Left): Boolean {

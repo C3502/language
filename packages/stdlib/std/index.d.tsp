@@ -9,7 +9,8 @@
 //! Prelude members. They are available without an import, but an explicit
 //! import aliases the same canonical declarations.
 
-import type { InterfaceDeclaration, Node } from "std/ast"
+import type { EnumDeclaration, InterfaceDeclaration, Node } from "std/ast"
+import type { Equatable, IndexReadable } from "std/operator"
 import type { Awaitable } from "std/async"
 import type { Iterable, Iterator } from "std/collections"
 import type { Array, IndexedArraySource, IteratorObject, ReadonlyArray } from "std/collections"
@@ -932,8 +933,57 @@ export declare class Symbol {
   valueOf(): Symbol
 }
 
-/** The common object type. `is` performs identity/SameValue comparison. */
+/**
+ * The common object type. Static operations inspect ordinary own properties
+ * without exposing prototype-chain or anonymous-record APIs.
+ *
+ * `Object.create`, `setPrototypeOf`, `getPrototypeOf`, `fromEntries`,
+ * `defineProperty`, `defineProperties`, `freeze`, `seal`, and
+ * `preventExtensions` are intentionally absent. Their results or mutation
+ * models require prototype chains, dynamic record types, or anonymous object
+ * shapes that this language does not provide.
+ */
 export declare class Object {
+  /**
+   * Copies enumerable own properties from one or more source objects to the
+   * target. Later sources overwrite properties supplied by earlier sources.
+   * Only own enumerable string and symbol keys are copied.
+   * @typeParam T The target object type, preserved as the return type.
+   * @param target The object that receives the copied properties.
+   * @param sources The objects read in argument order. Omitted sources make
+   * this operation return `target` unchanged.
+   * @returns The original `target` reference.
+   * @example `Object.assign(new Settings(), new Defaults())` applies defaults
+   * to the settings instance and returns that same instance.
+   */
+  static assign<T extends Object>(target: T, ...sources: Object[]): T
+
+  /**
+   * Returns the enumerable own string-keyed properties of an object as
+   * `[key, value]` tuples in property order. Symbol-keyed properties are
+   * excluded, matching `Object.entries` in the ECMAScript standard.
+   * @param target The object whose properties are read.
+   * @returns A new array containing one two-element tuple per enumerable own
+   * string key. The array is empty when the object has no such properties.
+   * @example If `settings.theme` is `"dark"`, one entry is
+   * `["theme", "dark"]`.
+   */
+  static entries(target: Object): Array<[String, unknown]>
+
+  /**
+   * Checks whether an object has an own property with the supplied key.
+   * The test does not consult the prototype chain and does not invoke getters
+   * for unrelated properties.
+   * @param target The object to inspect.
+   * @param key The string or symbol property key. Keys are compared as
+   * property keys, not as values.
+   * @returns `true` when the own property exists, including when its value is
+   * `undefined`; otherwise `false`.
+   * @example `Object.hasOwn(settings, "theme")` is `true` for a declared
+   * `theme` field, while an inherited helper name is not an own property.
+   */
+  static hasOwn(target: Object, key: Union<String, Symbol>): Boolean
+
   /**
    * Compares values using built-in equality without calling `Equatable`.
    * @param a First value to compare.
@@ -942,6 +992,27 @@ export declare class Object {
    * Numeric `NaN` compares equal to itself, and positive and negative zero differ.
    */
   static is(a: unknown, b: unknown): Boolean
+
+  /**
+   * Returns the enumerable own string-keyed property names of an object.
+   * Symbol keys and inherited names are excluded.
+   * @param target The object whose property names are read.
+   * @returns A new array of string keys in property order.
+   * @example An instance with `name` and `age` fields yields
+   * `["name", "age"]` in field declaration order.
+   */
+  static keys(target: Object): Array<String>
+
+  /**
+   * Returns the enumerable own property values of an object in property order.
+   * Symbol keys and inherited values are excluded. Values are returned without
+   * cloning, so reference values preserve their identity.
+   * @param target The object whose property values are read.
+   * @returns A new array containing one value per enumerable own string key.
+   * @example A settings object with `theme: "dark"` and `size: 2` yields
+   * `["dark", 2]` in field declaration order.
+   */
+  static values(target: Object): Array<unknown>
 }
 
 /**
@@ -1301,10 +1372,11 @@ export declare class WeakRef<T extends Object> {
  * @typeParam A The first alternative.
  * @typeParam B The second alternative.
  */
+@Transparent
 export enum Union<A, B> {
-  /** The `A` alternative of the transparent union. */
+  /** Accepts a value of the first alternative with its original representation. */
   A,
-  /** The `B` alternative of the transparent union. */
+  /** Accepts a value of the second alternative with its original representation. */
   B,
 }
 
@@ -1320,45 +1392,49 @@ export interface Intersection<A, B> extends A, B {}
  * Transparent union of `T` and `undefined`.
  * @typeParam T The value type before adding `undefined`.
  */
+@Transparent
 export enum Optional<T> {
-  /** Keeps the value of `T`. */
+  /** Carries a supplied value of type `T` directly. */
   T,
-  /** Represents an omitted or explicitly undefined value. */
-  Undefined,
+  /** Represents an omitted optional argument or an explicitly supplied `undefined`. */
+  undefined,
 }
 
 /**
  * Transparent union of `T` and `null`.
  * @typeParam T The value type before adding `null`.
  */
+@Transparent
 export enum Nullable<T> {
-  /** Keeps the value of `T`. */
+  /** Carries a value of type `T` directly. */
   T,
-  /** Represents `null`. */
-  Null,
+  /** Allows an explicit `null` wherever this type is accepted. */
+  null,
 }
 
 /**
  * Transparent union of `T`, `null`, and `undefined`.
  * @typeParam T The value type before adding `null` and `undefined`.
  */
+@Transparent
 export enum Nullish<T> {
-  /** Keeps the value of `T`. */
+  /** Carries a value of type `T` directly. */
   T,
-  /** Represents `null`. */
-  Null,
-  /** Represents an omitted or explicitly undefined value. */
-  Undefined,
+  /** Preserves `null` as a distinct value alongside `undefined`. */
+  null,
+  /** Preserves `undefined`, including the value of an omitted optional argument. */
+  undefined,
 }
 
 /**
- * Shape of a constructible value producing `T` from arguments `A`.
+ * Shape of a constructible value producing `T` from arguments `P`.
  * @typeParam T The constructed instance type.
- * @typeParam A The constructor argument tuple.
- * @remarks v0.1.59 defers the overload-extraction rules for this construct
- * signature utility.
+ * @typeParam P The constructor argument tuple, empty by default.
  */
-export type Constructor<T, A extends unknown[] = unknown[]> = T
+export interface Constructor<T, P extends unknown[] = []> {
+  /** Constructs an instance of `T` with the supplied arguments. */
+  new (...args: P): T
+}
 
 /**
  * Instance type produced by a constructor type.
@@ -1437,325 +1513,56 @@ export interface Hashable extends Equatable {
   hashCode(): Number
 }
 
-/**
- * Addition protocol for `a + b`. The left operand supplies the receiver and
- * the right operand is passed as `operand`.
- * @typeParam Operand The right operand type, normally the receiver type.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface Addition<Operand = this, Output = this> {
-  /**
-   * Implements `a + b`.
-   * @param operand The right operand.
-   * @returns The addition result.
-   */
-  add(operand: Operand): Output
-}
-
-/**
- * Subtraction protocol for `a - b`. The left operand supplies the receiver and
- * the right operand is passed as `operand`.
- * @typeParam Operand The right operand type, normally the receiver type.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface Subtraction<Operand = this, Output = this> {
-  /**
-   * Implements `a - b`.
-   * @param operand The right operand.
-   * @returns The subtraction result.
-   */
-  subtract(operand: Operand): Output
-}
-
-/**
- * Multiplication protocol for `a * b`. The left operand supplies the receiver
- * and the right operand is passed as `operand`.
- * @typeParam Operand The right operand type, normally the receiver type.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface Multiplication<Operand = this, Output = this> {
-  /**
-   * Implements `a * b`.
-   * @param operand The right operand.
-   * @returns The multiplication result.
-   */
-  multiply(operand: Operand): Output
-}
-
-/**
- * Division protocol for `a / b`. The left operand supplies the receiver and
- * the right operand is passed as `operand`.
- * @typeParam Operand The right operand type, normally the receiver type.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface Division<Operand = this, Output = this> {
-  /**
-   * Implements `a / b`.
-   * @param operand The divisor operand.
-   * @returns The division result.
-   */
-  divide(operand: Operand): Output
-}
-
-/**
- * Remainder protocol for `a % b`. The left operand supplies the receiver and
- * the right operand is passed as `operand`.
- * @typeParam Operand The right operand type, normally the receiver type.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface Remainder<Operand = this, Output = this> {
-  /**
-   * Implements `a % b`.
-   * @param operand The divisor operand.
-   * @returns The remainder result.
-   */
-  remainder(operand: Operand): Output
-}
-
-/**
- * Exponentiation protocol for `a ** b`. The left operand supplies the receiver
- * and the right operand is passed as `operand`.
- * @typeParam Operand The right operand type, normally the receiver type.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface Exponentiation<Operand = this, Output = this> {
-  /**
-   * Implements `a ** b`.
-   * @param operand The exponent operand.
-   * @returns The exponentiation result.
-   */
-  exponentiate(operand: Operand): Output
-}
-
-/**
- * Bitwise AND protocol for `a & b`. The left operand supplies the receiver and
- * the right operand is passed as `operand`.
- * @typeParam Operand The right operand type, normally the receiver type.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface BitwiseAnd<Operand = this, Output = this> {
-  /**
-   * Implements `a & b`.
-   * @param operand The right operand.
-   * @returns The bitwise-AND result.
-   */
-  bitwiseAnd(operand: Operand): Output
-}
-
-/**
- * Bitwise OR protocol for `a | b`. The left operand supplies the receiver and
- * the right operand is passed as `operand`.
- * @typeParam Operand The right operand type, normally the receiver type.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface BitwiseOr<Operand = this, Output = this> {
-  /**
-   * Implements `a | b`.
-   * @param operand The right operand.
-   * @returns The bitwise-OR result.
-   */
-  bitwiseOr(operand: Operand): Output
-}
-
-/**
- * Bitwise XOR protocol for `a ^ b`. The left operand supplies the receiver and
- * the right operand is passed as `operand`.
- * @typeParam Operand The right operand type, normally the receiver type.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface BitwiseXor<Operand = this, Output = this> {
-  /**
-   * Implements `a ^ b`.
-   * @param operand The right operand.
-   * @returns The bitwise-XOR result.
-   */
-  bitwiseXor(operand: Operand): Output
-}
-
-/**
- * Left-shift protocol for `a << b`.
- * @typeParam Operand The shift-distance type. It defaults to `Number`.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface LeftShift<Operand = Number, Output = this> {
-  /**
-   * Implements `a << b`.
-   * @param operand The shift distance.
-   * @returns The left-shift result.
-   */
-  leftShift(operand: Operand): Output
-}
-
-/**
- * Sign-propagating right-shift protocol for `a >> b`.
- * @typeParam Operand The shift-distance type. It defaults to `Number`.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface RightShift<Operand = Number, Output = this> {
-  /**
-   * Implements `a >> b`.
-   * @param operand The shift distance.
-   * @returns The right-shift result with sign extension.
-   */
-  rightShift(operand: Operand): Output
-}
-
-/**
- * Unsigned right-shift protocol for `a >>> b`.
- * @typeParam Operand The shift-distance type. It defaults to `Number`.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface UnsignedRightShift<Operand = Number, Output = this> {
-  /**
-   * Implements `a >>> b`.
-   * @param operand The shift distance.
-   * @returns The right-shift result without sign extension.
-   */
-  unsignedRightShift(operand: Operand): Output
-}
-
-/**
- * Unary plus protocol for `+a`.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface Positive<Output = this> {
-  /**
-   * Implements `+a`.
-   * @returns The positive-form result.
-   */
-  positive(): Output
-}
-
-/**
- * Unary negation protocol for `-a`.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface Negation<Output = this> {
-  /**
-   * Implements `-a`.
-   * @returns The negated result.
-   */
-  negate(): Output
-}
-
-/** Logical NOT protocol for `!a`. */
-export interface LogicalNot {
-  /**
-   * Implements `!a`.
-   * @returns The logical negation as a Boolean.
-   */
-  not(): Boolean
-}
-
-/**
- * Bitwise NOT protocol for `~a`.
- * @typeParam Output The result type, normally the receiver type.
- */
-export interface BitwiseNot<Output = this> {
-  /**
-   * Implements `~a`.
-   * @returns The bitwise-complement result.
-   */
-  bitwiseNot(): Output
-}
-
-/**
- * Read protocol used by direct index access.
- * @typeParam Index The index expression type.
- * @typeParam Output The value produced for an index.
- */
-export interface IndexReadable<Index, Output> {
-  /**
-   * Reads the value at `index`.
-   * @param index The index expression.
-   * @returns The stored value.
-   */
-  get(index: Index): Output
-}
-
-/**
- * Write protocol used by index assignment.
- * @typeParam Index The index expression type.
- * @typeParam Value The value accepted for an index.
- */
-export interface IndexWritable<Index, Value> {
-  /**
-   * Stores `value` at `index`.
-   * @param index The index expression.
-   * @param value The value to store.
-   * @returns Nothing.
-   */
-  set(index: Index, value: Value): void
-}
-
-/**
- * Value equality protocol. Both `==` and `===` use `equals`. The `!=` and `!==`
- * operators return its Boolean negation. Reference values without this protocol use
- * identity equality.
- * @typeParam Operand The comparison operand type, normally the receiver type.
- */
-export interface Equatable<Operand = this> {
-  /**
-   * Compares this value with `operand`.
-   * @param operand The value to compare.
-   * @returns Whether the values are equal under this protocol.
-   */
-  equals(operand: Operand): Boolean
-}
-
-/**
- * Relational comparison protocol. A comparison invokes `compareTo` once on
- * the left operand. `Ordering.Unordered` makes `<`, `<=`, `>`, and `>=` all
- * evaluate to `false`.
- * @typeParam Operand The right operand type. Defaults to `this`.
- * @example If `left.compareTo(right)` returns `Ordering.Unordered`,
- * `left <= right` evaluates to `false`.
- */
-export interface Comparable<Operand = this> {
-  /**
-   * Compares this value with `operand`.
-   * @param operand The value to compare.
-   * @returns The ordering of this receiver relative to `operand`.
-   */
-  compareTo(operand: Operand): Ordering
-}
-
 /** Declaration kinds that may carry a runtime annotation. */
 export enum AnnotationTarget {
   /** Allows the annotation on a class declaration. */
-  ClassDeclaration,
+  ClassDeclaration = 0,
   /** Allows the annotation on a class method declaration. */
-  ClassMethodDeclaration,
+  ClassMethodDeclaration = 1,
   /** Allows the annotation on a parameter of a class method. */
-  ClassMethodParameterDeclaration,
+  ClassMethodParameterDeclaration = 2,
   /** Allows the annotation on a class getter declaration. */
-  ClassGetterDeclaration,
+  ClassGetterDeclaration = 3,
   /** Allows the annotation on a class setter declaration. */
-  ClassSetterDeclaration,
+  ClassSetterDeclaration = 4,
   /** Allows the annotation on a class field declaration. */
-  ClassFieldDeclaration,
+  ClassFieldDeclaration = 5,
   /** Allows the annotation on an interface declaration. */
-  InterfaceDeclaration,
+  InterfaceDeclaration = 6,
   /** Allows the annotation on an interface method declaration. */
-  InterfaceMethodDeclaration,
+  InterfaceMethodDeclaration = 7,
   /** Allows the annotation on a parameter of an interface method. */
-  InterfaceMethodParameterDeclaration,
+  InterfaceMethodParameterDeclaration = 8,
   /** Allows the annotation on an interface getter declaration. */
-  InterfaceGetterDeclaration,
+  InterfaceGetterDeclaration = 9,
   /** Allows the annotation on an interface setter declaration. */
-  InterfaceSetterDeclaration,
+  InterfaceSetterDeclaration = 10,
   /** Allows the annotation on an interface field declaration. */
-  InterfaceFieldDeclaration,
+  InterfaceFieldDeclaration = 11,
   /** Allows the annotation on an enum declaration. */
-  EnumDeclaration,
+  EnumDeclaration = 12,
   /** Allows the annotation on a function declaration. */
-  FunctionDeclaration,
+  FunctionDeclaration = 13,
   /** Allows the annotation on a parameter of a function declaration. */
-  FunctionParameterDeclaration,
+  FunctionParameterDeclaration = 14,
 }
 
 /** Whether an annotation is retained in source, binary metadata, or at runtime. */
 export enum RetentionPolicy {
+  /** Retains the annotation only in source text. */
+  Source = "source",
+  /** Retains the annotation in compiled binary metadata. */
+  Binary = "binary",
+  /** Retains the annotation for runtime reflection. */
+  Runtime = "runtime",
+}
+
+/**
+ * Compatibility spelling for {@link RetentionPolicy} used by the public export
+ * catalog. Both names denote the same retention-policy enum and members are
+ * interchangeable in `@Retention` arguments.
+ */
+export enum AnnotationRetention {
   /** Retains the annotation only in source text. */
   Source = "source",
   /** Retains the annotation in compiled binary metadata. */
@@ -1850,13 +1657,14 @@ export enum ArchitectureTarget {
 }
 
 /**
- * Makes an empty interface a transparent intersection of its base types.
- * The interface introduces no nominal identity or default methods.
+ * An annotated empty interface requires all its base types. An annotated
+ * enum accepts any of its member types. Both preserve the value's identity.
  *
- * @param declaration Interface supplied by the compiler at the annotation site.
- * @returns The interface whose bases supply its type and members.
+ * @typeParam T The interface or enum declaration at the annotation site.
+ * @param declaration Syntax node supplied by the compiler.
+ * @returns The declaration with its transparent type contract.
  */
-export macro Transparent(declaration: InterfaceDeclaration): InterfaceDeclaration
+export macro Transparent<T extends Union<InterfaceDeclaration, EnumDeclaration>>(declaration: T): T
 
 /**
  * Selects a declaration or static import for specific evaluation phases.
@@ -1902,15 +1710,3 @@ export macro Platform<T extends Node>(declaration: T, ...platforms: PlatformTarg
  * `@Platform(PlatformTarget.Linux)` to select a Linux implementation for ARM64.
  */
 export macro Architecture<T extends Node>(declaration: T, ...architectures: ArchitectureTarget[]): T
-
-/** Result of a relational comparison, including unordered operands. */
-export enum Ordering {
-  /** The left operand sorts before the right operand. */
-  Less = 0,
-  /** The operands have equal rank. */
-  Equal = 1,
-  /** The left operand sorts after the right operand. */
-  Greater = 2,
-  /** The operands are not ordered relative to each other. */
-  Unordered = 3,
-}

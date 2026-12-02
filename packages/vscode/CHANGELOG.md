@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.60
+
+- Resolve operator protocols and `Ordering` from `std/operator`, including definitions in the bundled declarations.
+- Use `@Transparent` for transparent enums and explicit initializers for constant enums.
+- Offer completions and definition links for constant and tagged enum members. Treat transparent alternatives as type references.
+
 ## 0.1.59
 
 - Resolve `.d.tsp` declaration files and open standard library definitions

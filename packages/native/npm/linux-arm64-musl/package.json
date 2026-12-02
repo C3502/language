@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-linux-arm64-musl",
-  "version": "0.1.59",
+  "version": "0.1.60",
   "cpu": [
     "arm64"
   ],

@@ -359,6 +359,29 @@ pub(crate) struct LinkedModule {
 }
 
 impl LinkedModule {
+    pub(crate) fn standard_annotation_binding(&self, name: &str) -> Option<LinkedQuoteBinding> {
+        if self.path == Path::new(CORE_STD_DECLARATION_PATH)
+            && matches!(
+                self.exports
+                    .get(name)
+                    .and_then(|export| export.value.as_ref()),
+                Some(LinkedValue::Macro(_))
+            )
+        {
+            return Some(LinkedQuoteBinding::Standard {
+                specifier: "std".to_owned(),
+                member: Some(name.to_owned()),
+                type_only: false,
+            });
+        }
+        let import = self.imports.get(name)?;
+        crate::stdlib::is_std_specifier(&import.source).then(|| LinkedQuoteBinding::Standard {
+            specifier: import.source.clone(),
+            member: (!import.namespace).then(|| import.imported.clone()),
+            type_only: import.type_only,
+        })
+    }
+
     pub(crate) fn type_reference(&self, segments: &[String]) -> Option<LinkedType> {
         let (first, rest) = segments.split_first()?;
         self.exports.get(first)?.type_reference(rest)
@@ -367,6 +390,31 @@ impl LinkedModule {
     pub(crate) fn local_type_reference(&self, segments: &[String]) -> Option<LinkedType> {
         let (first, rest) = segments.split_first()?;
         self.locals.get(first)?.type_reference(rest)
+    }
+
+    pub(crate) fn imported_type_reference(
+        &self,
+        segments: &[String],
+        project: Option<&LinkedProject>,
+    ) -> Option<LinkedType> {
+        let (first, rest) = segments.split_first()?;
+        let binding = self.imports.get(first)?;
+        let target = if crate::stdlib::is_std_specifier(&binding.source) {
+            let member = if binding.namespace {
+                rest.first()?
+            } else {
+                &binding.imported
+            };
+            crate::stdlib::export(&binding.source, member)?;
+            standard_declaration_module(&binding.source)?
+        } else {
+            project?.resolve_module(&self.path, &binding.source)?
+        };
+        if binding.namespace {
+            target.type_reference(rest)
+        } else {
+            target.exports.get(&binding.imported)?.type_reference(rest)
+        }
     }
 
     pub(crate) fn namespace_type_reference(
@@ -421,16 +469,12 @@ impl LinkedModule {
         export.ty.as_ref()
     }
 
-    pub(crate) fn namespace_local_types(&self) -> impl Iterator<Item = &LinkedType> {
+    pub(crate) fn local_types(&self) -> impl Iterator<Item = &LinkedType> {
         self.namespace_scopes
             .blocks
             .iter()
             .flat_map(|block| block.locals.values())
-            .chain(
-                self.locals
-                    .values()
-                    .filter(|_| !self.namespace_scopes.blocks.is_empty()),
-            )
+            .chain(self.locals.values())
             .filter_map(|export| export.ty.as_ref())
     }
 }
@@ -483,12 +527,8 @@ impl LinkedProject {
             });
         }
         let import = module.imports.get(name)?;
-        if crate::stdlib::is_std_specifier(&import.source) {
-            return Some(LinkedQuoteBinding::Standard {
-                specifier: import.source.clone(),
-                member: (!import.namespace).then(|| import.imported.clone()),
-                type_only: import.type_only,
-            });
+        if let Some(binding) = module.standard_annotation_binding(name) {
+            return Some(binding);
         }
         let target = self.resolve_module(&module.path, &import.source)?;
         if import.namespace {
@@ -1164,10 +1204,10 @@ struct LinkedReexport {
 }
 
 #[derive(Debug, Clone)]
-struct LinkedImportBinding {
-    source: String,
-    imported: String,
-    type_only: bool,
+pub(crate) struct LinkedImportBinding {
+    pub(crate) source: String,
+    pub(crate) imported: String,
+    pub(crate) type_only: bool,
     namespace: bool,
 }
 
@@ -1271,7 +1311,7 @@ fn linked_std_exports() -> LinkedExports {
                             Some(EnumMember {
                                 span,
                                 name: Identifier::new(span, member.name),
-                                type_arguments: Vec::new(),
+                                member_type: None,
                                 fields: None,
                                 initializer: Some(Expression { span, kind }),
                             })
@@ -1366,10 +1406,13 @@ fn linked_export_for_declaration(
             origin: Some(canonical),
         }),
         StatementKind::Enum(enum_declaration) => Some(LinkedExport {
-            value: Some(LinkedValue::Enum {
-                declaration: enum_declaration.clone(),
-                canonical: canonical.clone(),
-            }),
+            value: enum_declaration
+                .category(false)
+                .has_value()
+                .then(|| LinkedValue::Enum {
+                    declaration: enum_declaration.clone(),
+                    canonical: canonical.clone(),
+                }),
             ty: Some(LinkedType::Enum {
                 declaration: enum_declaration.clone(),
                 canonical: canonical.clone(),
@@ -1582,6 +1625,25 @@ fn build_linked_locals(
 
 pub(crate) const CORE_STD_DECLARATION_PATH: &str = "<std:std>";
 
+pub(crate) fn type_definition_module(
+    canonical: &str,
+    project: Option<&LinkedProject>,
+) -> Option<Rc<LinkedModule>> {
+    if let Some((path, _)) = canonical.rsplit_once("::") {
+        return match path
+            .strip_prefix("<std:")
+            .and_then(|path| path.strip_suffix('>'))
+        {
+            Some(specifier) => standard_declaration_module(specifier),
+            None => project?.quote_module(Path::new(path)),
+        };
+    }
+    ["std/collections", "std/async", "std"]
+        .into_iter()
+        .find(|specifier| crate::stdlib::export(specifier, canonical).is_some())
+        .and_then(standard_declaration_module)
+}
+
 pub(crate) fn core_std_origin(name: &str) -> String {
     format!("{CORE_STD_DECLARATION_PATH}::{name}")
 }
@@ -1597,16 +1659,84 @@ pub(crate) fn std_prelude_class_name(canonical: &str) -> Option<&'static str> {
         .find(|candidate| *candidate == name)
 }
 
+fn use_standard_export_identity(export: &mut LinkedExport, identity: &str) {
+    if let Some(LinkedValue::Class { canonical, .. }) | Some(LinkedValue::Enum { canonical, .. }) =
+        export.value.as_mut()
+    {
+        *canonical = identity.to_owned();
+    }
+    match export.ty.as_mut() {
+        Some(
+            LinkedType::Annotation { canonical, .. }
+            | LinkedType::Class { canonical, .. }
+            | LinkedType::Interface { canonical, .. }
+            | LinkedType::Enum { canonical, .. }
+            | LinkedType::TypeAlias { canonical, .. },
+        ) => *canonical = identity.to_owned(),
+        Some(LinkedType::Namespace(_)) | None => {}
+    }
+    export.origin = Some(identity.to_owned());
+}
+
+fn align_standard_export_contract(export: &mut LinkedExport, specifier: &str, name: &str) {
+    let Some(contract) = crate::stdlib::type_contract_for_export(specifier, name) else {
+        return;
+    };
+    fn align(parameters: &mut [TypeParameter], contract: &[&str]) {
+        if parameters.len() != contract.len() {
+            return;
+        }
+        for (parameter, contract) in parameters.iter_mut().zip(contract) {
+            if !contract.contains(" extends ") && !contract.contains('=') {
+                parameter.constraint = None;
+                parameter.default = None;
+            }
+        }
+    }
+    match export.value.as_mut() {
+        Some(LinkedValue::Class { declaration, .. }) => {
+            align(&mut declaration.type_parameters, contract.type_parameters);
+        }
+        Some(LinkedValue::Enum { declaration, .. }) => {
+            align(&mut declaration.type_parameters, contract.type_parameters);
+        }
+        _ => {}
+    }
+    match export.ty.as_mut() {
+        Some(LinkedType::Class { declaration, .. }) => {
+            align(&mut declaration.type_parameters, contract.type_parameters);
+        }
+        Some(LinkedType::Interface { declaration, .. }) => {
+            align(&mut declaration.type_parameters, contract.type_parameters);
+        }
+        Some(LinkedType::Enum { declaration, .. }) => {
+            align(&mut declaration.type_parameters, contract.type_parameters);
+        }
+        Some(LinkedType::TypeAlias { declaration, .. }) => {
+            align(&mut declaration.type_parameters, contract.type_parameters);
+        }
+        Some(LinkedType::Annotation { .. }) | Some(LinkedType::Namespace(_)) | None => {}
+    }
+}
+
 pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedModule>> {
     thread_local! {
         static CORE: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
+        static OPERATOR: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
+        static COLLECTIONS: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
+        static ASYNC: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
         static BINARY: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
         static UTILS: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
+        static AST: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
     }
     let slot = match specifier {
         "std" => &CORE,
+        "std/operator" => &OPERATOR,
+        "std/collections" => &COLLECTIONS,
+        "std/async" => &ASYNC,
         "std/binary" => &BINARY,
         "std/utils" => &UTILS,
+        "std/ast" => &AST,
         _ => return None,
     };
     slot.with(|module| {
@@ -1620,7 +1750,7 @@ pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedMo
                 } else {
                     PathBuf::from(format!("<std:{specifier}>"))
                 };
-                let exports = build_linked_locals(
+                let mut exports = build_linked_locals(
                     &file.statements,
                     &path,
                     "",
@@ -1630,13 +1760,24 @@ pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedMo
                     &mut |_| BTreeMap::new(),
                     &mut LinkedNamespaceScopes::default(),
                 );
+                if matches!(specifier, "std/collections" | "std/async") {
+                    for (name, export) in &mut exports {
+                        let Some(identity) =
+                            crate::stdlib::export(specifier, name).map(|export| export.identity)
+                        else {
+                            continue;
+                        };
+                        use_standard_export_identity(export, identity);
+                        align_standard_export_contract(export, specifier, name);
+                    }
+                }
                 Some(Rc::new(LinkedModule {
                     path,
                     exports,
                     initialization_errors: Vec::new(),
                     locals: BTreeMap::new(),
                     namespace_scopes: LinkedNamespaceScopes::default(),
-                    imports: HashMap::new(),
+                    imports: collect_linked_import_bindings(&file.statements),
                     quote_modules: BTreeSet::new(),
                 }))
             })
@@ -2004,6 +2145,11 @@ pub(crate) fn build_linked_project_from_asts(files: &[(PathBuf, SourceFile)]) ->
                     if source == "std" {
                         return standard_exports.get_or_init(linked_std_exports).clone();
                     }
+                    if source == "std/operator" {
+                        return standard_declaration_module(source)
+                            .map(|module| module.exports.clone())
+                            .unwrap_or_default();
+                    }
                     resolve_module_index(path, source, &by_path)
                         .map(&mut *load)
                         .map(|bindings| bindings.0.exports.clone())
@@ -2296,13 +2442,49 @@ enum ModuleEvaluationState {
     Evaluated,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum InitializationBinding {
+    Module(RuntimeBindingKey),
+    Local(usize, String),
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum InitializationValue {
+    ImportPromise(usize),
+    Constructor(Rc<InitializationClass>),
+}
+
+#[derive(PartialEq, Eq)]
+struct InitializationClass {
+    module: usize,
+    span: Span,
+    scopes: Vec<Rc<InitializationScope>>,
+    members: Vec<ClassMember>,
+    derived: bool,
+    base: Option<Rc<InitializationClass>>,
+}
+
+#[derive(PartialEq, Eq)]
+struct InitializationScope {
+    id: usize,
+    names: HashSet<String>,
+    imports: ModuleRuntimeImports,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ModuleWaitEdge {
+    from: usize,
+    to: usize,
+    span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct NamedRuntimeImport {
     target: usize,
     imported: String,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct ModuleRuntimeImports {
     named: HashMap<String, NamedRuntimeImport>,
     namespaces: HashMap<String, usize>,
@@ -2322,7 +2504,8 @@ struct ModuleInitializationAnalyzer<'a> {
     exports: &'a [BTreeMap<String, NamespaceCandidate>],
     runtime_imports: Vec<ModuleRuntimeImports>,
     runtime_dependencies: Vec<Vec<usize>>,
-    local_scopes: Vec<(HashSet<String>, ModuleRuntimeImports)>,
+    local_scopes: Vec<Rc<InitializationScope>>,
+    next_scope: usize,
     evaluation_states: Vec<ModuleEvaluationState>,
     initialized_bindings: Vec<HashSet<String>>,
     diagnostics: Vec<ProjectDiagnostic>,
@@ -2330,8 +2513,12 @@ struct ModuleInitializationAnalyzer<'a> {
     suspensions: usize,
     flow: InitializationFlow,
     definite: bool,
-    active_function_calls: HashSet<(usize, String)>,
+    active_calls: HashSet<(usize, Span)>,
+    current_constructor: Option<Rc<InitializationClass>>,
     call_suspension_limit: Option<usize>,
+    binding_values: HashMap<InitializationBinding, InitializationValue>,
+    wait_edges: HashSet<ModuleWaitEdge>,
+    wait_collectors: Vec<HashSet<ModuleWaitEdge>>,
 }
 
 impl<'a> ModuleInitializationAnalyzer<'a> {
@@ -2347,6 +2534,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             runtime_imports: Vec::new(),
             runtime_dependencies: Vec::new(),
             local_scopes: Vec::new(),
+            next_scope: 0,
             evaluation_states: Vec::new(),
             initialized_bindings: Vec::new(),
             diagnostics: Vec::new(),
@@ -2354,8 +2542,12 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             suspensions: 0,
             flow: InitializationFlow::NORMAL,
             definite: true,
-            active_function_calls: HashSet::new(),
+            active_calls: HashSet::new(),
+            current_constructor: None,
             call_suspension_limit: None,
+            binding_values: HashMap::new(),
+            wait_edges: HashSet::new(),
+            wait_collectors: Vec::new(),
         };
         analyzer.runtime_dependencies = (0..modules.len())
             .map(|module| analyzer.runtime_dependency_order(module))
@@ -2372,6 +2564,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             self.reset_evaluation();
             self.visit_module(root);
         }
+        self.report_initialization_deadlocks();
         self.diagnostics
     }
 
@@ -2470,7 +2663,157 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         imports
     }
 
+    fn dynamic_import_target(&self, module: usize, span: Span) -> Option<usize> {
+        self.modules[module]
+            .dynamic_dependencies
+            .iter()
+            .find(|dependency| {
+                dependency.kind == ModuleDependencyKind::Dynamic && dependency.span == span
+            })
+            .and_then(|dependency| match &dependency.target {
+                ModuleDependencyTarget::Project(path) => self.by_path.get(path).copied(),
+                ModuleDependencyTarget::StandardLibrary | ModuleDependencyTarget::Unresolved => {
+                    None
+                }
+            })
+    }
+
+    fn initialization_binding(&self, module: usize, name: &str) -> Option<InitializationBinding> {
+        if let Some(imports) = self.imports_for_name(module, name) {
+            if let Some(import) = imports.named.get(name) {
+                return self
+                    .resolve_export_binding(import.target, &import.imported, &mut HashSet::new())
+                    .map(InitializationBinding::Module);
+            }
+            return Some(InitializationBinding::Module(RuntimeBindingKey {
+                module,
+                name: name.to_owned(),
+            }));
+        }
+        let scope = self
+            .local_scopes
+            .iter()
+            .rev()
+            .find(|scope| scope.names.contains(name))?;
+        Some(InitializationBinding::Local(scope.id, name.to_owned()))
+    }
+
+    fn binding_value(&self, module: usize, name: &str) -> Option<InitializationValue> {
+        self.binding_values
+            .get(&self.initialization_binding(module, name)?)
+            .cloned()
+    }
+
+    fn set_binding_value(&mut self, module: usize, name: &str, value: Option<InitializationValue>) {
+        let Some(key) = self.initialization_binding(module, name) else {
+            return;
+        };
+        if let Some(value) = value {
+            self.binding_values.insert(key, value);
+        } else {
+            self.binding_values.remove(&key);
+        }
+    }
+
+    fn assign_binding_value(
+        &mut self,
+        module: usize,
+        operand: &Expression,
+        value: Option<InitializationValue>,
+    ) {
+        match &operand.kind {
+            ExpressionKind::Identifier(name) => self.set_binding_value(module, &name.name, value),
+            ExpressionKind::Parenthesized(inner) => self.assign_binding_value(module, inner, value),
+            _ => {}
+        }
+    }
+
+    fn record_top_level_await(
+        &mut self,
+        module: usize,
+        value: Option<InitializationValue>,
+        span: Span,
+    ) {
+        if self.flow != InitializationFlow::NORMAL || self.call_suspension_limit.is_some() {
+            return;
+        }
+        if let Some(InitializationValue::ImportPromise(target)) = value {
+            let edge = ModuleWaitEdge {
+                from: module,
+                to: target,
+                span,
+            };
+            if let Some(collector) = self.wait_collectors.last_mut() {
+                collector.insert(edge);
+            } else if self.definite {
+                self.wait_edges.insert(edge);
+            }
+        }
+    }
+
+    fn commit_wait_edges(&mut self, edges: Vec<ModuleWaitEdge>) {
+        if let Some(collector) = self.wait_collectors.last_mut() {
+            collector.extend(edges);
+        } else {
+            self.wait_edges.extend(edges);
+        }
+    }
+
+    fn report_initialization_deadlocks(&mut self) {
+        if self.wait_edges.is_empty() {
+            return;
+        }
+        let mut dependencies = self.runtime_dependencies.clone();
+        let mut awaits = vec![Vec::new(); self.modules.len()];
+        for edge in &self.wait_edges {
+            dependencies[edge.from].push(edge.to);
+            awaits[edge.from].push(edge);
+        }
+        let mut diagnostics = Vec::new();
+        for component in strongly_connected_module_components(&dependencies) {
+            let members = component.iter().copied().collect::<HashSet<_>>();
+            let Some(edge) = component
+                .iter()
+                .flat_map(|&member| &awaits[member])
+                .filter(|edge| members.contains(&edge.to))
+                .min_by_key(|edge| {
+                    (
+                        &self.modules[edge.from].path,
+                        edge.span.start,
+                        edge.span.end,
+                        &self.modules[edge.to].path,
+                    )
+                })
+            else {
+                continue;
+            };
+            let mut paths = component
+                .iter()
+                .map(|module| self.modules[*module].path.display().to_string())
+                .collect::<Vec<_>>();
+            paths.sort();
+            let description = paths
+                .iter()
+                .map(|path| format!("`{path}`"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            diagnostics.push(ProjectDiagnostic {
+                path: self.modules[edge.from].path.clone(),
+                diagnostic: Diagnostic::error_with_code(
+                    edge.span,
+                    "module-initialization-deadlock",
+                    format!(
+                        "module initialization deadlock: top-level await waits on an initialization cycle involving {description}"
+                    ),
+                ),
+            });
+        }
+        diagnostics.sort_unstable_by(|left, right| left.path.cmp(&right.path));
+        self.diagnostics.extend(diagnostics);
+    }
+
     fn reset_evaluation(&mut self) {
+        self.binding_values.clear();
         self.evaluation_states = vec![ModuleEvaluationState::NotStarted; self.modules.len()];
         self.initialized_bindings = vec![HashSet::new(); self.modules.len()];
     }
@@ -2496,6 +2839,26 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
     }
 
     fn execute_path(
+        &mut self,
+        definite: bool,
+        execute: impl FnOnce(&mut Self),
+    ) -> InitializationFlow {
+        let skipped = (!definite).then(|| self.binding_values.clone());
+        if !definite {
+            self.wait_collectors.push(HashSet::new());
+        }
+        let flow = self.execute_branch(definite, execute);
+        if !definite {
+            self.wait_collectors.pop();
+        }
+        if let Some(skipped) = skipped {
+            self.binding_values
+                .retain(|key, target| skipped.get(key) == Some(target));
+        }
+        flow
+    }
+
+    fn execute_branch(
         &mut self,
         definite: bool,
         execute: impl FnOnce(&mut Self),
@@ -2530,8 +2893,33 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             Some(true) => when_true(analyzer),
             Some(false) => when_false(analyzer),
             None => {
-                let taken = analyzer.execute_path(false, when_true);
-                let skipped = analyzer.execute_path(false, when_false);
+                let before = analyzer.binding_values.clone();
+                analyzer.wait_collectors.push(HashSet::new());
+                let taken = analyzer.execute_branch(false, when_true);
+                let taken_edges = analyzer
+                    .wait_collectors
+                    .pop()
+                    .expect("active wait edge collector");
+                let taken_targets = std::mem::replace(&mut analyzer.binding_values, before);
+                analyzer.wait_collectors.push(HashSet::new());
+                let skipped = analyzer.execute_branch(false, when_false);
+                let skipped_edges = analyzer
+                    .wait_collectors
+                    .pop()
+                    .expect("active wait edge collector");
+                analyzer
+                    .binding_values
+                    .retain(|key, target| taken_targets.get(key) == Some(target));
+                let common = taken_edges
+                    .iter()
+                    .filter(|edge| {
+                        skipped_edges
+                            .iter()
+                            .any(|other| other.from == edge.from && other.to == edge.to)
+                    })
+                    .copied()
+                    .collect();
+                analyzer.commit_wait_edges(common);
                 analyzer.flow = taken.union(skipped);
             }
         });
@@ -2595,12 +2983,19 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 self.initialize_binding(module, name);
             }
             StatementKind::Class(class) => {
-                self.execute_class(module, class.extends.as_ref(), &class.members);
+                let value = self.execute_class(
+                    module,
+                    class.span,
+                    Some(&class.name),
+                    class.extends.as_ref(),
+                    &class.members,
+                );
                 let name = if class.name.name.is_empty() {
                     "default"
                 } else {
                     &class.name.name
                 };
+                self.set_binding_value(module, name, Some(InitializationValue::Constructor(value)));
                 self.initialize_binding(module, name);
             }
             StatementKind::Enum(enum_declaration) => {
@@ -2668,10 +3063,24 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             }
             StatementKind::For(loop_statement) => self.execute_for(module, loop_statement),
             StatementKind::ForIn(loop_statement) => {
-                self.execute_unproven_loop(module, statement, &loop_statement.body);
+                self.execute_for_each(
+                    module,
+                    &loop_statement.binding,
+                    &loop_statement.expression,
+                    &loop_statement.body,
+                    loop_statement.expression.literal_iteration_nonempty(true),
+                    false,
+                );
             }
             StatementKind::ForOf(loop_statement) => {
-                self.execute_unproven_loop(module, statement, &loop_statement.body);
+                self.execute_for_each(
+                    module,
+                    &loop_statement.binding,
+                    &loop_statement.expression,
+                    &loop_statement.body,
+                    loop_statement.expression.literal_iteration_nonempty(false),
+                    loop_statement.is_await,
+                );
             }
             StatementKind::Try(try_statement) => self.execute_try(module, try_statement),
             StatementKind::Break(_) => self.flow = InitializationFlow::BREAK,
@@ -2696,15 +3105,18 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
 
     fn execute_variable(&mut self, module: usize, variable: &VariableStatement) {
         for declaration in &variable.declarations {
-            if let Some(initializer) = &declaration.initializer {
-                self.check_definite_expression(module, initializer);
-            }
+            let value = declaration
+                .initializer
+                .as_ref()
+                .and_then(|initializer| self.evaluate_expression(module, initializer));
             if self.flow.intersects(InitializationFlow::NORMAL) {
                 self.suspensions += usize::from(binding_pattern_contains_top_level_await(
                     &declaration.pattern,
                 ));
             }
             for (name, _) in binding_names(&declaration.pattern) {
+                let value = declaration.pattern.as_identifier().and(value.clone());
+                self.set_binding_value(module, &name, value);
                 self.initialize_binding(module, &name);
             }
         }
@@ -2720,8 +3132,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 .collect(),
             _ => HashSet::new(),
         };
-        self.local_scopes
-            .push((names, ModuleRuntimeImports::default()));
+        self.push_scope(names, ModuleRuntimeImports::default());
         match &loop_statement.initializer {
             Some(ForInitializer::Variable(variable)) => self.execute_variable(module, variable),
             Some(ForInitializer::Expression(expression)) => {
@@ -2735,7 +3146,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             &loop_statement.body,
             loop_statement.update.as_ref(),
         );
-        self.local_scopes.pop();
+        self.pop_scope();
     }
 
     fn execute_pretested_loop(
@@ -2771,14 +3182,57 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         );
     }
 
-    fn execute_unproven_loop(&mut self, module: usize, statement: &Statement, body: &Statement) {
-        self.suspensions += usize::from(statement_contains_top_level_await(statement));
-        let iteration = self.execute_path(false, |analyzer| {
-            analyzer.execute_statement(module, body);
+    fn execute_for_each(
+        &mut self,
+        module: usize,
+        binding: &ForEachBinding,
+        source: &Expression,
+        body: &Statement,
+        nonempty: Option<bool>,
+        is_await: bool,
+    ) {
+        self.check_definite_expression(module, source);
+        self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
+            analyzer.suspensions += usize::from(is_await);
+            analyzer.execute_conditional(
+                nonempty,
+                |analyzer| {
+                    analyzer.execute_for_each_iteration(module, binding, body);
+                    analyzer.flow = analyzer.flow.replace(
+                        InitializationFlow::LOOP_TAIL.union(InitializationFlow::BREAK),
+                        InitializationFlow::NORMAL,
+                    );
+                },
+                |_| {},
+            );
         });
-        self.flow = InitializationFlow::NORMAL.union(
-            iteration.without(InitializationFlow::LOOP_TAIL.union(InitializationFlow::BREAK)),
-        );
+    }
+
+    fn execute_for_each_iteration(
+        &mut self,
+        module: usize,
+        binding: &ForEachBinding,
+        body: &Statement,
+    ) {
+        let names = match binding {
+            ForEachBinding::Variable(variable) => variable
+                .declarations
+                .iter()
+                .flat_map(|declaration| binding_names(&declaration.pattern))
+                .map(|(name, _)| name)
+                .collect(),
+            ForEachBinding::Expression(_) => HashSet::new(),
+        };
+        self.push_scope(names, ModuleRuntimeImports::default());
+        match binding {
+            ForEachBinding::Variable(variable) => self.execute_variable(module, variable),
+            ForEachBinding::Expression(target) => {
+                self.check_definite_expression(module, target);
+                self.assign_binding_value(module, target, None);
+            }
+        }
+        self.execute_statement(module, body);
+        self.pop_scope();
     }
 
     fn execute_try(&mut self, module: usize, try_statement: &TryStatement) {
@@ -2839,9 +3293,31 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             }
         }
         let imports = self.collect_runtime_imports(module, statements);
-        self.local_scopes.push((names, imports));
+        self.push_scope(names, imports);
         self.execute_statements(module, statements);
-        self.local_scopes.pop();
+        self.pop_scope();
+    }
+
+    fn push_scope(&mut self, names: HashSet<String>, imports: ModuleRuntimeImports) {
+        self.local_scopes.push(Rc::new(InitializationScope {
+            id: self.next_scope,
+            names,
+            imports,
+        }));
+        self.next_scope += 1;
+    }
+
+    fn pop_scope(&mut self) {
+        let scope = self
+            .local_scopes
+            .pop()
+            .expect("active initialization scope");
+        if Rc::strong_count(&scope) == 1 {
+            for name in &scope.names {
+                self.binding_values
+                    .remove(&InitializationBinding::Local(scope.id, name.clone()));
+            }
+        }
     }
 
     fn execute_export(&mut self, module: usize, export: &ExportDeclaration) {
@@ -2850,7 +3326,8 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 self.execute_statement(module, declaration);
             }
             ExportKind::DefaultExpression(expression) => {
-                self.check_definite_expression(module, expression);
+                let value = self.evaluate_expression(module, expression);
+                self.set_binding_value(module, "default", value);
                 self.initialize_binding(module, "default");
             }
             ExportKind::Named { .. } | ExportKind::All { .. } => {}
@@ -2860,17 +3337,59 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
     fn execute_class(
         &mut self,
         module: usize,
+        span: Span,
+        name: Option<&Identifier>,
         heritage: Option<&ClassHeritage>,
         members: &[ClassMember],
-    ) {
-        if let Some(ClassHeritage::Expression(expression)) = heritage {
-            self.check_definite_expression(module, expression);
-        }
+    ) -> Rc<InitializationClass> {
+        let name = name.filter(|name| !name.name.is_empty());
+        self.push_scope(
+            name.iter().map(|name| name.name.clone()).collect(),
+            ModuleRuntimeImports::default(),
+        );
+        let base = match heritage {
+            Some(ClassHeritage::Expression(expression)) => {
+                self.evaluate_expression(module, expression)
+            }
+            Some(ClassHeritage::Type(ty)) => match &ty.kind {
+                TypeNodeKind::Named { name, .. } => self.binding_value(module, &name.name),
+                TypeNodeKind::Qualified { name, .. } => match name.segments.as_slice() {
+                    [namespace, member] => self
+                        .namespace_member_binding(module, &namespace.name, &member.name)
+                        .and_then(|binding| {
+                            self.binding_values
+                                .get(&InitializationBinding::Module(binding))
+                                .cloned()
+                        }),
+                    _ => None,
+                },
+                _ => None,
+            },
+            None => None,
+        };
+        let class = Rc::new(InitializationClass {
+            module,
+            span,
+            scopes: self.local_scopes.clone(),
+            members: members.to_vec(),
+            derived: heritage.is_some(),
+            base: match base {
+                Some(InitializationValue::Constructor(class)) => Some(class),
+                _ => None,
+            },
+        });
         for name in members
             .iter()
-            .filter_map(|member| computed_class_member_name(&member.kind))
+            .filter_map(|member| member.kind.computed_name())
         {
             self.check_definite_expression(module, name);
+        }
+        if let Some(name) = name {
+            self.set_binding_value(
+                module,
+                &name.name,
+                Some(InitializationValue::Constructor(Rc::clone(&class))),
+            );
         }
         for member in members {
             match &member.kind {
@@ -2887,6 +3406,88 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 _ => {}
             }
         }
+        self.pop_scope();
+        class
+    }
+
+    fn with_class_scope(&mut self, class: &InitializationClass, execute: impl FnOnce(&mut Self)) {
+        let caller_scopes = std::mem::replace(&mut self.local_scopes, class.scopes.clone());
+        execute(self);
+        self.local_scopes = caller_scopes;
+    }
+
+    fn execute_instance_fields(&mut self, class: &InitializationClass) {
+        for member in &class.members {
+            if let ClassMemberKind::Field(field) = &member.kind {
+                if !field.modifiers.is_static {
+                    if let Some(value) = &field.initializer {
+                        self.check_definite_expression(class.module, value);
+                    }
+                }
+            }
+        }
+    }
+
+    fn execute_constructor(
+        &mut self,
+        class: &Rc<InitializationClass>,
+        arguments: &[CallArgument],
+        trailing: bool,
+    ) {
+        let key = (class.module, class.span);
+        if !self.active_calls.insert(key) {
+            self.flow = self.flow.union(InitializationFlow::REPEATS);
+            return;
+        }
+        let outer_constructor = self.current_constructor.replace(Rc::clone(class));
+        self.with_class_scope(class, |analyzer| {
+            analyzer.execute_callable(false, |analyzer| {
+                if !class.derived {
+                    analyzer.execute_instance_fields(class);
+                }
+                let mut constructors =
+                    class
+                        .members
+                        .iter()
+                        .filter_map(|member| match &member.kind {
+                            ClassMemberKind::Constructor(constructor) => Some(constructor),
+                            _ => None,
+                        });
+                analyzer.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
+                    match (constructors.next(), constructors.next()) {
+                        (Some(constructor), None) => analyzer.execute_parameters(
+                            class.module,
+                            &constructor.parameters,
+                            arguments,
+                            trailing,
+                            |analyzer| {
+                                analyzer.execute_scope(class.module, &constructor.body.statements);
+                            },
+                        ),
+                        (None, _) if class.derived => {
+                            analyzer.execute_super_constructor(class, arguments, trailing)
+                        }
+                        _ => {}
+                    }
+                });
+            })
+        });
+        self.current_constructor = outer_constructor;
+        self.active_calls.remove(&key);
+    }
+
+    fn execute_super_constructor(
+        &mut self,
+        class: &Rc<InitializationClass>,
+        arguments: &[CallArgument],
+        trailing: bool,
+    ) {
+        if let Some(base) = &class.base {
+            self.execute_constructor(base, arguments, trailing);
+        }
+        self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
+            analyzer.with_class_scope(class, |analyzer| analyzer.execute_instance_fields(class));
+        });
     }
 
     fn initialize_binding(&mut self, module: usize, name: &str) {
@@ -2897,15 +3498,30 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
     }
 
     fn check_definite_expression(&mut self, module: usize, expression: &Expression) {
-        self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
-            analyzer.execute_expression_kind(module, expression);
-        });
+        self.evaluate_expression(module, expression);
     }
 
-    fn execute_expression_kind(&mut self, module: usize, expression: &Expression) {
+    fn evaluate_expression(
+        &mut self,
+        module: usize,
+        expression: &Expression,
+    ) -> Option<InitializationValue> {
+        let mut value = None;
+        self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
+            value = analyzer.execute_expression_kind(module, expression);
+        });
+        value
+    }
+
+    fn execute_expression_kind(
+        &mut self,
+        module: usize,
+        expression: &Expression,
+    ) -> Option<InitializationValue> {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => {
                 self.check_identifier_read(module, identifier, identifier.span);
+                return self.binding_value(module, &identifier.name);
             }
             ExpressionKind::NumberLiteral(_)
             | ExpressionKind::BigIntLiteral(_)
@@ -2928,11 +3544,13 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                     }
                 }
             }
-            ExpressionKind::Parenthesized(inner) => {
-                self.check_definite_expression(module, inner);
-            }
-            ExpressionKind::Unary { operand, .. } | ExpressionKind::Update { operand, .. } => {
+            ExpressionKind::Parenthesized(inner) => return self.evaluate_expression(module, inner),
+            ExpressionKind::Unary { operand, .. } => {
                 self.check_definite_expression(module, operand);
+            }
+            ExpressionKind::Update { operand, .. } => {
+                self.check_definite_expression(module, operand);
+                self.assign_binding_value(module, operand, None);
             }
             ExpressionKind::Binary {
                 left,
@@ -2979,11 +3597,19 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                         | AssignmentOperator::LogicalOrAssign
                         | AssignmentOperator::NullishAssign
                 );
+                let mut assigned = None;
                 self.execute_conditional(
                     (!conditional).then_some(true),
-                    |analyzer| analyzer.check_definite_expression(module, value),
+                    |analyzer| {
+                        let value = analyzer.evaluate_expression(module, value);
+                        if *operator == AssignmentOperator::Assign {
+                            assigned = value;
+                        }
+                        analyzer.assign_binding_value(module, target, assigned.clone());
+                    },
                     |_| {},
                 );
+                return assigned;
             }
             ExpressionKind::Call {
                 callee,
@@ -2991,10 +3617,10 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 optional,
                 ..
             } => {
-                self.check_definite_expression(module, callee);
+                let callable = self.evaluate_expression(module, callee);
                 self.execute_conditional(
                     (!*optional).then_some(true),
-                    |analyzer| analyzer.execute_call(module, expression, arguments),
+                    |analyzer| analyzer.execute_call(module, expression, arguments, callable),
                     |_| {},
                 );
             }
@@ -3002,7 +3628,12 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 object, property, ..
             } => {
                 if let Some(namespace) = self.namespace_import_name(module, object) {
-                    self.check_namespace_member(module, namespace, &property.name, property.span);
+                    return self.check_namespace_member(
+                        module,
+                        namespace,
+                        &property.name,
+                        property.span,
+                    );
                 } else {
                     self.check_definite_expression(module, object);
                 }
@@ -3014,7 +3645,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             } => {
                 if let Some(namespace) = self.namespace_import_name(module, object) {
                     if let ExpressionKind::StringLiteral(property) = &index.kind {
-                        self.check_namespace_member(
+                        return self.check_namespace_member(
                             module,
                             namespace,
                             &property.value,
@@ -3035,11 +3666,12 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             ExpressionKind::New {
                 callee, arguments, ..
             } => {
-                self.check_definite_expression(module, callee);
-                self.execute_call(module, expression, arguments);
+                let callable = self.evaluate_expression(module, callee);
+                self.execute_call(module, expression, arguments, callable);
             }
             ExpressionKind::Await(inner) => {
-                self.check_definite_expression(module, inner);
+                let value = self.evaluate_expression(module, inner);
+                self.record_top_level_await(module, value, expression.span);
                 self.suspensions += usize::from(self.flow.intersects(InitializationFlow::NORMAL));
             }
             ExpressionKind::Yield(yield_expression) => {
@@ -3052,18 +3684,23 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             }
             ExpressionKind::Arrow(_) | ExpressionKind::Function(_) => {}
             ExpressionKind::Class(class) => {
-                let names = class.name.iter().map(|name| name.name.clone()).collect();
-                self.local_scopes
-                    .push((names, ModuleRuntimeImports::default()));
-                self.execute_class(module, class.extends.as_ref(), &class.members);
-                self.local_scopes.pop();
+                return Some(InitializationValue::Constructor(self.execute_class(
+                    module,
+                    class.span,
+                    class.name.as_ref(),
+                    class.extends.as_ref(),
+                    &class.members,
+                )));
             }
             ExpressionKind::Import(import) => {
-                self.check_definite_expression(module, &import.argument)
+                self.check_definite_expression(module, &import.argument);
+                return self
+                    .dynamic_import_target(module, import.span)
+                    .map(InitializationValue::ImportPromise);
             }
             ExpressionKind::Quote(_) | ExpressionKind::Annotation(_) => {}
             ExpressionKind::As { expression, .. } => {
-                self.check_definite_expression(module, expression);
+                return self.evaluate_expression(module, expression)
             }
             ExpressionKind::Match(match_expression) => {
                 self.check_definite_expression(module, &match_expression.subject);
@@ -3077,6 +3714,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 }
             }
         }
+        None
     }
 
     fn execute_match_arms(&mut self, module: usize, match_expression: &MatchExpression) {
@@ -3092,9 +3730,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 matches == Some(true) && exits == InitializationFlow::NONE,
                 |analyzer| {
                     let names = pattern_names(&arm.pattern).into_iter().collect();
-                    analyzer
-                        .local_scopes
-                        .push((names, ModuleRuntimeImports::default()));
+                    analyzer.push_scope(names, ModuleRuntimeImports::default());
                     if let Some(guard) = &arm.guard {
                         analyzer.check_definite_expression(module, guard);
                     }
@@ -3113,7 +3749,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                             analyzer.flow = InitializationFlow::NONE;
                         },
                     );
-                    analyzer.local_scopes.pop();
+                    analyzer.pop_scope();
                 },
             );
             exits = exits.union(selected);
@@ -3127,7 +3763,13 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             .union(InitializationFlow::NORMAL);
     }
 
-    fn execute_call(&mut self, module: usize, expression: &Expression, arguments: &[CallArgument]) {
+    fn execute_call(
+        &mut self,
+        module: usize,
+        expression: &Expression,
+        arguments: &[CallArgument],
+        callable: Option<InitializationValue>,
+    ) {
         for argument in arguments {
             match argument {
                 CallArgument::Expression(expression) => {
@@ -3139,14 +3781,16 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             }
         }
         self.execute_on_completion(InitializationFlow::NORMAL, |analyzer| {
-            analyzer.check_definite_call(module, expression);
+            analyzer.check_definite_call(module, expression, callable);
         });
     }
 
-    fn check_definite_call(&mut self, module: usize, expression: &Expression) {
-        if !self.definite {
-            return;
-        }
+    fn check_definite_call(
+        &mut self,
+        module: usize,
+        expression: &Expression,
+        callable: Option<InitializationValue>,
+    ) {
         let (callee, arguments, trailing_closure) = match &expression.kind {
             ExpressionKind::Call {
                 callee,
@@ -3165,6 +3809,20 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         let mut callee = callee;
         while let ExpressionKind::Parenthesized(inner) = &callee.kind {
             callee = inner;
+        }
+        if let Some(InitializationValue::Constructor(class)) = callable {
+            self.execute_constructor(&class, arguments, trailing_closure.is_some());
+            return;
+        }
+        if let ExpressionKind::Super = &callee.kind {
+            if let Some(class) = self
+                .current_constructor
+                .clone()
+                .filter(|class| class.derived)
+            {
+                self.execute_super_constructor(&class, arguments, trailing_closure.is_some());
+            }
+            return;
         }
         if let ExpressionKind::Arrow(arrow) = &callee.kind {
             self.execute_callable_body(
@@ -3190,37 +3848,37 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         let Some(imports) = self.imports_for_name(module, &identifier.name) else {
             return;
         };
-        let (target_module, function_name, function) =
-            if let Some(import) = imports.named.get(&identifier.name) {
-                let Some(function) = self
-                    .local_function_declaration(import.target, &import.imported)
-                    .cloned()
-                else {
-                    return;
-                };
-                (import.target, import.imported.clone(), function)
-            } else if let Some(function) = self
-                .local_function_declaration(module, &identifier.name)
+        let (target_module, function) = if let Some(import) = imports.named.get(&identifier.name) {
+            let Some(function) = self
+                .local_function_declaration(import.target, &import.imported)
                 .cloned()
-            {
-                self.check_binding_read(
-                    module,
-                    identifier.span,
-                    &RuntimeBindingKey {
-                        module,
-                        name: identifier.name.clone(),
-                    },
-                );
-                (module, identifier.name.clone(), function)
-            } else {
+            else {
                 return;
             };
+            (import.target, function)
+        } else if let Some(function) = self
+            .local_function_declaration(module, &identifier.name)
+            .cloned()
+        {
+            self.check_binding_read(
+                module,
+                identifier.span,
+                &RuntimeBindingKey {
+                    module,
+                    name: identifier.name.clone(),
+                },
+            );
+            (module, function)
+        } else {
+            return;
+        };
         if function.is_generator {
             return;
         }
-        let call_key = (target_module, function_name);
-        if self.active_function_calls.insert(call_key.clone()) {
+        let call_key = (target_module, function.span);
+        if self.active_calls.insert(call_key) {
             let caller_scopes = std::mem::take(&mut self.local_scopes);
+            let caller_constructor = self.current_constructor.take();
             self.execute_callable_body(
                 target_module,
                 &function.parameters,
@@ -3231,8 +3889,9 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                     analyzer.execute_scope(target_module, &function.body.statements);
                 },
             );
+            self.current_constructor = caller_constructor;
             self.local_scopes = caller_scopes;
-            self.active_function_calls.remove(&call_key);
+            self.active_calls.remove(&call_key);
         }
     }
 
@@ -3245,34 +3904,48 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         is_async: bool,
         body: impl FnOnce(&mut Self),
     ) {
+        self.execute_callable(is_async, |analyzer| {
+            analyzer.execute_parameters(module, parameters, arguments, has_trailing_closure, body);
+        });
+    }
+
+    fn execute_callable(&mut self, is_async: bool, body: impl FnOnce(&mut Self)) {
         let suspensions = self.suspensions;
         let outer_limit = self.call_suspension_limit;
         self.call_suspension_limit = Some(outer_limit.unwrap_or(suspensions));
-        let names = parameter_names(parameters).into_iter().collect();
-        self.local_scopes
-            .push((names, ModuleRuntimeImports::default()));
-        let flow = self.execute_path(true, |analyzer| {
-            for (index, parameter) in parameters.iter().enumerate() {
-                let takes_default = match arguments.get(index) {
-                    Some(CallArgument::Spread(_)) => break,
-                    Some(CallArgument::Expression(argument)) => matches!(
-                        initialization_literal(argument),
-                        Some(crate::annotations::ConstantValue::Undefined)
-                    ),
-                    None => index != arguments.len() || !has_trailing_closure,
-                };
-                if let (true, Some(value)) = (takes_default, &parameter.default_value) {
-                    analyzer.check_definite_expression(module, value);
-                }
-            }
-            body(analyzer);
-        });
-        self.local_scopes.pop();
+        let flow = self.execute_path(true, body);
         self.call_suspension_limit = outer_limit;
         self.suspensions = suspensions;
         if !is_async {
             self.flow = flow.replace(InitializationFlow::RETURN, InitializationFlow::NORMAL);
         }
+    }
+
+    fn execute_parameters(
+        &mut self,
+        module: usize,
+        parameters: &[Parameter],
+        arguments: &[CallArgument],
+        has_trailing_closure: bool,
+        body: impl FnOnce(&mut Self),
+    ) {
+        let names = parameter_names(parameters).into_iter().collect();
+        self.push_scope(names, ModuleRuntimeImports::default());
+        for (index, parameter) in parameters.iter().enumerate() {
+            let takes_default = match arguments.get(index) {
+                Some(CallArgument::Spread(_)) => break,
+                Some(CallArgument::Expression(argument)) => matches!(
+                    initialization_literal(argument),
+                    Some(crate::annotations::ConstantValue::Undefined)
+                ),
+                None => index != arguments.len() || !has_trailing_closure,
+            };
+            if let (true, Some(value)) = (takes_default, &parameter.default_value) {
+                self.check_definite_expression(module, value);
+            }
+        }
+        body(self);
+        self.pop_scope();
     }
 
     fn local_function_declaration(
@@ -3303,12 +3976,13 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
     }
 
     fn imports_for_name(&self, module: usize, name: &str) -> Option<&ModuleRuntimeImports> {
-        for (locals, imports) in self.local_scopes.iter().rev() {
-            if locals.contains(name) {
+        for scope in self.local_scopes.iter().rev() {
+            if scope.names.contains(name) {
                 return None;
             }
-            if imports.namespaces.contains_key(name) || imports.named.contains_key(name) {
-                return Some(imports);
+            if scope.imports.namespaces.contains_key(name) || scope.imports.named.contains_key(name)
+            {
+                return Some(&scope.imports);
             }
         }
         Some(&self.runtime_imports[module])
@@ -3332,18 +4006,30 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
         }
     }
 
-    fn check_namespace_member(&mut self, module: usize, namespace: &str, member: &str, span: Span) {
-        let Some(target) = self
+    fn namespace_member_binding(
+        &self,
+        module: usize,
+        namespace: &str,
+        member: &str,
+    ) -> Option<RuntimeBindingKey> {
+        let target = self
             .imports_for_name(module, namespace)
-            .and_then(|imports| imports.namespaces.get(namespace))
-            .copied()
-        else {
-            return;
-        };
-        let mut visiting = HashSet::new();
-        if let Some(binding) = self.resolve_export_binding(target, member, &mut visiting) {
-            self.check_binding_read(module, span, &binding);
-        }
+            .and_then(|imports| imports.namespaces.get(namespace))?;
+        self.resolve_export_binding(*target, member, &mut HashSet::new())
+    }
+
+    fn check_namespace_member(
+        &mut self,
+        module: usize,
+        namespace: &str,
+        member: &str,
+        span: Span,
+    ) -> Option<InitializationValue> {
+        let binding = self.namespace_member_binding(module, namespace, member)?;
+        self.check_binding_read(module, span, &binding);
+        self.binding_values
+            .get(&InitializationBinding::Module(binding))
+            .cloned()
     }
 
     fn check_identifier_read(&mut self, module: usize, identifier: &Identifier, span: Span) {
@@ -3393,10 +4079,7 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
             return;
         }
         let binding_module_state = self.evaluation_states[binding.module];
-        let reading_module_state = self.evaluation_states[reading_module];
-        let active = !matches!(binding_module_state, ModuleEvaluationState::Evaluated)
-            && !matches!(reading_module_state, ModuleEvaluationState::Evaluated);
-        if !active {
+        if binding_module_state == ModuleEvaluationState::Evaluated {
             return;
         }
         if self.initialized_bindings[binding.module].contains(&binding.name) {
@@ -3657,7 +4340,7 @@ fn initialization_literal(expression: &Expression) -> Option<crate::annotations:
             operand,
         } => match initialization_literal(operand)? {
             ConstantValue::Number(number) => Some(ConstantValue::Number(-number)),
-            ConstantValue::BigInt(number) => number.checked_neg().map(ConstantValue::BigInt),
+            ConstantValue::BigInt(number) => Some(ConstantValue::BigInt(-number)),
             _ => None,
         },
         _ => definite_boolean(expression).map(ConstantValue::Boolean),
@@ -3861,7 +4544,10 @@ fn class_contains_top_level_await(
         ClassHeritage::Type(_) => false,
         ClassHeritage::Expression(expression) => expression_contains_top_level_await(expression),
     }) || members.iter().any(|member| {
-        computed_class_member_name(&member.kind).is_some_and(expression_contains_top_level_await)
+        member
+            .kind
+            .computed_name()
+            .is_some_and(expression_contains_top_level_await)
             || match &member.kind {
                 ClassMemberKind::Field(field) => {
                     field.modifiers.is_static
@@ -3880,21 +4566,6 @@ fn class_contains_top_level_await(
                 | ClassMemberKind::IndexSignature(_) => false,
             }
     })
-}
-
-fn computed_class_member_name(kind: &ClassMemberKind) -> Option<&Expression> {
-    let name = match kind {
-        ClassMemberKind::Field(field) => &field.name,
-        ClassMemberKind::Method(method) => &method.name,
-        ClassMemberKind::Getter(accessor) | ClassMemberKind::Setter(accessor) => &accessor.name,
-        ClassMemberKind::Constructor(_)
-        | ClassMemberKind::IndexSignature(_)
-        | ClassMemberKind::StaticBlock(_) => return None,
-    };
-    match name {
-        MemberName::Computed(expression) => Some(expression),
-        MemberName::Identifier(_) | MemberName::String(_) | MemberName::Number { .. } => None,
-    }
 }
 
 fn expression_contains_top_level_await(expression: &Expression) -> bool {
@@ -4474,8 +5145,8 @@ impl ModuleResolver<'_> {
                 self.visit_annotations(module, &enum_declaration.annotations, bindings);
                 self.visit_type_parameters(module, &enum_declaration.type_parameters, bindings);
                 for member in &enum_declaration.members {
-                    for argument in &member.type_arguments {
-                        self.visit_type_node(module, argument, bindings);
+                    if let Some(member_type) = &member.member_type {
+                        self.visit_type_node(module, member_type, bindings);
                     }
                     if let Some(initializer) = &member.initializer {
                         self.visit_expression(module, initializer, bindings, false);
@@ -5654,6 +6325,10 @@ impl ModuleResolver<'_> {
         subject: &str,
     ) {
         let target_path = self.modules[target].path.clone();
+        let type_only = type_only
+            || self.exports[target]
+                .get(name)
+                .is_some_and(|export| export.values.is_empty() && export.allows_plain_type_import);
         match self.lookup_export(target, name, type_only) {
             ExportLookup::Available => {}
             ExportLookup::WrongKind => {
@@ -5726,9 +6401,22 @@ impl ModuleResolver<'_> {
 struct NamespaceCandidate {
     values: Vec<ExportIdentity>,
     types: Vec<ExportIdentity>,
+    allows_plain_type_import: bool,
 }
 
 impl NamespaceCandidate {
+    fn standard(specifier: &str, export: &crate::stdlib::StdExport) -> Self {
+        let mut candidate = Self {
+            allows_plain_type_import: specifier == "std/operator" && !export.has_value(),
+            ..Self::default()
+        };
+        candidate.add(
+            std_export_kinds(export),
+            &std_export_identity(specifier, export),
+        );
+        candidate
+    }
+
     fn add(&mut self, kinds: ExportKinds, identity: &ExportIdentity) {
         if kinds.has_value() && !self.values.contains(identity) {
             self.values.push(identity.clone());
@@ -5739,6 +6427,7 @@ impl NamespaceCandidate {
     }
 
     fn merge(&mut self, other: Self) {
+        self.allows_plain_type_import |= other.allows_plain_type_import;
         for identity in other.values {
             if !self.values.contains(&identity) {
                 self.values.push(identity);
@@ -5753,6 +6442,7 @@ impl NamespaceCandidate {
 
     fn retain_types(&mut self) {
         self.values.clear();
+        self.allows_plain_type_import = false;
     }
 
     fn is_empty(&self) -> bool {
@@ -5903,12 +6593,10 @@ fn namespace_exports_for_module<'a>(
             let Some(export) = crate::stdlib::export(&reexport.source, &reexport.imported) else {
                 continue;
             };
-            let mut kinds = std_export_kinds(&export);
+            let mut candidate = NamespaceCandidate::standard(&reexport.source, &export);
             if reexport.type_only {
-                kinds = kinds.type_only();
+                candidate.retain_types();
             }
-            let mut candidate = NamespaceCandidate::default();
-            candidate.add(kinds, &std_export_identity(&reexport.source, &export));
             if !candidate.is_empty() {
                 result
                     .entry(reexport.exported.clone())
@@ -5975,12 +6663,10 @@ fn namespace_exports_for_module<'a>(
             exports
                 .iter()
                 .map(|export| {
-                    let mut candidate = NamespaceCandidate::default();
-                    candidate.add(
-                        std_export_kinds(export),
-                        &std_export_identity(&star.source, export),
-                    );
-                    (export.name.to_owned(), candidate)
+                    (
+                        export.name.to_owned(),
+                        NamespaceCandidate::standard(&star.source, export),
+                    )
                 })
                 .collect()
         } else {
@@ -5994,11 +6680,14 @@ fn namespace_exports_for_module<'a>(
                 continue;
             }
             let explicit = explicit_kinds.get(&name).copied().unwrap_or_default();
-            if star.type_only || explicit.has_value() {
+            if star.type_only {
+                candidate.retain_types();
+            } else if explicit.has_value() {
                 candidate.values.clear();
             }
             if explicit.has_type() {
                 candidate.types.clear();
+                candidate.allows_plain_type_import = false;
             }
             if candidate.is_empty() {
                 continue;
@@ -6085,8 +6774,7 @@ fn build_module_index(file: &SourceFile, module_path: &Path) -> ModuleIndex {
 
 pub(crate) fn adjacent_exported_namespace_origins(statements: &[Statement]) -> HashMap<Span, Span> {
     let mut origins = HashMap::new();
-    let mut previous_name = None;
-    let mut first_export = None;
+    let mut first_exports = HashMap::new();
     for statement in statements {
         let (declaration, exported) = match &statement.kind {
             StatementKind::Export(ExportDeclaration {
@@ -6099,16 +6787,10 @@ pub(crate) fn adjacent_exported_namespace_origins(statements: &[Statement]) -> H
             StatementKind::Namespace(namespace) => namespace.name.segments.first(),
             _ => None,
         };
-        let name = root.map(|root| root.name.as_str());
-        if name != previous_name {
-            previous_name = name;
-            first_export = None;
-        }
         if let (true, Some(root)) = (exported, root) {
-            if let Some(origin) = first_export {
+            let origin = *first_exports.entry(root.name.clone()).or_insert(root.span);
+            if origin != root.span {
                 origins.insert(statement.span, origin);
-            } else {
-                first_export = Some(root.span);
             }
         }
     }
@@ -6400,7 +7082,11 @@ fn declaration_export_names(statement: &Statement) -> Vec<(String, ExportKinds, 
         }
         StatementKind::Enum(enum_declaration) => vec![(
             enum_declaration.name.name.clone(),
-            ExportKinds::BOTH,
+            if enum_declaration.category(false).has_value() {
+                ExportKinds::BOTH
+            } else {
+                ExportKinds::TYPE
+            },
             enum_declaration.name.span,
         )],
         StatementKind::Interface(interface) => vec![(
@@ -6575,6 +7261,69 @@ struct GlobalMemberRecord {
     shape: GlobalMemberShape,
     signature: Option<String>,
     span: Span,
+}
+
+fn strongly_connected_module_components(adjacency: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    struct State {
+        next_index: usize,
+        indices: Vec<Option<usize>>,
+        lowlinks: Vec<usize>,
+        stack: Vec<usize>,
+        on_stack: Vec<bool>,
+        components: Vec<Vec<usize>>,
+    }
+
+    fn visit(module: usize, adjacency: &[Vec<usize>], state: &mut State) {
+        let index = state.next_index;
+        state.next_index += 1;
+        state.indices[module] = Some(index);
+        state.lowlinks[module] = index;
+        state.stack.push(module);
+        state.on_stack[module] = true;
+
+        for &dependency in &adjacency[module] {
+            if state.indices[dependency].is_none() {
+                visit(dependency, adjacency, state);
+                state.lowlinks[module] = state.lowlinks[module].min(state.lowlinks[dependency]);
+            } else if state.on_stack[dependency] {
+                state.lowlinks[module] = state.lowlinks[module]
+                    .min(state.indices[dependency].expect("visited module has an index"));
+            }
+        }
+
+        if state.lowlinks[module] != index {
+            return;
+        }
+        let mut component = Vec::new();
+        loop {
+            let member = state
+                .stack
+                .pop()
+                .expect("strongly connected component is nonempty");
+            state.on_stack[member] = false;
+            component.push(member);
+            if member == module {
+                break;
+            }
+        }
+        component.sort_unstable();
+        state.components.push(component);
+    }
+
+    let mut state = State {
+        next_index: 0,
+        indices: vec![None; adjacency.len()],
+        lowlinks: vec![0; adjacency.len()],
+        stack: Vec::new(),
+        on_stack: vec![false; adjacency.len()],
+        components: Vec::new(),
+    };
+    for module in 0..adjacency.len() {
+        if state.indices[module].is_none() {
+            visit(module, adjacency, &mut state);
+        }
+    }
+    state.components
 }
 
 fn module_entries(dependencies: &[Vec<usize>]) -> Vec<usize> {

@@ -36,6 +36,8 @@ fn resolve_codes(source: &str) -> Vec<String> {
 fn parses_all_confirmed_enum_member_forms() {
     let source_file = parse_ok(
         r#"
+import { Transparent } from "std"
+@Transparent
 enum Value {
   Number
   String
@@ -53,6 +55,7 @@ export enum Direction {
   Down = 1,
 }
 
+@Transparent
 export enum Awaitable<T, E extends Error = never> {
   T,
   Promise<T, E>,
@@ -60,7 +63,7 @@ export enum Awaitable<T, E extends Error = never> {
 "#,
     );
 
-    let StatementKind::Enum(value) = &source_file.statements[0].kind else {
+    let StatementKind::Enum(value) = &source_file.statements[1].kind else {
         panic!("expected an enum declaration");
     };
     assert_eq!(value.members.len(), 3);
@@ -69,7 +72,7 @@ export enum Awaitable<T, E extends Error = never> {
         .iter()
         .all(|member| { member.fields.is_none() && member.initializer.is_none() }));
 
-    let StatementKind::Enum(result) = &source_file.statements[1].kind else {
+    let StatementKind::Enum(result) = &source_file.statements[2].kind else {
         panic!("expected an enum declaration");
     };
     assert_eq!(result.type_parameters.len(), 2);
@@ -80,7 +83,7 @@ export enum Awaitable<T, E extends Error = never> {
         .expect("tagged without fields")
         .is_empty());
 
-    let StatementKind::Export(export) = &source_file.statements[2].kind else {
+    let StatementKind::Export(export) = &source_file.statements[3].kind else {
         panic!("expected an export declaration");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
@@ -94,7 +97,7 @@ export enum Awaitable<T, E extends Error = never> {
         .iter()
         .all(|member| { member.fields.is_none() && member.initializer.is_some() }));
 
-    let StatementKind::Export(export) = &source_file.statements[3].kind else {
+    let StatementKind::Export(export) = &source_file.statements[4].kind else {
         panic!("expected an exported enum");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
@@ -103,7 +106,10 @@ export enum Awaitable<T, E extends Error = never> {
     let StatementKind::Enum(awaitable) = &declaration.kind else {
         panic!("expected a transparent union enum");
     };
-    assert_eq!(awaitable.members[1].type_arguments.len(), 2);
+    assert!(matches!(
+        awaitable.members[1].member_type.as_ref().map(|member| &member.kind),
+        Some(TypeNodeKind::Named { arguments, .. }) if arguments.len() == 2
+    ));
 }
 
 #[test]
@@ -201,6 +207,8 @@ enum Direction {
   Down = 1,
 }
 
+import { Transparent } from "std"
+@Transparent
 enum Value {
   Number,
   String,

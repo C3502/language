@@ -1,4 +1,5 @@
 mod constant_strings;
+mod constraints;
 pub(crate) mod metadata;
 pub(crate) mod nominal;
 use crate::project::LinkedType;
@@ -7,6 +8,7 @@ use metadata::{AnnotationSite, EffectiveAnnotation, ModuleAnnotations};
 use nominal::DeclarationScope;
 
 use crate::ast::*;
+use crate::bigint::{self, BigInt};
 use crate::compile_time::{
     callee_contains_optional_link, chain_receiver, evaluate_call_arguments, ChainValue,
 };
@@ -18,6 +20,7 @@ use crate::project::{
 };
 use crate::span::Span;
 use crate::stdlib;
+use num_traits::Zero;
 use std::collections::{HashMap, HashSet};
 
 const ANNOTATION_PARAMETER_TYPE_CODE: &str = "annotation-parameter-type";
@@ -204,7 +207,7 @@ impl StdEnum {
     pub(crate) fn from_std_export(name: &str) -> Option<Self> {
         Some(match name {
             "AnnotationTarget" => Self::AnnotationTarget,
-            "RetentionPolicy" => Self::RetentionPolicy,
+            "RetentionPolicy" | "AnnotationRetention" => Self::RetentionPolicy,
             "EvaluationTarget" => Self::EvaluationTarget,
             "PlatformTarget" => Self::PlatformTarget,
             "ArchitectureTarget" => Self::ArchitectureTarget,
@@ -501,6 +504,31 @@ impl AnnotationSemantics {
         self.builtin_macro_for_annotation(annotation) == Some(builtin)
     }
 
+    pub(crate) fn linked_transparent(
+        annotations: &[Annotation],
+        module: &crate::project::LinkedModule,
+        project: Option<&LinkedProject>,
+    ) -> bool {
+        annotations.iter().any(|annotation| {
+            let Some((root, rest)) = annotation.name.segments.split_first() else {
+                return false;
+            };
+            let binding = match root.quote_origin.as_deref().map(|origin| &origin.module) {
+                Some(QuoteModule::Linked(path)) => {
+                    project.and_then(|project| project.quote_scope_binding(path, &root.name))
+                }
+                None | Some(QuoteModule::Local) => project
+                    .and_then(|project| project.quote_scope_binding(&module.path, &root.name))
+                    .or_else(|| module.standard_annotation_binding(&root.name)),
+                _ => None,
+            };
+            matches!(
+                Self::resolve_quoted_annotation(binding, rest),
+                AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent)
+            )
+        })
+    }
+
     pub(crate) fn macro_context_binding<'a>(&self, callee: &'a Expression) -> Option<&'a str> {
         let namespace_binding = |object: &'a Expression| {
             let ExpressionKind::Identifier(identifier) = &strip_parenthesized(object).kind else {
@@ -568,7 +596,7 @@ impl AnnotationSemantics {
         symbol
     }
 
-    fn resolve_quoted_annotation(
+    pub(crate) fn resolve_quoted_annotation(
         binding: Option<LinkedQuoteBinding>,
         rest: &[Identifier],
     ) -> AnnotationSymbol {
@@ -1042,7 +1070,7 @@ fn module_export_name(name: &ModuleExportName) -> String {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ConstantValue {
     Number(f64),
-    BigInt(i128),
+    BigInt(BigInt),
     String(String),
     UnpairedString(Utf16String),
     Boolean(bool),
@@ -1388,27 +1416,15 @@ fn collect_local_names_from_statement(statement: &Statement, names: &mut HashSet
 struct TypeEnvironment {
     cast_types: crate::evaluation::CastBindings,
     annotations: HashSet<String>,
-    enums: HashMap<String, EnumInfo>,
+    enums: HashMap<String, EnumDeclaration>,
     classes: HashSet<String>,
-    interfaces: HashMap<String, InterfaceInfo>,
+    interfaces: HashMap<String, InterfaceDeclaration>,
     transparent_interfaces: Vec<InterfaceDeclaration>,
     aliases: HashMap<String, AliasInfo>,
     imports: HashMap<String, ImportedType>,
     ast_namespaces: HashSet<String>,
     namespaces: HashSet<String>,
     runtime_values: HashSet<String>,
-}
-
-#[derive(Debug, Clone)]
-struct EnumInfo {
-    constant: bool,
-}
-
-#[derive(Debug, Clone)]
-struct InterfaceInfo {
-    transparent: bool,
-    type_parameters: Vec<TypeParameter>,
-    extends: Vec<TypeNode>,
 }
 
 #[derive(Debug, Clone)]
@@ -1442,12 +1458,8 @@ impl TypeEnvironment {
                 self.annotations.insert(annotation.name.name.clone());
             }
             StatementKind::Enum(enum_declaration) => {
-                let constant = enum_declaration
-                    .members
-                    .iter()
-                    .all(|member| member.fields.is_none());
                 self.enums
-                    .insert(enum_declaration.name.name.clone(), EnumInfo { constant });
+                    .insert(enum_declaration.name.name.clone(), enum_declaration.clone());
             }
             StatementKind::Class(class) => {
                 self.classes.insert(class.name.name.clone());
@@ -1460,14 +1472,8 @@ impl TypeEnvironment {
                 if transparent {
                     self.transparent_interfaces.push(interface.clone());
                 }
-                self.interfaces.insert(
-                    interface.name.name.clone(),
-                    InterfaceInfo {
-                        transparent,
-                        type_parameters: interface.type_parameters.clone(),
-                        extends: interface.extends.clone(),
-                    },
-                );
+                self.interfaces
+                    .insert(interface.name.name.clone(), interface.clone());
             }
             StatementKind::TypeAlias(type_alias) => {
                 self.aliases.insert(
@@ -2530,11 +2536,7 @@ impl<'a> AnnotationValidator<'a> {
                     );
                     continue;
                 };
-                if !self.annotation_parameter_type_is_allowed(
-                    type_node,
-                    &HashMap::new(),
-                    &mut HashSet::new(),
-                ) {
+                if !self.annotation_type_accepts(type_node, None, self.declaration_scope()) {
                     self.error_with_code(
                         type_node.span,
                         ANNOTATION_PARAMETER_TYPE_CODE,
@@ -2622,178 +2624,55 @@ impl<'a> AnnotationValidator<'a> {
         }
     }
 
-    fn annotation_parameter_type_is_allowed(
+    fn macro_union_is_valid(
         &self,
         type_node: &TypeNode,
+        constraints: &HashMap<String, Option<TypeNode>>,
         substitutions: &HashMap<String, TypeNode>,
         seen: &mut HashSet<String>,
-    ) -> bool {
-        if let Some(ty) = self
-            .declaration_scope()
-            .and_then(|scope| scope.nominal_type(type_node))
-        {
-            match ty {
-                LinkedType::Annotation { .. } => return true,
-                LinkedType::Enum { declaration, .. } => {
-                    return declaration
-                        .members
-                        .iter()
-                        .all(|member| member.fields.is_none())
-                }
-                _ => {}
-            }
-        }
-        match &type_node.kind {
+        check_member: impl Fn(&TypeNode, &HashMap<String, TypeNode>, &mut HashSet<String>) -> bool,
+    ) -> Option<bool> {
+        use crate::macros::MacroTypeBinding;
+        let (name, arguments) = match &type_node.kind {
             TypeNodeKind::Named { name, arguments } => {
-                if let Some(substituted) = substitutions.get(&name.name) {
-                    let key = format!("annotation-substitution:{}", name.name);
-                    if !seen.insert(key.clone()) {
-                        return true;
-                    }
-                    let allowed =
-                        self.annotation_parameter_type_is_allowed(substituted, substitutions, seen);
-                    seen.remove(&key);
-                    return allowed;
+                if constraints.contains_key(&name.name) || substitutions.contains_key(&name.name) {
+                    return None;
                 }
-                if self.environment.annotations.contains(&name.name) {
-                    return true;
-                }
-                if let Some(enum_info) = self.environment.enums.get(&name.name) {
-                    return enum_info.constant;
-                }
-                if let Some(alias) = self.environment.aliases.get(&name.name) {
-                    let key = format!("annotation-alias:{}", name.name);
-                    if !seen.insert(key.clone()) {
-                        return true;
-                    }
-                    let merged = self.merge_type_parameter_substitutions(
-                        &alias.type_parameters,
-                        arguments,
-                        substitutions,
-                    );
-                    let allowed =
-                        self.annotation_parameter_type_is_allowed(&alias.target, &merged, seen);
-                    seen.remove(&key);
-                    return allowed;
-                }
-                if self.environment.classes.contains(&name.name) {
-                    return false;
-                }
-                if let Some(interface) = self.environment.interfaces.get(&name.name) {
-                    return self.annotation_transparent_interface_is_allowed(
-                        interface,
-                        arguments,
-                        substitutions,
-                        seen,
-                    );
-                }
-
-                let imported = self.environment.imports.get(&name.name);
-                let canonical =
-                    imported.map_or(name.name.as_str(), |imported| imported.canonical.as_str());
-                if imported.is_some_and(|imported| imported.module == "std/ast") {
-                    return false;
-                }
-                if is_allowed_annotation_primitive(canonical) {
-                    return arguments.is_empty();
-                }
-                if is_array_type_name(canonical) {
-                    return arguments.len() == 1
-                        && self.annotation_parameter_type_is_allowed(
-                            &arguments[0],
-                            substitutions,
-                            seen,
-                        );
-                }
-                if is_builtin_constant_enum(canonical) {
-                    return true;
-                }
-                if self.annotation_type_name_is_known_invalid(canonical) {
-                    return false;
-                }
-                if imported.is_some_and(|imported| imported.module.starts_with("std")) {
-                    return false;
-                }
-                false
+                (std::borrow::Cow::Borrowed(name.name.as_str()), arguments)
             }
-            TypeNodeKind::Qualified { name, arguments } => {
-                let Some(last) = name.segments.last() else {
-                    return false;
-                };
-                let Some(first) = name.segments.first() else {
-                    return false;
-                };
-                if self.environment.ast_namespaces.contains(&first.name) {
-                    return false;
+            TypeNodeKind::Qualified { name, arguments } => (
+                std::borrow::Cow::Owned(crate::resolve::entity_name_key(name)),
+                arguments,
+            ),
+            _ => return None,
+        };
+        match self.environment.cast_types.lookup(&name, "")? {
+            MacroTypeBinding::Standard("Union") => Some(
+                arguments.len() == 2
+                    && arguments
+                        .iter()
+                        .all(|ty| check_member(ty, substitutions, seen)),
+            ),
+            MacroTypeBinding::Enum(name, parameters, members) => {
+                let declaration = self.environment.enums.get(name)?;
+                if !declaration.annotations.iter().any(|annotation| {
+                    self.semantics
+                        .is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
+                }) {
+                    return None;
                 }
-                if is_ast_node_name(&last.name) {
-                    return false;
+                let key = format!("macro-union:{name}:{}", type_node.span.start);
+                if !seen.insert(key.clone()) {
+                    return Some(false);
                 }
-                if is_allowed_annotation_primitive(&last.name) {
-                    return arguments.is_empty();
-                }
-                if is_array_type_name(&last.name) {
-                    return arguments.len() == 1
-                        && self.annotation_parameter_type_is_allowed(
-                            &arguments[0],
-                            substitutions,
-                            seen,
-                        );
-                }
-                if is_builtin_constant_enum(&last.name) {
-                    return true;
-                }
-                if self.annotation_type_name_is_known_invalid(&last.name) {
-                    return false;
-                }
-                false
+                let merged =
+                    self.merge_type_parameter_substitutions(parameters, arguments, substitutions);
+                let valid = members.iter().all(|ty| check_member(ty, &merged, seen));
+                seen.remove(&key);
+                Some(valid)
             }
-            TypeNodeKind::Array(inner)
-            | TypeNodeKind::Readonly(inner)
-            | TypeNodeKind::Optional(inner)
-            | TypeNodeKind::Rest(inner)
-            | TypeNodeKind::Parenthesized(inner) => {
-                self.annotation_parameter_type_is_allowed(inner, substitutions, seen)
-            }
-            TypeNodeKind::Tuple(elements) => elements.iter().all(|element| {
-                self.annotation_parameter_type_is_allowed(element, substitutions, seen)
-            }),
-            TypeNodeKind::NamedTupleElement { type_node, .. } => {
-                self.annotation_parameter_type_is_allowed(type_node, substitutions, seen)
-            }
-            TypeNodeKind::Literal(_) => true,
-            _ => false,
+            _ => None,
         }
-    }
-
-    fn annotation_transparent_interface_is_allowed(
-        &self,
-        interface: &InterfaceInfo,
-        arguments: &[TypeNode],
-        substitutions: &HashMap<String, TypeNode>,
-        seen: &mut HashSet<String>,
-    ) -> bool {
-        if !interface.transparent {
-            return false;
-        }
-        if interface.extends.is_empty() {
-            return true;
-        }
-        let key = format!("annotation-transparent:{:?}", interface.type_parameters);
-        if !seen.insert(key.clone()) {
-            return true;
-        }
-        let merged = self.merge_type_parameter_substitutions(
-            &interface.type_parameters,
-            arguments,
-            substitutions,
-        );
-        let allowed = interface
-            .extends
-            .iter()
-            .all(|extended| self.annotation_parameter_type_is_allowed(extended, &merged, seen));
-        seen.remove(&key);
-        allowed
     }
 
     fn macro_target_type_is_valid(
@@ -2803,6 +2682,15 @@ impl<'a> AnnotationValidator<'a> {
         substitutions: &HashMap<String, TypeNode>,
         seen: &mut HashSet<String>,
     ) -> bool {
+        if let Some(valid) = self.macro_union_is_valid(
+            type_node,
+            constraints,
+            substitutions,
+            seen,
+            |member, bound, seen| self.macro_target_type_is_valid(member, constraints, bound, seen),
+        ) {
+            return valid;
+        }
         match &type_node.kind {
             TypeNodeKind::Named { name, arguments } => {
                 if let Some(substituted) = substitutions.get(&name.name) {
@@ -2916,6 +2804,15 @@ impl<'a> AnnotationValidator<'a> {
         substitutions: &HashMap<String, TypeNode>,
         seen: &mut HashSet<String>,
     ) -> bool {
+        if let Some(valid) = self.macro_union_is_valid(
+            type_node,
+            constraints,
+            substitutions,
+            seen,
+            |member, bound, seen| self.macro_return_type_is_valid(member, constraints, bound, seen),
+        ) {
+            return valid;
+        }
         match &type_node.kind {
             TypeNodeKind::Named { name, arguments } => {
                 if let Some(substituted) = substitutions.get(&name.name) {
@@ -2989,17 +2886,6 @@ impl<'a> AnnotationValidator<'a> {
                             substitutions,
                             seen,
                         );
-                }
-                if canonical == "Union" {
-                    return arguments.len() >= 2
-                        && arguments.iter().all(|argument| {
-                            self.macro_return_type_is_valid(
-                                argument,
-                                constraints,
-                                substitutions,
-                                seen,
-                            )
-                        });
                 }
                 if is_ast_node_name(&name.name) {
                     return true;
@@ -3097,30 +2983,6 @@ impl<'a> AnnotationValidator<'a> {
             }
         }
         merged
-    }
-
-    fn annotation_type_name_is_known_invalid(&self, name: &str) -> bool {
-        matches!(
-            name,
-            "Symbol"
-                | "unknown"
-                | "void"
-                | "never"
-                | "Object"
-                | "Promise"
-                | "Function"
-                | "Number"
-                | "String"
-                | "Boolean"
-                | "BigInt"
-                | "null"
-                | "undefined"
-        ) || is_ast_node_name(name)
-            || stdlib::is_constructor(name)
-            || is_known_std_non_ast_type(name)
-            || self.environment.classes.contains(name)
-            || self.environment.interfaces.contains_key(name)
-            || self.environment.annotations.contains(name)
     }
 
     fn macro_type_name_is_known_invalid(&self, name: &str) -> bool {
@@ -3234,6 +3096,9 @@ impl<'a> AnnotationValidator<'a> {
             let _ = interface;
             self.check_transparent_interface_annotations(annotations);
         }
+        if target == Some(AnnotationTarget::EnumDeclaration) {
+            self.check_transparent_enum_annotations(annotations);
+        }
         self.check_annotations_impl(target, target_span, annotations);
     }
 
@@ -3294,6 +3159,20 @@ impl<'a> AnnotationValidator<'a> {
         }
     }
 
+    fn check_transparent_enum_annotations(&mut self, annotations: &'a [Annotation]) {
+        for annotation in annotations {
+            if !self
+                .semantics
+                .is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
+            {
+                continue;
+            }
+            if !annotation.arguments.is_empty() {
+                self.error(annotation.span, "`@Transparent` does not accept arguments");
+            }
+        }
+    }
+
     fn check_import_annotations(&mut self, annotations: &'a [Annotation]) {
         for annotation in annotations {
             let name = annotation_name(annotation);
@@ -3310,7 +3189,7 @@ impl<'a> AnnotationValidator<'a> {
                 AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent) => {
                     self.error(
                         annotation.span,
-                        "`@Transparent` is only allowed on interface declarations",
+                        "`@Transparent` is only allowed on interface declarations or enum declarations",
                     );
                 }
                 AnnotationSymbol::BuiltinMacro(builtin) => {
@@ -3411,10 +3290,14 @@ impl<'a> AnnotationValidator<'a> {
                 }
                 AnnotationSymbol::Macro | AnnotationSymbol::External => {}
                 AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent) => {
-                    if target != Some(AnnotationTarget::InterfaceDeclaration) {
+                    if !matches!(
+                        target,
+                        Some(AnnotationTarget::InterfaceDeclaration)
+                            | Some(AnnotationTarget::EnumDeclaration)
+                    ) {
                         self.error(
                             annotation.span,
-                            "`@Transparent` is only allowed on interface declarations",
+                            "`@Transparent` is only allowed on interface declarations or enum declarations",
                         );
                     }
                 }
@@ -3468,13 +3351,8 @@ impl<'a> AnnotationValidator<'a> {
     fn validate_annotation_default(&mut self, expression: &'a Expression, type_node: &TypeNode) {
         match self.evaluate_annotation_constant(expression) {
             Ok(value) => {
-                if !self.constant_matches_type(
-                    &value,
-                    type_node,
-                    &HashMap::new(),
-                    &mut HashSet::new(),
-                    self.declaration_scope(),
-                ) {
+                if !self.annotation_type_accepts(type_node, Some(&value), self.declaration_scope())
+                {
                     self.error_with_code(
                         expression.span,
                         ANNOTATION_PARAMETER_TYPE_CODE,
@@ -3604,13 +3482,7 @@ impl<'a> AnnotationValidator<'a> {
                     format!("annotation `@{name}` received {} argument(s), which does not match its constructor parameters", arguments.len()),
                 ));
             };
-            if !self.constant_matches_type(
-                &argument.value,
-                type_node,
-                &HashMap::new(),
-                &mut HashSet::new(),
-                parameter_scope,
-            ) {
+            if !self.annotation_type_accepts(type_node, Some(&argument.value), parameter_scope) {
                 return Err(ConstantEvaluationError::new(
                     argument.span,
                     format!(
@@ -3637,11 +3509,9 @@ impl<'a> AnnotationValidator<'a> {
                 _ => type_node,
             };
             for argument in arguments.get(rest_index..).unwrap_or_default() {
-                if !self.constant_matches_type(
-                    &argument.value,
+                if !self.annotation_type_accepts(
                     element_type,
-                    &HashMap::new(),
-                    &mut HashSet::new(),
+                    Some(&argument.value),
                     parameter_scope,
                 ) {
                     return Err(ConstantEvaluationError::new(
@@ -3862,14 +3732,9 @@ impl<'a> AnnotationValidator<'a> {
                         "annotation number literal is not a finite constant",
                     )
                 }),
-            ExpressionKind::BigIntLiteral(text) => parse_bigint_literal(text)
+            ExpressionKind::BigIntLiteral(text) => bigint::literal(text)
                 .map(ConstantValue::BigInt)
-                .ok_or_else(|| {
-                    ConstantEvaluationError::new(
-                        expression.span,
-                        "annotation BigInt literal is outside the supported constant range",
-                    )
-                }),
+                .map_err(|message| ConstantEvaluationError::new(expression.span, message)),
             ExpressionKind::StringLiteral(string) => {
                 Ok(ConstantValue::String(string.value.clone()))
             }
@@ -4187,13 +4052,8 @@ impl<'a> AnnotationValidator<'a> {
                 _ => false,
             }),
             PatternKind::Type { binding, type_node } => {
-                let matches = self.constant_matches_type(
-                    value,
-                    type_node,
-                    &HashMap::new(),
-                    &mut HashSet::new(),
-                    self.declaration_scope(),
-                );
+                let matches =
+                    self.annotation_type_accepts(type_node, Some(value), self.declaration_scope());
                 if matches {
                     if let Some(name) = binding {
                         scope.insert(name.name.clone(), ConstantBinding::Value(value.clone()));
@@ -4565,7 +4425,7 @@ impl<'a> AnnotationValidator<'a> {
             if declaration
                 .members
                 .iter()
-                .any(|member| member.fields.is_some())
+                .any(|member| member.fields.is_some() || member.member_type.is_some())
             {
                 return Err(ConstantEvaluationError::new(
                     span,
@@ -4644,214 +4504,6 @@ impl<'a> AnnotationValidator<'a> {
         }
         Ok(ConstantValue::from_utf16_string(value))
     }
-
-    fn constant_matches_type(
-        &self,
-        value: &ConstantValue,
-        type_node: &TypeNode,
-        substitutions: &HashMap<String, TypeNode>,
-        seen: &mut HashSet<String>,
-        scope: Option<DeclarationScope<'_>>,
-    ) -> bool {
-        if let Some(ty) = scope.and_then(|scope| scope.nominal_type(type_node)) {
-            match ty {
-                LinkedType::Annotation { canonical, .. } => {
-                    return matches!(value, ConstantValue::Annotation { name, .. } if *name == canonical)
-                }
-                LinkedType::Enum {
-                    declaration,
-                    canonical,
-                } => {
-                    return matches!(value, ConstantValue::Enum { name, .. } if *name == nominal::enum_identity(&canonical, &declaration))
-                }
-                _ => {}
-            }
-        }
-        match &type_node.kind {
-            TypeNodeKind::Named { name, arguments } => {
-                if let Some(substituted) = substitutions.get(&name.name) {
-                    let key = format!("annotation-value-substitution:{}", name.name);
-                    if !seen.insert(key.clone()) {
-                        return true;
-                    }
-                    let matches =
-                        self.constant_matches_type(value, substituted, substitutions, seen, scope);
-                    seen.remove(&key);
-                    return matches;
-                }
-                if self.environment.annotations.contains(&name.name) {
-                    return matches!(
-                        value,
-                        ConstantValue::Annotation {
-                            name: value_name,
-                            ..
-                        } if self.semantics.rules.get(&name.name).is_some_and(|rule| rule.identity == *value_name)
-                    );
-                }
-                if let Some(enum_info) = self.environment.enums.get(&name.name) {
-                    return enum_info.constant
-                        && matches!(
-                            value,
-                            ConstantValue::Enum {
-                                name: value_name,
-                                ..
-                            } if value_name == &name.name
-                        );
-                }
-                if let Some(alias) = self.environment.aliases.get(&name.name) {
-                    let key = format!("annotation-value-alias:{}", name.name);
-                    if !seen.insert(key.clone()) {
-                        return true;
-                    }
-                    let merged = self.merge_type_parameter_substitutions(
-                        &alias.type_parameters,
-                        arguments,
-                        substitutions,
-                    );
-                    let matches =
-                        self.constant_matches_type(value, &alias.target, &merged, seen, scope);
-                    seen.remove(&key);
-                    return matches;
-                }
-                if self.environment.classes.contains(&name.name) {
-                    return false;
-                }
-                if let Some(interface) = self.environment.interfaces.get(&name.name) {
-                    if !interface.transparent {
-                        return false;
-                    }
-                    if interface.extends.is_empty() {
-                        return true;
-                    }
-                    let merged = self.merge_type_parameter_substitutions(
-                        &interface.type_parameters,
-                        arguments,
-                        substitutions,
-                    );
-                    return interface.extends.iter().any(|extended| {
-                        self.constant_matches_type(value, extended, &merged, seen, scope)
-                    });
-                }
-
-                let imported = self.environment.imports.get(&name.name);
-                let canonical =
-                    imported.map_or(name.name.as_str(), |imported| imported.canonical.as_str());
-                match canonical {
-                    "Number" => matches!(value, ConstantValue::Number(_)),
-                    "String" => value.is_string(),
-                    "Boolean" => matches!(value, ConstantValue::Boolean(_)),
-                    "BigInt" => matches!(value, ConstantValue::BigInt(_)),
-                    "null" => matches!(value, ConstantValue::Null),
-                    "undefined" => matches!(value, ConstantValue::Undefined),
-                    "Array" | "ReadonlyArray" if arguments.len() == 1 => {
-                        matches!(
-                            value,
-                            ConstantValue::Array(elements)
-                                if elements.snapshot().iter().all(|element| {
-                                    self.constant_matches_type(
-                                        element,
-                                        &arguments[0],
-                                        substitutions,
-                                        seen,
-                                        scope,
-                                    )
-                                })
-                        )
-                    }
-                    canonical if is_builtin_constant_enum(canonical) => matches!(
-                        value,
-                        ConstantValue::Enum {
-                            name: value_name,
-                            ..
-                        } if value_name == canonical
-                    ),
-                    _ if imported.is_some_and(|imported| imported.module.starts_with("std")) => {
-                        false
-                    }
-                    _ => false,
-                }
-            }
-            TypeNodeKind::Qualified { name, arguments } => {
-                let Some(last) = name.segments.last() else {
-                    return false;
-                };
-                if name
-                    .segments
-                    .first()
-                    .is_some_and(|first| self.environment.ast_namespaces.contains(&first.name))
-                {
-                    return false;
-                }
-                match last.name.as_str() {
-                    "Number" => matches!(value, ConstantValue::Number(_)),
-                    "String" => value.is_string(),
-                    "Boolean" => matches!(value, ConstantValue::Boolean(_)),
-                    "BigInt" => matches!(value, ConstantValue::BigInt(_)),
-                    "null" => matches!(value, ConstantValue::Null),
-                    "undefined" => matches!(value, ConstantValue::Undefined),
-                    "Array" | "ReadonlyArray" if arguments.len() == 1 => {
-                        matches!(
-                            value,
-                            ConstantValue::Array(elements)
-                                if elements.snapshot().iter().all(|element| {
-                                    self.constant_matches_type(
-                                        element,
-                                        &arguments[0],
-                                        substitutions,
-                                        seen,
-                                        scope,
-                                    )
-                                })
-                        )
-                    }
-                    canonical if is_builtin_constant_enum(canonical) => matches!(
-                        value,
-                        ConstantValue::Enum {
-                            name: value_name,
-                            ..
-                        } if value_name == canonical
-                    ),
-                    _ => true,
-                }
-            }
-            TypeNodeKind::Array(inner) => match value {
-                ConstantValue::Array(elements) => elements.snapshot().iter().all(|element| {
-                    self.constant_matches_type(element, inner, substitutions, seen, scope)
-                }),
-                _ => false,
-            },
-            TypeNodeKind::Readonly(inner)
-            | TypeNodeKind::Optional(inner)
-            | TypeNodeKind::Rest(inner)
-            | TypeNodeKind::Parenthesized(inner) => {
-                self.constant_matches_type(value, inner, substitutions, seen, scope)
-            }
-            TypeNodeKind::Tuple(elements) => match value {
-                ConstantValue::Array(values) => {
-                    values.len() == elements.len()
-                        && values
-                            .snapshot()
-                            .iter()
-                            .zip(elements)
-                            .all(|(value, element)| {
-                                self.constant_matches_type(
-                                    value,
-                                    element,
-                                    substitutions,
-                                    seen,
-                                    scope,
-                                )
-                            })
-                }
-                _ => false,
-            },
-            TypeNodeKind::NamedTupleElement {
-                type_node: inner, ..
-            } => self.constant_matches_type(value, inner, substitutions, seen, scope),
-            TypeNodeKind::Literal(literal) => constant_matches_literal(value, literal),
-            _ => false,
-        }
-    }
 }
 
 pub(crate) fn parse_number_literal(text: &str) -> Option<f64> {
@@ -4872,8 +4524,8 @@ fn split_constant_error(error: ConstantEvaluationError) -> (&'static str, String
     }
 }
 
-pub(crate) fn parse_bigint_literal(text: &str) -> Option<i128> {
-    parse_bigint_text(text.strip_suffix('n').unwrap_or(text), true)
+pub(crate) fn parse_bigint_literal(text: &str) -> Option<BigInt> {
+    bigint::literal(text).ok()
 }
 
 fn parse_numeric_text(text: &str, allow_separators: bool) -> Option<f64> {
@@ -4896,51 +4548,6 @@ fn parse_numeric_text(text: &str, allow_separators: bool) -> Option<f64> {
         .map(|value| value as f64)
 }
 
-fn parse_bigint_text(text: &str, allow_separators: bool) -> Option<i128> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let normalized = if allow_separators {
-        trimmed.replace('_', "")
-    } else {
-        trimmed.to_owned()
-    };
-    let (negative, unsigned) = match normalized.as_bytes().first() {
-        Some(b'-') => (true, &normalized[1..]),
-        Some(b'+') => (false, &normalized[1..]),
-        _ => (false, normalized.as_str()),
-    };
-    let (radix, digits) = if let Some(digits) = unsigned
-        .strip_prefix("0x")
-        .or_else(|| unsigned.strip_prefix("0X"))
-    {
-        (16, digits)
-    } else if let Some(digits) = unsigned
-        .strip_prefix("0o")
-        .or_else(|| unsigned.strip_prefix("0O"))
-    {
-        (8, digits)
-    } else if let Some(digits) = unsigned
-        .strip_prefix("0b")
-        .or_else(|| unsigned.strip_prefix("0B"))
-    {
-        (2, digits)
-    } else {
-        (10, unsigned)
-    };
-    let magnitude = u128::from_str_radix(digits, radix).ok()?;
-    if negative {
-        if magnitude == i128::MAX as u128 + 1 {
-            Some(i128::MIN)
-        } else {
-            i128::try_from(magnitude).ok()?.checked_neg()
-        }
-    } else {
-        i128::try_from(magnitude).ok()
-    }
-}
-
 fn finite_number(value: f64, span: Span) -> Result<ConstantValue, ConstantEvaluationError> {
     if value.is_finite() {
         Ok(ConstantValue::Number(value))
@@ -4955,7 +4562,7 @@ fn finite_number(value: f64, span: Span) -> Result<ConstantValue, ConstantEvalua
 pub(crate) fn constant_is_truthy(value: &ConstantValue) -> bool {
     match value {
         ConstantValue::Number(value) => *value != 0.0 && !value.is_nan(),
-        ConstantValue::BigInt(value) => *value != 0,
+        ConstantValue::BigInt(value) => !value.is_zero(),
         ConstantValue::String(value) => !value.is_empty(),
         ConstantValue::Boolean(value) => *value,
         ConstantValue::Null | ConstantValue::Undefined => false,
@@ -5068,15 +4675,7 @@ pub(crate) fn apply_constant_unary(
                     ))
                 }
             }
-            ConstantValue::BigInt(value) => value
-                .checked_neg()
-                .map(ConstantValue::BigInt)
-                .ok_or_else(|| {
-                    ConstantEvaluationError::new(
-                        span,
-                        "annotation BigInt negation is outside the supported constant range",
-                    )
-                }),
+            ConstantValue::BigInt(value) => Ok(ConstantValue::BigInt(-value)),
             value => Err(ConstantEvaluationError::new(
                 span,
                 format!(
@@ -5108,7 +4707,9 @@ pub(crate) fn apply_constant_unary(
             ConstantValue::Number(value) => {
                 Ok(ConstantValue::Number(f64::from(!number_to_int32(value))))
             }
-            ConstantValue::BigInt(value) => Ok(ConstantValue::BigInt(!value)),
+            ConstantValue::BigInt(value) => bigint::bounded(!value)
+                .map(ConstantValue::BigInt)
+                .map_err(|message| ConstantEvaluationError::new(span, message)),
             value => Err(ConstantEvaluationError::new(
                 span,
                 format!(
@@ -5126,6 +4727,15 @@ pub(crate) fn apply_constant_binary(
     right: ConstantValue,
     span: Span,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
+    if let (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) = (&left, &right) {
+        if crate::operator::is_arithmetic_operator(operator)
+            || crate::operator::is_bitwise_operator(operator)
+        {
+            return bigint::arithmetic(operator, left, right)
+                .map(ConstantValue::BigInt)
+                .map_err(|message| ConstantEvaluationError::new(span, message));
+        }
+    }
     match operator {
         BinaryOperator::Add => match (left, right) {
             (ConstantValue::String(left), ConstantValue::String(right)) => {
@@ -5150,45 +4760,18 @@ pub(crate) fn apply_constant_binary(
             (ConstantValue::Number(left), ConstantValue::Number(right)) => {
                 finite_number(left + right, span)
             }
-            (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) => left
-                .checked_add(right)
-                .map(ConstantValue::BigInt)
-                .ok_or_else(|| {
-                    ConstantEvaluationError::new(
-                        span,
-                        "annotation BigInt addition is outside the supported constant range",
-                    )
-                }),
             (left, right) => numeric_operand_mismatch("addition", &left, &right, span),
         },
         BinaryOperator::Subtract => match (left, right) {
             (ConstantValue::Number(left), ConstantValue::Number(right)) => {
                 finite_number(left - right, span)
             }
-            (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) => left
-                .checked_sub(right)
-                .map(ConstantValue::BigInt)
-                .ok_or_else(|| {
-                    ConstantEvaluationError::new(
-                        span,
-                        "annotation BigInt subtraction is outside the supported constant range",
-                    )
-                }),
             (left, right) => numeric_operand_mismatch("subtraction", &left, &right, span),
         },
         BinaryOperator::Multiply => match (left, right) {
             (ConstantValue::Number(left), ConstantValue::Number(right)) => {
                 finite_number(left * right, span)
             }
-            (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) => left
-                .checked_mul(right)
-                .map(ConstantValue::BigInt)
-                .ok_or_else(|| {
-                    ConstantEvaluationError::new(
-                        span,
-                        "annotation BigInt multiplication is outside the supported constant range",
-                    )
-                }),
             (left, right) => numeric_operand_mismatch("multiplication", &left, &right, span),
         },
         BinaryOperator::Divide => match (left, right) {
@@ -5200,23 +4783,6 @@ pub(crate) fn apply_constant_binary(
                     ))
                 } else {
                     finite_number(left / right, span)
-                }
-            }
-            (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) => {
-                if right == 0 {
-                    Err(ConstantEvaluationError::new(
-                        span,
-                        "annotation constant expression cannot divide by zero",
-                    ))
-                } else {
-                    left.checked_div(right)
-                        .map(ConstantValue::BigInt)
-                        .ok_or_else(|| {
-                            ConstantEvaluationError::new(
-                                span,
-                                "annotation BigInt division is outside the supported constant range",
-                            )
-                        })
                 }
             }
             (left, right) => numeric_operand_mismatch("division", &left, &right, span),
@@ -5232,44 +4798,11 @@ pub(crate) fn apply_constant_binary(
                     finite_number(left % right, span)
                 }
             }
-            (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) => {
-                if right == 0 {
-                    Err(ConstantEvaluationError::new(
-                        span,
-                        "annotation constant expression cannot divide by zero",
-                    ))
-                } else {
-                    left.checked_rem(right)
-                        .map(ConstantValue::BigInt)
-                        .ok_or_else(|| {
-                            ConstantEvaluationError::new(
-                                span,
-                                "annotation BigInt remainder is outside the supported constant range",
-                            )
-                        })
-                }
-            }
             (left, right) => numeric_operand_mismatch("remainder", &left, &right, span),
         },
         BinaryOperator::Exponent => match (left, right) {
             (ConstantValue::Number(left), ConstantValue::Number(right)) => {
                 finite_number(left.powf(right), span)
-            }
-            (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) => {
-                let Ok(exponent) = u32::try_from(right) else {
-                    return Err(ConstantEvaluationError::new(
-                        span,
-                        "annotation BigInt exponent must be a non-negative 32-bit integer",
-                    ));
-                };
-                left.checked_pow(exponent)
-                    .map(ConstantValue::BigInt)
-                    .ok_or_else(|| {
-                        ConstantEvaluationError::new(
-                            span,
-                            "annotation BigInt exponentiation is outside the supported constant range",
-                        )
-                    })
             }
             (left, right) => numeric_operand_mismatch("exponentiation", &left, &right, span),
         },
@@ -5388,44 +4921,6 @@ fn apply_bitwise_binary(
             };
             Ok(ConstantValue::Number(f64::from(value)))
         }
-        (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) => {
-            let value = match operator {
-                BinaryOperator::ShiftLeft => {
-                    let Ok(shift) = u32::try_from(right) else {
-                        return Err(ConstantEvaluationError::new(
-                            span,
-                            "annotation BigInt shift must be a non-negative 32-bit integer",
-                        ));
-                    };
-                    left.checked_shl(shift)
-                }
-                BinaryOperator::ShiftRight => {
-                    let Ok(shift) = u32::try_from(right) else {
-                        return Err(ConstantEvaluationError::new(
-                            span,
-                            "annotation BigInt shift must be a non-negative 32-bit integer",
-                        ));
-                    };
-                    left.checked_shr(shift)
-                }
-                BinaryOperator::BitwiseAnd => Some(left & right),
-                BinaryOperator::BitwiseOr => Some(left | right),
-                BinaryOperator::BitwiseXor => Some(left ^ right),
-                BinaryOperator::UnsignedShiftRight => {
-                    return Err(ConstantEvaluationError::new(
-                        span,
-                        "annotation BigInt values do not support unsigned right shift",
-                    ));
-                }
-                _ => None,
-            };
-            value.map(ConstantValue::BigInt).ok_or_else(|| {
-                ConstantEvaluationError::new(
-                    span,
-                    "annotation BigInt bitwise expression is outside the supported constant range",
-                )
-            })
-        }
         (left, right) => numeric_operand_mismatch("bitwise operation", &left, &right, span),
     }
 }
@@ -5466,7 +4961,9 @@ pub(crate) fn apply_constant_conversion(
                     ))
                 }
             }
-            ConstantValue::BigInt(value) => finite_number(value as f64, span),
+            ConstantValue::BigInt(value) => bigint::to_number(&value)
+                .map(ConstantValue::Number)
+                .map_err(|message| ConstantEvaluationError::new(span, message)),
             ConstantValue::String(value) => {
                 let text = value.trim();
                 let value = if text.is_empty() {
@@ -5513,36 +5010,17 @@ pub(crate) fn apply_constant_conversion(
         ConstantConversion::Boolean => Ok(ConstantValue::Boolean(constant_is_truthy(&value))),
         ConstantConversion::BigInt => match value {
             ConstantValue::BigInt(value) => Ok(ConstantValue::BigInt(value)),
-            ConstantValue::Boolean(value) => {
-                Ok(ConstantValue::BigInt(i128::from(u8::from(value))))
-            }
-            ConstantValue::String(value) if value.trim().is_empty() => {
-                Ok(ConstantValue::BigInt(0))
-            }
-            ConstantValue::String(value) => parse_bigint_text(&value, false)
+            ConstantValue::Boolean(value) => Ok(ConstantValue::BigInt(BigInt::from(value))),
+            ConstantValue::String(value) => bigint::from_string(&value)
                 .map(ConstantValue::BigInt)
-                .ok_or_else(|| {
-                    ConstantEvaluationError::new(
-                        span,
-                        "annotation BigInt conversion requires an integer String within the supported constant range",
-                    )
-                }),
+                .map_err(|message| ConstantEvaluationError::new(span, message)),
             ConstantValue::UnpairedString(_) => Err(ConstantEvaluationError::new(
                 span,
-                "annotation BigInt conversion requires an integer String within the supported constant range",
+                "BigInt conversion requires an integer String",
             )),
-            ConstantValue::Number(value)
-                if value.is_finite()
-                    && value.fract() == 0.0
-                    && value >= i128::MIN as f64
-                    && value <= i128::MAX as f64 =>
-            {
-                Ok(ConstantValue::BigInt(value as i128))
-            }
-            ConstantValue::Number(_) => Err(ConstantEvaluationError::new(
-                span,
-                "annotation BigInt conversion requires a finite integral Number",
-            )),
+            ConstantValue::Number(value) => bigint::from_number(value)
+                .map(ConstantValue::BigInt)
+                .map_err(|message| ConstantEvaluationError::new(span, message)),
             value => Err(ConstantEvaluationError::new(
                 span,
                 format!(

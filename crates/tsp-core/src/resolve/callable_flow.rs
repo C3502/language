@@ -138,6 +138,9 @@ impl<'r> CallableFlow<'r> {
             StatementKind::Break(_) => Completion::new(Flow::BREAK),
             StatementKind::Continue(_) => Completion::new(Flow::CONTINUE),
             StatementKind::Block(block) => self.block(&block.statements, false, arm),
+            StatementKind::Class(class) => {
+                self.class_initialization(class.extends.as_ref(), &class.members, arm)
+            }
             StatementKind::Variable(variable) => self.variable(variable, arm),
             StatementKind::Using(using) => {
                 let mut releases = Vec::new();
@@ -262,10 +265,11 @@ impl<'r> CallableFlow<'r> {
                 &stmt.binding,
                 &stmt.body,
                 arm,
+                false,
                 self.rejection(RejectionSite::Iteration(stmt)),
             ),
             StatementKind::ForIn(stmt) => {
-                self.for_each(&stmt.expression, &stmt.binding, &stmt.body, arm, None)
+                self.for_each(&stmt.expression, &stmt.binding, &stmt.body, arm, true, None)
             }
             StatementKind::Expression(stmt) => {
                 let flow = self.expression(&stmt.expression, arm);
@@ -304,10 +308,11 @@ impl<'r> CallableFlow<'r> {
         binding: &'a ForEachBinding,
         body: &'a Statement,
         arm: bool,
+        keys: bool,
         error: Option<usize>,
     ) -> Completion<'a> {
         self.expression(source, arm).then(|| {
-            let mut iteration = Completion::when(None, || {
+            let mut iteration = Completion::when(source.literal_iteration_nonempty(keys), || {
                 let binding = match binding {
                     ForEachBinding::Variable(variable) => self.variable(variable, arm),
                     ForEachBinding::Expression(expr) => self.expression(expr, arm),
@@ -357,6 +362,38 @@ impl<'r> CallableFlow<'r> {
                 flow.then(|| self.optional_expression(decl.initializer.as_ref(), arm))
                     .then(|| self.binding(&decl.pattern, arm))
             })
+    }
+
+    fn class_initialization<'a>(
+        &self,
+        heritage: Option<&'a ClassHeritage>,
+        members: &'a [ClassMember],
+        arm: bool,
+    ) -> Completion<'a> {
+        let mut flow = match heritage {
+            Some(ClassHeritage::Expression(expression)) => self.expression(expression, arm),
+            _ => Completion::new(Flow::NORMAL),
+        };
+        flow = flow.then(|| {
+            self.expressions(
+                members
+                    .iter()
+                    .filter_map(|member| member.kind.computed_name()),
+                arm,
+            )
+        });
+        for member in members {
+            flow = flow.then(|| match &member.kind {
+                ClassMemberKind::StaticBlock(block) => {
+                    self.block(&block.body.statements, false, false)
+                }
+                ClassMemberKind::Field(field) if field.modifiers.is_static => {
+                    self.optional_expression(field.initializer.as_ref(), false)
+                }
+                _ => Completion::new(Flow::NORMAL),
+            });
+        }
+        flow
     }
 
     fn binding<'a>(&self, pattern: &'a BindingPattern, arm: bool) -> Completion<'a> {
@@ -513,7 +550,7 @@ impl<'r> CallableFlow<'r> {
                 }),
                 arm,
             ),
-            // Callable bodies and class members have their own return targets.
+            Class(class) => self.class_initialization(class.extends.as_ref(), &class.members, arm),
             _ => Completion::new(Flow::NORMAL),
         };
         if flow.falls_through() && self.resolver.expression_is_known_never(expr) {

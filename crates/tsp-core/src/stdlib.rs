@@ -1,4 +1,4 @@
-//! Canonical module layout for the v0.1.59 standard library.
+//! Canonical module layout for the v0.1.60 standard library.
 //!
 //! The frontend uses these tables for import validation and for assigning
 //! type-argument arity to imported standard-library symbols. Runtime
@@ -359,6 +359,24 @@ impl StdExport {
             enum_members: Some(members),
         }
     }
+
+    const fn enumeration_alias(
+        name: &'static str,
+        identity: &'static str,
+        required: usize,
+        total: usize,
+        members: &'static [StdEnumMember],
+    ) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::TypeAndValue,
+            identity,
+            type_arguments: Some((required, total)),
+            type_parameter_names: &[],
+            constructible: false,
+            enum_members: Some(members),
+        }
+    }
 }
 
 pub const PRELUDE_VALUES: &[&str] = &["Number", "String", "Boolean", "BigInt", "Symbol", "Object"];
@@ -422,7 +440,25 @@ pub fn is_interface_name(name: &str) -> bool {
 
 pub(crate) fn core_export_uses_declaration(name: &str) -> bool {
     PRELUDE_VALUES.contains(&name)
-        || (is_interface_name(name) && type_contract_for_export("std", name).is_none())
+        || matches!(
+            name,
+            "Error"
+                | "EvalError"
+                | "RangeError"
+                | "ReferenceError"
+                | "SyntaxError"
+                | "TypeError"
+                | "URIError"
+                | "ModuleLoadError"
+                | "SuppressedError"
+                | "AggregateError"
+                | "RegExp"
+                | "RegExpMatchIndices"
+                | "RegExpMatch"
+                | "WeakRef"
+                | "AnnotationRetention"
+        )
+        || (is_interface_name(name) && !OPERATOR_PROTOCOLS.contains(&name))
 }
 
 const ORDERING_MEMBERS: &[StdEnumMember] = &[
@@ -527,6 +563,13 @@ const ARRAY_MEMBERS: &[StdMember] = &[
     ),
     StdMember::property("length", "readonly length: Number", "Number", true),
     StdMember::method("iterator", "iterator(): Iterator<T>", &[], "Iterator<T>"),
+    StdMember::method("pop", "pop(): Optional<T>", &[], "Optional<T>"),
+    StdMember::method(
+        "push",
+        "push(...items: T[]): Number",
+        &["...items: T[]"],
+        "Number",
+    ),
 ];
 
 const ARRAY_CONTRACT: StdTypeContract = StdTypeContract {
@@ -536,6 +579,64 @@ const ARRAY_CONTRACT: StdTypeContract = StdTypeContract {
     index_read: Some("T"),
     bases: &["IndexReadable", "IndexWritable"],
     members: ARRAY_MEMBERS,
+};
+
+const MAP_MEMBERS: &[StdMember] = &[
+    StdMember::constructor(
+        "constructor<R = void>(iterable?: Nullable<Iterable<readonly [K, V], R>>)",
+        &["iterable?: Nullable<Iterable<readonly [K, V], R>>"],
+    ),
+    StdMember::property("size", "readonly size: Number", "Number", true),
+    StdMember::method("clear", "clear(): void", &[], "void"),
+    StdMember::method("delete", "delete(key: K): Boolean", &["key: K"], "Boolean"),
+    StdMember::method(
+        "get",
+        "get(key: K): Optional<V>",
+        &["key: K"],
+        "Optional<V>",
+    ),
+    StdMember::method("has", "has(key: K): Boolean", &["key: K"], "Boolean"),
+    StdMember::method(
+        "set",
+        "set(key: K, value: V): Map<K, V>",
+        &["key: K", "value: V"],
+        "Map<K, V>",
+    ),
+];
+
+const MAP_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "Map",
+    type_parameters: &["K", "V"],
+    index_read: Some("Optional<V>"),
+    bases: &[],
+    members: MAP_MEMBERS,
+};
+
+const SET_MEMBERS: &[StdMember] = &[
+    StdMember::constructor(
+        "constructor<R = void>(iterable?: Nullable<Iterable<T, R>>)",
+        &["iterable?: Nullable<Iterable<T, R>>"],
+    ),
+    StdMember::property("size", "readonly size: Number", "Number", true),
+    StdMember::method("add", "add(value: T): Set<T>", &["value: T"], "Set<T>"),
+    StdMember::method("clear", "clear(): void", &[], "void"),
+    StdMember::method(
+        "delete",
+        "delete(value: T): Boolean",
+        &["value: T"],
+        "Boolean",
+    ),
+    StdMember::method("has", "has(value: T): Boolean", &["value: T"], "Boolean"),
+];
+
+const SET_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std/collections",
+    name: "Set",
+    type_parameters: &["T"],
+    index_read: None,
+    bases: &[],
+    members: SET_MEMBERS,
 };
 
 const STRING_MEMBERS: &[StdMember] = &[
@@ -575,12 +676,44 @@ const STRING_CONTRACT: StdTypeContract = StdTypeContract {
     members: STRING_MEMBERS,
 };
 
-const OBJECT_MEMBERS: &[StdMember] = &[StdMember::static_method(
-    "is",
-    "is(a: unknown, b: unknown): Boolean",
-    &["a: unknown", "b: unknown"],
-    "Boolean",
-)];
+const OBJECT_MEMBERS: &[StdMember] = &[
+    StdMember::static_method(
+        "assign",
+        "assign<T extends Object>(target: T, ...sources: Object[]): T",
+        &["target: T", "...sources: Object[]"],
+        "T",
+    ),
+    StdMember::static_method(
+        "entries",
+        "entries(target: Object): Array<[String, unknown]>",
+        &["target: Object"],
+        "Array<[String, unknown]>",
+    ),
+    StdMember::static_method(
+        "hasOwn",
+        "hasOwn(target: Object, key: Union<String, Symbol>): Boolean",
+        &["target: Object", "key: Union<String, Symbol>"],
+        "Boolean",
+    ),
+    StdMember::static_method(
+        "is",
+        "is(a: unknown, b: unknown): Boolean",
+        &["a: unknown", "b: unknown"],
+        "Boolean",
+    ),
+    StdMember::static_method(
+        "keys",
+        "keys(target: Object): Array<String>",
+        &["target: Object"],
+        "Array<String>",
+    ),
+    StdMember::static_method(
+        "values",
+        "values(target: Object): Array<unknown>",
+        &["target: Object"],
+        "Array<unknown>",
+    ),
+];
 
 const OBJECT_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std",
@@ -650,7 +783,12 @@ const ABORT_CONTROLLER_MEMBERS: &[StdMember] = &[
         "AbortSignal",
         true,
     ),
-    StdMember::method("abort", "abort(): void", &[], "void"),
+    StdMember::method(
+        "abort",
+        "abort(reason?: Error): void",
+        &["reason?: Error"],
+        "void",
+    ),
     StdMember::method("dispose", "dispose(): void", &[], "void"),
 ];
 
@@ -776,6 +914,19 @@ const GENERATOR_CONTRACT: StdTypeContract = StdTypeContract {
     members: &[StdMember::method("dispose", "dispose(): void", &[], "void")],
 };
 
+const CONSTRUCTOR_CONTRACT: StdTypeContract = StdTypeContract {
+    specifier: "std",
+    name: "Constructor",
+    type_parameters: &["T", "P extends unknown[] = []"],
+    index_read: None,
+    bases: &[],
+    members: &[StdMember {
+        name: "new",
+        return_type: Some("T"),
+        ..StdMember::constructor("new (...args: P): T", &["...args: P"])
+    }],
+};
+
 const DISPOSABLE_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std",
     name: "Disposable",
@@ -809,7 +960,7 @@ const CLONEABLE_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const ADDITION_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Addition",
     type_parameters: &["Operand = this", "Output = this"],
     index_read: None,
@@ -823,7 +974,7 @@ const ADDITION_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const SUBTRACTION_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Subtraction",
     type_parameters: &["Operand = this", "Output = this"],
     index_read: None,
@@ -837,7 +988,7 @@ const SUBTRACTION_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const MULTIPLICATION_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Multiplication",
     type_parameters: &["Operand = this", "Output = this"],
     index_read: None,
@@ -851,7 +1002,7 @@ const MULTIPLICATION_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const DIVISION_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Division",
     type_parameters: &["Operand = this", "Output = this"],
     index_read: None,
@@ -865,7 +1016,7 @@ const DIVISION_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const REMAINDER_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Remainder",
     type_parameters: &["Operand = this", "Output = this"],
     index_read: None,
@@ -879,7 +1030,7 @@ const REMAINDER_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const EXPONENTIATION_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Exponentiation",
     type_parameters: &["Operand = this", "Output = this"],
     index_read: None,
@@ -893,7 +1044,7 @@ const EXPONENTIATION_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const BITWISE_AND_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "BitwiseAnd",
     type_parameters: &["Operand = this", "Output = this"],
     index_read: None,
@@ -907,7 +1058,7 @@ const BITWISE_AND_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const BITWISE_OR_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "BitwiseOr",
     type_parameters: &["Operand = this", "Output = this"],
     index_read: None,
@@ -921,7 +1072,7 @@ const BITWISE_OR_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const BITWISE_XOR_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "BitwiseXor",
     type_parameters: &["Operand = this", "Output = this"],
     index_read: None,
@@ -935,7 +1086,7 @@ const BITWISE_XOR_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const LEFT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "LeftShift",
     type_parameters: &["Operand = Number", "Output = this"],
     index_read: None,
@@ -949,7 +1100,7 @@ const LEFT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const RIGHT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "RightShift",
     type_parameters: &["Operand = Number", "Output = this"],
     index_read: None,
@@ -963,7 +1114,7 @@ const RIGHT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const UNSIGNED_RIGHT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "UnsignedRightShift",
     type_parameters: &["Operand = Number", "Output = this"],
     index_read: None,
@@ -977,7 +1128,7 @@ const UNSIGNED_RIGHT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const POSITIVE_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Positive",
     type_parameters: &["Output = this"],
     index_read: None,
@@ -991,7 +1142,7 @@ const POSITIVE_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const NEGATION_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Negation",
     type_parameters: &["Output = this"],
     index_read: None,
@@ -1005,7 +1156,7 @@ const NEGATION_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const LOGICAL_NOT_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "LogicalNot",
     type_parameters: &[],
     index_read: None,
@@ -1014,7 +1165,7 @@ const LOGICAL_NOT_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const BITWISE_NOT_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "BitwiseNot",
     type_parameters: &["Output = this"],
     index_read: None,
@@ -1028,7 +1179,7 @@ const BITWISE_NOT_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const EQUATABLE_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Equatable",
     type_parameters: &["Operand = this"],
     index_read: None,
@@ -1042,7 +1193,7 @@ const EQUATABLE_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const COMPARABLE_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "Comparable",
     type_parameters: &["Operand = this"],
     index_read: None,
@@ -1056,7 +1207,7 @@ const COMPARABLE_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const INDEX_READABLE_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "IndexReadable",
     type_parameters: &["Index", "Output"],
     index_read: None,
@@ -1070,7 +1221,7 @@ const INDEX_READABLE_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const INDEX_WRITABLE_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/operator",
     name: "IndexWritable",
     type_parameters: &["Index", "Value"],
     index_read: None,
@@ -1085,6 +1236,8 @@ const INDEX_WRITABLE_CONTRACT: StdTypeContract = StdTypeContract {
 
 pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
     ARRAY_CONTRACT,
+    MAP_CONTRACT,
+    SET_CONTRACT,
     STRING_CONTRACT,
     OBJECT_CONTRACT,
     WEAK_REF_CONTRACT,
@@ -1095,6 +1248,7 @@ pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
     ITERATOR_CONTRACT,
     ITERABLE_CONTRACT,
     GENERATOR_CONTRACT,
+    CONSTRUCTOR_CONTRACT,
     DISPOSABLE_CONTRACT,
     HASHABLE_CONTRACT,
     CLONEABLE_CONTRACT,
@@ -1150,7 +1304,7 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_only("RegExpReplacementCallback"),
     StdExport::generic_class("WeakRef", 1, 1),
     StdExport::enumeration_with_parameters("Union", 2, 2, UNION_MEMBERS, &["A", "B"]),
-    StdExport::type_only_with_arity("Intersection", 2, 2),
+    StdExport::type_and_value_with_arity("Intersection", 2, 2),
     StdExport::enumeration_with_parameters("Optional", 1, 1, OPTIONAL_MEMBERS, &["T"]),
     StdExport::enumeration_with_parameters("Nullable", 1, 1, NULLABLE_MEMBERS, &["T"]),
     StdExport::enumeration_with_parameters("Nullish", 1, 1, NULLISH_MEMBERS, &["T"]),
@@ -1160,6 +1314,29 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_only_with_arity("Disposable", 0, 1),
     StdExport::type_only_with_arity("Cloneable", 0, 1),
     StdExport::type_only("Hashable"),
+    StdExport::enumeration("AnnotationTarget", 0, 0, ANNOTATION_TARGET_MEMBERS),
+    StdExport::enumeration("RetentionPolicy", 0, 0, RETENTION_POLICY_MEMBERS),
+    StdExport::enumeration_alias(
+        "AnnotationRetention",
+        "RetentionPolicy",
+        0,
+        0,
+        RETENTION_POLICY_MEMBERS,
+    ),
+    StdExport::enumeration("EvaluationTarget", 0, 0, EVALUATION_TARGET_MEMBERS),
+    StdExport::enumeration("PlatformTarget", 0, 0, PLATFORM_TARGET_MEMBERS),
+    StdExport::enumeration("ArchitectureTarget", 0, 0, ARCHITECTURE_TARGET_MEMBERS),
+    StdExport::meta_annotation("Target", "std:MetaAnnotation.Target"),
+    StdExport::meta_annotation("Retention", "std:MetaAnnotation.Retention"),
+    StdExport::meta_annotation("Repeatable", "std:MetaAnnotation.Repeatable"),
+    StdExport::meta_annotation("Inherited", "std:MetaAnnotation.Inherited"),
+    StdExport::builtin_macro("Transparent", "std:BuiltinMacro.Transparent"),
+    StdExport::builtin_macro("Evaluation", "std:BuiltinMacro.Evaluation"),
+    StdExport::builtin_macro("Platform", "std:BuiltinMacro.Platform"),
+    StdExport::builtin_macro("Architecture", "std:BuiltinMacro.Architecture"),
+];
+
+const OPERATOR_EXPORTS: &[StdExport] = &[
     StdExport::type_only_with_arity("Addition", 0, 2),
     StdExport::type_only_with_arity("Subtraction", 0, 2),
     StdExport::type_only_with_arity("Multiplication", 0, 2),
@@ -1180,19 +1357,6 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_only_with_arity("IndexWritable", 2, 2),
     StdExport::type_only_with_arity("Equatable", 0, 1),
     StdExport::type_only_with_arity("Comparable", 0, 1),
-    StdExport::enumeration("AnnotationTarget", 0, 0, ANNOTATION_TARGET_MEMBERS),
-    StdExport::enumeration("RetentionPolicy", 0, 0, RETENTION_POLICY_MEMBERS),
-    StdExport::enumeration("EvaluationTarget", 0, 0, EVALUATION_TARGET_MEMBERS),
-    StdExport::enumeration("PlatformTarget", 0, 0, PLATFORM_TARGET_MEMBERS),
-    StdExport::enumeration("ArchitectureTarget", 0, 0, ARCHITECTURE_TARGET_MEMBERS),
-    StdExport::meta_annotation("Target", "std:MetaAnnotation.Target"),
-    StdExport::meta_annotation("Retention", "std:MetaAnnotation.Retention"),
-    StdExport::meta_annotation("Repeatable", "std:MetaAnnotation.Repeatable"),
-    StdExport::meta_annotation("Inherited", "std:MetaAnnotation.Inherited"),
-    StdExport::builtin_macro("Transparent", "std:BuiltinMacro.Transparent"),
-    StdExport::builtin_macro("Evaluation", "std:BuiltinMacro.Evaluation"),
-    StdExport::builtin_macro("Platform", "std:BuiltinMacro.Platform"),
-    StdExport::builtin_macro("Architecture", "std:BuiltinMacro.Architecture"),
     StdExport::enumeration("Ordering", 0, 0, ORDERING_MEMBERS),
 ];
 
@@ -1309,6 +1473,7 @@ pub fn is_ast_node_type_name(name: &str) -> bool {
 pub fn module_exports(specifier: &str) -> Option<&'static [StdExport]> {
     match specifier {
         "std" => Some(STD_EXPORTS),
+        "std/operator" => Some(OPERATOR_EXPORTS),
         "std/collections" => Some(COLLECTION_EXPORTS),
         "std/async" => Some(ASYNC_EXPORTS),
         "std/binary" => Some(BINARY_EXPORTS),
@@ -1332,6 +1497,7 @@ pub fn export(specifier: &str, name: &str) -> Option<StdExport> {
 pub fn export_by_name(name: &str) -> Option<StdExport> {
     let core = [
         STD_EXPORTS,
+        OPERATOR_EXPORTS,
         COLLECTION_EXPORTS,
         ASYNC_EXPORTS,
         BINARY_EXPORTS,
@@ -1369,6 +1535,7 @@ pub fn has_enum_member(specifier: &str, name: &str, member: &str) -> bool {
 pub fn is_constructor(name: &str) -> bool {
     let mut core = [
         STD_EXPORTS,
+        OPERATOR_EXPORTS,
         COLLECTION_EXPORTS,
         ASYNC_EXPORTS,
         BINARY_EXPORTS,

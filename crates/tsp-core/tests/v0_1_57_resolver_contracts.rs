@@ -37,7 +37,7 @@ fn object_is_uses_samevalue_without_equatable() {
     resolve_ok(
         r#"
 import { Object } from "std"
-import type { Equatable } from "std"
+import type { Equatable } from "std/operator"
 
 const value: Number = 1
 const nan: Boolean = Object.is(value, value)
@@ -157,7 +157,7 @@ for (const cluster of text.graphemes()) {
 fn logical_not_protocol_is_used_through_unary_operators() {
     resolve_ok(
         r#"
-import type { LogicalNot } from "std"
+import type { LogicalNot } from "std/operator"
 
 class Flag implements LogicalNot {
   not(): Boolean {

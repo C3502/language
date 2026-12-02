@@ -277,6 +277,117 @@ const afterPossibleRepeat = ready"#,
 }
 
 #[test]
+fn for_each_sources_execute_before_iteration_or_suspension() {
+    for keyword in ["in", "of"] {
+        let body = format!(
+            "for (const item {keyword} [ready]) {{ const first = ready; await 0 }}
+             const afterPossibleAwait = ready"
+        );
+        assert_cycle_reads(&body, &["[ready]", "first = ready"]);
+    }
+    assert_cycle_reads(
+        "for await (const item of [ready]) { const conditional = ready }
+         const afterAwait = ready",
+        &["[ready]"],
+    );
+    assert_cycle_reads(
+        "for (const key in [false ? ready : 0]) { const conditional = ready }
+         for (const item of [await ready, ready]) {}",
+        &["conditional = ready", "await ready"],
+    );
+}
+
+#[test]
+fn construction_checks_only_executed_fields_defaults_and_body_in_definition_scope() {
+    for call in ["new Box()", "Box()"] {
+        let body = format!(
+            r#"
+class Box {{
+  field = ready
+  constructor(value = ready) {{ const inBody = ready; return; const skipped = ready }}
+  unused() {{ const deferred = ready }}
+}}
+{{ const ready = 0; {call} }}"#
+        );
+        assert_cycle_reads(&body, &["field = ready", "value = ready", "inBody = ready"]);
+    }
+    assert_cycle_reads(
+        r#"
+class Unused { field = ready; constructor() { const unused = ready } }
+class Box { field = ready; constructor(ready = ready) { const local = ready } }
+function flag(): Boolean { return false }
+if (flag()) { new Unused() }
+new Box(0)"#,
+        &["class Box { field = ready"],
+    );
+    assert_cycle_reads(
+        "class Box { constructor(value: Number) { const inBody = ready } }
+         new Box(await ready)",
+        &["await ready"],
+    );
+}
+
+#[test]
+fn constructor_values_observe_reassignment_shadowing_and_argument_order() {
+    assert_cycle_reads(
+        r#"
+class First { constructor(arg) { const selected = ready } }
+class Other { constructor(arg) {} }
+let Target = First
+new Target(Target = Other)
+new Target(0)
+{ const Target = class { field = ready }; new Target() }
+new (class ready { field = ready })()
+function flag(): Boolean { return false }
+if (flag()) { Target = First }
+new Target(0)"#,
+        &["selected = ready", "class { field = ready"],
+    );
+}
+
+#[test]
+fn derived_construction_executes_fields_after_the_actual_super_call() {
+    assert_cycle_reads(
+        r#"
+class Base { constructor(value: Number) { const baseRead = ready } }
+class Child extends Base {
+  field = ready
+  constructor(ready: Number) { super(ready); const local = ready }
+}
+class Grandchild extends Child {}
+class Deferred extends Base {
+  field = ready
+  constructor() { for (;;) {}; super(0) }
+}
+new Grandchild(0)
+new Deferred()
+const unreachable = ready"#,
+        &["baseRead = ready", "field = ready"],
+    );
+}
+
+#[test]
+fn imported_constructor_reads_live_bindings_even_after_its_own_module_evaluated() {
+    let model = "import { ready } from './a'
+                 export default class Box { constructor() { const value = ready } }";
+    let files = sources(&[
+        ("entry.tsp", "import './a'"),
+        ("a.tsp", "import './b'; export const ready = 1"),
+        ("b.tsp", "import * as API from './api'; new API.Item()"),
+        ("api.tsp", "export { default as Item } from './model'"),
+        ("model.tsp", model),
+    ]);
+    let diagnostics = check_project_sources(&files);
+    let [read] = diagnostics.as_slice() else {
+        panic!("{diagnostics:#?}");
+    };
+    assert_eq!(read.diagnostic.code.as_deref(), Some("module-tdz"));
+    assert_eq!(read.path, Path::new("model.tsp"));
+    assert_eq!(read.diagnostic.span.start, model.rfind("ready").unwrap());
+    assert!(read.diagnostic.message.contains("a.tsp"));
+}
+
+#[test]
 fn known_match_checks_only_the_selected_arm_and_its_binding_scope() {
     assert_cycle_reads(
         r#"

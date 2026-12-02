@@ -31,8 +31,8 @@ fn checks_standard_index_read_and_write_protocols() {
 import type {
   IndexReadable as ReadIndex,
   IndexWritable as WriteIndex,
-} from "std"
-import * as Std from "std"
+} from "std/operator"
+import * as Std from "std/operator"
 
 class Box implements ReadIndex<Number, String>, Std.IndexWritable<Number, String> {
   get(index: Number): String {
@@ -63,7 +63,7 @@ numbers[0]++
 
     assert_code(
         r#"
-import type { IndexReadable, IndexWritable } from "std"
+import type { IndexReadable, IndexWritable } from "std/operator"
 
 class Box implements IndexReadable<Number, String>, IndexWritable<Number, String> {
   get(index: Number): String {
@@ -81,7 +81,7 @@ box[0] = 1
     );
     assert_code(
         r#"
-import type { IndexReadable, IndexWritable } from "std"
+import type { IndexReadable, IndexWritable } from "std/operator"
 
 class Box implements IndexReadable<Number, String>, IndexWritable<Number, String> {
   get(index: Number): String {
@@ -102,7 +102,7 @@ box[0] = 1
 fn rejects_writes_to_read_only_and_non_protocol_containers() {
     assert_code(
         r#"
-import type { IndexReadable } from "std"
+import type { IndexReadable } from "std/operator"
 
 class ReadOnly implements IndexReadable<Number, String> {
   get(index: Number): String {
@@ -139,7 +139,7 @@ const value = box[0]
 fn derives_compound_assignments_from_standard_operator_protocols() {
     resolve_ok(
         r#"
-import type { Addition, Subtraction } from "std"
+import type { Addition, Subtraction } from "std/operator"
 
 class Counter implements Addition<Counter, Counter>, Subtraction<Counter, Counter> {
   add(other: Counter): Counter {
@@ -177,7 +177,7 @@ value *= "none"
     );
     assert_code(
         r#"
-import type { Addition } from "std"
+import type { Addition } from "std/operator"
 
 class BadWrite implements Addition<BadWrite, String> {
   add(other: BadWrite): String {
@@ -196,7 +196,7 @@ value += value
 fn derives_increment_and_decrement_from_literal_one() {
     resolve_ok(
         r#"
-import type { Addition, Subtraction } from "std"
+import type { Addition, Subtraction } from "std/operator"
 
 class Counter implements Addition<Number, Counter>, Subtraction<Number, Counter> {
   add(step: Number): Counter {
@@ -235,7 +235,7 @@ value++
     );
     assert_code(
         r#"
-import type { Addition } from "std"
+import type { Addition } from "std/operator"
 
 class Counter implements Addition<Counter, Counter> {
   add(other: Counter): Counter {
@@ -250,7 +250,7 @@ value++
     );
     assert_code(
         r#"
-import type { Addition } from "std"
+import type { Addition } from "std/operator"
 
 class BadWrite implements Addition<Number, String> {
   add(step: Number): String {
@@ -269,8 +269,8 @@ value++
 fn recognizes_operator_protocols_only_by_standard_identity() {
     resolve_ok(
         r#"
-import type { Addition as StdAdd } from "std"
-import * as Std from "std"
+import type { Addition as StdAdd } from "std/operator"
+import * as Std from "std/operator"
 
 class Aliased implements StdAdd<Aliased, Aliased> {
   add(other: Aliased): Aliased {

@@ -23,6 +23,32 @@ fn target() -> CompilationTarget {
 }
 
 #[test]
+fn parse_ast_call_types_follow_the_resolved_declaration() {
+    let source = r#"
+import { parseAst as parse } from "std/ast"
+import type { FunctionDeclaration as ParsedFunction, Node } from "std/ast"
+import * as ast from "std/ast"
+
+interface FunctionDeclaration { local: Number }
+
+function named(): ParsedFunction {
+  return parse("function f() {}", "FunctionDeclaration")
+}
+function qualified(): ParsedFunction {
+  return ast.parseAst("function f() {}", "FunctionDeclaration")
+}
+function dynamic(category: String): Node {
+  return parse("function f() {}", category)
+}
+function shadowed(parse: (source: String, category: String) => Number): Number {
+  return parse("function f() {}", "FunctionDeclaration")
+}
+"#;
+    let diagnostics = tsp::check_project_sources(&[ProjectSource::new("main.tsp", source)]);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[test]
 fn parses_a_class_declaration_from_a_string() {
     let expanded = expand(
         r#"
@@ -267,7 +293,7 @@ macro Generate(_target: ClassDeclaration): ClassDeclaration {
   const classNode: ClassDeclaration = parseAst("class ParsedClass {}", "ClassDeclaration")
   const functionNode: FunctionDeclaration = parseAst("function parsed(): void {}", "FunctionDeclaration")
   const interfaceNode: InterfaceDeclaration = parseAst("interface ParsedInterface {}", "InterfaceDeclaration")
-  const enumNode: EnumDeclaration = parseAst("enum ParsedEnum { Value }", "EnumDeclaration")
+  const enumNode: EnumDeclaration = parseAst("enum ParsedEnum { Value = 0 }", "EnumDeclaration")
   const aliasNode: TypeAliasDeclaration = parseAst("type ParsedAlias = Number", "TypeAliasDeclaration")
   const namespaceNode: NamespaceDeclaration = parseAst("namespace ParsedNamespace {}", "NamespaceDeclaration")
   const annotationNode: AnnotationDeclaration = parseAst("annotation ParsedAnnotation { constructor() {} }", "AnnotationDeclaration")
@@ -349,7 +375,7 @@ import type { ClassDeclaration, EnumDeclaration } from "std/ast"
 import { parseAst } from "std/ast"
 
 macro Generate(_target: ClassDeclaration): ClassDeclaration {
-  const parsed: EnumDeclaration = parseAst("enum Duplicate { Value, Value }", "EnumDeclaration")
+  const parsed: EnumDeclaration = parseAst("enum Duplicate { Value = 0, Value }", "EnumDeclaration")
   return quote { class Replacement {} }
 }
 

@@ -12,6 +12,8 @@ const convertedName = String(123)
 const convertedEnabled = Boolean(1)
 
 // spec-block: 003 (1.3.1)
+import { Transparent as TransparentValue } from "std"
+@TransparentValue
 enum Value { Number, String, Boolean }
 enum Result<T, E> { Ok(value: T), Err(error: E) }
 enum Direction { Up = 0, Down = 1 }
@@ -55,16 +57,15 @@ interface Exclude<T, U> {
 type Result = Exclude<Union<Number, String>, String>
 
 // spec-block: 007 (1.4)
-// Normalize the original example's lowercase type aliases to Boolean.
-interface Equatable<Operand> {
-  equals(operand: Operand): Boolean
+import { Equatable } from "std/operator"
 
+interface EqualityWithDefaults<Operand> extends Equatable<Operand> {
   notEquals(operand: Operand): Boolean {
     return !this.equals(operand)
   }
 }
 
-class User implements Equatable<User> {
+class User implements EqualityWithDefaults<User> {
   constructor(public id: Number) {}
 
   equals(operand: User): Boolean {
@@ -75,6 +76,7 @@ class User implements Equatable<User> {
 // spec-block: 008 (1.4.1)
 import { Transparent } from "std"
 
+@Transparent
 export enum Union<A, B> { A, B }
 
 @Transparent
@@ -144,6 +146,8 @@ export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, E
 // 不存在同步异常泛型。
 
 // spec-block: 015 (1.7.5)
+import { Transparent as TransparentAwaitable } from "std"
+@TransparentAwaitable
 export enum Awaitable<T, E extends Error = never> {
   T,
   Promise<T, E>,
@@ -255,7 +259,7 @@ const client = HttpClient(HttpClient.Config())
 
 // spec-block: 021 (1.13.2)
 enum AnnotationTarget {
-  ClassDeclaration,
+  ClassDeclaration = 0,
   ClassMethodDeclaration,
   ClassMethodParameterDeclaration,
   ClassGetterDeclaration,
@@ -350,6 +354,8 @@ export class SuppressedError<E extends Error = Error, S extends Error = Error> e
 }
 
 // spec-block: 029 (1.14.4)
+import { Equatable } from "std/operator"
+
 export interface Hashable extends Equatable {
   hashCode(): Number
 }
@@ -359,6 +365,7 @@ export interface Cloneable<Output = this> {
 
 // spec-block: 030 (1.15.2)
 import { RegExp, Optional } from "std"
+import { Addition, Comparable, Ordering } from "std/operator"
 import { Array } from "std/collections"
 import { Promise } from "std/async"
 import { Uint8Array, TextEncoder, Base64 } from "std/binary"

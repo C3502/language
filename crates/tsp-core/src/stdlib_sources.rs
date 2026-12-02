@@ -1,4 +1,4 @@
-//! Embedded v0.1.59 standard library declaration files.
+//! Embedded v0.1.60 standard library declaration files.
 //!
 //! These are resource files for tooling and language servers. The frontend's
 //! canonical import tables remain in [`crate::stdlib`].
@@ -6,6 +6,7 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const STD_INDEX: &str = include_str!("../../../stdlib/std/index.d.tsp");
+pub const STD_OPERATOR: &str = include_str!("../../../stdlib/std/operator.d.tsp");
 pub const STD_COLLECTIONS: &str = include_str!("../../../stdlib/std/collections.d.tsp");
 pub const STD_ASYNC: &str = include_str!("../../../stdlib/std/async.d.tsp");
 pub const STD_BINARY: &str = include_str!("../../../stdlib/std/binary.d.tsp");
@@ -14,6 +15,7 @@ pub const STD_AST: &str = include_str!("../../../stdlib/std/ast.d.tsp");
 
 pub const STDLIB_SOURCES: &[(&str, &str)] = &[
     ("std", STD_INDEX),
+    ("std/operator", STD_OPERATOR),
     ("std/collections", STD_COLLECTIONS),
     ("std/async", STD_ASYNC),
     ("std/binary", STD_BINARY),

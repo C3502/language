@@ -356,7 +356,7 @@ function defaulted<T extends Number = Number>(): T[] {
 
 const values: String[] = defaulted()
 "#,
-        "initializer-type-mismatch",
+        "type-argument-constraint",
     );
     assert_code(
         r#"

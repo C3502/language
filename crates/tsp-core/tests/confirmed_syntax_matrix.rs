@@ -54,7 +54,7 @@ const array: readonly Number[] = value
 const generic: Namespace.Box<Number> = value
 const conditional: T extends Promise<infer V> ? V : never = value
 const callable: <T>(value: T, optional?: Number, ...rest: String[]) => Promise<T> = value
-const constructable: new <T>(value: T) => Box<T> = value
+const constructable: BoxConstructor = value
 const query: typeof Namespace.Model = value
 const imported: typeof import("./models") = value
 const object: {
@@ -63,7 +63,6 @@ const object: {
   0: Boolean
   run<T>(value: T, optional?: Number, ...rest: String[]): T
   (value: Number): String
-  new <T>(value: T): Box<T>
   get current(): Number
   set current(value: Number)
 } = value
@@ -71,6 +70,7 @@ const mapped: { readonly [K in Keys]?: Value } = value
 const mappedModifiers: { -readonly [K in Keys]-?: Value } = value
 const mappedAdded: { +readonly [K in Keys]+?: Value } = value
 const template: `item-${Number}-${"ok"}-${Namespace.Type}` = value
+interface BoxConstructor { new <T>(value: T): Box<T> }
 "#,
     );
 
@@ -99,16 +99,13 @@ const template: `item-${Number}-${"ok"}-${Namespace.Type}` = value
     ));
     assert!(matches!(
         variable_type(&source_file, 18).kind,
-        TypeNodeKind::Function(TypeFunction {
-            is_construct: true,
-            ..
-        })
+        TypeNodeKind::Named { ref name, .. } if name.name == "BoxConstructor"
     ));
 
     let TypeNodeKind::Object(object) = &variable_type(&source_file, 21).kind else {
         panic!("expected an object type");
     };
-    assert_eq!(object.members.len(), 8);
+    assert_eq!(object.members.len(), 7);
     assert!(matches!(
         object.members[0].kind,
         TypeMemberKind::Property(TypePropertySignature {
@@ -136,12 +133,8 @@ const template: `item-${Number}-${"ok"}-${Namespace.Type}` = value
         object.members[4].kind,
         TypeMemberKind::CallSignature(_)
     ));
-    assert!(matches!(
-        object.members[5].kind,
-        TypeMemberKind::ConstructSignature(_)
-    ));
-    assert!(matches!(object.members[6].kind, TypeMemberKind::Getter(_)));
-    assert!(matches!(object.members[7].kind, TypeMemberKind::Setter(_)));
+    assert!(matches!(object.members[5].kind, TypeMemberKind::Getter(_)));
+    assert!(matches!(object.members[6].kind, TypeMemberKind::Setter(_)));
 
     assert!(matches!(
         variable_type(&source_file, 22).kind,
@@ -162,6 +155,15 @@ const template: `item-${Number}-${"ok"}-${Namespace.Type}` = value
     assert!(matches!(
         variable_type(&source_file, 25).kind,
         TypeNodeKind::TemplateLiteral(TemplateLiteralType { ref types, .. }) if types.len() == 3
+    ));
+
+    let StatementKind::Interface(constructor) = &source_file.statements[26].kind else {
+        panic!("expected a named constructor interface");
+    };
+    assert_eq!(constructor.name.name, "BoxConstructor");
+    assert!(matches!(
+        constructor.members[0].kind,
+        InterfaceMemberKind::ConstructSignature(_)
     ));
 }
 
@@ -405,6 +407,24 @@ fn rejects_confirmed_removed_and_invalid_forms() {
 }
 
 #[test]
+fn inline_constructor_types_report_ordinary_syntax_errors() {
+    for (source, token) in [
+        ("type Factory = new () => Box", "new"),
+        ("type Factory = new <T>(value: T) => Box<T>", "new"),
+        ("type Factory = { new (): Box }", "("),
+        ("type Factory = { new <T>(value: T): Box<T> }", "<"),
+    ] {
+        let errors = tsp::parse_syntax(source).expect_err(source);
+        let [error] = errors.as_slice() else {
+            panic!("{source}: {errors:?}");
+        };
+        assert_eq!(error.code, None, "{source}");
+        assert!(error.message.starts_with("expected "), "{source}: {error}");
+        assert_eq!(&source[error.span.start..error.span.end], token, "{source}");
+    }
+}
+
+#[test]
 fn parses_confirmed_class_interface_and_enum_declarations() {
     let source_file = parse_ok(
         r#"
@@ -484,7 +504,8 @@ interface Identity<T> {
 @Transparent
 interface Intersection<A, B> extends A, B {}
 
-enum Transparent<T> { A, B }
+@Transparent
+enum Either<A, B> { A, B }
 enum Tagged<T> { Some(value: T), None() }
 enum Constant { A, B = 0, C = "value" }
 
@@ -607,7 +628,7 @@ annotation Route {
 }
 
 enum MarkerTarget {
-  ClassDeclaration,
+  ClassDeclaration = 0,
   ClassMethodDeclaration,
 }
 
@@ -640,7 +661,7 @@ interface Contract {
 }
 
 @Marker
-enum Marked { A, B }
+enum Marked { A = 0, B }
 
 @Marker
 function process(@Marker value: Number): void {}
@@ -716,7 +737,7 @@ annotation Marker {}
 #[test]
 fn rejects_annotations_that_are_not_confirmed_as_targets() {
     for source in [
-        "annotation Marker {}\nenum E { @Marker A }",
+        "annotation Marker {}\nenum E { @Marker A = 0 }",
         "annotation Marker {}\nconst value = 1\n@Marker value",
         "annotation Marker {}\ngeneric<@Marker T>()",
         "import { Transparent } from \"std\"\nclass C {\n  @Transparent\n  method(): void {}\n}",
@@ -961,7 +982,7 @@ fn parses_confirmed_module_and_namespace_grammar() {
         "export class Service {}",
         "export abstract class Base {}",
         "export interface Contract {}",
-        "export enum Choice { A, B }",
+        "export enum Choice { A = 0, B }",
         "export namespace Geometry { export class Circle {} }",
         "export annotation Marker {}",
         "export macro Wrap(declaration: ClassDeclaration): ClassDeclaration { return declaration }",
@@ -1215,7 +1236,7 @@ export macro Serializable<T extends Declaration>(
 @Values(Number("1"), "text", 1n, null, undefined, true, [1, 2], Result.Ok, @Nested("value"))
 function configured(): void {}
 
-enum Result { Ok }
+enum Result { Ok = 0 }
 
 annotation Nested {
   constructor(value: String) {}
@@ -1449,12 +1470,10 @@ interface Select<T, Keys> {
   return match (T) {
     Array<infer V> => {
       yield V
-      return never
     },
     (Candidate) if (Candidate == T) => Candidate,
     Other if (Other instanceof T) => {
       yield T
-      return Other
     },
     _ => {
       return never
@@ -1481,7 +1500,7 @@ interface Conditional<A, B> {
     assert!(matches!(
         match_expression.arms[0].body,
         TypeMatchArmBody::Block(TypeMatchBlock { ref statements, .. })
-            if statements.len() == 2
+            if statements.len() == 1
     ));
     assert!(matches!(
         match_expression.arms[1]

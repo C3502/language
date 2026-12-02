@@ -44,6 +44,7 @@ run(vsce, [
   'package',
   '--no-dependencies',
   '--allow-missing-repository',
+  '--skip-license',
   '--target',
   target,
   '--out',

@@ -67,11 +67,14 @@ fn parses_all_confirmed_type_forms() {
         "const value: (Number) = input",
         "const value: (value: Number, optional?: String, ...rest: Boolean[]) => Number = input",
         "const value: <T extends Number = Number>(value: T) => T = input",
-        "const value: new <T extends Number = Number>(value: T) => Box<T> = input",
+        "interface BoxConstructor { new <T extends Number = Number>(value: T): Box<T> }\nconst value: BoxConstructor = input",
         "const value: typeof Namespace.Type = input",
         "const value: typeof import(\"./types\") = input",
         "const value: T extends U ? X : Y = input",
-        "const value: { readonly name?: String; method<T>(value: T): T; (value: Number): String; new <T>(value: T): Box<T>; get current(): Number; set current(value: Number) } = input",
+        "const value: { readonly name?: String; method<T>(value: T): T; (value: Number): String; get current(): Number; set current(value: Number) } = input",
+        "type FactoryLabel = { new: String }",
+        "type OptionalMethod = { new?<T>(value: T): T }",
+        r#"type QuotedMethod = { "new"(value: Number): Number }"#,
         "const value: { readonly [K in Keys]?: Box<K> } = input",
         "const value: { -readonly [K in Keys]-?: Box<K> } = input",
         "const value: `item-${Number}-${Namespace.Type}` = input",
@@ -85,6 +88,8 @@ fn parses_all_confirmed_type_forms() {
         "const value: keyof Type = input",
         "const value: A | B = input",
         "const value: A & B = input",
+        "const value: new <T extends Number = Number>(value: T) => Box<T> = input",
+        "const value: { new <T>(value: T): Box<T> } = input",
         "interface Alias = Number",
         "interface Alias = Number",
     ] {
@@ -111,7 +116,7 @@ fn parses_all_confirmed_class_and_interface_forms() {
         "interface I { (value: Number): String; <T>(value: T): T }",
         "interface I { new <T>(value: T): Box<T>; readonly prototype: Box<unknown>; create(): Box<Number>; get current(): Number; set current(value: Number) }",
         "import { Transparent } from \"std\"\n@Transparent interface I<A, B> extends A, B {}",
-        "interface I<T> { return match (T) { Array<infer V> => { yield V; return never }, (Other) if (Other == T) => Other, _ => never } }",
+        "interface I<T> { return match (T) { Array<infer V> => { yield V }, (Other) if (Other == T) => Other, _ => never } }",
     ] {
         assert_parses(source);
     }
@@ -251,7 +256,7 @@ fn parses_all_confirmed_module_annotation_and_namespace_forms() {
         "namespace A { export namespace B { export interface C {} } }",
         "declare global { interface Number { isEven(): Boolean { return this % 2 == 0 } } }",
         "import { AnnotationTarget, Inherited, Repeatable, Retention, RetentionPolicy, Target } from \"std\"\n@Target(AnnotationTarget.ClassDeclaration) @Target(AnnotationTarget.ClassMethodDeclaration) @Retention(RetentionPolicy.Runtime) @Repeatable @Inherited annotation Route { constructor(public readonly path: String = \"/\", ...rest: String[]) {} }",
-        r#"enum Result { Ok }
+        r#"enum Result { Ok = 0 }
 annotation Header { constructor(value: String) {} }
 annotation Route { constructor(path?: String, values?: Number[], result?: Result, header?: Header) {} }
 @Route("/users", [1, 2], Result.Ok, @Header("content-type")) class User { @Route method(): void {} }"#,
@@ -273,7 +278,7 @@ annotation Route { constructor(path?: String, values?: Number[], result?: Result
         "public class C {}",
         "private function f(): void {}",
         "enum E { case A }",
-        "enum E { @Marker A, B }",
+        "enum E { @Marker A = 0, B }",
         "const value = quote<TypeNode> { Array<String> }",
         "const value = import(path)",
         "const value = import(`./${name}`)",
@@ -338,7 +343,7 @@ interface I {
 }
 
 @Marker
-enum E { A, B }
+enum E { A = 0, B }
 
 @Marker
 function f(@Marker value: Number): void {}
@@ -428,7 +433,7 @@ interface I {}
 import { Inherited } from "std"
 
 @Inherited
-enum E { A }
+enum E { A = 0 }
 "#,
         r#"
 import { AnnotationTarget, Target } from "std"
@@ -439,7 +444,7 @@ class C {}
         r#"
 annotation Marker {}
 
-enum E { @Marker A }
+enum E { @Marker A = 0 }
 "#,
     ] {
         assert_rejected(source);
