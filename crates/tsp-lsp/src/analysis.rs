@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use tsp::ast::*;
 use tsp::lexer::{self, Punctuation, TokenKind};
+use tsp::operator::OperatorProtocol;
+use tsp::resolve::{EditorTypeSite, EditorTypes};
 use tsp::stdlib as tsp_stdlib;
 use tsp::Span;
 
@@ -683,6 +685,8 @@ pub struct CallSite {
 
 #[derive(Debug, Clone, Default)]
 pub struct Analysis {
+    pub member_receivers: Vec<MemberReceiver>,
+    pub operators: Vec<(Span, OperatorProtocol)>,
     pub declarations: Vec<Declaration>,
     pub(crate) implemented_interfaces: HashMap<usize, Vec<String>>,
     pub signatures: Vec<Signature>,
@@ -696,6 +700,13 @@ pub struct Analysis {
     quote_syntax_spans: Vec<Span>,
 }
 
+#[derive(Debug, Clone)]
+pub struct MemberReceiver {
+    pub property: Span,
+    pub expression: Span,
+    pub type_name: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ResolvedPath {
     Namespace(String),
@@ -704,8 +715,15 @@ enum ResolvedPath {
 
 impl Analysis {
     pub fn new(source: &str, source_file: &SourceFile) -> Self {
+        Self::with_types(source, source_file, &EditorTypes::new())
+    }
+
+    pub fn with_types(source: &str, source_file: &SourceFile, types: &EditorTypes) -> Self {
         let mut builder = IndexBuilder {
             source,
+            types,
+            operators: Vec::new(),
+            member_receivers: Vec::new(),
             declarations: Vec::new(),
             implemented_interfaces: HashMap::new(),
             signatures: Vec::new(),
@@ -728,6 +746,8 @@ impl Analysis {
         module_references.dedup_by(|left, right| left.span == right.span);
         Self {
             declarations: builder.declarations,
+            operators: builder.operators,
+            member_receivers: builder.member_receivers,
             implemented_interfaces: builder.implemented_interfaces,
             signatures: builder.signatures,
             exports,
@@ -986,6 +1006,34 @@ impl Analysis {
         let mut seen = HashSet::new();
 
         if member {
+            if let Some(site) = self
+                .member_receivers
+                .iter()
+                .find(|site| site.property.start == prefix_start)
+            {
+                if let Some(ty) = &site.type_name {
+                    if let Some(contract) = std_contract_for_type_name(ty, offset, self) {
+                        push_std_contract_member_completions(
+                            contract,
+                            false,
+                            prefix,
+                            &mut seen,
+                            &mut completions,
+                        );
+                    }
+                    if let Some(reference) = TypeReference::parse(ty) {
+                        self.push_member_completions(
+                            prefix,
+                            offset,
+                            Some(&reference.name),
+                            &mut seen,
+                            &mut completions,
+                        );
+                    }
+                }
+                completions.sort_by(|left, right| left.label.cmp(&right.label));
+                return completions;
+            }
             if let Some(receiver) = receiver.as_deref() {
                 self.push_ast_contract_member_completions(
                     receiver,
@@ -3416,7 +3464,10 @@ fn member_matches(declaration: &Declaration, offset: usize, container: Option<&s
 }
 
 struct IndexBuilder<'source> {
+    types: &'source EditorTypes,
+    member_receivers: Vec<MemberReceiver>,
     source: &'source str,
+    operators: Vec<(Span, OperatorProtocol)>,
     declarations: Vec<Declaration>,
     implemented_interfaces: HashMap<usize, Vec<String>>,
     signatures: Vec<Signature>,
@@ -3427,6 +3478,63 @@ struct IndexBuilder<'source> {
 }
 
 impl<'source> IndexBuilder<'source> {
+    fn record_operator(&mut self, start: usize, end: usize, protocol: Option<OperatorProtocol>) {
+        let Some(protocol) = protocol else { return };
+        if let Some(tokens) = self
+            .source
+            .get(start..end)
+            .and_then(|gap| lexer::tokenize(gap).ok())
+        {
+            let mut punctuation = tokens
+                .iter()
+                .filter(|token| matches!(token.kind, TokenKind::Punctuation(_)));
+            if let Some(first) = punctuation.next() {
+                let last = punctuation.next_back().unwrap_or(first);
+                self.operators.push((
+                    Span::new(start + first.span.start, start + last.span.end),
+                    protocol,
+                ));
+            }
+        }
+    }
+    fn visit_index_access(
+        &mut self,
+        expression: &Expression,
+        scope: Span,
+        protocols: &[OperatorProtocol],
+    ) {
+        match &expression.kind {
+            ExpressionKind::Parenthesized(inner) => {
+                self.visit_index_access(inner, scope, protocols)
+            }
+            ExpressionKind::Index { object, index, .. } => {
+                let start = object.span.end;
+                if let Some(open) = self
+                    .source
+                    .get(start..index.span.start)
+                    .and_then(|gap| lexer::tokenize(gap).ok())
+                    .and_then(|tokens| {
+                        tokens.into_iter().find(|token| {
+                            token.kind == TokenKind::Punctuation(Punctuation::LeftBracket)
+                        })
+                    })
+                {
+                    let brackets = [
+                        Span::new(start + open.span.start, start + open.span.end),
+                        Span::new(expression.span.end - 1, expression.span.end),
+                    ];
+                    for bracket in brackets {
+                        self.operators
+                            .extend(protocols.iter().map(|protocol| (bracket, *protocol)));
+                    }
+                }
+                self.visit_expression(object, scope);
+                self.visit_expression(index, scope);
+            }
+            _ => self.visit_expression(expression, scope),
+        }
+    }
+
     fn visit_statements(&mut self, statements: &[Statement], scope: Span, namespace: Option<&str>) {
         for statement in statements {
             self.visit_statement(statement, scope, namespace);
@@ -4071,9 +4179,12 @@ impl<'source> IndexBuilder<'source> {
             if let Some(initializer) = &declaration.initializer {
                 self.visit_expression(initializer, scope);
             }
-            if let Some(type_name) = inferred_type {
-                self.set_binding_type(&declaration.pattern, &type_name, keyword);
-            }
+            self.set_binding_type(
+                &declaration.pattern,
+                inferred_type.as_deref(),
+                keyword,
+                declaration.type_node.is_none(),
+            );
         }
     }
 
@@ -4129,45 +4240,93 @@ impl<'source> IndexBuilder<'source> {
             ExpressionKind::StringLiteral(_) | ExpressionKind::Template(_) => {
                 Some("String".to_owned())
             }
-            ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::Unary {
-                operator:
-                    UnaryOperator::Positive | UnaryOperator::Negate | UnaryOperator::BitwiseNot,
-                ..
+            ExpressionKind::NumberLiteral(_) => Some("Number".to_owned()),
+            ExpressionKind::Unary { operator, operand } => {
+                let ty = self.inferred_expression_type(operand)?;
+                match (operator, ty.as_str()) {
+                    (UnaryOperator::Not, "Boolean") => Some(ty),
+                    (UnaryOperator::Negate | UnaryOperator::BitwiseNot, "BigInt" | "Number")
+                    | (UnaryOperator::Positive, "Number") => Some(ty),
+                    _ => None,
+                }
             }
-            | ExpressionKind::Binary {
-                operator:
-                    BinaryOperator::Add
-                    | BinaryOperator::Subtract
-                    | BinaryOperator::Multiply
-                    | BinaryOperator::Divide
-                    | BinaryOperator::Remainder
-                    | BinaryOperator::Exponent,
-                ..
-            } => Some("Number".to_owned()),
+            ExpressionKind::Binary {
+                operator,
+                left,
+                right,
+            } => {
+                if tsp::operator::is_comparison_operator(*operator) {
+                    return Some("Boolean".to_owned());
+                }
+                let left = self.inferred_expression_type(left)?;
+                let right = self.inferred_expression_type(right)?;
+                (left == right
+                    && ((matches!(left.as_str(), "Number" | "BigInt")
+                        && (tsp::operator::is_arithmetic_operator(*operator)
+                            || tsp::operator::is_bitwise_operator(*operator)))
+                        || (left == "String" && *operator == BinaryOperator::Add)))
+                    .then_some(left)
+            }
             ExpressionKind::BigIntLiteral(_) => Some("BigInt".to_owned()),
             ExpressionKind::BooleanLiteral(_) => Some("Boolean".to_owned()),
             ExpressionKind::NullLiteral => Some("null".to_owned()),
             ExpressionKind::UndefinedLiteral => Some("undefined".to_owned()),
             ExpressionKind::ArrayLiteral(elements) => {
-                let element = elements.iter().find_map(|element| match element {
-                    ArrayElement::Expression(expression) => {
-                        self.inferred_expression_type(expression)
-                    }
-                    ArrayElement::Spread(SpreadElement { argument, .. }) => {
-                        self.inferred_expression_type(argument)
-                    }
-                    ArrayElement::Hole => None,
+                let types = elements
+                    .iter()
+                    .map(|element| match element {
+                        ArrayElement::Expression(expression) => {
+                            self.inferred_expression_type(expression)
+                        }
+                        ArrayElement::Spread(SpreadElement { argument, .. }) => {
+                            iterable_element_type(&self.inferred_expression_type(argument)?)
+                        }
+                        ArrayElement::Hole => Some("undefined".to_owned()),
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let element = inferred_union(types)?;
+                Some(format!("Array<{element}>"))
+            }
+            ExpressionKind::Conditional {
+                when_true,
+                when_false,
+                ..
+            } => {
+                let first = self.inferred_expression_type(when_true)?;
+                (self.inferred_expression_type(when_false)? == first).then_some(first)
+            }
+            ExpressionKind::Match(expression) => {
+                let mut results = expression.arms.iter().map(|arm| match &arm.body {
+                    MatchArmBody::Expression(value) => self.inferred_expression_type(value),
+                    MatchArmBody::Block(_) => None,
                 });
-                element.map(|element| format!("Array<{element}>"))
+                let first = results.next()??;
+                results
+                    .all(|ty| ty.as_ref() == Some(&first))
+                    .then_some(first)
             }
             _ => None,
         }
     }
 
-    fn set_binding_type(&mut self, pattern: &BindingPattern, type_name: &str, keyword: &str) {
+    fn set_binding_type(
+        &mut self,
+        pattern: &BindingPattern,
+        fallback: Option<&str>,
+        keyword: &str,
+        infer: bool,
+    ) {
         match pattern {
             BindingPattern::Identifier(identifier) => {
+                let Some(type_name) = self
+                    .types
+                    .get(&EditorTypeSite::Binding(identifier.span))
+                    .map(String::as_str)
+                    .filter(|ty| infer && (*ty != "unknown" || fallback.is_none()))
+                    .or(fallback)
+                else {
+                    return;
+                };
                 if let Some(index) = self.declarations.iter().rposition(|candidate| {
                     candidate.span == identifier.span
                         && candidate.name == identifier.name
@@ -4182,10 +4341,10 @@ impl<'source> IndexBuilder<'source> {
                 for element in &array.elements {
                     match element {
                         ArrayBindingElement::Binding { pattern, .. } => {
-                            self.set_binding_type(pattern, type_name, keyword);
+                            self.set_binding_type(pattern, None, keyword, true);
                         }
                         ArrayBindingElement::Rest(rest) => {
-                            self.set_binding_type(&rest.pattern, type_name, keyword);
+                            self.set_binding_type(&rest.pattern, None, keyword, true);
                         }
                         ArrayBindingElement::Hole(_) => {}
                     }
@@ -4202,10 +4361,23 @@ impl<'source> IndexBuilder<'source> {
         container: Option<String>,
         member: bool,
         is_constructor: bool,
-        label: String,
+        mut label: String,
         return_type: Option<&TypeNode>,
         parameters: &[Parameter],
     ) {
+        let mut result = return_type.map(|type_node| self.slice(type_node.span));
+        let declaration = &mut self.declarations[declaration_index];
+        if result.is_none() && !is_constructor {
+            if let Some(inferred) = self
+                .types
+                .get(&EditorTypeSite::Return(declaration.full_span))
+            {
+                label.push_str(": ");
+                label.push_str(inferred);
+                declaration.detail.clone_from(&label);
+                result = Some(inferred.clone());
+            }
+        }
         self.signatures.push(Signature {
             declaration_index,
             name,
@@ -4213,7 +4385,7 @@ impl<'source> IndexBuilder<'source> {
             member,
             is_constructor,
             label,
-            return_type: return_type.map(|type_node| self.slice(type_node.span)),
+            return_type: result,
             parameters: parameters
                 .iter()
                 .map(|parameter| self.signature_parameter(parameter))
@@ -4292,17 +4464,25 @@ impl<'source> IndexBuilder<'source> {
     ) {
         match pattern {
             BindingPattern::Identifier(identifier) => {
+                let inferred = self.types.get(&EditorTypeSite::Binding(identifier.span));
+                let ty = type_name(type_node).or_else(|| inferred.cloned());
+                let detail = match inferred
+                    .filter(|_| kind == SymbolKind::Parameter && type_node.is_none())
+                {
+                    Some(ty) => format!("{} {}: {ty}", kind.label(), identifier.name),
+                    None => format!("{} {}", kind.label(), identifier.name),
+                };
                 self.push(
                     identifier,
                     identifier.span,
                     kind,
-                    format!("{} {}", kind.label(), identifier.name),
+                    detail,
                     scope,
                     true,
                     false,
                     namespace.map(str::to_owned),
                     container_span,
-                    type_name(type_node),
+                    ty,
                 );
             }
             BindingPattern::Array(array) => {
@@ -4361,7 +4541,7 @@ impl<'source> IndexBuilder<'source> {
             VariableKind::Const => "const",
         };
         for declaration in &variable.declarations {
-            self.set_binding_type(&declaration.pattern, type_name, keyword);
+            self.set_binding_type(&declaration.pattern, Some(type_name), keyword, false);
         }
     }
 
@@ -4952,11 +5132,50 @@ impl<'source> IndexBuilder<'source> {
                     }
                 }
             }
-            ExpressionKind::Parenthesized(inner)
-            | ExpressionKind::Unary { operand: inner, .. }
-            | ExpressionKind::Update { operand: inner, .. }
-            | ExpressionKind::Await(inner) => self.visit_expression(inner, scope),
-            ExpressionKind::Binary { left, right, .. } => {
+            ExpressionKind::Parenthesized(inner) | ExpressionKind::Await(inner) => {
+                self.visit_expression(inner, scope)
+            }
+            ExpressionKind::Update {
+                operator,
+                prefix,
+                operand,
+            } => {
+                let start = if *prefix {
+                    expression.span.start
+                } else {
+                    expression.span.end - 2
+                };
+                let protocol = match operator {
+                    UpdateOperator::Increment => OperatorProtocol::Addition,
+                    UpdateOperator::Decrement => OperatorProtocol::Subtraction,
+                };
+                self.operators.push((Span::new(start, start + 2), protocol));
+                self.visit_index_access(
+                    operand,
+                    scope,
+                    &[
+                        OperatorProtocol::IndexReadable,
+                        OperatorProtocol::IndexWritable,
+                    ],
+                );
+            }
+            ExpressionKind::Unary { operator, operand } => {
+                self.operators.push((
+                    Span::new(expression.span.start, expression.span.start + 1),
+                    tsp::operator::unary_protocol(*operator),
+                ));
+                self.visit_expression(operand, scope);
+            }
+            ExpressionKind::Binary {
+                operator,
+                left,
+                right,
+            } => {
+                self.record_operator(
+                    left.span.end,
+                    right.span.start,
+                    tsp::operator::binary_protocol(*operator),
+                );
                 self.visit_expression(left, scope);
                 self.visit_expression(right, scope);
             }
@@ -4973,8 +5192,25 @@ impl<'source> IndexBuilder<'source> {
                 self.visit_expression(when_true, scope);
                 self.visit_expression(when_false, scope);
             }
-            ExpressionKind::Assignment { target, value, .. } => {
-                self.visit_expression(target, scope);
+            ExpressionKind::Assignment {
+                operator,
+                target,
+                value,
+            } => {
+                self.record_operator(
+                    target.span.end,
+                    value.span.start,
+                    tsp::operator::assignment_protocol(*operator),
+                );
+                let access: &[OperatorProtocol] = if *operator == AssignmentOperator::Assign {
+                    &[OperatorProtocol::IndexWritable]
+                } else {
+                    &[
+                        OperatorProtocol::IndexReadable,
+                        OperatorProtocol::IndexWritable,
+                    ]
+                };
+                self.visit_index_access(target, scope, access);
                 self.visit_expression(value, scope);
             }
             ExpressionKind::Call {
@@ -5043,10 +5279,32 @@ impl<'source> IndexBuilder<'source> {
                     arguments: argument_sites,
                 });
             }
-            ExpressionKind::Member { object, .. } => self.visit_expression(object, scope),
-            ExpressionKind::Index { object, index, .. } => {
+            ExpressionKind::Member {
+                object, property, ..
+            } => {
+                let mut root = object.as_ref();
+                while let ExpressionKind::Member { object, .. } = &root.kind {
+                    root = object;
+                }
+                if !matches!(
+                    root.kind,
+                    ExpressionKind::Identifier(_) | ExpressionKind::This | ExpressionKind::Super
+                ) {
+                    let type_name = self
+                        .types
+                        .get(&EditorTypeSite::Receiver(object.span))
+                        .cloned()
+                        .or_else(|| self.inferred_expression_type(object));
+                    self.member_receivers.push(MemberReceiver {
+                        property: property.span,
+                        expression: object.span,
+                        type_name,
+                    });
+                }
                 self.visit_expression(object, scope);
-                self.visit_expression(index, scope);
+            }
+            ExpressionKind::Index { .. } => {
+                self.visit_index_access(expression, scope, &[OperatorProtocol::IndexReadable])
             }
             ExpressionKind::Yield(yield_expression) => {
                 if let Some(argument) = &yield_expression.argument {
@@ -5659,6 +5917,9 @@ fn expression_type_name(expression: &Expression, source: &str) -> Option<String>
 }
 
 fn iterable_element_type(type_name: &str) -> Option<String> {
+    if let Some(inner) = type_name.strip_suffix("[]") {
+        return Some(inner.to_owned());
+    }
     let reference = TypeReference::parse(type_name)?;
     if !matches!(
         reference.name.as_str(),
@@ -5667,6 +5928,18 @@ fn iterable_element_type(type_name: &str) -> Option<String> {
         return None;
     }
     reference.arguments.first().map(TypeReference::render)
+}
+
+fn inferred_union(types: impl IntoIterator<Item = String>) -> Option<String> {
+    let mut unique = Vec::new();
+    for ty in types {
+        if !unique.contains(&ty) {
+            unique.push(ty);
+        }
+    }
+    unique
+        .into_iter()
+        .reduce(|left, right| format!("Union<{left}, {right}>"))
 }
 
 fn awaited_value_type(type_name: &str) -> Option<String> {

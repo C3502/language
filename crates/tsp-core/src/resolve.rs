@@ -128,6 +128,15 @@ pub struct Resolution {
     pub runtime_descriptor_requirements: Vec<RuntimeDescriptorRequirement>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EditorTypeSite {
+    Binding(Span),
+    Return(Span),
+    Receiver(Span),
+}
+
+pub type EditorTypes = HashMap<EditorTypeSite, String>;
+
 pub fn resolve(source_file: &SourceFile) -> Resolution {
     resolve_with_target(source_file, CompilationTarget::default())
 }
@@ -138,15 +147,22 @@ pub fn resolve_with_target(source_file: &SourceFile, target: CompilationTarget) 
 }
 
 pub(crate) fn resolve_filtered(filtered: &FilteredSource) -> Resolution {
-    resolve_filtered_with_strings(filtered, ModuleExpressionStrings::default())
+    resolve_filtered_with_strings(filtered, ModuleExpressionStrings::default(), None)
 }
 
 pub(crate) fn resolve_filtered_with_strings(
     filtered: &FilteredSource,
     strings: ModuleExpressionStrings,
+    editor_types: Option<&mut EditorTypes>,
 ) -> Resolution {
-    let (mut diagnostics, descriptors) =
-        resolve_filtered_with_imports_and_globals(filtered, None, &[], None, Some(strings));
+    let (mut diagnostics, descriptors) = resolve_filtered_with_imports_and_globals(
+        filtered,
+        None,
+        &[],
+        None,
+        Some(strings),
+        editor_types,
+    );
     let (runtime_descriptor_requirements, descriptor_diagnostics) = descriptors.finish();
     diagnostics.extend(
         descriptor_diagnostics
@@ -165,14 +181,27 @@ pub(crate) fn resolve_filtered_with_imports_and_globals(
     global_extensions: &[GlobalInterfaceExtension],
     current_module: Option<&Path>,
     strings: Option<ModuleExpressionStrings>,
+    editor_types: Option<&mut EditorTypes>,
 ) -> (Vec<Diagnostic>, DescriptorAnalysis) {
     let mut resolver = Resolver::new(filtered.unavailable_functions.clone(), filtered.target);
+    resolver.editor_types = editor_types.as_ref().map(|_| HashMap::new());
     resolver.module_strings = strings;
     resolver.linked_imports = linked_imports;
     resolver.global_extensions = global_extensions.to_vec();
     resolver.current_module = current_module.map(Path::to_path_buf);
     resolver.diagnostics.extend(filtered.diagnostics.clone());
     resolver.resolve_source_file(&filtered.source_file);
+    if let (Some(output), Some(sites)) = (editor_types, resolver.editor_types.take()) {
+        for (site, type_id) in sites {
+            let is_receiver_or_binding = !matches!(site, EditorTypeSite::Return(_));
+            let display_id = if is_receiver_or_binding {
+                resolver.widen_literal_type(type_id)
+            } else {
+                type_id
+            };
+            output.insert(site, resolver.format_static_type(display_id, true));
+        }
+    }
     (resolver.diagnostics, resolver.runtime_descriptors)
 }
 
@@ -304,6 +333,7 @@ impl BindingKind {
 #[derive(Debug, Clone, Copy)]
 struct Binding {
     kind: BindingKind,
+    span: Span,
     initialized: bool,
     scope_id: usize,
     type_id: Option<usize>,
@@ -1396,6 +1426,7 @@ struct LocalAlias {
 }
 
 struct Resolver {
+    editor_types: Option<HashMap<EditorTypeSite, usize>>,
     module_strings: Option<ModuleExpressionStrings>,
     nullish_refinements: NullishRefinements,
     immediate_closure_writes: Vec<(usize, HashSet<(usize, String)>)>,
@@ -1539,6 +1570,7 @@ impl Resolver {
             runtime_type_imports: HashMap::new(),
             runtime_descriptors: DescriptorAnalysis::default(),
             expression_static_types: HashMap::new(),
+            editor_types: None,
             flow_expression_types: HashMap::new(),
             flow_rejections: HashMap::new(),
             flow_catch_handlers: HashMap::new(),
@@ -5214,6 +5246,7 @@ impl Resolver {
             name.name.clone(),
             Binding {
                 kind,
+                span: name.span,
                 initialized,
                 scope_id,
                 type_id: None,
@@ -13585,6 +13618,9 @@ impl Resolver {
             .and_then(|scope| scope.values.get_mut(name))
         {
             binding.type_id = type_id;
+            if let (Some(sites), Some(ty)) = (&mut self.editor_types, type_id) {
+                sites.insert(EditorTypeSite::Binding(binding.span), ty);
+            }
         }
     }
 
@@ -18278,10 +18314,11 @@ impl Resolver {
                     let TypeNodeKind::Rest(inner) = &elements[rest_index].kind else {
                         return Ok(());
                     };
-                    for actual in actual.iter().skip(rest_index).copied() {
+                    if let Some(tail) = actual.get(rest_index..) {
+                        let tuple = self.intern_type(StaticType::Tuple(tail.to_vec()));
                         self.infer_generic_type_arguments(
                             inner,
-                            actual,
+                            tuple,
                             generic_names,
                             substitutions,
                         )?;
@@ -19808,7 +19845,11 @@ impl Resolver {
 
     fn present_chain_operand_type(&mut self, expression: &Expression) -> Option<usize> {
         let type_id = self.static_type_during_chain(expression)?;
-        self.non_nullish_type(type_id)
+        let ty = self.non_nullish_type(type_id)?;
+        if let Some(sites) = &mut self.editor_types {
+            sites.insert(EditorTypeSite::Receiver(expression.span), ty);
+        }
+        Some(ty)
     }
 
     fn static_type_during_chain(&mut self, expression: &Expression) -> Option<usize> {
@@ -22857,6 +22898,7 @@ impl Resolver {
             let (_, _, member) = self.scope_namespace_member(scope, name)?;
             Some(Binding {
                 kind: member.kind,
+                span: member.span,
                 initialized: true,
                 scope_id: scope.id,
                 type_id: member.type_id,
@@ -27864,8 +27906,21 @@ impl Resolver {
     }
 
     fn display_static_type(&self, type_id: usize) -> String {
+        self.format_static_type(type_id, false)
+    }
+
+    fn format_static_type(&self, type_id: usize, for_editor: bool) -> String {
         let Some(static_type) = self.types.get(type_id) else {
             return "<unknown>".to_owned();
+        };
+        let display = |id| self.format_static_type(id, for_editor);
+        let display_name = |name: &str| {
+            if for_editor {
+                if let Some(export) = std_export_for_canonical(name) {
+                    return export.name.to_owned();
+                }
+            }
+            display_namespace_path(name)
         };
         match static_type {
             StaticType::Unknown => "unknown".to_owned(),
@@ -27886,11 +27941,11 @@ impl Resolver {
                             .map(|parameter| format!(
                                 "{}{}",
                                 if parameter.is_rest { "..." } else { "" },
-                                self.display_static_type(parameter.type_id)
+                                display(parameter.type_id)
                             ))
                             .collect::<Vec<_>>()
                             .join(", "),
-                        self.display_static_type(signature.return_type)
+                        display(signature.return_type)
                     )
                 })
                 .collect::<Vec<_>>()
@@ -27899,7 +27954,7 @@ impl Resolver {
                 "[{}]",
                 elements
                     .iter()
-                    .map(|element| self.display_static_type(*element))
+                    .map(|element| display(*element))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -27907,32 +27962,30 @@ impl Resolver {
                 "readonly [{}]",
                 elements
                     .iter()
-                    .map(|element| self.display_static_type(*element))
+                    .map(|element| display(*element))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
             StaticType::Array(element) => {
-                format!("Array<{}>", self.display_static_type(*element))
+                format!("Array<{}>", display(*element))
             }
             StaticType::ReadonlyArray(element) => {
-                format!("ReadonlyArray<{}>", self.display_static_type(*element))
+                format!("ReadonlyArray<{}>", display(*element))
             }
-            StaticType::Promise { value, error } => format!(
-                "Promise<{}, {}>",
-                self.display_static_type(*value),
-                self.display_static_type(*error)
-            ),
+            StaticType::Promise { value, error } => {
+                format!("Promise<{}, {}>", display(*value), display(*error))
+            }
             StaticType::Class(name) | StaticType::Enum(name) | StaticType::Interface(name) => {
-                display_namespace_path(name)
+                display_name(name)
             }
             StaticType::GenericEnum { name, arguments }
             | StaticType::GenericClass { name, arguments }
             | StaticType::GenericInterface { name, arguments } => format!(
                 "{}<{}>",
-                display_namespace_path(name),
+                display_name(name),
                 arguments
                     .iter()
-                    .map(|argument| self.display_static_type(*argument))
+                    .map(|argument| display(*argument))
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
@@ -27948,7 +28001,7 @@ impl Resolver {
                             "{}{}: {}",
                             if property.readonly { "readonly " } else { "" },
                             name,
-                            self.display_static_type(property.type_id)
+                            display(property.type_id)
                         )
                     })
                     .collect::<Vec<_>>();
@@ -27956,22 +28009,26 @@ impl Resolver {
                     format!(
                         "{}[{}]: {}",
                         if signature.readonly { "readonly " } else { "" },
-                        self.display_static_type(signature.parameter_type),
-                        self.display_static_type(signature.value_type)
+                        display(signature.parameter_type),
+                        display(signature.value_type)
                     )
                 }));
                 format!("{{ {} }}", members.join("; "))
             }
-            StaticType::Intersection(members) => members
-                .iter()
-                .map(|member| self.display_static_type(*member))
-                .collect::<Vec<_>>()
-                .join(" & "),
-            StaticType::Union(members) => members
-                .iter()
-                .map(|member| self.display_static_type(*member))
-                .collect::<Vec<_>>()
-                .join(" | "),
+            StaticType::Union(members) | StaticType::Intersection(members) => {
+                let union = matches!(static_type, StaticType::Union(_));
+                let names = members.iter().map(|member| display(*member));
+                if for_editor {
+                    let name = if union { "Union" } else { "Intersection" };
+                    names
+                        .reduce(|left, right| format!("{name}<{left}, {right}>"))
+                        .unwrap_or_default()
+                } else {
+                    names
+                        .collect::<Vec<_>>()
+                        .join(if union { " | " } else { " & " })
+                }
+            }
             StaticType::Boolean => "Boolean".to_owned(),
             StaticType::Number => "Number".to_owned(),
             StaticType::String => "String".to_owned(),
@@ -31402,6 +31459,9 @@ impl Resolver {
     }
 
     fn set_function_inferred_return(&mut self, name: &str, span: Span, inferred: usize) {
+        if let Some(sites) = &mut self.editor_types {
+            sites.insert(EditorTypeSite::Return(span), inferred);
+        }
         for scope in self.scopes.iter_mut().rev() {
             let Some(contracts) = scope.function_contracts.get_mut(name) else {
                 continue;
@@ -31437,6 +31497,9 @@ impl Resolver {
         } else {
             inferred
         };
+        if let Some(sites) = &mut self.editor_types {
+            sites.insert(EditorTypeSite::Return(span), inferred);
+        }
         if let Some(info) = self.classes.get_mut(owner) {
             let methods = if is_static {
                 &mut info.static_methods

@@ -112,6 +112,8 @@ export interface AnalyzeResult {
   foldingRanges: FoldingRange[];
   moduleReferences: ModuleReference[];
   words: Word[];
+  operators?: { span: SourceSpan; protocol: string }[];
+  memberReceivers?: { span: SourceSpan; expression: SourceSpan; type: string | null }[];
 }
 
 export interface SignatureParameter {

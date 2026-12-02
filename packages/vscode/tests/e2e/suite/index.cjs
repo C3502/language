@@ -55,6 +55,7 @@ async function run() {
   await verifyEnumMembers(workspaceFolder, extension.extensionUri)
   await verifyRelativeNamespaceMembers(workspaceFolder)
   await verifyWorkspaceSymbolsAcrossFiles(workspaceFolder)
+  await verifyEditorAssistance(workspaceFolder)
   await verifyCrossFileSemanticTokens(workspaceFolder)
   await verifyModuleImportQuickFix(workspaceFolder)
   await verifyObjectLiteralDiagnostic(workspaceFolder)
@@ -66,6 +67,41 @@ async function waitForExtensionActivation(extension) {
     value => Boolean(value),
     `automatic activation of ${EXTENSION_ID} for a TSP document`,
   )
+}
+
+async function verifyEditorAssistance(workspaceFolder) {
+  const { uri, document } = await openFixture(workspaceFolder, 'editor-assistance.tsp')
+  const name = 'CrossFileWorkspaceSymbol'
+  const diagnostic = await waitForDiagnostic(uri, issue => issue.message.includes(name), 'unresolved function before auto import')
+  const completionsAt = position => vscode.commands.executeCommand('vscode.executeCompletionItemProvider', uri, position)
+  const hoversAt = text => vscode.commands.executeCommand('vscode.executeHoverProvider', uri, positionOfText(document, text))
+  const members = await completionsAt(positionAfterText(document, 'choose(true).'))
+  assert.ok(completionLabels(members).includes('count'))
+  assert.ok((await hoversAt('function')).some(hover => hoverText(hover).includes('声明函数')))
+  assert.ok((await hoversAt('choose')).some(hover => hoverText(hover).includes('): Box')))
+  const completions = await completionsAt(diagnostic.range.end)
+  const item = completions.items.find(candidate => candidate.additionalTextEdits?.some(edit => edit.newText.includes('workspace-symbol-source')))
+  assert.ok(item, 'Workspace function completion must include its import edit')
+  const edit = new vscode.WorkspaceEdit()
+  edit.set(uri, item.additionalTextEdits)
+  try {
+    assert.ok(await vscode.workspace.applyEdit(edit))
+    await waitForResult(
+      () => vscode.languages.getDiagnostics(uri),
+      issues => issues.every(issue => !issue.message.includes(name)),
+      'missing-name diagnostic to clear after applying auto import',
+    )
+    const hovers = await vscode.commands.executeCommand(
+      'vscode.executeHoverProvider',
+      uri,
+      positionOfText(document, `${name}()`),
+    )
+    assert.ok(hovers.some(hover => hoverText(hover).includes('**workspace**')))
+  }
+  finally {
+    await vscode.commands.executeCommand('workbench.action.files.revert')
+  }
+  log('workspace auto import, Markdown hover, keyword docs and inferred member completion verified')
 }
 
 async function verifySingleFileLanguageFeatures(workspaceFolder, extensionUri) {
@@ -207,6 +243,14 @@ async function verifyEnumMembers(workspaceFolder, extensionUri) {
 
   const { document } = await openFixture(workspaceFolder, 'enums.tsp')
   const operatorUri = vscode.Uri.joinPath(extensionUri, 'server', 'language-server', 'stdlib', 'std', 'operator.d.tsp')
+  const addition = definitionLocations(await vscode.commands.executeCommand(
+    'vscode.executeDefinitionProvider',
+    uri,
+    positionOfText(document, '+'),
+  ))
+  assert.ok(addition[0] && uriEquals(addition[0].uri, operatorUri))
+  const operatorDocument = await vscode.workspace.openTextDocument(operatorUri)
+  assert.equal(operatorDocument.getText(addition[0].range), 'Addition')
   const [legend, encoded] = await withTimeout(Promise.all([
     vscode.commands.executeCommand('vscode.provideDocumentSemanticTokensLegend', uri),
     vscode.commands.executeCommand('vscode.provideDocumentSemanticTokens', uri),

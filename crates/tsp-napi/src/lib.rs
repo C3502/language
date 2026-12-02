@@ -5,10 +5,10 @@ use std::collections::HashMap;
 use std::path::Path;
 use tsp::ast::{Identifier, Statement, StatementKind};
 use tsp::project::{build_module_graph_with_target, normalize_project_path, ProjectSource};
+use tsp::resolve::EditorTypes;
 use tsp::{
-    check_source_file, check_with_target, filter_source_file, parse as parse_tsp,
-    parse_syntax_for_path, Architecture, CheckPhase, CompilationTarget, Diagnostic,
-    EvaluationPhase, Platform, Span,
+    check::check_editor_source, filter_source_file, parse as parse_tsp, parse_syntax_for_path,
+    Architecture, CheckPhase, CompilationTarget, Diagnostic, EvaluationPhase, Platform, Span,
 };
 use tsp_lsp::analysis::{self, Declaration, ExportBinding, OutlineSymbol, SemanticTokenType};
 
@@ -56,15 +56,11 @@ pub fn analyze(
         Ok(source_file) => {
             let filtered = filter_source_file(&source_file, target);
             let analysis_source = filtered.masked_source(&source);
-            let analysis = analysis::Analysis::new(&analysis_source, &filtered.source_file);
+            let mut types = EditorTypes::new();
             let diagnostics = if !filtered.diagnostics.is_empty() {
                 diagnostics_json(&source, &filtered.diagnostics, CheckPhase::Validate)
             } else {
-                let result = if source_file.is_declaration_file() {
-                    check_source_file(&filtered.source_file)
-                } else {
-                    check_with_target(&source, target)
-                };
+                let result = check_editor_source(&source_file, &source, target, &mut types);
                 result
                     .diagnostics
                     .into_iter()
@@ -78,6 +74,8 @@ pub fn analyze(
                     })
                     .collect()
             };
+            let analysis =
+                analysis::Analysis::with_types(&analysis_source, &filtered.source_file, &types);
             analysis_json(&source, &analysis_source, &analysis, true, diagnostics)
         }
         Err(diagnostics) => {
@@ -104,6 +102,8 @@ pub fn analyze(
                     "foldingRanges": [],
                     "moduleReferences": [],
                     "words": [],
+                    "operators": [],
+                    "memberReceivers": [],
                 })
             }
         }
@@ -321,6 +321,12 @@ fn analysis_json(
                 "isDynamic": reference.is_dynamic,
             }))
             .collect::<Vec<_>>(),
+        "operators": analysis.operators.iter().map(|(span, protocol)| json!({
+            "span": span_json(source, *span), "protocol": protocol.name(),
+        })).collect::<Vec<_>>(),
+        "memberReceivers": analysis.member_receivers.iter().map(|site| json!({
+            "span": span_json(source, site.property), "expression": span_json(source, site.expression), "type": site.type_name,
+        })).collect::<Vec<_>>(),
         "words": analysis.navigation_words(analysis_source)
             .into_iter()
             .map(|word| json!({

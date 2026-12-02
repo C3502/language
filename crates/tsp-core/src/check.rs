@@ -380,6 +380,7 @@ pub fn analyze_project_sources_with_target(
                 &global_extensions,
                 Some(path),
                 None,
+                None,
             );
         descriptors.extend(module_descriptors);
         diagnostics.extend(module_diagnostics.into_iter().map(|diagnostic| {
@@ -605,7 +606,16 @@ pub fn check_source_file_with_modules(
     source_file: &ast::SourceFile,
     modules: &[MacroModule],
 ) -> CheckResult {
-    check_source_ast(source_file, "", CompilationTarget::default(), modules)
+    check_source_ast(source_file, "", CompilationTarget::default(), modules, None)
+}
+
+pub fn check_editor_source(
+    source_file: &ast::SourceFile,
+    source: &str,
+    target: CompilationTarget,
+    types: &mut resolve::EditorTypes,
+) -> CheckResult {
+    check_source_ast(source_file, source, target, &[], Some(types))
 }
 
 fn check_source_text(
@@ -628,7 +638,7 @@ fn check_source_text(
         }
     };
 
-    check_source_ast(&source_file, source, target, modules)
+    check_source_ast(&source_file, source, target, modules, None)
 }
 
 fn check_source_ast(
@@ -636,6 +646,7 @@ fn check_source_ast(
     source: &str,
     target: CompilationTarget,
     modules: &[MacroModule],
+    editor_types: Option<&mut resolve::EditorTypes>,
 ) -> CheckResult {
     let semantics = crate::annotations::AnnotationSemantics::from_source(source_file, None);
     let filtered =
@@ -723,6 +734,7 @@ fn check_source_ast(
         diagnostics: resolve::resolve_filtered_with_strings(
             &filtered,
             validation.module_expression_strings,
+            editor_types,
         )
         .diagnostics
         .into_iter()

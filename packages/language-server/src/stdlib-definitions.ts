@@ -80,6 +80,14 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
 
   return {
     rootDirectory,
+    documentForUri(uri: string): TextDocument | undefined {
+      for (const module of modules.values()) {
+        if (module?.uri === uri) {
+          return module.document
+        }
+      }
+      return undefined
+    },
     resolveModuleUri(specifier: string): string | undefined {
       return loadModule(specifier)?.uri
     },

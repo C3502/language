@@ -15,8 +15,9 @@ use tsp::ast::{
     ModuleExportName, SourceFile, Statement, StatementKind, VariableStatement,
 };
 use tsp::project::ProjectSource;
+use tsp::resolve::EditorTypes;
 use tsp::{
-    check_source_file, check_with_target, filter_source_file, parse_syntax_for_path, Architecture,
+    check::check_editor_source, filter_source_file, parse_syntax_for_path, Architecture,
     CheckPhase, CompilationTarget, Diagnostic, EvaluationPhase, Platform, Span,
 };
 use unicode_ident::{is_xid_continue, is_xid_start};
@@ -853,6 +854,21 @@ impl Server {
         };
         if document.is_quote_syntax(offset) {
             return Ok(Value::Null);
+        }
+        let module = "std/operator";
+        let mut operator_definitions: Vec<_> = document
+            .analysis
+            .iter()
+            .flat_map(|analysis| &analysis.operators)
+            .filter(|(span, _)| span.start <= offset && offset < span.end)
+            .filter_map(|(_, protocol)| stdlib_files::file(module)?.declaration_span(protocol.name()))
+            .map(|span| json!({"uri": stdlib_files::file_uri(module), "range": stdlib_files::range_json(module, span)}))
+            .collect();
+        if operator_definitions.len() == 1 {
+            return Ok(operator_definitions.remove(0));
+        }
+        if !operator_definitions.is_empty() {
+            return Ok(Value::Array(operator_definitions));
         }
         if let Some(reference) = document
             .analysis
@@ -1790,8 +1806,8 @@ impl Document {
         };
         let filtered = filter_source_file(&source_file, target);
         self.analysis_source = filtered.masked_source(&self.text);
-        self.analysis = Some(Analysis::new(&self.analysis_source, &filtered.source_file));
         if !filtered.diagnostics.is_empty() {
+            self.analysis = Some(Analysis::new(&self.analysis_source, &filtered.source_file));
             self.diagnostics = filtered
                 .diagnostics
                 .into_iter()
@@ -1799,11 +1815,13 @@ impl Document {
                 .collect();
             return;
         }
-        let result = if source_file.is_declaration_file() {
-            check_source_file(&filtered.source_file)
-        } else {
-            check_with_target(&self.text, target)
-        };
+        let mut types = EditorTypes::new();
+        let result = check_editor_source(&source_file, &self.text, target, &mut types);
+        self.analysis = Some(Analysis::with_types(
+            &self.analysis_source,
+            &filtered.source_file,
+            &types,
+        ));
         self.diagnostics = result
             .diagnostics
             .into_iter()

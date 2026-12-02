@@ -71,6 +71,21 @@ const enabled: true = identity(true)
 }
 
 #[test]
+fn infers_heterogeneous_and_empty_tuple_tails() {
+    resolve_ok(
+        r#"
+declare function tail<T>(input: [Number, ...T]): T
+declare const input: [Number, String, Boolean]
+declare const singleton: [Number]
+const result = tail(input)
+const both: [String, Boolean] = result
+const empty = tail(singleton)
+const none: [] = empty
+"#,
+    );
+}
+
+#[test]
 fn conflicting_literal_arguments_still_require_a_common_type() {
     assert_code(
         r#"

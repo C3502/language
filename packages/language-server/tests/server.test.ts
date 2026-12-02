@@ -12,6 +12,7 @@ import {
   signatureHelp as nativeSignatureHelp,
 } from 'tsp-native'
 import { describe, expect, it } from 'vite-plus/test'
+import { keywordDocs, reservedDocs } from '../src/documentation'
 import {
   stdContractMember,
   stdEnumMember,
@@ -28,6 +29,153 @@ const SERVER_PATH = path.resolve(__dirname, '../dist/bin.cjs')
 const URI = 'file:///language-server-test.tsp'
 
 describe('tsp language server', () => {
+  it('documents every keyword recognized by the Rust lexer', () => {
+    const lexer = fs.readFileSync(path.resolve(__dirname, '../../../crates/tsp-core/src/lexer.rs'), 'utf8')
+    const keywords = [...lexer.matchAll(/"([a-z]+)" => Self::\w+,/g)].map(match => match[1]!)
+    expect(keywords).toContain('function')
+    expect(keywords.filter(word => !keywordDocs.has(word) && !reservedDocs.has(word))).toEqual([])
+  })
+
+  it('uses checker types for generic calls, callback parameters, destructuring and branch returns', () => {
+    const source = [
+      'class Box { count: Number = 0 }',
+      'function choose(flag: Boolean) { if (flag) { return new Box() } return new Box() }',
+      'function identity<T>(value: T): T { return value }',
+      'function read(visitor: (item: Box) => Number): void {}',
+      'read(item => item.count)',
+      'const boxCount = identity(choose(true)).count',
+      'declare const pair: [Box, String]',
+      'const [first, second] = pair',
+      'const mixed = [1, "text"]',
+    ].join('\n')
+    const analysis = nativeAnalyze(source)
+    expect(analysis.diagnostics).toEqual([])
+    const typeOf = (name: string) => analysis.declarations.find(item => item.name === name)?.typeName
+    expect(analysis.declarations.find(item => item.name === 'choose')?.detail).toContain('): Box')
+    expect([typeOf('item'), typeOf('boxCount'), typeOf('first'), typeOf('second')]).toEqual(['Box', 'Number', 'Box', 'String'])
+    expect(typeOf('mixed')).toMatch(/^Array<Union<(?:Number, String|String, Number)>>$/)
+  })
+
+  it('completes an unfinished member and offers usable named, default and type-only imports', async () => {
+    const libraryUri = 'file:///parts.tsp'
+    const library = 'export interface Port {}\nexport default class Portal {}\nexport class Point { x: Number = 0 }\nexport function makePoint() { return new Point() }'
+    const queries = [
+      ['file:///incomplete.tsp', 'class Box { count: Number = 0 }\nfunction box() { return new Box() }\nbox().', 'box().'],
+      ['file:///types.tsp', 'type Alias = Por', '= Por'],
+      ['file:///values.tsp', 'const instance = new Por()', 'new Por'],
+      ['file:///named.tsp', 'import { Poi } from "./parts"', '{ Poi'],
+      ['file:///comparison.tsp', 'const value = 1 < Por', '< Por'],
+      ['file:///factory.tsp', 'import { makePoint } from "./parts"\nmakePoint().', 'makePoint().'],
+    ] as const
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[libraryUri, library], ...queries.map(([uri, source]): [string, string] => [uri, source])]),
+      ...queries.map(([uri, source, at], index) => request(index + 2, 'textDocument/completion', {
+        textDocument: { uri },
+        position: afterText(source, at),
+      })),
+      request(8, 'shutdown'),
+      notification('exit', {}),
+    ])
+    expect(completionItems(output, 2).map(item => item.label)).toContain('count')
+    const importText = (id: number, label: string) => completionItems(output, id).find(item => item.label === label)?.additionalTextEdits?.[0]?.newText
+    expect(importText(3, 'Port')).toBe('import type { Port } from "./parts"\n')
+    expect(importText(4, 'Portal')).toBe('import Portal from "./parts"\n')
+    expect(importText(6, 'Portal')).toBe('import Portal from "./parts"\n')
+    expect(importText(4, 'Port')).toBeUndefined()
+    expect(completionItems(output, 5)).toContainEqual(expect.objectContaining({ label: 'Point' }))
+    expect(completionItems(output, 7).map(item => item.label)).toContain('x')
+  })
+
+  it('navigates index access, updates and the full compound operator token', async () => {
+    const source = 'let values = [1]\nvalues[0] = 2\nconst read = values[0]\nvalues[0]++\nvalues[0] >>= 1'
+    const cases = [
+      ['values[', 0, ['IndexWritable']],
+      ['values[', 1, ['IndexReadable']],
+      ['values[', 2, ['IndexReadable', 'IndexWritable']],
+      ['++', 0, ['Addition']],
+      ['>>=', 0, ['RightShift']],
+    ] as const
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, source]]),
+      ...cases.map(([needle, occurrence], index) => {
+        const position = afterText(source, needle, occurrence)
+        return request(index + 2, 'textDocument/definition', { textDocument: { uri: URI }, position: { ...position, character: position.character - 1 } })
+      }),
+      request(7, 'shutdown'),
+      notification('exit', {}),
+    ])
+    for (const [index, [, , protocols]] of cases.entries()) {
+      const result = output.find(message => message.id === index + 2)?.result
+      const names = (Array.isArray(result) ? result : [result]).map((location) => {
+        const line = fs.readFileSync(url.fileURLToPath(location.uri), 'utf8').split('\n')[location.range.start.line]!
+        return line.slice(location.range.start.character, location.range.end.character)
+      })
+      expect(names).toEqual(protocols)
+    }
+  })
+
+  it('serves Markdown, import edits, expression completions and operator identifier locations', async () => {
+    const library = ['/**', ' * A **Markdown** description.', ' *', ' * ```tsp', ' * Widget()', ' * ```', ' */', 'export class Widget {}', 'export class Gadget {}'].join('\n')
+    const libraryUri = 'file:///widgets.tsp'
+    const source = [
+      'import { Widget } from "./widgets"',
+      'class Box { count: Number = 0 }',
+      'function box() { return new Box() }',
+      'const use = box().count',
+      'const widget = new Widget()',
+      'const next = new Gadget()',
+      'const math = 4 /* + */ + -2 * 8 / 3',
+    ].join('\n')
+    const query = (id: number, method: string, position: ReturnType<typeof positionOf>) => request(id, `textDocument/${method}`, { textDocument: { uri: URI }, position })
+    const results = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[libraryUri, library], [URI, source]]),
+      query(2, 'hover', afterText(source, 'new W')),
+      query(3, 'hover', afterText(source, 'fun')),
+      query(4, 'completion', afterText(source, 'box().co')),
+      query(5, 'completion', afterText(source, 'new Gad')),
+      ...['+ -', '-2', '* 8', '/ 3'].map((text, index) => query(index + 6, 'definition', positionOf(source, text))),
+      query(10, 'definition', positionOf(source, '+ */')),
+      query(11, 'hover', afterText(source, 'function b')),
+      request(12, 'textDocument/codeAction', {
+        textDocument: { uri: URI },
+        range: rangeOf(source, 'Gadget'),
+        context: { diagnostics: [{ message: 'cannot find name `Gadget`', code: 'semantic-error', range: rangeOf(source, 'Gadget') }] },
+      }),
+      request(13, 'shutdown'),
+      notification('exit', {}),
+    ])
+    const result = (id: number) => results.find(response => response.id === id)?.result
+    expect(result(2).contents.value).toContain('A **Markdown** description.')
+    expect(result(2).contents.value).toContain('```tsp\nWidget()\n```')
+    expect(result(3).contents.value).toContain('声明函数')
+    expect(result(4).items).toContainEqual(expect.objectContaining({ label: 'count' }))
+    const insert = afterText(source, 'import {')
+    expect(result(5).items).toContainEqual(expect.objectContaining({
+      label: 'Gadget',
+      additionalTextEdits: [{ range: { start: insert, end: insert }, newText: ' Gadget,' }],
+    }))
+    for (const [index, name] of ['Addition', 'Negation', 'Multiplication', 'Division'].entries()) {
+      const location = result(index + 6)
+      const text = fs.readFileSync(url.fileURLToPath(location.uri), 'utf8')
+      expect(location.uri).toMatch(/operator\.d\.tsp$/)
+      expect(location.range).toEqual({
+        start: positionOf(text, `${name}<`),
+        end: afterText(text, `interface ${name}`),
+      })
+    }
+    expect(result(10)).toBeNull()
+    expect(result(11).contents.value).toContain('box(): Box')
+    expect(result(12)).toContainEqual(expect.objectContaining({
+      title: 'Import Gadget from "./widgets"',
+      edit: { changes: { [URI]: [{ range: { start: insert, end: insert }, newText: ' Gadget,' }] } },
+    }))
+  })
   it.each(['rootUri', 'workspaceFolders'] as const)('uses %s for unopened implementations and tracks folder changes', async (option) => {
     const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-folder-'))
     try {
@@ -4451,8 +4599,9 @@ describe('tsp language server', () => {
     expect(collectionsModule?.textEdit?.newText).toBe('std/collections')
 
     const preludeItems = completionItems(output, 203)
+    expect(preludeItems).toContainEqual(expect.objectContaining({ label: 'function', kind: 14, documentation: expect.objectContaining({ kind: 'markdown' }) }))
     expect(
-      preludeItems.map((item: { label: string }) => item.label),
+      preludeItems.filter(item => item.kind !== 14).map(item => item.label),
     ).toEqual([
       'BigInt',
       'Boolean',

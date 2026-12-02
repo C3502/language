@@ -13,7 +13,6 @@ import type {
   CallHierarchyItem,
   CodeAction,
   CompletionItem,
-  CompletionItemKind,
   DocumentLink,
   DocumentSymbol,
   Hover,
@@ -41,6 +40,7 @@ import url from 'node:url'
 import { TextDocument } from 'vscode-languageserver-textdocument'
 import {
   CodeActionKind,
+  CompletionItemKind,
   createConnection,
   DocumentHighlightKind,
   MarkupKind,
@@ -62,6 +62,8 @@ import {
   isTypeDeclaration,
   isUsableAnalysis,
   moduleSpecifierContextAt,
+  namedSpecifierSourceAt,
+  offsetInsideStringOrComment,
   parseTypeReference,
   references,
   renderTypeReference,
@@ -77,6 +79,7 @@ import {
   wordPrefixStart,
 } from './analysis'
 import { loadBinding } from './binding'
+import { declarationMarkdown, keywordDocs, reservedDocs } from './documentation'
 import { moduleReferencesForAnalysis } from './module-references'
 import {
   isStdSpecifier,
@@ -85,6 +88,9 @@ import {
   stdContractMemberHoverMarkdown,
   stdEnumMemberHoverMarkdown,
   stdExport,
+  stdExportCompletions,
+  stdExportHasType,
+  stdExportHasValue,
   stdExportHoverMarkdown,
   stdExportSemanticTokenType,
   stdModule,
@@ -313,6 +319,42 @@ export function startServer(): void {
   })
 
   connection.onHover((params): Hover | null => {
+    const hover = symbolHover(params)
+    const document = documents.get(params.textDocument.uri)
+    const analysis = analyses.get(params.textDocument.uri)
+    if (!document) {
+      return hover
+    }
+    const offset = document.offsetAt(params.position)
+    const text = document.getText()
+    if (!analysis) {
+      const start = wordPrefixStart(text, offset)
+      const label = /^[\w$]+/.exec(text.slice(start))?.[0]
+      const docs = label && offset < start + label.length && !offsetInsideStringOrComment(text, start) && (keywordDocs.get(label) ?? reservedDocs.get(label))
+      return docs ? { contents: { kind: MarkupKind.Markdown, value: `\`${label}\`\n\n${docs}` }, range: spanRange(document, { start, end: start + label.length }) } : null
+    }
+    const word = wordAt(analysis, offset)
+    if (!word || word.span.start > offset || offset >= word.span.end) {
+      return hover
+    }
+    if (!hover) {
+      const docs = !word.member && (keywordDocs.get(word.text) ?? reservedDocs.get(word.text))
+      return docs ? { contents: { kind: MarkupKind.Markdown, value: `\`${word.text}\`\n\n${docs}` }, range: spanRange(document, word.span) } : null
+    }
+    if (!Array.isArray(hover.contents) && typeof hover.contents === 'object' && 'kind' in hover.contents) {
+      const target = symbols.stdDefinitionAt(analysis, word, offset, document)
+      const cross = target ? undefined : symbols.declarationAt({ document, analysis }, offset)
+      const origin = target ? stdDefinitions.documentForUri(target.uri) : cross?.document ?? document
+      const start = target && origin ? origin.offsetAt(target.range.start) : (cross?.declaration ?? declarationForWord(analysis, word))?.fullSpan.start
+      const docs = origin && start !== undefined ? declarationMarkdown(origin.getText(), start) : undefined
+      if (docs) {
+        hover.contents.value += `\n\n${docs}`
+      }
+    }
+    return hover
+  })
+
+  function symbolHover(params: TextDocumentPositionParams): Hover | null {
     const document = documents.get(params.textDocument.uri)
     const analysis = analyses.get(params.textDocument.uri)
     if (!document || !analysis) {
@@ -456,7 +498,7 @@ export function startServer(): void {
       ? followDefinition(document.uri, declaration, new Set())
       : undefined
     return hoverForDeclaration(document, word, external?.declaration ?? declaration)
-  })
+  }
 
   connection.onDefinition((params): Location | Location[] | null => {
     const document = documents.get(params.textDocument.uri)
@@ -465,6 +507,14 @@ export function startServer(): void {
       return null
     }
     const offset = document.offsetAt(params.position)
+    const operatorTargets = analysis.operators?.filter(site => site.span.start <= offset && offset < site.span.end)
+      .flatMap(({ protocol }) => {
+        const target = stdDefinitions.resolve('std/operator', protocol)
+        return target ? [symbols.locationFromStdTarget(target)] : []
+      })
+    if (operatorTargets?.length) {
+      return operatorTargets.length === 1 ? operatorTargets[0]! : operatorTargets
+    }
     const moduleContext = moduleSpecifierContextAt(
       document.getText(),
       offset,
@@ -769,6 +819,22 @@ export function startServer(): void {
       return null
     }
     return [
+      ...params.context.diagnostics.flatMap((diagnostic) => {
+        if (!['unknown-type', 'unknown-name', 'unknown-annotation'].includes(String(diagnostic.code))
+          && !(diagnostic.code === 'semantic-error' && typeof diagnostic.message === 'string' && diagnostic.message.startsWith('cannot find name `'))) {
+          return []
+        }
+        const token = document.getText(diagnostic.range)
+        const name = token.replace(/^@/u, '')
+        return importCandidates(document, analysis, name, document.offsetAt(diagnostic.range.start) + token.length - name.length)
+          .filter(candidate => candidate.label === name)
+          .map(candidate => ({
+            title: `Import ${name} from "${candidate.source}"`,
+            kind: CodeActionKind.QuickFix,
+            diagnostics: [diagnostic],
+            edit: { changes: { [document.uri]: [candidate.edit] } },
+          }))
+      }),
       ...stdImportCodeActions(
         document,
         analysis,
@@ -813,19 +879,31 @@ export function startServer(): void {
       offset,
       symbols.preludeCompletions,
     )
-    const crossFile = analysis
-      ? symbols.memberCompletions(
-          { document, analysis },
-          text,
-          offset,
-        )
+    const namedClause = namedSpecifierSourceAt(text, offset)
+    const sourceUri = namedClause && !isStdSpecifier(namedClause.specifier)
+      ? symbols.resolveModuleUri(document.uri, namedClause.specifier)
       : undefined
+    const start = wordPrefixStart(text, offset)
+    const prefix = text.slice(start, offset)
+    const lexicalContext = !namedClause && !completionReceiver(text, start)[0]
+      && !moduleSpecifierContextAt(text, offset) && !offsetInsideStringOrComment(text, start)
+    const crossFile = sourceUri && namedClause
+      ? workspaceExports(sourceUri, prefix, false)
+          .filter(item => namedClause.isTypeOnly ? item.hasType : !item.typeOnly)
+          .map(item => ({ label: item.label, kind: item.kind, detail: item.detail }))
+      : analysis
+        ? symbols.memberCompletions({ document, analysis }, text, offset)
+        : undefined
     const merged = mergeCompletions(localCompletions, crossFile).map(
       (completion): CompletionItem => {
         const item: CompletionItem = {
           label: completion.label,
           kind: completion.kind as CompletionItemKind,
           detail: completion.detail,
+        }
+        const docs = completion.kind === CompletionItemKind.Keyword && keywordDocs.get(completion.label)
+        if (docs) {
+          item.documentation = { kind: MarkupKind.Markdown, value: docs }
         }
         if (completion.replacementSpan) {
           item.textEdit = TextEdit.replace(
@@ -839,8 +917,118 @@ export function startServer(): void {
         return item
       },
     )
-    return { isIncomplete: false, items: merged }
+    if (analysis && prefix && lexicalContext) {
+      const localNames = new Set(merged.map(item => item.label))
+      for (const candidate of importCandidates(document, analysis, prefix, start)) {
+        if (localNames.has(candidate.label)) {
+          continue
+        }
+        const atInsertion = document.offsetAt(candidate.edit.range.start) === start
+        merged.push({
+          label: candidate.label,
+          kind: candidate.kind as CompletionItemKind,
+          detail: `Auto import from "${candidate.source}"`,
+          sortText: `z${candidate.label}`,
+          ...(atInsertion
+            ? { textEdit: TextEdit.replace(spanRange(document, { start, end: offset }), candidate.edit.newText + candidate.label) }
+            : { additionalTextEdits: [candidate.edit] }),
+        })
+      }
+    }
+    return { isIncomplete: !prefix && lexicalContext, items: merged }
   })
+
+  function importCandidates(document: TextDocument, analysis: AnalyzeResult, prefix: string, offset: number) {
+    const candidates: { label: string, kind: number, source: string, edit: TextEdit }[] = []
+    if (!prefix || !isIdentifier(prefix)) {
+      return candidates
+    }
+    const text = document.getText()
+    const newline = text.includes('\r\n') ? '\r\n' : '\n'
+    const before = text.slice(0, offset)
+    const diagnostic = analysis.diagnostics.find(issue => issue.span.start === offset && (issue.code === 'unknown-type' || issue.message.startsWith('cannot find name `')))
+    const runtimeType = /\b(?:instanceof|class\s+[\w$]+(?:\s*<[^>{}]*>)?\s+extends)\s*$/u.test(before)
+    const typePosition = !runtimeType && (diagnostic ? diagnostic.code === 'unknown-type' : /(?:[:<]|\b(?:implements|as))\s*$/u.test(before))
+    const annotation = Boolean(annotationCompletionContextAt(text, offset + prefix.length))
+    function add(symbol: ImportableSymbol, source: string) {
+      const { label, kind, typeOnly, hasType, isAnnotation, isDefault } = symbol
+      if (!label.startsWith(prefix) || !isIdentifier(label) || STD_PRELUDE.includes(label as typeof STD_PRELUDE[number])
+        || annotation !== isAnnotation || (typePosition ? !hasType : typeOnly)
+        || resolveName(analysis, label, offset, false) !== undefined) {
+        return
+      }
+      const onlyType = typeOnly || typePosition
+      const existing = !isDefault && analysis.declarations.find(decl => decl.importKind === 'named' && decl.importSource === source
+        && (!/^import\s+type\b/.test(text.slice(decl.fullSpan.start)) || onlyType))
+      const bounds = existing && namedImportBounds(text, existing)
+      const clause = isDefault ? label : `{ ${label} }`
+      const edit = bounds && existing
+        ? TextEdit.insert(document.positionAt(bounds.start), ` ${onlyType && !/^import\s+type\b/.test(text.slice(existing.fullSpan.start)) ? 'type ' : ''}${label},`)
+        : TextEdit.insert(document.positionAt(0), `import ${onlyType ? 'type ' : ''}${clause} from ${JSON.stringify(source)}${newline}`)
+      candidates.push({ label, source, kind, edit })
+    }
+    for (const module of STD_MODULES) {
+      for (const item of stdExportCompletions(module.specifier, prefix) ?? []) {
+        const info = stdExport(module.specifier, item.label)!
+        add({
+          ...item,
+          typeOnly: !stdExportHasValue(info),
+          hasType: !!stdExportHasType(info),
+          isAnnotation: info.kind === 'builtin-macro' || info.kind === 'meta-annotation',
+        }, module.specifier)
+      }
+    }
+    const from = fileUriPath(document.uri)
+    if (from) {
+      for (const uri of symbols.workspaceUris(prefix)) {
+        const file = fileUriPath(uri)
+        if (!file || uri === document.uri) {
+          continue
+        }
+        const fileRelative = path.relative(path.dirname(from), file)
+        if (path.isAbsolute(fileRelative)) {
+          continue
+        }
+        const relative = fileRelative.split(path.sep).join('/').replace(/(?:\.d)?\.tsp$/, '')
+        const source = relative.startsWith('../') ? relative : `./${relative}`
+        for (const item of workspaceExports(uri, prefix, true)) {
+          add(item, source)
+        }
+      }
+    }
+    return candidates
+  }
+
+  function workspaceExports(uri: string, prefix: string, includeDefault: boolean): ImportableSymbol[] {
+    const names = symbols.moduleExportNames(uri, new Set())
+    if (includeDefault) {
+      names.push('default')
+    }
+    return names.flatMap((name) => {
+      const isDefault = name === 'default'
+      if (!isDefault && !name.startsWith(prefix)) {
+        return []
+      }
+      const target = followExport(uri, name, new Set())
+      if (!target) {
+        return []
+      }
+      const declaration = target.declaration
+      const label = isDefault ? declaration.name : name
+      if (!label.startsWith(prefix) || (isDefault && !isIdentifier(label))) {
+        return []
+      }
+      return [{
+        label,
+        kind: declaration.completionKind,
+        detail: declaration.detail,
+        typeOnly: !!target.typeOnly || ['interface', 'type alias'].includes(declaration.kind),
+        hasType: isTypeDeclaration(declaration),
+        isAnnotation: ['macro', 'annotation'].includes(declaration.kind),
+        isDefault,
+      }]
+    })
+  }
 
   connection.onSignatureHelp((params): SignatureHelp | null => {
     const document = documents.get(params.textDocument.uri)
@@ -1296,7 +1484,7 @@ export function startServer(): void {
     fromUri: string,
     declaration: Declaration,
     seen: Set<string>,
-  ): { document: TextDocument, declaration: Declaration } | undefined {
+  ): ExportedDeclaration | undefined {
     if (!declaration.importSource) {
       return undefined
     }
@@ -1310,19 +1498,23 @@ export function startServer(): void {
     const importedName = declaration.importKind === 'namespace'
       ? '*'
       : declaration.importedName ?? 'default'
-    return followExport(moduleUri, importedName, seen)
+    const target = followExport(moduleUri, importedName, seen)
+    const clause = target && documentForUri(fromUri)?.document.getText().slice(declaration.fullSpan.start, declaration.span.start)
+    return target && clause && (/^import\s+type\b/u.test(clause) || /[{,]\s*type\s+(?:[\w$]+\s+as\s+)?$/u.test(clause))
+      ? { ...target, typeOnly: true }
+      : target
   }
 
   function followExport(
     uri: string,
     name: string,
     seen: Set<string>,
-  ): { document: TextDocument, declaration: Declaration } | undefined {
+  ): ExportedDeclaration | undefined {
     const key = `${uri}#${name}`
     if (seen.has(key)) {
       return undefined
     }
-    seen.add(key)
+    const nextSeen = new Set(seen).add(key)
 
     const snapshot = documentForUri(uri)
     if (!snapshot) {
@@ -1334,17 +1526,19 @@ export function startServer(): void {
         const declaration
           = snapshot.analysis.declarations[direct.declarationIndex]
         if (declaration?.importSource) {
-          return followDefinition(uri, declaration, seen)
+          const target = followDefinition(uri, declaration, nextSeen)
+          return direct.isTypeOnly && target ? { ...target, typeOnly: true } : target
         }
         if (declaration) {
-          return { document: snapshot.document, declaration }
+          return { document: snapshot.document, declaration, typeOnly: direct.isTypeOnly }
         }
       }
       if (direct.moduleSource && direct.importedName) {
         const moduleUri = symbols.resolveModuleUri(uri, direct.moduleSource)
-        return moduleUri
-          ? followExport(moduleUri, direct.importedName, seen)
+        const target = moduleUri
+          ? followExport(moduleUri, direct.importedName, nextSeen)
           : undefined
+        return direct.isTypeOnly && target ? { ...target, typeOnly: true } : target
       }
       return {
         document: snapshot.document,
@@ -1363,10 +1557,7 @@ export function startServer(): void {
       return undefined
     }
 
-    const starMatches = new Map<string, {
-      document: TextDocument
-      declaration: Declaration
-    }>()
+    const starMatches = new Map<string, ExportedDeclaration>()
     for (const binding of snapshot.analysis.exports) {
       if (binding.name !== '*' || !binding.moduleSource) {
         continue
@@ -1375,10 +1566,12 @@ export function startServer(): void {
       if (!moduleUri) {
         continue
       }
-      const result = followExport(moduleUri, name, seen)
+      const result = followExport(moduleUri, name, nextSeen)
       if (result) {
         const key = `${result.document.uri}:${result.declaration.span.start}:${result.declaration.span.end}`
-        starMatches.set(key, result)
+        if (!starMatches.has(key) || starMatches.get(key)?.typeOnly) {
+          starMatches.set(key, binding.isTypeOnly ? { ...result, typeOnly: true } : result)
+        }
       }
     }
     return starMatches.size === 1
@@ -1394,6 +1587,19 @@ export function startServer(): void {
 interface OpenDocument {
   document: TextDocument
   analysis: AnalyzeResult
+}
+
+interface ExportedDeclaration {
+  document: TextDocument
+  declaration: Declaration
+  typeOnly?: boolean
+}
+
+interface ImportableSymbol extends Completion {
+  typeOnly: boolean
+  hasType: boolean
+  isAnnotation: boolean
+  isDefault?: boolean
 }
 
 interface DeclarationTarget {
@@ -1515,6 +1721,7 @@ function createCrossFileSymbols(
   const importInfoCache = new WeakMap<AnalyzeResult, ImportSpecifierInfo[]>()
   const exportInfoCache = new WeakMap<AnalyzeResult, ExportSpecifierInfo[]>()
   let workspaceFiles: string[] | undefined
+  const workspaceExportSources = new Map<string, string>()
   let occurrenceCache = new WeakMap<
     AnalyzeResult,
     Map<string, SemanticOccurrence | undefined>
@@ -1718,20 +1925,10 @@ function createCrossFileSymbols(
   }
 
   function locationFromStdTarget(target: { uri: string, span: SourceSpan }): Location {
-    let range: Range = { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } }
-    try {
-      const text = fs.readFileSync(url.fileURLToPath(target.uri), 'utf8')
-      range = spanRange(TextDocument.create(target.uri, 'tsp', 0, text), target.span)
-    }
-    catch {
-      const snapshot = documentForUri(target.uri)
-      if (snapshot) {
-        range = spanRange(snapshot.document, target.span)
-      }
-    }
+    const document = stdDefinitions.documentForUri(target.uri) ?? documentForUri(target.uri)?.document
     return {
       uri: target.uri,
-      range,
+      range: document ? spanRange(document, target.span) : { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
     }
   }
 
@@ -2837,11 +3034,11 @@ function createCrossFileSymbols(
     const prefixStart = wordPrefixStart(source, offset)
     const prefix = source.slice(prefixStart, offset)
     const [member, receiver] = completionReceiver(source, prefixStart)
-    if (!member || !receiver) {
+    if (!member) {
       return undefined
     }
-
-    const namespace = resolveNamespaceReceiver(
+    const expression = snapshot.analysis.memberReceivers?.find(site => site.span.start === prefixStart)
+    const namespace = receiver && !expression && resolveNamespaceReceiver(
       snapshot,
       offset,
       receiver,
@@ -2850,18 +3047,25 @@ function createCrossFileSymbols(
       return namespaceCompletions(namespace, prefix, offset)
     }
 
-    const receiverTarget = resolveReceiverTarget(snapshot, offset, receiver)
-    if (!receiverTarget || receiverTarget.kind !== 'type') {
+    const receiverTarget = receiver && !expression ? resolveReceiverTarget(snapshot, offset, receiver) : undefined
+    let targets = receiverTarget?.kind === 'type' ? receiverTargetTargets(receiverTarget) : []
+    if (expression) {
+      targets = expression.type ? resolveTypeTargetsFromName(snapshot, expression.type, offset) : []
+      if (!targets.length && expression.expression) {
+        targets = callableResultTargets(snapshot, source.slice(expression.expression.start, expression.expression.end), offset)
+      }
+    }
+    if (!targets.length) {
       return undefined
     }
 
     const completions: Completion[] = []
     const seen = new Set<string>()
-    for (const target of receiverTargetTargets(receiverTarget)) {
+    for (const target of targets) {
       for (const member of collectMembers(target, new Set())) {
         if (
           !member.name.startsWith(prefix)
-          || member.isStatic !== (receiverTarget.side === 'static')
+          || member.isStatic !== (receiverTarget?.kind === 'type' && receiverTarget.side === 'static')
           || seen.has(member.name)
         ) {
           continue
@@ -3504,12 +3708,20 @@ function createCrossFileSymbols(
     if (!initializer) {
       return []
     }
-    const callable = callableDeclarationForInitializer(
-      snapshot,
-      initializer.text,
-      declaration.span.start,
-    )
-    if (!callable || callable.declaration.kind !== 'function') {
+    return callableResultTargets(snapshot, initializer.text, declaration.span.start)
+  }
+
+  function callableResultTargets(snapshot: OpenDocument, expression: string, offset: number): TypeTarget[] {
+    const callable = callableDeclarationForInitializer(snapshot, expression.replace(/^new\s+/u, ''), offset)
+    if (!callable) {
+      return []
+    }
+    if (callable.declaration.kind === 'class') {
+      const index = callable.snapshot.analysis.declarations.indexOf(callable.declaration)
+      const target = typeTargetForIndex(callable.snapshot.document.uri, index)
+      return target ? [target] : []
+    }
+    if (callable.declaration.kind !== 'function') {
       return []
     }
     const returnType = signatureFromDeclaration(
@@ -5156,9 +5368,32 @@ function createCrossFileSymbols(
 
   return {
     prepareHierarchy,
+    locationFromStdTarget,
+    moduleExportNames,
+    * workspaceUris(prefix: string) {
+      workspaceFiles ??= [...workspaceSourceUris(workspaceRoots)]
+      for (const uri of new Set([...documents.all().map(document => document.uri), ...workspaceFiles])) {
+        let text = documents.get(uri)?.getText() ?? workspaceExportSources.get(uri)
+        if (text === undefined) {
+          try {
+            text = fs.readFileSync(url.fileURLToPath(uri), 'utf8')
+            workspaceExportSources.set(uri, text)
+          }
+          catch {
+            continue
+          }
+        }
+        if (text.includes('export') && (text.includes(prefix) || text.includes('*'))) {
+          yield uri
+        }
+      }
+    },
     implementations,
     workspaceSnapshots,
-    clearWorkspaceFiles() { workspaceFiles = undefined },
+    clearWorkspaceFiles() {
+      workspaceFiles = undefined
+      workspaceExportSources.clear()
+    },
     relatedCalls,
     relatedTypes,
     documentForUri,

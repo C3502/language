@@ -8,6 +8,7 @@ import type {
 import type { StdMember, StdTypeContract } from './stdlib'
 import type { StdDefinitionResolver } from './stdlib-definitions'
 import { CompletionItemKind } from 'vscode-languageserver'
+import { keywordDocs } from './documentation'
 import {
   isStdSpecifier,
   STD_PRELUDE,
@@ -639,6 +640,13 @@ export function completions(
     if (!analysis) {
       return []
     }
+    const expression = analysis.memberReceivers?.find(site => site.span.start === prefixStart)
+    if (expression) {
+      if (expression.type) {
+        pushMemberCompletionsForType(analysis, prefix, offset, expression.type, seen, result)
+      }
+      return result
+    }
     if (receiver) {
       const stdEnum = stdEnumAtReceiver(analysis, receiver, offset)
       if (stdEnum) {
@@ -774,6 +782,13 @@ export function completions(
         result.push(completion)
       }
     }
+    if (!offsetInsideStringOrComment(source, prefixStart)) {
+      for (const label of keywordDocs.keys()) {
+        if (!seen.has(label) && label.startsWith(prefix)) {
+          result.push({ label, kind: CompletionItemKind.Keyword, detail: `keyword ${label}` })
+        }
+      }
+    }
   }
 
   return result.sort((left, right) => compareText(left.label, right.label))
@@ -864,7 +879,7 @@ function annotationCompletions(
   return result.sort((left, right) => compareText(left.label, right.label))
 }
 
-function offsetInsideStringOrComment(
+export function offsetInsideStringOrComment(
   source: string,
   offset: number,
 ): boolean {
@@ -1003,7 +1018,7 @@ export function moduleSpecifierContextAt(
   }
 }
 
-function namedSpecifierSourceAt(
+export function namedSpecifierSourceAt(
   source: string,
   offset: number,
 ): { specifier: string, isTypeOnly: boolean } | undefined {

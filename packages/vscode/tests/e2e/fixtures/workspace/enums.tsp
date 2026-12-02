@@ -4,6 +4,7 @@ import { Ordering } from "std/operator"
 @Transparent
 enum Scalar { Number, String }
 enum Code { Ready = 1 }
+const total = 1 + 2
 enum Reply { Empty() }
 
 const order = Ordering.Less
