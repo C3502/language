@@ -3,8 +3,9 @@ import { defineConfig } from 'vite-plus'
 export default defineConfig({
   pack: {
     entry: {
-      index: 'src/index.ts',
-      bin: 'src/bin.ts',
+      'index': 'src/index.ts',
+      'bin': 'src/bin.ts',
+      'diagnostics-worker': 'src/diagnostics-worker.ts',
     },
     format: ['cjs'],
     platform: 'node',
@@ -21,11 +22,16 @@ export default defineConfig({
   },
   run: {
     tasks: {
-      build: 'vp pack',
-      check: 'tsc --noEmit',
-      test: {
+      'build': 'vp pack',
+      'check': 'tsc --noEmit',
+      'test': {
         command: 'vp test run',
         dependsOn: ['tsp-native#build', 'build'],
+      },
+      'bench:editor': {
+        command: 'node tests/editor-performance.mjs',
+        dependsOn: ['tsp-native#build:native', 'build'],
+        cache: false,
       },
     },
   },

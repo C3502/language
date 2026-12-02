@@ -256,11 +256,18 @@ pub(crate) fn module_initialization_error_types(
 }
 
 fn linked_export_type_canonical(module: &LinkedModule, name: &str) -> Option<String> {
+    linked_type_canonical(&module.exports, name)
+}
+
+fn linked_type_canonical(
+    exports: &std::collections::BTreeMap<String, LinkedExport>,
+    name: &str,
+) -> Option<String> {
     let mut segments = name.split('.');
     let first = segments.next()?;
-    let mut export = module.exports.get(first)?.clone();
+    let mut export = exports.get(first)?;
     for segment in segments {
-        export = export.namespace.as_ref()?.members.get(segment)?.clone();
+        export = export.namespace.as_ref()?.members.get(segment)?;
     }
     export
         .ty
@@ -1468,6 +1475,7 @@ struct Resolver {
     type_only_namespaces: HashSet<String>,
     readonly_namespace_roots: HashSet<String>,
     types: Vec<StaticType>,
+    type_ids_by_key: HashMap<String, usize>,
     object_types: Vec<StaticObjectType>,
     next_type_parameter_id: usize,
     type_parameter_constraints: HashMap<usize, usize>,
@@ -1563,6 +1571,7 @@ impl Resolver {
             type_only_namespaces: HashSet::new(),
             readonly_namespace_roots: HashSet::new(),
             types: Vec::new(),
+            type_ids_by_key: HashMap::new(),
             object_types: Vec::new(),
             next_type_parameter_id: 0,
             type_parameter_constraints: HashMap::new(),
@@ -11457,13 +11466,13 @@ impl Resolver {
 
     fn intern_type(&mut self, static_type: StaticType) -> usize {
         let static_type = self.normalize_static_type(static_type);
-        if let Some(index) = self.types.iter().position(|candidate| {
-            self.static_type_key(candidate) == self.static_type_key(&static_type)
-        }) {
-            return index;
+        let key = self.static_type_key(&static_type);
+        if let Some(index) = self.type_ids_by_key.get(&key) {
+            return *index;
         }
         let index = self.types.len();
         self.types.push(static_type);
+        self.type_ids_by_key.insert(key, index);
         index
     }
 
@@ -11636,27 +11645,15 @@ impl Resolver {
     }
 
     fn intern_structural_object(&mut self, object: StaticObjectType) -> usize {
-        let key = self.structural_object_key(&object);
-        if let Some(type_id) = self
-            .types
-            .iter()
-            .enumerate()
-            .find_map(|(type_id, candidate)| {
-                let StaticType::Structural(object_index) = candidate else {
-                    return None;
-                };
-                self.object_types
-                    .get(*object_index)
-                    .filter(|existing| self.structural_object_key(existing) == key)
-                    .map(|_| type_id)
-            })
-        {
-            return type_id;
+        let key = format!("structural:{}", self.structural_object_key(&object));
+        if let Some(type_id) = self.type_ids_by_key.get(&key) {
+            return *type_id;
         }
         let object_index = self.object_types.len();
         self.object_types.push(object);
         let type_id = self.types.len();
         self.types.push(StaticType::Structural(object_index));
+        self.type_ids_by_key.insert(key, type_id);
         type_id
     }
 
@@ -11720,6 +11717,17 @@ impl Resolver {
 
     fn linked_semantic_type(&self, type_id: usize) -> Option<LinkedSemanticType> {
         self.linked_semantic_type_inner(type_id, &mut HashSet::new(), &[])
+    }
+
+    fn linked_semantic_name(&self, name: String) -> String {
+        if name.contains("::") {
+            return name;
+        }
+        self.linked_imports
+            .as_ref()
+            .and_then(|imports| imports.project.module(&imports.current))
+            .and_then(|module| linked_type_canonical(&module.locals, &name))
+            .unwrap_or(name)
     }
 
     fn linked_semantic_type_inner(
@@ -11808,7 +11816,9 @@ impl Resolver {
                             binders,
                         )?,
                         is_construct: signature.is_construct,
-                        constructor_owner: signature.constructor_owner,
+                        constructor_owner: signature
+                            .constructor_owner
+                            .map(|name| self.linked_semantic_name(name)),
                     });
                 }
                 LinkedSemanticType::Function {
@@ -11837,18 +11847,20 @@ impl Resolver {
                 value: Box::new(self.linked_semantic_type_inner(value, visiting, binders)?),
                 error: Box::new(self.linked_semantic_type_inner(error, visiting, binders)?),
             },
-            StaticType::Class(name) => LinkedSemanticType::Class(name),
+            StaticType::Class(name) => LinkedSemanticType::Class(self.linked_semantic_name(name)),
             StaticType::GenericClass { name, arguments } => LinkedSemanticType::GenericClass {
-                name,
+                name: self.linked_semantic_name(name),
                 arguments: arguments
                     .into_iter()
                     .map(|argument| self.linked_semantic_type_inner(argument, visiting, binders))
                     .collect::<Option<Vec<_>>>()?,
             },
-            StaticType::Interface(name) => LinkedSemanticType::Interface(name),
+            StaticType::Interface(name) => {
+                LinkedSemanticType::Interface(self.linked_semantic_name(name))
+            }
             StaticType::GenericInterface { name, arguments } => {
                 LinkedSemanticType::GenericInterface {
-                    name,
+                    name: self.linked_semantic_name(name),
                     arguments: arguments
                         .into_iter()
                         .map(|argument| {
@@ -11882,9 +11894,9 @@ impl Resolver {
                 StaticLiteral::Boolean(value) => LinkedSemanticLiteral::Boolean(value),
                 StaticLiteral::BigInt(value) => LinkedSemanticLiteral::BigInt(value),
             }),
-            StaticType::Enum(name) => LinkedSemanticType::Enum(name),
+            StaticType::Enum(name) => LinkedSemanticType::Enum(self.linked_semantic_name(name)),
             StaticType::GenericEnum { name, arguments } => LinkedSemanticType::GenericEnum {
-                name,
+                name: self.linked_semantic_name(name),
                 arguments: arguments
                     .into_iter()
                     .map(|argument| self.linked_semantic_type_inner(argument, visiting, binders))
@@ -27918,6 +27930,39 @@ impl Resolver {
             if for_editor {
                 if let Some(export) = std_export_for_canonical(name) {
                     return export.name.to_owned();
+                }
+                if let (Some(imports), Some((file, qualified))) =
+                    (&self.linked_imports, name.rsplit_once("::"))
+                {
+                    if let Some(local) = imports
+                        .named
+                        .iter()
+                        .filter_map(|(local, import)| {
+                            (import.export.ty.as_ref().and_then(LinkedType::canonical)
+                                == Some(name))
+                            .then_some(local)
+                        })
+                        .min()
+                    {
+                        return local.clone();
+                    }
+                    let origin = Path::new(file);
+                    if origin == imports.current {
+                        return display_namespace_path(qualified);
+                    }
+                    let specifier = imports
+                        .current
+                        .parent()
+                        .and_then(|root| origin.strip_prefix(root).ok())
+                        .map_or_else(
+                            || file.to_owned(),
+                            |relative| format!("./{}", relative.display()),
+                        );
+                    let specifier = specifier.replace(std::path::MAIN_SEPARATOR, "/");
+                    return format!(
+                        "import({specifier:?}).{}",
+                        display_namespace_path(qualified)
+                    );
                 }
             }
             display_namespace_path(name)

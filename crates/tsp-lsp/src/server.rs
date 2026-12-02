@@ -429,16 +429,21 @@ impl Server {
             .into_iter()
             .map(|(path, text)| ProjectSource::new(path, text))
             .collect();
-        crate::load_project_dependencies(&mut sources, self.compilation_target, |path| {
-            let source = if path.is_file() {
-                std::fs::read_to_string(path).ok()
-            } else {
-                None
-            };
-            Ok::<_, std::convert::Infallible>(source)
-        })
-        .unwrap();
-        let project = tsp::check_project_sources_with_target(&sources, self.compilation_target);
+        let project = tsp::check::analyze_editor_project(
+            &mut sources,
+            self.compilation_target,
+            |path| {
+                let source = if path.is_file() {
+                    std::fs::read_to_string(path).ok()
+                } else {
+                    None
+                };
+                Ok::<_, std::convert::Infallible>(source)
+            },
+            None,
+        )
+        .unwrap()
+        .diagnostics;
         let mut by_path = HashMap::<_, Vec<_>>::new();
         for issue in &project {
             by_path

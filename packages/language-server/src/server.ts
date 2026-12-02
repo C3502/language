@@ -4,9 +4,7 @@ import type {
   SemanticToken as NativeSemanticToken,
   SignatureHelp as NativeSignatureHelp,
   OutlineSymbol,
-  ProjectDiagnostic,
   SourceSpan,
-  Diagnostic as TspDiagnostic,
   Word,
 } from 'tsp-native'
 import type {
@@ -32,6 +30,7 @@ import type {
   WorkspaceEdit,
 } from 'vscode-languageserver/node'
 import type { Completion, ParsedTypeReference } from './analysis'
+import type { CompilationTargetOptions } from './diagnostics'
 import type { StdDefinitionResolver } from './stdlib-definitions'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -79,6 +78,7 @@ import {
   wordPrefixStart,
 } from './analysis'
 import { loadBinding } from './binding'
+import { diagnosticScheduler } from './diagnostics'
 import { declarationMarkdown, keywordDocs, reservedDocs } from './documentation'
 import { moduleReferencesForAnalysis } from './module-references'
 import {
@@ -101,12 +101,6 @@ import {
   createStdDefinitionResolver,
 
 } from './stdlib-definitions'
-
-interface CompilationTargetOptions {
-  platform?: string
-  architecture?: string
-  evaluation?: string
-}
 
 function compilationTargetFrom(
   value: unknown,
@@ -154,6 +148,8 @@ function targetString(value: unknown): string | undefined {
   return normalized || undefined
 }
 
+const typeKeywords = new Set(['false', 'match', 'never', 'null', 'readonly', 'this', 'true', 'typeof', 'undefined', 'unknown', 'void'])
+
 export function startServer(): void {
   const binding = loadBinding()
   const connection = createConnection(
@@ -166,8 +162,9 @@ export function startServer(): void {
   const semanticTokenTypeIndex = new Map(
     semanticTokenTypes.map((type, index) => [type, index]),
   )
-  const analyses = new Map<string, AnalyzeResult>()
   const documentAnalyses = new Map<string, AnalyzeResult>()
+  let projectAnalyses = new Map<string, AnalyzeResult>()
+  const exportIndex = new Map<string, { text: string, symbols: ImportableSymbol[] | null }>()
   let publishedDiagnosticUris = new Set<string>()
   const externalDocuments = new Map<string, OpenDocument>()
   const workspaceRoots = new Set<string>()
@@ -176,14 +173,34 @@ export function startServer(): void {
   const stdDefinitions: StdDefinitionResolver = createStdDefinitionResolver()
   const symbols = createCrossFileSymbols(
     documents,
-    analyses,
+    analysisForUri,
     externalDocuments,
     workspaceRoots,
     analyzeSource,
     binding.signatureHelp,
     stdDefinitions,
   )
-
+  const diagnostics = diagnosticScheduler(
+    () => ({
+      target: compilationTarget,
+      documents: documents.all().map(doc => ({ uri: doc.uri, filePath: fileUriPath(doc.uri), source: doc.getText(), version: doc.version })),
+    }),
+    ({ reports, analyses }) => {
+      projectAnalyses = analyses
+      symbols.clearOccurrenceCache()
+      const published = new Set(reports.map(report => report.uri))
+      for (const report of reports) {
+        void connection.sendDiagnostics(report)
+      }
+      for (const uri of publishedDiagnosticUris) {
+        if (!published.has(uri)) {
+          void connection.sendDiagnostics({ uri, diagnostics: [] })
+        }
+      }
+      publishedDiagnosticUris = published
+    },
+    message => connection.console.error(message),
+  )
   process.stderr.write(
     `[tsp-language-server] native backend: ${binding.getBackend()}\n`,
   )
@@ -228,7 +245,7 @@ export function startServer(): void {
             codeActionKinds: [CodeActionKind.QuickFix],
           },
           completionProvider: {
-            triggerCharacters: ['@', '.', '?'],
+            triggerCharacters: ['@', '.', '?', '/'],
           },
           signatureHelpProvider: {
             triggerCharacters: ['(', ','],
@@ -268,6 +285,7 @@ export function startServer(): void {
           workspaceRoots.add(folder.uri)
         }
         symbols.clearWorkspaceFiles()
+        exportIndex.clear()
         externalDocuments.clear()
         symbols.clearOccurrenceCache()
       })
@@ -281,14 +299,17 @@ export function startServer(): void {
     }
     compilationTarget = nextTarget
     externalDocuments.clear()
-    for (const openDocument of documents.all()) {
-      analyzeDocument(openDocument)
-    }
-    publishAllDiagnostics()
+    documentAnalyses.clear()
+    exportIndex.clear()
+    symbols.clearOccurrenceCache()
+    scheduleDiagnostics()
   })
 
   documents.onDidChangeContent(({ document }) => {
-    analyzeAndPublish(document)
+    documentAnalyses.delete(document.uri)
+    exportIndex.delete(document.uri)
+    symbols.clearOccurrenceCache()
+    scheduleDiagnostics()
   })
 
   documents.onDidOpen(({ document }) => {
@@ -296,32 +317,31 @@ export function startServer(): void {
     symbols.clearOccurrenceCache()
   })
 
-  documents.onDidSave(({ document }) => {
-    analyzeAndPublish(document)
-  })
+  documents.onDidSave(scheduleDiagnostics)
 
   documents.onDidClose(({ document }) => {
-    analyses.delete(document.uri)
     documentAnalyses.delete(document.uri)
+    exportIndex.delete(document.uri)
     externalDocuments.delete(document.uri)
     symbols.clearOccurrenceCache()
-    publishAllDiagnostics()
+    publishedDiagnosticUris.delete(document.uri)
+    void connection.sendDiagnostics({ uri: document.uri, diagnostics: [] })
+    scheduleDiagnostics()
   })
 
   connection.onDidChangeWatchedFiles(() => {
     symbols.clearWorkspaceFiles()
+    exportIndex.clear()
     externalDocuments.clear()
     symbols.clearOccurrenceCache()
-    for (const openDocument of documents.all()) {
-      analyzeDocument(openDocument)
-    }
-    publishAllDiagnostics()
+    scheduleDiagnostics()
   })
+  connection.onShutdown(() => diagnostics.dispose())
 
   connection.onHover((params): Hover | null => {
     const hover = symbolHover(params)
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = document && analysisAt(document, document.offsetAt(params.position))
     if (!document) {
       return hover
     }
@@ -356,7 +376,7 @@ export function startServer(): void {
 
   function symbolHover(params: TextDocumentPositionParams): Hover | null {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = document && analysisAt(document, document.offsetAt(params.position))
     if (!document || !analysis) {
       return null
     }
@@ -502,7 +522,7 @@ export function startServer(): void {
 
   connection.onDefinition((params): Location | Location[] | null => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = document && analysisAt(document, document.offsetAt(params.position))
     if (!document || !analysis) {
       return null
     }
@@ -596,7 +616,7 @@ export function startServer(): void {
 
   connection.onTypeDefinition((params): Location | Location[] | null => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return null
     }
@@ -631,7 +651,7 @@ export function startServer(): void {
 
   connection.onReferences((params): Location[] | null => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return null
     }
@@ -659,7 +679,7 @@ export function startServer(): void {
 
   connection.onDocumentHighlight((params) => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return null
     }
@@ -704,7 +724,7 @@ export function startServer(): void {
     if (!document) {
       return { data: [] }
     }
-    const analysis = analyses.get(uri)
+    const analysis = analysisForUri(uri)
     const bounds = range && {
       start: document.offsetAt(range.start),
       end: document.offsetAt(range.end),
@@ -760,7 +780,7 @@ export function startServer(): void {
 
   connection.onFoldingRanges((params): LspFoldingRange[] | null => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return null
     }
@@ -775,7 +795,7 @@ export function startServer(): void {
 
   connection.onSelectionRanges((params): SelectionRange[] | null => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return null
     }
@@ -787,7 +807,7 @@ export function startServer(): void {
 
   connection.onDocumentLinks((params): DocumentLink[] | null => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return null
     }
@@ -814,7 +834,7 @@ export function startServer(): void {
 
   connection.onCodeAction((params): CodeAction[] | null => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return null
     }
@@ -869,24 +889,35 @@ export function startServer(): void {
     }
     const offset = document.offsetAt(params.position)
     const text = document.getText()
-    let analysis = analyses.get(params.textDocument.uri)
+    const moduleContext = moduleSpecifierContextAt(text, offset)
+    if (moduleContext) {
+      const relative = moduleContext.prefix.startsWith('.')
+      const candidates = relative
+        ? relativeModuleCompletions(document.uri, moduleContext.prefix, documents.keys())
+        : completions(undefined, text, offset)
+      return {
+        isIncomplete: relative,
+        items: candidates.map(item => ({
+          label: item.label,
+          kind: item.kind as CompletionItemKind,
+          detail: item.detail,
+          textEdit: TextEdit.replace(spanRange(document, moduleContext), item.label),
+        })),
+      }
+    }
+    let analysis = analysisForUri(params.textDocument.uri)
     if (!analysis || analysis.declarations.length === 0) {
       analysis = analyzeForCompletion(text, document.uri, offset) ?? analysis
     }
-    const localCompletions = completions(
-      analysis,
-      text,
-      offset,
-      symbols.preludeCompletions,
-    )
     const namedClause = namedSpecifierSourceAt(text, offset)
     const sourceUri = namedClause && !isStdSpecifier(namedClause.specifier)
       ? symbols.resolveModuleUri(document.uri, namedClause.specifier)
       : undefined
     const start = wordPrefixStart(text, offset)
     const prefix = text.slice(start, offset)
-    const lexicalContext = !namedClause && !completionReceiver(text, start)[0]
-      && !moduleSpecifierContextAt(text, offset) && !offsetInsideStringOrComment(text, start)
+    const memberContext = completionReceiver(text, start)[0]
+    const lexicalContext = !namedClause && !memberContext
+      && !offsetInsideStringOrComment(text, start)
     const crossFile = sourceUri && namedClause
       ? workspaceExports(sourceUri, prefix, false)
           .filter(item => namedClause.isTypeOnly ? item.hasType : !item.typeOnly)
@@ -894,7 +925,30 @@ export function startServer(): void {
       : analysis
         ? symbols.memberCompletions({ document, analysis }, text, offset)
         : undefined
-    const merged = mergeCompletions(localCompletions, crossFile).map(
+    let candidates: Completion[] = crossFile ?? completions(analysis, text, offset, symbols.preludeCompletions)
+    if (lexicalContext && analysis && isTypePosition(analysis, text, start)) {
+      const scope = analysis
+      candidates = candidates.filter((item) => {
+        if (item.kind === CompletionItemKind.Keyword) {
+          return typeKeywords.has(item.label)
+        }
+        const index = resolveName(scope, item.label, start, false)
+        const declaration = index === undefined ? undefined : scope.declarations[index]
+        if (declaration?.importSource) {
+          const imported = declaration.importedName ?? declaration.name
+          if (declaration.importKind === 'namespace') {
+            return true
+          }
+          if (isStdSpecifier(declaration.importSource)) {
+            return stdExportHasType(declaration.importSource, imported)
+          }
+          const target = followDefinition(document.uri, declaration, new Set())
+          return target && (isTypeDeclaration(target.declaration) || target.declaration.kind === 'namespace')
+        }
+        return !declaration || isTypeDeclaration(declaration) || ['type parameter', 'namespace'].includes(declaration.kind)
+      })
+    }
+    const merged = candidates.map(
       (completion): CompletionItem => {
         const item: CompletionItem = {
           label: completion.label,
@@ -945,10 +999,7 @@ export function startServer(): void {
     }
     const text = document.getText()
     const newline = text.includes('\r\n') ? '\r\n' : '\n'
-    const before = text.slice(0, offset)
-    const diagnostic = analysis.diagnostics.find(issue => issue.span.start === offset && (issue.code === 'unknown-type' || issue.message.startsWith('cannot find name `')))
-    const runtimeType = /\b(?:instanceof|class\s+[\w$]+(?:\s*<[^>{}]*>)?\s+extends)\s*$/u.test(before)
-    const typePosition = !runtimeType && (diagnostic ? diagnostic.code === 'unknown-type' : /(?:[:<]|\b(?:implements|as))\s*$/u.test(before))
+    const typePosition = isTypePosition(analysis, text, offset)
     const annotation = Boolean(annotationCompletionContextAt(text, offset + prefix.length))
     function add(symbol: ImportableSymbol, source: string) {
       const { label, kind, typeOnly, hasType, isAnnotation, isDefault } = symbol
@@ -980,7 +1031,7 @@ export function startServer(): void {
     }
     const from = fileUriPath(document.uri)
     if (from) {
-      for (const uri of symbols.workspaceUris(prefix)) {
+      for (const [uri, text] of symbols.workspaceSources(prefix)) {
         const file = fileUriPath(uri)
         if (!file || uri === document.uri) {
           continue
@@ -991,7 +1042,7 @@ export function startServer(): void {
         }
         const relative = fileRelative.split(path.sep).join('/').replace(/(?:\.d)?\.tsp$/, '')
         const source = relative.startsWith('../') ? relative : `./${relative}`
-        for (const item of workspaceExports(uri, prefix, true)) {
+        for (const item of workspaceExports(uri, prefix, true, text)) {
           add(item, source)
         }
       }
@@ -999,7 +1050,18 @@ export function startServer(): void {
     return candidates
   }
 
-  function workspaceExports(uri: string, prefix: string, includeDefault: boolean): ImportableSymbol[] {
+  function workspaceExports(uri: string, prefix: string, includeDefault: boolean, text = symbols.sourceForUri(uri)): ImportableSymbol[] {
+    if (text !== undefined) {
+      let entry = exportIndex.get(uri)
+      if (!entry || entry.text !== text) {
+        const { platform, architecture, evaluation } = compilationTarget
+        entry = { text, symbols: binding.indexExports(text, platform, architecture, evaluation, fileUriPath(uri)) }
+        exportIndex.set(uri, entry)
+      }
+      if (entry.symbols) {
+        return entry.symbols.filter(item => (includeDefault || !item.isDefault) && item.label.startsWith(prefix))
+      }
+    }
     const names = symbols.moduleExportNames(uri, new Set())
     if (includeDefault) {
       names.push('default')
@@ -1023,7 +1085,7 @@ export function startServer(): void {
         kind: declaration.completionKind,
         detail: declaration.detail,
         typeOnly: !!target.typeOnly || ['interface', 'type alias'].includes(declaration.kind),
-        hasType: isTypeDeclaration(declaration),
+        hasType: isTypeDeclaration(declaration) || declaration.kind === 'namespace' || declaration.kind === 'module',
         isAnnotation: ['macro', 'annotation'].includes(declaration.kind),
         isDefault,
       }]
@@ -1041,7 +1103,7 @@ export function startServer(): void {
       fileUriPath(document.uri),
     )
     if (!help) {
-      const analysis = analyses.get(params.textDocument.uri)
+      const analysis = analysisForUri(params.textDocument.uri)
       const crossFile = analysis
         ? symbols.signatureHelp(
             { document, analysis },
@@ -1076,7 +1138,7 @@ export function startServer(): void {
 
   connection.languages.inlayHint.on((params): InlayHint[] => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return []
     }
@@ -1222,7 +1284,7 @@ export function startServer(): void {
 
   connection.onPrepareRename((params) => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return null
     }
@@ -1257,7 +1319,7 @@ export function startServer(): void {
       throw new Error(`\`${params.newName}\` is a reserved TSP keyword`)
     }
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document || !analysis) {
       return null
     }
@@ -1287,7 +1349,7 @@ export function startServer(): void {
 
   connection.onDocumentSymbol((params): DocumentSymbol[] | null => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = analyses.get(params.textDocument.uri)
+    const analysis = analysisForUri(params.textDocument.uri)
     if (!document) {
       return null
     }
@@ -1367,93 +1429,48 @@ export function startServer(): void {
     )
   }
 
-  function analyzeAndPublish(document: TextDocument): void {
-    analyzeDocument(document)
-    publishAllDiagnostics()
+  function analysisForUri(uri: string): AnalyzeResult | undefined {
+    const project = projectAnalyses.get(uri)
+    if (project) {
+      return project
+    }
+    const document = documents.get(uri)
+    if (!document) {
+      return undefined
+    }
+    let analysis = documentAnalyses.get(uri)
+    if (!analysis) {
+      analysis = analyzeSource(document.getText(), uri)
+      documentAnalyses.set(uri, analysis)
+    }
+    return isUsableAnalysis(analysis) ? analysis : undefined
   }
 
-  function analyzeDocument(document: TextDocument): void {
-    const analysis = analyzeSource(document.getText(), document.uri)
-    documentAnalyses.set(document.uri, analysis)
-    if (isUsableAnalysis(analysis)) {
-      analyses.set(document.uri, analysis)
-    }
-    else {
-      analyses.delete(document.uri)
-    }
+  function scheduleDiagnostics() {
+    projectAnalyses.clear()
+    diagnostics.schedule()
   }
 
-  function publishAllDiagnostics(): void {
-    const sources = new Map<string, { uri: string, source: string }>()
-    for (const document of documents.all()) {
-      const filePath = fileUriPath(document.uri)
-      if (filePath) {
-        sources.set(normalizeProjectPath(filePath), { uri: document.uri, source: document.getText() })
-      }
+  function analysisAt(document: TextDocument, offset: number): AnalyzeResult | undefined {
+    const analysis = analysisForUri(document.uri)
+    if (analysis) {
+      return analysis
     }
-    const diagnostics = binding.checkEditorProject(
-      JSON.stringify(Array.from(sources, ([filePath, { source }]) => ({
-        path: filePath.split(path.sep).join('/'),
-        source,
-      }))),
-      (candidate) => {
-        const filePath = normalizeProjectPath(candidate)
-        try {
-          if (fs.statSync(filePath).isFile()) {
-            const source = fs.readFileSync(filePath, 'utf8')
-            sources.set(filePath, { uri: url.pathToFileURL(filePath).href, source })
-            return source
-          }
-        }
-        catch {
-          // Missing candidates are handled by the project resolver.
-        }
-        return undefined
-      },
-      compilationTarget.platform,
-      compilationTarget.architecture,
-      compilationTarget.evaluation,
-    )
-    const byPath = new Map<string, ProjectDiagnostic[]>()
-    for (const diagnostic of diagnostics) {
-      const key = normalizeProjectPath(diagnostic.path)
-      const fileDiagnostics = byPath.get(key) ?? []
-      fileDiagnostics.push(diagnostic)
-      byPath.set(key, fileDiagnostics)
+    const text = document.getText()
+    const start = wordPrefixStart(text, offset)
+    if (!completionReceiver(text, start)[0] || offsetInsideStringOrComment(text, start)) {
+      return undefined
     }
-
-    const published = new Set<string>()
-    for (const document of documents.all()) {
-      const path = fileUriPath(document.uri)
-      const issues = path
-        ? byPath.get(normalizeProjectPath(path)) ?? []
-        : documentAnalyses.get(document.uri)?.diagnostics ?? []
-      published.add(document.uri)
-      void connection.sendDiagnostics({
-        uri: document.uri,
-        version: document.version,
-        diagnostics: issues.map(issue => lspDiagnostic(document, issue)),
-      })
+    const recovered = documentAnalyses.get(document.uri)
+    if (recovered && wordAt(recovered, offset)?.member) {
+      return recovered
     }
-
-    for (const [filePath, { uri, source }] of sources) {
-      const issues = byPath.get(filePath)
-      if (published.has(uri) || !issues?.length) {
-        continue
-      }
-      const document = TextDocument.create(uri, 'tsp', 0, source)
-      published.add(uri)
-      void connection.sendDiagnostics({
-        uri,
-        diagnostics: issues.map(issue => lspDiagnostic(document, issue)),
-      })
+    const end = text.indexOf('\n', offset)
+    if (end < 0) {
+      return undefined
     }
-    for (const uri of publishedDiagnosticUris) {
-      if (!published.has(uri)) {
-        void connection.sendDiagnostics({ uri, diagnostics: [] })
-      }
-    }
-    publishedDiagnosticUris = published
+    const prefix = analyzeSource(text.slice(0, end), document.uri)
+    return wordAt(prefix, offset)?.member ? prefix : undefined
   }
 
   function analyzeForCompletion(
@@ -1468,7 +1485,7 @@ export function startServer(): void {
         return recovered
       }
     }
-    const analysis = analyzeSource(text, uri)
+    const analysis = documentAnalyses.get(uri) ?? analyzeSource(text, uri)
     if (analysis.ok || analysis.declarations.length > 0) {
       return analysis
     }
@@ -1477,7 +1494,16 @@ export function startServer(): void {
       `${text.slice(0, offset)}${marker}${text.slice(offset)}`,
       uri,
     )
-    return recovered.declarations.length > 0 ? recovered : analysis
+    if (recovered.declarations.length > 0) {
+      return recovered
+    }
+    if (offset < text.length) {
+      const prefix = analyzeSource(`${text.slice(0, offset)}${marker}`, uri)
+      if (prefix.declarations.length > 0) {
+        return prefix
+      }
+    }
+    return analysis
   }
 
   function followDefinition(
@@ -1676,8 +1702,16 @@ interface TypeTarget {
   substitutions: ReadonlyMap<string, string>
 }
 
+interface TypeReceiver {
+  kind: 'type'
+  target: TypeTarget
+  related: TypeTarget[]
+  side: 'instance' | 'static'
+  alternatives?: TypeTarget[][]
+}
+
 type ReceiverTarget
-  = | { kind: 'type', target: TypeTarget, related: TypeTarget[], side: 'instance' | 'static' }
+  = | TypeReceiver
     | { kind: 'namespace', uri: string, path: string }
 
 interface WorkspaceMember {
@@ -1690,6 +1724,7 @@ interface WorkspaceMember {
   typeName: string | null
   span: SourceSpan
   isStatic: boolean
+  access: Declaration['access']
 }
 
 interface CallContext {
@@ -1711,7 +1746,7 @@ interface SignaturePlan {
 
 function createCrossFileSymbols(
   documents: TextDocuments<TextDocument>,
-  analyses: Map<string, AnalyzeResult>,
+  analysisForUri: (uri: string) => AnalyzeResult | undefined,
   externalDocuments: Map<string, OpenDocument>,
   workspaceRoots: ReadonlySet<string>,
   analyzeSource: (text: string, uri: string) => AnalyzeResult,
@@ -1720,8 +1755,10 @@ function createCrossFileSymbols(
 ) {
   const importInfoCache = new WeakMap<AnalyzeResult, ImportSpecifierInfo[]>()
   const exportInfoCache = new WeakMap<AnalyzeResult, ExportSpecifierInfo[]>()
+  const resolvingInitializers = new Set<Declaration>()
   let workspaceFiles: string[] | undefined
-  const workspaceExportSources = new Map<string, string>()
+  let requestSnapshot: OpenDocument | undefined
+  const diskSources = new Map<string, { text: string, modified: number, changed: number, size: number }>()
   let occurrenceCache = new WeakMap<
     AnalyzeResult,
     Map<string, SemanticOccurrence | undefined>
@@ -1731,9 +1768,37 @@ function createCrossFileSymbols(
     occurrenceCache = new WeakMap()
   }
 
+  function sourceForUri(uri: string): string | undefined {
+    const open = documents.get(uri)
+    if (open) {
+      return open.getText()
+    }
+    const file = fileUriPath(uri)
+    if (!file) {
+      return undefined
+    }
+    try {
+      const stat = fs.statSync(file)
+      const cached = diskSources.get(uri)
+      if (cached && cached.modified === stat.mtimeMs && cached.changed === stat.ctimeMs && cached.size === stat.size) {
+        return cached.text
+      }
+      const text = fs.readFileSync(file, 'utf8')
+      diskSources.set(uri, { text, modified: stat.mtimeMs, changed: stat.ctimeMs, size: stat.size })
+      return text
+    }
+    catch {
+      diskSources.delete(uri)
+      return undefined
+    }
+  }
+
   function documentForUri(uri: string): OpenDocument | undefined {
+    if (requestSnapshot?.document.uri === uri) {
+      return requestSnapshot
+    }
     const document = documents.get(uri)
-    const analysis = analyses.get(uri)
+    const analysis = analysisForUri(uri)
     if (document && analysis) {
       return { document, analysis }
     }
@@ -1744,7 +1809,11 @@ function createCrossFileSymbols(
       return undefined
     }
     try {
-      const text = fs.readFileSync(url.fileURLToPath(uri), 'utf8')
+      const text = sourceForUri(uri)
+      if (text === undefined) {
+        externalDocuments.delete(uri)
+        return undefined
+      }
       const cached = externalDocuments.get(uri)
       if (cached?.document.getText() === text) {
         return cached
@@ -1937,7 +2006,7 @@ function createCrossFileSymbols(
     const openUris = new Set<string>()
     for (const document of documents.all()) {
       openUris.add(document.uri)
-      const analysis = analyses.get(document.uri)
+      const analysis = analysisForUri(document.uri)
       if (analysis) {
         snapshots.set(document.uri, { document, analysis })
       }
@@ -3038,45 +3107,28 @@ function createCrossFileSymbols(
       return undefined
     }
     const expression = snapshot.analysis.memberReceivers?.find(site => site.span.start === prefixStart)
-    const namespace = receiver && !expression && resolveNamespaceReceiver(
+    const namespace = receiver && (!expression || expression.isPath) && resolveNamespaceReceiver(
       snapshot,
       offset,
       receiver,
     )
     if (namespace) {
-      return namespaceCompletions(namespace, prefix, offset)
+      return namespaceCompletions(namespace, prefix, offset, snapshot.document.uri)
     }
 
-    const receiverTarget = receiver && !expression ? resolveReceiverTarget(snapshot, offset, receiver) : undefined
-    let targets = receiverTarget?.kind === 'type' ? receiverTargetTargets(receiverTarget) : []
-    if (expression) {
-      targets = expression.type ? resolveTypeTargetsFromName(snapshot, expression.type, offset) : []
-      if (!targets.length && expression.expression) {
-        targets = callableResultTargets(snapshot, source.slice(expression.expression.start, expression.expression.end), offset)
-      }
-    }
-    if (!targets.length) {
+    const resolved = memberReceiverAt(snapshot, prefixStart, receiver, expression)
+    if (!resolved) {
       return undefined
     }
 
     const completions: Completion[] = []
     const seen = new Set<string>()
-    for (const target of targets) {
-      for (const member of collectMembers(target, new Set())) {
-        if (
-          !member.name.startsWith(prefix)
-          || member.isStatic !== (receiverTarget?.kind === 'type' && receiverTarget.side === 'static')
-          || seen.has(member.name)
-        ) {
-          continue
-        }
-        seen.add(member.name)
-        completions.push({
-          label: member.name,
-          kind: member.completionKind,
-          detail: member.detail,
-        })
+    for (const item of membersInReceiver(resolved)) {
+      if (seen.has(item.name) || !item.name.startsWith(prefix) || !memberAccessible(snapshot, offset, item, resolved, receiver)) {
+        continue
       }
+      seen.add(item.name)
+      completions.push({ label: item.name, kind: item.completionKind, detail: item.detail })
     }
     completions.sort((left, right) => compareText(left.label, right.label))
     return completions
@@ -3086,6 +3138,7 @@ function createCrossFileSymbols(
     namespace: { uri: string, path?: string },
     prefix: string,
     offset: number,
+    fromUri: string,
   ): Completion[] {
     const result: Completion[] = []
     const seen = new Set<string>()
@@ -3094,7 +3147,7 @@ function createCrossFileSymbols(
       if (!snapshot) {
         return result
       }
-      const insideNamespace = isInsideNamespace(
+      const insideNamespace = fromUri === namespace.uri && isInsideNamespace(
         snapshot,
         namespace.path,
         offset,
@@ -3447,37 +3500,85 @@ function createCrossFileSymbols(
     word: Word,
     offset: number,
   ): DeclarationTarget | undefined {
-    if (!word.member || !word.receiver) {
+    if (!word.member) {
       return undefined
     }
-    const receiverTarget = resolveReceiverTarget(
-      snapshot,
-      offset,
-      word.receiver,
-    )
-    if (!receiverTarget || receiverTarget.kind !== 'type') {
-      return undefined
+    const receiver = word.receiver ?? completionReceiver(snapshot.document.getText(), word.span.start)[1]
+    const site = snapshot.analysis.memberReceivers?.find(site => site.span.start === word.span.start)
+    const resolved = memberReceiverAt(snapshot, offset, receiver, site)
+    const member = resolved && membersInReceiver(resolved, word.text)[0]
+    const origin = member && documentForUri(member.declaringType.uri)
+    return origin && member ? declarationTarget(origin, member.declarationIndex) : undefined
+  }
+
+  function memberReceiverAt(
+    snapshot: OpenDocument,
+    offset: number,
+    receiver: string | undefined,
+    site: NonNullable<AnalyzeResult['memberReceivers']>[number] | undefined,
+  ): TypeReceiver | undefined {
+    const path = receiver && (!site || site.isPath) ? resolveReceiverTarget(snapshot, offset, receiver) : undefined
+    if (path?.kind === 'namespace' || path?.side === 'static' || receiver === 'super' || receiver === 'this') {
+      return path?.kind === 'type' ? path : undefined
     }
-    for (const target of receiverTargetTargets(receiverTarget)) {
-      const member = membersInReceiver(receiverTarget, word.text).find(
-        candidate =>
-          candidate.declaringType.uri === target.uri
-          && candidate.declaringType.declarationIndex
-          === target.declarationIndex,
-      )
-      if (!member) {
-        continue
+    if (site?.type) {
+      const inferred = receiverFromType(snapshot, site.type, offset)
+      if (inferred) {
+        return inferred
       }
-      const targetSnapshot = documentForUri(member.declaringType.uri)
-      if (!targetSnapshot) {
-        continue
-      }
-      return declarationTarget(
-        targetSnapshot,
-        member.declarationIndex,
-      )
+    }
+    if (path) {
+      return path
+    }
+    if (site && !site.isPath) {
+      const expression = snapshot.document.getText().slice(site.expression.start, site.expression.end)
+      return targetReceiver(callableResultTargets(snapshot, expression, offset), 'instance')
     }
     return undefined
+  }
+
+  function receiverFromType(snapshot: OpenDocument, type: string, offset: number): TypeReceiver | undefined {
+    const reference = parseTypeReference(type)
+    if (reference?.name === 'Union' && reference.arguments.length) {
+      const alternatives = reference.arguments.flatMap((argument) => {
+        const arm = receiverFromType(snapshot, renderTypeReference(argument), offset)
+        return arm?.alternatives ?? [arm ? receiverTargetTargets(arm) : []]
+      })
+      const receiver = targetReceiver(alternatives.flat(), 'instance')
+      return receiver && { ...receiver, alternatives }
+    }
+    return targetReceiver(resolveTypeTargetsFromName(snapshot, type, offset), 'instance')
+  }
+
+  function memberAccessible(snapshot: OpenDocument, offset: number, member: WorkspaceMember, receiver: TypeReceiver, path?: string): boolean {
+    if (!member.access || member.access === 'public') {
+      return true
+    }
+    const current = enclosingClassIndex(snapshot, offset)
+    if (current === undefined) {
+      return false
+    }
+    const owner = member.declaringType
+    if (owner.uri === snapshot.document.uri && owner.declarationIndex === current) {
+      return true
+    }
+    if (member.access === 'private') {
+      return false
+    }
+    const currentType = typeTargetForIndex(snapshot.document.uri, current)
+    return !!currentType && inheritsFrom(currentType, owner)
+      && (path === 'super' || receiver.side === 'static' || inheritsFrom(receiver.target, currentType))
+  }
+
+  function inheritsFrom(target: TypeTarget, ancestor: TypeTarget): boolean {
+    if (target.uri === ancestor.uri && target.declarationIndex === ancestor.declarationIndex) {
+      return true
+    }
+    const origin = documentForUri(target.uri)
+    const declaration = origin?.analysis.declarations[target.declarationIndex]
+    return !!origin && !!declaration && baseTypesForDeclaration(origin, declaration).some(base =>
+      resolveTypeTargetsFromName(origin, base, declaration.span.start)
+        .some(parent => parent.uri === ancestor.uri && parent.declarationIndex === ancestor.declarationIndex))
   }
 
   function isStdPrimitiveMember(uri: string, declaration: Declaration): boolean {
@@ -3511,6 +3612,10 @@ function createCrossFileSymbols(
         return undefined
       }
       const declaration = snapshot.analysis.declarations[classIndex]
+      const side = snapshot.analysis.declarations.some(item =>
+        item.isStatic && item.containerSpan && declaration && sameSpan(item.containerSpan, declaration.fullSpan) && spanContains(item.fullSpan, offset))
+        ? 'static'
+        : 'instance'
       const base = first === 'super'
         ? declaration
           ? baseTypesForDeclaration(snapshot, declaration)[0]
@@ -3525,14 +3630,14 @@ function createCrossFileSymbols(
           substituteTypeParameters(base, classTarget.substitutions),
           declaration?.span.start ?? offset,
         )
-        current = targetReceiver(targets, 'instance')
+        current = targetReceiver(targets, side)
       }
       else {
         current = {
           kind: 'type',
           target: classTarget,
           related: [],
-          side: 'instance',
+          side,
         }
       }
     }
@@ -3612,11 +3717,8 @@ function createCrossFileSymbols(
           }
         }
         else {
-          const targets = resolveReceiverTargetsForDeclaration(
-            snapshot,
-            declaration,
-          )
-          current = targetReceiver(targets, 'instance')
+          const declared = declaration.typeName ? receiverFromType(snapshot, declaration.typeName, declaration.span.start) : undefined
+          current = declared ?? targetReceiver(resolveReceiverTargetsForDeclaration(snapshot, declaration), 'instance')
         }
       }
       else {
@@ -3684,11 +3786,14 @@ function createCrossFileSymbols(
     declaration: Declaration,
   ): TypeTarget[] {
     if (declaration.typeName) {
-      return resolveTypeTargetsFromName(
+      const targets = resolveTypeTargetsFromName(
         snapshot,
         declaration.typeName,
         declaration.span.start,
       )
+      if (targets.length) {
+        return targets
+      }
     }
     if (
       ![
@@ -3705,23 +3810,50 @@ function createCrossFileSymbols(
       snapshot,
       declaration,
     )
-    if (!initializer) {
+    if (!initializer || resolvingInitializers.has(declaration)) {
       return []
     }
-    return callableResultTargets(snapshot, initializer.text, declaration.span.start)
+    resolvingInitializers.add(declaration)
+    try {
+      return callableResultTargets(snapshot, initializer.text, declaration.span.start)
+    }
+    finally {
+      resolvingInitializers.delete(declaration)
+    }
   }
 
   function callableResultTargets(snapshot: OpenDocument, expression: string, offset: number): TypeTarget[] {
-    const callable = callableDeclarationForInitializer(snapshot, expression.replace(/^new\s+/u, ''), offset)
+    const tokens = codeActionTokens(expression)
+    if (tokens.at(-1)?.text !== ')') {
+      return []
+    }
+    let depth = 0
+    const open = tokens.reverse().find((token) => {
+      if (token.text === ')') {
+        depth++
+      }
+      else if (token.text === '(') {
+        depth--
+        return depth === 0
+      }
+      return false
+    })
+    if (!open) {
+      return []
+    }
+    const raw = expression.slice(0, open.start).trim().replace(/^new\s+/u, '')
+    const callee = stripTrailingTypeArguments(raw).trim()
+    const arguments_ = parseTypeReference(`Call${raw.slice(callee.length)}`)?.arguments ?? []
+    const callable = resolveCallableDeclaration(snapshot, callee, offset)
     if (!callable) {
       return []
     }
     if (callable.declaration.kind === 'class') {
       const index = callable.snapshot.analysis.declarations.indexOf(callable.declaration)
-      const target = typeTargetForIndex(callable.snapshot.document.uri, index)
+      const target = typeTargetForIndex(callable.snapshot.document.uri, index, arguments_)
       return target ? [target] : []
     }
-    if (callable.declaration.kind !== 'function') {
+    if (!['function', 'method'].includes(callable.declaration.kind)) {
       return []
     }
     const returnType = signatureFromDeclaration(
@@ -3732,11 +3864,19 @@ function createCrossFileSymbols(
     if (!returnType) {
       return []
     }
-    return resolveTypeTargetsFromName(
-      callable.snapshot,
-      returnType,
-      callable.declaration.span.start,
-    )
+    const bindings = new Map(callable.substitutions)
+    for (const [name, type] of typeArgumentBindings(callable.snapshot, callable.declaration, arguments_)) {
+      bindings.set(name, type)
+    }
+    const inferred = substituteTypeParameters(returnType, bindings)
+    const fromCaller = bindings.has(returnType) ? resolveTypeTargetsFromName(snapshot, inferred, offset) : []
+    return fromCaller.length
+      ? fromCaller
+      : resolveTypeTargetsFromName(
+          callable.snapshot,
+          inferred,
+          callable.declaration.span.start,
+        )
   }
 
   function initializerExpressionForDeclaration(
@@ -3824,34 +3964,11 @@ function createCrossFileSymbols(
     return text ? { text } : undefined
   }
 
-  function callableDeclarationForInitializer(
-    snapshot: OpenDocument,
-    initializer: string,
-    offset: number,
-  ): { snapshot: OpenDocument, declaration: Declaration } | undefined {
-    const expression = initializer.trim()
-    const open = expression.indexOf('(')
-    if (open < 0) {
-      return undefined
-    }
-    const close = matchingCloseParen(expression, open)
-    if (close === undefined || expression.slice(close + 1).trim()) {
-      return undefined
-    }
-    const callee = stripTrailingTypeArguments(
-      expression.slice(0, open).trim(),
-    )
-    const name = callee.split('.').at(-1)
-    return name && isIdentifier(name) && receiverValid(callee)
-      ? resolveCallableDeclaration(snapshot, callee, offset)
-      : undefined
-  }
-
   function resolveCallableDeclaration(
     snapshot: OpenDocument,
     callee: string,
     offset: number,
-  ): { snapshot: OpenDocument, declaration: Declaration } | undefined {
+  ): { snapshot: OpenDocument, declaration: Declaration, substitutions?: ReadonlyMap<string, string> } | undefined {
     const dot = callee.lastIndexOf('.')
     if (dot < 0) {
       const index = resolveName(snapshot.analysis, callee, offset, false)
@@ -3874,7 +3991,14 @@ function createCrossFileSymbols(
       callee.slice(0, dot),
     )
     if (!namespace) {
-      return undefined
+      const object = callee.slice(0, dot).replace(/\?$/u, '')
+      const receiver = receiverValid(object)
+        ? resolveReceiverTarget(snapshot, offset, object)
+        : targetReceiver(callableResultTargets(snapshot, object, offset), 'instance')
+      const member = receiver?.kind === 'type' && membersInReceiver(receiver, callee.slice(dot + 1))[0]
+      const origin = member && documentForUri(member.declaringType.uri)
+      const declaration = origin && member && origin.analysis.declarations[member.declarationIndex]
+      return origin && member && declaration ? { snapshot: origin, declaration, substitutions: member.declaringType.substitutions } : undefined
     }
     const targetSnapshot = documentForUri(namespace.uri)
     if (!targetSnapshot) {
@@ -3909,10 +4033,8 @@ function createCrossFileSymbols(
     ) {
       return undefined
     }
-    return followDeclarationImports(
-      targetSnapshot,
-      resolution.target.declarationIndex,
-    )
+    const origin = documentForUri(resolution.target.uri)
+    return origin && followDeclarationImports(origin, resolution.target.declarationIndex)
   }
 
   function followDeclarationImports(
@@ -4023,7 +4145,7 @@ function createCrossFileSymbols(
   function targetReceiver(
     targets: TypeTarget[],
     side: 'instance' | 'static',
-  ): ReceiverTarget | undefined {
+  ): TypeReceiver | undefined {
     const [target, ...related] = dedupeTypeTargets(targets)
     if (!target) {
       return undefined
@@ -4043,16 +4165,14 @@ function createCrossFileSymbols(
   }
 
   function membersInReceiver(
-    receiver: Extract<ReceiverTarget, { kind: 'type' }>,
-    name: string,
+    receiver: TypeReceiver,
+    name?: string,
   ): WorkspaceMember[] {
-    return receiverTargetTargets(receiver).flatMap(target =>
-      collectMembers(target, new Set()).filter(
-        member =>
-          member.name === name
-          && member.isStatic === (receiver.side === 'static'),
-      ),
-    )
+    const groups = (receiver.alternatives ?? [receiverTargetTargets(receiver)]).map(targets =>
+      targets.flatMap(target => collectMembers(target, new Set()))
+        .filter(member => (!name || member.name === name) && member.isStatic === (receiver.side === 'static')))
+    const others = groups.slice(1).map(group => new Set(group.map(member => member.name)))
+    return (groups[0] ?? []).filter(member => others.every(names => names.has(member.name)))
   }
 
   function collectMembers(
@@ -4085,20 +4205,8 @@ function createCrossFileSymbols(
         || candidate.container !== declaration.name
         || candidate.kind === 'constructor'
         || ['constructor', 'new', 'call'].includes(candidate.name)
-        || (usesStdDeclarations && (
-          !candidate.containerSpan
-          || !sameSpan(candidate.containerSpan, declaration.fullSpan)
-        ))
+        || (candidate.containerSpan && !sameSpan(candidate.containerSpan, declaration.fullSpan))
       ) {
-        continue
-      }
-      const modifiers = usesStdDeclarations
-        ? codeActionTokens(snapshot.document.getText().slice(
-            candidate.fullSpan.start,
-            candidate.span.start,
-          ))
-        : undefined
-      if (modifiers?.some(token => token.text === 'private' || token.text === 'protected')) {
         continue
       }
       const typeName = candidate.typeName
@@ -4113,15 +4221,11 @@ function createCrossFileSymbols(
         name: candidate.name,
         kind: candidate.kind,
         completionKind: candidate.completionKind,
-        detail: usesStdDeclarations
-          ? memberDeclarationSignature(snapshot.document, candidate)
-          : candidate.detail,
+        detail: substituteTypeParameters(usesStdDeclarations ? memberDeclarationSignature(snapshot.document, candidate) : candidate.detail, target.substitutions),
         typeName,
         span: candidate.span,
-        isStatic: modifiers
-          ? modifiers.some(token => token.text === 'static')
-          : declaration.kind === 'enum'
-            || candidate.detail.trimStart().startsWith('static '),
+        isStatic: declaration.kind === 'enum' || !!candidate.isStatic,
+        access: candidate.access,
       })
     }
     for (const base of baseTypesForDeclaration(snapshot, declaration)) {
@@ -4179,6 +4283,11 @@ function createCrossFileSymbols(
     seen.add(key)
     const declaration
       = resolution.snapshot.analysis.declarations[resolution.index]
+    if (declaration?.kind === 'type parameter' && declaration.typeName) {
+      const bounds = resolveTypeTargetsFromName(resolution.snapshot, declaration.typeName, declaration.span.start, seen)
+      seen.delete(key)
+      return bounds
+    }
     const target = typeTargetForIndex(
       resolution.snapshot.document.uri,
       resolution.index,
@@ -4367,6 +4476,13 @@ function createCrossFileSymbols(
     name: string,
     offset: number,
   ): { snapshot: OpenDocument, index: number } | undefined {
+    const imported = /^import\(("(?:[^"\\]|\\.)*")\)\.(.+)$/u.exec(name)
+    if (imported) {
+      const specifier: string = JSON.parse(imported[1]!)
+      const originUri = path.isAbsolute(specifier) ? url.pathToFileURL(specifier).href : resolveDocumentUri(snapshot.document.uri, specifier)
+      const origin = originUri && documentForUri(originUri)
+      return origin ? resolveTypeDeclarationCross(origin, imported[2]!, 0) : undefined
+    }
     const segments = name.split('.').filter(Boolean)
     const first = segments[0]
     if (!first) {
@@ -5366,25 +5482,30 @@ function createCrossFileSymbols(
     return [...unique.values()].sort(compareHierarchyTargets).map(hierarchyItem)
   }
 
+  function withSnapshot<Args extends unknown[], Result>(lookup: (snapshot: OpenDocument, ...args: Args) => Result) {
+    return (snapshot: OpenDocument, ...args: Args): Result => {
+      const previous = requestSnapshot
+      requestSnapshot = snapshot
+      try {
+        return lookup(snapshot, ...args)
+      }
+      finally {
+        requestSnapshot = previous
+      }
+    }
+  }
+
   return {
     prepareHierarchy,
     locationFromStdTarget,
     moduleExportNames,
-    * workspaceUris(prefix: string) {
+    sourceForUri,
+    * workspaceSources(prefix: string): Generator<[string, string]> {
       workspaceFiles ??= [...workspaceSourceUris(workspaceRoots)]
       for (const uri of new Set([...documents.all().map(document => document.uri), ...workspaceFiles])) {
-        let text = documents.get(uri)?.getText() ?? workspaceExportSources.get(uri)
-        if (text === undefined) {
-          try {
-            text = fs.readFileSync(url.fileURLToPath(uri), 'utf8')
-            workspaceExportSources.set(uri, text)
-          }
-          catch {
-            continue
-          }
-        }
-        if (text.includes('export') && (text.includes(prefix) || text.includes('*'))) {
-          yield uri
+        const text = sourceForUri(uri)
+        if (text?.includes('export') && (text.includes(prefix) || text.includes('*'))) {
+          yield [uri, text]
         }
       }
     },
@@ -5392,7 +5513,7 @@ function createCrossFileSymbols(
     workspaceSnapshots,
     clearWorkspaceFiles() {
       workspaceFiles = undefined
-      workspaceExportSources.clear()
+      diskSources.clear()
     },
     relatedCalls,
     relatedTypes,
@@ -5401,10 +5522,10 @@ function createCrossFileSymbols(
     resolveModuleUri: resolveDocumentUri,
     moduleImportCodeActions,
     referencesAt,
-    memberCompletions,
+    memberCompletions: withSnapshot(memberCompletions),
     preludeCompletions,
-    definitionAt,
-    declarationAt,
+    definitionAt: withSnapshot(definitionAt),
+    declarationAt: withSnapshot(declarationAt),
     signatureHelp,
     clearOccurrenceCache,
     namespaceMemberAt,
@@ -5429,6 +5550,55 @@ function hoverForDeclaration(
     },
     range: spanRange(document, word.span),
   }
+}
+
+function isTypePosition(analysis: AnalyzeResult, source: string, offset: number): boolean {
+  const before = source.slice(0, offset)
+  if (/\b(?:new|instanceof|class\s+[\w$]+(?:\s*<[^>{}]*>)?\s+extends)\s*$/u.test(before)) {
+    return false
+  }
+  const diagnostic = analysis.diagnostics.find(issue => issue.span.start === offset && (issue.code === 'unknown-type' || issue.message.startsWith('cannot find name `')))
+  if (diagnostic) {
+    return diagnostic.code === 'unknown-type'
+  }
+  return /(?:[:<]|\b(?:implements|extends|as)|\btype\s+[\w$]+(?:\s*<[^>{}]*>)?\s*=|\bimplements\s[\w$.<>,\s]+,)\s*$/u.test(before)
+}
+
+function relativeModuleCompletions(uri: string, prefix: string, openUris: string[]): Completion[] {
+  const currentFile = fileUriPath(uri)
+  if (!currentFile || !/^\.{1,2}(?:\/|$)/u.test(prefix)) {
+    return []
+  }
+  const parent = prefix.includes('/') ? prefix.slice(0, prefix.lastIndexOf('/') + 1) : `${prefix}/`
+  const directory = path.resolve(path.dirname(currentFile), parent)
+  const entries = new Map<string, Completion>()
+  function add(name: string, folder: boolean) {
+    if ((!folder && (!name.endsWith('.tsp') || path.join(directory, name) === currentFile)) || name.startsWith('.')) {
+      return
+    }
+    const label = parent + (folder ? `${name}/` : name.replace(/(?:\.d)?\.tsp$/u, ''))
+    if (label.startsWith(prefix)) {
+      entries.set(label, { label, kind: folder ? CompletionItemKind.Folder : CompletionItemKind.File, detail: name })
+    }
+  }
+  try {
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isFile() || entry.isDirectory()) {
+        add(entry.name, entry.isDirectory())
+      }
+    }
+  }
+  catch {}
+  for (const open of openUris) {
+    const file = fileUriPath(open)
+    if (file) {
+      const relative = path.relative(directory, file).split(path.sep)
+      if (relative[0] && relative[0] !== '..' && !path.isAbsolute(relative[0])) {
+        add(relative[0], relative.length > 1)
+      }
+    }
+  }
+  return [...entries.values()].sort((left, right) => compareText(left.label, right.label))
 }
 
 function* workspaceSourceUris(roots: ReadonlySet<string>): Generator<string> {
@@ -5540,24 +5710,6 @@ function dedupeLocations(locations: Location[]): Location[] {
 
 function samePosition(left: Position, right: Position): boolean {
   return left.line === right.line && left.character === right.character
-}
-
-function mergeCompletions(
-  local: Completion[],
-  crossFile: Completion[] | undefined,
-): Completion[] {
-  if (!crossFile || crossFile.length === 0) {
-    return local
-  }
-  const merged = new Map<string, Completion>()
-  for (const completion of [...local, ...crossFile]) {
-    if (!merged.has(completion.label)) {
-      merged.set(completion.label, completion)
-    }
-  }
-  return [...merged.values()].sort(
-    (left, right) => left.label.localeCompare(right.label),
-  )
 }
 
 function callContextAt(
@@ -6275,22 +6427,6 @@ function resolveModuleUri(
     }
   }
   return undefined
-}
-
-function lspDiagnostic(
-  document: TextDocument,
-  diagnostic: TspDiagnostic | ProjectDiagnostic,
-) {
-  return {
-    range: spanRange(document, diagnostic.span),
-    severity: 1 as const,
-    source: 'tsp',
-    code: diagnostic.code,
-    message: diagnostic.message,
-    data: {
-      phase: diagnostic.phase,
-    },
-  }
 }
 
 interface CodeActionToken {

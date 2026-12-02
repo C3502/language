@@ -101,13 +101,62 @@ pub fn analyze_project_sources_with_target(
     sources: &[ProjectSource],
     target: CompilationTarget,
 ) -> ProjectAnalysis {
+    let (imports, graph) = prepare_project(sources, target);
+    analyze_prepared_project(imports, graph, target, None)
+}
+
+pub fn analyze_editor_project<E>(
+    sources: &mut Vec<ProjectSource>,
+    target: CompilationTarget,
+    mut read_source: impl FnMut(&Path) -> Result<Option<String>, E>,
+    editor_types: Option<&mut HashMap<PathBuf, resolve::EditorTypes>>,
+) -> Result<ProjectAnalysis, E> {
+    let mut visited: HashSet<_> = sources
+        .iter()
+        .map(|source| normalize_project_path(&source.path))
+        .collect();
+    loop {
+        let (imports, graph) = prepare_project(sources, target);
+        let previous_len = sources.len();
+        for path in graph.dependency_candidates() {
+            if visited.insert(path.clone()) {
+                if let Some(source) = read_source(&path)? {
+                    sources.push(ProjectSource::new(path, source));
+                }
+            }
+        }
+        if sources.len() == previous_len {
+            return Ok(analyze_prepared_project(
+                imports,
+                graph,
+                target,
+                editor_types,
+            ));
+        }
+    }
+}
+
+fn prepare_project(
+    sources: &[ProjectSource],
+    target: CompilationTarget,
+) -> (crate::macro_imports::ImportMacroPass, ProjectModuleGraph) {
+    let imports = crate::macro_imports::apply_import_macros(sources, target);
+    let graph =
+        build_module_graph_from_rewritten_sources(&imports.sources, &imports.source_files, target);
+    (imports, graph)
+}
+
+fn analyze_prepared_project(
+    imports: crate::macro_imports::ImportMacroPass,
+    graph: ProjectModuleGraph,
+    target: CompilationTarget,
+    mut editor_types: Option<&mut HashMap<PathBuf, resolve::EditorTypes>>,
+) -> ProjectAnalysis {
     let crate::macro_imports::ImportMacroPass {
         sources: rewritten_sources,
         source_files,
         diagnostics: import_macro_diagnostics,
-    } = crate::macro_imports::apply_import_macros(sources, target);
-    let graph =
-        build_module_graph_from_rewritten_sources(&rewritten_sources, &source_files, target);
+    } = imports;
     let resolution_order = project_resolution_order(&graph);
     let global_extensions = graph.global_extensions().to_vec();
     let parse_failures = graph.parse_failures().to_vec();
@@ -380,7 +429,9 @@ pub fn analyze_project_sources_with_target(
                 &global_extensions,
                 Some(path),
                 None,
-                None,
+                editor_types
+                    .as_deref_mut()
+                    .and_then(|files| files.get_mut(path)),
             );
         descriptors.extend(module_descriptors);
         diagnostics.extend(module_diagnostics.into_iter().map(|diagnostic| {

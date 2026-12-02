@@ -640,7 +640,7 @@ export function completions(
     if (!analysis) {
       return []
     }
-    const expression = analysis.memberReceivers?.find(site => site.span.start === prefixStart)
+    const expression = analysis.memberReceivers?.find(site => !site.isPath && site.span.start === prefixStart)
     if (expression) {
       if (expression.type) {
         pushMemberCompletionsForType(analysis, prefix, offset, expression.type, seen, result)
@@ -1880,14 +1880,14 @@ function receiverBeforeOffset(
 }
 
 export function wordPrefixStart(source: string, offset: number): number {
-  const characters = Array.from(source.slice(0, offset))
   let start = Math.min(offset, source.length)
-  for (let index = characters.length - 1; index >= 0; index -= 1) {
-    const character = characters[index]!
-    if (!/^[\p{Alphabetic}\p{Number}_$]$/u.test(character)) {
+  while (start > 0) {
+    const last = source.charCodeAt(start - 1)
+    const previous = start >= 2 && last >= 0xDC00 && last <= 0xDFFF ? start - 2 : start - 1
+    if (!/^[$\u200C\u200D\p{ID_Continue}]$/u.test(source.slice(previous, start))) {
       break
     }
-    start -= character.length
+    start = previous
   }
   return start
 }

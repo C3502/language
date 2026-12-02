@@ -7,15 +7,11 @@ export interface Diagnostic {
   message: string;
   span: SourceSpan;
   code: string;
-  phase: "parse" | "validate" | "resolve";
+  phase: "parse" | "validate" | "expand" | "project" | "resolve";
 }
 
-export interface ProjectDiagnostic {
+export interface ProjectDiagnostic extends Diagnostic {
   path: string;
-  message: string;
-  span: SourceSpan;
-  code: string;
-  phase: "parse" | "project";
 }
 
 export interface ProjectSource {
@@ -46,6 +42,8 @@ export interface Declaration {
   scope: SourceSpan;
   lexical: boolean;
   member: boolean;
+  access?: "public" | "protected" | "private";
+  isStatic?: boolean;
   container: string | null;
   containerSpan: SourceSpan | null;
   typeName: string | null;
@@ -113,7 +111,7 @@ export interface AnalyzeResult {
   moduleReferences: ModuleReference[];
   words: Word[];
   operators?: { span: SourceSpan; protocol: string }[];
-  memberReceivers?: { span: SourceSpan; expression: SourceSpan; type: string | null }[];
+  memberReceivers?: { span: SourceSpan; expression: SourceSpan; type: string | null; isPath?: boolean }[];
 }
 
 export interface SignatureParameter {
@@ -152,6 +150,22 @@ export declare function semanticTokens(
   evaluation?: string | null,
   sourcePath?: string | null,
 ): SemanticToken[];
+export interface IndexedExport {
+  label: string;
+  detail: string;
+  kind: number;
+  typeOnly: boolean;
+  hasType: boolean;
+  isAnnotation: boolean;
+  isDefault: boolean;
+}
+export declare function indexExports(
+  source: string,
+  platform?: string | null,
+  architecture?: string | null,
+  evaluation?: string | null,
+  sourcePath?: string | null,
+): IndexedExport[] | null;
 export declare function semanticTokenTypes(): string[];
 export declare function checkProject(
   sourcesJson: string,
@@ -166,6 +180,13 @@ export declare function checkEditorProject(
   architecture?: string | null,
   evaluation?: string | null,
 ): ProjectDiagnostic[];
+export declare function analyzeEditorProject(
+  sourcesJson: string,
+  readSource: (path: string) => string | undefined,
+  platform?: string | null,
+  architecture?: string | null,
+  evaluation?: string | null,
+): { diagnostics: ProjectDiagnostic[]; analyses: { path: string; analysis: AnalyzeResult }[] };
 export declare function signatureHelp(
   source: string,
   utf16Offset: number,

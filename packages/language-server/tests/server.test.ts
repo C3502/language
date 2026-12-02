@@ -118,6 +118,183 @@ describe('tsp language server', () => {
     }
   })
 
+  it('completes accessible members after narrowing and resolves inherited, indexed and factory member identifiers', async () => {
+    const source = [
+      'import { Union } from "std"',
+      'class Base {',
+      '  /** The **common** field. */',
+      '  shared: String = ""',
+      '  protected guard: Number = 1',
+      '  private secret: Number = 2',
+      '  static build(): Base { return new Base() }',
+      '}',
+      'class Left extends Base { left: Number = 3; inside() { return this.guard } parent() { return super.guard } }',
+      'class Right extends Base { right: Number = 4 }',
+      'function make() { return new Left() }',
+      'const tuple: [Left, Right] = [new Left(), new Right()]',
+      'function inspect(value: Union<Left, Right>) {',
+      '  value.shared',
+      '  if (value instanceof Left) { value.left }',
+      '}',
+      'const fromFactory = make().shared',
+      'const fromIndex = tuple[1].right',
+      'const fromClass = Left.build()',
+    ].join('\n')
+    const sites = ['value.shared', 'value.left', 'make().shared', 'tuple[1].right', 'Left.build', 'this.guard', 'super.guard']
+    const textDocument = { uri: URI }
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, source]]),
+      ...sites.flatMap((site, index) => {
+        const position = positionOf(source, site)
+        position.character += site.lastIndexOf('.') + 1
+        return [
+          request(2 + index * 2, 'textDocument/completion', { textDocument, position }),
+          request(3 + index * 2, 'textDocument/definition', { textDocument, position }),
+        ]
+      }),
+      request(16, 'textDocument/hover', { textDocument, position: afterText(source, 'make().sh') }),
+      request(17, 'shutdown'),
+      notification('exit', {}),
+    ])
+    const labels = (id: number) => completionItems(output, id).map(item => item.label)
+    expect(labels(2)).toContain('shared')
+    for (const label of ['left', 'right', 'secret', 'guard', 'build']) {
+      expect(labels(2)).not.toContain(label)
+    }
+    expect(labels(4)).toContain('left')
+    expect(labels(4)).not.toContain('right')
+    expect(labels(6)).toContain('shared')
+    expect(labels(8)).toContain('right')
+    expect(labels(10)).toContain('build')
+    expect(labels(10)).not.toContain('shared')
+    expect(labels(12)).toContain('guard')
+    expect(labels(12)).not.toContain('secret')
+    expect(labels(14)).toContain('guard')
+    expect(labels(14)).not.toContain('left')
+    for (const [index, [name, declaration]] of [['shared', 'shared:'], ['left', 'left:'], ['shared', 'shared:'], ['right', 'right:'], ['build', 'build():'], ['guard', 'guard:'], ['guard', 'guard:']].entries()) {
+      const start = positionOf(source, declaration!)
+      expect(output.find(message => message.id === 3 + index * 2)?.result).toEqual({
+        uri: URI,
+        range: { start, end: { ...start, character: start.character + name!.length } },
+      })
+    }
+    expect(hoverValue(output, 16)).toContain('The **common** field.')
+  })
+
+  it('preserves the defining module of inferred generic results and contextual callback parameters', async () => {
+    const libUri = 'file:///project-points.tsp'
+    const library = [
+      'export class Point { axis: Number = 1 }',
+      'export function make() { return new Point() }',
+      'export function map<T, U>(item: T, callback: (input: T) => U): U { return callback(item) }',
+    ].join('\n')
+    const text = [
+      'import { make, map } from "./project-points"',
+      'class Point { unrelated: Boolean = true }',
+      'const result = map(make(), input => input)',
+      'const length = result.axis',
+      'const bad: String = length',
+    ].join('\n')
+    const textDocument = { uri: URI }
+    const output = await runDiagnosticSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[libUri, library], [URI, text]]),
+      request(2, 'textDocument/completion', { textDocument, position: afterText(text, 'result.') }),
+      request(3, 'textDocument/definition', { textDocument, position: afterText(text, 'result.') }),
+      request(4, 'textDocument/hover', { textDocument, position: afterText(text, 'const len') }),
+      request(5, 'textDocument/typeDefinition', { textDocument, position: afterText(text, 'input => inp') }),
+      request(6, 'shutdown'),
+      notification('exit', {}),
+    ])
+    const names = completionItems(output, 2).map(item => item.label)
+    expect(names).toContain('axis')
+    expect(names).not.toContain('unrelated')
+    expect(output.find(message => message.id === 3)?.result).toEqual({ uri: libUri, range: rangeOf(library, 'axis') })
+    expect(hoverValue(output, 4)).toContain('Number')
+    expect(output.find(message => message.id === 5)?.result).toEqual({ uri: libUri, range: rangeOf(library, 'Point') })
+    expect(output.filter(message => message.params?.uri === URI).at(-1)?.params.diagnostics).toContainEqual(expect.objectContaining({ code: 'initializer-type-mismatch' }))
+  })
+
+  it('completes relative module paths from disk and unsaved buffers with precise replacement ranges', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-complete-path-'))
+    const uri = (file: string) => url.pathToFileURL(path.join(root, file)).href
+    const text = 'import "./disk-old"\nexport * from "./unsaved-old"\nconst file = import("./nested/old")'
+    try {
+      fs.writeFileSync(path.join(root, 'disk.d.tsp'), 'export class Disk {}')
+      fs.mkdirSync(path.join(root, 'nested'))
+      fs.writeFileSync(path.join(root, 'nested', 'child.tsp'), 'export class Child {}')
+      const output = await runSession([
+        request(1, 'initialize', { capabilities: {} }),
+        notification('initialized', {}),
+        ...openDocuments([[uri('main.tsp'), text], [uri('unsaved.tsp'), 'export class New {}']]),
+        ...['"./di', '"./un', '"./nested/'].map((needle, index) => request(index + 2, 'textDocument/completion', { textDocument: { uri: uri('main.tsp') }, position: afterText(text, needle) })),
+        request(5, 'shutdown'),
+        notification('exit', {}),
+      ])
+      for (const [index, [candidate, original]] of [['./disk', './disk-old'], ['./unsaved', './unsaved-old'], ['./nested/child', './nested/old']].entries()) {
+        expect(completionItems(output, index + 2)).toContainEqual(expect.objectContaining({
+          label: candidate,
+          textEdit: { newText: candidate, range: rangeOf(text, original!) },
+        }))
+      }
+    }
+    finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('resolves constrained parameters and unfinished cross-file method chains at the cursor', async () => {
+    const library = 'export class Part { label: String = "" }\nexport class Box<T> { item(): T { return null as T } }\nexport function boxes(): Box<Part> { return new Box<Part>() }'
+    const source = 'import { boxes, Part } from "./parts"\nfunction use<T extends Part>(input: T) { return input.label }\nboxes().item().'
+    const damaged = 'import { boxes } from "./parts"\nboxes().item().label\nconst unfinished = "'
+    const libUri = 'file:///parts.tsp'
+    const otherUri = 'file:///unfinished-chain.tsp'
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[libUri, library], [URI, source], [otherUri, damaged]]),
+      request(2, 'textDocument/completion', { textDocument: { uri: URI }, position: afterText(source, 'boxes().item().') }),
+      request(3, 'textDocument/completion', { textDocument: { uri: URI }, position: afterText(source, 'input.') }),
+      request(4, 'textDocument/definition', { textDocument: { uri: otherUri }, position: afterText(damaged, '.la') }),
+      request(5, 'shutdown'),
+      notification('exit', {}),
+    ])
+    expect(completionItems(output, 2).map(item => item.label)).toContain('label')
+    expect(completionItems(output, 3).map(item => item.label)).toContain('label')
+    expect(output.find(message => message.id === 4)?.result).toEqual({ uri: libUri, range: rangeOf(library, 'label') })
+  })
+
+  it('answers from the newest edit and publishes only the settled diagnostic version', async () => {
+    const uri = 'untitled:burst.tsp'
+    const source = 'class Latest { current: Number = 1 }\nconst use = new Latest().current\nconst bad: String = 1'
+    const change = (version: number, text: string) => notification('textDocument/didChange', {
+      textDocument: { uri, version },
+      contentChanges: [{ text }],
+    })
+    const output = await runSessionPhases([
+      { report: { uri, version: 1 }, messages: [
+        request(1, 'initialize', { capabilities: {} }),
+        notification('initialized', {}),
+        ...openDocuments([[uri, 'class Old {}']]),
+      ] },
+      { report: { uri, version: 9 }, messages: [
+        ...Array.from({ length: 7 }, (_, index) => change(index + 2, `const interim${index} =`)),
+        change(9, source),
+        request(2, 'textDocument/completion', { textDocument: { uri }, position: afterText(source, 'new Latest().') }),
+      ] },
+      { report: { uri, version: 10 }, messages: [change(10, source.replace('bad: String', 'bad: Number'))] },
+      { messages: [request(3, 'shutdown'), notification('exit', {})] },
+    ])
+    expect(completionItems(output, 2).map(item => item.label)).toContain('current')
+    const reports = output.filter(message => message.method === 'textDocument/publishDiagnostics' && message.params?.uri === uri)
+    expect(reports.map(report => report.params.version)).toEqual([1, 9, 10])
+    expect(reports[1]?.params.diagnostics).toContainEqual(expect.objectContaining({ code: 'initializer-type-mismatch' }))
+    expect(reports[2]?.params.diagnostics).toEqual([])
+  })
+
   it('serves Markdown, import edits, expression completions and operator identifier locations', async () => {
     const library = ['/**', ' * A **Markdown** description.', ' *', ' * ```tsp', ' * Widget()', ' * ```', ' */', 'export class Widget {}', 'export class Gadget {}'].join('\n')
     const libraryUri = 'file:///widgets.tsp'
@@ -620,7 +797,7 @@ describe('tsp language server', () => {
   }, 15_000)
 
   it('serves diagnostics and queries over stdio', async () => {
-    const output = await runSession([
+    const output = await runDiagnosticSession([
       request(1, 'initialize', {
         processId: null,
         rootUri: null,
@@ -730,7 +907,7 @@ describe('tsp language server', () => {
     const signature = 'function create(value: Number): String'
     const validSource = `export ${signature}`
     const invalidSource = `export ${signature} { return "value" }`
-    const output = await runSession([
+    const output = await runDiagnosticSession([
       request(1, 'initialize', { capabilities: {} }),
       notification('initialized', {}),
       ...openDocuments([[validUri, validSource], [invalidUri, invalidSource]]),
@@ -780,7 +957,7 @@ describe('tsp language server', () => {
         'import { create } from "./factory"',
         'const result = create(defaultValue)',
       ].join('\n')
-      const output = await runSession([
+      const output = await runDiagnosticSession([
         request(1, 'initialize', { capabilities: {} }),
         notification('initialized', {}),
         ...openDocuments([[uri, source]]),
@@ -815,7 +992,7 @@ describe('tsp language server', () => {
   })
 
   it('publishes stable diagnostic codes and phases', async () => {
-    const output = await runSession([
+    const output = await runDiagnosticSession([
       request(1, 'initialize', {
         processId: null,
         rootUri: null,
@@ -1007,7 +1184,7 @@ describe('tsp language server', () => {
       'const box = new Box();',
       '',
     ].join('\n')
-    const output = await runSession([
+    const output = await runDiagnosticSession([
       request(1, 'initialize', {
         processId: null,
         rootUri: null,
@@ -3705,7 +3882,7 @@ describe('tsp language server', () => {
     fs.writeFileSync(mainPath, text)
 
     try {
-      const output = await runSession([
+      const output = await runDiagnosticSession([
         request(1, 'initialize', {
           processId: null,
           rootUri: null,
@@ -3793,7 +3970,7 @@ describe('tsp language server', () => {
     fs.writeFileSync(mainPath, text)
 
     try {
-      const output = await runSessionPhases([
+      const output = await runDiagnosticPhases([
         {
           messages: [
             request(1, 'initialize', {
@@ -4006,7 +4183,7 @@ describe('tsp language server', () => {
       'class User implements Entity {}',
       '',
     ].join('\n')
-    const output = await runSession([
+    const output = await runDiagnosticSession([
       request(1, 'initialize', {
         processId: null,
         rootUri: null,
@@ -4048,7 +4225,7 @@ describe('tsp language server', () => {
       '}',
       '',
     ].join('\n')
-    const output = await runSession([
+    const output = await runDiagnosticSession([
       request(1, 'initialize', {
         processId: null,
         rootUri: null,
@@ -5614,7 +5791,7 @@ describe('tsp language server', () => {
     fs.writeFileSync(mainPath, mainText)
 
     try {
-      const output = await runSession([
+      const output = await runDiagnosticSession([
         request(1, 'initialize', {
           processId: null,
           rootUri: null,
@@ -5678,7 +5855,7 @@ describe('tsp language server', () => {
     fs.writeFileSync(mainPath, mainText)
 
     try {
-      const output = await runSession([
+      const output = await runDiagnosticSession([
         request(1, 'initialize', {
           processId: null,
           rootUri: null,
@@ -5722,7 +5899,7 @@ describe('tsp language server', () => {
       fs.writeFileSync(path.join(directory, 'paths.tsp'), 'export const path = "./dep"')
       fs.writeFileSync(path.join(directory, 'dep.tsp'), text)
       fs.writeFileSync(path.join(directory, 'unrelated.tsp'), 'const =')
-      const output = await runSession([
+      const output = await runDiagnosticSession([
         request(1, 'initialize', { capabilities: {}, rootUri: null, workspaceFolders: null }),
         notification('initialized', {}),
         ...openDocuments([[uri('main.tsp'), main]]),
@@ -5877,7 +6054,7 @@ describe('tsp language server', () => {
       'platformName()',
       '',
     ].join('\n')
-    const output = await runSessionPhases([
+    const output = await runDiagnosticPhases([
       {
         messages: [
           request(1, 'initialize', {
@@ -5967,7 +6144,7 @@ describe('tsp language server', () => {
       '// lin',
       '',
     ].join('\n')
-    const output = await runSessionPhases([
+    const output = await runDiagnosticPhases([
       {
         messages: [
           request(1, 'initialize', {
@@ -6094,7 +6271,7 @@ describe('tsp language server', () => {
       'const selected = native',
       '',
     ].join('\n')
-    const output = await runSessionPhases([
+    const output = await runDiagnosticPhases([
       {
         messages: [
           request(1, 'initialize', {
@@ -6240,7 +6417,7 @@ describe('tsp language server', () => {
       'customAnnotated()',
       '',
     ].join('\n')
-    const output = await runSession([
+    const output = await runDiagnosticSession([
       request(1, 'initialize', {
         processId: null,
         rootUri: null,
@@ -6639,11 +6816,21 @@ async function runSession(
 
 interface SessionPhase {
   messages: JsonRpcMessage[]
+  report?: { uri: string, version: number }
   after?(output: JsonRpcMessage[]): void
+}
+
+function runDiagnosticSession(messages: JsonRpcMessage[]) {
+  return runDiagnosticPhases([{ messages }])
+}
+
+function runDiagnosticPhases(phases: SessionPhase[]) {
+  return runSessionPhases(phases, true)
 }
 
 async function runSessionPhases(
   phases: SessionPhase[],
+  awaitDiagnostics = false,
 ): Promise<JsonRpcMessage[]> {
   const child = child_process.spawn(process.execPath, [SERVER_PATH], {
     stdio: ['pipe', 'pipe', 'pipe'],
@@ -6656,6 +6843,8 @@ async function runSessionPhases(
   >()
   let buffer = bufferModule.Buffer.alloc(0)
   let parseError: Error | undefined
+  let onReport: ((message: JsonRpcMessage) => void) | undefined
+  const openUris = new Set<string>()
 
   child.stderr.on('data', (chunk: bufferModule.Buffer) => stderr.push(chunk))
   child.stdout.on('data', (chunk: bufferModule.Buffer) => {
@@ -6683,6 +6872,9 @@ async function runSessionPhases(
         ) as JsonRpcMessage
         buffer = buffer.subarray(bodyEnd)
         output.push(message)
+        if (message.method === 'textDocument/publishDiagnostics') {
+          onReport?.(message)
+        }
         if (message.id !== undefined) {
           const resolve = waiters.get(message.id)
           if (resolve) {
@@ -6701,8 +6893,27 @@ async function runSessionPhases(
   })
 
   for (const phase of phases) {
+    const settled = phase.report && waitForReport(phase.report.uri, phase.report.version)
     for (const message of phase.messages) {
+      const uri = message.params?.textDocument?.uri
+      if (message.method === 'textDocument/didOpen') {
+        openUris.add(uri)
+      }
+      if (message.method === 'textDocument/didClose') {
+        openUris.delete(uri)
+      }
+      const changed = /^(?:textDocument\/did(?:Open|Change|Save|Close)|workspace\/didChange(?:WatchedFiles|Configuration))$/u.test(message.method ?? '')
+      const reportUri = uri ?? openUris.values().next().value
+      const report = awaitDiagnostics && changed && reportUri
+        ? waitForReport(reportUri, message.params?.textDocument?.version)
+        : undefined
       child.stdin.write(encodeMessage(message))
+      if (report) {
+        await report
+      }
+      if (message.method === 'shutdown' && message.id !== undefined) {
+        await waitForResponse(message.id)
+      }
     }
     await Promise.all(
       phase.messages.flatMap(message =>
@@ -6711,6 +6922,7 @@ async function runSessionPhases(
           : [waitForResponse(message.id)],
       ),
     )
+    await settled
     phase.after?.(output)
   }
 
@@ -6720,6 +6932,22 @@ async function runSessionPhases(
     throw parseError
   }
   return output
+
+  function waitForReport(uri: string, version?: number): Promise<void> {
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => {
+        child.kill()
+        reject(new Error(`Missing diagnostics for ${uri} at version ${version ?? 'any'}`))
+      }, 10_000)
+      onReport = (report) => {
+        if (report.params?.uri === uri && (version === undefined || version === report.params.version)) {
+          clearTimeout(timeout)
+          onReport = undefined
+          resolve()
+        }
+      }
+    })
+  }
 
   function waitForResponse(id: number): Promise<JsonRpcMessage> {
     const existing = output.find(message => message.id === id)

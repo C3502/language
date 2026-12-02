@@ -705,6 +705,7 @@ pub struct MemberReceiver {
     pub property: Span,
     pub expression: Span,
     pub type_name: Option<String>,
+    pub is_path: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1009,7 +1010,7 @@ impl Analysis {
             if let Some(site) = self
                 .member_receivers
                 .iter()
-                .find(|site| site.property.start == prefix_start)
+                .find(|site| !site.is_path && site.property.start == prefix_start)
             {
                 if let Some(ty) = &site.type_name {
                     if let Some(contract) = std_contract_for_type_name(ty, offset, self) {
@@ -4906,13 +4907,13 @@ impl<'source> IndexBuilder<'source> {
                 &parameter.name,
                 parameter.span,
                 SymbolKind::TypeParameter,
-                format!("type parameter {}", parameter.name.name),
+                format!("type parameter {}", self.slice(parameter.span)),
                 scope,
                 true,
                 false,
                 None,
                 None,
-                None,
+                type_name(parameter.constraint.as_ref()),
             );
             if let Some(constraint) = &parameter.constraint {
                 self.visit_type(constraint, scope);
@@ -5286,19 +5287,20 @@ impl<'source> IndexBuilder<'source> {
                 while let ExpressionKind::Member { object, .. } = &root.kind {
                     root = object;
                 }
-                if !matches!(
+                let is_path = matches!(
                     root.kind,
                     ExpressionKind::Identifier(_) | ExpressionKind::This | ExpressionKind::Super
-                ) {
-                    let type_name = self
-                        .types
-                        .get(&EditorTypeSite::Receiver(object.span))
-                        .cloned()
-                        .or_else(|| self.inferred_expression_type(object));
+                );
+                let checked = self
+                    .types
+                    .get(&EditorTypeSite::Receiver(object.span))
+                    .cloned();
+                if !is_path || checked.is_some() {
                     self.member_receivers.push(MemberReceiver {
                         property: property.span,
                         expression: object.span,
-                        type_name,
+                        type_name: checked.or_else(|| self.inferred_expression_type(object)),
+                        is_path,
                     });
                 }
                 self.visit_expression(object, scope);

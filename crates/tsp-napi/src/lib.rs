@@ -19,6 +19,7 @@ pub fn version() -> String {
 
 #[napi]
 pub fn parse(source: String) -> String {
+    let offsets = Utf16Offsets::new(&source);
     let value = match parse_tsp(&source) {
         Ok(source_file) => json!({
             "ok": true,
@@ -26,12 +27,12 @@ pub fn parse(source: String) -> String {
             "statements": source_file
                 .statements
                 .iter()
-                .map(|statement| statement_summary(&source, statement))
+                .map(|statement| statement_summary(&offsets, statement))
                 .collect::<Vec<_>>(),
         }),
         Err(diagnostics) => json!({
             "ok": false,
-            "diagnostics": diagnostics_json(&source, &diagnostics, CheckPhase::Parse),
+            "diagnostics": diagnostics_json(&offsets, &diagnostics, CheckPhase::Parse),
             "statements": [],
         }),
     };
@@ -46,6 +47,7 @@ pub fn analyze(
     evaluation: Option<String>,
     source_path: Option<String>,
 ) -> String {
+    let offsets = Utf16Offsets::new(&source);
     let path = Path::new(source_path.as_deref().unwrap_or_default());
     let target = compilation_target(
         platform.as_deref(),
@@ -58,7 +60,7 @@ pub fn analyze(
             let analysis_source = filtered.masked_source(&source);
             let mut types = EditorTypes::new();
             let diagnostics = if !filtered.diagnostics.is_empty() {
-                diagnostics_json(&source, &filtered.diagnostics, CheckPhase::Validate)
+                diagnostics_json(&offsets, &filtered.diagnostics, CheckPhase::Validate)
             } else {
                 let result = check_editor_source(&source_file, &source, target, &mut types);
                 result
@@ -67,7 +69,7 @@ pub fn analyze(
                     .map(|diagnostic| {
                         json!({
                             "message": diagnostic.diagnostic.message,
-                            "span": span_json(&source, diagnostic.diagnostic.span),
+                            "span": span_json(&offsets, diagnostic.diagnostic.span),
                             "code": diagnostic.code(),
                             "phase": diagnostic.phase.label(),
                         })
@@ -76,7 +78,7 @@ pub fn analyze(
             };
             let analysis =
                 analysis::Analysis::with_types(&analysis_source, &filtered.source_file, &types);
-            analysis_json(&source, &analysis_source, &analysis, true, diagnostics)
+            analysis_json(&offsets, &analysis_source, &analysis, true, diagnostics)
         }
         Err(diagnostics) => {
             if let Some((recovered, source_file)) =
@@ -84,18 +86,21 @@ pub fn analyze(
             {
                 let filtered = filter_source_file(&source_file, target);
                 let analysis_source = filtered.masked_source(&recovered);
-                let analysis = analysis::Analysis::new(&analysis_source, &filtered.source_file);
+                let mut types = EditorTypes::new();
+                check_editor_source(&source_file, &recovered, target, &mut types);
+                let analysis =
+                    analysis::Analysis::with_types(&analysis_source, &filtered.source_file, &types);
                 analysis_json(
-                    &source,
+                    &offsets,
                     &analysis_source,
                     &analysis,
                     true,
-                    diagnostics_json(&source, &diagnostics, CheckPhase::Parse),
+                    diagnostics_json(&offsets, &diagnostics, CheckPhase::Parse),
                 )
             } else {
                 json!({
                     "ok": false,
-                    "diagnostics": diagnostics_json(&source, &diagnostics, CheckPhase::Parse),
+                    "diagnostics": diagnostics_json(&offsets, &diagnostics, CheckPhase::Parse),
                     "declarations": [],
                     "exports": [],
                     "outline": [],
@@ -112,6 +117,50 @@ pub fn analyze(
 }
 
 #[napi]
+pub fn index_exports(
+    source: String,
+    platform: Option<String>,
+    architecture: Option<String>,
+    evaluation: Option<String>,
+    source_path: Option<String>,
+) -> String {
+    let path = Path::new(source_path.as_deref().unwrap_or_default());
+    let Ok(file) = parse_syntax_for_path(&source, path) else {
+        return "[]".to_owned();
+    };
+    let target = compilation_target(
+        platform.as_deref(),
+        architecture.as_deref(),
+        evaluation.as_deref(),
+    );
+    let filtered = filter_source_file(&file, target);
+    let analysis = analysis::Analysis::new(&filtered.masked_source(&source), &filtered.source_file);
+    let mut exports = Vec::new();
+    for binding in &analysis.exports {
+        let Some(decl) = binding
+            .declaration_index
+            .and_then(|index| analysis.declarations.get(index))
+        else {
+            return "null".to_owned();
+        };
+        if decl.import_kind.is_some() {
+            return "null".to_owned();
+        }
+        let is_default = binding.name == "default";
+        exports.push(json!({
+            "label": if is_default { &decl.name } else { &binding.name },
+            "detail": decl.detail,
+            "kind": decl.kind.completion_kind(),
+            "hasType": analysis::is_type_declaration_kind(decl.kind) || decl.kind == analysis::SymbolKind::Namespace,
+            "typeOnly": binding.is_type_only || matches!(decl.kind, analysis::SymbolKind::Interface | analysis::SymbolKind::TypeAlias),
+            "isAnnotation": matches!(decl.kind, analysis::SymbolKind::Macro | analysis::SymbolKind::Annotation),
+            "isDefault": is_default,
+        }));
+    }
+    Value::Array(exports).to_string()
+}
+
+#[napi]
 pub fn semantic_tokens(
     source: String,
     platform: Option<String>,
@@ -119,6 +168,7 @@ pub fn semantic_tokens(
     evaluation: Option<String>,
     source_path: Option<String>,
 ) -> String {
+    let offsets = Utf16Offsets::new(&source);
     let path = Path::new(source_path.as_deref().unwrap_or_default());
     let target = compilation_target(
         platform.as_deref(),
@@ -139,7 +189,7 @@ pub fn semantic_tokens(
                         return None;
                     }
                     Some(json!({
-                        "span": span_json(&source, token.span),
+                        "span": span_json(&offsets, token.span),
                         "tokenType": semantic_token_type_name(token.token_type),
                     }))
                 })
@@ -169,7 +219,7 @@ pub fn check_project(
         evaluation.as_deref(),
     );
     let graph = build_module_graph_with_target(&sources, target);
-    project_diagnostics_json(&sources, graph.diagnostics_with_phase())
+    project_diagnostics_json(&sources, graph.diagnostics_with_phase()).to_string()
 }
 
 #[napi]
@@ -179,6 +229,7 @@ pub fn check_editor_project(
     platform: Option<String>,
     architecture: Option<String>,
     evaluation: Option<String>,
+    include_analysis: Option<bool>,
 ) -> napi::Result<String> {
     let mut sources = project_sources(&sources_json);
     let target = compilation_target(
@@ -186,16 +237,50 @@ pub fn check_editor_project(
         architecture.as_deref(),
         evaluation.as_deref(),
     );
-    tsp_lsp::load_project_dependencies(&mut sources, target, |path| {
-        read_source.call(path.to_string_lossy().into_owned())
-    })?;
-    let diagnostics = tsp::check_project_sources_with_target(&sources, target);
-    Ok(project_diagnostics_json(
+    let open_count = sources.len();
+    let mut editor_types = include_analysis.unwrap_or(false).then(|| {
+        sources
+            .iter()
+            .map(|source| (source.path.clone(), EditorTypes::new()))
+            .collect::<HashMap<_, _>>()
+    });
+    let project = tsp::check::analyze_editor_project(
+        &mut sources,
+        target,
+        |path| read_source.call(path.to_string_lossy().into_owned()),
+        editor_types.as_mut(),
+    )?;
+    let diagnostics = project_diagnostics_json(
         &sources,
-        diagnostics
+        project
+            .diagnostics
             .iter()
             .map(|issue| (issue.path.as_path(), issue.phase, &issue.diagnostic)),
-    ))
+    );
+    let Some(types) = editor_types else {
+        return Ok(diagnostics.to_string());
+    };
+    let mut analyses = Vec::new();
+    for source in &sources[..open_count] {
+        let Some(types) = types.get(&source.path).filter(|types| !types.is_empty()) else {
+            continue;
+        };
+        let Ok(file) = parse_syntax_for_path(&source.source, &source.path) else {
+            continue;
+        };
+        let filtered = filter_source_file(&file, target);
+        let text = filtered.masked_source(&source.source);
+        let analysis = analysis::Analysis::with_types(&text, &filtered.source_file, types);
+        let data = analysis_json(
+            &Utf16Offsets::new(&source.source),
+            &text,
+            &analysis,
+            true,
+            Vec::new(),
+        );
+        analyses.push(json!({ "path": source.path, "analysis": data }));
+    }
+    Ok(json!({ "diagnostics": diagnostics, "analyses": analyses }).to_string())
 }
 
 fn project_sources(sources_json: &str) -> Vec<ProjectSource> {
@@ -218,13 +303,14 @@ fn project_sources(sources_json: &str) -> Vec<ProjectSource> {
 fn project_diagnostics_json<'a>(
     sources: &[ProjectSource],
     diagnostics: impl Iterator<Item = (&'a Path, CheckPhase, &'a Diagnostic)>,
-) -> String {
+) -> Value {
     let source_texts: HashMap<_, _> = sources
         .iter()
         .map(|source| (source.path.as_path(), source.source.as_str()))
         .collect();
+    let mut indices = HashMap::new();
     let diagnostics = diagnostics.map(|(path, phase, diagnostic)| {
-            let source = source_texts.get(path).copied().unwrap_or_default();
+            let source = indices.entry(path).or_insert_with(|| Utf16Offsets::new(source_texts.get(path).copied().unwrap_or_default()));
             json!({
                 "path": path.to_string_lossy(),
                 "message": diagnostic.message,
@@ -236,7 +322,7 @@ fn project_diagnostics_json<'a>(
             })
         })
         .collect::<Vec<_>>();
-    Value::Array(diagnostics).to_string()
+    Value::Array(diagnostics)
 }
 
 fn compilation_target(
@@ -270,7 +356,7 @@ fn is_removed_semantic_keyword(token_type: SemanticTokenType, text: &str) -> boo
 }
 
 fn analysis_json(
-    source: &str,
+    source: &Utf16Offsets<'_>,
     analysis_source: &str,
     analysis: &analysis::Analysis,
     ok: bool,
@@ -325,7 +411,7 @@ fn analysis_json(
             "span": span_json(source, *span), "protocol": protocol.name(),
         })).collect::<Vec<_>>(),
         "memberReceivers": analysis.member_receivers.iter().map(|site| json!({
-            "span": span_json(source, site.property), "expression": span_json(source, site.expression), "type": site.type_name,
+            "span": span_json(source, site.property), "expression": span_json(source, site.expression), "type": site.type_name, "isPath": site.is_path,
         })).collect::<Vec<_>>(),
         "words": analysis.navigation_words(analysis_source)
             .into_iter()
@@ -377,7 +463,11 @@ pub fn signature_help(source: String, offset: u32, source_path: Option<String>) 
     value.to_string()
 }
 
-fn diagnostics_json(source: &str, diagnostics: &[Diagnostic], phase: CheckPhase) -> Vec<Value> {
+fn diagnostics_json(
+    source: &Utf16Offsets<'_>,
+    diagnostics: &[Diagnostic],
+    phase: CheckPhase,
+) -> Vec<Value> {
     diagnostics
         .iter()
         .map(|diagnostic| {
@@ -394,7 +484,7 @@ fn diagnostics_json(source: &str, diagnostics: &[Diagnostic], phase: CheckPhase)
         .collect()
 }
 
-fn declaration_json(source: &str, declaration: &Declaration) -> Value {
+fn declaration_json(source: &Utf16Offsets<'_>, declaration: &Declaration) -> Value {
     json!({
         "name": declaration.name,
         "span": span_json(source, declaration.span),
@@ -406,6 +496,12 @@ fn declaration_json(source: &str, declaration: &Declaration) -> Value {
         "scope": span_json(source, declaration.scope),
         "lexical": declaration.lexical,
         "member": declaration.member,
+        "access": match declaration.visibility() {
+            tsp::ast::AccessModifier::Public => "public",
+            tsp::ast::AccessModifier::Protected => "protected",
+            tsp::ast::AccessModifier::Private => "private",
+        },
+        "isStatic": declaration.is_static,
         "container": declaration.container,
         "containerSpan": declaration
             .container_span
@@ -419,7 +515,7 @@ fn declaration_json(source: &str, declaration: &Declaration) -> Value {
     })
 }
 
-fn export_json(source: &str, binding: &ExportBinding) -> Value {
+fn export_json(source: &Utf16Offsets<'_>, binding: &ExportBinding) -> Value {
     json!({
         "name": binding.name,
         "span": span_json(source, binding.span),
@@ -430,7 +526,7 @@ fn export_json(source: &str, binding: &ExportBinding) -> Value {
     })
 }
 
-fn outline_json(source: &str, symbol: &OutlineSymbol) -> Value {
+fn outline_json(source: &Utf16Offsets<'_>, symbol: &OutlineSymbol) -> Value {
     json!({
         "name": symbol.name,
         "detail": symbol.detail,
@@ -445,7 +541,7 @@ fn outline_json(source: &str, symbol: &OutlineSymbol) -> Value {
     })
 }
 
-fn statement_summary(source: &str, statement: &Statement) -> Value {
+fn statement_summary(source: &Utf16Offsets<'_>, statement: &Statement) -> Value {
     let mut value = json!({
         "kind": statement_kind(&statement.kind),
         "span": span_json(source, statement.span),
@@ -518,19 +614,42 @@ fn first_variable_name(declaration: &tsp::ast::VariableStatement) -> Option<&str
         .map(|identifier: &Identifier| identifier.name.as_str())
 }
 
-fn span_json(source: &str, span: Span) -> Value {
-    json!({
-        "start": utf16_offset(source, span.start),
-        "end": utf16_offset(source, span.end),
-    })
+struct Utf16Offsets<'a> {
+    source: &'a str,
+    corrections: Vec<(usize, usize)>,
 }
 
-fn utf16_offset(source: &str, byte_offset: usize) -> usize {
-    let mut offset = byte_offset.min(source.len());
-    while offset > 0 && !source.is_char_boundary(offset) {
-        offset -= 1;
+impl<'a> Utf16Offsets<'a> {
+    fn new(source: &'a str) -> Self {
+        let mut corrections = Vec::new();
+        let mut difference = 0;
+        for (byte, character) in source.char_indices().filter(|(_, ch)| !ch.is_ascii()) {
+            difference += character.len_utf8() - character.len_utf16();
+            corrections.push((byte + character.len_utf8(), difference));
+        }
+        Self {
+            source,
+            corrections,
+        }
     }
-    source[..offset].encode_utf16().count()
+
+    fn offset(&self, byte: usize) -> usize {
+        let mut byte = byte.min(self.source.len());
+        while !self.source.is_char_boundary(byte) {
+            byte -= 1;
+        }
+        let count = self.corrections.partition_point(|(end, _)| *end <= byte);
+        self.corrections[..count]
+            .last()
+            .map_or(byte, |(_, difference)| byte - difference)
+    }
+}
+
+fn span_json(source: &Utf16Offsets<'_>, span: Span) -> Value {
+    json!({
+        "start": source.offset(span.start),
+        "end": source.offset(span.end),
+    })
 }
 
 fn byte_offset_for_utf16(source: &str, utf16_offset: usize) -> usize {
@@ -548,9 +667,26 @@ fn byte_offset_for_utf16(source: &str, utf16_offset: usize) -> usize {
 mod tests {
     use super::{
         analyze, check_project, parse, semantic_token_types, semantic_tokens, signature_help,
-        span_json, utf16_offset, Span,
+        span_json, Span, Utf16Offsets,
     };
     use serde_json::Value;
+
+    fn utf16_offset(source: &str, byte_offset: usize) -> usize {
+        source[..byte_offset].encode_utf16().count()
+    }
+
+    #[test]
+    fn indexes_ascii_bmp_and_supplementary_offsets() {
+        let source = "x\r\n中😀e\u{301}";
+        let index = Utf16Offsets::new(source);
+        for byte in 0..=source.len() + 2 {
+            let boundary = (0..=byte.min(source.len()))
+                .rev()
+                .find(|at| source.is_char_boundary(*at))
+                .unwrap();
+            assert_eq!(index.offset(byte), utf16_offset(source, boundary));
+        }
+    }
 
     #[test]
     fn returns_statement_summaries() {
@@ -778,7 +914,7 @@ mod tests {
         let tokens = result.as_array().expect("semantic tokens array");
         assert!(tokens.iter().all(|token| {
             !(token["tokenType"] == "keyword"
-                && token["span"] == span_json(source, Span::new(13, 19)))
+                && token["span"] == span_json(&Utf16Offsets::new(source), Span::new(13, 19)))
         }));
     }
 

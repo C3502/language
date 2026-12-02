@@ -5,6 +5,7 @@ const implementation = require('./binding.cjs')
 if (
   typeof implementation.parse !== 'function'
   || typeof implementation.analyze !== 'function'
+  || typeof implementation.indexExports !== 'function'
   || typeof implementation.semanticTokens !== 'function'
   || typeof implementation.semanticTokenTypes !== 'function'
   || typeof implementation.checkProject !== 'function'
@@ -12,7 +13,7 @@ if (
   || typeof implementation.signatureHelp !== 'function'
 ) {
   throw new TypeError(
-    'The TSP napi binding does not expose parse/analyze/semanticTokens/semanticTokenTypes/checkProject/checkEditorProject/signatureHelp',
+    'The TSP napi binding does not expose parse/analyze/indexExports/semanticTokens/semanticTokenTypes/checkProject/checkEditorProject/signatureHelp',
   )
 }
 
@@ -29,6 +30,9 @@ module.exports = {
     return JSON.parse(
       implementation.analyze(source, platform, architecture, evaluation, sourcePath),
     )
+  },
+  indexExports(source, platform, architecture, evaluation, sourcePath) {
+    return JSON.parse(implementation.indexExports(source, platform, architecture, evaluation, sourcePath))
   },
   semanticTokens(source, platform, architecture, evaluation, sourcePath) {
     return JSON.parse(
@@ -56,6 +60,9 @@ module.exports = {
   },
   checkEditorProject(sourcesJson, readSource, platform, architecture, evaluation) {
     return JSON.parse(implementation.checkEditorProject(sourcesJson, readSource, platform, architecture, evaluation))
+  },
+  analyzeEditorProject(sourcesJson, readSource, platform, architecture, evaluation) {
+    return JSON.parse(implementation.checkEditorProject(sourcesJson, readSource, platform, architecture, evaluation, true))
   },
   signatureHelp(source, offset, sourcePath) {
     const result = implementation.signatureHelp(source, offset, sourcePath)

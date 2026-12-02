@@ -34,6 +34,16 @@ assert.ok(declaration)
 assert.deepEqual(declaration.span, { start: 6, end: 11 })
 assert.equal(typeof tsp.version(), 'string')
 
+const factory = 'export class Box { count: Number = 0 }\nexport function box() { return new Box() }'
+const consumer = 'import { box, Box as Result } from "./factory"\nconst value = box()\nconst count = value.count\nconst invalid: String = count'
+assert.deepEqual(tsp.indexExports(factory).map(symbol => symbol.label), ['Box', 'box'])
+assert.equal(tsp.indexExports('export * from "./factory"'), null)
+const checked = tsp.analyzeEditorProject(JSON.stringify([{ path: 'app.tsp', source: consumer }]), name => name === 'factory.tsp' ? factory : undefined)
+assert.ok(checked.diagnostics.some(issue => issue.code === 'initializer-type-mismatch'))
+const bindings = checked.analyses[0].analysis.declarations
+assert.equal(bindings.find(decl => decl.name === 'value').typeName, 'Result')
+assert.equal(bindings.find(decl => decl.name === 'count').typeName, 'Number')
+
 const semanticTokens = tsp.semanticTokens(source, 'linux', 'x64')
 assert.equal(semanticTokens[0].tokenType, 'keyword')
 const copyStart = source.indexOf('copy')
