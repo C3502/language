@@ -1296,6 +1296,7 @@ pub struct QuoteExpression {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum QuoteCategory {
     SourceFile,
+    SourceFileNode,
     TypeNode,
     ClassDeclaration,
     FunctionDeclaration,

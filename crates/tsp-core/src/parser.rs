@@ -5083,7 +5083,7 @@ impl Parser {
         expected_type_name: Option<&str>,
     ) -> ParseResult<QuoteNode> {
         match category {
-            QuoteCategory::SourceFile => {
+            QuoteCategory::SourceFile | QuoteCategory::SourceFileNode => {
                 let start = self.current().span.start;
                 let mut statements = Vec::new();
                 while !self.at_eof() {
@@ -7538,7 +7538,8 @@ fn quote_spread_placeholder(index: usize, length: usize) -> String {
 
 pub(crate) fn quote_category_for_name(name: &str) -> QuoteCategory {
     match name {
-        "SourceFile" | "SourceFileNode" => QuoteCategory::SourceFile,
+        "SourceFile" => QuoteCategory::SourceFile,
+        "SourceFileNode" => QuoteCategory::SourceFileNode,
         "TypeNode"
         | "TypeReference"
         | "NamedType"

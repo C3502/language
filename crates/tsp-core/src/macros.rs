@@ -5744,7 +5744,8 @@ pub(crate) fn quoted_node_kind(quote: &QuoteExpression) -> Option<&'static str> 
             interface_member_kind_name(&interface.members.first()?.kind)
         }
         (QuoteCategory::Parameter, _) => "Parameter",
-        (_, QuoteNode::SourceFile(_)) => "SourceFile",
+        (QuoteCategory::SourceFile, QuoteNode::SourceFile(_)) => "SourceFile",
+        (_, QuoteNode::SourceFile(_)) => "SourceFileNode",
         (_, QuoteNode::Type(node)) => type_kind_name(&node.kind),
         (_, QuoteNode::Statement(node)) => statement_kind_name(&node.kind),
         (_, QuoteNode::Expression(node)) => expression_kind_name(&node.kind),

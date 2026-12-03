@@ -150,7 +150,7 @@ fn checks_source_file_and_class_fields_during_macro_expansion() {
     let result = tsp::check(
         r#"
 import type { Optional } from "std"
-import type { ClassDeclaration, ClassMember, Diagnostic, SourceFileNode, Statement, TypeNode } from "std/ast"
+import type { ClassDeclaration, ClassMember, Diagnostic, SourceFile, SourceFileNode, Statement, TypeNode } from "std/ast"
 import { useMacroContext } from "std/ast"
 
 macro Inspect(target: ClassDeclaration, failure: Diagnostic): ClassDeclaration {
@@ -161,6 +161,10 @@ macro Inspect(target: ClassDeclaration, failure: Diagnostic): ClassDeclaration {
   const code: Optional<String> = failure.code
   const statements: Statement[] = source.statements
   const parsed: SourceFileNode = quote { class First {} class Second {} }
+  const typed: SourceFile = quote { class Explicit {} }
+  const inferred = quote { class One {} class Two {} }
+  const syntax: SourceFileNode = inferred
+  if (typed.statementCount != 1 || syntax.statementCount != 2) { context.report(failure) }
   if (source.statementCount != statements.length || parsed.statementCount != 2 || parsed.statements.length != 2) {
     context.report(failure)
   }
