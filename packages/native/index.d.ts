@@ -112,6 +112,8 @@ export interface AnalyzeResult {
   words: Word[];
   operators?: { span: SourceSpan; protocol: string }[];
   memberReceivers?: { span: SourceSpan; expression: SourceSpan; type: string | null; isPath?: boolean }[];
+  arrowReturns?: { offset: number; type: string }[];
+  macroReturns?: { offset: number; type: string }[];
 }
 
 export interface SignatureParameter {

@@ -109,6 +109,8 @@ pub fn analyze(
                     "words": [],
                     "operators": [],
                     "memberReceivers": [],
+                    "arrowReturns": [],
+                    "macroReturns": [],
                 })
             }
         }
@@ -407,6 +409,12 @@ fn analysis_json(
                 "isDynamic": reference.is_dynamic,
             }))
             .collect::<Vec<_>>(),
+        "arrowReturns": analysis.arrow_returns.iter().map(|(end, ty)| json!({
+            "offset": source.offset(*end), "type": ty,
+        })).collect::<Vec<_>>(),
+        "macroReturns": analysis.macro_returns.iter().map(|(end, ty)| json!({
+            "offset": source.offset(*end), "type": ty,
+        })).collect::<Vec<_>>(),
         "operators": analysis.operators.iter().map(|(span, protocol)| json!({
             "span": span_json(source, *span), "protocol": protocol.name(),
         })).collect::<Vec<_>>(),

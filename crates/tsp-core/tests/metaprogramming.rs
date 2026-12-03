@@ -688,12 +688,106 @@ fn rejects_invalid_macro_return_types() {
         "macro Wrong(target: ClassDeclaration): unknown { return target }",
         "macro Wrong(target: ClassDeclaration): never { return target }",
         "macro Wrong(target: ClassDeclaration): Array<Number> { return [] }",
-        "macro Wrong(target: ClassDeclaration) { return target }",
+        "import type { ClassDeclaration } from \"std/ast\"\nmacro Wrong(target: ClassDeclaration) { return 1 }",
         "class User {}\nmacro Wrong(target: ClassDeclaration): User { return target }",
         "macro Wrong<T extends Number>(target: ClassDeclaration): T { return target }",
     ] {
         assert_diagnostic_code(source, "macro-return-type");
     }
+}
+
+#[test]
+fn infers_macro_results_and_expands_nodes_sequences_and_void() {
+    let source = r#"
+import type { ClassDeclaration as Target } from "std/ast"
+import { createClassDeclaration } from "std/ast"
+macro Keep<T extends Target>(node: T) { const copy = node; return quote { ${copy} } }
+macro Add(node: Target) { return [node, createClassDeclaration("Extra", [])] }
+macro Drop(node: Target) {}
+macro Replace(node: Target) { return quote { interface Made {} } }
+macro Generate(node: Target, replace: Boolean) {
+    if (replace) { return quote { class Generated {} } }
+    return node
+}
+export macro FromHelper(node: Target) { return makeReplacement() }
+function makeReplacement() { return quote { interface FromLaterHelper {} } }
+macro Choose(node: Target, keep: Boolean) {
+    if (keep) { return node }
+    return quote { function Switched() {} }
+}
+@Keep class Kept {}
+@Add class Original {}
+@Drop class Gone {}
+@Replace class Replaced {}
+@Generate(true) class Template {}
+@Generate(false) class Untouched {}
+@FromHelper class ForwardReference {}
+@Choose(false) class Fallback {}
+"#;
+    let diagnostics = check(source).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    let expanded = tsp::expand(source).unwrap();
+    let classes: Vec<_> = expanded
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Class(class) => Some(class.name.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        classes,
+        ["Kept", "Original", "Extra", "Generated", "Untouched"]
+    );
+    let interfaces: Vec<_> = expanded
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Interface(decl) => Some(decl.name.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(interfaces, ["Made", "FromLaterHelper"]);
+    assert!(expanded.statements.iter().any(|statement| matches!(&statement.kind, StatementKind::Function(function) if function.name.name == "Switched")));
+}
+
+#[test]
+fn infers_quoted_macro_results_in_the_target_member_category() {
+    let source = r#"
+import type { MethodDeclaration as Method, InterfaceMethodDeclaration, Parameter } from "std/ast"
+macro Rewrite<T extends Method>(member: T) { return quote { renamed(): Number { return 1 } } }
+macro RenameSignature(member: InterfaceMethodDeclaration) { return quote { signature(): String } }
+macro RenameParameter(parameter: Parameter) { return quote { amount: Number } }
+class Example { @Rewrite original(): Number { return 0 } }
+interface Contract { @RenameSignature original(): String }
+function read(example: Example): Number { return example.renamed() }
+function sign(contract: Contract): String { return contract.signature() }
+function consume(@RenameParameter input: Number): Number { return amount }
+"#;
+    let diagnostics = check(source).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[test]
+fn validates_inferred_macro_contracts_without_an_invocation() {
+    let prelude = "import type { ClassDeclaration as Target } from \"std/ast\"\n";
+    for value in ["1", "[1]", "[[node]]", "new ClassDeclaration()"] {
+        let source = format!("{prelude}class ClassDeclaration {{}}\nmacro Invalid(node: Target) {{ return {value} }}");
+        assert_diagnostic_code(&source, "macro-return-type");
+    }
+    let mixed = format!(
+        "{prelude}macro Mixed(node: Target, keep: Boolean) {{ if (keep) {{ return node }} }}"
+    );
+    assert_diagnostic_code(&mixed, "return-type-inference");
+    let invalid_branch = format!(
+        "{prelude}macro Invalid<T extends Target>(node: T, keep: Boolean) {{ if (keep) {{ return node }}; return 1 }}"
+    );
+    assert_diagnostic_code(&invalid_branch, "return-type-inference");
+    let signature = format!("{prelude}export macro Signature(node: Target)");
+    let diagnostics = tsp::parse_for_path(&signature, "macros.d.tsp").unwrap_err();
+    assert!(diagnostics
+        .iter()
+        .any(|issue| issue.code.as_deref() == Some("macro-return-type")));
 }
 
 #[test]

@@ -685,6 +685,8 @@ pub struct CallSite {
 
 #[derive(Debug, Clone, Default)]
 pub struct Analysis {
+    pub arrow_returns: Vec<(usize, String)>,
+    pub macro_returns: Vec<(usize, String)>,
     pub member_receivers: Vec<MemberReceiver>,
     pub operators: Vec<(Span, OperatorProtocol)>,
     pub declarations: Vec<Declaration>,
@@ -721,6 +723,8 @@ impl Analysis {
 
     pub fn with_types(source: &str, source_file: &SourceFile, types: &EditorTypes) -> Self {
         let mut builder = IndexBuilder {
+            arrow_returns: Vec::new(),
+            macro_returns: Vec::new(),
             source,
             types,
             operators: Vec::new(),
@@ -747,6 +751,8 @@ impl Analysis {
         module_references.dedup_by(|left, right| left.span == right.span);
         Self {
             declarations: builder.declarations,
+            arrow_returns: builder.arrow_returns,
+            macro_returns: builder.macro_returns,
             operators: builder.operators,
             member_receivers: builder.member_receivers,
             implemented_interfaces: builder.implemented_interfaces,
@@ -3465,6 +3471,8 @@ fn member_matches(declaration: &Declaration, offset: usize, container: Option<&s
 }
 
 struct IndexBuilder<'source> {
+    arrow_returns: Vec<(usize, String)>,
+    macro_returns: Vec<(usize, String)>,
     types: &'source EditorTypes,
     member_receivers: Vec<MemberReceiver>,
     source: &'source str,
@@ -3800,6 +3808,13 @@ impl<'source> IndexBuilder<'source> {
                 }
             }
             StatementKind::Macro(macro_declaration) => {
+                if let Some(ty) = self
+                    .types
+                    .get(&EditorTypeSite::Return(macro_declaration.span))
+                {
+                    self.macro_returns
+                        .push((macro_declaration.parameter_list_end, ty.clone()));
+                }
                 let detail =
                     self.signature_until(macro_declaration.span, macro_declaration.body.span);
                 if let Some(index) = self.push(
@@ -5433,6 +5448,12 @@ impl<'source> IndexBuilder<'source> {
     }
 
     fn visit_arrow(&mut self, arrow: &ArrowFunctionExpression, scope: Span) {
+        if let (Some(end), Some(ty)) = (
+            arrow.parameter_list_end,
+            self.types.get(&EditorTypeSite::Return(arrow.span)),
+        ) {
+            self.arrow_returns.push((end, ty.clone()));
+        }
         self.visit_type_parameters(&arrow.type_parameters, arrow.span);
         match &arrow.body {
             ArrowFunctionBody::Block(block) => {

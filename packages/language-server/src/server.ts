@@ -1150,6 +1150,14 @@ export function startServer(): void {
     }
     const seenPositions = new Set<number>()
     const hints: InlayHint[] = []
+    for (const returns of [analysis.arrowReturns, analysis.macroReturns]) {
+      for (const item of returns ?? []) {
+        if (start <= item.offset && item.offset <= end && !seenPositions.has(item.offset)) {
+          seenPositions.add(item.offset)
+          hints.push({ position: document.positionAt(item.offset), label: `: ${item.type}`, kind: 1 })
+        }
+      }
+    }
     for (const declaration of analysis.declarations) {
       if (
         start > declaration.span.end
@@ -1159,9 +1167,10 @@ export function startServer(): void {
         continue
       }
       const typeName = declaration.typeName?.trim()
-      if (!typeName || !seenPositions.add(declaration.span.end)) {
+      if (!typeName || seenPositions.has(declaration.span.end)) {
         continue
       }
+      seenPositions.add(declaration.span.end)
       hints.push({
         position: document.positionAt(declaration.span.end),
         label: `: ${typeName}`,
@@ -1198,9 +1207,10 @@ export function startServer(): void {
           continue
         }
         const name = signatureArgumentName(signature, argument.index)
-        if (!name || !seenPositions.add(argument.span.start)) {
+        if (!name || seenPositions.has(argument.span.start)) {
           continue
         }
+        seenPositions.add(argument.span.start)
         hints.push({
           position: document.positionAt(argument.span.start),
           label: `${name}:`,

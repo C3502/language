@@ -254,6 +254,42 @@ impl QuoteTypeEnvironment {
         self.resolve_inner(type_node, &mut HashSet::new())
     }
 
+    fn macro_target_category(
+        &self,
+        parameters: &[Parameter],
+        type_parameters: &[TypeParameter],
+    ) -> QuoteCategory {
+        let Some(mut target) = parameters
+            .first()
+            .and_then(|param| param.type_node.as_ref())
+        else {
+            return QuoteCategory::Declaration;
+        };
+        for _ in type_parameters {
+            let TypeNodeKind::Named { name, .. } = &target.kind else {
+                break;
+            };
+            let Some(bound) = type_parameters
+                .iter()
+                .find(|parameter| parameter.name.name == name.name)
+                .and_then(|parameter| parameter.constraint.as_ref())
+            else {
+                break;
+            };
+            target = bound;
+        }
+        match self.resolve(target).category {
+            category @ (QuoteCategory::ClassMember
+            | QuoteCategory::InterfaceMember
+            | QuoteCategory::Parameter
+            | QuoteCategory::Expression
+            | QuoteCategory::TypeNode
+            | QuoteCategory::Pattern
+            | QuoteCategory::Identifier) => category,
+            _ => QuoteCategory::Declaration,
+        }
+    }
+
     fn resolve_inner(
         &self,
         type_node: &TypeNode,
@@ -366,6 +402,11 @@ enum ParameterContext {
     AnnotationConstructor,
 }
 
+enum ReturnContext {
+    Callable(Option<TypeNode>),
+    InferredMacro(QuoteCategory),
+}
+
 struct Parser {
     tokens: Vec<Token>,
     lexical_error: Option<Diagnostic>,
@@ -382,7 +423,7 @@ struct Parser {
     quote_member_placeholders: HashSet<Span>,
     quote_spread_positions: HashMap<Span, bool>,
     quote_interpolation_depth: usize,
-    return_type_contexts: Vec<Option<TypeNode>>,
+    return_context: ReturnContext,
     in_ambient_declaration: bool,
     kind: SourceFileKind,
     ambient_spans: Vec<Span>,
@@ -414,7 +455,7 @@ impl Parser {
             quote_member_placeholders: HashSet::new(),
             quote_spread_positions: HashMap::new(),
             quote_interpolation_depth: 0,
-            return_type_contexts: Vec::new(),
+            return_context: ReturnContext::Callable(None),
             in_ambient_declaration: kind.is_declaration(),
             kind,
             ambient_spans: Vec::new(),
@@ -941,6 +982,7 @@ impl Parser {
         let name = self.expect_identifier()?;
         let type_parameters = self.parse_type_parameters()?;
         let parameters = self.parse_parameter_list()?;
+        let parameter_list_end = self.previous().span.end;
         let return_type = if self.eat_punct(Punctuation::Colon) {
             Some(self.parse_type_node()?)
         } else {
@@ -954,7 +996,14 @@ impl Parser {
                     "declaration contexts cannot contain implementation bodies",
                 ));
             }
-            self.parse_block_with_return_type(return_type.as_ref())?
+            if return_type.is_some() {
+                self.parse_block_with_return_type(return_type.as_ref())?
+            } else {
+                let category = self
+                    .quote_types
+                    .macro_target_category(&parameters, &type_parameters);
+                self.with_return_context(ReturnContext::InferredMacro(category), Self::parse_block)?
+            }
         } else if self.in_ambient_declaration {
             let empty = BlockStatement {
                 span: Span::empty(self.current().span.start),
@@ -975,6 +1024,7 @@ impl Parser {
                 name,
                 type_parameters,
                 parameters,
+                parameter_list_end,
                 return_type,
                 body,
             }),
@@ -3056,10 +3106,10 @@ impl Parser {
         };
 
         if !self.defer_quote_validation {
-            if let (Some(argument), Some(Some(return_type))) =
-                (argument.as_mut(), self.return_type_contexts.last().cloned())
+            if let (Some(argument), ReturnContext::Callable(Some(return_type))) =
+                (argument.as_mut(), &self.return_context)
             {
-                self.apply_quote_category(argument, &return_type)?;
+                self.apply_quote_category(argument, return_type)?;
             }
         }
 
@@ -3506,9 +3556,20 @@ impl Parser {
         &mut self,
         return_type: Option<&TypeNode>,
     ) -> ParseResult<BlockStatement> {
-        self.return_type_contexts.push(return_type.cloned());
-        let result = self.parse_block();
-        self.return_type_contexts.pop();
+        self.with_return_context(
+            ReturnContext::Callable(return_type.cloned()),
+            Self::parse_block,
+        )
+    }
+
+    fn with_return_context<T>(
+        &mut self,
+        context: ReturnContext,
+        parse: impl FnOnce(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<T> {
+        let previous = std::mem::replace(&mut self.return_context, context);
+        let result = parse(self);
+        self.return_context = previous;
         result
     }
 
@@ -4122,10 +4183,11 @@ impl Parser {
     }
 
     fn parse_trailing_closure(&mut self) -> ParseResult<ArrowFunctionExpression> {
-        let body = self.parse_block()?;
+        let body = self.parse_block_with_return_type(None)?;
         let span = body.span;
         Ok(ArrowFunctionExpression {
             span,
+            parameter_list_end: None,
             type_parameters: Vec::new(),
             parameters: Vec::new(),
             return_type: None,
@@ -4743,14 +4805,6 @@ impl Parser {
     }
 
     fn parse_quote_expression(&mut self) -> ParseResult<Expression> {
-        self.parse_quote_expression_with_category(None, None)
-    }
-
-    fn parse_quote_expression_with_category(
-        &mut self,
-        category: Option<QuoteCategory>,
-        expected_type_name: Option<&str>,
-    ) -> ParseResult<Expression> {
         let start = self
             .expect_keyword(Keyword::Quote, "expected `quote`")?
             .span
@@ -4778,40 +4832,36 @@ impl Parser {
                 let end = self.bump().span.end;
                 let body_span = Span::new(body_open.span.end, end);
                 let span = Span::new(start, end);
-                let (resolved_category, node) = if self.defer_quote_validation {
-                    (category.unwrap_or(QuoteCategory::Generic), None)
-                } else if category.is_none() && self.quote_interpolation_depth > 0 {
-                    match self.validate_quote_body(
-                        Some(QuoteCategory::Expression),
-                        None,
-                        &items,
-                        body_span,
-                    ) {
-                        Ok(node) => (QuoteCategory::Expression, Some(Box::new(node))),
-                        Err(_) => (
-                            QuoteCategory::Generic,
-                            Some(Box::new(
-                                self.validate_quote_body(None, None, &items, body_span)?,
-                            )),
-                        ),
-                    }
+                let (category, node) = if self.defer_quote_validation {
+                    (QuoteCategory::Generic, None)
                 } else {
-                    let resolved_category = category.unwrap_or(QuoteCategory::Generic);
-                    (
-                        resolved_category,
-                        Some(Box::new(self.validate_quote_body(
-                            category,
-                            expected_type_name,
-                            &items,
-                            body_span,
-                        )?)),
-                    )
+                    let preferred = if self.quote_interpolation_depth > 0 {
+                        Some(QuoteCategory::Expression)
+                    } else if let ReturnContext::InferredMacro(category) = self.return_context {
+                        Some(category)
+                    } else {
+                        None
+                    };
+                    let preferred_node = preferred.and_then(|category| {
+                        let node = self
+                            .validate_quote_body(Some(category), None, &items, body_span)
+                            .ok()?;
+                        Some((category, node))
+                    });
+                    let (category, node) = match preferred_node {
+                        Some(result) => result,
+                        None => (
+                            QuoteCategory::Generic,
+                            self.validate_quote_body(None, None, &items, body_span)?,
+                        ),
+                    };
+                    (category, Some(Box::new(node)))
                 };
                 return Ok(Expression {
                     span,
                     kind: ExpressionKind::Quote(QuoteExpression {
                         span,
-                        category: resolved_category,
+                        category,
                         body: QuoteBody {
                             span: body_span,
                             items,
@@ -5105,16 +5155,18 @@ impl Parser {
             }
             QuoteCategory::Declaration => {
                 let statement = self.parse_statement()?;
-                if !is_declaration_statement(&statement.kind) {
-                    return Err(Diagnostic::error(
-                        statement.span,
-                        "expected a declaration in the quoted syntax",
-                    ));
+                if !self.quote_member_placeholders.contains(&statement.span) {
+                    if !is_declaration_statement(&statement.kind) {
+                        return Err(Diagnostic::error(
+                            statement.span,
+                            "expected a declaration in the quoted syntax",
+                        ));
+                    }
+                    self.expect_quoted_node_name(
+                        expected_type_name,
+                        statement_matches_name(&statement.kind, expected_type_name),
+                    )?;
                 }
-                self.expect_quoted_node_name(
-                    expected_type_name,
-                    statement_matches_name(&statement.kind, expected_type_name),
-                )?;
                 Ok(QuoteNode::Statement(Box::new(statement)))
             }
             QuoteCategory::ClassMember => {
@@ -5461,6 +5513,7 @@ impl Parser {
             span,
             kind: ExpressionKind::Arrow(Box::new(ArrowFunctionExpression {
                 span,
+                parameter_list_end: Some(parameter_span.end),
                 type_parameters: Vec::new(),
                 parameters: vec![parameter],
                 return_type: None,
@@ -5495,6 +5548,7 @@ impl Parser {
         parameters: Vec<Parameter>,
         is_async: bool,
     ) -> ParseResult<Expression> {
+        let parameter_list_end = self.previous().span.end;
         let return_type = if self.eat_punct(Punctuation::Colon) {
             Some(self.parse_type_node()?)
         } else {
@@ -5509,6 +5563,7 @@ impl Parser {
             span,
             kind: ExpressionKind::Arrow(Box::new(ArrowFunctionExpression {
                 span,
+                parameter_list_end: Some(parameter_list_end),
                 type_parameters,
                 parameters,
                 return_type,
@@ -5526,7 +5581,10 @@ impl Parser {
             let block = self.parse_block_with_return_type(return_type)?;
             Ok(ArrowFunctionBody::Block(block))
         } else {
-            let mut expression = self.parse_expression()?;
+            let mut expression = self.with_return_context(
+                ReturnContext::Callable(return_type.cloned()),
+                Self::parse_expression,
+            )?;
             if !self.defer_quote_validation {
                 if let Some(return_type) = return_type {
                     self.apply_quote_category(&mut expression, return_type)?;

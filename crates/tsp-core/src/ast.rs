@@ -907,6 +907,7 @@ pub struct MacroDeclaration {
     pub name: Identifier,
     pub type_parameters: Vec<TypeParameter>,
     pub parameters: Vec<Parameter>,
+    pub parameter_list_end: usize,
     pub return_type: Option<TypeNode>,
     pub body: BlockStatement,
 }
@@ -1438,6 +1439,7 @@ pub enum AssignmentOperator {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ArrowFunctionExpression {
     pub span: Span,
+    pub parameter_list_end: Option<usize>,
     pub type_parameters: Vec<TypeParameter>,
     pub parameters: Vec<Parameter>,
     pub return_type: Option<TypeNode>,

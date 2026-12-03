@@ -5711,6 +5711,49 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     }
 }
 
+pub(crate) fn quoted_replacement(quote: &QuoteExpression) -> Option<&Expression> {
+    let span = match (quote.category, quote.body.node.as_deref()?) {
+        (
+            QuoteCategory::Declaration | QuoteCategory::InterfaceMember | QuoteCategory::Parameter,
+            QuoteNode::Statement(statement),
+        ) => statement.span,
+        (QuoteCategory::ClassMember, QuoteNode::Expression(expression)) => expression.span,
+        _ => return None,
+    };
+    quote.body.items.iter().find_map(|item| match item {
+        QuoteItem::Interpolation(part) if !part.is_spread && part.span == span => {
+            Some(&part.expression)
+        }
+        _ => None,
+    })
+}
+
+pub(crate) fn quoted_node_kind(quote: &QuoteExpression) -> Option<&'static str> {
+    let node = quote.body.node.as_deref()?;
+    Some(match (quote.category, node) {
+        (QuoteCategory::ClassMember, QuoteNode::Expression(expression)) => {
+            let ExpressionKind::Class(class) = &expression.kind else {
+                return None;
+            };
+            class_member_kind_name(&class.members.first()?.kind)
+        }
+        (QuoteCategory::InterfaceMember, QuoteNode::Statement(statement)) => {
+            let StatementKind::Interface(interface) = &statement.kind else {
+                return None;
+            };
+            interface_member_kind_name(&interface.members.first()?.kind)
+        }
+        (QuoteCategory::Parameter, _) => "Parameter",
+        (_, QuoteNode::SourceFile(_)) => "SourceFile",
+        (_, QuoteNode::Type(node)) => type_kind_name(&node.kind),
+        (_, QuoteNode::Statement(node)) => statement_kind_name(&node.kind),
+        (_, QuoteNode::Expression(node)) => expression_kind_name(&node.kind),
+        (_, QuoteNode::Pattern(node)) => pattern_kind_name(&node.kind),
+        (_, QuoteNode::Identifier(_)) => "Identifier",
+        (_, QuoteNode::Annotation(_)) => "Annotation",
+    })
+}
+
 pub(crate) fn visit_quote_references(
     source: &mut SourceFile,
     visit: &mut dyn FnMut(&mut Identifier),
@@ -7803,6 +7846,7 @@ fn create_arrow_function_expression(
             span: Span::new(span.start, end),
             kind: ExpressionKind::Arrow(Box::new(ArrowFunctionExpression {
                 span: Span::new(span.start, end),
+                parameter_list_end: None,
                 type_parameters: Vec::new(),
                 parameters,
                 return_type: None,
@@ -9500,6 +9544,7 @@ fn substitute_arrow_function(
 ) -> MacroResult<ArrowFunctionExpression> {
     Ok(ArrowFunctionExpression {
         span: arrow.span,
+        parameter_list_end: arrow.parameter_list_end,
         type_parameters: arrow
             .type_parameters
             .into_iter()

@@ -41,6 +41,22 @@ fn source(body: &str) -> String {
 }
 
 #[test]
+fn infers_empty_promise_callbacks_without_requiring_a_return_value() {
+    assert_ok(&source(
+        r#"
+const empty: Promise<void, never> = new Promise().then((value) => {})
+const cleanup: Promise<Number, NetworkError> = request().finally(() => {})
+const mapped: Promise<String, never> = Promise.resolve(1).then(value => { return "text" })
+const chained: Promise<Number, never> = mapped.then(text => text.length)
+"#,
+    ));
+    assert_code(
+        &source("request().then((value): Number => {})"),
+        "missing-return",
+    );
+}
+
+#[test]
 fn catch_success_includes_original_fulfillment_and_recovery() {
     assert_ok(&source(
         r#"

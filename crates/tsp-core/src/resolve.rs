@@ -56,6 +56,12 @@ fn std_operator_protocol(canonical: &str) -> Option<&'static str> {
     crate::operator::OperatorProtocol::from_name(name).map(crate::operator::OperatorProtocol::name)
 }
 
+fn is_std_ast_node(canonical: &str) -> bool {
+    canonical
+        .strip_prefix("<std:std/ast>::")
+        .is_some_and(stdlib::is_ast_node_type_name)
+}
+
 fn std_export_name(name: &str) -> Option<&'static str> {
     std_export_for_canonical(name)
         .or_else(|| stdlib::export_by_name(name))
@@ -16599,9 +16605,14 @@ impl Resolver {
             return None;
         };
         let category = self.static_type_for_expression(category)?;
-        let StaticType::Literal(StaticLiteral::String(name)) = self.types.get(category)? else {
+        let StaticType::Literal(StaticLiteral::String(name)) = self.types.get(category)?.clone()
+        else {
             return None;
         };
+        self.std_ast_node_type(&name)
+    }
+
+    fn std_ast_node_type(&mut self, name: &str) -> Option<usize> {
         if !stdlib::is_ast_node_type_name(name) {
             return None;
         }
@@ -19211,6 +19222,28 @@ impl Resolver {
         if candidates.len() == 1 {
             return candidates.first().copied();
         }
+        if self.in_macro_declaration {
+            for candidate in &mut candidates {
+                let mut seen = HashSet::new();
+                while matches!(
+                    self.types.get(*candidate),
+                    Some(StaticType::TypeParameter { .. })
+                ) {
+                    if !seen.insert(*candidate) {
+                        return None;
+                    }
+                    *candidate = *self.type_parameter_constraints.get(candidate)?;
+                }
+            }
+            candidates.sort_unstable();
+            candidates.dedup();
+            if let [only] = candidates.as_slice() {
+                return Some(*only);
+            }
+            if let Some(node) = self.common_ast_node_type(&candidates) {
+                return Some(node);
+            }
+        }
         if candidates.iter().any(|candidate| {
             matches!(
                 self.types.get(*candidate),
@@ -19240,6 +19273,38 @@ impl Resolver {
             })
             .collect::<Vec<_>>();
         (minimal.len() == 1).then(|| minimal[0])
+    }
+
+    fn common_ast_node_type(&mut self, types: &[usize]) -> Option<usize> {
+        let nodes = types
+            .iter()
+            .map(|ty| match self.types.get(*ty)? {
+                StaticType::Interface(name) if is_std_ast_node(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let mut pending = vec![*nodes.first()?];
+        let mut visited = HashSet::new();
+        let mut common = Vec::new();
+        while let Some(name) = pending.pop() {
+            if !visited.insert(name) {
+                continue;
+            }
+            if nodes
+                .iter()
+                .all(|node| self.interface_derives_from(node, name))
+            {
+                common.push(name);
+            } else if let Some(contract) = self.interfaces.get(name) {
+                pending.extend(contract.bases.iter().map(String::as_str));
+            }
+        }
+        let nearest = common.iter().find(|node| {
+            common
+                .iter()
+                .all(|base| self.interface_derives_from(node, base))
+        })?;
+        Some(self.intern_type(StaticType::Interface((*nearest).to_owned())))
     }
 
     fn match_value_info(&mut self, expression: &MatchExpression) -> MatchValueInfo {
@@ -19874,6 +19939,12 @@ impl Resolver {
         }
         match &expression.kind {
             ExpressionKind::This => return self.lexical_receiver(),
+            ExpressionKind::Quote(quote) => {
+                if let Some(interpolated) = crate::macros::quoted_replacement(quote) {
+                    return self.static_type_for_expression(interpolated);
+                }
+                return self.std_ast_node_type(crate::macros::quoted_node_kind(quote)?);
+            }
             ExpressionKind::Parenthesized(inner) => return self.static_type_for_expression(inner),
             ExpressionKind::Import(import) => {
                 let module = self
@@ -28907,10 +28978,25 @@ impl Resolver {
     }
 
     fn resolve_statement_list(&mut self, statements: &[Statement], is_module_scope: bool) {
-        let mut remaining = statements.iter();
+        let mut macros = Vec::new();
+        let mut remaining = statements.iter().filter(|statement| {
+            let declaration = match &statement.kind {
+                StatementKind::Export(ExportDeclaration {
+                    kind: ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner),
+                    ..
+                }) => &inner.kind,
+                other => other,
+            };
+            if matches!(declaration, StatementKind::Macro(decl) if decl.return_type.is_none() && !decl.body.span.is_empty()) {
+                macros.push(*statement);
+                false
+            } else {
+                true
+            }
+        }).peekable();
         while let Some(statement) = remaining.next() {
             self.resolve_statement(statement, is_module_scope);
-            if !remaining.as_slice().is_empty()
+            if remaining.peek().is_some()
                 && (!self.promise_effects.is_empty() || !self.catch_scopes.is_empty())
                 && self.callable_body_flow(std::slice::from_ref(statement), false)
                     == BlockFlow::Returns
@@ -28922,6 +29008,9 @@ impl Resolver {
                 });
                 break;
             }
+        }
+        for statement in macros {
+            self.resolve_statement(statement, is_module_scope);
         }
     }
 
@@ -29124,9 +29213,7 @@ impl Resolver {
                     .expect("scope exists")
                     .namespace_block = block;
                 self.predeclare_scope_bindings(&namespace.body);
-                for statement in &namespace.body {
-                    self.resolve_statement(statement, true);
-                }
+                self.resolve_statement_list(&namespace.body, true);
                 self.resolve_export_lists(&namespace.body);
                 self.pop_scope();
             }
@@ -29144,7 +29231,7 @@ impl Resolver {
             }
             StatementKind::Macro(macro_declaration) => {
                 let previous = std::mem::replace(&mut self.in_macro_declaration, true);
-                self.resolve_callable(
+                let inferred = self.resolve_callable(
                     &macro_declaration.type_parameters,
                     &macro_declaration.parameters,
                     macro_declaration.return_type.as_ref(),
@@ -29156,6 +29243,20 @@ impl Resolver {
                     None,
                 );
                 self.in_macro_declaration = previous;
+                if let Some(inferred) = inferred {
+                    if !self.valid_inferred_macro_return(inferred, true, &mut HashSet::new()) {
+                        self.diagnostics.push(Diagnostic::error_with_code(
+                            macro_declaration.name.span,
+                            "macro-return-type",
+                            format!(
+                                "inferred macro return type `{}` must be an AST node, an AST node sequence, or void",
+                                self.format_static_type(inferred, true)
+                            ),
+                        ));
+                    } else if let Some(sites) = &mut self.editor_types {
+                        sites.insert(EditorTypeSite::Return(macro_declaration.span), inferred);
+                    }
+                }
             }
             StatementKind::DeclareGlobal(declare_global) => {
                 self.push_scope();
@@ -31503,6 +31604,51 @@ impl Resolver {
         }
     }
 
+    fn valid_inferred_macro_return(
+        &mut self,
+        ty: usize,
+        allow_sequence_or_void: bool,
+        visiting: &mut HashSet<usize>,
+    ) -> bool {
+        if !visiting.insert(ty) {
+            return false;
+        }
+        let valid = match self.types.get(ty).cloned() {
+            Some(StaticType::Void) => allow_sequence_or_void,
+            Some(StaticType::Never) => !allow_sequence_or_void,
+            Some(StaticType::Interface(name) | StaticType::GenericInterface { name, .. }) => {
+                is_std_ast_node(&name)
+            }
+            Some(StaticType::Array(element) | StaticType::ReadonlyArray(element)) => {
+                allow_sequence_or_void && self.valid_inferred_macro_return(element, false, visiting)
+            }
+            Some(StaticType::Tuple(elements) | StaticType::ReadonlyTuple(elements)) => {
+                allow_sequence_or_void
+                    && elements
+                        .into_iter()
+                        .all(|element| self.valid_inferred_macro_return(element, false, visiting))
+            }
+            Some(StaticType::Union(members)) => members.into_iter().all(|member| {
+                self.valid_inferred_macro_return(member, allow_sequence_or_void, visiting)
+            }),
+            Some(StaticType::Enum(_) | StaticType::GenericEnum { .. }) => {
+                let expanded = self.expand_cast_domain(ty, &mut HashSet::new());
+                expanded != ty
+                    && self.valid_inferred_macro_return(expanded, allow_sequence_or_void, visiting)
+            }
+            Some(StaticType::TypeParameter { .. }) => self
+                .type_parameter_constraints
+                .get(&ty)
+                .copied()
+                .is_some_and(|bound| {
+                    self.valid_inferred_macro_return(bound, allow_sequence_or_void, visiting)
+                }),
+            _ => false,
+        };
+        visiting.remove(&ty);
+        valid
+    }
+
     fn set_function_inferred_return(&mut self, name: &str, span: Span, inferred: usize) {
         if let Some(sites) = &mut self.editor_types {
             sites.insert(EditorTypeSite::Return(span), inferred);
@@ -32414,7 +32560,9 @@ impl Resolver {
                 ));
             }
         }
-        let mut return_type_id = annotated_return_type.or(contextual_return_type);
+        let expected_return = contextual_return_type
+            .filter(|ty| !matches!(self.types.get(*ty), Some(StaticType::Unknown)));
+        let mut return_type_id = annotated_return_type.or(expected_return);
         let mut return_promise_type = None;
         if arrow.is_async {
             if let Some(annotated) = return_type_id {
@@ -32427,7 +32575,7 @@ impl Resolver {
             }
         }
         let tracks_promise_effects = self.begin_promise_effects(
-            annotated_return_type.or(contextual_return_type),
+            annotated_return_type.or(expected_return),
             arrow.span,
             arrow.is_async,
         );
@@ -32495,12 +32643,7 @@ impl Resolver {
         } else {
             None
         };
-        let contextual_return_is_unknown = contextual_return_type.is_some_and(|return_type| {
-            matches!(self.types.get(return_type), Some(StaticType::Unknown))
-        });
-        if arrow.return_type.is_none()
-            && (contextual_return_type.is_none() || contextual_return_is_unknown)
-        {
+        if arrow.return_type.is_none() && expected_return.is_none() {
             let inferred_return =
                 self.infer_callable_return_type(arrow.span, completion, arrow.is_async);
             if let Some(inferred_return) = inferred_return {
@@ -32511,6 +32654,9 @@ impl Resolver {
                 };
                 self.arrow_return_overrides
                     .insert((arrow.span.start, arrow.span.end), inferred_return);
+                if let Some(sites) = &mut self.editor_types {
+                    sites.insert(EditorTypeSite::Return(arrow.span), inferred_return);
+                }
             }
         }
         let type_id = self.arrow_static_type_in_scope(arrow, contextual_signature.as_ref());

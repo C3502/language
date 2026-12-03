@@ -2603,11 +2603,13 @@ impl<'a> AnnotationValidator<'a> {
         constraints: &HashMap<String, Option<TypeNode>>,
     ) {
         let Some(return_type) = &declaration.return_type else {
-            self.error_with_code(
-                declaration.span,
-                MACRO_RETURN_TYPE_CODE,
-                "macro declarations must declare an AST node, AST node sequence, or void return type",
-            );
+            if declaration.body.span.is_empty() {
+                self.error_with_code(
+                    declaration.name.span,
+                    MACRO_RETURN_TYPE_CODE,
+                    "a macro signature without an implementation requires an explicit return type",
+                );
+            }
             return;
         };
         if !self.macro_return_type_is_valid(

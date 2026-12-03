@@ -139,7 +139,7 @@ import type { ClassDeclaration as Decl } from "std/ast"
 import { createClassDeclaration, createIdentifier } from "std/ast"
 import { makeName } from "../shared/ident"
 
-export macro Rename(target: Decl): Decl {
+export macro Rename(target: Decl) {
   const name = createIdentifier(makeName("RenamedResult"))
   return createClassDeclaration(name, target.members)
 }
@@ -151,7 +151,7 @@ export macro Rename(target: Decl): Decl {
 import type * as Ast from "std/ast"
 import { createIdentifier } from "std/ast"
 
-export macro Mark(target: Ast.ClassDeclaration): Ast.ClassDeclaration {
+export macro Mark(target: Ast.ClassDeclaration) {
   const name = createIdentifier("MarkedResult")
   const declaration: Ast.ClassDeclaration = quote {
     class ${name} {}

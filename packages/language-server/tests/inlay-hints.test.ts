@@ -37,6 +37,81 @@ interface InlayHint {
 }
 
 describe('tsp language server inlay hints', () => {
+  it('shows macro body inference in signatures and at the end of the parameter list', async () => {
+    const source = [
+      'import type { NamespaceDeclaration, FunctionDeclaration } from "std/ast"',
+      '/* 😀 */ export macro Describe(target: NamespaceDeclaration) { return target }',
+      'macro Keep<T extends FunctionDeclaration>(target: T) { const copy = target; return copy }',
+      `macro Splice<T extends FunctionDeclaration>(target: T) { return quote { \${target} } }`,
+      'macro Switch<T extends FunctionDeclaration>(target: T, keep: Boolean) { if (keep) { return target }; return quote { class Replacement {} } }',
+      'macro Drop(target: FunctionDeclaration) {}',
+      'macro Pick(target: FunctionDeclaration, keep: Boolean) { if (keep) { return target }; return quote { class Replacement {} } }',
+      'macro Typed(target: FunctionDeclaration): FunctionDeclaration { return target }',
+      'macro Nested(target: FunctionDeclaration) { const make = () => quote { class Inner {} }; const block = () => { return quote { class Other {} } }; return target }',
+      '@Describe export namespace Kept {}',
+    ].join('\n')
+    const textDocument = { uri: URI }
+    const output = await runSession([
+      initialize(1),
+      notification('initialized', {}),
+      openDocument(URI, source),
+      request(2, 'textDocument/inlayHint', { textDocument, range: fullRange(source) }),
+      request(3, 'textDocument/hover', { textDocument, position: endOf(source, '@Desc') }),
+      request(4, 'shutdown'),
+      notification('exit', {}),
+    ])
+    const hints = result(output, 2) as InlayHint[]
+    for (const [signature, type] of [
+      ['Describe(target: NamespaceDeclaration)', 'NamespaceDeclaration'],
+      ['Keep<T extends FunctionDeclaration>(target: T)', 'T'],
+      ['Splice<T extends FunctionDeclaration>(target: T)', 'T'],
+      ['Switch<T extends FunctionDeclaration>(target: T, keep: Boolean)', 'Declaration'],
+      ['Drop(target: FunctionDeclaration)', 'void'],
+      ['Pick(target: FunctionDeclaration, keep: Boolean)', 'Declaration'],
+      ['Nested(target: FunctionDeclaration)', 'FunctionDeclaration'],
+      ['const make = ()', 'ClassExpression'],
+      ['const block = ()', 'ClassExpression'],
+    ] as const) {
+      expect(hints).toContainEqual({ position: endOf(source, signature), label: `: ${type}`, kind: 1 })
+    }
+    expect(hints.map(hint => hint.position)).not.toContainEqual(endOf(source, 'Typed(target: FunctionDeclaration)'))
+    expect(result(output, 3)).toMatchObject({ contents: { value: expect.stringContaining('Describe(target: NamespaceDeclaration): NamespaceDeclaration') } })
+  })
+
+  it('shows inferred callback returns and propagates them through then chains', async () => {
+    const source = [
+      'import { Promise } from "std/async"',
+      'const empty = new Promise().then((value) => {})',
+      'const mapped = Promise.resolve(1).then((number) => { return "text" })',
+      'const chained = mapped.then(text => text.length)',
+      'const explicit = mapped.then((text): Number => text.length)',
+      'function map<T, U>(item: T, callback: (arg: T) => U): U { return callback(item) }',
+      'const lifted = map(1, async (item) => { return item })',
+    ].join('\n')
+    const output = await runSession([
+      initialize(1),
+      notification('initialized', {}),
+      openDocument(URI, source),
+      request(2, 'textDocument/inlayHint', { textDocument: { uri: URI }, range: fullRange(source) }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+    const hints = result(output, 2) as InlayHint[]
+    for (const [needle, type] of [
+      ['(value)', 'void'],
+      ['(number)', 'String'],
+      ['mapped.then(text', 'Number'],
+      ['const empty', 'Promise<void, never>'],
+      ['const mapped', 'Promise<String, never>'],
+      ['const chained', 'Promise<Number, never>'],
+      ['async (item)', 'Promise<Number, never>'],
+      ['const lifted', 'Promise<Number, never>'],
+    ] as const) {
+      expect(hints).toContainEqual({ position: endOf(source, needle), label: `: ${type}`, kind: 1 })
+    }
+    expect(hints.map(hint => hint.position)).not.toContainEqual(endOf(source, '(text)'))
+  })
+
   it('serves inferred let and const types with UTF-16 positions', async () => {
     const source = [
       'const count = 1; const emoji = "😀"; let after = count;',

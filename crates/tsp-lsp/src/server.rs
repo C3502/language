@@ -1305,6 +1305,15 @@ impl Server {
                 }))
             })
             .collect::<Vec<_>>();
+        for (offset, ty) in analysis.arrow_returns.iter().chain(&analysis.macro_returns) {
+            if start <= *offset && *offset <= end && seen_positions.insert(*offset) {
+                hints.push(json!({
+                    "position": document.position_json(*offset),
+                    "label": format!(": {ty}"),
+                    "kind": 1
+                }));
+            }
+        }
         for call in &analysis.call_sites {
             let Some(help) = self.call_signature_help_at(document, call) else {
                 continue;
