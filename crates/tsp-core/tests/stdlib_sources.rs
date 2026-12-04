@@ -27,6 +27,7 @@ fn all_embedded_sources_are_valid_declaration_files() {
         "std/binary",
         "std/utils",
         "std/ast",
+        "std/process",
     ]);
     assert_eq!(STDLIB_SOURCES.len(), expected.len());
     assert_eq!(

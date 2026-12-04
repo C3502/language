@@ -24,6 +24,11 @@ enum CliCommand {
         json: bool,
         target: CompilationTarget,
     },
+    Build {
+        entry: String,
+        output: Option<String>,
+        emit: String,
+    },
     Lsp,
 }
 
@@ -41,6 +46,11 @@ fn main() -> ExitCode {
             json,
             target,
         } => run_check(&paths, json, target),
+        CliCommand::Build {
+            entry,
+            output,
+            emit,
+        } => run_build(&entry, output.as_deref(), &emit),
         CliCommand::Lsp => run_lsp(),
     }
 }
@@ -73,6 +83,17 @@ where
                 .collect(),
             json: matches.get_flag("json"),
             target: target_from_matches(matches),
+        }),
+        Some(("build", matches)) => Ok(CliCommand::Build {
+            entry: matches
+                .get_one::<String>("entry")
+                .expect("clap requires the entry argument")
+                .clone(),
+            output: matches.get_one::<String>("out").cloned(),
+            emit: matches
+                .get_one::<String>("emit")
+                .expect("clap provides the default backend")
+                .clone(),
         }),
         Some(("lsp", _)) => Ok(CliCommand::Lsp),
         _ => unreachable!("clap requires a known subcommand"),
@@ -113,6 +134,31 @@ fn cli() -> ClapCommand {
                         .action(ArgAction::SetTrue),
                 )
                 .args(target_arguments()),
+        )
+        .subcommand(
+            ClapCommand::new("build")
+                .about("Compile a TSP entry module to JavaScript")
+                .arg(
+                    Arg::new("entry")
+                        .help("TSP entry module to compile")
+                        .required(true)
+                        .value_name("entry"),
+                )
+                .arg(
+                    Arg::new("out")
+                        .help("Write the generated JavaScript to this file")
+                        .long("out")
+                        .short('o')
+                        .value_name("file"),
+                )
+                .arg(
+                    Arg::new("emit")
+                        .help("Select the output backend")
+                        .long("emit")
+                        .value_name("backend")
+                        .default_value("js")
+                        .value_parser(["js"]),
+                ),
         )
         .subcommand(ClapCommand::new("lsp").about("Run the TSP language server over stdio"))
 }
@@ -280,6 +326,179 @@ fn run_lsp() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn run_build(entry: &str, output: Option<&str>, emit: &str) -> ExitCode {
+    debug_assert_eq!(
+        emit, "js",
+        "clap restricts --emit to the JavaScript backend"
+    );
+
+    let path = PathBuf::from(entry);
+    let source = match read_source(entry) {
+        Ok(source) => source,
+        Err(exit_code) => return exit_code,
+    };
+
+    let output = output
+        .map(PathBuf::from)
+        .unwrap_or_else(|| path.with_extension("mjs"));
+
+    if let Err(error) = ensure_output_is_not_entry(&path, &output) {
+        eprintln!("error: {error}");
+        return ExitCode::FAILURE;
+    }
+
+    if let Err(exit_code) = check_build_project(entry, &path, &source) {
+        return exit_code;
+    }
+
+    match tsp_backend_js::emit_project(".", &path) {
+        Ok(javascript) => {
+            if let Err(error) = write_output(&output, &javascript) {
+                eprintln!("error: could not write `{}`: {error}", output.display());
+                return ExitCode::FAILURE;
+            }
+            println!("wrote {}", output.display());
+            ExitCode::SUCCESS
+        }
+        Err(diagnostics) => {
+            for diagnostic in &diagnostics {
+                print_diagnostic(entry, &source, diagnostic);
+            }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs the full frontend pipeline over the entry and its transitive
+/// dependencies before any code is generated, so a build never emits output
+/// for a project that `tsp check` would reject.
+fn check_build_project(entry: &str, path: &Path, source: &str) -> Result<(), ExitCode> {
+    let (files, load_errors) =
+        check_project_files_with_target(&[path.to_path_buf()], CompilationTarget::default());
+
+    let mut failed = !load_errors.is_empty();
+    for diagnostic in &load_errors {
+        print_diagnostic(entry, source, diagnostic);
+    }
+    for file in &files {
+        for diagnostic in &file.diagnostics {
+            print_check_diagnostic(&file.path, &file.source, diagnostic);
+            failed = true;
+        }
+    }
+
+    if failed {
+        eprintln!("error: build aborted because the project has errors");
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
+}
+
+/// Refuses to write generated code over the entry source file, including
+/// through symlinks and hard links.
+fn ensure_output_is_not_entry(entry: &Path, output: &Path) -> Result<(), String> {
+    let entry_identity = normalized_path(entry)?;
+    let output_identity = normalized_path(output)?;
+
+    if entry_identity == output_identity || same_file(entry, output) {
+        return Err(format!(
+            "output `{}` resolves to the entry source file `{}`; refusing to overwrite it",
+            output.display(),
+            entry.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Resolves a path to a stable identity: canonical when it exists, otherwise
+/// the canonical parent joined with the file name.
+fn normalized_path(path: &Path) -> Result<PathBuf, String> {
+    if let Ok(canonical) = fs::canonicalize(path) {
+        return Ok(canonical);
+    }
+
+    let absolute = std::path::absolute(path)
+        .map_err(|error| format!("could not resolve `{}`: {error}", path.display()))?;
+    let name = absolute
+        .file_name()
+        .ok_or_else(|| format!("`{}` does not name a file", path.display()))?;
+    let parent = match absolute.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let parent = fs::canonicalize(parent)
+        .map_err(|error| format!("could not resolve `{}`: {error}", parent.display()))?;
+    Ok(parent.join(name))
+}
+
+#[cfg(unix)]
+fn same_file(left: &Path, right: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::metadata(left), fs::metadata(right)) {
+        (Ok(left), Ok(right)) => left.dev() == right.dev() && left.ino() == right.ino(),
+        _ => false,
+    }
+}
+
+#[cfg(windows)]
+fn same_file(left: &Path, right: &Path) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    match (fs::metadata(left), fs::metadata(right)) {
+        (Ok(left), Ok(right)) => {
+            left.volume_serial_number() == right.volume_serial_number()
+                && left.file_index() == right.file_index()
+        }
+        _ => false,
+    }
+}
+
+#[cfg(not(any(unix, windows)))]
+fn same_file(_left: &Path, _right: &Path) -> bool {
+    false
+}
+
+/// Writes the generated module through a temporary file in the destination
+/// directory so a failed write never leaves a truncated artifact behind.
+fn write_output(output: &Path, contents: &str) -> Result<(), String> {
+    use std::io::Write;
+
+    let directory = match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let file_name = output
+        .file_name()
+        .ok_or_else(|| format!("`{}` does not name a file", output.display()))?;
+
+    let mut temporary_name = OsString::from(".");
+    temporary_name.push(file_name);
+    temporary_name.push(format!(".{}-{}", std::process::id(), unique_suffix()));
+    let temporary = directory.join(temporary_name);
+
+    let written = (|| -> std::io::Result<()> {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, output)
+    })();
+
+    if written.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    written.map_err(|error| error.to_string())
+}
+
+fn unique_suffix() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or_default()
 }
 
 fn read_source(path: &str) -> Result<String, ExitCode> {
@@ -549,6 +768,27 @@ mod tests {
     #[test]
     fn parses_lsp_subcommand() {
         assert_eq!(parse_arguments(["tsp", "lsp"]).unwrap(), CliCommand::Lsp);
+    }
+
+    #[test]
+    fn parses_build_subcommand() {
+        assert_eq!(
+            parse_arguments(["tsp", "build", "app.tsp"]).unwrap(),
+            CliCommand::Build {
+                entry: "app.tsp".to_owned(),
+                output: None,
+                emit: "js".to_owned(),
+            }
+        );
+        assert_eq!(
+            parse_arguments(["tsp", "build", "app.tsp", "-o", "app.mjs"]).unwrap(),
+            CliCommand::Build {
+                entry: "app.tsp".to_owned(),
+                output: Some("app.mjs".to_owned()),
+                emit: "js".to_owned(),
+            }
+        );
+        assert!(parse_arguments(["tsp", "build", "app.tsp", "--emit", "wasm"]).is_err());
     }
 
     #[test]

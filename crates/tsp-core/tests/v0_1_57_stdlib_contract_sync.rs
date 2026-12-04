@@ -1,7 +1,7 @@
 use tsp::stdlib::{
-    contract_member, enum_members, export, export_by_name, module_exports, operator_protocols,
-    type_contract, type_contract_for_export, StdEnumMemberKind, StdEnumMemberValue, StdExportKind,
-    StdMemberKind, StdMemberVisibility,
+    contract_member, enum_members, export, export_by_name, is_constructor, module_exports,
+    operator_protocols, type_contract, type_contract_for_export, StdEnumMemberKind,
+    StdEnumMemberValue, StdExportKind, StdMemberKind, StdMemberVisibility,
 };
 
 fn enum_member_names(specifier: &str, name: &str) -> Vec<&'static str> {
@@ -101,6 +101,7 @@ fn std_module_exports_match_confirmed_placement() {
         ("std/utils", "Date"),
         ("std/utils", "JSON"),
         ("std/utils", "console"),
+        ("std/process", "Console"),
         ("std/ast", "SyntaxKind"),
         ("std/ast", "Type"),
         ("std/ast", "TypeChecker"),
@@ -434,4 +435,17 @@ fn operator_protocol_table_has_the_confirmed_twenty_members() {
             "Comparable",
         ]
     );
+}
+
+#[test]
+fn process_console_is_a_module_value_and_not_constructible() {
+    let console = export_by_name("Console").expect("Console must be globally discoverable");
+    assert_eq!(console.name, "Console");
+    assert_eq!(console.kind, StdExportKind::Value);
+    assert_eq!(console, export("std/process", "Console").unwrap());
+    assert_eq!(console, module_exports("std/process").unwrap()[0]);
+    assert!(console.has_value());
+    assert!(!console.has_type());
+    assert!(!console.constructible);
+    assert!(!is_constructor("Console"));
 }

@@ -1,4 +1,4 @@
-//! Canonical module layout for the v0.1.61 standard library.
+//! Canonical module layout for the v0.1.62 standard library.
 //!
 //! The frontend uses these tables for import validation and for assigning
 //! type-argument arity to imported standard-library symbols. Runtime
@@ -1466,6 +1466,8 @@ const UTILS_EXPORTS: &[StdExport] = &[
     StdExport::value("console"),
 ];
 
+const PROCESS_EXPORTS: &[StdExport] = &[StdExport::value("Console")];
+
 pub fn is_ast_node_type_name(name: &str) -> bool {
     AST_NODE_TYPE_NAMES.contains(&name)
 }
@@ -1479,6 +1481,7 @@ pub fn module_exports(specifier: &str) -> Option<&'static [StdExport]> {
         "std/binary" => Some(BINARY_EXPORTS),
         "std/utils" => Some(UTILS_EXPORTS),
         "std/ast" => Some(ast_exports()),
+        "std/process" => Some(PROCESS_EXPORTS),
         _ => None,
     }
 }
@@ -1502,6 +1505,7 @@ pub fn export_by_name(name: &str) -> Option<StdExport> {
         ASYNC_EXPORTS,
         BINARY_EXPORTS,
         UTILS_EXPORTS,
+        PROCESS_EXPORTS,
     ]
     .into_iter()
     .flatten()
@@ -1540,6 +1544,7 @@ pub fn is_constructor(name: &str) -> bool {
         ASYNC_EXPORTS,
         BINARY_EXPORTS,
         UTILS_EXPORTS,
+        PROCESS_EXPORTS,
     ]
     .into_iter()
     .flatten()

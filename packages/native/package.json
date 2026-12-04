@@ -1,6 +1,6 @@
 {
   "name": "tsp-native",
-  "version": "0.1.61",
+  "version": "0.1.62",
   "description": "napi-rs bindings for the TSP parser and analysis engine.",
   "main": "./index.cjs",
   "types": "./index.d.ts",

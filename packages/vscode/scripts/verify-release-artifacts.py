@@ -818,6 +818,7 @@ class Verifier:
                     "extension/server/language-server/stdlib/std/binary.d.tsp",
                     "extension/server/language-server/stdlib/std/utils.d.tsp",
                     "extension/server/language-server/stdlib/std/ast.d.tsp",
+                    "extension/server/language-server/stdlib/std/process.d.tsp",
                     "extension/server/native/binding.cjs",
                     "extension/server/native/index.cjs",
                     "extension/server/native/package.json",

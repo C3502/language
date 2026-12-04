@@ -1775,6 +1775,7 @@ pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedMo
         static BINARY: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
         static UTILS: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
         static AST: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
+        static PROCESS: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
     }
     let slot = match specifier {
         "std" => &CORE,
@@ -1784,6 +1785,7 @@ pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedMo
         "std/binary" => &BINARY,
         "std/utils" => &UTILS,
         "std/ast" => &AST,
+        "std/process" => &PROCESS,
         _ => return None,
     };
     slot.with(|module| {

@@ -21,9 +21,9 @@ interface StdDefinitionModule {
 }
 
 const DECLARATION_PATTERN
-  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(class|interface|enum|function|macro|annotation|type)\s+([A-Za-z_$][\w$]*)/gm
+  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(class|interface|enum|function|macro|annotation|type|namespace)\s+([A-Za-z_$][\w$]*)/gm
 const DECLARATION_START_PATTERN
-  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(?:class|interface|enum|function|macro|annotation|type)\b/gm
+  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(?:class|interface|enum|function|macro|annotation|type|namespace)\b/gm
 const ENUM_MEMBER_PATTERN
   = /^([ \t]*)([A-Z_$][\w$]*)(?:\s*\([^)]*\))?\s*(?:[=,:]|$)/i
 const RE_EXPORT_PATTERN = /^export\s+\{\s*([A-Za-z_$][\w$]*)\s*\}\s*(?:;\s*)?$/gm
@@ -193,6 +193,7 @@ function indexMembers(
     const next = regions[index + 1]?.start ?? source.length
     const body = source.slice(region.start, next)
     const isEnum = /^export\s+(?:declare\s+)?enum\b/.test(body)
+    const isNamespace = /^export\s+(?:declare\s+)?namespace\b/.test(body)
     const valueMembers = isEnum ? stdValueEnumMembers(specifier, region.name) : undefined
     const braceStart = body.indexOf('{')
     const braceEnd = body.lastIndexOf('}')
@@ -208,7 +209,9 @@ function indexMembers(
       }
       const match = isEnum
         ? enumMemberMatch(line)
-        : typeMemberMatch(line)
+        : isNamespace
+          ? namespaceMemberMatch(line)
+          : typeMemberMatch(line)
       const member = match?.name
       if (
         !member
@@ -239,6 +242,17 @@ function enumMemberMatch(line: string): MemberMatch | null {
 
 function typeMemberMatch(line: string): MemberMatch | null {
   const match = /^([ \t]*)(?:(?:public|private|protected|static|abstract|readonly|get|set)\s+)*([A-Za-z_$][\w$]*)\??\s*(?:[(:<=]|$)/.exec(line)
+  const indent = match?.[1]
+  const name = match?.[2]
+  if (!indent || !name) {
+    return null
+  }
+  const prefixEnd = indent.length + line.slice(indent.length).indexOf(name)
+  return { indent, name, index: prefixEnd }
+}
+
+function namespaceMemberMatch(line: string): MemberMatch | null {
+  const match = /^([ \t]*)(?:(?:export|declare)\s+)*(?:abstract\s+)?(?:function|const|let|var|class|interface|enum|type|namespace)\s+([A-Za-z_$][\w$]*)/.exec(line)
   const indent = match?.[1]
   const name = match?.[2]
   if (!indent || !name) {

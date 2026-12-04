@@ -4394,6 +4394,17 @@ impl<'source> IndexBuilder<'source> {
                 result = Some(inferred.clone());
             }
         }
+        let parameters = if declaration.kind == SymbolKind::Macro {
+            let explicit = parameters.get(1..).unwrap_or_default();
+            let labels = explicit
+                .iter()
+                .map(|parameter| self.parameter_label(parameter))
+                .collect::<Vec<_>>();
+            label = format!("@{name}({})", labels.join(", "));
+            explicit
+        } else {
+            parameters
+        };
         self.signatures.push(Signature {
             declaration_index,
             name,
@@ -7007,6 +7018,37 @@ export default function create(): Number {
     }
 
     #[test]
+    fn macro_signature_help_only_lists_explicit_parameters() {
+        let source = r#"
+import type { NamespaceDeclaration } from "std/ast"
+macro Describe(target: NamespaceDeclaration, description = "", count: Number = 1) { return target }
+macro Keep(target: NamespaceDeclaration) { return target }
+@Describe("demo", 2) namespace Example {}
+@Keep() namespace Other {}
+"#;
+        let analysis = Analysis::new(source, &parse(source).unwrap());
+        for (prefix, active) in [("@Describe(", 0), ("@Describe(\"demo\", ", 1)] {
+            let offset = source.find(prefix).unwrap() + prefix.len();
+            let help = analysis.signature_help(source, offset).unwrap();
+            assert_eq!(help.active_parameter, active);
+            let signature = &help.signatures[0];
+            assert_eq!(
+                signature.label,
+                r#"@Describe(description = "", count: Number = 1)"#
+            );
+            assert_eq!(signature.parameters.len(), 2);
+            assert_eq!(
+                signature.parameters[active].label,
+                [r#"description = """#, "count: Number = 1"][active]
+            );
+        }
+        let offset = source.find("@Keep(").unwrap() + "@Keep(".len();
+        let signature = &analysis.signature_help(source, offset).unwrap().signatures[0];
+        assert_eq!(signature.label, "@Keep()");
+        assert!(signature.parameters.is_empty());
+    }
+
+    #[test]
     fn provides_annotation_constructor_signature_help() {
         let source = concat!(
             "annotation Route {\n",
@@ -7649,6 +7691,7 @@ type Missing = Models.Hidden;
             ("std/async", "setTimeout", 6),
             ("std/binary", "Uint8Array", 7),
             ("std/utils", "Math", 6),
+            ("std/process", "Console", 6),
             ("std/ast", "TypeNode", 8),
             ("std/ast", "createIdentifier", 6),
         ] {

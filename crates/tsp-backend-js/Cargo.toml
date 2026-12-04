@@ -1,0 +1,16 @@
+[package]
+name = "tsp-backend-js"
+
+version.workspace = true
+
+edition.workspace = true
+
+rust-version.workspace = true
+
+publish.workspace = true
+
+[dependencies]
+tsp = { package = "tsp-core", path = "../tsp-core" }
+
+[lints]
+workspace = true

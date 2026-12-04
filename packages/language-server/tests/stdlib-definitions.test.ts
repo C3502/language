@@ -10,7 +10,7 @@ describe('real stdlib definitions', () => {
   const resolver = createStdDefinitionResolver(ROOT)
 
   it('resolves std modules to real .d.tsp files', () => {
-    for (const specifier of ['std', 'std/operator', 'std/collections', 'std/async', 'std/binary', 'std/utils', 'std/ast']) {
+    for (const specifier of ['std', 'std/operator', 'std/collections', 'std/async', 'std/binary', 'std/utils', 'std/ast', 'std/process']) {
       const uri = resolver.resolveModuleUri(specifier)
       const relative = specifier === 'std' ? 'std/index' : specifier
       expect(uri, specifier).toBe(url.pathToFileURL(path.join(ROOT, `${relative}.d.tsp`)).href)
@@ -46,6 +46,11 @@ describe('real stdlib definitions', () => {
     expect(sourceText(typeChecker!)).toBe('getTypeOf')
     const abortSignal = resolver.resolve('std/async', 'AbortSignal', 'reason')
     expect(sourceText(abortSignal!)).toBe('reason')
+  })
+
+  it('locates namespace declarations and their members', () => {
+    expect(sourceText(resolver.resolve('std/process', 'Console')!)).toBe('Console')
+    expect(sourceText(resolver.resolve('std/process', 'Console', 'log')!)).toBe('log')
   })
 
   it('locates SyntaxKind and semantic Type declarations', () => {

@@ -457,6 +457,37 @@ export macro Wrong<T extends {constraint}>(target: T): T {{ return createClassDe
 }
 
 #[test]
+fn macro_call_contract_errors_point_at_the_invocation() {
+    let module = MacroModule::new(
+        "./macros",
+        r#"import type { NamespaceDeclaration } from "std/ast"
+export macro Describe(target: NamespaceDeclaration, description: String) { return target }"#,
+    );
+    for (invocation, target, message) in [
+        ("@Describe", "namespace Example {}", "missing required"),
+        ("@Describe(17)", "namespace Example {}", "expects String"),
+        (
+            "@Describe(\"ok\", 17)",
+            "namespace Example {}",
+            "extra argument",
+        ),
+        (
+            "@Describe(\"ok\")",
+            "class Example {}",
+            "expects a NamespaceDeclaration target",
+        ),
+    ] {
+        let source = format!("import {{ Describe }} from \"./macros\"\n{invocation}\n{target}");
+        let diagnostics = expand_with_modules(&source, std::slice::from_ref(&module)).unwrap_err();
+        let error = diagnostics
+            .iter()
+            .find(|error| error.message.contains(message))
+            .unwrap_or_else(|| panic!("{diagnostics:?}"));
+        assert_eq!(&source[error.span.start..error.span.end], invocation);
+    }
+}
+
+#[test]
 fn imported_macros_resolve_through_explicit_module_sources() {
     let source = r#"
 import { PublicImported as Imported } from "./macros"

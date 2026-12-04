@@ -449,18 +449,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsp-backend-js"
+version = "0.1.62"
+dependencies = [
+ "tsp-core",
+]
+
+[[package]]
 name = "tsp-cli"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "clap",
  "serde_json",
+ "tsp-backend-js",
  "tsp-core",
  "tsp-lsp",
 ]
 
 [[package]]
 name = "tsp-core"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "num-bigint",
  "num-traits",
@@ -469,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "tsp-lsp"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "serde_json",
  "tsp-core",
@@ -478,7 +486,7 @@ dependencies = [
 
 [[package]]
 name = "tsp-napi"
-version = "0.1.61"
+version = "0.1.62"
 dependencies = [
  "napi",
  "napi-build",

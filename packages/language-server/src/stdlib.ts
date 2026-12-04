@@ -42,6 +42,7 @@ export interface StdTypeContract {
 export interface StdExport {
   name: string
   kind: StdExportKind
+  namespace?: boolean
   constructible?: boolean
   typeParameters?: readonly [required: number, total: number]
   enumMembers?: readonly StdEnumMember[]
@@ -830,6 +831,8 @@ const UTILS_EXPORTS: readonly StdExport[] = [
   valueExport('console'),
 ]
 
+const PROCESS_EXPORTS: readonly StdExport[] = [namespaceExport('Console')]
+
 const AST_EXPORTS: readonly StdExport[] = [
   typeExport('Node'),
   typeExport('Declaration'),
@@ -970,6 +973,7 @@ export const STD_MODULES: readonly StdModule[] = [
   { specifier: 'std/binary', exports: BINARY_EXPORTS },
   { specifier: 'std/utils', exports: UTILS_EXPORTS },
   { specifier: 'std/ast', exports: AST_EXPORTS },
+  { specifier: 'std/process', exports: PROCESS_EXPORTS },
 ]
 
 const MODULES_BY_SPECIFIER = new Map(
@@ -1241,7 +1245,7 @@ export function stdExportHoverMarkdown(
   specifier: string,
   exportInfo: StdExport,
 ): string {
-  const classification = stdExportClassification(exportInfo.kind)
+  const classification = stdExportClassification(exportInfo)
   const parameters = exportInfo.typeParameters
     ? `\n\nType parameters: ${exportInfo.typeParameters[0]} required, ${exportInfo.typeParameters[1]} total`
     : ''
@@ -1256,13 +1260,16 @@ export function stdModuleHoverMarkdown(specifier: string): string {
   const exports = module.exports
     .map(
       exportInfo =>
-        `- \`${exportInfo.name}\` (${stdExportClassification(exportInfo.kind)})`,
+        `- \`${exportInfo.name}\` (${stdExportClassification(exportInfo)})`,
     )
     .join('\n')
   return `standard library module \`${specifier}\`\n\n${exports}`
 }
 
 function stdExportCompletionKind(exportInfo: StdExport): number {
+  if (exportInfo.namespace) {
+    return 9
+  }
   if (exportInfo.kind === 'type') {
     return 8
   }
@@ -1279,10 +1286,14 @@ function stdExportDetail(
   specifier: string,
   exportInfo: StdExport,
 ): string {
-  return `${stdExportClassification(exportInfo.kind)} export from "${specifier}"`
+  return `${stdExportClassification(exportInfo)} export from "${specifier}"`
 }
 
-function stdExportClassification(kind: StdExportKind): string {
+function stdExportClassification(exportInfo: StdExport): string {
+  if (exportInfo.namespace) {
+    return 'namespace'
+  }
+  const kind = exportInfo.kind
   if (kind === 'type-and-value') {
     return 'type and value'
   }
@@ -1436,6 +1447,10 @@ function typeExport(
 
 function valueExport(name: string): StdExport {
   return { name, kind: 'value' }
+}
+
+function namespaceExport(name: string): StdExport {
+  return { name, kind: 'value', namespace: true }
 }
 
 function builtinMacroExport(name: string): StdExport {

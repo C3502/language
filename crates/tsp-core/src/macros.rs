@@ -3186,6 +3186,7 @@ fn validate_macro_target(
     module: usize,
     declaration: &MacroDeclaration,
     target: &MacroValue,
+    invocation_span: Span,
 ) -> MacroResult<()> {
     let Some(parameter) = declaration.parameters.first() else {
         return Err(MacroError::new(
@@ -3209,7 +3210,7 @@ fn validate_macro_target(
         Ok(())
     } else {
         Err(MacroError::new(
-            parameter.span,
+            invocation_span,
             "macro-target-mismatch",
             format!(
                 "macro `{}` expects a {} target, but `{}` was provided",
@@ -3842,7 +3843,13 @@ fn execute_macro(
         ));
     }
     let target = MacroValue::Node(target);
-    validate_macro_target(world, reference.module, declaration, &target)?;
+    validate_macro_target(
+        world,
+        reference.module,
+        declaration,
+        &target,
+        annotation.span,
+    )?;
     let mut evaluator = Evaluator::new(
         world,
         calling_module,
@@ -4028,7 +4035,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             &declaration.parameters,
             &declaration.type_parameters,
             values,
-            declaration.span,
+            annotation.span,
+            true,
         )
     }
 
@@ -4065,6 +4073,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         type_parameters: &[TypeParameter],
         values: Vec<MacroValue>,
         span: Span,
+        from_macro_invocation: bool,
     ) -> MacroResult<()> {
         self.type_parameters
             .extend(type_parameters.iter().map(|p| p.name.name.clone()));
@@ -4108,7 +4117,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         .resolve(type_node)
                         .map_or_else(|| type_node_display_name(type_node), str::to_owned);
                     return Err(MacroError::new(
-                        parameter.span,
+                        if from_macro_invocation {
+                            span
+                        } else {
+                            parameter.span
+                        },
                         "macro-argument-type",
                         format!(
                             "argument {} expects {expected}, got {}",
@@ -4915,7 +4928,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             CallTarget::Binding(ImportBinding::PreludeClass(name)) => self.call_prelude_conversion(span, name, arguments),
             CallTarget::Binding(ImportBinding::Function(reference)) => {
                 let function = &self.world.modules[reference.module].functions[reference.name];
-                self.call_user_function(reference.module, function, arguments)
+                self.call_user_function(reference.module, function, arguments, span)
             }
             CallTarget::Binding(ImportBinding::Macro(_)) => Err(MacroError::new(
                 span,
@@ -5317,6 +5330,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         function_module: usize,
         function: &FunctionDeclaration,
         arguments: Vec<MacroValue>,
+        call_span: Span,
     ) -> MacroResult<MacroValue> {
         if function.is_async || function.is_generator {
             return Err(MacroError::new(
@@ -5346,7 +5360,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             &function.parameters,
             &function.type_parameters,
             arguments,
-            function.span,
+            call_span,
+            false,
         )?;
         match evaluator.execute_block(&function.body)? {
             Flow::MatchYield(_) => Err(MacroError::new(

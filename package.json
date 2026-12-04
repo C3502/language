@@ -1,6 +1,6 @@
 {
   "name": "tsp-workspace",
-  "version": "0.1.61",
+  "version": "0.1.62",
   "private": true,
   "packageManager": "pnpm@11.25.0",
   "engines": {

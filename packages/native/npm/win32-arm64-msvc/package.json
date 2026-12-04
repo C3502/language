@@ -1,6 +1,6 @@
 {
   "name": "tsp-native-win32-arm64-msvc",
-  "version": "0.1.61",
+  "version": "0.1.62",
   "cpu": [
     "arm64"
   ],

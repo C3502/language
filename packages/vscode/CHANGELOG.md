@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.62
+
+- Add the `std/process` module with `Console.log` for writing UTF-8 text to standard output.
+- Add a minimal JavaScript backend that emits runnable Node.js ES modules from supported TSP programs.
+- Complete `std/process` completion, hover, and definition support in the language server.
+
 ## 0.1.61
 
 - Recognize bare members in ordinary enums as auto-numbered constants, including members named `String` or `Number`.

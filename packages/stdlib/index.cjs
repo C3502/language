@@ -13,6 +13,7 @@ const STDLIB_FILES = Object.freeze([
   Object.freeze({ specifier: 'std/binary', file: 'std/binary.d.tsp' }),
   Object.freeze({ specifier: 'std/utils', file: 'std/utils.d.tsp' }),
   Object.freeze({ specifier: 'std/ast', file: 'std/ast.d.tsp' }),
+  Object.freeze({ specifier: 'std/process', file: 'std/process.d.tsp' }),
 ])
 
 function version() {

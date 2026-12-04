@@ -1,10 +1,10 @@
 # TSP compiler frontend
 
-这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.61 的
+这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.62 的
 `Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析和静态检查实现；Node
 语言服务器通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。
 当前实现覆盖词法、语法、名称解析、类型检查、编译期宏执行、标准库身份表、
-LSP 和跨平台 CLI，尚不实现代码生成或运行时。
+LSP、跨平台 CLI，以及可输出 Node.js ES module 的最小 JavaScript 后端。
 
 ## 当前范围
 
@@ -31,6 +31,26 @@ LSP 和跨平台 CLI，尚不实现代码生成或运行时。
   不存在同步 `throw`。
 - 模式：字面量、绑定、类型模式、`||` 多模式、数组模式、枚举载荷模式、
   通配符和特殊常量模式。
+
+## 代码生成
+
+`tsp build <entry.tsp>` 生成可由 Node.js 直接执行的 `.mjs`。独立程序不要求入口
+函数，源文件顶层语句按顺序执行。当前后端只实现最小语法子集，并只接入
+`std/process` 的 `Console.log`：
+
+```tsp
+import { Console } from "std/process"
+
+Console.log("Hello, world!")
+```
+
+```bash
+cargo run -p tsp-cli -- build hello.tsp -o hello.mjs
+node hello.mjs
+```
+
+超出子集的语句、表达式或导入会报告 `backend-unsupported`，不会静默生成不完整
+代码。类、循环、异常、异步、数组、对象和 `new` 等能力仍待后续后端实现。
 
 ## 解析期校验
 
@@ -93,8 +113,8 @@ LSP 和跨平台 CLI，尚不实现代码生成或运行时。
 - 动态 `import()` 会解析编译期可确定的字符串路径，包括常量绑定和模板字符串，
   并根据目标模块推导 Promise 的命名空间类型和初始化拒绝类型。
 - 校验 `std`、`std/operator`、`std/collections`、`std/async`、`std/binary`、`std/utils`、
-  `std/ast` 的导出、类型实参、标准 enum 成员与带标签成员载荷数量；命名导入、
-  命名空间导入和重新导出共享同一套规范身份表。
+  `std/ast`、`std/process` 的导出、类型实参、标准 enum 成员与带标签成员载荷数量；
+  命名导入、命名空间导入和重新导出共享同一套规范身份表。
 - `Number`、`String`、`Boolean`、`BigInt`、`Symbol` 和 `Object` 的 Prelude
   绑定指向 `std` 中的类声明。显式导入及别名共享其声明身份。
 - `readonly` 字段和构造参数属性只能在字段初始化器或构造器中赋值；继承链上的
@@ -276,8 +296,10 @@ cargo run -p tsp-cli -- lsp
 
 - `crates/tsp-core`：核心库，lib target 仍命名为 `tsp`，包含词法、AST、解析、
   语法校验和名称解析。
-- `crates/tsp-cli`：`tsp` 命令，使用 `clap` 提供 `parse`、`resolve`、`check`
-  和 `lsp` 子命令。
+- `crates/tsp-cli`：`tsp` 命令，使用 `clap` 提供 `parse`、`resolve`、`check`、
+  `build` 和 `lsp` 子命令。
+- `crates/tsp-backend-js`：消费宏展开后的 AST，输出最小 Node.js ES module；
+  子集外语法产生 `backend-unsupported` 诊断。
 - `crates/tsp-lsp`：LSP 协议 framing、UTF-16 位置转换、AST 索引、服务端和
   `tsp-lsp` 二进制。
 - `crates/tsp-napi`：napi-rs 边界，将 `parse()`、`analyze()`、

@@ -72,6 +72,7 @@ import {
   stdContractMemberReferenceAtWord,
   stdEnumMemberReferenceAtWord,
   stdMemberReferenceAtWord,
+  stdValueAtReceiver,
   substituteTypeParameters,
   targetAt,
   wordAt,
@@ -463,6 +464,26 @@ export function startServer(): void {
         range: spanRange(document, word.span),
       }
     }
+    const stdValueMember = word?.member && word.receiver
+      ? stdValueAtReceiver(analysis, word.receiver, offset)
+      : undefined
+    if (word && stdValueMember) {
+      const value = stdTargetMarkdown(
+        stdDefinitions,
+        stdValueMember.specifier,
+        stdValueMember.exportName,
+        word.text,
+      )
+      if (value) {
+        return {
+          contents: {
+            kind: MarkupKind.Markdown,
+            value,
+          },
+          range: spanRange(document, word.span),
+        }
+      }
+    }
 
     const namespaceMember = symbols.namespaceMemberAt(
       { document, analysis },
@@ -507,7 +528,10 @@ export function startServer(): void {
           contents: {
             kind: MarkupKind.Markdown,
             value: exportInfo
-              ? stdExportHoverMarkdown(module.specifier, exportInfo)
+              ? exportInfo.namespace
+                ? stdTargetMarkdown(stdDefinitions, module.specifier, exportInfo.name)
+                ?? stdExportHoverMarkdown(module.specifier, exportInfo)
+                : stdExportHoverMarkdown(module.specifier, exportInfo)
               : stdModuleHoverMarkdown(module.specifier),
           },
           range: spanRange(document, word.span),
@@ -1754,6 +1778,28 @@ interface SignaturePlan {
   declarations: Declaration[]
 }
 
+function stdTargetMarkdown(
+  stdDefinitions: StdDefinitionResolver,
+  specifier: string,
+  name: string,
+  member?: string,
+): string | undefined {
+  const target = stdDefinitions.resolve(specifier, name, member)
+  const stdDocument = target
+    ? stdDefinitions.documentForUri(target.uri)
+    : undefined
+  if (!target || !stdDocument) {
+    return undefined
+  }
+  const source = stdDocument.getText()
+  const lineStart = source.lastIndexOf('\n', target.span.start - 1) + 1
+  const lineEnd = source.indexOf('\n', target.span.start)
+  const line = source.slice(lineStart, lineEnd < 0 ? undefined : lineEnd).trim()
+  const documentation = declarationMarkdown(source, target.span.start)
+  const description = documentation ? `${documentation}\n\n` : ''
+  return `${description}\`\`\`tsp\n${line}\n\`\`\`\n\nModule: \`${specifier}\``
+}
+
 function createCrossFileSymbols(
   documents: TextDocuments<TextDocument>,
   analysisForUri: (uri: string) => AnalyzeResult | undefined,
@@ -1975,7 +2021,10 @@ function createCrossFileSymbols(
       word.receiver,
     )
     if (!namespace) {
-      return undefined
+      const stdValue = stdValueAtReceiver(analysis, word.receiver, offset)
+      return stdValue
+        ? { specifier: stdValue.specifier, name: stdValue.exportName, member: word.text }
+        : undefined
     }
     const specifier = stdSpecifierForUri(namespace.uri)
     if (!specifier) {

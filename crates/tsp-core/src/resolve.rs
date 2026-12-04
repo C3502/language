@@ -123,6 +123,7 @@ fn std_export_specifier(name: &str) -> Option<&'static str> {
         "std/binary",
         "std/utils",
         "std/ast",
+        "std/process",
     ]
     .into_iter()
     .find(|specifier| stdlib::export(specifier, name).is_some())

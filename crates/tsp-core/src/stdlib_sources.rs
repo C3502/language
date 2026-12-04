@@ -1,4 +1,4 @@
-//! Embedded v0.1.61 standard library declaration files.
+//! Embedded v0.1.62 standard library declaration files.
 //!
 //! These are resource files for tooling and language servers. The frontend's
 //! canonical import tables remain in [`crate::stdlib`].
@@ -12,6 +12,7 @@ pub const STD_ASYNC: &str = include_str!("../../../stdlib/std/async.d.tsp");
 pub const STD_BINARY: &str = include_str!("../../../stdlib/std/binary.d.tsp");
 pub const STD_UTILS: &str = include_str!("../../../stdlib/std/utils.d.tsp");
 pub const STD_AST: &str = include_str!("../../../stdlib/std/ast.d.tsp");
+pub const STD_PROCESS: &str = include_str!("../../../stdlib/std/process.d.tsp");
 
 pub const STDLIB_SOURCES: &[(&str, &str)] = &[
     ("std", STD_INDEX),
@@ -21,6 +22,7 @@ pub const STDLIB_SOURCES: &[(&str, &str)] = &[
     ("std/binary", STD_BINARY),
     ("std/utils", STD_UTILS),
     ("std/ast", STD_AST),
+    ("std/process", STD_PROCESS),
 ];
 
 pub fn source(specifier: &str) -> Option<&'static str> {

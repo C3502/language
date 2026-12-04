@@ -1167,7 +1167,7 @@ function stdEnumAtReceiver(
   }
 }
 
-function stdValueAtReceiver(
+export function stdValueAtReceiver(
   analysis: AnalyzeResult,
   receiver: string,
   offset: number,

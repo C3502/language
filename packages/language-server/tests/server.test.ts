@@ -4766,6 +4766,7 @@ describe('tsp language server', () => {
       'std/binary',
       'std/collections',
       'std/operator',
+      'std/process',
       'std/utils',
     ])
     const collectionsModule = moduleItems.find(
@@ -4862,6 +4863,76 @@ describe('tsp language server', () => {
         expect(labels).not.toContain(label)
       }
     }
+  }, 15_000)
+
+  it('surfaces std/process Console members for completion, hover, and definitions', async () => {
+    const source = [
+      'import { Console } from "std/process"',
+      'Console.log("hi")',
+      '',
+    ].join('\n')
+    const uri = 'file:///std-process.tsp'
+    const importUri = 'file:///std-process-import.tsp'
+    const importSource = 'import {  } from "std/process"'
+    const output = await runSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      ...openDocuments([
+        [uri, source],
+        [importUri, importSource],
+      ]),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri },
+        position: afterText(source, 'Console.'),
+      }),
+      request(3, 'textDocument/hover', {
+        textDocument: { uri },
+        position: positionOf(source, 'Console', 1),
+      }),
+      request(4, 'textDocument/definition', {
+        textDocument: { uri },
+        position: positionOf(source, 'log'),
+      }),
+      request(5, 'textDocument/hover', {
+        textDocument: { uri },
+        position: positionOf(source, 'log'),
+      }),
+      request(6, 'textDocument/completion', {
+        textDocument: { uri: importUri },
+        position: afterText(importSource, 'import { '),
+      }),
+      request(7, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const labels = completionItems(output, 2).map(
+      (item: { label: string }) => item.label,
+    )
+    expect(labels).toContain('log')
+    const namespaceHover = hoverValue(output, 3)
+    expect(namespaceHover).toContain('Standard output')
+    expect(namespaceHover).toContain('std/process')
+    const memberHover = hoverValue(output, 5)
+    expect(memberHover).toContain('log(message: String): void')
+    expect(memberHover).toContain('Writes one line of text to standard output.')
+    expect(memberHover).toContain('std/process')
+    const consoleExport = completionItems(output, 6).find(
+      (item: { label: string }) => item.label === 'Console',
+    )
+    expect(consoleExport?.kind).toBe(9)
+    expect(consoleExport?.detail).toContain('namespace export')
+
+    const processPath = path.resolve(__dirname, '../../../stdlib/std/process.d.tsp')
+    const processSource = fs.readFileSync(processPath, 'utf8')
+    expect(output.find(message => message.id === 4)?.result).toEqual({
+      uri: url.pathToFileURL(processPath).href,
+      range: rangeOf(processSource, 'log', 1),
+    })
   }, 15_000)
 
   it('completes dynamic imports and export-from specifiers', async () => {
