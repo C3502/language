@@ -130,11 +130,7 @@ impl NameCollector {
                 self.statement(inner);
             }
             ExportKind::DefaultExpression(expression) => self.expression(expression),
-            ExportKind::Named {
-                specifiers,
-                source: _,
-                ..
-            } => {
+            ExportKind::Named { specifiers, .. } => {
                 for specifier in specifiers {
                     self.module_export_name(&specifier.local);
                     if let Some(exported) = &specifier.exported {

@@ -396,8 +396,15 @@ fn check_build_project(entry: &str, path: &Path, source: &str) -> Result<(), Exi
     Ok(())
 }
 
-/// Refuses to write generated code over the entry source file, including
-/// through symlinks and hard links.
+/// Refuses to write generated code over the entry source file.
+///
+/// The canonical path is authoritative: `canonicalize` already resolves
+/// symlinks, junctions and `..`. On Unix, hard links are additionally caught
+/// by comparing `dev`/`ino`, which is an exact identity with no false
+/// positives. On Windows hard links are deliberately not detected, because
+/// the only exact identity (`volume_serial_number` / `file_index`) is still
+/// nightly-only under `windows_by_handle`, and a size/timestamp heuristic
+/// could reject a legitimate output file that happens to share those values.
 fn ensure_output_is_not_entry(entry: &Path, output: &Path) -> Result<(), String> {
     let entry_identity = normalized_path(entry)?;
     let output_identity = normalized_path(output)?;
@@ -442,20 +449,11 @@ fn same_file(left: &Path, right: &Path) -> bool {
     }
 }
 
-#[cfg(windows)]
-fn same_file(left: &Path, right: &Path) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    match (fs::metadata(left), fs::metadata(right)) {
-        (Ok(left), Ok(right)) => {
-            left.volume_serial_number() == right.volume_serial_number()
-                && left.file_index() == right.file_index()
-        }
-        _ => false,
-    }
-}
-
-#[cfg(not(any(unix, windows)))]
+#[cfg(not(unix))]
 fn same_file(_left: &Path, _right: &Path) -> bool {
+    // Hard links are intentionally not detected off Unix; see
+    // `ensure_output_is_not_entry`. Canonical path comparison still rejects
+    // symlinks, junctions and `..`, which are the realistic aliasing cases.
     false
 }
 
