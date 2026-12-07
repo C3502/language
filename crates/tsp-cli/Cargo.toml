@@ -18,6 +18,7 @@ clap = "=4.6.7"
 serde_json = "1.0"
 tsp = { package = "tsp-core", path = "../tsp-core" }
 tsp-backend-js = { path = "../tsp-backend-js" }
+tsp-backend-native = { path = "../tsp-backend-native" }
 tsp-lsp = { path = "../tsp-lsp" }
 
 [lints]

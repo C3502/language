@@ -1,7 +1,7 @@
-import { Promise } from 'std/async'
-import { Error } from 'std'
+import { Console } from "std/process"
 
-new Promise<String, Error>((resolve, reject): void => {
-  resolve("Hello, Promise!")
-}).then((value): void => {
-})
+export function Hello() {
+  Console.log("Hello world")
+}
+
+Hello()

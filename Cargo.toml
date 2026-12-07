@@ -5,6 +5,7 @@ members = [
   "crates/tsp-lsp",
   "crates/tsp-napi",
   "crates/tsp-backend-js",
+  "crates/tsp-backend-native",
 ]
 resolver = "2"
 

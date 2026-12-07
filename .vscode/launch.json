@@ -10,7 +10,7 @@
         "--disable-extensions",
         "--disable-workspace-trust",
         "--new-window",
-        "${workspaceFolder}/crates/tsp-core/examples/basic.tsp"
+        "${workspaceFolder}/crates/tsp-core/examples"
       ],
       "outFiles": [
         "${workspaceFolder}/packages/vscode/dist/**/*.cjs"

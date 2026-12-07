@@ -456,12 +456,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "tsp-backend-native"
+version = "0.1.62"
+dependencies = [
+ "tsp-core",
+]
+
+[[package]]
 name = "tsp-cli"
 version = "0.1.62"
 dependencies = [
  "clap",
  "serde_json",
  "tsp-backend-js",
+ "tsp-backend-native",
  "tsp-core",
  "tsp-lsp",
 ]

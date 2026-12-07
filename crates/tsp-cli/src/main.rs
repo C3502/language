@@ -137,7 +137,7 @@ fn cli() -> ClapCommand {
         )
         .subcommand(
             ClapCommand::new("build")
-                .about("Compile a TSP entry module to JavaScript")
+                .about("Compile a TSP entry module to JavaScript or a native binary")
                 .arg(
                     Arg::new("entry")
                         .help("TSP entry module to compile")
@@ -157,7 +157,7 @@ fn cli() -> ClapCommand {
                         .long("emit")
                         .value_name("backend")
                         .default_value("js")
-                        .value_parser(["js"]),
+                        .value_parser(["js", "native"]),
                 ),
         )
         .subcommand(ClapCommand::new("lsp").about("Run the TSP language server over stdio"))
@@ -329,9 +329,9 @@ fn run_lsp() -> ExitCode {
 }
 
 fn run_build(entry: &str, output: Option<&str>, emit: &str) -> ExitCode {
-    debug_assert_eq!(
-        emit, "js",
-        "clap restricts --emit to the JavaScript backend"
+    debug_assert!(
+        emit == "js" || emit == "native",
+        "clap restricts --emit to the supported backends"
     );
 
     let path = PathBuf::from(entry);
@@ -340,9 +340,10 @@ fn run_build(entry: &str, output: Option<&str>, emit: &str) -> ExitCode {
         Err(exit_code) => return exit_code,
     };
 
-    let output = output
-        .map(PathBuf::from)
-        .unwrap_or_else(|| path.with_extension("mjs"));
+    let output = output.map(PathBuf::from).unwrap_or_else(|| match emit {
+        "native" => path.with_extension(""),
+        _ => path.with_extension("mjs"),
+    });
 
     if let Err(error) = ensure_output_is_not_entry(&path, &output) {
         eprintln!("error: {error}");
@@ -353,19 +354,68 @@ fn run_build(entry: &str, output: Option<&str>, emit: &str) -> ExitCode {
         return exit_code;
     }
 
-    match tsp_backend_js::emit_project(".", &path) {
-        Ok(javascript) => {
-            if let Err(error) = write_output(&output, &javascript) {
-                eprintln!("error: could not write `{}`: {error}", output.display());
-                return ExitCode::FAILURE;
+    let result = match emit {
+        "js" => tsp_backend_js::emit_project(".", &path),
+        "native" => tsp_backend_native::emit_project(".", &path),
+        _ => unreachable!("clap selects the emit backend"),
+    };
+    match result {
+        Ok(assembly) => {
+            if emit == "native" {
+                link_native_assembly(&assembly, &output)
+            } else {
+                if let Err(error) = write_output(&output, &assembly) {
+                    eprintln!("error: could not write `{}`: {error}", output.display());
+                    return ExitCode::FAILURE;
+                }
+                println!("wrote {}", output.display());
+                ExitCode::SUCCESS
             }
-            println!("wrote {}", output.display());
-            ExitCode::SUCCESS
         }
         Err(diagnostics) => {
             for diagnostic in &diagnostics {
                 print_diagnostic(entry, &source, diagnostic);
             }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Writes the generated assembly to a temporary file and links it into an
+/// executable with the system C compiler, then removes the temporary file.
+fn link_native_assembly(assembly: &str, output: &Path) -> ExitCode {
+    let directory = match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let assembly_path = directory.join(format!(
+        ".tsp-native-{}.{}.s",
+        std::process::id(),
+        unique_suffix()
+    ));
+    if let Err(error) = write_output(&assembly_path, assembly) {
+        eprintln!("error: could not write `{}`: {error}", assembly_path.display());
+        return ExitCode::FAILURE;
+    }
+
+    let status = std::process::Command::new("cc")
+        .arg(&assembly_path)
+        .arg("-o")
+        .arg(output)
+        .status();
+    let _ = fs::remove_file(&assembly_path);
+
+    match status {
+        Ok(status) if status.success() => {
+            println!("wrote {}", output.display());
+            ExitCode::SUCCESS
+        }
+        Ok(status) => {
+            eprintln!("error: linker failed with status {status}");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("error: could not run `cc`: {error}");
             ExitCode::FAILURE
         }
     }
