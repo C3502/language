@@ -1,10 +1,10 @@
 use std::path::Path;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-use std::process::Command;
+use std::process::{Command, Stdio};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tsp_backend_native::emit_module;
 
 fn run_native(assembly: &str) -> Option<std::process::Output> {
@@ -56,10 +56,28 @@ fn run_native(assembly: &str) -> Option<std::process::Output> {
             );
         }
 
-        let output = Command::new(&binary_path).output();
+        let mut child = Command::new(&binary_path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the linked binary should be executable");
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            match child.try_wait().expect("failed to poll child process") {
+                Some(_) => break,
+                None if Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = std::fs::remove_file(&binary_path);
+                    panic!("native test binary timed out after 5s");
+                }
+                None => std::thread::sleep(Duration::from_millis(10)),
+            }
+        }
+        let output = child.wait_with_output();
         let _ = std::fs::remove_file(&binary_path);
 
-        Some(output.expect("the linked binary should be executable"))
+        Some(output.expect("failed to collect native binary output"))
     }
 }
 
@@ -189,5 +207,148 @@ function main(): void {
 main()
 "#,
         "postfix done\ncompound done\n",
+    );
+}
+
+#[test]
+fn runs_64bit_integer_literals() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log((0).toString())
+  Console.log((-1).toString())
+  Console.log((65535).toString())
+  Console.log((65536).toString())
+  Console.log((100000).toString())
+  Console.log((-100000).toString())
+  Console.log((1000000000).toString())
+  Console.log((9007199254740991).toString())
+}
+
+main()
+"#,
+        "0\n-1\n65535\n65536\n100000\n-100000\n1000000000\n9007199254740991\n",
+    );
+}
+
+#[test]
+fn runs_unary_and_power_and_negative_div_rem() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log((~0).toString())
+  Console.log((~(-1)).toString())
+  Console.log((~5).toString())
+  Console.log((+(-5)).toString())
+  Console.log((-(-5)).toString())
+  Console.log((!true).toString())
+  Console.log((!false).toString())
+  Console.log((-7 / 2).toString())
+  Console.log((-7 % 2).toString())
+  Console.log((2 ** 0).toString())
+  Console.log((2 ** 10).toString())
+  Console.log((3 ** 4).toString())
+}
+
+main()
+"#,
+        "-1\n0\n-6\n-5\n5\nfalse\ntrue\n-3\n-1\n1\n1024\n81\n",
+    );
+}
+
+#[test]
+fn runs_bitwise_and_shifts() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log((85 & 15).toString())
+  Console.log((80 | 5).toString())
+  Console.log((85 ^ 15).toString())
+  Console.log((1 << 10).toString())
+  Console.log(((-16) >> 2).toString())
+  if ((-16) >>> 2 > 0) {
+    Console.log("positive")
+  } else {
+    Console.log("not positive")
+  }
+}
+
+main()
+"#,
+        "5\n85\n90\n1024\n-4\npositive\n",
+    );
+}
+
+#[test]
+fn runs_short_circuit_logical_operators() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function side(): boolean {
+  Console.log("SIDE")
+  return true
+}
+
+function main(): void {
+  let a = false && side()
+  let b = true || side()
+  let c = true && side()
+  let d = false || side()
+  Console.log(a.toString() + "," + b.toString() + "," + c.toString() + "," + d.toString())
+}
+
+main()
+"#,
+        "SIDE\nSIDE\nfalse,true,true,true\n",
+    );
+}
+
+#[test]
+fn runs_all_compound_assignments() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let a = 10
+  a += 5
+  Console.log(a.toString())
+  a -= 3
+  Console.log(a.toString())
+  a *= 2
+  Console.log(a.toString())
+  a /= 4
+  Console.log(a.toString())
+  a %= 3
+  Console.log(a.toString())
+  a **= 2
+  Console.log(a.toString())
+  a &= 6
+  Console.log(a.toString())
+  a |= 1
+  Console.log(a.toString())
+  a ^= 3
+  Console.log(a.toString())
+  a <<= 2
+  Console.log(a.toString())
+  a >>= 1
+  Console.log(a.toString())
+  a >>>= 1
+  Console.log(a.toString())
+  let flag = true
+  flag &&= false
+  Console.log(flag.toString())
+  flag ||= true
+  Console.log(flag.toString())
+  let missing: null = null
+  missing ??= "default"
+  Console.log(missing)
+}
+
+main()
+"#,
+        "15\n12\n24\n6\n0\n0\n0\n1\n2\n8\n4\n2\nfalse\ntrue\ndefault\n",
     );
 }

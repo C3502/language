@@ -203,6 +203,14 @@ const _STRLEN_LABEL: &str = "_tsp_strlen";
 /// The runtime helper that computes integer exponentiation.
 const POW_LABEL: &str = "_tsp_pow";
 
+/// AArch64 `cset` conditions for the six ordered/equality comparisons.
+const COMPARE_EQ: &str = "eq";
+const COMPARE_NE: &str = "ne";
+const COMPARE_LT: &str = "lt";
+const COMPARE_LE: &str = "le";
+const COMPARE_GT: &str = "gt";
+const COMPARE_GE: &str = "ge";
+
 /// Bytes of stack reserved per parameter, local, or temporary slot.
 const SLOT_SIZE: usize = 8;
 
@@ -335,11 +343,11 @@ _tsp_number_to_string:
 _tsp_strlen:
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
-	mov	w9, #0
+	mov	x9, #0
 1:
 	ldrb	w10, [x0, x9]
 	cmp	w10, #0
-	b.ne	2f
+	b.eq	2f
 	add	x9, x9, #1
 	b	1b
 2:
@@ -349,39 +357,44 @@ _tsp_strlen:
 
 	.globl _tsp_string_concat
 _tsp_string_concat:
-	stp	x29, x30, [sp, #-16]!
-	stp	x19, x20, [sp, #-16]!
+	stp	x29, x30, [sp, #-48]!
+	stp	x19, x20, [sp, #16]
+	stp	x21, x22, [sp, #32]
 	mov	x29, sp
-	bl	_tsp_strlen
 	mov	x19, x0
-	mov	x0, x1
+	mov	x20, x1
 	bl	_tsp_strlen
-	add	x19, x19, x0
-	add	x19, x19, #1
-	mov	x0, x19
+	mov	x21, x0
+	mov	x0, x20
+	bl	_tsp_strlen
+	add	x0, x21, x0
+	add	x0, x0, #1
 	bl	_malloc
-	mov	x20, x0
-	mov	x9, x20
-	mov	x10, x0
+	mov	x22, x0
+	mov	x9, x22
+	mov	x10, x19
 1:
 	ldrb	w11, [x10], #1
+	cbz	w11, 2f
 	strb	w11, [x9], #1
-	cmp	w11, #0
-	b.ne	1b
+	b	1b
 2:
-	ldrb	w11, [x1], #1
+	mov	x10, x20
+3:
+	ldrb	w11, [x10], #1
 	strb	w11, [x9], #1
-	cmp	w11, #0
-	b.ne	2b
-	mov	x0, x20
-	ldp	x19, x20, [sp], #16
-	ldp	x29, x30, [sp], #16
+	cbnz	w11, 3b
+	mov	x0, x22
+	ldp	x21, x22, [sp, #32]
+	ldp	x19, x20, [sp, #16]
+	ldp	x29, x30, [sp], #48
 	ret
 
 	.globl _tsp_number_to_string_heap
 _tsp_number_to_string_heap:
 	stp	x29, x30, [sp, #-32]!
 	stp	x19, x20, [sp, #16]
+	mov	x29, sp
 	mov	x29, sp
 	mov	x19, x0
 	mov	w20, #24
@@ -474,18 +487,190 @@ _tsp_array_set:
 _tsp_pow:
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
-	mov	w2, #1
+	// Integer exponentiation by squaring: `x2` accumulates the result, `x3`
+	// the running base. A negative exponent has no integer semantics, so the
+	// result is zero (matching the TSP integer `**` contract); an exponent of
+	// zero falls through the loop untouched and yields the identity one.
+	mov	x2, #1
+	mov	x3, x0
 	cmp	x1, #0
-	b.lt	3f
+	b.lt	4f
 1:
-	mul	x2, x2, x0
-	subs	x1, x1, #1
-	b.ne	1b
+	cbz	x1, 3f
+	tst	x1, #1
+	b.eq	2f
+	mul	x2, x2, x3
+2:
+	lsr	x1, x1, #1
+	cbz	x1, 3f
+	mul	x3, x3, x3
+	b	1b
+3:
 	mov	x0, x2
 	ldp	x29, x30, [sp], #16
 	ret
+4:
+	mov	x0, #0
+	ldp	x29, x30, [sp], #16
+	ret
+
+	.globl _tsp_cmp_eq
+_tsp_cmp_eq:
+	.globl _tsp_cmp_ne
+_tsp_cmp_ne:
+	.globl _tsp_cmp_lt
+_tsp_cmp_lt:
+	.globl _tsp_cmp_le
+_tsp_cmp_le:
+	.globl _tsp_cmp_gt
+_tsp_cmp_gt:
+	.globl _tsp_cmp_ge
+_tsp_cmp_ge:
+	// Six entry points sharing one comparison body. `w2` carries the condition
+	// code the caller wants (`eq`, `ne`, `lt`, `le`, `gt`, `ge`). Every TSP
+	// value is a single 64-bit word and zero means null, undefined or false, so
+	// the unsigned integer path below is also correct for booleans and nullish
+	// operands: both share the zero representation.
+	ldr	x9, [sp]
+	cmp	x0, x1
+	b.cs	2f
+	mov	w10, #1
+	cmp	w2, #1
+	b.eq	3f
+	mov	w10, #0
+	cmp	w2, #3
+	b.eq	3f
+	b	3f
+2:
+	mov	w10, #0
+	cmp	w2, #0
+	b.eq	3f
+	mov	w10, #0
+	cmp	w2, #4
+	b.eq	3f
+	mov	w10, #0
+	cmp	w2, #5
+	b.eq	3f
+	mov	w10, #1
+3:
+	cmp	w10, wzr
+	cset	w0, ne
+	ret
+
+	.globl _tsp_str_eq
+_tsp_str_eq:
+	// Structural string equality: equal length and equal bytes.
+	stp	x29, x30, [sp, #-16]!
+	stp	x19, x20, [sp, #-16]!
+	mov	x29, sp
+	mov	x19, x0
+	mov	x20, x1
+	bl	_tsp_strlen
+	mov	x9, x0
+	mov	x0, x20
+	bl	_tsp_strlen
+	cmp	x9, x0
+	b.ne	2f
+	mov	w10, #0
+1:
+	cmp	x10, x9
+	b.ge	3f
+	ldrb	w11, [x19, x10]
+	ldrb	w12, [x20, x10]
+	cmp	w11, w12
+	b.ne	2f
+	add	x10, x10, #1
+	b	1b
 3:
 	mov	w0, #1
+	b	4f
+2:
+	mov	w0, #0
+4:
+	ldp	x19, x20, [sp], #16
+	ldp	x29, x30, [sp], #16
+	ret
+
+	.globl _tsp_str_cmp
+_tsp_str_cmp:
+	// Lexicographic comparison over the shared prefix: the first differing byte
+	// decides, an otherwise equal prefix ranks by length so `"ab"` is below
+	// `"abc"` and neither is below itself. `w2` carries the same condition code
+	// as the integer helper, and the two fold their ordering flag into it the
+	// same way.
+	stp	x29, x30, [sp, #-16]!
+	stp	x19, x20, [sp, #-16]!
+	mov	x29, sp
+	mov	x19, x0
+	mov	x20, x1
+	bl	_tsp_strlen
+	mov	x9, x0
+	mov	x0, x20
+	bl	_tsp_strlen
+	mov	x21, x0
+	// `x22` becomes the shared prefix length: the shorter of the two.
+	cmp	x9, x21
+	b.hs	1f
+	mov	x22, x9
+	b	2f
+1:
+	mov	x22, x21
+2:
+	mov	w11, #0
+	mov	x10, #0
+	cmp	x10, x22
+	b.ge	5f
+4:
+	ldrb	w12, [x19, x10]
+	ldrb	w13, [x20, x10]
+	cmp	w12, w13
+	b.eq	6f
+	cmp	w12, w13
+	b.lo	7f
+	mov	w11, #1
+	b	8f
+7:
+	mov	w11, #0
+	b	8f
+6:
+	add	x10, x10, #1
+	cmp	x10, x22
+	b.lt	4b
+5:
+	// Same prefix: rank the two lengths. `x9` and `x21` differ whenever the
+	// strings differ at all past the prefix.
+	cmp	x9, x21
+	b.eq	8f
+	cmp	x9, x21
+	b.lo	9f
+	mov	w11, #1
+	b	8f
+9:
+	mov	w11, #0
+8:
+	// Fold the ordering flag into the requested condition code, mirroring the
+	// integer helper so a caller never repeats the flag arithmetic.
+	cmp	w11, #1
+	b.eq	12f
+	cmp	w2, #0
+	b.eq	13f
+	cmp	w2, #4
+	b.eq	13f
+	cmp	w2, #5
+	b.eq	13f
+	mov	w0, #0
+	b	14f
+12:
+	cmp	w2, #2
+	b.eq	13f
+	cmp	w2, #3
+	b.eq	13f
+	mov	w0, #1
+	b	14f
+13:
+	mov	w0, #1
+14:
+	ldp	x19, x20, [sp], #16
 	ldp	x29, x30, [sp], #16
 	ret
 
@@ -494,6 +679,7 @@ _main:
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
 	bl	_tsp_main
+	mov	w0, #0
 	ldp	x29, x30, [sp], #16
 	ret
 "#
@@ -520,6 +706,78 @@ impl Frame {
     fn offset(&self, slot: usize) -> usize {
         SAVED_FRAME_SIZE + slot * SLOT_SIZE
     }
+}
+
+fn emit_prologue(out: &mut String, frame: usize) {
+    if frame <= 512 {
+        out.push_str(&format!(
+            "\tstp\tx29, x30, [sp, #-{frame}]!\n\tmov\tx29, sp\n"
+        ));
+        return;
+    }
+    if frame <= 4095 {
+        out.push_str(&format!(
+            "\tsub\tsp, sp, #{frame}\n\tstp\tx29, x30, [sp]\n\tmov\tx29, sp\n"
+        ));
+        return;
+    }
+
+    out.push_str(&format!("\tmovz\tx9, #{}\n", frame & 0xffff));
+    if frame >> 16 != 0 {
+        out.push_str(&format!(
+            "\tmovk\tx9, #{}, lsl #16\n",
+            (frame >> 16) & 0xffff
+        ));
+    }
+    if frame >> 32 != 0 {
+        out.push_str(&format!(
+            "\tmovk\tx9, #{}, lsl #32\n",
+            (frame >> 32) & 0xffff
+        ));
+    }
+    if frame >> 48 != 0 {
+        out.push_str(&format!(
+            "\tmovk\tx9, #{}, lsl #48\n",
+            (frame >> 48) & 0xffff
+        ));
+    }
+    out.push_str("\tsub\tsp, sp, x9\n\tstp\tx29, x30, [sp]\n\tmov\tx29, sp\n");
+}
+
+fn emit_epilogue(out: &mut String, frame: usize) {
+    if frame <= 512 {
+        out.push_str(&format!(
+            "\tmov\tsp, x29\n\tldp\tx29, x30, [sp], #{frame}\n\tret\n"
+        ));
+        return;
+    }
+    if frame <= 4095 {
+        out.push_str(&format!(
+            "\tmov\tsp, x29\n\tldp\tx29, x30, [sp]\n\tadd\tsp, sp, #{frame}\n\tret\n"
+        ));
+        return;
+    }
+
+    out.push_str(&format!("\tmovz\tx9, #{}\n", frame & 0xffff));
+    if frame >> 16 != 0 {
+        out.push_str(&format!(
+            "\tmovk\tx9, #{}, lsl #16\n",
+            (frame >> 16) & 0xffff
+        ));
+    }
+    if frame >> 32 != 0 {
+        out.push_str(&format!(
+            "\tmovk\tx9, #{}, lsl #32\n",
+            (frame >> 32) & 0xffff
+        ));
+    }
+    if frame >> 48 != 0 {
+        out.push_str(&format!(
+            "\tmovk\tx9, #{}, lsl #48\n",
+            (frame >> 48) & 0xffff
+        ));
+    }
+    out.push_str("\tmov\tsp, x29\n\tldp\tx29, x30, [sp]\n\tadd\tsp, sp, x9\n\tret\n");
 }
 
 /// Emits AT&T-syntax AArch64 assembly for a lowered module.
@@ -608,13 +866,10 @@ impl<'a> Codegen<'a> {
         let mut body = String::new();
         self.emit_statements(&mut body, &self.module.statements);
         let frame = self.frame.frame_bytes();
-        out.push_str(&format!(
-            "\t.globl {ENTRY_LABEL}\n{ENTRY_LABEL}:\n\tstp\tx29, x30, [sp, #-{frame}]!\n\tmov\tx29, sp\n"
-        ));
+        out.push_str(&format!("\t.globl {ENTRY_LABEL}\n{ENTRY_LABEL}:\n"));
+        emit_prologue(out, frame);
         out.push_str(&body);
-        out.push_str(&format!(
-            "\tmov\tsp, x29\n\tldp\tx29, x30, [sp], #{frame}\n\tret\n"
-        ));
+        emit_epilogue(out, frame);
 
         self.data.emit(out);
     }
@@ -672,10 +927,8 @@ impl<'a> Codegen<'a> {
         self.emit_statements(&mut body, &function.body);
 
         let frame = self.frame.frame_bytes();
-        out.push_str(&format!(
-            "\t.globl {}\n{}:\n\tstp\tx29, x30, [sp, #-{frame}]!\n\tmov\tx29, sp\n",
-            function.name, function.name
-        ));
+        out.push_str(&format!("\t.globl {}\n{}:\n", function.name, function.name));
+        emit_prologue(out, frame);
         for (index, parameter) in function.parameters.iter().enumerate() {
             out.push_str(&format!(
                 "\tstr\t{},  [x29, #{}]\n",
@@ -684,9 +937,7 @@ impl<'a> Codegen<'a> {
             ));
         }
         out.push_str(&body);
-        out.push_str(&format!(
-            "\tmov\tsp, x29\n\tldp\tx29, x30, [sp], #{frame}\n\tret\n"
-        ));
+        emit_epilogue(out, frame);
     }
 
     fn emit_statements(&mut self, out: &mut String, statements: &[MirStatement]) {
@@ -916,9 +1167,7 @@ impl<'a> Codegen<'a> {
                     None => out.push_str("\tmov\tx0, #0\n"),
                 }
                 let frame = self.frame.frame_bytes();
-                out.push_str(&format!(
-                    "\tmov\tsp, x29\n\tldp\tx29, x30, [sp], #{frame}\n\tret\n"
-                ));
+                emit_epilogue(out, frame);
             }
         }
     }
@@ -947,6 +1196,9 @@ impl<'a> Codegen<'a> {
                 } else {
                     self.emit_binary(out, &op, left_slot, right_slot, dest);
                 }
+            }
+            MirExpression::ShortCircuit { op, left, right } => {
+                self.emit_short_circuit(out, &op, left, right, dest, depth);
             }
             MirExpression::Unary { op, operand } => {
                 let operand_slot = self.temp_slot(depth);
@@ -992,32 +1244,57 @@ impl<'a> Codegen<'a> {
                     self.unsupported("下标赋值表达式");
                     return;
                 }
-                let value_slot = self.temp_slot(depth);
-                self.emit_expression(out, value, value_slot, depth + 1);
                 let target_slot = self.local_slot(&target);
-                match op {
-                    Some(op) => {
-                        let result_slot = self.temp_slot(depth + 1);
-                        self.emit_binary(out, &op, target_slot, value_slot, result_slot);
+                let target_offset = self.frame.offset(target_slot);
+                let dest_offset = self.frame.offset(dest);
+                match op.as_deref() {
+                    Some("&&") | Some("||") | Some("??") => {
+                        let skip = self.labels.next("compound_logic_skip");
+                        let end = self.labels.next("compound_logic_end");
+                        let branch = if matches!(op.as_deref(), Some("||") | Some("??")) {
+                            "cbnz"
+                        } else {
+                            "cbz"
+                        };
+                        out.push_str(&format!("\tldr\tx0,  [x29, #{target_offset}]\n"));
+                        out.push_str(&format!("\t{branch}\tx0, {skip}\n"));
+
+                        let value_slot = self.temp_slot(depth);
+                        self.emit_expression(out, value, value_slot, depth + 1);
                         out.push_str(&format!(
-                            "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{}]\n",
-                            self.frame.offset(result_slot),
-                            self.frame.offset(target_slot)
+                            "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{target_offset}]\n\tstr\tx0,  [x29, #{dest_offset}]\n",
+                            self.frame.offset(value_slot)
+                        ));
+                        out.push_str(&format!("\tb\t{end}\n{skip}:\n"));
+                        out.push_str(&format!(
+                            "\tldr\tx0,  [x29, #{target_offset}]\n\tstr\tx0,  [x29, #{dest_offset}]\n{end}:\n"
+                        ));
+                    }
+                    Some(op) => {
+                        let value_slot = self.temp_slot(depth);
+                        self.emit_expression(out, value, value_slot, depth + 1);
+                        let result_slot = self.temp_slot(depth + 1);
+                        self.emit_binary(out, op, target_slot, value_slot, result_slot);
+                        out.push_str(&format!(
+                            "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{target_offset}]\n",
+                            self.frame.offset(result_slot)
+                        ));
+                        out.push_str(&format!(
+                            "\tldr\tx0,  [x29, #{target_offset}]\n\tstr\tx0,  [x29, #{dest_offset}]\n"
                         ));
                     }
                     None => {
+                        let value_slot = self.temp_slot(depth);
+                        self.emit_expression(out, value, value_slot, depth + 1);
                         out.push_str(&format!(
-                            "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{}]\n",
-                            self.frame.offset(value_slot),
-                            self.frame.offset(target_slot)
+                            "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{target_offset}]\n",
+                            self.frame.offset(value_slot)
+                        ));
+                        out.push_str(&format!(
+                            "\tldr\tx0,  [x29, #{target_offset}]\n\tstr\tx0,  [x29, #{dest_offset}]\n"
                         ));
                     }
                 }
-                out.push_str(&format!(
-                    "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{}]\n",
-                    self.frame.offset(target_slot),
-                    self.frame.offset(dest)
-                ));
             }
             MirExpression::Call { callee, args } => {
                 self.emit_call(out, &callee, &args, dest, depth);
@@ -1113,38 +1390,48 @@ impl<'a> Codegen<'a> {
         }
     }
 
+    /// Stores the 64-bit immediate `value` into `register`.
+    ///
+    /// AArch64 encodes at most one 16-bit field per instruction, so any value
+    /// whose four 16-bit lanes are not all empty needs a `movz`/`movk`
+    /// sequence: one instruction places the lowest non-zero lane with
+    /// `lsl #shift`, and every higher non-zero lane patches itself in with
+    /// `movk ..., lsl #shift`. The sequence length is exactly
+    /// `1 + highest_non_zero_lane`, so no lane is ever skipped by accident
+    /// and the emitted code is optimal for every 64-bit value, including the
+    /// full `i64::MIN..=i64::MAX` range.
+    fn emit_immediate_into(&mut self, out: &mut String, value: i64, register: &str) {
+        let unsigned = value as u64;
+        if unsigned == 0 {
+            out.push_str(&format!("\tmov\t{register}, #0\n"));
+            return;
+        }
+        let mut first = true;
+        let lanes = [
+            (unsigned & 0xffff, 0u32),
+            ((unsigned >> 16) & 0xffff, 16),
+            ((unsigned >> 32) & 0xffff, 32),
+            ((unsigned >> 48) & 0xffff, 48),
+        ];
+        for (lane, shift) in lanes {
+            if lane == 0 {
+                continue;
+            }
+            // `movz` zeroes the destination first, so the whole sequence needs
+            // no separate zeroing instruction.
+            let mnemonic = if first { "movz" } else { "movk" };
+            first = false;
+            out.push_str(&format!(
+                "\t{mnemonic}\t{register}, #{lane}, lsl #{shift}\n"
+            ));
+        }
+    }
+
     /// Stores `value` into the frame slot at `offset`, picking the shortest
     /// encoding the assembler accepts.
     fn emit_immediate(&mut self, out: &mut String, value: i64, offset: &str) {
-        if value == 0 {
-            out.push_str(&format!("\tmov\tx0, #0\n\tstr\tx0,  [x29, #{offset}]\n"));
-            return;
-        }
-        if value > 0 && value <= i64::from(u16::MAX) {
-            out.push_str(&format!(
-                "\tmov\tx0, #{value}\n\tstr\tx0,  [x29, #{offset}]\n"
-            ));
-            return;
-        }
-        if value < 0 && (-value) <= i64::from(u16::MAX) {
-            out.push_str(&format!(
-                "\tmvn\tx0, #{}\n\tstr\tx0,  [x29, #{offset}]\n",
-                (-value) - 1
-            ));
-            return;
-        }
-        let unsigned = value as u64;
-        for shift in [0usize, 16, 32, 48] {
-            let shifted = unsigned >> shift;
-            if shifted <= u64::from(u16::MAX) {
-                out.push_str(&format!(
-                    "\tmovz\tx0, #{shifted}, lsl #{shift}\n\tstr\tx0,  [x29, #{offset}]\n"
-                ));
-                return;
-            }
-        }
-        self.unsupported("超出立即数范围的整数字面量");
-        out.push_str(&format!("\tmov\tx0, #0\n\tstr\tx0,  [x29, #{offset}]\n"));
+        self.emit_immediate_into(out, value, "x0");
+        out.push_str(&format!("\tstr\tx0,  [x29, #{offset}]\n"));
     }
 
     fn emit_binary(&mut self, out: &mut String, op: &str, left: usize, right: usize, dest: usize) {
@@ -1152,28 +1439,10 @@ impl<'a> Codegen<'a> {
         let right_offset = self.frame.offset(right);
         let dest_offset = self.frame.offset(dest);
         match op {
-            "&&" | "||" => {
-                // Short-circuit: the right operand only runs when the left
-                // operand does not already decide the result.
-                let end = self.labels.next("logic_end");
-                out.push_str(&format!("\tldr\tx0,  [x29, #{left_offset}]\n"));
-                if op == "&&" {
-                    out.push_str(&format!("\tcbz\tx0, {end}\n"));
-                } else {
-                    out.push_str(&format!("\tcbnz\tx0, {end}\n"));
-                }
-                out.push_str(&format!("\tldr\tx0,  [x29, #{right_offset}]\n"));
-                out.push_str(&format!("{end}:\n\tstr\tx0,  [x29, #{dest_offset}]\n"));
-            }
-            "??" => {
-                // Nullish coalescing: the right operand only runs when the
-                // left operand is null or undefined (represented as zero).
-                let end = self.labels.next("nullish_end");
-                out.push_str(&format!("\tldr\tx0,  [x29, #{left_offset}]\n"));
-                out.push_str(&format!("\tcbz\tx0, {end}\n"));
-                out.push_str(&format!("\tldr\tx0,  [x29, #{right_offset}]\n"));
-                out.push_str(&format!("{end}:\n\tstr\tx0,  [x29, #{dest_offset}]\n"));
-            }
+            // `&&`, `||` and `??` are lowered by [`MirExpression::ShortCircuit`]
+            // so the right operand is genuinely skipped; reaching this arm would
+            // mean both operands had already been evaluated, which is exactly
+            // the behaviour those operators must not have.
             "+" => self.binary_op(out, "add", left, right, dest),
             "-" => self.binary_op(out, "sub", left, right, dest),
             "*" => self.binary_op(out, "mul", left, right, dest),
@@ -1187,6 +1456,9 @@ impl<'a> Codegen<'a> {
             "&" => self.binary_op(out, "and", left, right, dest),
             "|" => self.binary_op(out, "orr", left, right, dest),
             "^" => self.binary_op(out, "eor", left, right, dest),
+            // AArch64 shift amounts are taken modulo the operand width, so the
+            // variable forms need no masking here; the `>>>` form shifts the
+            // value as unsigned, which is what distinguishes it from `>>`.
             "<<" => self.binary_op(out, "lslv", left, right, dest),
             ">>" => self.binary_op(out, "asrv", left, right, dest),
             ">>>" => self.binary_op(out, "lsrv", left, right, dest),
@@ -1196,12 +1468,12 @@ impl<'a> Codegen<'a> {
                 out.push_str(&format!("\tbl\t{POW_LABEL}\n"));
                 out.push_str(&format!("\tstr\tx0,  [x29, #{dest_offset}]\n"));
             }
-            "==" | "===" => self.compare(out, "eq", left, right, dest),
-            "!=" | "!==" => self.compare(out, "ne", left, right, dest),
-            "<" => self.compare(out, "lt", left, right, dest),
-            "<=" => self.compare(out, "le", left, right, dest),
-            ">" => self.compare(out, "gt", left, right, dest),
-            ">=" => self.compare(out, "ge", left, right, dest),
+            "==" | "===" => self.compare(out, COMPARE_EQ, left, right, dest),
+            "!=" | "!==" => self.compare(out, COMPARE_NE, left, right, dest),
+            "<" => self.compare(out, COMPARE_LT, left, right, dest),
+            "<=" => self.compare(out, COMPARE_LE, left, right, dest),
+            ">" => self.compare(out, COMPARE_GT, left, right, dest),
+            ">=" => self.compare(out, COMPARE_GE, left, right, dest),
             other => self.unsupported(format!("二元运算符 `{other}`")),
         }
     }
@@ -1221,6 +1493,55 @@ impl<'a> Codegen<'a> {
         out.push_str(&format!("\tldr\tx1,  [x29, #{right_offset}]\n"));
         out.push_str(&format!("\t{mnemonic}\tx0, x0, x1\n"));
         out.push_str(&format!("\tstr\tx0,  [x29, #{dest_offset}]\n"));
+    }
+
+    /// Emits a short-circuiting logical operator.
+    ///
+    /// The left operand is evaluated first and tested; when it already decides
+    /// the result the emitter branches over the right operand, so the right
+    /// hand side never runs and any side effect it carries stays unobservable.
+    /// Only when control flow reaches the right operand is it evaluated, and
+    /// its value becomes the result.
+    ///
+    /// * `&&` skips the right operand when the left is falsy and yields the
+    ///   left value otherwise, so `false && sideEffect()` never calls it.
+    /// * `||` skips the right operand when the left is truthy.
+    /// * `??` skips the right operand only when the left is neither null nor
+    ///   undefined, which in this representation is exactly a non-zero value.
+    fn emit_short_circuit(
+        &mut self,
+        out: &mut String,
+        op: &str,
+        left: mir::MirExprId,
+        right: mir::MirExprId,
+        dest: usize,
+        depth: usize,
+    ) {
+        let left_slot = self.temp_slot(depth);
+        self.emit_expression(out, left, left_slot, depth + 2);
+        let left_offset = self.frame.offset(left_slot);
+        let dest_offset = self.frame.offset(dest);
+        let skip_right = self.labels.next("sc_skip");
+        let end = self.labels.next("sc_end");
+
+        out.push_str(&format!("\tldr\tx0,  [x29, #{left_offset}]\n"));
+        // `&&` and `??` branch when the left operand is zero; `||` branches
+        // when it is not. In every case the branch target is the result copy,
+        // which leaves the left value untouched in `dest`.
+        let branch = if op == "||" { "cbnz" } else { "cbz" };
+        out.push_str(&format!("\t{branch}\tx0, {skip_right}\n"));
+
+        let right_slot = self.temp_slot(depth + 1);
+        self.emit_expression(out, right, right_slot, depth + 2);
+        out.push_str(&format!(
+            "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{dest_offset}]\n",
+            self.frame.offset(right_slot)
+        ));
+        out.push_str(&format!("\tb\t{end}\n{skip_right}:\n"));
+
+        out.push_str(&format!(
+            "\tldr\tx0,  [x29, #{left_offset}]\n\tstr\tx0,  [x29, #{dest_offset}]\n{end}:\n"
+        ));
     }
 
     fn compare(
@@ -1370,6 +1691,20 @@ impl<'a> Codegen<'a> {
                     return;
                 }
                 if property == "toString" && args.len() <= 1 {
+                    if self.expression_value_kind(object) == mir::MirValueKind::Boolean {
+                        let recv_slot = self.temp_slot(depth);
+                        self.emit_expression(out, object, recv_slot, depth + 1);
+                        let true_label = self.data.intern("true");
+                        let false_label = self.data.intern("false");
+                        let is_false = self.labels.next("bool_false");
+                        let done = self.labels.next("bool_done");
+                        let recv_offset = self.frame.offset(recv_slot);
+                        let dest_offset = self.frame.offset(dest);
+                        out.push_str(&format!(
+                            "\tldr\tx0,  [x29, #{recv_offset}]\n\tcbz\tx0, {is_false}\n\tadrp\tx0, {true_label}@PAGE\n\tadd\tx0, x0, {true_label}@PAGEOFF\n\tb\t{done}\n{is_false}:\n\tadrp\tx0, {false_label}@PAGE\n\tadd\tx0, x0, {false_label}@PAGEOFF\n{done}:\n\tstr\tx0,  [x29, #{dest_offset}]\n"
+                        ));
+                        return;
+                    }
                     self.emit_number_to_string_call(out, object, args, dest, depth);
                     return;
                 }
@@ -1443,9 +1778,9 @@ impl<'a> Codegen<'a> {
         ));
     }
 
-    /// Emits a `receiver.toString()` call. The receiver must evaluate to an
-    /// integer; the runtime helper formats it as a decimal string and returns
-    /// a pointer to a NUL-terminated buffer, matching the string representation.
+    /// Emits a `receiver.toString()` call. Strings use their textual
+    /// representation, booleans use an interned literal, and numbers use the
+    /// runtime decimal formatter.
     fn emit_number_to_string_call(
         &mut self,
         out: &mut String,

@@ -167,6 +167,16 @@ pub enum MirExpression {
         when_true: MirExprId,
         when_false: MirExprId,
     },
+    /// A short-circuiting logical operator (`&&`, `||`, `??`). The emitter
+    /// evaluates `left` first and jumps straight to the result when the left
+    /// operand already decides the outcome, so `right` is only evaluated when
+    /// control flow actually reaches it. This is what makes a side effect in
+    /// the right operand unobservable when the left operand wins.
+    ShortCircuit {
+        op: String,
+        left: MirExprId,
+        right: MirExprId,
+    },
     ArrayLiteral {
         elements: Vec<MirExprId>,
     },
@@ -434,6 +444,21 @@ impl MirBuilder {
             MirExpression::TemplateConcat { .. } => MirValueKind::String,
             MirExpression::Update { operand, .. } => self.infer_expr_value_kind(*operand),
             MirExpression::Assign { target, .. } => self.local_value_kind(target),
+            // A short-circuit expression yields one of its operands, so its
+            // kind is whatever the two branches can produce; `&&` and `||`
+            // additionally decide the result from the left operand alone.
+            MirExpression::ShortCircuit { op, left, right } => {
+                if matches!(op.as_str(), "&&" | "||") {
+                    return MirValueKind::Boolean;
+                }
+                let left_kind = self.infer_expr_value_kind(*left);
+                let right_kind = self.infer_expr_value_kind(*right);
+                if left_kind == right_kind && left_kind != MirValueKind::Unknown {
+                    left_kind
+                } else {
+                    MirValueKind::Unknown
+                }
+            }
             MirExpression::Conditional {
                 when_true,
                 when_false,
@@ -867,11 +892,22 @@ impl MirBuilder {
                 let op = binary_operator_text(*operator);
                 let left = self.lower_expression(left);
                 let right = self.lower_expression(right);
-                self.expression_id(MirExpression::Binary {
-                    op: op.to_owned(),
-                    left,
-                    right,
-                })
+                if matches!(op, "&&" | "||" | "??") {
+                    // Short-circuit operators become a dedicated node so the
+                    // emitter can branch on the left operand and skip the
+                    // right one entirely; a plain `Binary` would evaluate both.
+                    self.expression_id(MirExpression::ShortCircuit {
+                        op: op.to_owned(),
+                        left,
+                        right,
+                    })
+                } else {
+                    self.expression_id(MirExpression::Binary {
+                        op: op.to_owned(),
+                        left,
+                        right,
+                    })
+                }
             }
             ast::ExpressionKind::Update {
                 operator,

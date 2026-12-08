@@ -394,7 +394,10 @@ fn link_native_assembly(assembly: &str, output: &Path) -> ExitCode {
         unique_suffix()
     ));
     if let Err(error) = write_output(&assembly_path, assembly) {
-        eprintln!("error: could not write `{}`: {error}", assembly_path.display());
+        eprintln!(
+            "error: could not write `{}`: {error}",
+            assembly_path.display()
+        );
         return ExitCode::FAILURE;
     }
 
