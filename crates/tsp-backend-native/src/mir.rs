@@ -20,15 +20,28 @@ pub struct MirModule {
     /// The emitter consults this to pick number vs string vs array code paths
     /// for operands and results of operators, calls and index reads.
     pub expression_value_kinds: Vec<MirValueKind>,
-    /// Value kinds of locals, keyed by name. Names are unique per function
-    /// scope because the lowering step resolves identifiers within one
-    /// function; the emitter uses this to pick number vs string vs array code
-    /// paths when a local feeds an operator.
+    /// Most recent static value kind of every local, keyed by name. The
+    /// lowering step resolves identifiers within one function, so a name's
+    /// kind is only ever meaningful in the function that declared it; this
+    /// map records each name's latest kind so the emitter can still pick
+    /// number vs string vs array code paths (e.g. float compound assignment)
+    /// after the function-body scope has been popped.
     pub value_kinds: BTreeMap<String, MirValueKind>,
     /// Inferred return value kind of each declared function.
     pub function_return_kinds: BTreeMap<String, MirValueKind>,
     /// Inferred parameter value kinds of each declared function.
     pub function_param_kinds: BTreeMap<String, Vec<MirValueKind>>,
+    /// Declared parameter count of each declared function. The emitter
+    /// consults this to zero-fill the argument registers of calls that
+    /// pass fewer arguments than the function declares.
+    pub function_param_counts: BTreeMap<String, usize>,
+    /// Maps a local variable that holds an arrow function to the module-level
+    /// declaration symbol the arrow was lowered into. Because the native
+    /// backend has no first-class function values, `let add = (x) => ...`
+    /// lowers the arrow to a generated `$arrow_N` declaration and records
+    /// `add -> $arrow_N` here; a later `add(...)` call resolves through this
+    /// map so the emitter emits a call to the real symbol.
+    pub function_aliases: BTreeMap<String, String>,
 }
 
 impl MirModule {
@@ -102,9 +115,23 @@ pub enum MirForInitializer {
 pub struct MirFunctionDecl {
     pub name: String,
     pub parameters: Vec<String>,
+    /// Whether each parameter may be omitted at the call site (`optional` or
+    /// a `default_value` in source). Callers zero-fill the registers of the
+    /// missing trailing arguments so the prologue can tell "omitted" (zero)
+    /// from "passed" for parameters with defaults.
+    pub parameters_optional: Vec<bool>,
     pub return_type: String,
     pub body: Vec<MirStatement>,
     pub span: Option<Span>,
+}
+
+/// The shape [`MirBuilder::lower_function_body`] needs from a parameter
+/// list: plain names, per-parameter optionality, and default value
+/// expressions.
+struct MirParameterList {
+    names: Vec<String>,
+    optional: Vec<bool>,
+    defaults: Vec<Option<MirExprId>>,
 }
 
 /// Assignment targets accepted by the lowering step.
@@ -183,6 +210,10 @@ pub enum MirExpression {
     },
     ArrayLiteral {
         elements: Vec<MirExprId>,
+        /// The static value kind of each element, parallel to `elements`.
+        /// An empty literal records an empty slice; the index-assignment
+        /// tuple reuses this variant with the kinds of its three operands.
+        element_kinds: Vec<MirValueKind>,
     },
     /// A template literal: `chunks` are the literal chunks and the rendered
     /// interpolated expressions interleaved between them, so
@@ -193,6 +224,37 @@ pub enum MirExpression {
         quasis: Vec<String>,
         parts: Vec<MirExprId>,
     },
+    /// A `match` expression lowered into an ordered chain of arms. The
+    /// emitter evaluates `subject` once, then tests each arm in source order:
+    /// the first arm whose `test` (and optional `guard`) holds wins, and its
+    /// `body` produces the value. When no arm matches the result is the native
+    /// zero word (`undefined`), mirroring a `match` that falls off the end.
+    /// Binding patterns are captured into synthetic locals declared during
+    /// lowering, so the body references them by name.
+    Match {
+        subject: MirExprId,
+        /// The synthetic local that holds the evaluated subject. Pattern tests
+        /// and captured bindings read the subject through this name so the
+        /// subject expression is evaluated exactly once.
+        subject_name: String,
+        arms: Vec<MirMatchArm>,
+    },
+}
+
+/// One arm of a lowered [`MirExpression::Match`]. `test` is a pre-lowered
+/// boolean expression that is true when the subject matches the arm's pattern
+/// (`None` for a catch-all `_`/binding arm, which always matches). `guard` is
+/// an optional extra boolean condition that must also hold. `bindings` lists
+/// the local names the arm's pattern captures; before the body runs the emitter
+/// stores the subject word into each of those slots, so the body reads them by
+/// name. The pattern test references the subject through the local named by
+/// [`MirExpression::Match::subject_name`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct MirMatchArm {
+    pub test: Option<MirExprId>,
+    pub guard: Option<MirExprId>,
+    pub bindings: Vec<String>,
+    pub body: MirExprId,
 }
 
 /// The static value kind of a local or expression, used to pick the right
@@ -246,6 +308,12 @@ struct LocalSlot {
     name: String,
     kind: LocalKind,
     value_kind: MirValueKind,
+    /// When `value_kind` is `Array`, the static element kinds of every
+    /// element of the most recently lowered array literal assigned to this
+    /// local. A non-empty slice lets an `Index` read infer the kind of the
+    /// element it yields (so `outer[0].length` knows `outer[0]` is an
+    /// array); `None` means no information (dynamic or unknown elements).
+    array_element_kinds: Option<Vec<MirValueKind>>,
 }
 
 #[derive(Debug)]
@@ -257,8 +325,22 @@ pub struct MirBuilder {
     options: LowerOptions,
     /// Per-expression value kinds, indexed by the expression arena position.
     expression_value_kinds: Vec<MirValueKind>,
+    /// Latest value kind per local name, updated as locals are declared and
+    /// reassigned. Unlike [`Self::locals`] this survives scope truncation, so
+    /// kinds of function-body locals are still available to the emitter.
+    local_value_kinds: BTreeMap<String, MirValueKind>,
     function_return_kinds: BTreeMap<String, MirValueKind>,
     function_param_kinds: BTreeMap<String, Vec<MirValueKind>>,
+    /// Declared parameter count of every function in the module, used by the
+    /// emitter to zero-fill the registers of missing trailing arguments.
+    function_param_counts: BTreeMap<String, usize>,
+    /// Maps a local holding an arrow function to its generated declaration
+    /// symbol; see [`MirModule::function_aliases`].
+    function_aliases: BTreeMap<String, String>,
+    /// Monotonic counter used to give every array-destructuring source a
+    /// unique internal local name, so nested destructuring does not reuse one
+    /// frame slot for both the outer and inner source arrays.
+    destructure_counter: u32,
 }
 
 impl MirBuilder {
@@ -270,8 +352,12 @@ impl MirBuilder {
             locals: Vec::new(),
             options: options.clone(),
             expression_value_kinds: Vec::new(),
+            local_value_kinds: BTreeMap::new(),
             function_return_kinds: BTreeMap::new(),
             function_param_kinds: BTreeMap::new(),
+            function_param_counts: BTreeMap::new(),
+            function_aliases: BTreeMap::new(),
+            destructure_counter: 0,
         }
     }
 
@@ -287,13 +373,11 @@ impl MirBuilder {
     pub fn finish(&mut self) {
         self.module.expressions = std::mem::take(&mut self.expressions);
         self.module.expression_value_kinds = std::mem::take(&mut self.expression_value_kinds);
-        self.module.value_kinds = self
-            .locals
-            .iter()
-            .map(|slot| (slot.name.clone(), slot.value_kind))
-            .collect();
+        self.module.value_kinds = std::mem::take(&mut self.local_value_kinds);
         self.module.function_return_kinds = std::mem::take(&mut self.function_return_kinds);
         self.module.function_param_kinds = std::mem::take(&mut self.function_param_kinds);
+        self.module.function_param_counts = std::mem::take(&mut self.function_param_counts);
+        self.module.function_aliases = std::mem::take(&mut self.function_aliases);
     }
 
     pub fn statements(&self) -> &[MirStatement] {
@@ -332,27 +416,35 @@ impl MirBuilder {
     }
 
     fn declare_local(&mut self, name: String, kind: LocalKind) {
+        self.local_value_kinds
+            .insert(name.clone(), MirValueKind::Unknown);
         self.locals.push(LocalSlot {
             name,
             kind,
             value_kind: MirValueKind::Unknown,
+            array_element_kinds: None,
         });
     }
 
     fn declare_local_with_kind(&mut self, name: String, kind: LocalKind, value_kind: MirValueKind) {
+        self.local_value_kinds.insert(name.clone(), value_kind);
         self.locals.push(LocalSlot {
             name,
             kind,
             value_kind,
+            array_element_kinds: None,
         });
     }
 
     fn declare_locals(&mut self, names: Vec<String>) {
         for name in names {
+            self.local_value_kinds
+                .insert(name.clone(), MirValueKind::Unknown);
             self.locals.push(LocalSlot {
                 name,
                 kind: LocalKind::Mutable,
                 value_kind: MirValueKind::Unknown,
+                array_element_kinds: None,
             });
         }
     }
@@ -383,6 +475,33 @@ impl MirBuilder {
                 return;
             }
         }
+        // No live slot (e.g. a parameter declared in a popped function scope):
+        // keep the persistent record in sync so the emitter still sees it.
+        let entry = self
+            .local_value_kinds
+            .entry(name.to_owned())
+            .or_insert(MirValueKind::Unknown);
+        if *entry == MirValueKind::Unknown
+            || (*entry == MirValueKind::Number && value_kind == MirValueKind::Float)
+        {
+            *entry = value_kind;
+        }
+    }
+
+    /// Replaces the recorded static element kinds of a local (used when a
+    /// local is reassigned): `None` clears them, so index reads of a local
+    /// that no longer holds the array literal stay conservatively `Unknown`.
+    fn update_local_array_element_kinds(
+        &mut self,
+        name: &str,
+        element_kinds: Option<Vec<MirValueKind>>,
+    ) {
+        for slot in self.locals.iter_mut().rev() {
+            if slot.name == name {
+                slot.array_element_kinds = element_kinds;
+                return;
+            }
+        }
     }
 
     /// Infers the value kind of a lowered expression from its literal or
@@ -410,7 +529,23 @@ impl MirBuilder {
                 MirValueKind::Boolean
             }
             MirExpression::Unary { op, .. } if op == "!" => MirValueKind::Boolean,
-            MirExpression::Index { object, .. } => self.local_value_kind_of_expr(*object),
+            // An index read yields an element whose kind comes from the
+            // static element kinds of the array literal the object was
+            // last initialized with. When the object's kind is not
+            // statically known (or its elements are not statically known)
+            // the result stays `Unknown`: inferring the object's kind would
+            // make a number element print through the array-rendering path.
+            // Indexing a string yields a one-character string (the byte at
+            // that position, matching `charAt`), so the result is always a
+            // `String` regardless of the index; indexing an array yields the
+            // element kind recorded for the source literal.
+            MirExpression::Index { object, .. }
+                if self.local_value_kind_of_expr(*object) == MirValueKind::String
+                    || self.infer_expr_value_kind(*object) == MirValueKind::String =>
+            {
+                MirValueKind::String
+            }
+            MirExpression::Index { object, .. } => self.index_element_kind(*object),
             MirExpression::Member { object, property }
                 if property == "length"
                     && self.local_value_kind_of_expr(*object) == MirValueKind::Array =>
@@ -418,6 +553,42 @@ impl MirBuilder {
                 MirValueKind::Number
             }
             _ => MirValueKind::Unknown,
+        }
+    }
+
+    /// Returns the static element kind an `Index` read of `object` yields, or
+    /// `Unknown` when it is not statically known. The information comes from
+    /// the element kinds recorded for the array literal the object was last
+    /// initialized with, so a chain of index reads only narrows the kind as
+    /// far as each level of the literal's structure is itself statically
+    /// known.
+    fn index_element_kind(&self, object: MirExprId) -> MirValueKind {
+        let kinds = self.local_array_element_kinds(object);
+        let Some(kinds) = kinds else {
+            return MirValueKind::Unknown;
+        };
+        if kinds.is_empty() {
+            return MirValueKind::Unknown;
+        }
+        let first = kinds[0];
+        if kinds.iter().all(|kind| *kind == first) {
+            first
+        } else {
+            MirValueKind::Unknown
+        }
+    }
+
+    /// Returns the recorded static element kinds of the array literal that
+    /// most recently initialized the local named by `id`.
+    fn local_array_element_kinds(&self, id: MirExprId) -> Option<&Vec<MirValueKind>> {
+        match self.expression(id) {
+            MirExpression::Local { name } => self
+                .locals
+                .iter()
+                .rev()
+                .find(|slot| slot.name == *name)
+                .and_then(|slot| slot.array_element_kinds.as_ref()),
+            _ => None,
         }
     }
 
@@ -490,6 +661,12 @@ impl MirBuilder {
                 MirExpression::Member { property, .. } if property == "charAt" => {
                     MirValueKind::String
                 }
+                // The rest element of an array destructuring lowers to an
+                // internal `__slice__` call, which always yields a fresh
+                // array; the emitter only accepts the two-argument form.
+                MirExpression::Member { property, .. } if property == "__slice__" => {
+                    MirValueKind::Array
+                }
                 MirExpression::Local { name } => self
                     .function_return_kinds
                     .get(name)
@@ -499,6 +676,23 @@ impl MirBuilder {
             },
             MirExpression::TemplateConcat { .. } => MirValueKind::String,
             MirExpression::Update { operand, .. } => self.infer_expr_value_kind(*operand),
+            // A match yields whichever arm body runs, so its kind is the common
+            // kind of every arm body when they agree, and `Unknown` otherwise.
+            MirExpression::Match { arms, .. } => {
+                let mut iter = arms.iter().map(|arm| self.infer_expr_value_kind(arm.body));
+                let first = iter.next().unwrap_or(MirValueKind::Unknown);
+                if iter.all(|kind| kind == first) && first != MirValueKind::Unknown {
+                    first
+                } else {
+                    MirValueKind::Unknown
+                }
+            }
+            // The kind of an assignment statement is the target's own kind,
+            // never the assigned literal's kind: when `omit_expression_statements`
+            // is off, expression statements stay in the arena and get
+            // re-inferred, so returning e.g. `Float` for `f += 2.5` would make
+            // every later use of `f` emit float code even though `f` itself
+            // was only ever declared as a number.
             MirExpression::Assign { target, .. } => self.local_value_kind(target),
             // A short-circuit expression yields one of its operands, so its
             // kind is whatever the two branches can produce; `&&` and `||`
@@ -534,7 +728,11 @@ impl MirBuilder {
 
     fn lower(&mut self, source_file: &ast::SourceFile) -> LowerResult {
         let statements = self.lower_statements(&source_file.statements);
-        self.module.statements = statements;
+        // Arrow functions inside a statement's expression lower to their own
+        // module-level declaration and append it to [`MirModule::statements`]
+        // during lowering, so those must survive: keep them and append the
+        // top-level statements rather than overwriting the vector.
+        self.module.statements.extend(statements);
         self.finish();
         LowerResult {
             module: std::mem::take(&mut self.module),
@@ -560,7 +758,7 @@ impl MirBuilder {
                     self.lower_variable_statement(variable, &statement.span, &mut nested)
                 }
                 ast::StatementKind::Function(function) => {
-                    self.lower_function(function, &statement.span, &mut nested)
+                    self.lower_function(function, &mut nested)
                 }
                 ast::StatementKind::If(statement) => {
                     let condition = self.lower_expression(&statement.condition);
@@ -614,6 +812,22 @@ impl MirBuilder {
                             let value_kind = self.infer_expr_value_kind(value);
                             if let MirTarget::Local { name } = &target_statement {
                                 self.update_local_value_kind(name, value_kind);
+                                // Reassigning a local to a new array literal
+                                // refreshes its recorded element kinds; any
+                                // other value clears them, because a stale
+                                // element-kind table would misdescribe later
+                                // index reads of the overwritten local.
+                                if let MirTarget::Local { name } = &target_statement {
+                                    let element_kinds = match self.expression(value) {
+                                        MirExpression::ArrayLiteral { element_kinds, .. }
+                                            if value_kind == MirValueKind::Array =>
+                                        {
+                                            Some(element_kinds.clone())
+                                        }
+                                        _ => None,
+                                    };
+                                    self.update_local_array_element_kinds(name, element_kinds);
+                                }
                             }
                             nested.push(MirStatement::Assign {
                                 target: target_statement,
@@ -728,40 +942,243 @@ impl MirBuilder {
         out: &mut Vec<MirStatement>,
     ) {
         for declarator in &variable.declarations {
-            let identifier = match &declarator.pattern {
-                ast::BindingPattern::Identifier(identifier) => identifier,
-                _ => {
-                    self.diagnose(&declarator.span, "解构声明");
-                    return;
-                }
-            };
             let mutable = matches!(variable.kind, ast::VariableKind::Let);
             let initializer: Option<&ast::Expression> = declarator.initializer.as_ref();
-            let initializer = match initializer {
-                Some(initializer) => self.lower_expression(initializer),
+            let lowered_initializer = match initializer {
+                Some(initializer) => Some(self.lower_expression(initializer)),
                 None => {
                     if matches!(variable.kind, ast::VariableKind::Const) {
                         self.diagnose(span, "没有初始化器的 `const` 声明");
                     }
-                    continue;
+                    None
                 }
             };
-            out.push(MirStatement::Let {
-                name: identifier.name.clone(),
-                initializer: Some(initializer),
-                mutable,
-            });
-            let value_kind = self.infer_expr_value_kind(initializer);
-            self.declare_local_with_kind(identifier.name.clone(), LocalKind::Mutable, value_kind);
+            match &declarator.pattern {
+                ast::BindingPattern::Identifier(identifier) => {
+                    if let Some(initializer) = lowered_initializer {
+                        out.push(MirStatement::Let {
+                            name: identifier.name.clone(),
+                            initializer: Some(initializer),
+                            mutable,
+                        });
+                        // `let add = (x) => ...` lowers the arrow to a
+                        // generated `$arrow_N` declaration; the local `add`
+                        // is only a name, so record the binding and let the
+                        // emitter route a later `add(...)` call to the real
+                        // symbol.
+                        if let MirExpression::Local { name } = self.expression(initializer) {
+                            if name.starts_with("$arrow_") {
+                                self.function_aliases
+                                    .insert(identifier.name.clone(), name.clone());
+                            }
+                        }
+                        self.declare_local_from_expression(
+                            identifier.name.clone(),
+                            initializer,
+                            LocalKind::Mutable,
+                        );
+                    } else {
+                        // A `let` without an initializer holds the zero value,
+                        // which the emitter writes as zero; declare the local
+                        // so later assignments resolve to its slot, and emit
+                        // the zeroing store so reads before the first
+                        // assignment never observe uninitialized frame memory.
+                        out.push(MirStatement::Let {
+                            name: identifier.name.clone(),
+                            initializer: None,
+                            mutable,
+                        });
+                        self.declare_local(identifier.name.clone(), LocalKind::Mutable);
+                    }
+                }
+                ast::BindingPattern::Array(pattern) => {
+                    let Some(initializer) = lowered_initializer else {
+                        self.diagnose(&declarator.span, "没有初始化器的数组解构声明");
+                        return;
+                    };
+                    self.lower_array_destructuring(pattern, initializer, mutable, out);
+                }
+            }
         }
     }
 
-    fn lower_function(
+    /// Lowers `let [a, b = 2, ...rest] = init` into plain index reads and, for
+    /// the rest element, a slice of the source array. The initializer is
+    /// evaluated exactly once into an internal temporary local; every element
+    /// read goes through the bounds-checked `_tsp_array_index` helper, so an
+    /// element past the end of the source binds to zero (`undefined`), and a
+    /// rest element over the end yields an empty array instead of reading
+    /// out-of-bounds memory.
+    fn lower_array_destructuring(
         &mut self,
-        function: &ast::FunctionDeclaration,
-        span: &Span,
+        pattern: &ast::ArrayBindingPattern,
+        initializer: MirExprId,
+        mutable: bool,
         out: &mut Vec<MirStatement>,
     ) {
+        // The initializer is evaluated once and cached in an internal local so
+        // side effects in it are not repeated per element. The name starts
+        // with `$`, which only this path ever introduces as a local, so it
+        // cannot collide with a user identifier. Each call takes a fresh
+        // suffix so a nested `let [[a], [b]] = ...` binds its inner source to
+        // a distinct slot instead of overwriting the outer source, which would
+        // otherwise leave later element reads dereferencing a sub-array.
+        let index = self.destructure_counter;
+        self.destructure_counter += 1;
+        let source = format!("$destructure_source_{index}");
+        self.declare_local_with_kind(source.clone(), LocalKind::Mutable, MirValueKind::Array);
+        out.push(MirStatement::Let {
+            name: source.clone(),
+            initializer: Some(initializer),
+            mutable,
+        });
+
+        let mut next_index: i64 = 0;
+        for element in &pattern.elements {
+            match element {
+                ast::ArrayBindingElement::Hole(_) => {
+                    next_index += 1;
+                }
+                ast::ArrayBindingElement::Binding {
+                    pattern,
+                    default_value,
+                    ..
+                } => {
+                    let index = next_index;
+                    next_index += 1;
+                    let object = self.expression_id(MirExpression::Local {
+                        name: source.clone(),
+                    });
+                    let index = self
+                        .expression_id(MirExpression::Literal(MirLiteral::Number(index as f64)));
+                    let read = self.expression_id(MirExpression::Index { object, index });
+                    // An out-of-range read yields zero (undefined); a default
+                    // value only applies when the element is missing, which is
+                    // exactly the `??` test against zero.
+                    let value = match default_value {
+                        Some(default) => {
+                            let default = self.lower_expression(default);
+                            self.expression_id(MirExpression::ShortCircuit {
+                                op: "??".to_owned(),
+                                left: read,
+                                right: default,
+                            })
+                        }
+                        None => read,
+                    };
+                    self.lower_binding_pattern(pattern, value, mutable, out);
+                }
+                ast::ArrayBindingElement::Rest(rest) => {
+                    // The native array layout is `{ i64 length; i64 elements[] }`,
+                    // so the element count of a suffix slice is computed from the
+                    // length header: `count = max(0, length - start)`. A negative
+                    // index is rejected by `_tsp_array_index` (returns zero), but
+                    // the length arithmetic must clamp it too so `start` beyond
+                    // the end yields an empty array instead of a huge copy.
+                    let start = self.expression_id(MirExpression::Literal(MirLiteral::Number(
+                        next_index as f64,
+                    )));
+                    let source_local = self.expression_id(MirExpression::Local {
+                        name: source.clone(),
+                    });
+                    let length_member = self.expression_id(MirExpression::Member {
+                        object: source_local,
+                        property: "length".to_owned(),
+                    });
+                    let length_minus_start = self.expression_id(MirExpression::Binary {
+                        op: "-".to_owned(),
+                        left: length_member,
+                        right: start,
+                    });
+                    // The subtraction clamps at zero through the runtime word
+                    // comparison in `??`-free arithmetic: a negative difference
+                    // would corrupt the copy, so `max(0, ..)` goes through an
+                    // explicit conditional instead.
+                    let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+                    let negative = self.expression_id(MirExpression::Binary {
+                        op: "<".to_owned(),
+                        left: length_minus_start,
+                        right: zero,
+                    });
+                    let count = self.expression_id(MirExpression::Conditional {
+                        condition: negative,
+                        when_true: zero,
+                        when_false: length_minus_start,
+                    });
+                    let object = self.expression_id(MirExpression::Local {
+                        name: source.clone(),
+                    });
+                    let callee = self.expression_id(MirExpression::Member {
+                        object,
+                        property: "__slice__".to_owned(),
+                    });
+                    let slice = self.expression_id(MirExpression::Call {
+                        callee,
+                        args: vec![start, count],
+                    });
+                    self.lower_binding_pattern(&rest.pattern, slice, mutable, out);
+                }
+            }
+        }
+    }
+
+    /// Binds one already-evaluated value to a (possibly nested) binding
+    /// pattern. Array patterns recurse through [`Self::lower_array_destructuring`].
+    fn lower_binding_pattern(
+        &mut self,
+        pattern: &ast::BindingPattern,
+        value: MirExprId,
+        mutable: bool,
+        out: &mut Vec<MirStatement>,
+    ) {
+        match pattern {
+            ast::BindingPattern::Identifier(identifier) => {
+                out.push(MirStatement::Let {
+                    name: identifier.name.clone(),
+                    initializer: Some(value),
+                    mutable,
+                });
+                self.declare_local_from_expression(
+                    identifier.name.clone(),
+                    value,
+                    LocalKind::Mutable,
+                );
+            }
+            ast::BindingPattern::Array(nested) => {
+                self.lower_array_destructuring(nested, value, mutable, out);
+            }
+        }
+    }
+
+    /// Declares a local bound to `initializer` and records both its value
+    /// kind and (when the initializer is an array literal) the static element
+    /// kinds of that literal, so later `Index` reads of the local can infer
+    /// the kind of the element they yield.
+    fn declare_local_from_expression(
+        &mut self,
+        name: String,
+        initializer: MirExprId,
+        kind: LocalKind,
+    ) {
+        let value_kind = self.infer_expr_value_kind(initializer);
+        let element_kinds = match self.expression(initializer) {
+            MirExpression::ArrayLiteral { element_kinds, .. }
+                if value_kind == MirValueKind::Array =>
+            {
+                Some(element_kinds.clone())
+            }
+            _ => None,
+        };
+        self.local_value_kinds.insert(name.clone(), value_kind);
+        self.locals.push(LocalSlot {
+            name,
+            kind,
+            value_kind,
+            array_element_kinds: element_kinds,
+        });
+    }
+
+    fn lower_function(&mut self, function: &ast::FunctionDeclaration, out: &mut Vec<MirStatement>) {
         if function.is_async {
             self.diagnose(&function.name.span, "`async` 函数");
             return;
@@ -770,20 +1187,110 @@ impl MirBuilder {
             self.diagnose(&function.name.span, "生成器函数");
             return;
         }
-        let mut parameters = Vec::with_capacity(function.parameters.len());
-        for parameter in &function.parameters {
-            match self.parameter_name(parameter) {
-                Some(name) => parameters.push(name),
-                None => return,
-            }
+        let lowered = self.lower_parameters(&function.parameters);
+        let MirParameterList {
+            names,
+            optional,
+            defaults,
+        } = lowered;
+        // A failed parameter lowering (diagnosed, e.g. a rest parameter)
+        // yields an empty list; skipping the declaration keeps one diagnostic
+        // per offending parameter instead of a cascade.
+        if names.len() != function.parameters.len() {
+            return;
         }
         let expr_start = self.expressions.len();
-        self.declare_locals(parameters.clone());
+        let scope_depth = self.locals.len();
+        self.declare_locals(names.clone());
         let body = self.lower_statements(&function.body.statements);
+        self.lower_function_body(
+            &function.name.name,
+            names,
+            &optional,
+            defaults,
+            body,
+            &function.body.span,
+            expr_start,
+            out,
+        );
+        self.locals.truncate(scope_depth);
+    }
+
+    /// Lowers a parameter list into plain names plus, per parameter, whether
+    /// it may be omitted and (if the source carries one) its default value
+    /// expression. Every parameter still needs a plain identifier pattern;
+    /// destructuring, rest and modifier parameters stay unsupported.
+    fn lower_parameters(&mut self, parameters: &[ast::Parameter]) -> MirParameterList {
+        let mut names = Vec::with_capacity(parameters.len());
+        let mut optional = Vec::with_capacity(parameters.len());
+        let mut defaults = Vec::with_capacity(parameters.len());
+        for parameter in parameters {
+            let Some(name) = self.parameter_name(parameter) else {
+                return MirParameterList {
+                    names: Vec::new(),
+                    optional: Vec::new(),
+                    defaults: Vec::new(),
+                };
+            };
+            let default = parameter
+                .default_value
+                .as_ref()
+                .map(|default| self.lower_expression(default));
+            optional.push(parameter.optional || default.is_some());
+            defaults.push(default);
+            names.push(name);
+        }
+        MirParameterList {
+            names,
+            optional,
+            defaults,
+        }
+    }
+
+    /// Shared body lowering for a `function` declaration and an arrow
+    /// function: declares the parameters, lowers the body, infers the
+    /// parameter and return value kinds, and pushes the declaration.
+    #[allow(clippy::too_many_arguments)]
+    fn lower_function_body(
+        &mut self,
+        name: &str,
+        parameters: Vec<String>,
+        optional: &[bool],
+        defaults: Vec<Option<MirExprId>>,
+        body: Vec<MirStatement>,
+        span: &Span,
+        expr_start: usize,
+        out: &mut Vec<MirStatement>,
+    ) {
         let return_kind = self.infer_statements_return_kind(&body);
+        // Default expressions run in the function's scope, so they can read
+        // earlier parameters; each substituted parameter then holds either the
+        // passed value or the default. A missing argument arrives as zero
+        // (callers zero-fill the missing registers), which is exactly the
+        // falsy condition tested here.
+        // The declaration lands in the scope the body was lowered in, so the
+        // body's local slots (parameters, `let` bindings, nested arrow
+        // functions) resolve correctly where the call site emits it.
+        let mut body_with_defaults = Vec::with_capacity(body.len() + defaults.len());
+        for (index, default) in defaults.iter().enumerate() {
+            let Some(default) = default else { continue };
+            let param = &parameters[index];
+            body_with_defaults.push(MirStatement::If {
+                condition: self.expression_id(MirExpression::Local {
+                    name: param.clone(),
+                }),
+                then_branch: Vec::new(),
+                else_branch: Some(vec![MirStatement::Let {
+                    name: param.clone(),
+                    initializer: Some(*default),
+                    mutable: true,
+                }]),
+            });
+        }
+        body_with_defaults.extend(body);
         if return_kind != MirValueKind::Unknown {
             self.function_return_kinds
-                .insert(function.name.name.clone(), return_kind);
+                .insert(name.to_owned(), return_kind);
         }
         let mut param_kinds = Vec::with_capacity(parameters.len());
         for param in &parameters {
@@ -801,14 +1308,62 @@ impl MirBuilder {
             param_kinds.push(kind);
         }
         self.function_param_kinds
-            .insert(function.name.name.clone(), param_kinds);
+            .insert(name.to_owned(), param_kinds);
+        self.function_param_counts
+            .insert(name.to_owned(), parameters.len());
         out.push(MirStatement::FunctionDecl(MirFunctionDecl {
-            name: function.name.name.clone(),
+            name: name.to_owned(),
             parameters,
+            parameters_optional: optional.to_vec(),
             return_type: "void".to_owned(),
-            body,
+            body: body_with_defaults,
             span: Some(*span),
         }));
+    }
+
+    /// Lowers an arrow function into a module-level declaration with a
+    /// generated name. The `$` prefix guarantees the name cannot collide with
+    /// a user identifier (the lexer allows `$`, but only this path introduces
+    /// it as a declaration name), and the returned expression is a local
+    /// reference to the generated function.
+    fn lower_arrow_function(
+        &mut self,
+        arrow: &ast::ArrowFunctionExpression,
+        out: &mut Vec<MirStatement>,
+    ) -> MirExprId {
+        if arrow.is_async {
+            self.diagnose(&arrow.span, "`async` 箭头函数");
+            return self.expression_id(MirExpression::Missing);
+        }
+        let index = out.len();
+        let name = format!("$arrow_{index}");
+        let MirParameterList {
+            names,
+            optional,
+            defaults,
+        } = self.lower_parameters(&arrow.parameters);
+        let expr_start = self.expressions.len();
+        let scope_depth = self.locals.len();
+        self.declare_locals(names.clone());
+        let body = match &arrow.body {
+            ast::ArrowFunctionBody::Block(block) => self.lower_statements(&block.statements),
+            ast::ArrowFunctionBody::Expression(expression) => {
+                let value = self.lower_expression(expression);
+                vec![MirStatement::Return { value: Some(value) }]
+            }
+        };
+        self.lower_function_body(
+            &name,
+            names,
+            &optional,
+            defaults,
+            body,
+            &arrow.span,
+            expr_start,
+            out,
+        );
+        self.locals.truncate(scope_depth);
+        self.expression_id(MirExpression::Local { name })
     }
 
     fn infer_statements_return_kind(&self, statements: &[MirStatement]) -> MirValueKind {
@@ -1035,6 +1590,15 @@ impl MirBuilder {
             }
             ast::ExpressionKind::Parenthesized(inner) => self.lower_expression(inner),
             ast::ExpressionKind::As { expression, .. } => self.lower_expression(expression),
+            ast::ExpressionKind::Arrow(arrow) => {
+                // Arrow functions become module-level declarations with a
+                // generated name; the expression itself is a reference to that
+                // declaration, so calling it works through the normal call path.
+                let mut nested = Vec::new();
+                let reference = self.lower_arrow_function(arrow, &mut nested);
+                self.module.statements.extend(nested);
+                reference
+            }
             ast::ExpressionKind::Unary { operator, operand } => {
                 let operand = self.lower_expression(operand);
                 let op = match operator {
@@ -1109,6 +1673,11 @@ impl MirBuilder {
                         let index = self.lower_expression(index);
                         let value = self.lower_expression(value);
                         let tuple = self.expression_id(MirExpression::ArrayLiteral {
+                            element_kinds: vec![
+                                self.infer_expr_value_kind(object),
+                                self.infer_expr_value_kind(index),
+                                self.infer_expr_value_kind(value),
+                            ],
                             elements: vec![object, index, value],
                         });
                         return self.expression_id(MirExpression::Assign {
@@ -1209,10 +1778,13 @@ impl MirBuilder {
             }
             ast::ExpressionKind::ArrayLiteral(elements) => {
                 let mut lowered = Vec::with_capacity(elements.len());
+                let mut lowered_kinds = Vec::with_capacity(elements.len());
                 for element in elements {
                     match element {
                         ast::ArrayElement::Expression(expression) => {
-                            lowered.push(self.lower_expression(expression));
+                            let lowered_element = self.lower_expression(expression);
+                            lowered_kinds.push(self.infer_expr_value_kind(lowered_element));
+                            lowered.push(lowered_element);
                         }
                         ast::ArrayElement::Spread(spread) => {
                             self.diagnose(&spread.span, "数组展开 `...`");
@@ -1224,7 +1796,10 @@ impl MirBuilder {
                         }
                     }
                 }
-                self.expression_id(MirExpression::ArrayLiteral { elements: lowered })
+                self.expression_id(MirExpression::ArrayLiteral {
+                    element_kinds: lowered_kinds,
+                    elements: lowered,
+                })
             }
             ast::ExpressionKind::Template(template) => {
                 let mut quasis = Vec::with_capacity(template.quasis.len());
@@ -1237,6 +1812,7 @@ impl MirBuilder {
                 }
                 self.expression_id(MirExpression::TemplateConcat { quasis, parts })
             }
+            ast::ExpressionKind::Match(match_expr) => self.lower_match(match_expr),
             other => {
                 let _ = other;
                 self.diagnose(
@@ -1248,17 +1824,189 @@ impl MirBuilder {
         }
     }
 
+    /// Lowers a `match` expression. The subject is evaluated once into a
+    /// synthetic local (`$match_subject_{n}`) so every arm test and binding
+    /// reads the same value and a subject with side effects runs exactly once.
+    /// Each arm becomes a [`MirMatchArm`]: a boolean pattern test, an optional
+    /// guard, the local names its binding pattern captures, and the lowered
+    /// body. Binding patterns bind the source identifier name directly (declared
+    /// as a mutable local), so the body references it by name and the emitter
+    /// stores the subject word into that slot before the body runs. Patterns the
+    /// native subset cannot test at runtime (type, enum, array, rest, and hole
+    /// patterns) are diagnosed as unsupported; literal, wildcard, binding, and
+    /// or patterns are fully supported.
+    fn lower_match(&mut self, match_expr: &ast::MatchExpression) -> MirExprId {
+        let subject = self.lower_expression(&match_expr.subject);
+        let subject_kind = self.infer_expr_value_kind(subject);
+        // Evaluate the subject once into an internal local. The `$`-prefixed
+        // name cannot collide with a user identifier, and the monotonic suffix
+        // keeps nested matches on distinct slots.
+        let subject_name = self.fresh_match_subject();
+        self.declare_local_with_kind(subject_name.clone(), LocalKind::Mutable, subject_kind);
+        let mut arms = Vec::with_capacity(match_expr.arms.len());
+        for arm in &match_expr.arms {
+            // The pattern test reads the subject through the synthetic local so
+            // the subject expression itself is never re-evaluated per arm.
+            let subject_ref = self.expression_id(MirExpression::Local {
+                name: subject_name.clone(),
+            });
+            let (test, bindings) = self.lower_match_pattern(&arm.pattern, subject_ref);
+            // Declare each captured binding *before* the guard lowers, so a
+            // guard may read the value the arm binds (e.g. `x if x > 10 =>
+            // ...`). The emitter stores the matched subject word into every
+            // binding slot before the arm's guard and body run, so the binding
+            // local holds the subject value by the time either reads it.
+            for name in &bindings {
+                self.declare_local(name.clone(), LocalKind::Mutable);
+            }
+            let guard = arm.guard.as_ref().map(|guard| self.lower_expression(guard));
+            let body = self.lower_match_body(&arm.body);
+            arms.push(MirMatchArm {
+                test,
+                guard,
+                bindings,
+                body,
+            });
+        }
+        self.expression_id(MirExpression::Match {
+            subject,
+            subject_name,
+            arms,
+        })
+    }
+
+    /// Lowers one arm body. An expression body lowers directly; a block body is
+    /// not yet supported by the native subset (it would need statement-level
+    /// branching inside the expression), so it is diagnosed.
+    fn lower_match_body(&mut self, body: &ast::MatchArmBody) -> MirExprId {
+        match body {
+            ast::MatchArmBody::Expression(expression) => self.lower_expression(expression),
+            ast::MatchArmBody::Block(block) => {
+                self.diagnose(&block.span, "match 分支的块体");
+                self.expression_id(MirExpression::Missing)
+            }
+        }
+    }
+
+    /// Lowers a match pattern into a boolean test expression over the subject
+    /// plus the list of local names it captures. A `None` test means the pattern
+    /// always matches (wildcard, hole, or a bare binding), so the emitter treats
+    /// that arm as the selected branch without evaluating a comparison.
+    fn lower_match_pattern(
+        &mut self,
+        pattern: &ast::Pattern,
+        subject: MirExprId,
+    ) -> (Option<MirExprId>, Vec<String>) {
+        match &pattern.kind {
+            ast::PatternKind::Wildcard | ast::PatternKind::Hole => (None, Vec::new()),
+            ast::PatternKind::Binding(identifier) => {
+                // A bare binding always matches and captures the subject under
+                // the source identifier's own name.
+                (None, vec![identifier.name.clone()])
+            }
+            ast::PatternKind::Literal(literal) => {
+                let value = self.lower_pattern_literal(literal);
+                let test = self.expression_id(MirExpression::Binary {
+                    op: "==".to_owned(),
+                    left: subject,
+                    right: value,
+                });
+                (Some(test), Vec::new())
+            }
+            ast::PatternKind::SpecialConstant(identifier) => {
+                // `null` and `undefined` are the only special constants the
+                // native representation distinguishes; both are the zero word,
+                // so a `null`/`undefined` pattern is tested against zero.
+                match identifier.name.as_str() {
+                    "null" | "undefined" => {
+                        let zero =
+                            self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+                        let test = self.expression_id(MirExpression::Binary {
+                            op: "==".to_owned(),
+                            left: subject,
+                            right: zero,
+                        });
+                        (Some(test), Vec::new())
+                    }
+                    other => {
+                        self.diagnose(&pattern.span, format!("特殊常量 `{other}` 模式"));
+                        (None, Vec::new())
+                    }
+                }
+            }
+            ast::PatternKind::Or(alternatives) => {
+                // An or-pattern matches when any alternative matches. Each
+                // alternative that yields a test is folded left-to-right with
+                // `||`; a wildcard alternative makes the whole pattern always
+                // match, and bindings from every alternative are collected.
+                let mut tests: Vec<MirExprId> = Vec::new();
+                let mut bindings = Vec::new();
+                for alternative in alternatives {
+                    let (test, alternative_bindings) =
+                        self.lower_match_pattern(alternative, subject);
+                    bindings.extend(alternative_bindings);
+                    match test {
+                        None => return (None, bindings),
+                        Some(test) => tests.push(test),
+                    }
+                }
+                let combined = tests.into_iter().reduce(|left, right| {
+                    self.expression_id(MirExpression::ShortCircuit {
+                        op: "||".to_owned(),
+                        left,
+                        right,
+                    })
+                });
+                (combined, bindings)
+            }
+            other => {
+                self.diagnose(
+                    &pattern.span,
+                    format!("该模式（`{}`）", match_pattern_kind_name(other)),
+                );
+                (None, Vec::new())
+            }
+        }
+    }
+
+    /// Lowers a pattern literal into a MIR literal expression.
+    fn lower_pattern_literal(&mut self, literal: &ast::PatternLiteral) -> MirExprId {
+        match literal {
+            ast::PatternLiteral::Number(text) => {
+                let cleaned = text.replace('_', "");
+                let value = cleaned.parse::<f64>().unwrap_or(0.0);
+                self.expression_id(MirExpression::Literal(MirLiteral::Number(value)))
+            }
+            ast::PatternLiteral::BigInt(text) => {
+                self.expression_id(MirExpression::Literal(MirLiteral::BigInt(text.clone())))
+            }
+            ast::PatternLiteral::String(literal) => self.expression_id(MirExpression::Literal(
+                MirLiteral::String(literal.value.clone()),
+            )),
+            ast::PatternLiteral::Boolean(value) => {
+                self.expression_id(MirExpression::Literal(MirLiteral::Boolean(*value)))
+            }
+            ast::PatternLiteral::Null => {
+                self.expression_id(MirExpression::Literal(MirLiteral::Null))
+            }
+            ast::PatternLiteral::Undefined => {
+                self.expression_id(MirExpression::Literal(MirLiteral::Undefined))
+            }
+        }
+    }
+
+    /// Hands out a fresh `$match_subject_{n}` local name for a match subject.
+    /// The suffix comes from the same monotonic counter that names
+    /// destructuring sources, so nested matches never reuse a slot.
+    fn fresh_match_subject(&mut self) -> String {
+        let index = self.destructure_counter;
+        self.destructure_counter += 1;
+        format!("$match_subject_{index}")
+    }
+
     fn parameter_name(&mut self, parameter: &ast::Parameter) -> Option<String> {
         if parameter.is_rest {
             self.diagnose(&parameter.span, "剩余参数");
-            return None;
-        }
-        if parameter.optional {
-            self.diagnose(&parameter.span, "可选参数");
-            return None;
-        }
-        if parameter.default_value.is_some() {
-            self.diagnose(&parameter.span, "带默认值的参数");
             return None;
         }
         if !parameter.modifiers.is_empty() {
@@ -1406,5 +2154,22 @@ fn expression_kind_name(kind: &ast::ExpressionKind) -> &'static str {
         ast::ExpressionKind::Template(_) => "template literal",
         ast::ExpressionKind::Quote(_) => "quote",
         ast::ExpressionKind::Annotation(_) => "annotation",
+    }
+}
+
+/// Human-readable name of a match pattern kind, used in the
+/// `backend-unsupported` diagnostic for patterns the native subset cannot test.
+fn match_pattern_kind_name(kind: &ast::PatternKind) -> &'static str {
+    match kind {
+        ast::PatternKind::Wildcard => "wildcard",
+        ast::PatternKind::Hole => "hole",
+        ast::PatternKind::Binding(_) => "binding",
+        ast::PatternKind::Literal(_) => "literal",
+        ast::PatternKind::SpecialConstant(_) => "special-constant",
+        ast::PatternKind::Type { .. } => "type",
+        ast::PatternKind::Or(_) => "or",
+        ast::PatternKind::Array(_) => "array",
+        ast::PatternKind::Enum { .. } => "enum",
+        ast::PatternKind::Rest(_) => "rest",
     }
 }

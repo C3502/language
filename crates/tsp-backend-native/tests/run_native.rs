@@ -797,3 +797,708 @@ main()
         "[]\n[]\n[]\n0\n",
     );
 }
+
+#[test]
+fn runs_array_destructuring_basic() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let [a, b, c] = [1, 2, 3]
+  Console.log(a.toString())
+  Console.log(b.toString())
+  Console.log(c.toString())
+}
+
+main()
+"#,
+        "1\n2\n3\n",
+    );
+}
+
+#[test]
+fn runs_array_destructuring_missing_elements_become_zero() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let [a, b, c] = [5]
+  Console.log(a.toString())
+  Console.log(b.toString())
+  Console.log(c.toString())
+}
+
+main()
+"#,
+        "5\n0\n0\n",
+    );
+}
+
+#[test]
+fn runs_array_destructuring_with_defaults() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let [a = 10, b = 20] = [1]
+  Console.log(a.toString())
+  Console.log(b.toString())
+  let [c = 30, d = 40] = [7, 8]
+  Console.log(c.toString())
+  Console.log(d.toString())
+}
+
+main()
+"#,
+        "1\n20\n7\n8\n",
+    );
+}
+
+#[test]
+fn runs_array_destructuring_with_holes_and_rest() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let [, second, ...rest] = [1, 2, 3, 4, 5]
+  Console.log(second.toString())
+  Console.log(rest.length.toString())
+  Console.log(rest[0].toString())
+  Console.log(rest[2].toString())
+}
+
+main()
+"#,
+        "2\n3\n3\n5\n",
+    );
+}
+
+#[test]
+fn runs_array_destructuring_rest_past_end_is_empty() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let [a, b, ...rest] = [1, 2]
+  Console.log(a.toString())
+  Console.log(b.toString())
+  Console.log(rest.length.toString())
+  let [x, y, ...more] = []
+  Console.log(x.toString())
+  Console.log(more.length.toString())
+}
+
+main()
+"#,
+        "1\n2\n0\n0\n0\n",
+    );
+}
+
+#[test]
+fn runs_array_destructuring_from_empty_source() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let [a, b, c] = []
+  Console.log(a.toString())
+  Console.log(b.toString())
+  Console.log(c.toString())
+}
+
+main()
+"#,
+        "0\n0\n0\n",
+    );
+}
+
+#[test]
+fn runs_nested_array_destructuring() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let [[a, b], [c, ...d]] = [[1, 2], [3, 4, 5]]
+  Console.log(a.toString())
+  Console.log(b.toString())
+  Console.log(c.toString())
+  Console.log(d.length.toString())
+  Console.log(d[1].toString())
+}
+
+main()
+"#,
+        "1\n2\n3\n2\n5\n",
+    );
+}
+
+#[test]
+fn runs_nested_array_destructuring_with_defaults() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let [[a = 9]] = [[1]]
+  Console.log(a.toString())
+  let [[b = 9]] = []
+  Console.log(b.toString())
+}
+
+main()
+"#,
+        "1\n9\n",
+    );
+}
+
+#[test]
+fn runs_destructuring_does_not_repeat_side_effects() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function pair(): number[] {
+  return [1, 2]
+}
+
+function main(): void {
+  let [a, b] = pair()
+  Console.log(a.toString())
+  Console.log(b.toString())
+}
+
+main()
+"#,
+        "1\n2\n",
+    );
+}
+
+#[test]
+fn runs_arrow_function_expression_body() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let add = (x, y) => x + y
+  Console.log(add(2, 3).toString())
+  Console.log(add(-1, 1).toString())
+}
+
+main()
+"#,
+        "5\n0\n",
+    );
+}
+
+#[test]
+fn runs_arrow_function_block_body() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let square = (n) => {
+    return n * n
+  }
+  Console.log(square(5).toString())
+  Console.log(square(-3).toString())
+}
+
+main()
+"#,
+        "25\n9\n",
+    );
+}
+
+#[test]
+fn runs_arrow_function_with_default_parameter() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let greet = (name, greeting = "hello") => greeting + ", " + name
+  Console.log(greet("bob"))
+  Console.log(greet("bob", "hi"))
+}
+
+main()
+"#,
+        "hello, bob\nhi, bob\n",
+    );
+}
+
+#[test]
+fn runs_function_with_default_parameters() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function greet(name, greeting = "hello"): void {
+  Console.log(greeting + ", " + name)
+}
+
+function compute(base, factor = 2, offset = 1): number {
+  return base * factor + offset
+}
+
+function main(): void {
+  greet("bob")
+  greet("bob", "hi")
+  Console.log(compute(5).toString())
+  Console.log(compute(5, 10).toString())
+  Console.log(compute(5, 10, 100).toString())
+}
+
+main()
+"#,
+        "hello, bob\nhi, bob\n11\n51\n150\n",
+    );
+}
+
+#[test]
+fn runs_function_with_all_defaulted_parameters() {
+    // The backend represents a missing argument as zero (callers zero-fill
+    // the register) and the default-value prologue treats zero as "omitted",
+    // so passing an explicit `0` to a defaulted parameter is indistinguishable
+    // from omitting it and receives the default. This is a documented
+    // limitation of the sentinel scheme; the assertions here pin the current
+    // behaviour so a future change is caught.
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function f(a = 1, b = 2, c = 3): number {
+  return a * 100 + b * 10 + c
+}
+
+function main(): void {
+  Console.log(f().toString())
+  Console.log(f(9).toString())
+  Console.log(f(0).toString())
+}
+
+main()
+"#,
+        "123\n923\n123\n",
+    );
+}
+
+#[test]
+fn runs_function_with_optional_parameter() {
+    // An omitted optional parameter arrives as zero, which the default-value
+    // prologue turns into the declared default. The `?` marker alone makes a
+    // parameter optional, so `factor?` may be omitted; passing it keeps the
+    // supplied value and omitting it uses the default. The body stays in the
+    // number domain because two untyped parameters under `*` would otherwise
+    // infer a numeric result the same way, so this isolates the arity and
+    // default behaviour from string-concatenation type inference.
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function scale(base, factor?): number {
+  return base * (factor == 0 ? 1 : factor)
+}
+
+function main(): void {
+  Console.log(scale(3).toString())
+  Console.log(scale(3, 10).toString())
+}
+
+main()
+"#,
+        "3\n30\n",
+    );
+}
+
+#[test]
+fn runs_default_parameter_expression_reading_earlier_parameter() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function scale(base, factor = base * 2): number {
+  return base * factor
+}
+
+function main(): void {
+  Console.log(scale(3).toString())
+  Console.log(scale(3, 10).toString())
+}
+
+main()
+"#,
+        "18\n30\n",
+    );
+}
+
+#[test]
+fn runs_call_with_more_arguments_than_parameters_is_rejected() {
+    let source = r#"import { Console } from "std/process"
+
+function one(a): void {
+  Console.log(a)
+}
+
+function main(): void {
+  one(1, 2)
+}
+
+main()
+"#;
+    let result = tsp_backend_native::emit_module(source, Path::new("in-memory-test.tsp"));
+    assert!(result.is_err(), "expected a diagnostic, got assembly");
+    let diagnostics = result.unwrap_err();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.to_string().contains("实参多于形参")),
+        "unexpected diagnostics: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn runs_zeroed_let_then_assignment_and_use() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let a
+  Console.log(a.toString())
+  a = 7
+  Console.log(a.toString())
+  let flag
+  Console.log(flag.toString())
+}
+
+main()
+"#,
+        "0\n7\n0\n",
+    );
+}
+
+#[test]
+fn runs_match_with_literal_number_patterns() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function classify(n): string {
+  return match (n) {
+    0 => "zero"
+    1 => "one"
+    _ => "many"
+  }
+}
+
+function main(): void {
+  Console.log(classify(0))
+  Console.log(classify(1))
+  Console.log(classify(42))
+}
+
+main()
+"#,
+        "zero\none\nmany\n",
+    );
+}
+
+#[test]
+fn match_with_duplicate_pattern_is_rejected() {
+    // A repeat of a literal an earlier arm already covers is unreachable, so
+    // the front end rejects it before the backend ever sees the module.
+    let source = r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(match (1) {
+    1 => "first"
+    1 => "second"
+    _ => "other"
+  })
+}
+
+main()
+"#;
+    let result = tsp_backend_native::emit_module(source, Path::new("in-memory-test.tsp"));
+    assert!(result.is_err(), "expected a diagnostic, got assembly");
+    let diagnostics = result.unwrap_err();
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.to_string().contains("already covered")),
+        "unexpected diagnostics: {diagnostics:?}"
+    );
+}
+
+#[test]
+fn runs_match_with_boolean_subject_and_patterns() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(match (true) {
+    true => "yes"
+    false => "no"
+  })
+  Console.log(match (false) {
+    true => "yes"
+    false => "no"
+  })
+}
+
+main()
+"#,
+        "yes\nno\n",
+    );
+}
+
+#[test]
+fn runs_match_with_string_patterns() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let r = match ("a") {
+    "a" => "apple"
+    "b" => "banana"
+    _ => "other"
+  }
+  Console.log(r)
+}
+
+main()
+"#,
+        "apple\n",
+    );
+}
+
+#[test]
+fn runs_match_with_nullish_patterns() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(match (undefined) {
+    undefined => "undef!"
+  })
+  Console.log(match (null) {
+    null => "null!"
+  })
+}
+
+main()
+"#,
+        "undef!\nnull!\n",
+    );
+}
+
+#[test]
+fn runs_match_with_wildcard_and_no_match_falls_through() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(match ("z") {
+    "a" => "A"
+  })
+  Console.log(match ("a") {
+    "a" => "A"
+    _ => "catch"
+  })
+}
+
+main()
+"#,
+        "(null)\nA\n",
+    );
+}
+
+#[test]
+fn runs_match_with_binding_capture() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(match (5) {
+    x if (x > 10) => "big"
+    x => "small " + x.toString()
+  })
+  Console.log(match ("hi") {
+    s => "got " + s
+  })
+}
+
+main()
+"#,
+        "small 5\ngot hi\n",
+    );
+}
+
+#[test]
+fn runs_match_guard_reads_binding_deterministically() {
+    // A guard that references the arm's own binding must read the matched
+    // subject, not an uninitialized slot; run several values so a stale read
+    // (which would be non-deterministic across runs) cannot pass by luck.
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function classify(n): string {
+  return match (n) {
+    x if (x > 10) => "big " + x.toString()
+    x => "small " + x.toString()
+  }
+}
+
+function main(): void {
+  Console.log(classify(5))
+  Console.log(classify(15))
+  Console.log(classify(0))
+  Console.log(classify(100))
+}
+
+main()
+"#,
+        "small 5\nbig 15\nsmall 0\nbig 100\n",
+    );
+}
+
+#[test]
+fn runs_match_guard_without_binding() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(match (5) {
+    _ if (true) => "T"
+    _ => "F"
+  })
+  Console.log(match (5) {
+    _ if (false) => "T"
+    _ => "F"
+  })
+}
+
+main()
+"#,
+        "T\nF\n",
+    );
+}
+
+#[test]
+fn runs_match_with_or_patterns() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(match (2) {
+    (1 || 2 || 3) => "small"
+    _ => "big"
+  })
+  Console.log(match (9) {
+    (1 || 2 || 3) => "small"
+    _ => "big"
+  })
+}
+
+main()
+"#,
+        "small\nbig\n",
+    );
+}
+
+#[test]
+fn runs_match_with_negative_number_patterns() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(match (-1) {
+    -1 => "neg"
+    1 => "pos"
+  })
+  Console.log(match (1) {
+    -1 => "neg"
+    1 => "pos"
+  })
+}
+
+main()
+"#,
+        "neg\npos\n",
+    );
+}
+
+#[test]
+fn runs_nested_match_expressions() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let r = match (1) {
+    1 => match (2) {
+      2 => "inner"
+      _ => "no"
+    }
+    _ => "outer"
+  }
+  Console.log(r)
+}
+
+main()
+"#,
+        "inner\n",
+    );
+}
+
+#[test]
+fn runs_match_inside_conditional_expression() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let flag = true
+  let r = flag ? match (1) { 1 => "yes"
+_ => "no" } : "no"
+  Console.log(r)
+}
+
+main()
+"#,
+        "yes\n",
+    );
+}
+
+#[test]
+fn runs_match_with_string_subject_and_length() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let s = "abc"
+  Console.log(match (s.length) {
+    3 => "three"
+    _ => "other"
+  })
+}
+
+main()
+"#,
+        "three\n",
+    );
+}
+
+#[test]
+fn match_with_block_arm_body_is_rejected() {
+    let source = r#"import { Console } from "std/process"
+
+function main(): void {
+  let r = match (3) {
+    3 => {
+      Console.log("hit")
+    }
+  }
+  Console.log(r)
+}
+
+main()
+"#;
+    let result = tsp_backend_native::emit_module(source, Path::new("in-memory-test.tsp"));
+    assert!(result.is_err(), "expected a diagnostic, got assembly");
+    let diagnostics = result.unwrap_err();
+    assert!(
+        diagnostics.iter().any(|d| d.to_string().contains("块体")),
+        "unexpected diagnostics: {diagnostics:?}"
+    );
+}

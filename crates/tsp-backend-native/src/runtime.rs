@@ -255,6 +255,19 @@ _tsp_array_index:
 	// zero, the native representation of `undefined`, matching JavaScript's
 	// out-of-range element reads; negative indices compare as negative and are
 	// rejected because the length header is never negative.
+	// A null receiver yields zero as well. Nested array destructuring of a
+	// missing element (`let [[b]] = [[]]` or `let [[b]] = []`) first reads the
+	// absent sub-array, which the bounds check above reports as zero (undefined),
+	// and then destructures that zero; without this guard the length-header load
+	// below would dereference address zero and crash. Returning zero for a null
+	// receiver matches JavaScript's "reading a property of undefined yields
+	// undefined" only loosely, but the alternative here is a hard fault, and the
+	// caller's default-value logic turns the zero into the intended default.
+	cbnz	x0, 1f
+	mov	x0, #0
+	ldp	x29, x30, [sp], #16
+	ret
+1:
 	ldr	x9, [x0]
 	cmp	x1, x9
 	b.ge	2f
@@ -304,11 +317,12 @@ _tsp_array_slice:
 	// end shrinks to what is actually available, so the helper never reads or
 	// copies out-of-bounds memory. A negative or zero count yields an empty
 	// array. `x19`-`x22` are callee-saved and restored before `ret`.
-	stp	x29, x30, [sp, #-48]!
+	stp	x29, x30, [sp, #-64]!
 	stp	x19, x20, [sp, #16]
 	stp	x21, x22, [sp, #32]
+	stp	x23, x24, [sp, #48]
 	mov	x29, sp
-	mov	x19, x0
+	mov	x23, x0
 	ldr	x20, [x0]
 	mov	x21, #0
 	cmp	x1, x20
@@ -332,24 +346,29 @@ _tsp_array_slice:
 	mov	x19, x0
 	str	x22, [x0]
 	cbz	x22, 2f
-	// Copy the elements eight bytes at a time: `x1` walks the source buffer
-	// (skipping the 8-byte length header) and `x0` walks the fresh
-	// destination, while `x22` counts the elements still to copy.
-	mov	x10, x21
-	lsl	x10, x10, #3
-	add	x10, x10, #8
+	// Copy the elements eight bytes at a time: `x23` is the source array
+	// (saved before `malloc` clobbered the caller-saved `x0`) and `x24` is
+	// its current byte offset, seeded at the 8-byte header plus `start`
+	// elements; `x0` is the fresh destination cursor.
+	// The length header occupies offset 0, so the element cursor starts past
+	// it at offset 8 rather than clobbering the header it just stored.
+	add	x0, x0, #8
+	mov	x24, x21
+	lsl	x24, x24, #3
+	add	x24, x24, #8
 1:
-	ldr	x11, [x1, x10]
+	ldr	x11, [x23, x24]
 	str	x11, [x0]
-	add	x10, x10, #8
+	add	x24, x24, #8
 	add	x0, x0, #8
 	subs	x22, x22, #1
 	b.ne	1b
 2:
 	mov	x0, x19
+	ldp	x23, x24, [sp, #48]
 	ldp	x21, x22, [sp, #32]
 	ldp	x19, x20, [sp, #16]
-	ldp	x29, x30, [sp], #48
+	ldp	x29, x30, [sp], #64
 	ret
 
 	.globl _tsp_string_char_at

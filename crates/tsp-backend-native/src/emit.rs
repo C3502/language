@@ -200,6 +200,9 @@ const ARRAY_INDEX_LABEL: &str = "_tsp_array_index";
 /// The runtime helper that stores one element of a heap array by index.
 const ARRAY_SET_LABEL: &str = "_tsp_array_set";
 
+/// The runtime helper that copies a range of a heap array into a fresh array.
+const ARRAY_SLICE_LABEL: &str = "_tsp_array_slice";
+
 /// The runtime helper that computes the byte length of a NUL-terminated string.
 const _STRLEN_LABEL: &str = "_tsp_strlen";
 
@@ -901,9 +904,12 @@ impl<'a> Codegen<'a> {
                 if target.is_empty() {
                     // The index form: `value` is a three-element tuple of the
                     // object array, the index and the assigned value.
-                    if let MirExpression::ArrayLiteral { elements } = self.module.expression(value)
+                    if let MirExpression::ArrayLiteral {
+                        elements,
+                        element_kinds,
+                    } = self.module.expression(value)
                     {
-                        if elements.len() == 3 {
+                        if elements.len() == 3 && elements.len() == element_kinds.len() {
                             let object_slot = self.temp_slot(depth);
                             let index_slot = self.temp_slot(depth + 1);
                             let value_slot = self.temp_slot(depth + 2);
@@ -1015,7 +1021,7 @@ impl<'a> Codegen<'a> {
                 self.emit_expression(out, when_false, dest, depth + 1);
                 out.push_str(&format!("{end}:\n"));
             }
-            MirExpression::ArrayLiteral { elements } => {
+            MirExpression::ArrayLiteral { elements, .. } => {
                 self.emit_array_literal(out, &elements, dest, depth);
             }
             MirExpression::Index { object, index } => {
@@ -1025,9 +1031,22 @@ impl<'a> Codegen<'a> {
                 self.emit_expression(out, index, index_slot, depth + 2);
                 let kind = self.expression_value_kind(object);
                 if matches!(kind, mir::MirValueKind::String) {
-                    self.unsupported("字符串下标访问");
+                    // String subscript (`s[i]`) reads one byte and returns a
+                    // fresh one-character string, matching JavaScript's
+                    // `s[i]` for BMP characters. It lowers to the same
+                    // `_tsp_string_char_at` helper that backs `s.charAt(i)`,
+                    // so out-of-range and negative indices yield the empty
+                    // string instead of reading out-of-bounds memory. The
+                    // receiver and index were already evaluated into their own
+                    // frame slots above, so `x0`/`x1` cannot clobber each other.
                     out.push_str(&format!(
-                        "\tmov\tx0, #0\n\tstr\tx0,  [x29, #{}]\n",
+                        "\tldr\tx0,  [x29, #{}]\n\tldr\tx1,  [x29, #{}]\n",
+                        self.frame.offset(object_slot),
+                        self.frame.offset(index_slot)
+                    ));
+                    out.push_str(&format!("\tbl\t{STRING_CHAR_AT_LABEL}\n"));
+                    out.push_str(&format!(
+                        "\tstr\tx0,  [x29, #{}]\n",
                         self.frame.offset(dest)
                     ));
                 } else {
@@ -1048,6 +1067,13 @@ impl<'a> Codegen<'a> {
             }
             MirExpression::TemplateConcat { quasis, parts } => {
                 self.emit_template_concat(out, &quasis, &parts, dest, depth);
+            }
+            MirExpression::Match {
+                subject,
+                subject_name,
+                arms,
+            } => {
+                self.emit_match(out, subject, &subject_name, &arms, dest, depth);
             }
             MirExpression::Missing => {}
         }
@@ -1346,6 +1372,77 @@ impl<'a> Codegen<'a> {
         ));
     }
 
+    /// Emits a lowered [`MirExpression::Match`]: the subject is evaluated once
+    /// into a synthetic local, then each arm's optional pattern test and guard
+    /// runs in source order and the first arm that passes copies the subject
+    /// word into its captured binding slots and evaluates its body into `dest`.
+    /// When no arm matches, `dest` receives zero (`undefined`), mirroring a
+    /// `match` that falls off the end of every arm.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_match(
+        &mut self,
+        out: &mut String,
+        subject: mir::MirExprId,
+        subject_name: &str,
+        arms: &[mir::MirMatchArm],
+        dest: usize,
+        depth: usize,
+    ) {
+        // Evaluate the subject exactly once into the synthetic local every
+        // pattern test and binding capture reads through.
+        let subject_slot = self.local_slot(subject_name);
+        self.emit_expression(out, subject, subject_slot, depth);
+        let subject_offset = self.frame.offset(subject_slot);
+
+        let end = self.labels.next("match_end");
+        for arm in arms {
+            // Every failing test or guard of this arm branches to a label
+            // emitted at the *next* arm's head, so a failed arm falls through
+            // to the following arm instead of looping back onto itself; the
+            // final arm falls through to the no-match path after the loop.
+            let next_arm = self.labels.next("match_next");
+            // A `None` test is a catch-all arm (wildcard, hole, or bare
+            // binding) that always matches without evaluating anything.
+            if let Some(test) = arm.test {
+                let test_slot = self.temp_slot(depth);
+                self.emit_expression(out, test, test_slot, depth + 1);
+                out.push_str(&format!(
+                    "\tldr\tx0,  [x29, #{}]\n\tcbz\tx0, {next_arm}\n",
+                    self.frame.offset(test_slot)
+                ));
+            }
+            // The pattern matched, so store the subject word into every binding
+            // the arm captures *before* the guard runs: a guard may read the
+            // value the pattern binds (e.g. `x if x > 10 => ...`). Writing the
+            // binding first is always safe because a binding pattern only
+            // matches when its subject equals the value it captures, so the
+            // binding always holds the subject word either way.
+            for name in &arm.bindings {
+                let binding_slot = self.local_slot(name);
+                out.push_str(&format!(
+                    "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{}]\n",
+                    subject_offset,
+                    self.frame.offset(binding_slot)
+                ));
+            }
+            if let Some(guard) = arm.guard {
+                let guard_slot = self.temp_slot(depth);
+                self.emit_expression(out, guard, guard_slot, depth + 1);
+                out.push_str(&format!(
+                    "\tldr\tx0,  [x29, #{}]\n\tcbz\tx0, {next_arm}\n",
+                    self.frame.offset(guard_slot)
+                ));
+            }
+            self.emit_expression(out, arm.body, dest, depth + 1);
+            out.push_str(&format!("\tb\t{end}\n"));
+            out.push_str(&format!("{next_arm}:\n"));
+        }
+        // No arm matched: the result is the zero word, the native
+        // representation of `undefined`.
+        self.emit_immediate(out, 0, &self.frame.offset(dest).to_string());
+        out.push_str(&format!("{end}:\n"));
+    }
+
     fn compare(
         &mut self,
         out: &mut String,
@@ -1470,7 +1567,16 @@ impl<'a> Codegen<'a> {
         depth: usize,
     ) {
         let count = elements.len();
-        let byte_count = (count * 8).max(8);
+        // A heap array is `{ i64 length; i64 elements[] }`: an 8-byte length
+        // header followed by one 8-byte word per element, so element `i` lives
+        // at byte offset `8 + i * 8`. The buffer must therefore hold the header
+        // plus every element (`8 + count * 8` bytes). Allocating only
+        // `count * 8` bytes (as an earlier revision did) under-provisions the
+        // buffer by 8 bytes, so the final element store runs past the end of the
+        // allocation and corrupts the adjacent heap block. That overflow is
+        // silent for flat arrays but corrupts nested array literals, where the
+        // next allocation is another array whose header then reads as an element.
+        let byte_count = 8 + count * 8;
         out.push_str(&format!("\tmov\tx0, #{byte_count}\n"));
         out.push_str("\tbl\t_malloc\n");
         let array_slot = self.temp_slot(depth);
@@ -1499,6 +1605,41 @@ impl<'a> Codegen<'a> {
             "\tldr\tx0,  [x29, #{}]\n",
             self.frame.offset(array_slot)
         ));
+        out.push_str(&format!(
+            "\tstr\tx0,  [x29, #{}]\n",
+            self.frame.offset(dest)
+        ));
+    }
+
+    /// Emits a call so its result lands in frame slot `dest`.
+    /// Emits `array.__slice__(start, count)` as a call to the `_tsp_array_slice`
+    /// runtime helper, leaving the fresh array pointer in `dest`. The receiver
+    /// and both index arguments are evaluated into their own temporary slots
+    /// first, so the argument registers cannot clobber a nested evaluation
+    /// before the helper runs. The helper clamps out-of-range indices, so a
+    /// slice that starts past the end yields an empty array instead of
+    /// reading out-of-bounds memory.
+    fn emit_slice_call(
+        &mut self,
+        out: &mut String,
+        object: &mir::MirExprId,
+        args: &[mir::MirExprId],
+        dest: usize,
+        depth: usize,
+    ) {
+        let array_slot = self.temp_slot(depth);
+        self.emit_expression(out, *object, array_slot, depth + 1);
+        let start_slot = self.temp_slot(depth);
+        self.emit_expression(out, args[0], start_slot, depth + 1);
+        let count_slot = self.temp_slot(depth);
+        self.emit_expression(out, args[1], count_slot, depth + 1);
+        out.push_str(&format!(
+            "\tldr\tx0,  [x29, #{}]\n\tldr\tx1,  [x29, #{}]\n\tldr\tx2,  [x29, #{}]\n",
+            self.frame.offset(array_slot),
+            self.frame.offset(start_slot),
+            self.frame.offset(count_slot),
+        ));
+        out.push_str(&format!("\tbl\t{ARRAY_SLICE_LABEL}\n"));
         out.push_str(&format!(
             "\tstr\tx0,  [x29, #{}]\n",
             self.frame.offset(dest)
@@ -1619,6 +1760,20 @@ impl<'a> Codegen<'a> {
                     self.emit_number_to_string_call(out, object, args, dest, depth);
                     return;
                 }
+                // The rest element of an array destructuring lowers to an
+                // internal `__slice__` member call with two arguments (the
+                // start index and the element count); both arguments go
+                // through the ordinary call path, so the callee-saved slot
+                // layout is already handled by `emit_call`.
+                if property == "__slice__" && args.len() == 2 {
+                    let obj_kind = self.expression_value_kind(object);
+                    if obj_kind != mir::MirValueKind::Array {
+                        self.unsupported("`__slice__` 的目标不是数组");
+                        return;
+                    }
+                    self.emit_slice_call(out, &object, args, dest, depth);
+                    return;
+                }
                 self.unsupported("只支持 `Console.log` 和 `Number.toString` 调用");
             }
             MirExpression::Local { name } => {
@@ -1626,6 +1781,17 @@ impl<'a> Codegen<'a> {
                     self.unsupported("超过八个参数的调用");
                     return;
                 }
+                // A local that holds an arrow function (`let add = (x) => ...`)
+                // is really a call to the generated `$arrow_N` declaration; the
+                // lowering records the binding so the callee resolves to the
+                // real symbol for the call, arity check and float promotion.
+                let resolved = self
+                    .module
+                    .function_aliases
+                    .get(name.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| name.clone());
+                let name = resolved;
                 // Evaluate every argument into its own temporary slot first:
                 // the argument registers are caller-saved, so a nested call
                 // while evaluating a later argument would clobber them.
@@ -1639,6 +1805,13 @@ impl<'a> Codegen<'a> {
                     self.emit_expression(out, *argument, argument_slots[index], depth + args.len());
                 }
                 let expected_params = self.module.function_param_kinds.get(&name).cloned();
+                let param_count = self.module.function_param_counts.get(&name).copied();
+                if let Some(param_count) = param_count {
+                    if args.len() > param_count {
+                        self.unsupported("实参多于形参的调用");
+                        return;
+                    }
+                }
                 for (index, slot) in argument_slots.iter().copied().enumerate() {
                     let reg = crate::regs::argument_register(index);
                     let off = self.frame.offset(slot);
@@ -1655,6 +1828,20 @@ impl<'a> Codegen<'a> {
                         ));
                     } else {
                         out.push_str(&format!("\tldr\t{reg},  [x29, #{off}]\n"));
+                    }
+                }
+                // Trailing parameters the call site omits must arrive as zero:
+                // the callee's default-value prologue tests each optional
+                // parameter for zero, and an unwritten caller-saved register
+                // would carry stack garbage and skip the default.
+                if let Some(param_count) = param_count {
+                    for index in args.len()..param_count {
+                        if index >= crate::regs::ARGUMENT_REGISTERS.len() {
+                            self.unsupported("超过八个参数的调用");
+                            return;
+                        }
+                        let reg = crate::regs::argument_register(index);
+                        out.push_str(&format!("\tmov\t{reg}, #0\n"));
                     }
                 }
                 out.push_str(&format!("\tbl\t{name}\n"));
