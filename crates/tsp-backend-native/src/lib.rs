@@ -13,6 +13,7 @@ pub mod emit;
 pub mod mir;
 pub mod names;
 pub mod regs;
+mod runtime;
 
 pub use emit::{emit_module, emit_module_with_options, emit_project, EmitOptions};
 pub use mir::{LowerOptions, LowerResult, MirExpression, MirModule, MirStatement};
