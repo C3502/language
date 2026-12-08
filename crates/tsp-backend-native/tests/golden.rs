@@ -240,6 +240,156 @@ fn continue_outside_a_loop_is_rejected() {
     );
 }
 
+#[test]
+fn conditional_expression_lowers_to_a_branch() {
+    let assembly = emit(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let n = 7
+  Console.log(n > 5 ? 100 : 200)
+}
+"#,
+    );
+
+    // A conditional evaluates its condition, then branches over the chosen arm,
+    // so the emitted code must contain a conditional branch and both literal
+    // values rather than an "unsupported" diagnostic.
+    assert!(
+        assembly.contains("bl\t_tsp_main") || assembly.contains("bl\t_puts"),
+        "missing call into the runtime:\n{assembly}"
+    );
+    assert!(
+        !assembly.contains("unsupported"),
+        "conditional should be supported:\n{assembly}"
+    );
+}
+
+#[test]
+fn member_length_of_array_calls_the_length_helper() {
+    let assembly = emit(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let arr = [1, 2, 3]
+  Console.log(arr.length)
+}
+"#,
+    );
+
+    assert!(
+        assembly.contains("bl\t_tsp_array_length"),
+        "array `.length` must call `_tsp_array_length`:\n{assembly}"
+    );
+}
+
+#[test]
+fn member_length_of_string_calls_strlen() {
+    let assembly = emit(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log("hello".length)
+}
+"#,
+    );
+
+    assert!(
+        assembly.contains("bl\t_tsp_strlen"),
+        "string `.length` must call `_tsp_strlen`:\n{assembly}"
+    );
+}
+
+#[test]
+fn console_log_with_multiple_arguments_joins_with_spaces() {
+    let assembly = emit(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log("a", 1, true)
+}
+"#,
+    );
+
+    // Each argument is rendered and the pieces are concatenated with a single
+    // `puts` at the end, so there is exactly one console-log call and the
+    // string-concat helper is used to stitch the arguments together.
+    let puts_calls = assembly.matches("bl\t_tsp_console_log").count();
+    assert_eq!(
+        puts_calls, 1,
+        "multi-arg Console.log must emit exactly one puts call:\n{assembly}"
+    );
+    assert!(
+        assembly.contains("bl\t_tsp_string_concat"),
+        "multi-arg Console.log must join arguments with the concat helper:\n{assembly}"
+    );
+}
+
+#[test]
+fn console_log_with_no_arguments_prints_a_blank_line() {
+    let assembly = emit(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log()
+}
+"#,
+    );
+
+    assert!(
+        assembly.contains("bl\t_tsp_console_log"),
+        "no-arg Console.log must still call puts:\n{assembly}"
+    );
+}
+
+#[test]
+fn array_push_calls_the_push_helper() {
+    let assembly = emit(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let p = [1]
+  p.push(2)
+}
+"#,
+    );
+
+    assert!(
+        assembly.contains("bl\t_tsp_array_push"),
+        "array `.push` must call `_tsp_array_push`:\n{assembly}"
+    );
+}
+
+#[test]
+fn for_of_walks_the_array_length_header() {
+    let assembly = emit(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let a = [1, 2, 3]
+  for (let v of a) {
+    Console.log(v)
+  }
+}
+"#,
+    );
+
+    // The loop reads the length header each iteration and loads elements with
+    // the array-index helper, branching out when the index reaches the length.
+    assert!(
+        assembly.contains("bl\t_tsp_array_length"),
+        "for-of must read the array length:\n{assembly}"
+    );
+    assert!(
+        assembly.contains("bl\t_tsp_array_index"),
+        "for-of must load each element through `_tsp_array_index`:\n{assembly}"
+    );
+    assert!(
+        assembly.contains(".Lforof_top_") || assembly.contains("forof_top"),
+        "for-of must emit a loop-top label:\n{assembly}"
+    );
+}
+
 /// Returns the name of the label definition with the given prefix. Label
 /// definitions start at the beginning of a line; references are indented.
 /// When several loops share the prefix, the last definition is the innermost

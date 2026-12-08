@@ -1177,6 +1177,20 @@ impl MirBuilder {
                 let property = property.name.clone();
                 self.expression_id(MirExpression::Member { object, property })
             }
+            ast::ExpressionKind::Conditional {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                let condition = self.lower_expression(condition);
+                let when_true = self.lower_expression(when_true);
+                let when_false = self.lower_expression(when_false);
+                self.expression_id(MirExpression::Conditional {
+                    condition,
+                    when_true,
+                    when_false,
+                })
+            }
             ast::ExpressionKind::Index {
                 object,
                 index,

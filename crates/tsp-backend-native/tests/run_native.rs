@@ -472,3 +472,289 @@ main()
         "5\n97.75\n10.5\n3.5\n10\n1.5\n8\n-3\ntrue\nfalse\ntrue\ntrue\ntrue\n4\n8\n2\n3.5\n1.75\n",
     );
 }
+
+#[test]
+fn runs_conditional_expression_with_number_branches() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let n = 7
+  Console.log(n > 5 ? 100 : 200)
+  Console.log(n > 10 ? 100 : 200)
+  Console.log(true ? 1 : 2)
+  Console.log(false ? 1 : 2)
+  Console.log(0 ? 10 : 20)
+  Console.log(1 ? 10 : 20)
+}
+
+main()
+"#,
+        "100\n200\n1\n2\n20\n10\n",
+    );
+}
+
+#[test]
+fn runs_conditional_expression_with_string_and_bool_branches() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(3 > 2 ? "yes" : "no")
+  Console.log(1 > 2 ? "yes" : "no")
+  let flag = 5 > 1 ? true : false
+  Console.log(flag)
+  Console.log(5 > 1 ? true : false)
+}
+
+main()
+"#,
+        "yes\nno\ntrue\ntrue\n",
+    );
+}
+
+#[test]
+fn runs_conditional_nested_in_expression() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let a = 3
+  let b = 8
+  let bigger = a > b ? a : b
+  Console.log((bigger + 1).toString())
+  Console.log((a > b ? a : b) * 2 > 10 ? "big" : "small")
+}
+
+main()
+"#,
+        "9\nbig\n",
+    );
+}
+
+#[test]
+fn runs_array_and_string_length() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let arr = [1, 2, 3]
+  Console.log(arr.length.toString())
+  let empty = []
+  Console.log(empty.length.toString())
+  Console.log("hello".length.toString())
+  Console.log("".length.toString())
+  Console.log([10, 20].length.toString())
+}
+
+main()
+"#,
+        "3\n0\n5\n0\n2\n",
+    );
+}
+
+#[test]
+fn runs_console_log_with_multiple_mixed_arguments() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log("a", "b", 42, true, null, 3.5)
+  Console.log("only")
+  Console.log(1, 2, 3)
+  Console.log(true, false)
+  Console.log("x", 1.25)
+}
+
+main()
+"#,
+        "a b 42 true null 3.5\nonly\n1 2 3\ntrue false\nx 1.25\n",
+    );
+}
+
+#[test]
+fn runs_console_log_with_no_arguments_prints_blank_line() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log()
+  Console.log("after")
+  Console.log()
+  Console.log()
+}
+
+main()
+"#,
+        "\nafter\n\n\n",
+    );
+}
+
+#[test]
+fn runs_array_push_appends_and_grows() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let p = [1]
+  p.push(2)
+  p.push(3)
+  p.push(4)
+  Console.log(p.length.toString())
+  Console.log(p[3].toString())
+  Console.log(p[0].toString())
+}
+
+main()
+"#,
+        "4\n4\n1\n",
+    );
+}
+
+#[test]
+fn runs_array_push_forces_reallocation_past_initial_capacity() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let p = [1, 2, 3, 4, 5, 6, 7, 8]
+  p.push(9)
+  p.push(10)
+  Console.log(p.length.toString())
+  Console.log(p[8].toString())
+  Console.log(p[9].toString())
+  Console.log(p[0].toString())
+}
+
+main()
+"#,
+        "10\n9\n10\n1\n",
+    );
+}
+
+#[test]
+fn runs_array_index_read_and_write() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let a = [10, 20, 30]
+  Console.log(a[0].toString())
+  Console.log(a[1].toString())
+  Console.log(a[2].toString())
+  a[1] = 99
+  Console.log(a[1].toString())
+  a[0] = a[2]
+  Console.log(a[0].toString())
+}
+
+main()
+"#,
+        "10\n20\n30\n99\n30\n",
+    );
+}
+
+#[test]
+fn runs_for_of_over_array_sums_elements() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let a = [10, 20, 30]
+  let total = 0
+  for (let v of a) {
+    total = total + v
+  }
+  Console.log(total.toString())
+}
+
+main()
+"#,
+        "60\n",
+    );
+}
+
+#[test]
+fn runs_for_of_over_empty_array_does_not_iterate() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let empty = []
+  let count = 0
+  for (let v of empty) {
+    count = count + 1
+  }
+  Console.log(count.toString())
+  Console.log("done")
+}
+
+main()
+"#,
+        "0\ndone\n",
+    );
+}
+
+#[test]
+fn runs_for_of_break_and_continue() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let a = [1, 2, 3, 4, 5]
+  for (let v of a) {
+    if (v == 2) {
+      continue
+    }
+    if (v == 4) {
+      break
+    }
+    Console.log(v.toString())
+  }
+}
+
+main()
+"#,
+        "1\n3\n",
+    );
+}
+
+#[test]
+fn runs_push_then_read_back_then_length() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let p = [1]
+  p.push(2)
+  p.push(3)
+  Console.log(p[0].toString())
+  Console.log(p[1].toString())
+  Console.log(p[2].toString())
+  Console.log(p.length.toString())
+}
+
+main()
+"#,
+        "1\n2\n3\n3\n",
+    );
+}
+
+#[test]
+fn runs_nested_arrays_length_and_index() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let inner = [7, 8]
+  Console.log(inner.length.toString())
+  let outer = [inner]
+  Console.log(outer.length.toString())
+  Console.log(outer[0].length.toString())
+}
+
+main()
+"#,
+        "2\n1\n2\n",
+    );
+}

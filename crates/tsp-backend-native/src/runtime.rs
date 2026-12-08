@@ -169,55 +169,68 @@ _tsp_string_concat:
 
 	.globl _tsp_number_to_string_heap
 _tsp_number_to_string_heap:
-	// Formats `x0` (an `i64`) with `_snprintf(buf, 32, "%lld", val)` into a
-	// fresh heap string. The `f64` argument lives in the 16-byte-aligned slot
-	// at `[sp]`: `%lld` reads the same 64-bit word as `%lld`'s integer form,
-	// so storing the raw bits is the ABI-conformant way to hand it over.
-	// `x19`/`x20` (callee-saved) carry the malloc result and the scratch
-	// pointer across the two calls.
-	stp	x29, x30, [sp, #-48]!
-	str	x19, [sp, #16]
-	str	x20, [sp, #24]
+	// Formats `x0` (an `i64`) into a fresh heap string with
+	// `_snprintf(buf, 32, "%lld", val)`. `%lld` reads the same 64-bit word as
+	// the integer argument, so storing the raw bits is the ABI-conformant way
+	// to hand it over.
+	//
+	// Frame layout (48 bytes, 16-aligned so every `bl` sees an aligned
+	// stack): `[sp]` is the 16-byte-aligned variadic-argument slot holding the
+	// integer for `_snprintf`, `[sp, #16]`..`[sp, #32)` saves `x29`/`x30`, and
+	// `[sp, #32]`..`[sp, #48)` saves the callee-saved `x19`/`x20`. The integer
+	// argument lives at `[sp]`, clear of every saved register, so reloading
+	// `x29` on the way out restores the caller's frame pointer instead of the
+	// formatted value. `x19` carries the malloc'd buffer across the `_snprintf`
+	// call: the helper formats straight into that buffer (no separate stack
+	// scratch area) so the write can never clobber the saved registers.
+	sub	sp, sp, #48
+	str	x19, [sp, #32]
+	str	x20, [sp, #40]
+	stp	x29, x30, [sp, #16]
 	mov	x29, sp
 	str	x0, [sp]
-	mov	x0, sp
-	add	x0, x0, #16
+	mov	x0, #32
+	bl	_malloc
 	mov	x19, x0
-	mov	w1, #32
+	mov	x0, x19
+	mov	x1, #32
 	adrp	x2, .Lsnprintf_fmt_lld@PAGE
 	add	x2, x2, .Lsnprintf_fmt_lld@PAGEOFF
 	bl	_snprintf
-	mov	x0, #32
-	bl	_malloc
-	mov	x20, x0
-	mov	x0, x20
-	mov	x1, x19
-	mov	w2, #32
-	bl	_strncpy
-	mov	x0, x20
-	ldp	x19, x20, [sp, #16]
-	ldp	x29, x30, [sp], #48
+	mov	x0, x19
+	ldp	x29, x30, [sp, #16]
+	ldp	x19, x20, [sp, #32]
+	add	sp, sp, #48
 	ret
 
 	.globl _tsp_array_push
 _tsp_array_push:
-	stp	x29, x30, [sp, #-16]!
+	stp	x29, x30, [sp, #-32]!
+	str	x19, [sp, #16]
 	mov	x29, sp
+	// `x0` = array `{ i64 length; i64 elements[] }`, `x1` = value to append.
+	// Bump the length header, grow the buffer with `realloc` to hold one more
+	// element (8 bytes each plus the 8-byte header), then store the value in
+	// the new trailing slot. The (possibly moved) array pointer is returned in
+	// `x0` so the caller can adopt it.
+	// `x19` carries the appended value across `realloc`, which clobbers `x1`.
+	mov	x19, x1
 	ldr	x9, [x0]
 	add	x9, x9, #1
 	str	x9, [x0]
 	mov	x10, #8
 	mul	x10, x9, x10
 	add	x10, x10, #8
-	mov	x0, x10
+	mov	x1, x10
 	bl	_realloc
+	// The appended element is the last slot, at index `length - 1`. With the
+	// 8-byte header skipped, that is byte offset `length * 8` from the base.
 	ldr	x9, [x0]
-	mov	x10, #8
-	mul	x10, x9, x10
-	add	x10, x0, x10
-	add	x10, x10, #8
-	str	x1, [x10]
-	ldp	x29, x30, [sp], #16
+	mov	x10, x9
+	lsl	x10, x10, #3
+	str	x19, [x0, x10]
+	ldr	x19, [sp, #16]
+	ldp	x29, x30, [sp], #32
 	ret
 
 	.globl _tsp_array_length
@@ -232,12 +245,13 @@ _tsp_array_length:
 _tsp_array_index:
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
-	mov	x9, x1
-	mov	x10, #8
-	mul	x10, x9, x10
-	ldr	x9, [x0]
-	add	x10, x10, #8
-	ldr	x0,  [x9, x10]
+	// `x0` = array `{ i64 length; i64 elements[] }`, `x1` = index. The element
+	// lives at `base + 8 + index * 8`; the 8-byte length header is skipped, so
+	// the byte offset is `index * 8 + 8`.
+	mov	x9, #8
+	mul	x9, x1, x9
+	add	x9, x9, #8
+	ldr	x0,  [x0, x9]
 	ldp	x29, x30, [sp], #16
 	ret
 
@@ -245,12 +259,12 @@ _tsp_array_index:
 _tsp_array_set:
 	stp	x29, x30, [sp, #-16]!
 	mov	x29, sp
-	mov	x9, x1
-	mov	x10, #8
-	mul	x10, x9, x10
-	ldr	x9, [x0]
-	add	x10, x10, #8
-	str	x2,  [x9, x10]
+	// `x0` = array, `x1` = index, `x2` = value to store. The element lives at
+	// `base + 8 + index * 8`, skipping the 8-byte length header.
+	mov	x9, #8
+	mul	x9, x1, x9
+	add	x9, x9, #8
+	str	x2,  [x0, x9]
 	ldp	x29, x30, [sp], #16
 	ret
 

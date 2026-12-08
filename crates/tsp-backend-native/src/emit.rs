@@ -189,7 +189,7 @@ const NUMBER_TO_STRING_HEAP_LABEL: &str = "_tsp_number_to_string_heap";
 const FLOAT_TO_STRING_HEAP_LABEL: &str = "_tsp_float_to_string_heap";
 
 /// The runtime helper that appends one value to a heap array.
-const _ARRAY_PUSH_LABEL: &str = "_tsp_array_push";
+const ARRAY_PUSH_LABEL: &str = "_tsp_array_push";
 
 /// The runtime helper that reads the length header of a heap array.
 const ARRAY_LENGTH_LABEL: &str = "_tsp_array_length";
@@ -313,7 +313,10 @@ impl Frame {
 
 fn emit_prologue(out: &mut String, frame: usize) {
     let frame = frame as u64;
-    if frame <= 512 {
+    // The pre-index `stp ... [sp, #-frame]!` form only encodes signed offsets in
+    // `[-512, 504]` (a multiple of 8), so a frame of exactly 512 bytes must fall
+    // through to the `sub sp` path below.
+    if frame <= 504 {
         out.push_str(&format!(
             "\tstp\tx29, x30, [sp, #-{frame}]!\n\tmov\tx29, sp\n"
         ));
@@ -350,7 +353,9 @@ fn emit_prologue(out: &mut String, frame: usize) {
 
 fn emit_epilogue(out: &mut String, frame: usize) {
     let frame = frame as u64;
-    if frame <= 512 {
+    // Mirror the prologue: the post-index `ldp ... [sp], #frame` form only
+    // encodes offsets up to 504, so a 512-byte frame uses the `add sp` path.
+    if frame <= 504 {
         out.push_str(&format!(
             "\tmov\tsp, x29\n\tldp\tx29, x30, [sp], #{frame}\n\tret\n"
         ));
@@ -711,7 +716,7 @@ impl<'a> Codegen<'a> {
                 ));
                 out.push_str(&format!("\tbl\t{ARRAY_LENGTH_LABEL}\n"));
                 out.push_str(&format!(
-                    "\tldr\tx1,  [x29, #{}]\n\tcmp\tx0, x1\n\tb.ge\t{end}\n",
+                    "\tldr\tx1,  [x29, #{}]\n\tcmp\tx1, x0\n\tb.ge\t{end}\n",
                     self.frame.offset(index_slot)
                 ));
                 self.loop_labels.push(LoopLabels {
@@ -986,7 +991,7 @@ impl<'a> Codegen<'a> {
             MirExpression::Member { object, property } => {
                 let object_slot = self.temp_slot(depth);
                 self.emit_expression(out, object, object_slot, depth + 1);
-                self.emit_member(out, &property, object_slot, dest);
+                self.emit_member(out, &property, object, object_slot, dest);
             }
             MirExpression::Conditional {
                 condition,
@@ -1411,12 +1416,44 @@ impl<'a> Codegen<'a> {
 
     /// Reads the `log` member of a console object; the value is unused, so the
     /// destination slot is only reserved, never written.
-    fn emit_member(&mut self, out: &mut String, property: &str, object: usize, _dest: usize) {
-        let _ = out;
-        let _ = object;
-        if property != "log" {
-            self.unsupported(format!("成员 `{property}`（目前只支持 `Console.log`）"));
+    /// Emits a member read. `object` is the MIR id of the receiver expression
+    /// (used to infer its static value kind), `object_slot` holds the already
+    /// evaluated receiver pointer, and `dest` receives the read result. Only
+    /// `.length` reads are supported: arrays report their element count through
+    /// `_tsp_array_length` and strings report their byte length through
+    /// `_tsp_strlen`; everything else (notably the `Console` object) is
+    /// reported as unsupported because `Console.log` is handled at the call
+    /// site, not as a member read.
+    fn emit_member(
+        &mut self,
+        out: &mut String,
+        property: &str,
+        object: mir::MirExprId,
+        object_slot: usize,
+        dest: usize,
+    ) {
+        if property == "length" {
+            let object_kind = self.expression_value_kind(object);
+            let helper = match object_kind {
+                mir::MirValueKind::Array => ARRAY_LENGTH_LABEL,
+                mir::MirValueKind::String => _STRLEN_LABEL,
+                _ => {
+                    self.unsupported(format!("成员 `{property}` 的目标类型"));
+                    return;
+                }
+            };
+            out.push_str(&format!(
+                "\tldr\tx0,  [x29, #{}]\n",
+                self.frame.offset(object_slot)
+            ));
+            out.push_str(&format!("\tbl\t{helper}\n"));
+            out.push_str(&format!(
+                "\tstr\tx0,  [x29, #{}]\n",
+                self.frame.offset(dest)
+            ));
+            return;
         }
+        self.unsupported(format!("成员 `{property}`（目前只支持 `.length`）"));
     }
 
     /// Emits an array literal: allocates a heap buffer, stores the length,
@@ -1481,6 +1518,47 @@ impl<'a> Codegen<'a> {
                 };
                 if is_console && property == "log" {
                     self.emit_console_log_call(out, args, dest, depth);
+                    return;
+                }
+                if property == "push" && args.len() == 1 {
+                    let obj_kind = self.expression_value_kind(object);
+                    if obj_kind != mir::MirValueKind::Array {
+                        self.unsupported("`push` 的目标不是数组");
+                        return;
+                    }
+                    // Evaluate the receiver and the value into their own slots
+                    // first: `_tsp_array_push` takes the array in `x0` and the
+                    // value in `x1` and returns the (possibly reallocated) array
+                    // pointer in `x0`, so both operands must survive the call.
+                    let array_slot = self.temp_slot(depth);
+                    self.emit_expression(out, object, array_slot, depth + 1);
+                    let value_slot = self.temp_slot(depth);
+                    self.emit_expression(out, args[0], value_slot, depth + 1);
+                    out.push_str(&format!(
+                        "\tldr\tx0,  [x29, #{}]\n",
+                        self.frame.offset(array_slot)
+                    ));
+                    out.push_str(&format!(
+                        "\tldr\tx1,  [x29, #{}]\n",
+                        self.frame.offset(value_slot)
+                    ));
+                    out.push_str(&format!("\tbl\t{ARRAY_PUSH_LABEL}\n"));
+                    out.push_str(&format!(
+                        "\tstr\tx0,  [x29, #{}]\n",
+                        self.frame.offset(dest)
+                    ));
+                    // `realloc` may move the buffer, so the returned pointer can
+                    // differ from the one that was passed in. When the receiver
+                    // is a named local, store the new pointer back into it so the
+                    // variable never keeps a dangling reference to the old block.
+                    if let MirExpression::Local { name } = self.module.expression(object) {
+                        let name = name.clone();
+                        let local = self.local_slot(&name);
+                        out.push_str(&format!(
+                            "\tstr\tx0,  [x29, #{}]\n",
+                            self.frame.offset(local)
+                        ));
+                    }
                     return;
                 }
                 if property == "toString" && args.len() <= 1 {
@@ -1564,8 +1642,108 @@ impl<'a> Codegen<'a> {
         }
     }
 
-    /// Emits a `Console.log(argument)` call: the argument is evaluated into a
-    /// frame slot, loaded into `x0`, and passed to the runtime helper.
+    /// Renders one already-evaluated value (its raw word lives in `value_slot`,
+    /// its static kind is `kind`) into a fresh heap string pointer, stored in
+    /// `dest`. This is the single place that decides how a TSP value turns into
+    /// the text `Console.log` and template literals print, so numbers format as
+    /// decimals, floats use `%.15g`, booleans/null/undefined use their keyword,
+    /// and strings pass through untouched. The boolean branch reads the runtime
+    /// word, so a computed boolean (`a > b`) prints `true`/`false` correctly.
+    fn emit_value_to_string(
+        &mut self,
+        out: &mut String,
+        value_slot: usize,
+        kind: mir::MirValueKind,
+        dest: usize,
+    ) {
+        match kind {
+            // A string passes its pointer straight through, and so does an
+            // `Unknown` value: the static kind is ambiguous there (for example a
+            // `??`/`||` result the inference could not narrow), and the runtime
+            // word is a string pointer in every case the backend currently
+            // supports printing, so forwarding it matches how `puts` was always
+            // fed and avoids mis-formatting a string as a number.
+            mir::MirValueKind::String | mir::MirValueKind::Unknown => {
+                out.push_str(&format!(
+                    "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(value_slot),
+                    self.frame.offset(dest)
+                ));
+            }
+            mir::MirValueKind::Float => {
+                out.push_str(&format!(
+                    "\tldr\td0, [x29, #{}]\n\tbl\t{FLOAT_TO_STRING_HEAP_LABEL}\n\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(value_slot),
+                    self.frame.offset(dest)
+                ));
+            }
+            mir::MirValueKind::BigInt | mir::MirValueKind::Number => {
+                out.push_str(&format!(
+                    "\tldr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(value_slot)
+                ));
+                out.push_str(&format!("\tbl\t{NUMBER_TO_STRING_HEAP_LABEL}\n"));
+                out.push_str(&format!(
+                    "\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(dest)
+                ));
+            }
+            mir::MirValueKind::Boolean => {
+                // Branch on the runtime word: a literal boolean is 0/1, and so is
+                // any computed comparison result, so the same code prints both.
+                let true_label = self.data.intern("true");
+                let false_label = self.data.intern("false");
+                let is_false = self.labels.next("bool_false");
+                let done = self.labels.next("bool_done");
+                let off = self.frame.offset(value_slot);
+                out.push_str(&format!(
+                    "\tldr\tx0,  [x29, #{off}]\n\tcbz\tx0, {is_false}\n\tadrp\tx0, {true_label}@PAGE\n\tadd\tx0, x0, {true_label}@PAGEOFF\n\tb\t{done}\n{is_false}:\n\tadrp\tx0, {false_label}@PAGE\n\tadd\tx0, x0, {false_label}@PAGEOFF\n{done}:\n\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(dest)
+                ));
+            }
+            mir::MirValueKind::Null => {
+                let null_label = self.data.intern("null");
+                let skip = self.labels.next("null_skip");
+                let off = self.frame.offset(value_slot);
+                out.push_str(&format!("\tldr\tx0,  [x29, #{off}]\n"));
+                out.push_str(&format!("\tcbnz\tx0, {skip}\n"));
+                out.push_str(&format!("\tadrp\tx0, {null_label}@PAGE\n"));
+                out.push_str(&format!("\tadd\tx0, x0, {null_label}@PAGEOFF\n"));
+                out.push_str(&format!("{skip}:\n"));
+                out.push_str(&format!(
+                    "\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(dest)
+                ));
+            }
+            mir::MirValueKind::Undefined => {
+                let undef_label = self.data.intern("undefined");
+                let skip = self.labels.next("undef_skip");
+                let off = self.frame.offset(value_slot);
+                out.push_str(&format!("\tldr\tx0,  [x29, #{off}]\n"));
+                out.push_str(&format!("\tcbnz\tx0, {skip}\n"));
+                out.push_str(&format!("\tadrp\tx0, {undef_label}@PAGE\n"));
+                out.push_str(&format!("\tadd\tx0, x0, {undef_label}@PAGEOFF\n"));
+                out.push_str(&format!("{skip}:\n"));
+                out.push_str(&format!(
+                    "\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(dest)
+                ));
+            }
+            mir::MirValueKind::Array => {
+                self.unsupported("把数组渲染成字符串");
+                out.push_str(&format!(
+                    "\tmov\tx0, #0\n\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(dest)
+                ));
+            }
+        }
+    }
+
+    /// Emits a `Console.log(...)` call. With no arguments it prints a bare
+    /// newline (matching JavaScript); otherwise each argument is rendered to a
+    /// heap string and the results are joined with single spaces into one
+    /// string printed with a single `puts`, so `Console.log("a", 1, true)`
+    /// writes `a 1 true`.
     fn emit_console_log_call(
         &mut self,
         out: &mut String,
@@ -1573,50 +1751,72 @@ impl<'a> Codegen<'a> {
         dest: usize,
         depth: usize,
     ) {
-        if args.len() > 1 {
-            self.unsupported("参数过多的 `Console.log` 调用");
-            return;
-        }
-        if let Some(argument) = args.first() {
-            let argument_slot = self.temp_slot(depth);
-            self.emit_expression(out, *argument, argument_slot, depth + 1);
-            let kind = self.expression_value_kind(*argument);
-            match kind {
-                mir::MirValueKind::Null => {
-                    let null_label = self.data.intern("null");
-                    let skip = self.labels.next("null_skip");
-                    let off = self.frame.offset(argument_slot);
-                    out.push_str(&format!("\tldr\tx0,  [x29, #{off}]\n"));
-                    out.push_str(&format!("\tcbnz\tx0, {skip}\n"));
-                    out.push_str(&format!("\tadrp\tx0, {null_label}@PAGE\n"));
-                    out.push_str(&format!("\tadd\tx0, x0, {null_label}@PAGEOFF\n"));
-                    out.push_str(&format!("{skip}:\n"));
-                }
-                mir::MirValueKind::Undefined => {
-                    let undef_label = self.data.intern("undefined");
-                    let skip = self.labels.next("undef_skip");
-                    let off = self.frame.offset(argument_slot);
-                    out.push_str(&format!("\tldr\tx0,  [x29, #{off}]\n"));
-                    out.push_str(&format!("\tcbnz\tx0, {skip}\n"));
-                    out.push_str(&format!("\tadrp\tx0, {undef_label}@PAGE\n"));
-                    out.push_str(&format!("\tadd\tx0, x0, {undef_label}@PAGEOFF\n"));
-                    out.push_str(&format!("{skip}:\n"));
-                }
-                mir::MirValueKind::Float => {
-                    out.push_str(&format!(
-                        "\tldr\td0, [x29, #{}]\n\tbl\t{FLOAT_TO_STRING_HEAP_LABEL}\n",
-                        self.frame.offset(argument_slot)
-                    ));
-                }
-                _ => {
-                    out.push_str(&format!(
-                        "\tldr\tx0,  [x29, #{}]\n",
-                        self.frame.offset(argument_slot)
-                    ));
-                }
-            }
+        if args.is_empty() {
+            // `puts` already terminates its argument with a newline, so printing
+            // an empty string is exactly a bare blank line (JavaScript's
+            // `console.log()` with no arguments).
+            let blank = self.data.intern("");
+            out.push_str(&format!("\tadrp\tx0, {blank}@PAGE\n"));
+            out.push_str(&format!("\tadd\tx0, x0, {blank}@PAGEOFF\n"));
         } else {
-            out.push_str("\tmov\tx0, #0\n");
+            // Overwritten by the first argument's rendered slot; the loop only
+            // reads it from the second argument onward, and `args` is non-empty,
+            // so the initial value is never used.
+            let mut accumulator = 0usize;
+            for (index, argument) in args.iter().enumerate() {
+                let argument_slot = self.temp_slot(depth);
+                self.emit_expression(out, *argument, argument_slot, depth + 1);
+                let kind = self.expression_value_kind(*argument);
+                let rendered = self.temp_slot(depth);
+                self.emit_value_to_string(out, argument_slot, kind, rendered);
+                if index == 0 {
+                    // The first argument seeds the accumulator: copying its
+                    // rendered pointer in avoids concatenating onto garbage.
+                    accumulator = rendered;
+                    continue;
+                }
+                // A separator space is joined before the next argument so the
+                // pieces read as `a b c` rather than `abc`.
+                let space = self.data.intern(" ");
+                let space_slot = self.temp_slot(depth);
+                out.push_str(&format!(
+                    "\tadrp\tx0, {space}@PAGE\n\tadd\tx0, x0, {space}@PAGEOFF\n\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(space_slot)
+                ));
+                let spaced = self.alloc_temp();
+                out.push_str(&format!(
+                    "\tldr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(accumulator)
+                ));
+                out.push_str(&format!(
+                    "\tldr\tx1,  [x29, #{}]\n",
+                    self.frame.offset(space_slot)
+                ));
+                out.push_str(&format!("\tbl\t{STRING_CONCAT_LABEL}\n"));
+                out.push_str(&format!(
+                    "\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(spaced)
+                ));
+                let next = self.alloc_temp();
+                out.push_str(&format!(
+                    "\tldr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(spaced)
+                ));
+                out.push_str(&format!(
+                    "\tldr\tx1,  [x29, #{}]\n",
+                    self.frame.offset(rendered)
+                ));
+                out.push_str(&format!("\tbl\t{STRING_CONCAT_LABEL}\n"));
+                out.push_str(&format!(
+                    "\tstr\tx0,  [x29, #{}]\n",
+                    self.frame.offset(next)
+                ));
+                accumulator = next;
+            }
+            out.push_str(&format!(
+                "\tldr\tx0,  [x29, #{}]\n",
+                self.frame.offset(accumulator)
+            ));
         }
         out.push_str(&format!("\tbl\t{CONSOLE_LOG_LABEL}\n"));
         out.push_str(&format!(
