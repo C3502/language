@@ -25,6 +25,10 @@ pub struct MirModule {
     /// function; the emitter uses this to pick number vs string vs array code
     /// paths when a local feeds an operator.
     pub value_kinds: BTreeMap<String, MirValueKind>,
+    /// Inferred return value kind of each declared function.
+    pub function_return_kinds: BTreeMap<String, MirValueKind>,
+    /// Inferred parameter value kinds of each declared function.
+    pub function_param_kinds: BTreeMap<String, Vec<MirValueKind>>,
 }
 
 impl MirModule {
@@ -198,6 +202,7 @@ pub enum MirValueKind {
     #[default]
     Unknown,
     Number,
+    Float,
     String,
     Boolean,
     Array,
@@ -209,6 +214,7 @@ pub enum MirValueKind {
 #[derive(Debug, Clone, PartialEq)]
 pub enum MirLiteral {
     Number(f64),
+    Float(f64),
     BigInt(String),
     String(String),
     Boolean(bool),
@@ -251,6 +257,8 @@ pub struct MirBuilder {
     options: LowerOptions,
     /// Per-expression value kinds, indexed by the expression arena position.
     expression_value_kinds: Vec<MirValueKind>,
+    function_return_kinds: BTreeMap<String, MirValueKind>,
+    function_param_kinds: BTreeMap<String, Vec<MirValueKind>>,
 }
 
 impl MirBuilder {
@@ -262,6 +270,8 @@ impl MirBuilder {
             locals: Vec::new(),
             options: options.clone(),
             expression_value_kinds: Vec::new(),
+            function_return_kinds: BTreeMap::new(),
+            function_param_kinds: BTreeMap::new(),
         }
     }
 
@@ -282,6 +292,8 @@ impl MirBuilder {
             .iter()
             .map(|slot| (slot.name.clone(), slot.value_kind))
             .collect();
+        self.module.function_return_kinds = std::mem::take(&mut self.function_return_kinds);
+        self.module.function_param_kinds = std::mem::take(&mut self.function_param_kinds);
     }
 
     pub fn statements(&self) -> &[MirStatement] {
@@ -362,7 +374,10 @@ impl MirBuilder {
         }
         for slot in self.locals.iter_mut().rev() {
             if slot.name == name {
-                if slot.value_kind == MirValueKind::Unknown {
+                if slot.value_kind == MirValueKind::Unknown
+                    || (slot.value_kind == MirValueKind::Number
+                        && value_kind == MirValueKind::Float)
+                {
                     slot.value_kind = value_kind;
                 }
                 return;
@@ -376,6 +391,7 @@ impl MirBuilder {
     fn infer_value_kind(&self, id: MirExprId) -> MirValueKind {
         match self.expression(id) {
             MirExpression::Literal(MirLiteral::Number(_)) => MirValueKind::Number,
+            MirExpression::Literal(MirLiteral::Float(_)) => MirValueKind::Float,
             MirExpression::Literal(MirLiteral::String(_)) => MirValueKind::String,
             MirExpression::Literal(MirLiteral::Boolean(_)) => MirValueKind::Boolean,
             MirExpression::Literal(MirLiteral::BigInt(_)) => MirValueKind::BigInt,
@@ -422,6 +438,8 @@ impl MirBuilder {
                 let right_kind = self.infer_expr_value_kind(*right);
                 if left_kind == MirValueKind::String || right_kind == MirValueKind::String {
                     MirValueKind::String
+                } else if left_kind == MirValueKind::Float || right_kind == MirValueKind::Float {
+                    MirValueKind::Float
                 } else if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
                     MirValueKind::BigInt
                 } else {
@@ -430,20 +448,21 @@ impl MirBuilder {
             }
             MirExpression::Binary {
                 op, left, right, ..
-            } if matches!(op.as_str(), "*" | "/" | "%" | "**") => {
-                // If either operand is BigInt, result is BigInt
+            } if matches!(op.as_str(), "-" | "*" | "/" | "%" | "**") => {
                 let left_kind = self.infer_expr_value_kind(*left);
                 let right_kind = self.infer_expr_value_kind(*right);
-                if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
+                if left_kind == MirValueKind::Float || right_kind == MirValueKind::Float {
+                    MirValueKind::Float
+                } else if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
                     MirValueKind::BigInt
                 } else {
                     MirValueKind::Number
                 }
             }
-            // Binary arithmetic/bitwise ops preserve BigInt
+            // Binary bitwise ops preserve BigInt
             MirExpression::Binary {
                 op, left, right, ..
-            } if matches!(op.as_str(), "-" | "&" | "|" | "^" | "<<" | ">>" | ">>>") => {
+            } if matches!(op.as_str(), "&" | "|" | "^" | "<<" | ">>" | ">>>") => {
                 let left_kind = self.infer_expr_value_kind(*left);
                 let right_kind = self.infer_expr_value_kind(*right);
                 if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
@@ -464,14 +483,17 @@ impl MirBuilder {
             {
                 MirValueKind::Number
             }
-            MirExpression::Call { callee, .. } => {
-                if let MirExpression::Member { property, .. } = self.expression(*callee) {
-                    if property == "toString" {
-                        return MirValueKind::String;
-                    }
+            MirExpression::Call { callee, .. } => match self.expression(*callee) {
+                MirExpression::Member { property, .. } if property == "toString" => {
+                    MirValueKind::String
                 }
-                MirValueKind::Unknown
-            }
+                MirExpression::Local { name } => self
+                    .function_return_kinds
+                    .get(name)
+                    .copied()
+                    .unwrap_or(MirValueKind::Unknown),
+                _ => MirValueKind::Unknown,
+            },
             MirExpression::TemplateConcat { .. } => MirValueKind::String,
             MirExpression::Update { operand, .. } => self.infer_expr_value_kind(*operand),
             MirExpression::Assign { target, .. } => self.local_value_kind(target),
@@ -752,8 +774,31 @@ impl MirBuilder {
                 None => return,
             }
         }
+        let expr_start = self.expressions.len();
         self.declare_locals(parameters.clone());
         let body = self.lower_statements(&function.body.statements);
+        let return_kind = self.infer_statements_return_kind(&body);
+        if return_kind != MirValueKind::Unknown {
+            self.function_return_kinds
+                .insert(function.name.name.clone(), return_kind);
+        }
+        let mut param_kinds = Vec::with_capacity(parameters.len());
+        for param in &parameters {
+            let mut kind = self.local_value_kind(param);
+            if kind != MirValueKind::Float && self.param_used_in_float_expr(param, expr_start) {
+                kind = MirValueKind::Float;
+                self.update_local_value_kind(param, MirValueKind::Float);
+                for idx in expr_start..self.expressions.len() {
+                    if matches!(&self.expressions[idx], MirExpression::Local { name } if name == param)
+                    {
+                        self.expression_value_kinds[idx] = MirValueKind::Float;
+                    }
+                }
+            }
+            param_kinds.push(kind);
+        }
+        self.function_param_kinds
+            .insert(function.name.name.clone(), param_kinds);
         out.push(MirStatement::FunctionDecl(MirFunctionDecl {
             name: function.name.name.clone(),
             parameters,
@@ -761,6 +806,62 @@ impl MirBuilder {
             body,
             span: Some(*span),
         }));
+    }
+
+    fn infer_statements_return_kind(&self, statements: &[MirStatement]) -> MirValueKind {
+        let mut inferred = MirValueKind::Unknown;
+        for stmt in statements {
+            let kind = match stmt {
+                MirStatement::Return { value: Some(expr) } => self.infer_expr_value_kind(*expr),
+                MirStatement::If {
+                    then_branch,
+                    else_branch,
+                    ..
+                } => {
+                    let a = self.infer_statements_return_kind(then_branch);
+                    let b = else_branch
+                        .as_deref()
+                        .map(|stmts| self.infer_statements_return_kind(stmts))
+                        .unwrap_or(MirValueKind::Unknown);
+                    if a == MirValueKind::Float || b == MirValueKind::Float {
+                        MirValueKind::Float
+                    } else if a != MirValueKind::Unknown {
+                        a
+                    } else {
+                        b
+                    }
+                }
+                MirStatement::While { body, .. }
+                | MirStatement::DoWhile { body, .. }
+                | MirStatement::For { body, .. }
+                | MirStatement::ForOf { body, .. } => self.infer_statements_return_kind(body),
+                _ => MirValueKind::Unknown,
+            };
+            if kind == MirValueKind::Float {
+                return MirValueKind::Float;
+            }
+            if inferred == MirValueKind::Unknown && kind != MirValueKind::Unknown {
+                inferred = kind;
+            }
+        }
+        inferred
+    }
+
+    fn param_used_in_float_expr(&self, param: &str, expr_start: usize) -> bool {
+        for idx in expr_start..self.expressions.len() {
+            if let MirExpression::Binary { left, right, .. } = &self.expressions[idx] {
+                let left_is_param = matches!(self.expression(*left), MirExpression::Local { name } if name == param);
+                let right_is_param = matches!(self.expression(*right), MirExpression::Local { name } if name == param);
+                let left_kind = self.expression_value_kinds[left.index()];
+                let right_kind = self.expression_value_kinds[right.index()];
+                if (left_is_param && right_kind == MirValueKind::Float)
+                    || (right_is_param && left_kind == MirValueKind::Float)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Lowers a classic `for` loop. The initializer may be a `let`/`const`
@@ -883,9 +984,37 @@ impl MirBuilder {
                     name: identifier.name.clone(),
                 })
             }
-            ast::ExpressionKind::NumberLiteral(text) => self.expression_id(MirExpression::Literal(
-                MirLiteral::Number(text.parse().unwrap_or(0.0)),
-            )),
+            ast::ExpressionKind::NumberLiteral(text) => {
+                let cleaned = text.replace('_', "");
+                let literal = if let Some(hex) = cleaned
+                    .strip_prefix("0x")
+                    .or_else(|| cleaned.strip_prefix("0X"))
+                {
+                    let v = i64::from_str_radix(hex, 16)
+                        .or_else(|_| u64::from_str_radix(hex, 16).map(|u| u as i64))
+                        .unwrap_or(0);
+                    MirLiteral::Number(v as f64)
+                } else if let Some(bin) = cleaned
+                    .strip_prefix("0b")
+                    .or_else(|| cleaned.strip_prefix("0B"))
+                {
+                    let v = i64::from_str_radix(bin, 2).unwrap_or(0);
+                    MirLiteral::Number(v as f64)
+                } else if let Some(oct) = cleaned
+                    .strip_prefix("0o")
+                    .or_else(|| cleaned.strip_prefix("0O"))
+                {
+                    let v = i64::from_str_radix(oct, 8).unwrap_or(0);
+                    MirLiteral::Number(v as f64)
+                } else if cleaned.contains('.') || cleaned.contains('e') || cleaned.contains('E') {
+                    MirLiteral::Float(cleaned.parse::<f64>().unwrap_or(0.0))
+                } else if cleaned.parse::<i64>().is_ok() {
+                    MirLiteral::Number(cleaned.parse::<f64>().unwrap_or(0.0))
+                } else {
+                    MirLiteral::Float(cleaned.parse::<f64>().unwrap_or(0.0))
+                };
+                self.expression_id(MirExpression::Literal(literal))
+            }
             ast::ExpressionKind::BigIntLiteral(text) => {
                 self.expression_id(MirExpression::Literal(MirLiteral::BigInt(text.clone())))
             }

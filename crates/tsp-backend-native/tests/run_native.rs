@@ -432,3 +432,43 @@ main()
         "null\nundefined\n42\nhi\n50\n",
     );
 }
+
+#[test]
+fn runs_float_arithmetic_comparisons_and_compound_assign() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function half(n: number): number {
+  return n / 2.0
+}
+
+function main(): void {
+  Console.log((3.5 + 1.5).toString())
+  Console.log((-2.25 + 1e2).toString())
+  Console.log((10 + 0.5).toString())
+  Console.log((7 / 2.0).toString())
+  Console.log((2.5 * 4).toString())
+  Console.log((5.5 % 2.0).toString())
+  Console.log((2.0 ** 3).toString())
+  Console.log((0.5 - 3.5).toString())
+  Console.log((1.5 < 2.0).toString())
+  Console.log((2.5 > 2.5).toString())
+  Console.log((2.5 >= 2.5).toString())
+  Console.log((1.5 == 1.5).toString())
+  Console.log((1.5 != 2.0).toString())
+  let f = 1.5
+  f += 2.5
+  Console.log(f.toString())
+  f *= 2
+  Console.log(f.toString())
+  f /= 4
+  Console.log(f.toString())
+  Console.log(half(7).toString())
+  Console.log(half(3.5).toString())
+}
+
+main()
+"#,
+        "5\n97.75\n10.5\n3.5\n10\n1.5\n8\n-3\ntrue\nfalse\ntrue\ntrue\ntrue\n4\n8\n2\n3.5\n1.75\n",
+    );
+}

@@ -185,6 +185,9 @@ const STRING_CONCAT_LABEL: &str = "_tsp_string_concat";
 /// The runtime helper that formats one integer into a fresh heap string.
 const NUMBER_TO_STRING_HEAP_LABEL: &str = "_tsp_number_to_string_heap";
 
+/// The runtime helper that formats one `f64` into a fresh heap string.
+const FLOAT_TO_STRING_HEAP_LABEL: &str = "_tsp_float_to_string_heap";
+
 /// The runtime helper that appends one value to a heap array.
 const _ARRAY_PUSH_LABEL: &str = "_tsp_array_push";
 
@@ -819,6 +822,22 @@ impl<'a> Codegen<'a> {
                     out.push_str("\tcmp\tw0, #0\n");
                     out.push_str(&format!("\tcset\tx0, {cond}\n"));
                     out.push_str(&format!("\tstr\tx0,  [x29, #{dest_off}]\n"));
+                } else if self.expression_value_kind(left) == mir::MirValueKind::Float
+                    || self.expression_value_kind(right) == mir::MirValueKind::Float
+                {
+                    let left_is_float =
+                        self.expression_value_kind(left) == mir::MirValueKind::Float;
+                    let right_is_float =
+                        self.expression_value_kind(right) == mir::MirValueKind::Float;
+                    self.emit_float_binary(
+                        out,
+                        &op,
+                        left_slot,
+                        left_is_float,
+                        right_slot,
+                        right_is_float,
+                        dest,
+                    );
                 } else {
                     self.emit_binary(out, &op, left_slot, right_slot, dest);
                 }
@@ -829,7 +848,30 @@ impl<'a> Codegen<'a> {
             MirExpression::Unary { op, operand } => {
                 let operand_slot = self.temp_slot(depth);
                 self.emit_expression(out, operand, operand_slot, depth + 1);
-                self.emit_unary(out, &op, operand_slot, dest);
+                if self.expression_value_kind(operand) == mir::MirValueKind::Float {
+                    let op_off = self.frame.offset(operand_slot);
+                    let dest_off = self.frame.offset(dest);
+                    match op.as_str() {
+                        "-" => {
+                            out.push_str(&format!(
+                                "\tldr\td0, [x29, #{op_off}]\n\tfneg\td0, d0\n\tstr\td0, [x29, #{dest_off}]\n"
+                            ));
+                        }
+                        "+" => {
+                            out.push_str(&format!(
+                                "\tldr\tx0,  [x29, #{op_off}]\n\tstr\tx0,  [x29, #{dest_off}]\n"
+                            ));
+                        }
+                        "!" => {
+                            out.push_str(&format!(
+                                "\tldr\td0, [x29, #{op_off}]\n\tfcmp\td0, #0.0\n\tcset\tx0, eq\n\tstr\tx0,  [x29, #{dest_off}]\n"
+                            ));
+                        }
+                        _ => self.emit_unary(out, &op, operand_slot, dest),
+                    }
+                } else {
+                    self.emit_unary(out, &op, operand_slot, dest);
+                }
             }
             MirExpression::Update {
                 op,
@@ -900,7 +942,23 @@ impl<'a> Codegen<'a> {
                         let value_slot = self.temp_slot(depth);
                         self.emit_expression(out, value, value_slot, depth + 1);
                         let result_slot = self.temp_slot(depth + 1);
-                        self.emit_binary(out, op, target_slot, value_slot, result_slot);
+                        let target_is_float = self.module.value_kinds.get(&target).copied()
+                            == Some(mir::MirValueKind::Float);
+                        let value_is_float =
+                            self.expression_value_kind(value) == mir::MirValueKind::Float;
+                        if target_is_float || value_is_float {
+                            self.emit_float_binary(
+                                out,
+                                op,
+                                target_slot,
+                                target_is_float,
+                                value_slot,
+                                value_is_float,
+                                result_slot,
+                            );
+                        } else {
+                            self.emit_binary(out, op, target_slot, value_slot, result_slot);
+                        }
                         out.push_str(&format!(
                             "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{target_offset}]\n",
                             self.frame.offset(result_slot)
@@ -991,11 +1049,11 @@ impl<'a> Codegen<'a> {
         match literal {
             MirLiteral::Number(value) => match as_integer(*value) {
                 Some(integer) => self.emit_immediate(out, integer, &offset),
-                None => {
-                    self.unsupported("非整数数字字面量");
-                    out.push_str(&format!("\tmov\tx0, #0\n\tstr\tx0,  [x29, #{offset}]\n"));
-                }
+                None => self.emit_immediate(out, value.to_bits() as i64, &offset),
             },
+            MirLiteral::Float(value) => {
+                self.emit_immediate(out, value.to_bits() as i64, &offset);
+            }
             MirLiteral::Boolean(value) => {
                 let integer = if *value { 1 } else { 0 };
                 self.emit_immediate(out, integer, &offset);
@@ -1098,6 +1156,71 @@ impl<'a> Codegen<'a> {
     fn emit_immediate(&mut self, out: &mut String, value: i64, offset: &str) {
         self.emit_immediate_into(out, value, "x0");
         out.push_str(&format!("\tstr\tx0,  [x29, #{offset}]\n"));
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emit_float_binary(
+        &mut self,
+        out: &mut String,
+        op: &str,
+        left: usize,
+        left_is_float: bool,
+        right: usize,
+        right_is_float: bool,
+        dest: usize,
+    ) {
+        let left_off = self.frame.offset(left);
+        let right_off = self.frame.offset(right);
+        let dest_off = self.frame.offset(dest);
+        if left_is_float {
+            out.push_str(&format!("\tldr\td0, [x29, #{left_off}]\n"));
+        } else {
+            out.push_str(&format!(
+                "\tldr\tx0,  [x29, #{left_off}]\n\tscvtf\td0, x0\n"
+            ));
+        }
+        if right_is_float {
+            out.push_str(&format!("\tldr\td1, [x29, #{right_off}]\n"));
+        } else {
+            out.push_str(&format!(
+                "\tldr\tx1,  [x29, #{right_off}]\n\tscvtf\td1, x1\n"
+            ));
+        }
+        match op {
+            "+" => out.push_str(&format!(
+                "\tfadd\td0, d0, d1\n\tstr\td0, [x29, #{dest_off}]\n"
+            )),
+            "-" => out.push_str(&format!(
+                "\tfsub\td0, d0, d1\n\tstr\td0, [x29, #{dest_off}]\n"
+            )),
+            "*" => out.push_str(&format!(
+                "\tfmul\td0, d0, d1\n\tstr\td0, [x29, #{dest_off}]\n"
+            )),
+            "/" => out.push_str(&format!(
+                "\tfdiv\td0, d0, d1\n\tstr\td0, [x29, #{dest_off}]\n"
+            )),
+            "%" => out.push_str(&format!("\tbl\t_fmod\n\tstr\td0, [x29, #{dest_off}]\n")),
+            "**" => out.push_str(&format!("\tbl\t_pow\n\tstr\td0, [x29, #{dest_off}]\n")),
+            "==" | "===" => out.push_str(&format!(
+                "\tfcmp\td0, d1\n\tcset\tx0, eq\n\tstr\tx0,  [x29, #{dest_off}]\n"
+            )),
+            "!=" | "!==" => out.push_str(&format!(
+                "\tfcmp\td0, d1\n\tcset\tx0, ne\n\tstr\tx0,  [x29, #{dest_off}]\n"
+            )),
+            "<" => out.push_str(&format!(
+                "\tfcmp\td0, d1\n\tcset\tx0, mi\n\tstr\tx0,  [x29, #{dest_off}]\n"
+            )),
+            "<=" => out.push_str(&format!(
+                "\tfcmp\td0, d1\n\tcset\tx0, ls\n\tstr\tx0,  [x29, #{dest_off}]\n"
+            )),
+            ">" => out.push_str(&format!(
+                "\tfcmp\td0, d1\n\tcset\tx0, gt\n\tstr\tx0,  [x29, #{dest_off}]\n"
+            )),
+            ">=" => out.push_str(&format!(
+                "\tfcmp\td0, d1\n\tcset\tx0, ge\n\tstr\tx0,  [x29, #{dest_off}]\n"
+            )),
+            other => self.unsupported(format!("浮点二元运算符 `{other}`")),
+        }
     }
 
     fn emit_binary(&mut self, out: &mut String, op: &str, left: usize, right: usize, dest: usize) {
@@ -1361,7 +1484,8 @@ impl<'a> Codegen<'a> {
                     return;
                 }
                 if property == "toString" && args.len() <= 1 {
-                    if self.expression_value_kind(object) == mir::MirValueKind::Boolean {
+                    let obj_kind = self.expression_value_kind(object);
+                    if obj_kind == mir::MirValueKind::Boolean {
                         let recv_slot = self.temp_slot(depth);
                         self.emit_expression(out, object, recv_slot, depth + 1);
                         let true_label = self.data.intern("true");
@@ -1372,6 +1496,16 @@ impl<'a> Codegen<'a> {
                         let dest_offset = self.frame.offset(dest);
                         out.push_str(&format!(
                             "\tldr\tx0,  [x29, #{recv_offset}]\n\tcbz\tx0, {is_false}\n\tadrp\tx0, {true_label}@PAGE\n\tadd\tx0, x0, {true_label}@PAGEOFF\n\tb\t{done}\n{is_false}:\n\tadrp\tx0, {false_label}@PAGE\n\tadd\tx0, x0, {false_label}@PAGEOFF\n{done}:\n\tstr\tx0,  [x29, #{dest_offset}]\n"
+                        ));
+                        return;
+                    }
+                    if obj_kind == mir::MirValueKind::Float {
+                        let recv_slot = self.temp_slot(depth);
+                        self.emit_expression(out, object, recv_slot, depth + 1);
+                        out.push_str(&format!(
+                            "\tldr\td0, [x29, #{}]\n\tbl\t{FLOAT_TO_STRING_HEAP_LABEL}\n\tstr\tx0,  [x29, #{}]\n",
+                            self.frame.offset(recv_slot),
+                            self.frame.offset(dest)
                         ));
                         return;
                     }
@@ -1397,12 +1531,24 @@ impl<'a> Codegen<'a> {
                 for (index, argument) in args.iter().enumerate() {
                     self.emit_expression(out, *argument, argument_slots[index], depth + args.len());
                 }
+                let expected_params = self.module.function_param_kinds.get(&name).cloned();
                 for (index, slot) in argument_slots.iter().copied().enumerate() {
-                    out.push_str(&format!(
-                        "\tldr\t{},  [x29, #{}]\n",
-                        crate::regs::argument_register(index),
-                        self.frame.offset(slot)
-                    ));
+                    let reg = crate::regs::argument_register(index);
+                    let off = self.frame.offset(slot);
+                    let expect_float = expected_params
+                        .as_ref()
+                        .and_then(|kinds| kinds.get(index))
+                        .copied()
+                        == Some(mir::MirValueKind::Float);
+                    let arg_is_float =
+                        self.expression_value_kind(args[index]) == mir::MirValueKind::Float;
+                    if expect_float && !arg_is_float {
+                        out.push_str(&format!(
+                            "\tldr\t{reg},  [x29, #{off}]\n\tscvtf\td0, {reg}\n\tfmov\t{reg}, d0\n"
+                        ));
+                    } else {
+                        out.push_str(&format!("\tldr\t{reg},  [x29, #{off}]\n"));
+                    }
                 }
                 out.push_str(&format!("\tbl\t{name}\n"));
                 out.push_str(&format!(
@@ -1455,6 +1601,12 @@ impl<'a> Codegen<'a> {
                     out.push_str(&format!("\tadrp\tx0, {undef_label}@PAGE\n"));
                     out.push_str(&format!("\tadd\tx0, x0, {undef_label}@PAGEOFF\n"));
                     out.push_str(&format!("{skip}:\n"));
+                }
+                mir::MirValueKind::Float => {
+                    out.push_str(&format!(
+                        "\tldr\td0, [x29, #{}]\n\tbl\t{FLOAT_TO_STRING_HEAP_LABEL}\n",
+                        self.frame.offset(argument_slot)
+                    ));
                 }
                 _ => {
                     out.push_str(&format!(
@@ -1659,6 +1811,13 @@ impl<'a> Codegen<'a> {
                     mir::MirValueKind::String => {
                         out.push_str(&format!(
                             "\tldr\tx0,  [x29, #{}]\n\tstr\tx0,  [x29, #{}]\n",
+                            self.frame.offset(part_slot),
+                            self.frame.offset(rendered)
+                        ));
+                    }
+                    mir::MirValueKind::Float => {
+                        out.push_str(&format!(
+                            "\tldr\td0, [x29, #{}]\n\tbl\t{FLOAT_TO_STRING_HEAP_LABEL}\n\tstr\tx0,  [x29, #{}]\n",
                             self.frame.offset(part_slot),
                             self.frame.offset(rendered)
                         ));

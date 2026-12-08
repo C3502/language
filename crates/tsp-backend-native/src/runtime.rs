@@ -49,33 +49,29 @@ pub(crate) fn runtime_helpers() -> String {
 /// d0, [sp]` rather than passed in `d0`/`x3`: macOS AArch64 `snprintf` reads
 /// its first variadic argument from the stack save area, never from a register.
 fn float_to_string_heap_helper() -> String {
-    let frame = FLOAT_BUFFER_BYTES as i64 + 16;
-    format!(
-        "\t.globl _tsp_float_to_string_heap\n\
-         _tsp_float_to_string_heap:\n\
-         \tstp\tx29, x30, [sp, #-{frame}]!\n\
-         \tstr\tx19, [sp, #16]\n\
-         \tstr\tx20, [sp, #24]\n\
-         \tmov\tx29, sp\n\
-         \tstr\td0, [sp]\n\
-         \tadd\tx0, sp, #16\n\
-         \tmov\tx19, x0\n\
-         \tmov\tw1, #32\n\
-         \tadrp\tx2, .Lsnprintf_fmt_g@PAGE\n\
-         \tadd\tx2, x2, .Lsnprintf_fmt_g@PAGEOFF\n\
-         \tbl\t_snprintf\n\
-         \tmov\tx0, #32\n\
-         \tbl\t_malloc\n\
-         \tmov\tx20, x0\n\
-         \tmov\tx0, x20\n\
-         \tmov\tx1, x19\n\
-         \tmov\tw2, #32\n\
-         \tbl\t_strncpy\n\
-         \tmov\tx0, x20\n\
-         \tldp\tx19, x20, [sp, #16]\n\
-         \tldp\tx29, x30, [sp], #{frame}\n\
-         \tret\n"
-    )
+    let _ = FLOAT_BUFFER_BYTES;
+    "\t.globl _tsp_float_to_string_heap\n\
+_tsp_float_to_string_heap:\n\
+\tsub\tsp, sp, #48\n\
+\tstp\tx29, x30, [sp, #16]\n\
+\tstp\tx19, x20, [sp, #32]\n\
+\tadd\tx29, sp, #16\n\
+\tfmov\tx20, d0\n\
+\tmov\tx0, #32\n\
+\tbl\t_malloc\n\
+\tmov\tx19, x0\n\
+\tstr\tx20, [sp]\n\
+\tmov\tx0, x19\n\
+\tmov\tx1, #32\n\
+\tadrp\tx2, .Lsnprintf_fmt_g@PAGE\n\
+\tadd\tx2, x2, .Lsnprintf_fmt_g@PAGEOFF\n\
+\tbl\t_snprintf\n\
+\tmov\tx0, x19\n\
+\tldp\tx19, x20, [sp, #32]\n\
+\tldp\tx29, x30, [sp, #16]\n\
+\tadd\tsp, sp, #48\n\
+\tret\n"
+        .to_owned()
 }
 
 /// The runtime helpers emitted verbatim before the computed float formatter.
