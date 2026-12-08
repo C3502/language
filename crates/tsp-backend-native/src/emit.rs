@@ -203,6 +203,10 @@ const ARRAY_SET_LABEL: &str = "_tsp_array_set";
 /// The runtime helper that computes the byte length of a NUL-terminated string.
 const _STRLEN_LABEL: &str = "_tsp_strlen";
 
+/// The runtime helper that extracts one byte of a string as a fresh one-char
+/// string, returning the empty string for out-of-range or negative indices.
+const STRING_CHAR_AT_LABEL: &str = "_tsp_string_char_at";
+
 /// The runtime helper that computes integer exponentiation.
 const POW_LABEL: &str = "_tsp_pow";
 
@@ -1559,6 +1563,31 @@ impl<'a> Codegen<'a> {
                             self.frame.offset(local)
                         ));
                     }
+                    return;
+                }
+                if property == "charAt" && args.len() == 1 {
+                    let obj_kind = self.expression_value_kind(object);
+                    if obj_kind != mir::MirValueKind::String {
+                        self.unsupported("`charAt` 的目标不是字符串");
+                        return;
+                    }
+                    // Evaluate the receiver into its own slot first so the
+                    // index expression cannot clobber it before the helper
+                    // runs: `x0` = string, `x1` = byte index.
+                    let recv_slot = self.temp_slot(depth);
+                    self.emit_expression(out, object, recv_slot, depth + 1);
+                    let index_slot = self.temp_slot(depth);
+                    self.emit_expression(out, args[0], index_slot, depth + 1);
+                    out.push_str(&format!(
+                        "\tldr\tx0,  [x29, #{}]\n\tldr\tx1,  [x29, #{}]\n",
+                        self.frame.offset(recv_slot),
+                        self.frame.offset(index_slot)
+                    ));
+                    out.push_str(&format!("\tbl\t{STRING_CHAR_AT_LABEL}\n"));
+                    out.push_str(&format!(
+                        "\tstr\tx0,  [x29, #{}]\n",
+                        self.frame.offset(dest)
+                    ));
                     return;
                 }
                 if property == "toString" && args.len() <= 1 {

@@ -206,14 +206,18 @@ _tsp_number_to_string_heap:
 	.globl _tsp_array_push
 _tsp_array_push:
 	stp	x29, x30, [sp, #-32]!
-	str	x19, [sp, #16]
+	// Callee-saved registers are saved/restored as an `stp`/`ldp` pair: on
+	// macOS 15+ (chained fixups), unpaired `str`/`ldr` of `x19`-`x22` in a
+	// helper crashes dyld at startup with SIGBUS. `x19` carries the appended
+	// value across `realloc`, which clobbers `x1`; `x20` is a spare paired
+	// with it so the save stays a proper pair.
+	stp	x19, x20, [sp, #16]
 	mov	x29, sp
 	// `x0` = array `{ i64 length; i64 elements[] }`, `x1` = value to append.
 	// Bump the length header, grow the buffer with `realloc` to hold one more
 	// element (8 bytes each plus the 8-byte header), then store the value in
 	// the new trailing slot. The (possibly moved) array pointer is returned in
 	// `x0` so the caller can adopt it.
-	// `x19` carries the appended value across `realloc`, which clobbers `x1`.
 	mov	x19, x1
 	ldr	x9, [x0]
 	add	x9, x9, #1
@@ -229,7 +233,7 @@ _tsp_array_push:
 	mov	x10, x9
 	lsl	x10, x10, #3
 	str	x19, [x0, x10]
-	ldr	x19, [sp, #16]
+	ldp	x19, x20, [sp, #16]
 	ldp	x29, x30, [sp], #32
 	ret
 
@@ -247,11 +251,21 @@ _tsp_array_index:
 	mov	x29, sp
 	// `x0` = array `{ i64 length; i64 elements[] }`, `x1` = index. The element
 	// lives at `base + 8 + index * 8`; the 8-byte length header is skipped, so
-	// the byte offset is `index * 8 + 8`.
+	// the byte offset is `index * 8 + 8`. An index outside `[0, length)` yields
+	// zero, the native representation of `undefined`, matching JavaScript's
+	// out-of-range element reads; negative indices compare as negative and are
+	// rejected because the length header is never negative.
+	ldr	x9, [x0]
+	cmp	x1, x9
+	b.ge	2f
 	mov	x9, #8
 	mul	x9, x1, x9
 	add	x9, x9, #8
 	ldr	x0,  [x0, x9]
+	ldp	x29, x30, [sp], #16
+	ret
+2:
+	mov	x0, #0
 	ldp	x29, x30, [sp], #16
 	ret
 
@@ -266,6 +280,111 @@ _tsp_array_set:
 	add	x9, x9, #8
 	str	x2,  [x0, x9]
 	ldp	x29, x30, [sp], #16
+	ret
+
+	.globl _tsp_array_empty
+_tsp_array_empty:
+	// Allocates a fresh heap array with zero elements. The 8-byte length
+	// header is the only allocation, so even an empty array has a live buffer
+	// that `push` can `realloc` in place of a larger one.
+	stp	x29, x30, [sp, #-16]!
+	mov	x29, sp
+	mov	x0, #8
+	bl	_malloc
+	mov	x9, #0
+	str	x9, [x0]
+	ldp	x29, x30, [sp], #16
+	ret
+
+	.globl _tsp_array_slice
+_tsp_array_slice:
+	// `x0` = source array, `x1` = start index, `x2` = element count. Builds a
+	// fresh array of `count` elements copied from `source[start .. start+count)`.
+	// Out-of-range start clamps to the array length, and any request beyond the
+	// end shrinks to what is actually available, so the helper never reads or
+	// copies out-of-bounds memory. A negative or zero count yields an empty
+	// array. `x19`-`x22` are callee-saved and restored before `ret`.
+	stp	x29, x30, [sp, #-48]!
+	stp	x19, x20, [sp, #16]
+	stp	x21, x22, [sp, #32]
+	mov	x29, sp
+	mov	x19, x0
+	ldr	x20, [x0]
+	mov	x21, #0
+	cmp	x1, x20
+	b.ge	3f
+	mov	x21, x1
+3:
+	mov	x22, x2
+	cmp	x22, #0
+	b.gt	4f
+	mov	x22, #0
+4:
+	// Remaining elements after `start`; the copy count is the smaller of the
+	// two, so `count` saturates at `length - start` without any branch.
+	sub	x9, x20, x21
+	cmp	x22, x9
+	csel	x22, x22, x9, ls
+	mov	x0, x22
+	lsl	x0, x0, #3
+	add	x0, x0, #8
+	bl	_malloc
+	mov	x19, x0
+	str	x22, [x0]
+	cbz	x22, 2f
+	// Copy the elements eight bytes at a time: `x1` walks the source buffer
+	// (skipping the 8-byte length header) and `x0` walks the fresh
+	// destination, while `x22` counts the elements still to copy.
+	mov	x10, x21
+	lsl	x10, x10, #3
+	add	x10, x10, #8
+1:
+	ldr	x11, [x1, x10]
+	str	x11, [x0]
+	add	x10, x10, #8
+	add	x0, x0, #8
+	subs	x22, x22, #1
+	b.ne	1b
+2:
+	mov	x0, x19
+	ldp	x21, x22, [sp, #32]
+	ldp	x19, x20, [sp, #16]
+	ldp	x29, x30, [sp], #48
+	ret
+
+	.globl _tsp_string_char_at
+_tsp_string_char_at:
+	// `x0` = NUL-terminated UTF-8 string, `x1` = character index. Returns a
+	// fresh one-character string (byte plus terminator). Because the backend
+	// treats strings as UTF-8 byte buffers, the index counts bytes, matching
+	// how the rest of the backend measures string length; out-of-range and
+	// negative indices return the empty string, mirroring JavaScript.
+	// `x19`/`x20` are callee-saved and restored before `ret`.
+	stp	x29, x30, [sp, #-32]!
+	// Same chained-fixups rule as elsewhere: callee-saved registers are
+	// saved/restored as an `stp`/`ldp` pair, never unpaired `str`/`ldr`.
+	stp	x19, x20, [sp, #16]
+	mov	x29, sp
+	mov	x20, x0
+	mov	x19, x1
+	cmp	x19, #0
+	b.lt	3f
+	bl	_tsp_strlen
+	cmp	x19, x0
+	b.ge	3f
+	mov	x0, #2
+	bl	_malloc
+	ldrb	w9, [x20, x19]
+	strb	w9, [x0]
+	mov	w9, #0
+	strb	w9, [x0, #1]
+	b	4f
+3:
+	adrp	x0, .Lempty_str@PAGE
+	add	x0, x0, .Lempty_str@PAGEOFF
+4:
+	ldp	x19, x20, [sp, #16]
+	ldp	x29, x30, [sp], #32
 	ret
 
 	.globl _tsp_pow
@@ -465,6 +584,9 @@ const RUNTIME_HELPERS_TAIL: &str = r#"
 
 .Lundefined_str:
 	.asciz "undefined"
+
+.Lempty_str:
+	.asciz ""
 
 	.text
 	.p2align 2

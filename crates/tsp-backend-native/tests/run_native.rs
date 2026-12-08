@@ -758,3 +758,42 @@ main()
         "2\n1\n2\n",
     );
 }
+
+#[test]
+fn runs_string_char_at_extracts_bytes() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let s = "hello"
+  Console.log(s.charAt(0))
+  Console.log(s.charAt(4))
+  Console.log(s.charAt(1) + s.charAt(1))
+  Console.log(s.charAt(2) + s.charAt(2))
+}
+
+main()
+"#,
+        "h\no\nee\nll\n",
+    );
+}
+
+#[test]
+fn runs_string_char_at_out_of_range_returns_empty() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let s = "abc"
+  Console.log("[" + s.charAt(5) + "]")
+  Console.log("[" + s.charAt(-1) + "]")
+  let empty = ""
+  Console.log("[" + empty.charAt(0) + "]")
+  Console.log(empty.length.toString())
+}
+
+main()
+"#,
+        "[]\n[]\n[]\n0\n",
+    );
+}

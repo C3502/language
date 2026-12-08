@@ -487,6 +487,9 @@ impl MirBuilder {
                 MirExpression::Member { property, .. } if property == "toString" => {
                     MirValueKind::String
                 }
+                MirExpression::Member { property, .. } if property == "charAt" => {
+                    MirValueKind::String
+                }
                 MirExpression::Local { name } => self
                     .function_return_kinds
                     .get(name)
