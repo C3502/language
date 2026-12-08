@@ -201,6 +201,9 @@ pub enum MirValueKind {
     String,
     Boolean,
     Array,
+    BigInt,
+    Null,
+    Undefined,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -375,6 +378,9 @@ impl MirBuilder {
             MirExpression::Literal(MirLiteral::Number(_)) => MirValueKind::Number,
             MirExpression::Literal(MirLiteral::String(_)) => MirValueKind::String,
             MirExpression::Literal(MirLiteral::Boolean(_)) => MirValueKind::Boolean,
+            MirExpression::Literal(MirLiteral::BigInt(_)) => MirValueKind::BigInt,
+            MirExpression::Literal(MirLiteral::Null) => MirValueKind::Null,
+            MirExpression::Literal(MirLiteral::Undefined) => MirValueKind::Undefined,
             MirExpression::ArrayLiteral { .. } => MirValueKind::Array,
             MirExpression::Local { name } => self.local_value_kind(name),
             MirExpression::Binary { op, .. }
@@ -416,12 +422,38 @@ impl MirBuilder {
                 let right_kind = self.infer_expr_value_kind(*right);
                 if left_kind == MirValueKind::String || right_kind == MirValueKind::String {
                     MirValueKind::String
+                } else if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
+                    MirValueKind::BigInt
                 } else {
                     MirValueKind::Number
                 }
             }
-            MirExpression::Binary { op, .. } if matches!(op.as_str(), "*" | "/" | "%" | "**") => {
-                MirValueKind::Number
+            MirExpression::Binary {
+                op, left, right, ..
+            } if matches!(op.as_str(), "*" | "/" | "%" | "**") => {
+                // If either operand is BigInt, result is BigInt
+                let left_kind = self.infer_expr_value_kind(*left);
+                let right_kind = self.infer_expr_value_kind(*right);
+                if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
+                    MirValueKind::BigInt
+                } else {
+                    MirValueKind::Number
+                }
+            }
+            // Binary arithmetic/bitwise ops preserve BigInt
+            MirExpression::Binary {
+                op, left, right, ..
+            } if matches!(op.as_str(), "-" | "&" | "|" | "^" | "<<" | ">>" | ">>>") => {
+                let left_kind = self.infer_expr_value_kind(*left);
+                let right_kind = self.infer_expr_value_kind(*right);
+                if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
+                    MirValueKind::BigInt
+                } else {
+                    MirValueKind::Number
+                }
+            }
+            MirExpression::Unary { op, operand } if matches!(op.as_str(), "-" | "+" | "~") => {
+                self.infer_expr_value_kind(*operand)
             }
             MirExpression::Member { object, property }
                 if property == "length"
@@ -433,9 +465,8 @@ impl MirBuilder {
                 MirValueKind::Number
             }
             MirExpression::Call { callee, .. } => {
-                if let MirExpression::Member { object, property } = self.expression(*callee) {
+                if let MirExpression::Member { property, .. } = self.expression(*callee) {
                     if property == "toString" {
-                        let _ = object;
                         return MirValueKind::String;
                     }
                 }
@@ -871,6 +902,7 @@ impl MirBuilder {
                 self.expression_id(MirExpression::Literal(MirLiteral::Undefined))
             }
             ast::ExpressionKind::Parenthesized(inner) => self.lower_expression(inner),
+            ast::ExpressionKind::As { expression, .. } => self.lower_expression(expression),
             ast::ExpressionKind::Unary { operator, operand } => {
                 let operand = self.lower_expression(operand);
                 let op = match operator {

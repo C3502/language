@@ -795,6 +795,30 @@ impl<'a> Codegen<'a> {
                 self.emit_expression(out, right, right_slot, depth + 2);
                 if op == "+" && self.binary_add_is_string(left, right) {
                     self.emit_string_concat(out, left_slot, right_slot, dest);
+                } else if matches!(
+                    op.as_str(),
+                    "==" | "===" | "!=" | "!==" | "<" | "<=" | ">" | ">="
+                ) && self.expression_value_kind(left) == mir::MirValueKind::String
+                    && self.expression_value_kind(right) == mir::MirValueKind::String
+                {
+                    let left_off = self.frame.offset(left_slot);
+                    let right_off = self.frame.offset(right_slot);
+                    let dest_off = self.frame.offset(dest);
+                    let cond = match op.as_str() {
+                        "==" | "===" => "eq",
+                        "!=" | "!==" => "ne",
+                        "<" => "lt",
+                        "<=" => "le",
+                        ">" => "gt",
+                        ">=" => "ge",
+                        _ => unreachable!(),
+                    };
+                    out.push_str(&format!("\tldr\tx0,  [x29, #{left_off}]\n"));
+                    out.push_str(&format!("\tldr\tx1,  [x29, #{right_off}]\n"));
+                    out.push_str("\tbl\t_strcmp\n");
+                    out.push_str("\tcmp\tw0, #0\n");
+                    out.push_str(&format!("\tcset\tx0, {cond}\n"));
+                    out.push_str(&format!("\tstr\tx0,  [x29, #{dest_off}]\n"));
                 } else {
                     self.emit_binary(out, &op, left_slot, right_slot, dest);
                 }
@@ -985,9 +1009,49 @@ impl<'a> Codegen<'a> {
             MirLiteral::Null | MirLiteral::Undefined => {
                 out.push_str(&format!("\tmov\tx0, #0\n\tstr\tx0,  [x29, #{offset}]\n"));
             }
-            MirLiteral::BigInt(_) => {
-                self.unsupported("BigInt 字面量");
-                out.push_str(&format!("\tmov\tx0, #0\n\tstr\tx0,  [x29, #{offset}]\n"));
+            MirLiteral::BigInt(raw) => {
+                let cleaned = raw.trim_end_matches(['n', 'N']).replace('_', "");
+                let value = if let Some(hex) = cleaned
+                    .strip_prefix("0x")
+                    .or_else(|| cleaned.strip_prefix("0X"))
+                {
+                    u64::from_str_radix(hex, 16).ok().map(|v| v as i64)
+                } else if let Some(bin) = cleaned
+                    .strip_prefix("0b")
+                    .or_else(|| cleaned.strip_prefix("0B"))
+                {
+                    u64::from_str_radix(bin, 2).ok().map(|v| v as i64)
+                } else if let Some(oct) = cleaned
+                    .strip_prefix("0o")
+                    .or_else(|| cleaned.strip_prefix("0O"))
+                {
+                    u64::from_str_radix(oct, 8).ok().map(|v| v as i64)
+                } else {
+                    let (negative, digits) = if let Some(rest) = cleaned.strip_prefix('-') {
+                        (true, rest)
+                    } else if let Some(rest) = cleaned.strip_prefix('+') {
+                        (false, rest)
+                    } else {
+                        (false, cleaned.as_str())
+                    };
+                    match digits.parse::<i64>() {
+                        Ok(v) => {
+                            let v = if negative {
+                                v.checked_neg().unwrap_or(v)
+                            } else {
+                                v
+                            };
+                            Some(v)
+                        }
+                        Err(_) => digits.parse::<u64>().ok().map(|v| v as i64),
+                    }
+                };
+                match value {
+                    Some(v) => self.emit_immediate(out, v, &offset),
+                    None => {
+                        out.push_str(&format!("\tmov\tx0, #0\n\tstr\tx0,  [x29, #{offset}]\n"));
+                    }
+                }
             }
         }
     }
@@ -1127,10 +1191,14 @@ impl<'a> Codegen<'a> {
         let end = self.labels.next("sc_end");
 
         out.push_str(&format!("\tldr\tx0,  [x29, #{left_offset}]\n"));
-        // `&&` and `??` branch when the left operand is zero; `||` branches
+        // `&&` branches when the left operand is zero; `||` and `??` branch
         // when it is not. In every case the branch target is the result copy,
         // which leaves the left value untouched in `dest`.
-        let branch = if op == "||" { "cbnz" } else { "cbz" };
+        let branch = if matches!(op, "||" | "??") {
+            "cbnz"
+        } else {
+            "cbz"
+        };
         out.push_str(&format!("\t{branch}\tx0, {skip_right}\n"));
 
         let right_slot = self.temp_slot(depth + 1);
@@ -1366,10 +1434,35 @@ impl<'a> Codegen<'a> {
         if let Some(argument) = args.first() {
             let argument_slot = self.temp_slot(depth);
             self.emit_expression(out, *argument, argument_slot, depth + 1);
-            out.push_str(&format!(
-                "\tldr\tx0,  [x29, #{}]\n",
-                self.frame.offset(argument_slot)
-            ));
+            let kind = self.expression_value_kind(*argument);
+            match kind {
+                mir::MirValueKind::Null => {
+                    let null_label = self.data.intern("null");
+                    let skip = self.labels.next("null_skip");
+                    let off = self.frame.offset(argument_slot);
+                    out.push_str(&format!("\tldr\tx0,  [x29, #{off}]\n"));
+                    out.push_str(&format!("\tcbnz\tx0, {skip}\n"));
+                    out.push_str(&format!("\tadrp\tx0, {null_label}@PAGE\n"));
+                    out.push_str(&format!("\tadd\tx0, x0, {null_label}@PAGEOFF\n"));
+                    out.push_str(&format!("{skip}:\n"));
+                }
+                mir::MirValueKind::Undefined => {
+                    let undef_label = self.data.intern("undefined");
+                    let skip = self.labels.next("undef_skip");
+                    let off = self.frame.offset(argument_slot);
+                    out.push_str(&format!("\tldr\tx0,  [x29, #{off}]\n"));
+                    out.push_str(&format!("\tcbnz\tx0, {skip}\n"));
+                    out.push_str(&format!("\tadrp\tx0, {undef_label}@PAGE\n"));
+                    out.push_str(&format!("\tadd\tx0, x0, {undef_label}@PAGEOFF\n"));
+                    out.push_str(&format!("{skip}:\n"));
+                }
+                _ => {
+                    out.push_str(&format!(
+                        "\tldr\tx0,  [x29, #{}]\n",
+                        self.frame.offset(argument_slot)
+                    ));
+                }
+            }
         } else {
             out.push_str("\tmov\tx0, #0\n");
         }
@@ -1401,6 +1494,29 @@ impl<'a> Codegen<'a> {
                 self.frame.offset(object_slot),
                 self.frame.offset(dest)
             ));
+            return;
+        }
+        if matches!(kind, mir::MirValueKind::Null | mir::MirValueKind::Undefined) {
+            let null_label = self.data.intern("null");
+            let undef_label = self.data.intern("undefined");
+            let use_val = self.labels.next("nullish_str_val");
+            let done = self.labels.next("nullish_str_done");
+            let off = self.frame.offset(object_slot);
+            let dest_off = self.frame.offset(dest);
+            out.push_str(&format!("\tldr\tx0,  [x29, #{off}]\n"));
+            out.push_str(&format!("\tcbnz\tx0, {use_val}\n"));
+            // Value is 0 (nullish): load the appropriate text
+            if matches!(kind, mir::MirValueKind::Undefined) {
+                out.push_str(&format!("\tadrp\tx0, {undef_label}@PAGE\n"));
+                out.push_str(&format!("\tadd\tx0, x0, {undef_label}@PAGEOFF\n"));
+            } else {
+                out.push_str(&format!("\tadrp\tx0, {null_label}@PAGE\n"));
+                out.push_str(&format!("\tadd\tx0, x0, {null_label}@PAGEOFF\n"));
+            }
+            out.push_str(&format!("\tb\t{done}\n"));
+            out.push_str(&format!("{use_val}:\n"));
+            out.push_str(&format!("{done}:\n"));
+            out.push_str(&format!("\tstr\tx0,  [x29, #{dest_off}]\n"));
             return;
         }
         out.push_str(&format!(
@@ -1547,7 +1663,9 @@ impl<'a> Codegen<'a> {
                             self.frame.offset(rendered)
                         ));
                     }
-                    mir::MirValueKind::Number | mir::MirValueKind::Unknown => {
+                    mir::MirValueKind::BigInt
+                    | mir::MirValueKind::Number
+                    | mir::MirValueKind::Unknown => {
                         out.push_str(&format!(
                             "\tldr\tx0,  [x29, #{}]\n",
                             self.frame.offset(part_slot)
@@ -1577,6 +1695,24 @@ impl<'a> Codegen<'a> {
                         self.unsupported("模板字面量中的数组插值");
                         out.push_str(&format!(
                             "\tmov\tx0, #0\n\tstr\tx0,  [x29, #{}]\n",
+                            self.frame.offset(rendered)
+                        ));
+                    }
+                    mir::MirValueKind::Null => {
+                        let null_label = self.data.intern("null");
+                        out.push_str(&format!("\tadrp\tx0, {null_label}@PAGE\n"));
+                        out.push_str(&format!("\tadd\tx0, x0, {null_label}@PAGEOFF\n"));
+                        out.push_str(&format!(
+                            "\tstr\tx0,  [x29, #{}]\n",
+                            self.frame.offset(rendered)
+                        ));
+                    }
+                    mir::MirValueKind::Undefined => {
+                        let undef_label = self.data.intern("undefined");
+                        out.push_str(&format!("\tadrp\tx0, {undef_label}@PAGE\n"));
+                        out.push_str(&format!("\tadd\tx0, x0, {undef_label}@PAGEOFF\n"));
+                        out.push_str(&format!(
+                            "\tstr\tx0,  [x29, #{}]\n",
                             self.frame.offset(rendered)
                         ));
                     }

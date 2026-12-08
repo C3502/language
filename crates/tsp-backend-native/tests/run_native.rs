@@ -352,3 +352,83 @@ main()
         "15\n12\n24\n6\n0\n0\n0\n1\n2\n8\n4\n2\nfalse\ntrue\ndefault\n",
     );
 }
+
+#[test]
+fn runs_bigint_literals_and_ops() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let a = 0n
+  let b = 42n
+  let c = -100n
+  let d = 1_000_000n
+  let h = 0xffn
+  Console.log(a.toString())
+  Console.log(b.toString())
+  Console.log(c.toString())
+  Console.log(d.toString())
+  Console.log(h.toString())
+  Console.log((b + 8n).toString())
+  Console.log((d - 1n).toString())
+  Console.log((6n * 7n).toString())
+  Console.log((100n / 3n).toString())
+  Console.log((100n % 3n).toString())
+  Console.log((2n ** 10n).toString())
+  Console.log((h & 0x0fn).toString())
+  Console.log((1n << 8n).toString())
+  Console.log((b == 42n).toString())
+  Console.log((b < 100n).toString())
+  Console.log((b != 42n).toString())
+}
+
+main()
+"#,
+        "0\n42\n-100\n1000000\n255\n50\n999999\n42\n33\n1\n1024\n15\n256\ntrue\ntrue\nfalse\n",
+    );
+}
+
+#[test]
+fn runs_string_comparisons() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  let s = "ab" + "c"
+  Console.log(("abc" === s).toString())
+  Console.log(("abc" !== "abd").toString())
+  Console.log(("abc" === "abd").toString())
+  Console.log(("a" < "b").toString())
+  Console.log(("b" < "a").toString())
+  Console.log(("ab" <= "ab").toString())
+  Console.log(("z" > "a").toString())
+  Console.log(("b" >= "b").toString())
+}
+
+main()
+"#,
+        "true\ntrue\nfalse\ntrue\nfalse\ntrue\ntrue\ntrue\n",
+    );
+}
+
+#[test]
+fn runs_null_undefined_and_as_casts() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function main(): void {
+  Console.log(null)
+  Console.log(undefined)
+  let x = null ?? 42
+  Console.log(x.toString())
+  let y = undefined ?? "hi"
+  Console.log(y)
+  let z = (42 as number) + 8
+  Console.log(z.toString())
+}
+
+main()
+"#,
+        "null\nundefined\n42\nhi\n50\n",
+    );
+}
