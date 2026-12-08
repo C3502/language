@@ -98,7 +98,11 @@ impl NameCollector {
             tsp::ast::BindingPattern::Array(array) => {
                 for element in &array.elements {
                     match element {
-                        tsp::ast::ArrayBindingElement::Binding { pattern, default_value, .. } => {
+                        tsp::ast::ArrayBindingElement::Binding {
+                            pattern,
+                            default_value,
+                            ..
+                        } => {
                             self.collect_pattern_names(pattern);
                             if let Some(expression) = default_value {
                                 self.collect_expression(expression);
@@ -129,7 +133,9 @@ impl NameCollector {
                 self.collect_expression(left);
                 self.collect_expression(right);
             }
-            ExpressionKind::Call { callee, arguments, .. } => {
+            ExpressionKind::Call {
+                callee, arguments, ..
+            } => {
                 self.collect_expression(callee);
                 for argument in arguments {
                     if let tsp::ast::CallArgument::Expression(expression) = argument {

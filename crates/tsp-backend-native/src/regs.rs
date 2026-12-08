@@ -21,7 +21,8 @@ pub(crate) const RESULT_REGISTER: &str = "x0";
 /// rather than panicking mid-codegen.
 pub(crate) fn argument_register(index: usize) -> String {
     ARGUMENT_REGISTERS
-        .get(index).copied()
+        .get(index)
+        .copied()
         .unwrap_or(RESULT_REGISTER)
         .to_owned()
 }
