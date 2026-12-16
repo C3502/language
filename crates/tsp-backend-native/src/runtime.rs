@@ -10,8 +10,14 @@
 /// Emits the C library declarations, shared runtime string constants, and
 /// target-independent runtime helper definitions, plus the C `main` wrapper
 /// that invokes `@tsp_main`.
-pub(crate) fn runtime_helpers() -> &'static str {
-    RUNTIME_IR
+pub(crate) fn runtime_helpers() -> String {
+    let mut out = String::from(RUNTIME_IR);
+    out.push_str(crate::runtime_stdlib::stdlib_runtime_ir());
+    out.push_str(crate::runtime_stdlib_more::stdlib_more_runtime_ir());
+    out.push_str(crate::runtime_collections::stdlib_collections_runtime_ir());
+    out.push_str(crate::runtime_stdlib_extra::stdlib_extra_runtime_ir());
+    out.push_str(&crate::runtime_binary::stdlib_binary_json_ir());
+    out
 }
 
 const RUNTIME_IR: &str = r#"; External C library and LLVM intrinsic declarations

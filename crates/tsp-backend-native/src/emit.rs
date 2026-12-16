@@ -513,7 +513,7 @@ impl<'a> Codegen<'a> {
         }
 
         out.push_str("; ModuleID = 'tsp_module'\n\n");
-        out.push_str(crate::runtime::runtime_helpers());
+        out.push_str(&crate::runtime::runtime_helpers());
         out.push('\n');
 
         if !self.module.globals.is_empty() {
@@ -658,10 +658,41 @@ impl<'a> Codegen<'a> {
         out.push('\n');
 
         let rtti = r#"
+define internal i64 @tsp_is_heap_ptr(i64 %w) {
+entry:
+  %zero = icmp eq i64 %w, 0
+  br i1 %zero, label %no, label %scan_init
+scan_init:
+  %cnt = load i64, ptr @.tsp_alloc_count
+  %tab = load ptr, ptr @.tsp_alloc_table
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %scan_init ], [ %ni, %next ]
+  %done = icmp sge i64 %i, %cnt
+  br i1 %done, label %no, label %body
+body:
+  %slot = getelementptr inbounds ptr, ptr %tab, i64 %i
+  %p = load ptr, ptr %slot
+  %pw = ptrtoint ptr %p to i64
+  %eq = icmp eq i64 %pw, %w
+  br i1 %eq, label %yes, label %next
+next:
+  %ni = add i64 %i, 1
+  br label %loop
+yes:
+  ret i64 1
+no:
+  ret i64 0
+}
+
 define internal i64 @tsp_instanceof(i64 %obj_word, i64 %target_id) {
 entry:
   %is_null = icmp eq i64 %obj_word, 0
-  br i1 %is_null, label %ret_false, label %read_cid
+  br i1 %is_null, label %ret_false, label %check_ptr
+check_ptr:
+  %is_heap = call i64 @tsp_is_heap_ptr(i64 %obj_word)
+  %not_heap = icmp eq i64 %is_heap, 0
+  br i1 %not_heap, label %ret_false, label %read_cid
 read_cid:
   %obj_ptr = inttoptr i64 %obj_word to ptr
   %init_cid = load i64, ptr %obj_ptr
@@ -978,6 +1009,10 @@ iface_zero:
   %ivz = icmp eq i64 %val, 0
   br i1 %ivz, label %ret_false, label %iface_match
 iface_match:
+  %ifheap = call i64 @tsp_is_heap_ptr(i64 %val)
+  %ifbad = icmp eq i64 %ifheap, 0
+  br i1 %ifbad, label %ret_false, label %iface_read
+iface_read:
   %iptr = inttoptr i64 %val to ptr
   %cid = load i64, ptr %iptr
   %res = call i64 @tsp_class_implements(i64 %cid, i64 %id)
@@ -1516,6 +1551,9 @@ ret_false:
                 self.store_var("$gen_state", "-1");
                 self.store_var("$gen_ret", &val);
                 let res = self.emit_tagged_enum_words(1, &[val]);
+                // Clear the stored return value after the first completion so
+                // subsequent `.next()` calls yield Done(undefined).
+                self.store_var("$gen_ret", "0");
                 let finished = if self.in_async_fn {
                     let wrapped = self.fn_ctx.fresh_reg();
                     self.fn_ctx.push_inst(&format!(
@@ -2045,12 +2083,16 @@ ret_false:
                 value,
                 target_class_id,
             } => {
-                let val = self.emit_expression(value);
-                let res = self.fn_ctx.fresh_reg();
-                self.fn_ctx.push_inst(&format!(
-                    "{res} = call i64 @tsp_instanceof(i64 {val}, i64 {target_class_id})"
-                ));
-                res
+                if mir_kind_code(self.expression_value_kind(value)) != 0 {
+                    "0".to_owned()
+                } else {
+                    let val = self.emit_expression(value);
+                    let res = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{res} = call i64 @tsp_instanceof(i64 {val}, i64 {target_class_id})"
+                    ));
+                    res
+                }
             }
             MirExpression::TemplateConcat { quasis, parts } => {
                 self.emit_template_concat(&quasis, &parts)
@@ -3113,6 +3155,9 @@ ret_false:
                 "0".to_owned()
             }
             MirExpression::Local { name } => {
+                if let Some(op) = name.strip_prefix("$std:") {
+                    return self.emit_stdlib_call(op, args);
+                }
                 // Direct call path for top-level declared functions (not shadowed
                 // by a local variable/parameter).
                 if self.declared_functions.contains(&name)
@@ -3138,6 +3183,1798 @@ ret_false:
                 self.emit_closure_call_with_args(&clos_word, &call_args, None)
             }
         }
+    }
+
+    fn emit_std_i64(&mut self, func: &str, call_args: &[String]) -> String {
+        let res = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{res} = call i64 {func}({})",
+            call_args.join(", ")
+        ));
+        res
+    }
+
+    fn emit_std_ptr(&mut self, func: &str, call_args: &[String]) -> String {
+        let res = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{res} = call ptr {func}({})",
+            call_args.join(", ")
+        ));
+        self.ptrtoint(&res)
+    }
+
+    fn emit_std_void(&mut self, func: &str, call_args: &[String]) {
+        self.fn_ctx
+            .push_inst(&format!("call void {func}({})", call_args.join(", ")));
+    }
+
+    fn std_word(&mut self, args: &[mir::MirExprId], idx: usize, default: &str) -> String {
+        match args.get(idx) {
+            Some(id) => self.emit_expression(*id),
+            None => default.to_owned(),
+        }
+    }
+
+    fn std_kind_code(&self, args: &[mir::MirExprId], idx: usize) -> &'static str {
+        match args.get(idx).map(|id| self.expression_value_kind(*id)) {
+            Some(MirValueKind::String) => "2",
+            Some(MirValueKind::Float) => "3",
+            _ => "1",
+        }
+    }
+
+    fn std_to_double(&mut self, word: &str, kind: MirValueKind) -> String {
+        if kind == MirValueKind::Float {
+            self.bitcast_i64_to_double(word)
+        } else {
+            self.sitofp_i64_to_double(word)
+        }
+    }
+
+    fn emit_std_array_slice(&mut self, arr_word: &str, start_word: &str, end_word: &str) -> String {
+        let arr_ptr = self.inttoptr(arr_word);
+        let len = self.load_i64(&arr_ptr);
+        let neg_s = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{neg_s} = icmp slt i64 {start_word}, 0"));
+        let adj_s = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{adj_s} = add i64 {len}, {start_word}"));
+        let s1 = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{s1} = select i1 {neg_s}, i64 {adj_s}, i64 {start_word}"
+        ));
+        let s_lt0 = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{s_lt0} = icmp slt i64 {s1}, 0"));
+        let s2 = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{s2} = select i1 {s_lt0}, i64 0, i64 {s1}"));
+        let s_gt = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{s_gt} = icmp sgt i64 {s2}, {len}"));
+        let s3 = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{s3} = select i1 {s_gt}, i64 {len}, i64 {s2}"));
+        let neg_e = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{neg_e} = icmp slt i64 {end_word}, 0"));
+        let adj_e = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{adj_e} = add i64 {len}, {end_word}"));
+        let e1 = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{e1} = select i1 {neg_e}, i64 {adj_e}, i64 {end_word}"
+        ));
+        let e_lt0 = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{e_lt0} = icmp slt i64 {e1}, 0"));
+        let e2 = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{e2} = select i1 {e_lt0}, i64 0, i64 {e1}"));
+        let e_gt = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{e_gt} = icmp sgt i64 {e2}, {len}"));
+        let e3 = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{e3} = select i1 {e_gt}, i64 {len}, i64 {e2}"));
+        let less = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{less} = icmp slt i64 {e3}, {s3}"));
+        let diff = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{diff} = sub i64 {e3}, {s3}"));
+        let count = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{count} = select i1 {less}, i64 0, i64 {diff}"));
+        let res_ptr = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{res_ptr} = call ptr @tsp_array_slice(ptr {arr_ptr}, i64 {s3}, i64 {count})"
+        ));
+        self.ptrtoint(&res_ptr)
+    }
+
+    fn emit_stdlib_call(&mut self, op: &str, args: &[mir::MirExprId]) -> String {
+        // Static constants
+        match op {
+            "Math_PI" => return (std::f64::consts::PI.to_bits() as i64).to_string(),
+            "Math_E" => return (std::f64::consts::E.to_bits() as i64).to_string(),
+            "Math_LN2" => return (std::f64::consts::LN_2.to_bits() as i64).to_string(),
+            "Math_LN10" => return (std::f64::consts::LN_10.to_bits() as i64).to_string(),
+            "Math_SQRT2" => return (std::f64::consts::SQRT_2.to_bits() as i64).to_string(),
+            "Number_NaN" => return (f64::NAN.to_bits() as i64).to_string(),
+            "Number_POSITIVE_INFINITY" => return (f64::INFINITY.to_bits() as i64).to_string(),
+            "Number_NEGATIVE_INFINITY" => return (f64::NEG_INFINITY.to_bits() as i64).to_string(),
+            "Number_EPSILON" => return (f64::EPSILON.to_bits() as i64).to_string(),
+            "Number_MAX_SAFE_INTEGER" => return "9007199254740991".to_owned(),
+            "Number_MIN_SAFE_INTEGER" => return "-9007199254740991".to_owned(),
+            "Number_MAX_VALUE" => return (f64::MAX.to_bits() as i64).to_string(),
+            "Number_MIN_VALUE" => return (f64::MIN_POSITIVE.to_bits() as i64).to_string(),
+            _ => {}
+        }
+        if let Some(sym) = op.strip_prefix("Symbol_") {
+            let idx = match sym {
+                "asyncIterator" => 0,
+                "hasInstance" => 1,
+                "isConcatSpreadable" => 2,
+                "iterator" => 3,
+                "match" => 4,
+                "matchAll" => 5,
+                "replace" => 6,
+                "search" => 7,
+                "species" => 8,
+                "split" => 9,
+                "toPrimitive" => 10,
+                "toStringTag" => 11,
+                "unscopables" => 12,
+                _ => {
+                    if sym == "toString" {
+                        let recv = self.std_word(args, 0, "0");
+                        let _rp = self.inttoptr(&recv);
+                        return self
+                            .emit_std_ptr("@tsp_symbol_to_string", &[format!("i64 {recv}")]);
+                    } else if sym == "valueOf" {
+                        return self.std_word(args, 0, "0");
+                    } else if sym == "description" {
+                        let recv = self.std_word(args, 0, "0");
+                        let _ = self.inttoptr(&recv);
+                        return self.emit_std_ptr("@tsp_symbol_desc", &[format!("i64 {recv}")]);
+                    }
+                    return "0".to_owned();
+                }
+            };
+            return self.emit_std_i64(
+                "@tsp_symbol_wellknown",
+                &[format!("i64 {idx}"), "ptr null".to_owned()],
+            );
+        }
+        if let Some(fname) = op.strip_prefix("Math_") {
+            if fname == "clz32" || fname == "imul" {
+                let a = self.std_word(args, 0, "0");
+                let b = self.std_word(args, 1, "0");
+                if fname == "imul" {
+                    let res = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!("{res} = mul i64 {a}, {b}"));
+                    return res;
+                }
+                let a32 = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{a32} = trunc i64 {a} to i32"));
+                let lz = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{lz} = call i32 @llvm.ctlz.i32(i32 {a32}, i1 false)"
+                ));
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{res} = zext i32 {lz} to i64"));
+                return res;
+            }
+            if fname == "random" {
+                return self.emit_std_i64("@tsp_math_rand_bits", &[]);
+            }
+            if fname == "min" || fname == "max" {
+                let is_min = fname == "min";
+                let init_bits = if is_min {
+                    f64::INFINITY.to_bits() as i64
+                } else {
+                    f64::NEG_INFINITY.to_bits() as i64
+                };
+                if args.is_empty() {
+                    return init_bits.to_string();
+                }
+                let first = args[0];
+                let fw = self.emit_expression(first);
+                let fk = self.expression_value_kind(first);
+                let mut acc = self.std_to_double(&fw, fk);
+                for &arg in args.iter().skip(1) {
+                    let w = self.emit_expression(arg);
+                    let k = self.expression_value_kind(arg);
+                    let d = self.std_to_double(&w, k);
+                    let cmp = self.fn_ctx.fresh_reg();
+                    let pred = if is_min { "olt" } else { "ogt" };
+                    self.fn_ctx
+                        .push_inst(&format!("{cmp} = fcmp {pred} double {d}, {acc}"));
+                    let nacc = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{nacc} = select i1 {cmp}, double {d}, double {acc}"
+                    ));
+                    acc = nacc;
+                }
+                return self.bitcast_double_to_i64(&acc);
+            }
+            if fname == "hypot" {
+                if args.is_empty() {
+                    return "0".to_owned();
+                }
+                let mut sum = "0.0".to_owned();
+                for &arg in args {
+                    let w = self.emit_expression(arg);
+                    let k = self.expression_value_kind(arg);
+                    let d = self.std_to_double(&w, k);
+                    let sq = self.fn_ctx.fresh_reg();
+                    self.fn_ctx
+                        .push_inst(&format!("{sq} = fmul double {d}, {d}"));
+                    let ns = self.fn_ctx.fresh_reg();
+                    self.fn_ctx
+                        .push_inst(&format!("{ns} = fadd double {sum}, {sq}"));
+                    sum = ns;
+                }
+                let root = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{root} = call double @sqrt(double {sum})"));
+                return self.bitcast_double_to_i64(&root);
+            }
+            if fname == "abs" {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                let d = self.std_to_double(&w, k);
+                let r = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{r} = call double @fabs(double {d})"));
+                return self.bitcast_double_to_i64(&r);
+            }
+            if fname == "sign" {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                let d = self.std_to_double(&w, k);
+                let pos = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{pos} = fcmp ogt double {d}, 0.0"));
+                let neg = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{neg} = fcmp olt double {d}, 0.0"));
+                let p1 = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{p1} = select i1 {pos}, double 1.0, double {d}"));
+                let p2 = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{p2} = select i1 {neg}, double -1.0, double {p1}"));
+                return self.bitcast_double_to_i64(&p2);
+            }
+            if fname == "round" {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                let d = self.std_to_double(&w, k);
+                let shifted = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{shifted} = fadd double {d}, 5.0e-1"));
+                let r = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{r} = call double @floor(double {shifted})"));
+                return self.bitcast_double_to_i64(&r);
+            }
+            if fname == "trunc" {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                let d = self.std_to_double(&w, k);
+                let fl = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{fl} = call double @floor(double {d})"));
+                let ce = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{ce} = call double @ceil(double {d})"));
+                let neg = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{neg} = fcmp olt double {d}, 0.0"));
+                let r = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{r} = select i1 {neg}, double {ce}, double {fl}"));
+                return self.bitcast_double_to_i64(&r);
+            }
+            let unary_map: &[(&str, &str)] = &[
+                ("floor", "@floor"),
+                ("ceil", "@ceil"),
+                ("sqrt", "@sqrt"),
+                ("cbrt", "@cbrt"),
+                ("sin", "@sin"),
+                ("cos", "@cos"),
+                ("tan", "@tan"),
+                ("asin", "@asin"),
+                ("acos", "@acos"),
+                ("atan", "@atan"),
+                ("log", "@log"),
+                ("log2", "@log2"),
+                ("log10", "@log10"),
+                ("exp", "@exp"),
+            ];
+            if let Some(&(_, f)) = unary_map.iter().find(|(n, _)| *n == fname) {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                let d = self.std_to_double(&w, k);
+                let r = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{r} = call double {f}(double {d})"));
+                return self.bitcast_double_to_i64(&r);
+            }
+            if fname == "pow" || fname == "atan2" {
+                let wa = self.std_word(args, 0, "0");
+                let ka = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                let wb = self.std_word(args, 1, "0");
+                let kb = args
+                    .get(1)
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                let da = self.std_to_double(&wa, ka);
+                let db = self.std_to_double(&wb, kb);
+                let f = if fname == "pow" { "@pow" } else { "@atan2" };
+                let r = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{r} = call double {f}(double {da}, double {db})"));
+                return self.bitcast_double_to_i64(&r);
+            }
+            return "0".to_owned();
+        }
+        match op {
+            "Console_log" | "Console_info" | "Console_debug" | "Console_warn" | "Console_error" => {
+                self.emit_console_log_call(args);
+                return "0".to_owned();
+            }
+            "String" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::String);
+                return match k {
+                    MirValueKind::String | MirValueKind::Unknown => w,
+                    MirValueKind::Number | MirValueKind::BigInt => {
+                        self.emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {w}")])
+                    }
+                    MirValueKind::Float => {
+                        let d = self.bitcast_i64_to_double(&w);
+                        self.emit_std_ptr("@tsp_float_to_string_heap", &[format!("double {d}")])
+                    }
+                    MirValueKind::Boolean => {
+                        let is_t = self.is_nonzero(&w);
+                        let p = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!(
+                            "{p} = select i1 {is_t}, ptr @.tsp_true_str, ptr @.tsp_false_str"
+                        ));
+                        self.ptrtoint(&p)
+                    }
+                    MirValueKind::Null => self.ptrtoint("@.tsp_null_str"),
+                    MirValueKind::Undefined => self.ptrtoint("@.tsp_undefined_str"),
+                    MirValueKind::Array => self.emit_value_to_string(&w, MirValueKind::Array),
+                };
+            }
+            "Number" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                return match k {
+                    MirValueKind::String => {
+                        let p = self.inttoptr(&w);
+                        self.emit_std_i64("@tsp_parse_float", &[format!("ptr {p}")])
+                    }
+                    MirValueKind::Boolean => {
+                        let b = self.is_nonzero(&w);
+                        let r = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!("{r} = zext i1 {b} to i64"));
+                        r
+                    }
+                    MirValueKind::Null | MirValueKind::Undefined => "0".to_owned(),
+                    MirValueKind::Float => {
+                        let d = self.bitcast_i64_to_double(&w);
+                        let r = self.fn_ctx.fresh_reg();
+                        self.fn_ctx
+                            .push_inst(&format!("{r} = fptosi double {d} to i64"));
+                        r
+                    }
+                    _ => w,
+                };
+            }
+            "Boolean" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Boolean);
+                return match k {
+                    MirValueKind::String | MirValueKind::Unknown => {
+                        let p = self.inttoptr(&w);
+                        let len = self.emit_std_i64("@tsp_strlen", &[format!("ptr {p}")]);
+                        let nz = self.fn_ctx.fresh_reg();
+                        self.fn_ctx
+                            .push_inst(&format!("{nz} = icmp ne i64 {len}, 0"));
+                        let r = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!("{r} = zext i1 {nz} to i64"));
+                        r
+                    }
+                    MirValueKind::Float => {
+                        let d = self.bitcast_i64_to_double(&w);
+                        let nz = self.fn_ctx.fresh_reg();
+                        self.fn_ctx
+                            .push_inst(&format!("{nz} = fcmp one double {d}, 0.0"));
+                        let r = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!("{r} = zext i1 {nz} to i64"));
+                        r
+                    }
+                    MirValueKind::Null | MirValueKind::Undefined => "0".to_owned(),
+                    MirValueKind::Boolean => w,
+                    _ => {
+                        let nz = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!("{nz} = icmp ne i64 {w}, 0"));
+                        let r = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!("{r} = zext i1 {nz} to i64"));
+                        r
+                    }
+                };
+            }
+            "BigInt" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::BigInt);
+                return match k {
+                    MirValueKind::String => {
+                        let p = self.inttoptr(&w);
+                        self.emit_std_i64("@tsp_parse_int10", &[format!("ptr {p}")])
+                    }
+                    MirValueKind::Float => {
+                        let d = self.bitcast_i64_to_double(&w);
+                        let r = self.fn_ctx.fresh_reg();
+                        self.fn_ctx
+                            .push_inst(&format!("{r} = fptosi double {d} to i64"));
+                        r
+                    }
+                    MirValueKind::Boolean => {
+                        let b = self.is_nonzero(&w);
+                        let r = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!("{r} = zext i1 {b} to i64"));
+                        r
+                    }
+                    _ => w,
+                };
+            }
+            "Symbol" => {
+                let desc = if let Some(id) = args.first() {
+                    let w = self.emit_expression(*id);
+                    let k = self.expression_value_kind(*id);
+                    let s = self.emit_to_string(&w, k);
+                    let p = self.inttoptr(&s);
+                    format!("ptr {p}")
+                } else {
+                    "ptr null".to_owned()
+                };
+                return self.emit_std_i64("@tsp_symbol_new", &[desc]);
+            }
+            "Error" => {
+                let msg = if let Some(id) = args.first() {
+                    let w = self.emit_expression(*id);
+                    let k = self.expression_value_kind(*id);
+                    if k == MirValueKind::String || k == MirValueKind::Unknown {
+                        let p = self.inttoptr(&w);
+                        format!("ptr {p}")
+                    } else {
+                        let s = self.emit_value_to_string(&w, k);
+                        let p = self.inttoptr(&s);
+                        format!("ptr {p}")
+                    }
+                } else {
+                    "ptr null".to_owned()
+                };
+                return self.emit_std_i64("@tsp_error_new", &[msg]);
+            }
+            "WeakRef" => {
+                let w = self.std_word(args, 0, "0");
+                return self.emit_std_i64("@tsp_weakref_new", &[format!("i64 {w}")]);
+            }
+            "Map" | "Set" => {
+                let func = if op == "Map" {
+                    "@tsp_map_init"
+                } else {
+                    "@tsp_set_init"
+                };
+                return self.emit_std_ptr(func, &[]);
+            }
+            "ArrayBuffer" => {
+                let len = self.std_word(args, 0, "0");
+                return self.emit_std_i64("@tsp_ab_new", &[format!("i64 {len}")]);
+            }
+            "DataView" => {
+                let buf = self.std_word(args, 0, "0");
+                let off = self.std_word(args, 1, "0");
+                let len = self.std_word(args, 2, "-1");
+                return self.emit_std_i64(
+                    "@tsp_dv_new",
+                    &[
+                        format!("i64 {buf}"),
+                        format!("i64 {off}"),
+                        format!("i64 {len}"),
+                    ],
+                );
+            }
+            "parseInt" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::String);
+                let sw = if k == MirValueKind::String || k == MirValueKind::Unknown {
+                    w
+                } else {
+                    self.emit_value_to_string(&w, k)
+                };
+                let radix = self.std_word(args, 1, "10");
+                let p = self.inttoptr(&sw);
+                return self.emit_std_i64(
+                    "@tsp_parse_int_radix",
+                    &[format!("ptr {p}"), format!("i64 {radix}")],
+                );
+            }
+            "parseFloat" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::String);
+                let sw = if k == MirValueKind::String || k == MirValueKind::Unknown {
+                    w
+                } else {
+                    self.emit_value_to_string(&w, k)
+                };
+                let p = self.inttoptr(&sw);
+                return self.emit_std_i64("@tsp_parse_float", &[format!("ptr {p}")]);
+            }
+            "isNaN" | "isFinite" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Float);
+                if k == MirValueKind::Float {
+                    let f = if op == "isNaN" {
+                        "@tsp_is_nan"
+                    } else {
+                        "@tsp_double_is_finite"
+                    };
+                    return self.emit_std_i64(f, &[format!("i64 {w}")]);
+                }
+                if k == MirValueKind::Number {
+                    return if op == "isNaN" {
+                        "0".to_owned()
+                    } else {
+                        "1".to_owned()
+                    };
+                }
+                return "0".to_owned();
+            }
+            "Object_is" => {
+                let aw = self.std_word(args, 0, "0");
+                let bw = self.std_word(args, 1, "0");
+                let ak = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Unknown);
+                let bk = args
+                    .get(1)
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Unknown);
+                if ak == MirValueKind::Float && bk == MirValueKind::Float {
+                    return self.emit_std_i64(
+                        "@tsp_object_is_float",
+                        &[format!("i64 {aw}"), format!("i64 {bw}")],
+                    );
+                }
+                if ak == MirValueKind::String && bk == MirValueKind::String {
+                    return self.emit_std_i64(
+                        "@tsp_string_equal",
+                        &[format!("i64 {aw}"), format!("i64 {bw}")],
+                    );
+                }
+                let eq = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{eq} = icmp eq i64 {aw}, {bw}"));
+                let r = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!("{r} = zext i1 {eq} to i64"));
+                return r;
+            }
+            "Number_parseInt" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::String);
+                let sw = if k == MirValueKind::String || k == MirValueKind::Unknown {
+                    w
+                } else {
+                    self.emit_to_string(&w, k)
+                };
+                let radix = self.std_word(args, 1, "10");
+                let p = self.inttoptr(&sw);
+                return self.emit_std_i64(
+                    "@tsp_parse_int_radix",
+                    &[format!("ptr {p}"), format!("i64 {radix}")],
+                );
+            }
+            "Number_parseFloat" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::String);
+                let sw = if k == MirValueKind::String || k == MirValueKind::Unknown {
+                    w
+                } else {
+                    self.emit_to_string(&w, k)
+                };
+                let p = self.inttoptr(&sw);
+                return self.emit_std_i64("@tsp_parse_float", &[format!("ptr {p}")]);
+            }
+            "Number_isNaN" | "Number_isFinite" | "Number_isInteger" | "Number_isSafeInteger" => {
+                let w = self.std_word(args, 0, "0");
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                if k == MirValueKind::Float {
+                    return match op {
+                        "Number_isNaN" => self.emit_std_i64("@tsp_is_nan", &[format!("i64 {w}")]),
+                        "Number_isFinite" => {
+                            self.emit_std_i64("@tsp_double_is_finite", &[format!("i64 {w}")])
+                        }
+                        "Number_isInteger" => {
+                            self.emit_std_i64("@tsp_double_is_integer", &[format!("i64 {w}")])
+                        }
+                        _ => {
+                            let isint =
+                                self.emit_std_i64("@tsp_double_is_integer", &[format!("i64 {w}")]);
+                            let d = self.bitcast_i64_to_double(&w);
+                            let abs = self.fn_ctx.fresh_reg();
+                            self.fn_ctx
+                                .push_inst(&format!("{abs} = call double @fabs(double {d})"));
+                            let lim = self.fn_ctx.fresh_reg();
+                            self.fn_ctx.push_inst(&format!(
+                                "{lim} = fcmp ole double {abs}, 9007199254740991.0"
+                            ));
+                            let limi = self.fn_ctx.fresh_reg();
+                            self.fn_ctx
+                                .push_inst(&format!("{limi} = zext i1 {lim} to i64"));
+                            let both = self.fn_ctx.fresh_reg();
+                            self.fn_ctx
+                                .push_inst(&format!("{both} = and i64 {isint}, {limi}"));
+                            both
+                        }
+                    };
+                }
+                if k == MirValueKind::Number || k == MirValueKind::BigInt {
+                    if op == "Number_isNaN" {
+                        return "0".to_owned();
+                    }
+                    if op == "Number_isInteger" || op == "Number_isFinite" {
+                        return "1".to_owned();
+                    }
+                    let lt = self.fn_ctx.fresh_reg();
+                    self.fn_ctx
+                        .push_inst(&format!("{lt} = icmp slt i64 {w}, -9007199254740991"));
+                    let gt = self.fn_ctx.fresh_reg();
+                    self.fn_ctx
+                        .push_inst(&format!("{gt} = icmp sgt i64 {w}, 9007199254740991"));
+                    let out = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!("{out} = or i1 {lt}, {gt}"));
+                    let ok = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!("{ok} = xor i1 {out}, true"));
+                    let r = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!("{r} = zext i1 {ok} to i64"));
+                    return r;
+                }
+                return "0".to_owned();
+            }
+            "Array_isArray" => {
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Unknown);
+                if k == MirValueKind::Array {
+                    return "1".to_owned();
+                }
+                if matches!(
+                    k,
+                    MirValueKind::String
+                        | MirValueKind::Number
+                        | MirValueKind::Float
+                        | MirValueKind::Boolean
+                        | MirValueKind::BigInt
+                        | MirValueKind::Null
+                        | MirValueKind::Undefined
+                ) {
+                    return "0".to_owned();
+                }
+                let w = self.std_word(args, 0, "0");
+                return self.emit_std_i64("@tsp_str_is_array", &[format!("i64 {w}")]);
+            }
+            "Array_of" => {
+                let arr_word = self.emit_array_literal(args);
+                return arr_word;
+            }
+            "Array_from" => {
+                let k = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Array);
+                let w = self.std_word(args, 0, "0");
+                if k == MirValueKind::String {
+                    let p = self.inttoptr(&w);
+                    return self.emit_std_ptr(
+                        "@tsp_string_split",
+                        &[
+                            format!("ptr {p}"),
+                            "ptr null".to_owned(),
+                            "i64 -1".to_owned(),
+                        ],
+                    );
+                }
+                let p = self.inttoptr(&w);
+                return self.emit_std_ptr("@tsp_array_copy", &[format!("ptr {p}")]);
+            }
+            "JSON_stringify" => {
+                if let Some(first) = args.first().copied() {
+                    return self.emit_json_value(first);
+                }
+                return self.ptrtoint("@.tsp_null_str");
+            }
+            "JSON_parse" => {
+                let w = self.std_word(args, 0, "0");
+                let p = self.inttoptr(&w);
+                return self.emit_std_i64("@tsp_json_parse", &[format!("ptr {p}")]);
+            }
+            "String_fromCharCode" | "String_fromCodePoint" => {
+                let mut acc = self.ptrtoint("@.tsp_empty_str");
+                for (index, &arg) in args.iter().enumerate() {
+                    let w = self.emit_expression(arg);
+                    let c = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!("{c} = trunc i64 {w} to i8"));
+                    let buf = self.fn_ctx.fresh_reg();
+                    let _ = index;
+                    self.fn_ctx
+                        .push_inst(&format!("{buf} = call ptr @tsp_alloc(i64 2)"));
+                    self.fn_ctx.push_inst(&format!("store i8 {c}, ptr {buf}"));
+                    let nulp = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{nulp} = getelementptr inbounds i8, ptr {buf}, i64 1"
+                    ));
+                    self.fn_ctx.push_inst(&format!("store i8 0, ptr {nulp}"));
+                    let cw = self.ptrtoint(&buf);
+                    acc = self.emit_string_concat(&acc, &cw);
+                }
+                return acc;
+            }
+            "BigInt_asIntN" | "BigInt_asUintN" => {
+                let w = self.std_word(args, 1, "0");
+                return w;
+            }
+            "ta_get" => {
+                let ta = self.std_word(args, 0, "0");
+                let idx = self.std_word(args, 1, "0");
+                return self
+                    .emit_std_i64("@tsp_ta_get", &[format!("i64 {ta}"), format!("i64 {idx}")]);
+            }
+            "ta_set" => {
+                let ta = self.std_word(args, 0, "0");
+                let idx = self.std_word(args, 1, "0");
+                let val = self.std_word(args, 2, "0");
+                self.emit_std_void(
+                    "@tsp_ta_set",
+                    &[
+                        format!("i64 {ta}"),
+                        format!("i64 {idx}"),
+                        format!("i64 {val}"),
+                    ],
+                );
+                return val;
+            }
+            _ => {}
+        }
+        // Typed array constructors
+        let (base_name, suffix) = if let Some(base) = op.strip_suffix("_fromarrf") {
+            (base, "_fromarrf")
+        } else if let Some(base) = op.strip_suffix("_fromarr") {
+            (base, "_fromarr")
+        } else if let Some(base) = op.strip_suffix("_frombuf") {
+            (base, "_frombuf")
+        } else if let Some(base) = op.strip_suffix("_len") {
+            (base, "_len")
+        } else {
+            (op, "")
+        };
+        let ta_code = match base_name {
+            "Int8Array" => Some(0i64),
+            "Uint8Array" => Some(1),
+            "Uint8ClampedArray" => Some(2),
+            "Int16Array" => Some(3),
+            "Uint16Array" => Some(4),
+            "Int32Array" => Some(5),
+            "Uint32Array" => Some(6),
+            "Float32Array" => Some(7),
+            "Float64Array" => Some(8),
+            _ => None,
+        };
+        if let Some(code) = ta_code {
+            match suffix {
+                "_fromarr" | "_fromarrf" => {
+                    let arrw = self.std_word(args, 0, "0");
+                    let helper = if suffix == "_fromarrf" {
+                        "@tsp_ta_from_array_float"
+                    } else {
+                        "@tsp_ta_from_array"
+                    };
+                    return self
+                        .emit_std_i64(helper, &[format!("i64 {code}"), format!("i64 {arrw}")]);
+                }
+                "_frombuf" => {
+                    let bufw = self.std_word(args, 0, "0");
+                    let off = self.std_word(args, 1, "0");
+                    let len = self.std_word(args, 2, "-1");
+                    return self.emit_std_i64(
+                        "@tsp_ta_from_buffer",
+                        &[
+                            format!("i64 {code}"),
+                            format!("i64 {bufw}"),
+                            format!("i64 {off}"),
+                            format!("i64 {len}"),
+                        ],
+                    );
+                }
+                _ => {
+                    let len = self.std_word(args, 0, "0");
+                    return self.emit_std_i64(
+                        "@tsp_ta_new",
+                        &[format!("i64 {code}"), format!("i64 {len}")],
+                    );
+                }
+            }
+        }
+        // Instance methods: split receiver name and method
+        if let Some((recv_kind, method)) = op.split_once('_') {
+            return self.emit_stdlib_instance(recv_kind, method, args);
+        }
+        "0".to_owned()
+    }
+
+    fn emit_json_value(&mut self, id: mir::MirExprId) -> String {
+        let expr = self.module.expression(id).clone();
+        match &expr {
+            mir::MirExpression::Literal(mir::MirLiteral::String(s)) => {
+                let sym = self.strings.intern(s);
+                let w = self.ptrtoint(&sym);
+                let p = self.inttoptr(&w);
+                return self.emit_std_ptr("@tsp_json_quote", &[format!("ptr {p}")]);
+            }
+            mir::MirExpression::Literal(mir::MirLiteral::Null)
+            | mir::MirExpression::Literal(mir::MirLiteral::Undefined) => {
+                return self.ptrtoint("@.tsp_null_str");
+            }
+            mir::MirExpression::ArrayLiteral { elements, .. } => {
+                let mut acc = self.ptrtoint("@.tsp_json_lbrack");
+                for (i, &el) in elements.iter().enumerate() {
+                    if i > 0 {
+                        let comma = self.strings.intern(",");
+                        let cw = self.ptrtoint(&comma);
+                        acc = self.emit_string_concat(&acc, &cw);
+                    }
+                    let item = self.emit_json_value(el);
+                    acc = self.emit_string_concat(&acc, &item);
+                }
+                let rb = self.ptrtoint("@.tsp_json_rbrack");
+                return self.emit_string_concat(&acc, &rb);
+            }
+            _ => {}
+        }
+        let kind = self.expression_value_kind(id);
+        if kind == MirValueKind::String {
+            let w = self.emit_expression(id);
+            let p = self.inttoptr(&w);
+            return self.emit_std_ptr("@tsp_json_quote", &[format!("ptr {p}")]);
+        }
+        if kind == MirValueKind::Float {
+            let w = self.emit_expression(id);
+            let d = self.bitcast_i64_to_double(&w);
+            let p = self.emit_std_ptr("@tsp_float_to_string_heap", &[format!("double {d}")]);
+            return p;
+        }
+        if kind == MirValueKind::Number || kind == MirValueKind::BigInt {
+            let w = self.emit_expression(id);
+            return self.emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {w}")]);
+        }
+        if kind == MirValueKind::Boolean {
+            let w = self.emit_expression(id);
+            let t = self.is_nonzero(&w);
+            let p = self.fn_ctx.fresh_reg();
+            self.fn_ctx.push_inst(&format!(
+                "{p} = select i1 {t}, ptr @.tsp_true_str, ptr @.tsp_false_str"
+            ));
+            return self.ptrtoint(&p);
+        }
+        if kind == MirValueKind::Null {
+            return self.ptrtoint("@.tsp_null_str");
+        }
+        // Class instance serialization.
+        if let Some(cls_name) = self
+            .module
+            .expression_class_names
+            .get(id.index())
+            .cloned()
+            .flatten()
+        {
+            if let Some(info) = self
+                .module
+                .classes
+                .iter()
+                .find(|c| c.name == cls_name)
+                .cloned()
+            {
+                let obj_word = self.emit_expression(id);
+                let obj_ptr = self.inttoptr(&obj_word);
+                let mut acc = self.ptrtoint("@.tsp_json_lbrace");
+                for (i, (fname, slot, fkind, _)) in info.field_layout.iter().enumerate() {
+                    if *fkind == MirValueKind::Unknown && *fkind != MirValueKind::String {
+                        // still try primitive load
+                    }
+                    if i > 0 {
+                        let comma = self.strings.intern(",");
+                        let cw = self.ptrtoint(&comma);
+                        acc = self.emit_string_concat(&acc, &cw);
+                    }
+                    let key = format!("\"{}\":", fname);
+                    let key_sym = self.strings.intern(&key);
+                    let kw = self.ptrtoint(&key_sym);
+                    acc = self.emit_string_concat(&acc, &kw);
+                    let slotp = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{slotp} = getelementptr inbounds i64, ptr {obj_ptr}, i64 {}",
+                        2 + slot
+                    ));
+                    let fw = self.load_i64(&slotp);
+                    let rendered = match fkind {
+                        MirValueKind::String => {
+                            let fp = self.inttoptr(&fw);
+                            self.emit_std_ptr("@tsp_json_quote", &[format!("ptr {fp}")])
+                        }
+                        MirValueKind::Float => {
+                            let d = self.bitcast_i64_to_double(&fw);
+                            self.emit_std_ptr("@tsp_float_to_string_heap", &[format!("double {d}")])
+                        }
+                        MirValueKind::Boolean => {
+                            let t = self.is_nonzero(&fw);
+                            let p = self.fn_ctx.fresh_reg();
+                            self.fn_ctx.push_inst(&format!(
+                                "{p} = select i1 {t}, ptr @.tsp_true_str, ptr @.tsp_false_str"
+                            ));
+                            self.ptrtoint(&p)
+                        }
+                        MirValueKind::Null => self.ptrtoint("@.tsp_null_str"),
+                        _ => {
+                            self.emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {fw}")])
+                        }
+                    };
+                    acc = self.emit_string_concat(&acc, &rendered);
+                }
+                let rb = self.ptrtoint("@.tsp_json_rbrace");
+                return self.emit_string_concat(&acc, &rb);
+            }
+        }
+        let lbrace = self.ptrtoint("@.tsp_json_lbrace");
+        let rbrace = self.ptrtoint("@.tsp_json_rbrace");
+        let _ = self.emit_string_concat(&lbrace, &rbrace);
+        self.ptrtoint("@.tsp_null_str")
+    }
+
+    fn emit_stdlib_instance(
+        &mut self,
+        recv_kind: &str,
+        method: &str,
+        args: &[mir::MirExprId],
+    ) -> String {
+        let recv = self.std_word(args, 0, "0");
+        match (recv_kind, method) {
+            ("String", "length") => {
+                let p = self.inttoptr(&recv);
+                return self.emit_std_i64("@tsp_strlen", &[format!("ptr {p}")]);
+            }
+            ("String", "charAt") => {
+                let idx = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr(
+                    "@tsp_string_char_at2",
+                    &[format!("ptr {p}"), format!("i64 {idx}")],
+                );
+            }
+            ("String", "charCodeAt") => {
+                let idx = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_i64(
+                    "@tsp_string_char_code_at",
+                    &[format!("ptr {p}"), format!("i64 {idx}")],
+                );
+            }
+            ("String", "at") => {
+                let idx = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr(
+                    "@tsp_string_at",
+                    &[format!("ptr {p}"), format!("i64 {idx}")],
+                );
+            }
+            ("String", "indexOf") | ("String", "lastIndexOf") => {
+                let sub = self.std_word(args, 1, "0");
+                let sp = self.inttoptr(&sub);
+                let p = self.inttoptr(&recv);
+                let fname = if method == "indexOf" {
+                    "@tsp_string_index_of"
+                } else {
+                    "@tsp_string_last_index_of"
+                };
+                let from = if args.len() >= 3 {
+                    self.std_word(args, 2, "-1")
+                } else if method == "lastIndexOf" {
+                    "-1".to_owned()
+                } else {
+                    "0".to_owned()
+                };
+                return self.emit_std_i64(
+                    fname,
+                    &[
+                        format!("ptr {p}"),
+                        format!("ptr {sp}"),
+                        format!("i64 {from}"),
+                    ],
+                );
+            }
+            ("String", "includes") => {
+                let sub = self.std_word(args, 1, "0");
+                let sp = self.inttoptr(&sub);
+                let p = self.inttoptr(&recv);
+                let from = self.std_word(args, 2, "0");
+                return self.emit_std_i64(
+                    "@tsp_string_includes",
+                    &[
+                        format!("ptr {p}"),
+                        format!("ptr {sp}"),
+                        format!("i64 {from}"),
+                    ],
+                );
+            }
+            ("String", "startsWith") | ("String", "endsWith") => {
+                let needle = self.std_word(args, 1, "0");
+                let np = self.inttoptr(&needle);
+                let p = self.inttoptr(&recv);
+                let fname = if method == "startsWith" {
+                    "@tsp_string_starts_with"
+                } else {
+                    "@tsp_string_ends_with"
+                };
+                let def = if method == "startsWith" {
+                    "0"
+                } else {
+                    "9223372036854775807"
+                };
+                let pos = self.std_word(args, 2, def);
+                return self.emit_std_i64(
+                    fname,
+                    &[
+                        format!("ptr {p}"),
+                        format!("ptr {np}"),
+                        format!("i64 {pos}"),
+                    ],
+                );
+            }
+            ("String", "slice") | ("String", "substring") => {
+                let start = self.std_word(args, 1, "0");
+                let end = self.std_word(args, 2, "9223372036854775807");
+                let p = self.inttoptr(&recv);
+                let fname = if method == "slice" {
+                    "@tsp_string_slice"
+                } else {
+                    "@tsp_string_substring"
+                };
+                return self.emit_std_ptr(
+                    fname,
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {start}"),
+                        format!("i64 {end}"),
+                    ],
+                );
+            }
+            ("String", "toLowerCase") | ("String", "toUpperCase") => {
+                let p = self.inttoptr(&recv);
+                let upper = if method == "toUpperCase" { "1" } else { "0" };
+                return self.emit_std_ptr(
+                    "@tsp_string_case",
+                    &[format!("ptr {p}"), format!("i64 {upper}")],
+                );
+            }
+            ("String", "trim") | ("String", "trimStart") | ("String", "trimEnd") => {
+                let p = self.inttoptr(&recv);
+                let mode = match method {
+                    "trimStart" => "1",
+                    "trimEnd" => "2",
+                    _ => "0",
+                };
+                return self.emit_std_ptr(
+                    "@tsp_string_trim",
+                    &[format!("ptr {p}"), format!("i64 {mode}")],
+                );
+            }
+            ("String", "repeat") => {
+                let count = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr(
+                    "@tsp_string_repeat",
+                    &[format!("ptr {p}"), format!("i64 {count}")],
+                );
+            }
+            ("String", "padStart") | ("String", "padEnd") => {
+                let target = self.std_word(args, 1, "0");
+                let pad = if let Some(id) = args.get(2) {
+                    let w = self.emit_expression(*id);
+                    let k = self.expression_value_kind(*id);
+                    let s = if k == MirValueKind::String {
+                        w
+                    } else {
+                        self.emit_to_string(&w, k)
+                    };
+                    let pp = self.inttoptr(&s);
+                    format!("ptr {pp}")
+                } else {
+                    "ptr null".to_owned()
+                };
+                let p = self.inttoptr(&recv);
+                let at_start = if method == "padStart" { "1" } else { "0" };
+                return self.emit_std_ptr(
+                    "@tsp_string_pad",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {target}"),
+                        pad,
+                        format!("i64 {at_start}"),
+                    ],
+                );
+            }
+            ("String", "split") => {
+                let sep = if let Some(id) = args.get(1) {
+                    let w = self.emit_expression(*id);
+                    if self.expression_value_kind(*id) == MirValueKind::Undefined {
+                        "ptr null".to_owned()
+                    } else {
+                        let pp = self.inttoptr(&w);
+                        format!("ptr {pp}")
+                    }
+                } else {
+                    "ptr null".to_owned()
+                };
+                let limit = self.std_word(args, 2, "-1");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr(
+                    "@tsp_string_split",
+                    &[format!("ptr {p}"), sep, format!("i64 {limit}")],
+                );
+            }
+            ("String", "replace") | ("String", "replaceAll") => {
+                let search = self.std_word(args, 1, "0");
+                let repl = self.std_word(args, 2, "0");
+                let sp = self.inttoptr(&search);
+                let rp = self.inttoptr(&repl);
+                let p = self.inttoptr(&recv);
+                let all = if method == "replaceAll" { "1" } else { "0" };
+                return self.emit_std_ptr(
+                    "@tsp_string_replace",
+                    &[
+                        format!("ptr {p}"),
+                        format!("ptr {sp}"),
+                        format!("ptr {rp}"),
+                        format!("i64 {all}"),
+                    ],
+                );
+            }
+            ("String", "concat") => {
+                let mut acc = recv;
+                for &arg in args.iter().skip(1) {
+                    let w = self.emit_expression(arg);
+                    let k = self.expression_value_kind(arg);
+                    let s = if k == MirValueKind::String {
+                        w
+                    } else {
+                        self.emit_value_to_string(&w, k)
+                    };
+                    acc = self.emit_string_concat(&acc, &s);
+                }
+                return acc;
+            }
+            ("String", "toString") | ("String", "valueOf") => return recv,
+            ("Array", "push") => {
+                let mut arr_ptr = self.inttoptr(&recv);
+                for &arg in args.iter().skip(1) {
+                    let v = self.emit_expression(arg);
+                    let grown = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{grown} = call ptr @tsp_array_push(ptr {arr_ptr}, i64 {v})"
+                    ));
+                    arr_ptr = grown;
+                }
+                let arr_word = self.ptrtoint(&arr_ptr);
+                if let mir::MirExpression::Local { name } = self.module.expression(args[0]).clone()
+                {
+                    self.store_var(&name, &arr_word);
+                }
+                let len = self.load_i64(&arr_ptr);
+                return len;
+            }
+            ("Array", "pop") => {
+                let p = self.inttoptr(&recv);
+                return self.emit_std_i64("@tsp_array_pop", &[format!("ptr {p}")]);
+            }
+            ("Array", "shift") => {
+                let p = self.inttoptr(&recv);
+                return self.emit_std_i64("@tsp_array_shift", &[format!("ptr {p}")]);
+            }
+            ("Array", "unshift") => {
+                let mut arr_ptr = self.inttoptr(&recv);
+                for &arg in args.iter().skip(1) {
+                    let v = self.emit_expression(arg);
+                    let grown = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{grown} = call ptr @tsp_array_unshift(ptr {arr_ptr}, i64 {v})"
+                    ));
+                    arr_ptr = grown;
+                }
+                let arr_word = self.ptrtoint(&arr_ptr);
+                if let mir::MirExpression::Local { name } = self.module.expression(args[0]).clone()
+                {
+                    self.store_var(&name, &arr_word);
+                }
+                let len = self.load_i64(&arr_ptr);
+                return len;
+            }
+            ("Array", "at") => {
+                let idx = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                return self
+                    .emit_std_i64("@tsp_array_at", &[format!("ptr {p}"), format!("i64 {idx}")]);
+            }
+            ("Array", "indexOf") | ("Array", "lastIndexOf") | ("Array", "includes") => {
+                let val = self.std_word(args, 1, "0");
+                let kind = self.std_kind_code(args, 1);
+                let p = self.inttoptr(&recv);
+                let from = if args.len() >= 3 {
+                    self.std_word(args, 2, "0")
+                } else if method == "lastIndexOf" {
+                    "-1".to_owned()
+                } else {
+                    "0".to_owned()
+                };
+                if method == "includes" {
+                    return self.emit_std_i64(
+                        "@tsp_array_includes",
+                        &[
+                            format!("ptr {p}"),
+                            format!("i64 {val}"),
+                            format!("i64 {from}"),
+                            format!("i64 {kind}"),
+                        ],
+                    );
+                }
+                let last = if method == "lastIndexOf" { "1" } else { "0" };
+                return self.emit_std_i64(
+                    "@tsp_array_find_index",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {val}"),
+                        format!("i64 {from}"),
+                        format!("i64 {last}"),
+                        format!("i64 {kind}"),
+                    ],
+                );
+            }
+            ("Array", "slice") => {
+                let start = self.std_word(args, 1, "0");
+                let end = self.std_word(args, 2, "9223372036854775807");
+                return self.emit_std_array_slice(&recv, &start, &end);
+            }
+            ("Array", "concat") => {
+                let p = self.inttoptr(&recv);
+                let mut acc = self.emit_std_ptr("@tsp_array_copy", &[format!("ptr {p}")]);
+                for &arg in args.iter().skip(1) {
+                    let w = self.emit_expression(arg);
+                    let ap = self.inttoptr(&w);
+                    let accp = self.inttoptr(&acc);
+                    let merged = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{merged} = call ptr @tsp_array_append_all(ptr {accp}, ptr {ap})"
+                    ));
+                    acc = self.ptrtoint(&merged);
+                }
+                return acc;
+            }
+            ("Array", "join") => {
+                let sep = if let Some(id) = args.get(1) {
+                    let w = self.emit_expression(*id);
+                    let pp = self.inttoptr(&w);
+                    format!("ptr {pp}")
+                } else {
+                    "ptr null".to_owned()
+                };
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr("@tsp_array_join", &[format!("ptr {p}"), sep]);
+            }
+            ("Array", "reverse") | ("Array", "toReversed") => {
+                if method == "toReversed" {
+                    let p = self.inttoptr(&recv);
+                    let copy = self.emit_std_ptr("@tsp_array_copy", &[format!("ptr {p}")]);
+                    let cp = self.inttoptr(&copy);
+                    let rev = self.emit_std_ptr("@tsp_array_reverse", &[format!("ptr {cp}")]);
+                    return rev;
+                }
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr("@tsp_array_reverse", &[format!("ptr {p}")]);
+            }
+            ("Array", "fill") => {
+                let val = self.std_word(args, 1, "0");
+                let start = self.std_word(args, 2, "0");
+                let end = self.std_word(args, 3, "9223372036854775807");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr(
+                    "@tsp_array_fill",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {val}"),
+                        format!("i64 {start}"),
+                        format!("i64 {end}"),
+                    ],
+                );
+            }
+            ("Array", "splice") => {
+                let start = self.std_word(args, 1, "0");
+                let del = if args.len() >= 3 {
+                    self.std_word(args, 2, "4611686018427387904")
+                } else {
+                    "4611686018427387904".to_owned()
+                };
+                let mut items_ptr = "ptr null".to_owned();
+                if args.len() > 3 {
+                    let items_word = self.emit_array_literal(&args[3..]);
+                    let ip = self.inttoptr(&items_word);
+                    items_ptr = format!("ptr {ip}");
+                }
+                let p = self.inttoptr(&recv);
+                let slot = self.fn_ctx.alloc_slot();
+                let newptr = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{newptr} = call ptr @tsp_array_splice(ptr {p}, i64 {start}, i64 {del}, {items_ptr}, ptr {slot})"
+                ));
+                let newword = self.ptrtoint(&newptr);
+                if let mir::MirExpression::Local { name } = self.module.expression(args[0]).clone()
+                {
+                    self.store_var(&name, &newword);
+                }
+                return self.load_i64(&slot);
+            }
+            ("Array", "forEach") => {
+                let clos = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                self.emit_std_void(
+                    "@tsp_array_foreach",
+                    &[format!("ptr {p}"), format!("i64 {clos}")],
+                );
+                return "0".to_owned();
+            }
+            ("Array", "map") | ("Array", "filter") | ("Array", "flatMap") => {
+                let clos = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                let fname = match method {
+                    "map" => "@tsp_array_map",
+                    "filter" => "@tsp_array_filter",
+                    _ => "@tsp_array_flat_map",
+                };
+                return self.emit_std_ptr(fname, &[format!("ptr {p}"), format!("i64 {clos}")]);
+            }
+            ("Array", "reduce") | ("Array", "reduceRight") => {
+                let clos = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                let has_init = if args.len() >= 3 { "1" } else { "0" };
+                let init = self.std_word(args, 2, "0");
+                let right = if method == "reduceRight" { "1" } else { "0" };
+                return self.emit_std_i64(
+                    "@tsp_array_reduce",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {clos}"),
+                        format!("i64 {init}"),
+                        format!("i64 {has_init}"),
+                        format!("i64 {right}"),
+                    ],
+                );
+            }
+            ("Array", "find") | ("Array", "findIndex") => {
+                let clos = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                let want = if method == "findIndex" { "1" } else { "0" };
+                return self.emit_std_i64(
+                    "@tsp_array_find",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {clos}"),
+                        format!("i64 {want}"),
+                    ],
+                );
+            }
+            ("Array", "some") | ("Array", "every") => {
+                let clos = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                let we = if method == "every" { "1" } else { "0" };
+                return self.emit_std_i64(
+                    "@tsp_array_some_every",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {clos}"),
+                        format!("i64 {we}"),
+                    ],
+                );
+            }
+            ("Array", "flat") => {
+                let depth = self.std_word(args, 1, "1");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr(
+                    "@tsp_array_flat",
+                    &[format!("ptr {p}"), format!("i64 {depth}")],
+                );
+            }
+            ("Array", "sort") | ("Array", "toSorted") => {
+                let clos = self.std_word(args, 1, "0");
+                let arr_word = if method == "toSorted" {
+                    let p = self.inttoptr(&recv);
+                    self.emit_std_ptr("@tsp_array_copy", &[format!("ptr {p}")])
+                } else {
+                    recv.clone()
+                };
+                let p = self.inttoptr(&arr_word);
+                return self.emit_std_ptr(
+                    "@tsp_array_sort",
+                    &[format!("ptr {p}"), format!("i64 {clos}")],
+                );
+            }
+            ("Number", "toString") => {
+                let kind = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                if args.len() >= 2 {
+                    let radix = self.std_word(args, 1, "10");
+                    let v = if kind == MirValueKind::Float {
+                        let d = self.bitcast_i64_to_double(&recv);
+                        let r = self.fn_ctx.fresh_reg();
+                        self.fn_ctx
+                            .push_inst(&format!("{r} = fptosi double {d} to i64"));
+                        r
+                    } else {
+                        recv.clone()
+                    };
+                    return self.emit_std_ptr(
+                        "@tsp_int_to_base",
+                        &[format!("i64 {v}"), format!("i64 {radix}")],
+                    );
+                }
+                if kind == MirValueKind::Float {
+                    let d = self.bitcast_i64_to_double(&recv);
+                    return self
+                        .emit_std_ptr("@tsp_float_to_string_heap", &[format!("double {d}")]);
+                }
+                return self.emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {recv}")]);
+            }
+            ("Number", "toFixed") | ("Number", "toPrecision") | ("Number", "toExponential") => {
+                if method != "toFixed" {
+                    let kind = args
+                        .first()
+                        .map(|a| self.expression_value_kind(*a))
+                        .unwrap_or(MirValueKind::Number);
+                    if kind == MirValueKind::Float {
+                        let d = self.bitcast_i64_to_double(&recv);
+                        return self
+                            .emit_std_ptr("@tsp_float_to_string_heap", &[format!("double {d}")]);
+                    }
+                    return self
+                        .emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {recv}")]);
+                }
+                let digits = self.std_word(args, 1, "0");
+                let kind = args
+                    .first()
+                    .map(|a| self.expression_value_kind(*a))
+                    .unwrap_or(MirValueKind::Number);
+                let bits = if kind == MirValueKind::Float {
+                    recv.clone()
+                } else {
+                    let d = self.sitofp_i64_to_double(&recv);
+                    self.bitcast_double_to_i64(&d)
+                };
+                return self.emit_std_ptr(
+                    "@tsp_double_to_fixed",
+                    &[format!("i64 {bits}"), format!("i64 {digits}")],
+                );
+            }
+            ("Number", "valueOf") => return recv,
+            ("BigInt", "toString") => {
+                let radix = self.std_word(args, 1, "10");
+                return self.emit_std_ptr(
+                    "@tsp_int_to_base",
+                    &[format!("i64 {recv}"), format!("i64 {radix}")],
+                );
+            }
+            ("BigInt", "valueOf") => return recv,
+            ("Boolean", "toString") => {
+                let t = self.is_nonzero(&recv);
+                let p = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{p} = select i1 {t}, ptr @.tsp_true_str, ptr @.tsp_false_str"
+                ));
+                return self.ptrtoint(&p);
+            }
+            ("Boolean", "valueOf") => return recv,
+            ("Symbol", "toString") => {
+                return self.emit_std_ptr("@tsp_symbol_to_string", &[format!("i64 {recv}")]);
+            }
+            ("Symbol", "valueOf") => return recv,
+            ("Symbol", "description") => {
+                return self.emit_std_ptr("@tsp_symbol_desc", &[format!("i64 {recv}")]);
+            }
+            ("Error", "toString") => {
+                return self.emit_std_ptr("@tsp_error_to_string", &[format!("i64 {recv}")]);
+            }
+            ("Error", "message") => {
+                return self.emit_std_ptr("@tsp_error_message", &[format!("i64 {recv}")]);
+            }
+            ("Error", "name") => {
+                return self.emit_std_ptr("@tsp_error_name", &[format!("i64 {recv}")]);
+            }
+            ("WeakRef", "deref") => {
+                return self.emit_std_i64("@tsp_weakref_deref", &[format!("i64 {recv}")]);
+            }
+            ("Map", "set") => {
+                let key = self.std_word(args, 1, "0");
+                let val = self.std_word(args, 2, "0");
+                let kind = self.std_kind_code(args, 1);
+                let mp = self.inttoptr(&recv);
+                return self.emit_std_i64(
+                    "@tsp_map_set",
+                    &[
+                        format!("ptr {mp}"),
+                        format!("i64 {key}"),
+                        format!("i64 {val}"),
+                        format!("i64 {kind}"),
+                    ],
+                );
+            }
+            ("Map", "get") | ("Map", "has") | ("Map", "delete") => {
+                let key = self.std_word(args, 1, "0");
+                let kind = self.std_kind_code(args, 1);
+                let mp = self.inttoptr(&recv);
+                let fname = match method {
+                    "get" => "@tsp_map_get",
+                    "has" => "@tsp_map_has",
+                    _ => "@tsp_map_delete",
+                };
+                return self.emit_std_i64(
+                    fname,
+                    &[
+                        format!("ptr {mp}"),
+                        format!("i64 {key}"),
+                        format!("i64 {kind}"),
+                    ],
+                );
+            }
+            ("Map", "clear") => {
+                let mp = self.inttoptr(&recv);
+                self.emit_std_void("@tsp_map_clear", &[format!("ptr {mp}")]);
+                return "0".to_owned();
+            }
+            ("Map", "keys") | ("Map", "values") | ("Map", "entries") => {
+                let mp = self.inttoptr(&recv);
+                let fname = match method {
+                    "keys" => "@tsp_map_keys",
+                    "values" => "@tsp_map_values",
+                    _ => "@tsp_map_entries",
+                };
+                return self.emit_std_ptr(fname, &[format!("ptr {mp}")]);
+            }
+            ("Map", "forEach") => {
+                let clos = self.std_word(args, 1, "0");
+                let mp = self.inttoptr(&recv);
+                self.emit_std_void(
+                    "@tsp_map_foreach",
+                    &[format!("ptr {mp}"), format!("i64 {clos}")],
+                );
+                return "0".to_owned();
+            }
+            ("Map", "size") => {
+                let mp = self.inttoptr(&recv);
+                return self.emit_std_i64("@tsp_map_size", &[format!("ptr {mp}")]);
+            }
+            ("Set", "add") => {
+                let val = self.std_word(args, 1, "0");
+                let kind = self.std_kind_code(args, 1);
+                let sp = self.inttoptr(&recv);
+                return self.emit_std_i64(
+                    "@tsp_set_add",
+                    &[
+                        format!("ptr {sp}"),
+                        format!("i64 {val}"),
+                        format!("i64 {kind}"),
+                    ],
+                );
+            }
+            ("Set", "has") | ("Set", "delete") => {
+                let val = self.std_word(args, 1, "0");
+                let kind = self.std_kind_code(args, 1);
+                let sp = self.inttoptr(&recv);
+                let fname = if method == "has" {
+                    "@tsp_set_has"
+                } else {
+                    "@tsp_set_delete"
+                };
+                return self.emit_std_i64(
+                    fname,
+                    &[
+                        format!("ptr {sp}"),
+                        format!("i64 {val}"),
+                        format!("i64 {kind}"),
+                    ],
+                );
+            }
+            ("Set", "clear") => {
+                let sp = self.inttoptr(&recv);
+                self.emit_std_void("@tsp_set_clear", &[format!("ptr {sp}")]);
+                return "0".to_owned();
+            }
+            ("Set", "values") | ("Set", "keys") => {
+                let sp = self.inttoptr(&recv);
+                return self.emit_std_ptr("@tsp_set_values", &[format!("ptr {sp}")]);
+            }
+            ("Set", "forEach") => {
+                let clos = self.std_word(args, 1, "0");
+                let sp = self.inttoptr(&recv);
+                self.emit_std_void(
+                    "@tsp_set_foreach",
+                    &[format!("ptr {sp}"), format!("i64 {clos}")],
+                );
+                return "0".to_owned();
+            }
+            ("Set", "size") => {
+                let sp = self.inttoptr(&recv);
+                return self.emit_std_i64("@tsp_set_size", &[format!("ptr {sp}")]);
+            }
+            ("ArrayBuffer", "slice") => {
+                let start = self.std_word(args, 1, "0");
+                let end = self.std_word(args, 2, "9223372036854775807");
+                return self.emit_std_i64(
+                    "@tsp_ab_slice",
+                    &[
+                        format!("i64 {recv}"),
+                        format!("i64 {start}"),
+                        format!("i64 {end}"),
+                    ],
+                );
+            }
+            ("ArrayBuffer", "byteLength") => {
+                return self.emit_std_i64("@tsp_ab_len", &[format!("i64 {recv}")]);
+            }
+            ("TypedArray", "length") => {
+                return self.emit_std_i64("@tsp_ta_length", &[format!("i64 {recv}")]);
+            }
+            ("TypedArray", "byteLength") => {
+                return self.emit_std_i64("@tsp_ta_byte_length", &[format!("i64 {recv}")]);
+            }
+            ("TypedArray", "byteOffset") => {
+                return self.emit_std_i64("@tsp_ta_byte_offset", &[format!("i64 {recv}")]);
+            }
+            ("TypedArray", "buffer") => {
+                return self.emit_std_i64("@tsp_ta_buffer", &[format!("i64 {recv}")]);
+            }
+            ("DataView", m) if m.starts_with("get") => {
+                let off = self.std_word(args, 1, "0");
+                let le = self.std_word(args, 2, "0");
+                let suffix = match m {
+                    "getInt8" => "i8",
+                    "getUint8" => "u8",
+                    "getInt16" => "i16",
+                    "getUint16" => "u16",
+                    "getInt32" => "i32",
+                    "getUint32" => "u32",
+                    "getFloat32" => "f32",
+                    _ => "f64",
+                };
+                let fname = format!("@tsp_dv_get_{suffix}");
+                return self.emit_std_i64(
+                    &fname,
+                    &[
+                        format!("i64 {recv}"),
+                        format!("i64 {off}"),
+                        format!("i64 {le}"),
+                    ],
+                );
+            }
+            ("DataView", m) if m.starts_with("set") => {
+                let off = self.std_word(args, 1, "0");
+                let val = self.std_word(args, 2, "0");
+                let le = self.std_word(args, 3, "0");
+                let suffix = match m {
+                    "setInt8" => "i8",
+                    "setUint8" => "u8",
+                    "setInt16" => "i16",
+                    "setUint16" => "u16",
+                    "setInt32" => "i32",
+                    "setUint32" => "u32",
+                    "setFloat32" => "f32",
+                    _ => "f64",
+                };
+                let fname = format!("@tsp_dv_set_{suffix}");
+                self.emit_std_void(
+                    &fname,
+                    &[
+                        format!("i64 {recv}"),
+                        format!("i64 {off}"),
+                        format!("i64 {val}"),
+                        format!("i64 {le}"),
+                    ],
+                );
+                return val;
+            }
+            ("DataView", "byteLength") | ("DataView", "byteOffset") | ("DataView", "buffer") => {
+                let p = self.inttoptr(&recv);
+                let offset = match method {
+                    "buffer" => 0,
+                    "byteOffset" => 1,
+                    _ => 2,
+                };
+                let slot = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{slot} = getelementptr inbounds i64, ptr {p}, i64 {offset}"
+                ));
+                return self.load_i64(&slot);
+            }
+            _ => {}
+        }
+        self.unsupported(format!("标准库调用 `{recv_kind}.{method}`"));
+        "0".to_owned()
     }
 
     fn emit_direct_call(&mut self, name: &str, args: &[mir::MirExprId]) -> String {
@@ -3317,7 +5154,13 @@ ret_false:
 
     fn emit_value_to_string(&mut self, val: &str, kind: MirValueKind) -> String {
         match kind {
-            MirValueKind::String | MirValueKind::Unknown => val.to_owned(),
+            MirValueKind::String => val.to_owned(),
+            MirValueKind::Unknown => {
+                let ptr = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{ptr} = call ptr @tsp_render_unknown(i64 {val})"));
+                self.ptrtoint(&ptr)
+            }
             MirValueKind::Float => {
                 let f = self.bitcast_i64_to_double(val);
                 let ptr = self.fn_ctx.fresh_reg();

@@ -818,3 +818,109 @@ Console.log(
         "a1b2|123|3|3|ab|2|[1,2]|2|7|3|2|4|boom|9|true|true|true|2|0|true\n",
     );
 }
+
+fn assert_project_stdout(files: &[(&str, &str)], entry: &str, expected: &str) {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "tsp-backend-js-project-{}-{unique}",
+        std::process::id()
+    ));
+    for (name, source) in files {
+        let path = dir.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create fixture directory");
+        }
+        std::fs::write(path, source).expect("write fixture");
+    }
+    let javascript = emit_project(&dir, entry).unwrap_or_else(|diagnostics| {
+        let _ = std::fs::remove_dir_all(&dir);
+        panic!("project emission failed: {diagnostics:#?}");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_node_stdout(&javascript, expected);
+}
+
+#[test]
+fn runs_project_with_parent_relative_imports() {
+    assert_project_stdout(
+        &[
+            (
+                "shared/lib.tsp",
+                "export const base: Number = 7\nexport function twice(n: Number): Number { return n * 2 }\n",
+            ),
+            (
+                "app/entry.tsp",
+                "import { Console } from \"std/process\"\nimport { base, twice } from \"../shared/lib\"\nConsole.log(twice(base))\n",
+            ),
+        ],
+        "app/entry.tsp",
+        "14\n",
+    );
+}
+
+#[test]
+fn runs_merged_namespaces_referencing_earlier_exported_members() {
+    assert_run(
+        r#"
+namespace Counter {
+  export let value = 0
+}
+namespace Counter {
+  export function reset() {
+    value = 0
+  }
+  export function bump(step: Number): Number {
+    value += step
+    return value
+  }
+}
+Counter.value = 10
+Console.log(Counter.bump(7))
+Counter.reset()
+Console.log(Counter.value)
+"#,
+        "17\n0\n",
+    );
+}
+
+#[test]
+fn runs_live_mutable_reexports() {
+    assert_project_stdout(
+        &[
+            (
+                "a.tsp",
+                "export let counter = 10\nexport function bump(delta: Number): Number { counter += delta; return counter }\n",
+            ),
+            (
+                "barrel.tsp",
+                "export { counter, bump } from \"./a\"\n",
+            ),
+            (
+                "star.tsp",
+                "export * from \"./a\"\n",
+            ),
+            (
+                "main.tsp",
+                "import { Console } from \"std/process\"\nimport { counter, bump } from \"./barrel\"\nimport { counter as wildcardCounter, bump as wildcardBump } from \"./star\"\nConsole.log(counter)\nbump(7)\nConsole.log(counter)\nConsole.log(wildcardCounter)\nwildcardBump(3)\nConsole.log(wildcardCounter)\n",
+            ),
+        ],
+        "main.tsp",
+        "10\n17\n17\n20\n",
+    );
+}
+
+#[test]
+fn runs_console_log_with_zero_and_multiple_arguments() {
+    assert_run(
+        r#"
+Console.log()
+Console.log("a")
+Console.log("a", 2, true)
+Console.log("x", undefined, null)
+"#,
+        "\na\na 2 true\nx undefined null\n",
+    );
+}

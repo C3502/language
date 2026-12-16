@@ -14,6 +14,11 @@ pub mod mir;
 mod modules;
 pub mod names;
 mod runtime;
+mod runtime_binary;
+mod runtime_collections;
+mod runtime_stdlib;
+mod runtime_stdlib_extra;
+mod runtime_stdlib_more;
 
 pub use emit::{emit_module, emit_module_with_options, emit_project, EmitOptions};
 pub use mir::{LowerOptions, LowerResult, MirExpression, MirModule, MirStatement};

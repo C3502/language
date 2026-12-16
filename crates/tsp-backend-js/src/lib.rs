@@ -248,7 +248,7 @@ pub fn emit_project(
         let stderr = unique_internal_name(INTERNAL_STDERR, &used_names);
         output.push_str(&prelude(&stdout, &stderr));
         output.push_str("\n\n");
-        output.push_str(&prelude_extras(&stderr));
+        output.push_str(&prelude_extras(&stdout, &stderr));
     }
     let runtime_code = runtime.render();
     if !runtime_code.is_empty() {
@@ -292,10 +292,40 @@ fn load_module_graph(
 }
 
 fn resolve_module_path(base: &Path, source: &str) -> Option<PathBuf> {
-    let joined = base.join(source);
+    // Accept both Unix and Windows separators in import specifiers, then
+    // resolve `.` and `..` lexically so the result matches the canonical
+    // module keys produced by `load_module_graph`.
+    let joined = base.join(source.replace(['/', '\\'], std::path::MAIN_SEPARATOR_STR));
+    let joined = normalise_path(&joined);
     let mut candidates = vec![joined.clone(), joined.with_extension("tsp")];
     candidates.push(joined.join("index.tsp"));
-    candidates.into_iter().find(|candidate| candidate.is_file())
+    candidates.into_iter().find_map(|candidate| {
+        candidate
+            .is_file()
+            .then(|| canonical_or_normalise(&candidate))
+    })
+}
+
+fn canonical_or_normalise(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| normalise_path(path))
+}
+
+fn normalise_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+
+    let mut output = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => output.push(prefix.as_os_str()),
+            Component::RootDir => output.push(std::path::MAIN_SEPARATOR.to_string()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                output.pop();
+            }
+            Component::Normal(part) => output.push(part),
+        }
+    }
+    output
 }
 
 fn imports_operator_module(source_file: &SourceFile) -> bool {
@@ -381,7 +411,7 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
         let stderr = unique_internal_name(INTERNAL_STDERR, &used_names);
         output.push_str(&prelude(&stdout, &stderr));
         output.push_str("\n\n");
-        output.push_str(&prelude_extras(&stderr));
+        output.push_str(&prelude_extras(&stdout, &stderr));
     }
     let runtime_code = runtime.render();
     if !runtime_code.is_empty() {
@@ -399,9 +429,14 @@ fn prelude(stdout: &str, _stderr: &str) -> String {
     )
 }
 
-fn prelude_extras(stderr: &str) -> String {
+fn prelude_extras(stdout: &str, stderr: &str) -> String {
     format!(
-        "import {{ stderr as {stderr} }} from \"node:process\";\nConsole.info = Console.log;\nConsole.debug = Console.log;\nConsole.warn = function (message) {{ {stderr}.write(message + \"\\n\"); }};\nConsole.error = Console.warn;\n\n"
+        "import {{ stderr as {stderr} }} from \"node:process\";\n\
+         Console.log = function (...args) {{ let line = \"\"; for (let index = 0; index < args.length; index += 1) {{ if (index > 0) line += \" \"; line += \"\" + args[index]; }} {stdout}.write(line + \"\\n\"); }};\n\
+         Console.warn = function (...args) {{ let line = \"\"; for (let index = 0; index < args.length; index += 1) {{ if (index > 0) line += \" \"; line += \"\" + args[index]; }} {stderr}.write(line + \"\\n\"); }};\n\
+         Console.info = Console.log;\n\
+         Console.debug = Console.log;\n\
+         Console.error = Console.warn;\n\n"
     )
 }
 

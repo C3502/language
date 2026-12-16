@@ -2171,7 +2171,10 @@ Console.log(match (r3) {
 })
 Console.log(match (r4) {
   IteratorResult.Yield(v) => "y" + v.toString(),
-  IteratorResult.Done(v) => "d" + v.toString(),
+  IteratorResult.Done(v) => match (v) {
+    undefined => "dundefined",
+    _ => "d" + v.toString(),
+  }
 })
 let sum = 0
 for (let v of nums()) {
@@ -2179,7 +2182,7 @@ for (let v of nums()) {
 }
 Console.log(sum)
 "#,
-        "y1\ny2\nd3\nd3\n3\n",
+        "y1\ny2\nd3\ndundefined\n3\n",
     );
 }
 
@@ -2833,5 +2836,390 @@ for (let i = 0; i < 20000; i = i + 1) {
 Console.log(sum.toString())
 "#,
         "600258890\n",
+    );
+}
+
+#[test]
+fn runs_stdlib_string_methods_and_conversion() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let s = "  Hello World  "
+Console.log(s.trim())
+Console.log("hello".charAt(1))
+Console.log("hello".charCodeAt(0))
+Console.log("hello".at(-1))
+Console.log("hello".indexOf("l"))
+Console.log("hello".lastIndexOf("l"))
+Console.log("hello".includes("ell"), "hello".startsWith("he"), "hello".endsWith("lo"))
+Console.log("hello".slice(1, 4), "hello".slice(-2), "hello".substring(1, 3))
+Console.log("AbC".toLowerCase(), "AbC".toUpperCase())
+Console.log("ab".repeat(3))
+Console.log("42".padStart(5, "0"), "ab".padEnd(4, "*"))
+let parts = "a,b,c".split(",")
+Console.log(parts.length, parts.join("|"))
+Console.log("hello world".replace("o", "0"))
+Console.log("hello world".replaceAll("o", "0"))
+Console.log("ab".concat("!", "?"))
+Console.log(String(42), String(3.5), String(true), String(null), String(undefined))
+Console.log(String(BigInt(255)))
+Console.log("abc".length, "abc".toString())
+"#,
+        "Hello World\ne\n104\no\n2\n3\ntrue true true\nell lo el\nabc ABC\nababab\n00042 ab**\n3 a|b|c\nhell0 world\nhell0 w0rld\nab!?\n42 3.5 true null undefined\n255\n3 abc\n",
+    );
+}
+
+#[test]
+fn runs_stdlib_number_math_and_json() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+Console.log(Number("12.5"), Number("7") + 1)
+Console.log(Number.parseInt("ff", 16), Number.parseFloat("3.25"))
+Console.log(parseInt("42"), parseFloat("1.5"))
+Console.log(isNaN(Number.NaN), Number.isNaN(Number.NaN), isNaN(0))
+Console.log(isFinite(1.5), Number.isFinite(Number.POSITIVE_INFINITY), Number.isFinite(1.5))
+Console.log(Number.isInteger(2.0), Number.isInteger(2.5))
+Console.log(Number.isSafeInteger(42), Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER)
+Console.log(Number.EPSILON > 0.0)
+let n: number = 255
+Console.log(n.toString(16), n.toString(2))
+let f: number = 3.14159
+Console.log(f.toFixed(2))
+Console.log(Math.floor(3.9), Math.ceil(3.1), Math.round(2.5), Math.trunc(-3.9))
+Console.log(Math.sign(-7), Math.abs(-4.5), Math.min(3, 7, 2), Math.max(3, 7, 2))
+Console.log(Math.pow(2, 8), Math.sqrt(81), Math.cbrt(27))
+Console.log(Math.sin(0), Math.cos(0), Math.tan(0))
+Console.log(Math.asin(0), Math.acos(1), Math.atan(0), Math.atan2(0, 1))
+Console.log(Math.log(1), Math.log2(8), Math.log10(1000), Math.exp(0))
+Console.log(Math.hypot(3, 4), Math.clz32(1), Math.imul(3, 4))
+Console.log(Math.random() >= 0.0 && Math.random() < 1.0)
+Console.log(Math.PI > 3.14, Math.E > 2.7, Math.LN2 > 0.69, Math.LN10 > 2.3, Math.SQRT2 > 1.4)
+Console.log(JSON.stringify("hi"))
+Console.log(JSON.stringify([1, "a", true]))
+Console.log(JSON.parse("42"), JSON.parse("\"ok\""))
+"#,
+        "12.5 8\n255 3.25\n42 1.5\ntrue true false\ntrue false true\ntrue false\ntrue 9007199254740991 -9007199254740991\ntrue\nff 11111111\n3.14\n3 4 3 -3\n-1 4.5 2 7\n256 9 3\n0 1 0\n0 0 0 0\n0 3 3 1\n5 31 12\ntrue\ntrue true true true true\n\"hi\"\n[1,\"a\",true]\n42 ok\n",
+    );
+}
+
+#[test]
+fn runs_stdlib_bigint_symbol_object_error_weakref() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let b = BigInt(255)
+Console.log(b.toString(16), b.toString(10))
+let s1 = Symbol("tag")
+let s2 = Symbol("tag")
+Console.log(s1 == s2, s1 == s1, s1.description)
+Console.log(Symbol.iterator == Symbol.iterator)
+let e = new Error("boom")
+Console.log(e.message, e.name, e.toString())
+let w = new WeakRef("kept")
+Console.log(w.deref())
+Console.log(Boolean(""), Boolean("x"), Boolean(0), Boolean(1))
+Console.log(Object.is(0.0, -0.0), Object.is(0.0, 0.0), Object.is(Number.NaN, Number.NaN))
+"#,
+        "ff 255\nfalse true tag\ntrue\nboom Error Error: boom\nkept\nfalse true false true\nfalse true true\n",
+    );
+}
+
+#[test]
+fn runs_stdlib_array_methods_and_higher_order_closures() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let a = [1, 2, 3, 4]
+Console.log(a.length, a[1], a.at(-1))
+Console.log(a.indexOf(3), a.lastIndexOf(2), a.includes(4), a.includes(9))
+let b = a.slice(1, 3)
+Console.log(b.join("-"))
+let c = a.concat([5, 6])
+Console.log(c.length, c.join(","))
+let r = [1, 2, 3].reverse()
+Console.log(r.join(","))
+let filled = [1, 2, 3, 4].fill(9, 1, 3)
+Console.log(filled.join(","))
+let sp = [1, 2, 3, 4, 5]
+let removed = sp.splice(1, 2, 8, 9)
+Console.log(removed.join(","), sp.join(","))
+let q = [1, 2]
+q.push(3)
+Console.log(q.join(","))
+Console.log(q.pop(), q.join(","))
+q.unshift(0)
+Console.log(q.join(","))
+Console.log(q.shift(), q.join(","))
+let nums = [1, 2, 3, 4, 5]
+let doubled = nums.map((x: number) => x * 2)
+Console.log(doubled.join(","))
+let evens = nums.filter((x: number) => x % 2 == 0)
+Console.log(evens.join(","))
+Console.log(nums.reduce((acc: number, x: number) => acc + x, 0))
+Console.log([1, 2, 3].reduceRight((acc: number, x: number) => acc * 10 + x, 0))
+Console.log(nums.find((x: number) => x > 3), nums.findIndex((x: number) => x > 3))
+Console.log(nums.some((x: number) => x == 5), nums.every((x: number) => x > 0))
+let nested = [[1, 2], [3, [4]]]
+Console.log(nested.flat(2).join(","))
+let fm = [1, 2].flatMap((x: number) => [x, x * 10])
+Console.log(fm.join(","))
+let sorted = [3, 1, 2].sort((x: number, y: number) => x - y)
+Console.log(sorted.join(","))
+Console.log(Array.isArray([1]), Array.isArray("x"), Array.isArray(3))
+Console.log(Array.of(7, 8).join(","))
+Console.log(Array.from([4, 5]).join(","))
+"#,
+        "4 2 4\n2 1 true false\n2-3\n6 1,2,3,4,5,6\n3,2,1\n1,9,9,4\n2,3 1,8,9,4,5\n1,2,3\n3 1,2\n0,1,2\n0 1,2\n2,4,6,8,10\n2,4\n15\n321\n4 3\ntrue true\n1,2,3,4\n1,10,2,20\n1,2,3\ntrue false false\n7,8\n4,5\n",
+    );
+}
+
+#[test]
+fn runs_stdlib_map_and_set() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let m = new Map()
+m.set("a", 1)
+m.set("b", 2)
+Console.log(m.size, m.has("a"), m.has("c"), m.get("a"))
+m.set("a", 9)
+Console.log(m.get("a"), m.size)
+Console.log(m.delete("a"), m.has("a"), m.size)
+let m2 = new Map()
+m2.set("x", 10)
+m2.set("y", 20)
+Console.log(m2.keys().join(","))
+Console.log(m2.values().join(","))
+let m3 = new Map()
+m3.set(true, 7)
+Console.log(m3.get(true))
+let key = Symbol("k")
+m3.set(key, 5)
+Console.log(m3.get(key), m3.has(key))
+let objKey = [1, 2]
+m3.set(objKey, 8)
+Console.log(m3.get(objKey))
+Console.log(m3.entries().length)
+m3.clear()
+Console.log(m3.size)
+let s = new Set()
+s.add(1)
+s.add(2)
+s.add(2)
+Console.log(s.size, s.has(1), s.has(3))
+Console.log(s.delete(1), s.size)
+Console.log(s.values().join(","))
+s.clear()
+Console.log(s.size)
+"#,
+        "2 true false 1\n9 2\ntrue false 1\nx,y\n10,20\n7\n5 true\n8\n3\n0\n2 true false\ntrue 1\n2\n0\n",
+    );
+}
+
+#[test]
+fn runs_stdlib_binary_typed_array_and_dataview() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let buf = new ArrayBuffer(8)
+Console.log(buf.byteLength)
+let dv = new DataView(buf)
+dv.setInt16(0, 258, true)
+Console.log(dv.getInt16(0, true), dv.getInt16(0, false))
+dv.setUint8(2, 200)
+Console.log(dv.getUint8(2))
+dv.setFloat64(0, 1.5, true)
+Console.log(dv.getFloat64(0, true))
+let u8 = new Uint8Array(4)
+u8[0] = 7
+u8[1] = 255
+Console.log(u8[0], u8[1], u8.length, u8.byteLength, u8.byteOffset)
+let i16 = new Int16Array([1, -2, 300])
+Console.log(i16[0], i16[1], i16[2], i16.length)
+let view = new Uint16Array(buf, 2, 2)
+view[0] = 400
+Console.log(view[0], view.byteOffset, view.length, view.byteLength)
+let f32 = new Float32Array([1.5, 2.5])
+Console.log(f32[0], f32[1])
+"#,
+        "8\n258 513\n200\n1.5\n7 255 4 4 0\n1 -2 300 3\n400 2 2 4\n1.5 2.5\n",
+    );
+}
+
+#[test]
+fn runs_stdlib_console_methods_and_operator_protocols() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Ordering } from "std/operator"
+
+Console.log("log")
+Console.info("info")
+Console.debug("debug")
+Console.warn("warn")
+Console.error("error")
+
+class Box {
+  constructor(public value: number) {}
+
+  compareTo(other: Box): Ordering {
+    if (this.value < other.value) {
+      return Ordering.Less
+    }
+    if (this.value > other.value) {
+      return Ordering.Greater
+    }
+    return Ordering.Equal
+  }
+
+  get(index: number): number {
+    return this.value + index
+  }
+
+  set(index: number, value: number): void {
+    this.value = value + index
+  }
+
+  equals(other: Box): boolean {
+    return this.value == other.value
+  }
+}
+
+let a = new Box(1)
+let b = new Box(5)
+Console.log(a < b, a > b, a <= b, a >= b, a == new Box(1), a != b)
+Console.log(a[2])
+a[1] = 10
+Console.log(a.value)
+"#,
+        "log\ninfo\ndebug\nwarn\nerror\ntrue false true false true true\n3\n11\n",
+    );
+}
+
+#[test]
+fn class_and_interface_match_patterns_are_safe_on_primitive_subjects() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+interface Named {
+  name(): string
+}
+
+class Dog implements Named {
+  name(): string { return "dog" }
+}
+
+let n = 7
+let s = "hi"
+Console.log(match (n) {
+  (dog: Dog) => "dog",
+  (named: Named) => "named",
+  (x: number) => "number",
+  _ => "other",
+})
+Console.log(match (s) {
+  (dog: Dog) => "dog",
+  (named: Named) => "named",
+  "hi" => "string",
+  _ => "other",
+})
+"#,
+        "number\nstring\n",
+    );
+}
+
+#[test]
+fn interface_match_binding_dispatches_method_calls() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+interface Named {
+  name(): string
+}
+
+class Dog implements Named {
+  constructor(public label: string) {}
+  name(): string { return this.label }
+}
+
+class Cat implements Named {
+  constructor(public label: string) {}
+  greet(): string { return "hi" }
+  name(): string { return this.label }
+}
+
+let d: unknown = new Dog("Rex")
+let c: unknown = new Cat("Mia")
+Console.log(match (d) {
+  (named: Named) => named.name(),
+  _ => "none",
+})
+Console.log(match (c) {
+  (named: Named) => named.name(),
+  _ => "none",
+})
+"#,
+        "Rex\nMia\n",
+    );
+}
+
+#[test]
+fn overloaded_equality_result_keeps_boolean_kind_in_locals() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Box {
+  constructor(public value: number) {}
+  equals(other: Box): boolean { return this.value == other.value }
+}
+
+let a = new Box(1)
+let b = new Box(2)
+let same = a == b
+let diff = a != b
+Console.log(same, same.toString(), diff, diff.toString())
+"#,
+        "false false true true\n",
+    );
+}
+
+#[test]
+fn generator_next_after_completion_returns_undefined() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function* nums() {
+  yield 1
+  return 3
+}
+
+let g = nums()
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "d",
+})
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => match (v) {
+    undefined => "dundefined",
+    _ => "d" + v.toString(),
+  }
+})
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => match (v) {
+    undefined => "dundefined",
+    _ => "d" + v.toString(),
+  }
+})
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => match (v) {
+    undefined => "dundefined",
+    _ => "d" + v.toString(),
+  }
+})
+"#,
+        "y1\nd3\ndundefined\ndundefined\n",
     );
 }

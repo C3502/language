@@ -19,6 +19,11 @@ pub(crate) enum BundleExport {
     Star(String),
 }
 
+struct NamespaceScope {
+    target: String,
+    members: BTreeSet<String>,
+}
+
 pub(crate) struct Emitter {
     pub(crate) out: String,
     pub(crate) indent: usize,
@@ -32,6 +37,10 @@ pub(crate) struct Emitter {
     enums: HashMap<String, bool>,
     existing_values: BTreeSet<String>,
     declared_namespaces: BTreeSet<String>,
+    namespace_members: HashMap<String, BTreeSet<String>>,
+    namespace_scopes: Vec<NamespaceScope>,
+    live_bindings: HashMap<String, String>,
+    local_scopes: Vec<BTreeSet<String>>,
     match_yield: bool,
     temp_counter: usize,
     operators_enabled: bool,
@@ -91,6 +100,10 @@ impl Emitter {
             enums,
             existing_values,
             declared_namespaces: BTreeSet::new(),
+            namespace_members: HashMap::new(),
+            namespace_scopes: Vec::new(),
+            live_bindings: HashMap::new(),
+            local_scopes: Vec::new(),
             match_yield: false,
             temp_counter: 0,
             operators_enabled,
@@ -112,26 +125,36 @@ impl Emitter {
                 let iface = self.runtime.name(IFACE);
                 prefix.push_str(&format!("const {name} = {iface}({});\n", js_string(name)));
             }
-            let mut entries = Vec::new();
-            for export in exports {
-                match export {
-                    BundleExport::Entry(name, expr) => {
-                        entries.push(format!("{}: {expr}", js_string(&name)));
-                    }
-                    BundleExport::Star(dep) => {
-                        entries.push(format!("...{dep}"));
-                    }
-                }
-            }
+            let global = self.need(GLOBAL);
             let mut body = String::new();
             body.push_str("const ");
             body.push_str(&module_var);
             body.push_str(" = await (async () => {\n");
             body.push_str(&prefix);
             body.push_str(&self.out);
-            body.push_str("return { ");
-            body.push_str(&entries.join(", "));
-            body.push_str(" };\n})();\n\n");
+            let exports_var = format!("{module_var}_exports");
+            body.push_str(&format!("const {exports_var} = {{}};\n"));
+            for export in &exports {
+                if let BundleExport::Entry(name, expr) = export {
+                    body.push_str(&format!(
+                        "{global}.Object.defineProperty({exports_var}, {}, {{ enumerable: true, get: () => ({expr}) }});\n",
+                        js_string(name)
+                    ));
+                }
+            }
+            for export in &exports {
+                if let BundleExport::Star(dep) = export {
+                    let key = "__tsp_key";
+                    body.push_str(&format!(
+                        "for (const {key} of {global}.Object.keys({dep})) {{\n\
+                         if ({key} !== \"default\" && !{global}.Object.prototype.hasOwnProperty.call({exports_var}, {key})) {{\n\
+                         {global}.Object.defineProperty({exports_var}, {key}, {{ enumerable: true, get: () => {dep}[{key}] }});\n\
+                         }}\n\
+                         }}\n"
+                    ));
+                }
+            }
+            body.push_str(&format!("return {exports_var};\n}})();\n\n"));
             return (body, self.diagnostics, self.runtime);
         }
         let mut body = String::new();
@@ -354,6 +377,35 @@ impl Emitter {
         }
     }
 
+    fn is_locally_bound(&self, name: &str) -> bool {
+        self.local_scopes
+            .iter()
+            .rev()
+            .any(|scope| scope.contains(name))
+    }
+
+    fn push_local_scope(&mut self, names: BTreeSet<String>) {
+        self.local_scopes.push(names);
+    }
+
+    fn pop_local_scope(&mut self) {
+        self.local_scopes.pop();
+    }
+
+    fn render_identifier(&self, name: &str) -> String {
+        if !self.is_locally_bound(name) {
+            for scope in self.namespace_scopes.iter().rev() {
+                if scope.members.contains(name) {
+                    return format!("{}.{name}", scope.target);
+                }
+            }
+            if let Some(expression) = self.live_bindings.get(name) {
+                return expression.clone();
+            }
+        }
+        name.to_owned()
+    }
+
     fn capture<F>(&mut self, indent: usize, body: F) -> String
     where
         F: FnOnce(&mut Self),
@@ -383,7 +435,9 @@ impl Emitter {
             StatementKind::Function(declaration) => self.emit_function(declaration, false),
             StatementKind::Class(declaration) => self.emit_class_declaration(declaration, false),
             StatementKind::Enum(declaration) => self.emit_enum(declaration, false),
-            StatementKind::Namespace(declaration) => self.emit_namespace(declaration, None, false),
+            StatementKind::Namespace(declaration) => {
+                self.emit_namespace(declaration, None, false, None)
+            }
             StatementKind::Variable(declaration) => self.emit_variable(declaration, false),
             StatementKind::Return(statement) => self.emit_return(statement),
             StatementKind::If(statement) => self.emit_if(statement),
@@ -554,14 +608,15 @@ impl Emitter {
         };
         if let Some(default) = &declaration.default_import {
             self.check_binding_name(default);
-            self.line(&format!(
-                "const {} = {module_var}[\"default\"];",
-                default.name
-            ));
+            let expression = format!("{module_var}[\"default\"]");
+            self.line(&format!("const {} = {expression};", default.name));
+            self.live_bindings.insert(default.name.clone(), expression);
         }
         if let Some(namespace) = &declaration.namespace_import {
             self.check_binding_name(namespace);
             self.line(&format!("const {} = {module_var};", namespace.name));
+            self.live_bindings
+                .insert(namespace.name.clone(), module_var.clone());
         }
         for specifier in &declaration.named_imports {
             if specifier.is_type_only {
@@ -577,11 +632,9 @@ impl Emitter {
                 self.ensure_interface(&local.name);
                 continue;
             }
-            self.line(&format!(
-                "const {} = {module_var}[{}];",
-                local.name,
-                js_string(&imported.name)
-            ));
+            let expression = format!("{module_var}[{}]", js_string(&imported.name));
+            self.line(&format!("const {} = {expression};", local.name));
+            self.live_bindings.insert(local.name.clone(), expression);
         }
     }
 
@@ -701,7 +754,7 @@ impl Emitter {
                             .first()
                             .map(|segment| segment.name.clone())
                             .unwrap_or_default();
-                        self.emit_namespace(namespace, None, false);
+                        self.emit_namespace(namespace, None, false, None);
                         self.register_export(&name, name.clone());
                     }
                     StatementKind::Variable(variable) => {
@@ -767,7 +820,7 @@ impl Emitter {
                             let module_var = self.relative_module_var(&source.value);
                             format!("{module_var}[{}]", js_string(&local.name))
                         }
-                        None => local.name.clone(),
+                        None => self.render_identifier(&local.name),
                     };
                     self.register_export(&exported, expr);
                 }
@@ -873,7 +926,7 @@ impl Emitter {
                     StatementKind::Class(class) => self.emit_class_declaration(class, true),
                     StatementKind::Enum(enumeration) => self.emit_enum(enumeration, true),
                     StatementKind::Namespace(namespace) => {
-                        self.emit_namespace(namespace, None, true)
+                        self.emit_namespace(namespace, None, true, None)
                     }
                     other => self.unsupported(
                         declaration.span,
@@ -941,6 +994,9 @@ impl Emitter {
             self.fn_type_params.push(type_params);
         }
         let parameters = self.emit_parameters(&declaration.parameters, false);
+        let mut function_scope = BTreeSet::new();
+        collect_parameter_names(&declaration.parameters, &mut function_scope);
+        collect_declared_names(&declaration.body.statements, &mut function_scope);
         let prefix = if exported { "export " } else { "" };
         if declaration.is_generator {
             let inner_async = if declaration.is_async { "async " } else { "" };
@@ -954,6 +1010,7 @@ impl Emitter {
                 declaration.name.name
             ));
             self.indent += 1;
+            self.push_local_scope(function_scope);
             let captured = self.capture(self.indent + 1, |this| {
                 let saved = this.match_yield;
                 this.match_yield = false;
@@ -966,6 +1023,7 @@ impl Emitter {
                 "  ".repeat(self.indent)
             ));
             self.line(&format!("return {wrapper}({inner_name});"));
+            self.pop_local_scope();
             self.indent -= 1;
             self.line("}");
             if has_type_params {
@@ -979,10 +1037,12 @@ impl Emitter {
             declaration.name.name
         ));
         self.indent += 1;
+        self.push_local_scope(function_scope);
         let saved = self.match_yield;
         self.match_yield = false;
         self.emit_statement_list(&declaration.body.statements, false);
         self.match_yield = saved;
+        self.pop_local_scope();
         self.indent -= 1;
         self.line("}");
         if has_type_params {
@@ -1445,7 +1505,7 @@ impl Emitter {
 
     fn render_heritage_type(&mut self, type_node: &TypeNode) -> String {
         match &type_node.kind {
-            TypeNodeKind::Named { name, .. } => name.name.clone(),
+            TypeNodeKind::Named { name, .. } => self.render_identifier(&name.name),
             TypeNodeKind::Qualified { name, .. } => name
                 .segments
                 .iter()
@@ -1731,6 +1791,7 @@ impl Emitter {
         declaration: &NamespaceDeclaration,
         context: Option<&str>,
         exported: bool,
+        parent_key: Option<&str>,
     ) {
         let segments: Vec<String> = declaration
             .name
@@ -1741,6 +1802,10 @@ impl Emitter {
         if segments.is_empty() {
             return;
         }
+        let namespace_key = match parent_key {
+            Some(parent) => format!("{parent}.{}", segments.join(".")),
+            None => segments.join("."),
+        };
         let mut target = if let Some(parent) = context {
             let first = &segments[0];
             let object = self.fresh("__tsp_namespace");
@@ -1765,14 +1830,34 @@ impl Emitter {
             self.line(&format!("if ({next} === void 0) {{ {next} = {{}}; }}"));
             target = next;
         }
+        let prior_members = self
+            .namespace_members
+            .get(&namespace_key)
+            .cloned()
+            .unwrap_or_default();
+        self.namespace_scopes.push(NamespaceScope {
+            target: target.clone(),
+            members: prior_members,
+        });
+        let mut block_names = BTreeSet::new();
+        collect_declared_names(&declaration.body, &mut block_names);
+        self.push_local_scope(block_names);
         self.line("(function () {");
         self.indent += 1;
-        self.emit_namespace_body(&declaration.body, &target);
+        self.emit_namespace_body(&declaration.body, &target, &namespace_key);
         self.indent -= 1;
         self.line("})();");
+        self.pop_local_scope();
+        self.namespace_scopes.pop();
+        let mut exported_names = BTreeSet::new();
+        collect_exported_names(&declaration.body, &mut exported_names);
+        self.namespace_members
+            .entry(namespace_key)
+            .or_default()
+            .extend(exported_names);
     }
 
-    fn emit_namespace_body(&mut self, statements: &[Statement], target: &str) {
+    fn emit_namespace_body(&mut self, statements: &[Statement], target: &str, namespace_key: &str) {
         for statement in statements {
             match &statement.kind {
                 StatementKind::Export(export) => match &export.kind {
@@ -1780,7 +1865,7 @@ impl Emitter {
                         if crate::is_compile_time_statement(inner) {
                             continue;
                         }
-                        self.emit_namespace_export(inner, target);
+                        self.emit_namespace_export(inner, target, namespace_key);
                     }
                     ExportKind::Named {
                         is_type_only: true, ..
@@ -1798,7 +1883,7 @@ impl Emitter {
                 | StatementKind::Macro(_)
                 | StatementKind::DeclareGlobal(_) => {}
                 StatementKind::Namespace(namespace) => {
-                    self.emit_namespace(namespace, Some(target), false);
+                    self.emit_namespace(namespace, Some(target), false, Some(namespace_key));
                 }
                 _ => {
                     self.emit_statement(statement);
@@ -1807,7 +1892,7 @@ impl Emitter {
         }
     }
 
-    fn emit_namespace_export(&mut self, statement: &Statement, target: &str) {
+    fn emit_namespace_export(&mut self, statement: &Statement, target: &str, namespace_key: &str) {
         match &statement.kind {
             StatementKind::Function(function) => {
                 self.emit_function(function, false);
@@ -1831,7 +1916,7 @@ impl Emitter {
                 ));
             }
             StatementKind::Namespace(namespace) => {
-                self.emit_namespace(namespace, Some(target), true);
+                self.emit_namespace(namespace, Some(target), true, Some(namespace_key));
             }
             StatementKind::Variable(variable) => {
                 self.emit_variable(variable, false);
@@ -1841,8 +1926,9 @@ impl Emitter {
                     for name in names {
                         let accessor = js_string(&name);
                         if variable.kind == VariableKind::Let {
+                            let assigned = self.fresh("__tsp_assigned");
                             self.line(&format!(
-                                "Object.defineProperty({target}, {accessor}, {{ enumerable: true, configurable: true, get() {{ return {name}; }}, set(value) {{ {name} = value; }} }});"
+                                "Object.defineProperty({target}, {accessor}, {{ enumerable: true, configurable: true, get() {{ return {name}; }}, set({assigned}) {{ {name} = {assigned}; }} }});"
                             ));
                         } else {
                             self.line(&format!(
@@ -1863,7 +1949,13 @@ impl Emitter {
     fn emit_arrow(&mut self, arrow: &ArrowFunctionExpression) -> String {
         let parameters = self.emit_parameters(&arrow.parameters, false);
         let async_prefix = if arrow.is_async { "async " } else { "" };
-        match &arrow.body {
+        let mut arrow_scope = BTreeSet::new();
+        collect_parameter_names(&arrow.parameters, &mut arrow_scope);
+        if let ArrowFunctionBody::Block(block) = &arrow.body {
+            collect_declared_names(&block.statements, &mut arrow_scope);
+        }
+        self.push_local_scope(arrow_scope);
+        let rendered = match &arrow.body {
             ArrowFunctionBody::Expression(expression) => {
                 let value = self.emit_expression(expression);
                 format!("{async_prefix}({parameters}) => {value}")
@@ -1881,7 +1973,9 @@ impl Emitter {
                     "  ".repeat(outer)
                 )
             }
-        }
+        };
+        self.pop_local_scope();
+        rendered
     }
 
     fn emit_function_expression(&mut self, expression: &FunctionExpression) -> String {
@@ -1906,7 +2000,7 @@ impl Emitter {
                 if reserved_word(&identifier.name) {
                     self.reserved_reference(identifier.span, &identifier.name);
                 }
-                identifier.name.clone()
+                self.render_identifier(&identifier.name)
             }
             ExpressionKind::NumberLiteral(text) => text.clone(),
             ExpressionKind::BigIntLiteral(text) => {
@@ -2594,9 +2688,10 @@ impl Emitter {
                         .iter()
                         .map(|argument| self.emit_type_descriptor(argument))
                         .collect();
+                    let target = self.render_identifier(text);
                     let check = self.descriptor_call(
                         "instanceof_class",
-                        &format!("{v}, {text}, [{}]", descriptors.join(", ")),
+                        &format!("{v}, {target}, [{}]", descriptors.join(", ")),
                     );
                     return check;
                 }
@@ -2625,7 +2720,10 @@ impl Emitter {
                     "Promise" => format!(
                         "({v} !== null && typeof {v} === \"object\" && typeof {v}.then === \"function\")"
                     ),
-                    _ => format!("({v} instanceof {text})"),
+                    _ => {
+                        let target = self.render_identifier(text);
+                        format!("({v} instanceof {target})")
+                    }
                 }
             }
             TypeNodeKind::Qualified { name, .. } => {
@@ -2734,6 +2832,67 @@ fn collect_binding_names(pattern: &BindingPattern, out: &mut Vec<String>) {
                 }
             }
         }
+    }
+}
+
+fn collect_pattern_names(pattern: &BindingPattern, out: &mut BTreeSet<String>) {
+    let mut names = Vec::new();
+    collect_binding_names(pattern, &mut names);
+    out.extend(names);
+}
+
+fn collect_parameter_names(parameters: &[Parameter], out: &mut BTreeSet<String>) {
+    for parameter in parameters {
+        collect_pattern_names(&parameter.pattern, out);
+    }
+}
+
+fn collect_declared_names(statements: &[Statement], out: &mut BTreeSet<String>) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Function(declaration) => {
+                out.insert(declaration.name.name.clone());
+            }
+            StatementKind::Class(declaration) => {
+                out.insert(declaration.name.name.clone());
+            }
+            StatementKind::Enum(declaration) => {
+                out.insert(declaration.name.name.clone());
+            }
+            StatementKind::Variable(declaration) => {
+                for declarator in &declaration.declarations {
+                    collect_pattern_names(&declarator.pattern, out);
+                }
+            }
+            StatementKind::Namespace(namespace) => {
+                if let Some(first) = namespace.name.segments.first() {
+                    out.insert(first.name.clone());
+                }
+            }
+            StatementKind::Export(declaration) => match &declaration.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    collect_declared_names(std::slice::from_ref(inner.as_ref()), out);
+                }
+                _ => {}
+            },
+            StatementKind::Block(block) => collect_declared_names(&block.statements, out),
+            _ => {}
+        }
+    }
+}
+
+fn collect_exported_names(statements: &[Statement], out: &mut BTreeSet<String>) {
+    for statement in statements {
+        let StatementKind::Export(declaration) = &statement.kind else {
+            continue;
+        };
+        let inner = match &declaration.kind {
+            ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                inner.as_ref()
+            }
+            _ => continue,
+        };
+        collect_declared_names(std::slice::from_ref(inner), out);
     }
 }
 

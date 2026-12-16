@@ -20,6 +20,8 @@ pub struct MirModule {
     /// The emitter consults this to pick number vs string vs array code paths
     /// for operands and results of operators, calls and index reads.
     pub expression_value_kinds: Vec<MirValueKind>,
+    /// Per-expression static class name, when known (used by JSON serialization).
+    pub expression_class_names: Vec<Option<String>>,
     /// Most recent static value kind of every local, keyed by name.
     pub value_kinds: BTreeMap<String, MirValueKind>,
     /// Inferred return value kind of each declared function.
@@ -86,6 +88,8 @@ pub struct MirClassInfo {
     pub interfaces: Vec<i64>,
     /// Generic type parameter names declared on this class.
     pub type_params: Vec<String>,
+    /// Ordered field layout: (name, slot, value kind, class name).
+    pub field_layout: Vec<(String, usize, MirValueKind, Option<String>)>,
 }
 
 impl MirModule {
@@ -597,6 +601,11 @@ enum LocalKind {
     Mutable,
 }
 
+/// Result of lowering one match pattern: an optional runtime test and the
+/// captured bindings (name, value expression, narrowed interface name).
+type MatchPatternBindings = Vec<(String, MirExprId, Option<String>)>;
+type MatchPatternResult = (Option<MirExprId>, MatchPatternBindings);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LocalSlot {
     name: String,
@@ -607,6 +616,8 @@ struct LocalSlot {
     class_name: Option<String>,
     /// When the local holds a class constructor alias (e.g. `const C = class {}`).
     class_ctor_alias: Option<String>,
+    /// When the local is statically typed as an interface, its qualified interface key.
+    interface_name: Option<String>,
 }
 
 /// Compile-time layout tracked while lowering classes.
@@ -727,6 +738,22 @@ pub struct MirBuilder {
     clear_timeout_aliases: BTreeSet<String>,
     abort_controller_aliases: BTreeSet<String>,
     abort_signal_aliases: BTreeSet<String>,
+    stdlib_aliases: BTreeMap<String, String>,
+    stdlib_namespaces: BTreeMap<String, String>,
+    stdlib_var_kinds: BTreeMap<String, StdKind>,
+    stdlib_expr_kinds: BTreeMap<usize, StdKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdKind {
+    Map,
+    Set,
+    ArrayBuffer,
+    TypedArray(u8),
+    DataView,
+    WeakRef,
+    Error,
+    Symbol,
 }
 
 impl MirBuilder {
@@ -784,6 +811,10 @@ impl MirBuilder {
             clear_timeout_aliases: BTreeSet::new(),
             abort_controller_aliases: BTreeSet::new(),
             abort_signal_aliases: BTreeSet::new(),
+            stdlib_aliases: BTreeMap::new(),
+            stdlib_namespaces: BTreeMap::new(),
+            stdlib_var_kinds: BTreeMap::new(),
+            stdlib_expr_kinds: BTreeMap::new(),
         };
         builder.tagged_enums.insert(
             "IteratorResult".to_owned(),
@@ -814,6 +845,7 @@ impl MirBuilder {
     pub fn finish(&mut self) {
         self.module.expressions = std::mem::take(&mut self.expressions);
         self.module.expression_value_kinds = std::mem::take(&mut self.expression_value_kinds);
+        self.module.expression_class_names = std::mem::take(&mut self.expression_class_names);
         self.module.value_kinds = std::mem::take(&mut self.local_value_kinds);
         self.module.function_return_kinds = std::mem::take(&mut self.function_return_kinds);
         self.module.function_param_kinds = std::mem::take(&mut self.function_param_kinds);
@@ -834,6 +866,22 @@ impl MirBuilder {
                 vtable_methods: layout.vtable_methods.clone(),
                 interfaces: layout.implemented_interfaces.clone(),
                 type_params: layout.type_params.clone(),
+                field_layout: layout
+                    .fields
+                    .iter()
+                    .map(|(fname, &slot)| {
+                        (
+                            fname.clone(),
+                            slot,
+                            layout
+                                .field_kinds
+                                .get(fname)
+                                .copied()
+                                .unwrap_or(MirValueKind::Unknown),
+                            layout.field_classes.get(fname).cloned(),
+                        )
+                    })
+                    .collect(),
             })
             .collect();
         let interface_ids: BTreeMap<&str, i64> = self
@@ -880,10 +928,15 @@ impl MirBuilder {
         if let MirExpression::Local { name } = &expression {
             let kind = self.local_value_kind(name);
             let cls = self.local_class_name(name);
+            let stdk = self.stdlib_var_kinds.get(name).copied();
             self.expressions.push(expression);
             self.expression_value_kinds.push(kind);
             self.expression_class_names.push(cls);
-            return MirExprId(self.expressions.len() - 1);
+            let id = MirExprId(self.expressions.len() - 1);
+            if let Some(sk) = stdk {
+                self.stdlib_expr_kinds.insert(id.0, sk);
+            }
+            return id;
         }
         let id = MirExprId(self.expressions.len());
         self.expressions.push(expression);
@@ -979,6 +1032,27 @@ impl MirBuilder {
         }
     }
 
+    fn local_interface_name(&self, name: &str) -> Option<String> {
+        self.locals
+            .iter()
+            .rev()
+            .find(|slot| slot.name == name)
+            .and_then(|slot| slot.interface_name.clone())
+    }
+
+    fn update_local_interface_name(&mut self, name: &str, interface_name: Option<String>) {
+        if let Some(slot) = self.locals.iter_mut().rev().find(|s| s.name == name) {
+            slot.interface_name = interface_name;
+        }
+    }
+
+    fn expr_interface_name(&self, id: MirExprId) -> Option<String> {
+        match self.expression(id) {
+            MirExpression::Local { name } => self.local_interface_name(name),
+            _ => None,
+        }
+    }
+
     pub fn expression(&self, id: MirExprId) -> &MirExpression {
         &self.expressions[id.0]
     }
@@ -1001,6 +1075,7 @@ impl MirBuilder {
             array_element_kinds: None,
             class_name: None,
             class_ctor_alias: None,
+            interface_name: None,
         });
     }
 
@@ -1013,6 +1088,7 @@ impl MirBuilder {
             array_element_kinds: None,
             class_name: None,
             class_ctor_alias: None,
+            interface_name: None,
         });
     }
 
@@ -1027,6 +1103,7 @@ impl MirBuilder {
                 array_element_kinds: None,
                 class_name: None,
                 class_ctor_alias: None,
+                interface_name: None,
             });
         }
     }
@@ -1155,7 +1232,16 @@ impl MirBuilder {
     /// far as each level of the literal's structure is itself statically
     /// known.
     fn index_element_kind(&self, object: MirExprId) -> MirValueKind {
-        let kinds = self.local_array_element_kinds(object);
+        self.array_element_kind_of(object)
+    }
+
+    /// Returns the common static element kind of an array literal or of the
+    /// array literal that most recently initialized a local, or Unknown.
+    fn array_element_kind_of(&self, object: MirExprId) -> MirValueKind {
+        let kinds = match self.expression(object) {
+            MirExpression::ArrayLiteral { element_kinds, .. } => Some(element_kinds),
+            _ => self.local_array_element_kinds(object),
+        };
         let Some(kinds) = kinds else {
             return MirValueKind::Unknown;
         };
@@ -1195,6 +1281,11 @@ impl MirBuilder {
     /// derived shapes (`number.toString()`, `template`, arithmetic, member
     /// reads) get the kind their runtime representation actually has.
     fn infer_expr_value_kind(&self, id: MirExprId) -> MirValueKind {
+        if let Some(kind) = self.expression_value_kinds.get(id.0).copied() {
+            if kind != MirValueKind::Unknown {
+                return kind;
+            }
+        }
         match self.expression(id) {
             MirExpression::Binary { op, left, right } if op == "+" => {
                 let left_kind = self.infer_expr_value_kind(*left);
@@ -1248,28 +1339,35 @@ impl MirBuilder {
             }
             MirExpression::Call { callee, .. }
             | MirExpression::SpreadCall { callee, .. }
-            | MirExpression::OptionalCall { callee, .. } => match self.expression(*callee) {
-                MirExpression::Member { property, .. } if property == "toString" => {
-                    MirValueKind::String
+            | MirExpression::OptionalCall { callee, .. } => {
+                if let MirExpression::Local { name } = self.expression(*callee) {
+                    if name.starts_with("$std:") {
+                        return self.expression_value_kinds[id.0];
+                    }
                 }
-                MirExpression::Member { property, .. } if property == "charAt" => {
-                    MirValueKind::String
+                match self.expression(*callee) {
+                    MirExpression::Member { property, .. } if property == "toString" => {
+                        MirValueKind::String
+                    }
+                    MirExpression::Member { property, .. } if property == "charAt" => {
+                        MirValueKind::String
+                    }
+                    MirExpression::Member { property, .. } if property == "__slice__" => {
+                        MirValueKind::Array
+                    }
+                    MirExpression::Local { name } => self
+                        .function_return_kinds
+                        .get(name)
+                        .or_else(|| {
+                            self.function_aliases
+                                .get(name)
+                                .and_then(|target| self.function_return_kinds.get(target))
+                        })
+                        .copied()
+                        .unwrap_or(MirValueKind::Unknown),
+                    _ => MirValueKind::Unknown,
                 }
-                MirExpression::Member { property, .. } if property == "__slice__" => {
-                    MirValueKind::Array
-                }
-                MirExpression::Local { name } => self
-                    .function_return_kinds
-                    .get(name)
-                    .or_else(|| {
-                        self.function_aliases
-                            .get(name)
-                            .and_then(|target| self.function_return_kinds.get(target))
-                    })
-                    .copied()
-                    .unwrap_or(MirValueKind::Unknown),
-                _ => MirValueKind::Unknown,
-            },
+            }
             MirExpression::OptionalMember { object, property }
                 if property == "length"
                     && matches!(
@@ -2148,6 +2246,49 @@ impl MirBuilder {
         }
     }
 
+    fn interface_method_names(
+        &self,
+        interface_key: &str,
+        visited: &mut BTreeSet<String>,
+        out: &mut Vec<String>,
+    ) {
+        if !visited.insert(interface_key.to_owned()) {
+            return;
+        }
+        let Some((extends, members)) = self.interfaces.get(interface_key) else {
+            return;
+        };
+        for ext in extends {
+            self.interface_method_names(ext, visited, out);
+        }
+        for member in members {
+            if let ast::InterfaceMemberKind::Method(method) = &member.kind {
+                if let Some(name) = member_name_str(&method.name) {
+                    if !out.contains(&name) {
+                        out.push(name);
+                    }
+                }
+            }
+        }
+    }
+
+    fn interface_method_slot(
+        &self,
+        interface_key: &str,
+        method: &str,
+    ) -> Option<(usize, MirValueKind, Option<String>)> {
+        let iface_id = self.interface_id(interface_key)?;
+        for layout in self.classes.values() {
+            if !layout.implemented_interfaces.contains(&iface_id) {
+                continue;
+            }
+            if let Some(&(slot, _, ret_kind, ref ret_cls)) = layout.methods.get(method) {
+                return Some((slot, ret_kind, ret_cls.clone()));
+            }
+        }
+        None
+    }
+
     fn register_class_layout(
         &mut self,
         class_key: &str,
@@ -2201,6 +2342,43 @@ impl MirBuilder {
         for id in iface_ids {
             if !implemented_interfaces.contains(&id) {
                 implemented_interfaces.push(id);
+            }
+        }
+
+        // Reserve vtable slots for interface methods in a deterministic order
+        // (sorted interface ids, base interfaces first) before laying out the
+        // class's own members, so interface-typed dispatch lands on the same
+        // slot for every implementing class.
+        let declared_instance_methods: BTreeSet<String> = members
+            .iter()
+            .filter_map(|member| match &member.kind {
+                ast::ClassMemberKind::Method(method) if !method.modifiers.is_static => {
+                    member_name_str(&method.name)
+                }
+                _ => None,
+            })
+            .collect();
+        let mut sorted_ifaces = implemented_interfaces.clone();
+        sorted_ifaces.sort_unstable();
+        for iface_id in sorted_ifaces {
+            let Some(iface_key) = self
+                .interface_order
+                .get((iface_id - 1).max(0) as usize)
+                .cloned()
+            else {
+                continue;
+            };
+            let mut names = Vec::new();
+            let mut visited = BTreeSet::new();
+            self.interface_method_names(&iface_key, &mut visited, &mut names);
+            for mname in names {
+                if methods.contains_key(&mname) || !declared_instance_methods.contains(&mname) {
+                    continue;
+                }
+                let slot = vtable_methods.len();
+                let placeholder = format!("{class_key}${mname}");
+                vtable_methods.push(placeholder.clone());
+                methods.insert(mname, (slot, placeholder, MirValueKind::Unknown, None));
             }
         }
 
@@ -3449,7 +3627,12 @@ impl MirBuilder {
         {
             return;
         }
-        if import.default_import.is_some() || import.namespace_import.is_some() {
+        if let Some(ns) = &import.namespace_import {
+            let module = import.source.value.clone();
+            if module.starts_with("std") {
+                self.stdlib_namespaces.insert(ns.name.clone(), module);
+                return;
+            }
             self.diagnose(span, "仅支持具名导入");
             return;
         }
@@ -3503,24 +3686,24 @@ impl MirBuilder {
             }
             return;
         }
-        if matches!(
-            import.source.value.as_str(),
-            "std" | "std/prelude" | "std/memory" | "std/collections"
+        let module = import.source.value.clone();
+        if !matches!(
+            module.as_str(),
+            "std"
+                | "std/prelude"
+                | "std/memory"
+                | "std/collections"
+                | "std/utils"
+                | "std/binary"
+                | "std/process"
         ) {
-            return;
-        }
-        if import.source.value != "std/process" {
             self.diagnose(
                 span,
-                format!(
-                    "仅支持从 `std/process` 导入模块（当前接收 `{}`）",
-                    import.source.value
-                ),
+                format!("仅支持从标准库模块导入（当前接收 `{}`）", module),
             );
             return;
         }
         if import.named_imports.is_empty() {
-            self.diagnose(span, "空的具名导入列表");
             return;
         }
         for specifier in &import.named_imports {
@@ -3534,22 +3717,16 @@ impl MirBuilder {
                     continue;
                 }
             };
-            if imported.name != "Console" {
-                self.diagnose(
-                    &specifier.span,
-                    format!(
-                        "从 `std/process` 导入 `{}`（目前只支持 `Console`）",
-                        imported.name
-                    ),
-                );
-                continue;
-            }
             let local = specifier.local.as_ref().unwrap_or(imported);
-            self.declare_local(local.name.clone(), LocalKind::Mutable);
-            out.push(MirStatement::Import {
-                module: "std/process".to_owned(),
-                alias: Some(local.name.clone()),
-            });
+            self.stdlib_aliases
+                .insert(local.name.clone(), imported.name.clone());
+            if imported.name == "Console" {
+                self.declare_local(local.name.clone(), LocalKind::Mutable);
+                out.push(MirStatement::Import {
+                    module: "std/process".to_owned(),
+                    alias: Some(local.name.clone()),
+                });
+            }
         }
     }
 
@@ -3578,6 +3755,10 @@ impl MirBuilder {
                         .type_node
                         .as_ref()
                         .and_then(|ty| self.resolve_type_node_class_name(ty, None));
+                    let annotated_interface = declarator
+                        .type_node
+                        .as_ref()
+                        .and_then(|ty| self.resolve_interface_key(ty, None));
                     let ctor_alias = initializer.and_then(|init| match &init.kind {
                         ast::ExpressionKind::Class(cls_expr) => {
                             let cls_key = cls_expr
@@ -3603,6 +3784,9 @@ impl MirBuilder {
                                     .insert(bound_name.clone(), function.clone());
                             }
                         }
+                        if let Some(sk) = self.stdlib_expr_kinds.get(&initializer.0).copied() {
+                            self.stdlib_var_kinds.insert(bound_name.clone(), sk);
+                        }
                         self.declare_local_from_expression(
                             bound_name.clone(),
                             initializer,
@@ -3610,6 +3794,9 @@ impl MirBuilder {
                         );
                         if let Some(cls) = annotated_class {
                             self.update_local_class_name(&bound_name, Some(cls));
+                        }
+                        if let Some(iface) = annotated_interface {
+                            self.update_local_interface_name(&bound_name, Some(iface));
                         }
                         if let Some(alias) = ctor_alias {
                             self.update_local_class_ctor_alias(&bound_name, Some(alias));
@@ -3623,6 +3810,9 @@ impl MirBuilder {
                         self.declare_local(bound_name.clone(), LocalKind::Mutable);
                         if let Some(cls) = annotated_class {
                             self.update_local_class_name(&bound_name, Some(cls));
+                        }
+                        if let Some(iface) = annotated_interface {
+                            self.update_local_interface_name(&bound_name, Some(iface));
                         }
                     }
                 }
@@ -3833,6 +4023,7 @@ impl MirBuilder {
             array_element_kinds: element_kinds,
             class_name,
             class_ctor_alias: None,
+            interface_name: None,
         });
     }
 
@@ -5705,6 +5896,16 @@ impl MirBuilder {
                 optional: false,
             } => {
                 if let ast::ExpressionKind::Identifier(identifier) = &object.kind {
+                    let qualified = self.qual_name(&identifier.name);
+                    if matches!(
+                        self.stdlib_var_kinds.get(&identifier.name).copied(),
+                        Some(StdKind::TypedArray(_))
+                    ) || matches!(
+                        self.stdlib_var_kinds.get(&qualified).copied(),
+                        Some(StdKind::TypedArray(_))
+                    ) {
+                        return None;
+                    }
                     // Class instances implementing `IndexWritable.set` are handled in `lower_expression`.
                     if self
                         .local_class_name(&identifier.name)
@@ -6087,6 +6288,43 @@ impl MirBuilder {
                         };
                         return self.expression_id(MirExpression::PromiseNew { executor });
                     }
+                    let canonical = self
+                        .stdlib_aliases
+                        .get(&id.name)
+                        .cloned()
+                        .unwrap_or_else(|| id.name.clone());
+                    if Self::stdlib_constructor_kind(&canonical).is_some() {
+                        if let Some(args) = self.lower_stdlib_args(arguments) {
+                            let sk = Self::stdlib_constructor_kind(&canonical);
+                            let mut op = canonical.clone();
+                            if let Some(StdKind::TypedArray(code)) = sk {
+                                if let Some(first) = args.first().copied() {
+                                    if matches!(
+                                        self.stdlib_expr_kinds.get(&first.0).copied(),
+                                        Some(StdKind::ArrayBuffer)
+                                    ) {
+                                        op.push_str("_frombuf");
+                                    } else if self.infer_expr_value_kind(first)
+                                        == MirValueKind::Array
+                                    {
+                                        if code >= 7
+                                            && self.array_element_kind_of(first)
+                                                == MirValueKind::Float
+                                        {
+                                            op.push_str("_fromarrf");
+                                        } else {
+                                            op.push_str("_fromarr");
+                                        }
+                                    } else {
+                                        op.push_str("_len");
+                                    }
+                                } else {
+                                    op.push_str("_len");
+                                }
+                            }
+                            return self.stdlib_make_call(op, args, MirValueKind::Unknown, sk);
+                        }
+                    }
                 }
                 let class_key = self
                     .resolve_qualified_name(callee)
@@ -6461,6 +6699,17 @@ impl MirBuilder {
                         let lowered_obj = self.lower_expression(object);
                         let lowered_idx = self.lower_expression(index);
                         let lowered_val = self.lower_expression(value);
+                        if let Some(StdKind::TypedArray(_)) =
+                            self.stdlib_expr_kinds.get(&lowered_obj.0).copied()
+                        {
+                            let vk = self.infer_expr_value_kind(lowered_val);
+                            return self.stdlib_make_call(
+                                "ta_set".to_owned(),
+                                vec![lowered_obj, lowered_idx, lowered_val],
+                                vk,
+                                None,
+                            );
+                        }
                         if let Some(cls_name) = self.expr_class_name(lowered_obj) {
                             if let Some(&(vslot, _, _, _)) = self
                                 .classes
@@ -6517,6 +6766,16 @@ impl MirBuilder {
                 trailing_closure,
                 type_arguments,
             } => {
+                if !*optional {
+                    if let Some(std_id) = self.lower_stdlib_call(
+                        callee,
+                        arguments,
+                        trailing_closure.is_some(),
+                        *optional,
+                    ) {
+                        return std_id;
+                    }
+                }
                 // `setTimeout` / `clearTimeout` runtime intrinsics.
                 if !*optional {
                     if let ast::ExpressionKind::Identifier(id) = &callee.kind {
@@ -6861,50 +7120,55 @@ impl MirBuilder {
                         // Instance virtual method call: `obj.method(args...)`.
                         if self.resolve_qualified_name(object).is_none() {
                             let obj_expr = self.lower_expression(object);
-                            if let Some(cls_name) = self.expr_class_name(obj_expr) {
-                                if let Some(&(vslot, _, ret_kind, ref ret_cls)) = self
-                                    .classes
-                                    .get(&cls_name)
+                            let cls_name = self.expr_class_name(obj_expr);
+                            let method_dispatch = if let Some(ref cls_name) = cls_name {
+                                self.classes
+                                    .get(cls_name)
                                     .and_then(|c| c.methods.get(&property.name))
-                                {
-                                    let ret_cls = ret_cls.clone();
-                                    let mut call_args = Vec::with_capacity(
-                                        arguments.len() + usize::from(trailing_closure.is_some()),
-                                    );
-                                    for argument in arguments {
-                                        match argument {
-                                            ast::CallArgument::Expression(arg) => {
-                                                call_args.push(MirCallArg::Value(
-                                                    self.lower_expression(arg),
-                                                ));
-                                            }
-                                            ast::CallArgument::Spread(spread) => {
-                                                call_args.push(MirCallArg::Spread(
-                                                    self.lower_expression(&spread.argument),
-                                                ));
-                                            }
+                                    .map(|&(vslot, _, ret_kind, ref ret_cls)| {
+                                        (vslot, ret_kind, ret_cls.clone())
+                                    })
+                            } else if let Some(iface_key) = self.expr_interface_name(obj_expr) {
+                                self.interface_method_slot(&iface_key, &property.name)
+                            } else {
+                                None
+                            };
+                            if let Some((vslot, ret_kind, ret_cls)) = method_dispatch {
+                                let mut call_args = Vec::with_capacity(
+                                    arguments.len() + usize::from(trailing_closure.is_some()),
+                                );
+                                for argument in arguments {
+                                    match argument {
+                                        ast::CallArgument::Expression(arg) => {
+                                            call_args.push(MirCallArg::Value(
+                                                self.lower_expression(arg),
+                                            ));
+                                        }
+                                        ast::CallArgument::Spread(spread) => {
+                                            call_args.push(MirCallArg::Spread(
+                                                self.lower_expression(&spread.argument),
+                                            ));
                                         }
                                     }
-                                    if let Some(closure) = trailing_closure {
-                                        let mut nested = Vec::new();
-                                        let clos_expr = self.lower_arrow_function_inner(
-                                            closure,
-                                            true,
-                                            &mut nested,
-                                        );
-                                        self.module.statements.extend(nested);
-                                        call_args.push(MirCallArg::Value(clos_expr));
-                                    }
-                                    return self.expression_id_with_meta(
-                                        MirExpression::VirtualCall {
-                                            object: obj_expr,
-                                            vtable_slot: vslot,
-                                            args: call_args,
-                                        },
-                                        ret_kind,
-                                        ret_cls,
-                                    );
                                 }
+                                if let Some(closure) = trailing_closure {
+                                    let mut nested = Vec::new();
+                                    let clos_expr =
+                                        self.lower_arrow_function_inner(closure, true, &mut nested);
+                                    self.module.statements.extend(nested);
+                                    call_args.push(MirCallArg::Value(clos_expr));
+                                }
+                                return self.expression_id_with_meta(
+                                    MirExpression::VirtualCall {
+                                        object: obj_expr,
+                                        vtable_slot: vslot,
+                                        args: call_args,
+                                    },
+                                    ret_kind,
+                                    ret_cls,
+                                );
+                            }
+                            if let Some(cls_name) = cls_name {
                                 // If the member is a field holding a closure, load it and call it.
                                 if let Some(&slot) = self
                                     .classes
@@ -7194,6 +7458,13 @@ impl MirBuilder {
                         }
                     }
                 }
+                if !*optional {
+                    if let Some(std_member) =
+                        self.lower_stdlib_member(expression, object, &property.name)
+                    {
+                        return std_member;
+                    }
+                }
                 let lowered_obj = self.lower_expression(object);
                 if !*optional {
                     if let Some(cls_name) = self.expr_class_name(lowered_obj) {
@@ -7265,6 +7536,21 @@ impl MirBuilder {
                 let lowered_obj = self.lower_expression(object);
                 let lowered_idx = self.lower_expression(index);
                 if !*optional {
+                    if let Some(StdKind::TypedArray(code)) =
+                        self.stdlib_expr_kinds.get(&lowered_obj.0).copied()
+                    {
+                        let kind = if code >= 7 {
+                            MirValueKind::Float
+                        } else {
+                            MirValueKind::Number
+                        };
+                        return self.stdlib_make_call(
+                            "ta_get".to_owned(),
+                            vec![lowered_obj, lowered_idx],
+                            kind,
+                            None,
+                        );
+                    }
                     if let Some(cls_name) = self.expr_class_name(lowered_obj) {
                         if let Some(&(vslot, _, ret_kind, ref ret_cls)) = self
                             .classes
@@ -7412,12 +7698,15 @@ impl MirBuilder {
             });
             let (test, bindings) = self.lower_match_pattern(&arm.pattern, subject_ref);
             let arm_scope = self.locals.len();
-            for (name, expr) in &bindings {
+            for (name, expr, iface) in &bindings {
                 let kind = self.infer_expr_value_kind(*expr);
                 let cls = self.expr_class_name(*expr);
                 self.declare_local_with_kind(name.clone(), LocalKind::Mutable, kind);
                 if cls.is_some() {
                     self.update_local_class_name(name, cls);
+                }
+                if let Some(iface_key) = iface {
+                    self.update_local_interface_name(name, Some(iface_key.clone()));
                 }
             }
             let guard = arm.guard.as_ref().map(|guard| self.lower_expression(guard));
@@ -7426,7 +7715,10 @@ impl MirBuilder {
             arms.push(MirMatchArm {
                 test,
                 guard,
-                bindings,
+                bindings: bindings
+                    .into_iter()
+                    .map(|(name, expr, _)| (name, expr))
+                    .collect(),
                 body,
             });
         }
@@ -7466,11 +7758,11 @@ impl MirBuilder {
         &mut self,
         pattern: &ast::Pattern,
         subject: MirExprId,
-    ) -> (Option<MirExprId>, Vec<(String, MirExprId)>) {
+    ) -> MatchPatternResult {
         match &pattern.kind {
             ast::PatternKind::Wildcard | ast::PatternKind::Hole => (None, Vec::new()),
             ast::PatternKind::Binding(identifier) => {
-                (None, vec![(identifier.name.clone(), subject)])
+                (None, vec![(identifier.name.clone(), subject, None)])
             }
             ast::PatternKind::Literal(literal) => {
                 let value = self.lower_pattern_literal(literal);
@@ -7723,7 +8015,7 @@ impl MirBuilder {
                         };
                     let mut bindings = Vec::new();
                     if let Some(id) = binding {
-                        bindings.push((id.name.clone(), subject));
+                        bindings.push((id.name.clone(), subject, None));
                     }
                     return (test, bindings);
                 }
@@ -7744,9 +8036,24 @@ impl MirBuilder {
                             MirValueKind::Unknown,
                             Some(class_key),
                         );
-                        bindings.push((id.name.clone(), narrowed));
+                        bindings.push((id.name.clone(), narrowed, None));
                     }
                     return (Some(test), bindings);
+                }
+                if let Some(iface_key) =
+                    self.resolve_interface_key(type_node, self.namespace_prefix.as_deref())
+                {
+                    if let Some(target) = self.type_desc_expr_for_node(type_node) {
+                        let test = self.expression_id(MirExpression::InstanceOfDesc {
+                            value: subject,
+                            target,
+                        });
+                        let mut bindings = Vec::new();
+                        if let Some(id) = binding {
+                            bindings.push((id.name.clone(), subject, Some(iface_key)));
+                        }
+                        return (Some(test), bindings);
+                    }
                 }
                 if let Some(target) = self.type_desc_expr_for_node(type_node) {
                     let test = self.expression_id(MirExpression::InstanceOfDesc {
@@ -7755,7 +8062,7 @@ impl MirBuilder {
                     });
                     let mut bindings = Vec::new();
                     if let Some(id) = binding {
-                        bindings.push((id.name.clone(), subject));
+                        bindings.push((id.name.clone(), subject, None));
                     }
                     return (Some(test), bindings);
                 }
@@ -7801,6 +8108,452 @@ impl MirBuilder {
     /// Hands out a fresh `$match_subject_{n}` local name for a match subject.
     /// The suffix comes from the same monotonic counter that names
     /// destructuring sources, so nested matches never reuse a slot.
+    fn mark_stdlib(&mut self, id: MirExprId, kind: StdKind) {
+        self.stdlib_expr_kinds.insert(id.0, kind);
+    }
+
+    fn stdlib_path(&self, expr: &ast::Expression) -> Option<String> {
+        match &expr.kind {
+            ast::ExpressionKind::Identifier(id) => {
+                if self.stdlib_namespaces.contains_key(&id.name) {
+                    return Some("ns".to_owned());
+                }
+                if let Some(alias) = self.stdlib_aliases.get(&id.name) {
+                    return Some(alias.clone());
+                }
+                if is_stdlib_ambient(&id.name) {
+                    return Some(id.name.clone());
+                }
+                None
+            }
+            ast::ExpressionKind::Member {
+                object,
+                property,
+                optional: false,
+            } => {
+                let base = self.stdlib_path(object)?;
+                if base == "ns" {
+                    Some(property.name.clone())
+                } else {
+                    Some(format!("{base}.{}", property.name))
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn lower_stdlib_args(&mut self, arguments: &[ast::CallArgument]) -> Option<Vec<MirExprId>> {
+        let mut out = Vec::with_capacity(arguments.len());
+        for arg in arguments {
+            match arg {
+                ast::CallArgument::Expression(e) => out.push(self.lower_expression(e)),
+                ast::CallArgument::Spread(_) => return None,
+            }
+        }
+        Some(out)
+    }
+
+    fn stdlib_constructor_kind(name: &str) -> Option<StdKind> {
+        match name {
+            "Map" => Some(StdKind::Map),
+            "Set" => Some(StdKind::Set),
+            "ArrayBuffer" => Some(StdKind::ArrayBuffer),
+            "DataView" => Some(StdKind::DataView),
+            "WeakRef" => Some(StdKind::WeakRef),
+            "Error" => Some(StdKind::Error),
+            "Symbol" => Some(StdKind::Symbol),
+            "Int8Array" => Some(StdKind::TypedArray(0)),
+            "Uint8Array" => Some(StdKind::TypedArray(1)),
+            "Uint8ClampedArray" => Some(StdKind::TypedArray(2)),
+            "Int16Array" => Some(StdKind::TypedArray(3)),
+            "Uint16Array" => Some(StdKind::TypedArray(4)),
+            "Int32Array" => Some(StdKind::TypedArray(5)),
+            "Uint32Array" => Some(StdKind::TypedArray(6)),
+            "Float32Array" => Some(StdKind::TypedArray(7)),
+            "Float64Array" => Some(StdKind::TypedArray(8)),
+            _ => None,
+        }
+    }
+
+    fn stdlib_make_call(
+        &mut self,
+        op: String,
+        args: Vec<MirExprId>,
+        kind: MirValueKind,
+        stdkind: Option<StdKind>,
+    ) -> MirExprId {
+        let callee = self.expression_id(MirExpression::Local {
+            name: format!("$std:{op}"),
+        });
+        let id = self.expression_id_with_meta(MirExpression::Call { callee, args }, kind, None);
+        if let Some(sk) = stdkind {
+            self.mark_stdlib(id, sk);
+        }
+        id
+    }
+
+    fn lower_stdlib_member(
+        &mut self,
+        expression: &ast::Expression,
+        object: &ast::Expression,
+        property: &str,
+    ) -> Option<MirExprId> {
+        if matches!(object.kind, ast::ExpressionKind::Super) {
+            return None;
+        }
+        if let Some(path) = self.stdlib_path(expression) {
+            let op = match path.as_str() {
+                "Math.PI" | "Math.E" | "Math.LN2" | "Math.LN10" | "Math.SQRT2" => {
+                    Some((path.replace('.', "_"), MirValueKind::Float, None))
+                }
+                "Number.NaN"
+                | "Number.POSITIVE_INFINITY"
+                | "Number.NEGATIVE_INFINITY"
+                | "Number.EPSILON" => Some((path.replace('.', "_"), MirValueKind::Float, None)),
+                "Number.MAX_SAFE_INTEGER"
+                | "Number.MIN_SAFE_INTEGER"
+                | "Number.MAX_VALUE"
+                | "Number.MIN_VALUE" => Some((path.replace('.', "_"), MirValueKind::Number, None)),
+                _ => None,
+            };
+            if let Some((op, kind, sk)) = op {
+                return Some(self.stdlib_make_call(op, Vec::new(), kind, sk));
+            }
+            if path.starts_with("Symbol.") {
+                let op = format!("Symbol_{}", property);
+                return Some(self.stdlib_make_call(
+                    op,
+                    Vec::new(),
+                    MirValueKind::Unknown,
+                    Some(StdKind::Symbol),
+                ));
+            }
+        }
+        let obj = self.lower_expression(object);
+        if self.expr_class_name(obj).is_some() {
+            return None;
+        }
+        if let Some(sk) = self.stdlib_expr_kinds.get(&obj.0).copied() {
+            let (op, kind, res_std) = match (sk, property) {
+                (StdKind::Map, "size") => ("Map_size", MirValueKind::Number, None),
+                (StdKind::Set, "size") => ("Set_size", MirValueKind::Number, None),
+                (StdKind::TypedArray(_), "length") => {
+                    ("TypedArray_length", MirValueKind::Number, None)
+                }
+                (StdKind::TypedArray(_), "byteLength") => {
+                    ("TypedArray_byteLength", MirValueKind::Number, None)
+                }
+                (StdKind::TypedArray(_), "byteOffset") => {
+                    ("TypedArray_byteOffset", MirValueKind::Number, None)
+                }
+                (StdKind::TypedArray(_), "buffer") => (
+                    "TypedArray_buffer",
+                    MirValueKind::Unknown,
+                    Some(StdKind::ArrayBuffer),
+                ),
+                (StdKind::ArrayBuffer, "byteLength") => {
+                    ("ArrayBuffer_byteLength", MirValueKind::Number, None)
+                }
+                (StdKind::DataView, "byteLength") => {
+                    ("DataView_byteLength", MirValueKind::Number, None)
+                }
+                (StdKind::DataView, "byteOffset") => {
+                    ("DataView_byteOffset", MirValueKind::Number, None)
+                }
+                (StdKind::DataView, "buffer") => (
+                    "DataView_buffer",
+                    MirValueKind::Unknown,
+                    Some(StdKind::ArrayBuffer),
+                ),
+                (StdKind::Error, "message") => ("Error_message", MirValueKind::String, None),
+                (StdKind::Error, "name") => ("Error_name", MirValueKind::String, None),
+                (StdKind::Symbol, "description") => {
+                    ("Symbol_description", MirValueKind::String, None)
+                }
+                _ => return None,
+            };
+            return Some(self.stdlib_make_call(op.to_owned(), vec![obj], kind, res_std));
+        }
+        None
+    }
+
+    fn lower_stdlib_call(
+        &mut self,
+        callee: &ast::Expression,
+        arguments: &[ast::CallArgument],
+        trailing_present: bool,
+        optional: bool,
+    ) -> Option<MirExprId> {
+        if optional || trailing_present {
+            return None;
+        }
+        let path = self.stdlib_path(callee).unwrap_or_default();
+        if path == "ns" {
+            return None;
+        }
+        // Constructors and global conversions.
+        if matches!(
+            path.as_str(),
+            "String"
+                | "Number"
+                | "Boolean"
+                | "BigInt"
+                | "Symbol"
+                | "Error"
+                | "Map"
+                | "Set"
+                | "WeakRef"
+                | "ArrayBuffer"
+                | "DataView"
+                | "parseInt"
+                | "parseFloat"
+                | "isNaN"
+                | "isFinite"
+        ) || Self::stdlib_constructor_kind(&path).is_some()
+        {
+            let args = self.lower_stdlib_args(arguments)?;
+            let kind = match path.as_str() {
+                "String" => MirValueKind::String,
+                "parseInt" => MirValueKind::Number,
+                "parseFloat" => MirValueKind::Float,
+                "Boolean" | "isNaN" | "isFinite" => MirValueKind::Boolean,
+                "BigInt" => MirValueKind::BigInt,
+                "Number" => {
+                    let argkind = args
+                        .first()
+                        .map(|a| self.infer_expr_value_kind(*a))
+                        .unwrap_or(MirValueKind::Number);
+                    if matches!(argkind, MirValueKind::String) {
+                        MirValueKind::Float
+                    } else {
+                        argkind
+                    }
+                }
+                _ => MirValueKind::Unknown,
+            };
+            let kind = if path.ends_with("Array") && Self::stdlib_constructor_kind(&path).is_some()
+            {
+                MirValueKind::Unknown
+            } else {
+                kind
+            };
+            let stdkind = Self::stdlib_constructor_kind(&path);
+            let mut op = path.clone();
+            if let Some(StdKind::TypedArray(code)) = stdkind {
+                if let Some(first) = args.first().copied() {
+                    if matches!(
+                        self.stdlib_expr_kinds.get(&first.0).copied(),
+                        Some(StdKind::ArrayBuffer)
+                    ) {
+                        op.push_str("_frombuf");
+                    } else if self.infer_expr_value_kind(first) == MirValueKind::Array {
+                        if code >= 7 && self.array_element_kind_of(first) == MirValueKind::Float {
+                            op.push_str("_fromarrf");
+                        } else {
+                            op.push_str("_fromarr");
+                        }
+                    } else {
+                        op.push_str("_len");
+                    }
+                } else {
+                    op.push_str("_len");
+                }
+            }
+            return Some(self.stdlib_make_call(op, args, kind, stdkind));
+        }
+        // Static namespace calls.
+        if let Some((root, _rest)) = path.split_once('.') {
+            let is_static = matches!(
+                root,
+                "Math"
+                    | "JSON"
+                    | "Console"
+                    | "Number"
+                    | "Object"
+                    | "Array"
+                    | "String"
+                    | "BigInt"
+                    | "Symbol"
+                    | "Boolean"
+            );
+            if is_static {
+                let args = self.lower_stdlib_args(arguments)?;
+                let op = path.replace('.', "_");
+                let (kind, stdkind) = match op.as_str() {
+                    "Math_clz32" | "Math_imul" => (MirValueKind::Number, None),
+                    "Math_abs" | "Math_floor" | "Math_ceil" | "Math_round" | "Math_trunc"
+                    | "Math_sign" | "Math_min" | "Math_max" | "Math_pow" | "Math_sqrt"
+                    | "Math_cbrt" | "Math_sin" | "Math_cos" | "Math_tan" | "Math_asin"
+                    | "Math_acos" | "Math_atan" | "Math_atan2" | "Math_log" | "Math_log2"
+                    | "Math_log10" | "Math_exp" | "Math_hypot" | "Math_random"
+                    | "Number_parseFloat" => (MirValueKind::Float, None),
+                    "Number_isNaN"
+                    | "Number_isFinite"
+                    | "Number_isInteger"
+                    | "Number_isSafeInteger"
+                    | "Object_is"
+                    | "Array_isArray"
+                    | "String_fromCharCode"
+                    | "String_fromCodePoint" => (MirValueKind::Boolean, None),
+                    "Number_parseInt" => (MirValueKind::Number, None),
+                    "JSON_stringify" | "String_fromCharCode_" => (MirValueKind::String, None),
+                    "Array_from" | "Array_of" => (MirValueKind::Array, None),
+                    "BigInt_asIntN" | "BigInt_asUintN" => (MirValueKind::BigInt, None),
+                    _ => (MirValueKind::Unknown, None),
+                };
+                let kind = if op == "String_fromCharCode" || op == "String_fromCodePoint" {
+                    MirValueKind::String
+                } else {
+                    kind
+                };
+                return Some(self.stdlib_make_call(op, args, kind, stdkind));
+            }
+        }
+        // Instance method on a standard-library / primitive receiver.
+        let ast::ExpressionKind::Member {
+            object, property, ..
+        } = &callee.kind
+        else {
+            return None;
+        };
+        if matches!(object.kind, ast::ExpressionKind::Super)
+            || self.resolve_qualified_name(object).is_some()
+        {
+            return None;
+        }
+        let obj = self.lower_expression(object);
+        if self.expr_class_name(obj).is_some() {
+            return None;
+        }
+        let (receiver_name, _result_kind) =
+            if let Some(sk) = self.stdlib_expr_kinds.get(&obj.0).copied() {
+                let rn = match sk {
+                    StdKind::Map => "Map",
+                    StdKind::Set => "Set",
+                    StdKind::ArrayBuffer => "ArrayBuffer",
+                    StdKind::TypedArray(_) => "TypedArray",
+                    StdKind::DataView => "DataView",
+                    StdKind::WeakRef => "WeakRef",
+                    StdKind::Error => "Error",
+                    StdKind::Symbol => "Symbol",
+                };
+                (rn, MirValueKind::Unknown)
+            } else {
+                match self.infer_expr_value_kind(obj) {
+                    MirValueKind::String => ("String", MirValueKind::Unknown),
+                    MirValueKind::Array => ("Array", MirValueKind::Unknown),
+                    MirValueKind::Number | MirValueKind::Float => ("Number", MirValueKind::Unknown),
+                    MirValueKind::Boolean => ("Boolean", MirValueKind::Unknown),
+                    MirValueKind::BigInt => ("BigInt", MirValueKind::Unknown),
+                    _ => return None,
+                }
+            };
+        let method = property.name.as_str();
+        let result_kind = match receiver_name {
+            "String" => match method {
+                "length" | "charCodeAt" | "indexOf" | "lastIndexOf" => MirValueKind::Number,
+                "includes" | "startsWith" | "endsWith" => MirValueKind::Boolean,
+                "charAt" | "at" | "slice" | "substring" | "toLowerCase" | "toUpperCase"
+                | "trim" | "trimStart" | "trimEnd" | "repeat" | "padStart" | "padEnd"
+                | "replace" | "replaceAll" | "concat" | "toString" | "valueOf" => {
+                    MirValueKind::String
+                }
+                "split" => MirValueKind::Array,
+                _ => return None,
+            },
+            "Array" => match method {
+                "push" | "unshift" | "indexOf" | "lastIndexOf" | "findIndex" => {
+                    MirValueKind::Number
+                }
+                "includes" | "some" | "every" => MirValueKind::Boolean,
+                "join" => MirValueKind::String,
+                "slice" | "concat" | "map" | "filter" | "reverse" | "fill" | "splice" | "flat"
+                | "flatMap" | "sort" | "toReversed" | "toSorted" | "toSpliced" => {
+                    MirValueKind::Array
+                }
+                "pop" | "shift" | "at" | "reduce" | "reduceRight" | "find" | "forEach" => {
+                    MirValueKind::Unknown
+                }
+                _ => return None,
+            },
+            "Number" => match method {
+                "toString" | "toFixed" | "toPrecision" | "toExponential" => MirValueKind::String,
+                "valueOf" => self.infer_expr_value_kind(obj),
+                _ => return None,
+            },
+            "BigInt" => match method {
+                "toString" => MirValueKind::String,
+                "valueOf" => MirValueKind::BigInt,
+                _ => return None,
+            },
+            "Boolean" => match method {
+                "toString" => MirValueKind::String,
+                "valueOf" => MirValueKind::Boolean,
+                _ => return None,
+            },
+            "Symbol" => match method {
+                "toString" => MirValueKind::String,
+                "valueOf" => MirValueKind::Unknown,
+                "description" => MirValueKind::Unknown,
+                _ => return None,
+            },
+            "Error" => match method {
+                "toString" => MirValueKind::String,
+                _ => return None,
+            },
+            "Map" => match method {
+                "set" => MirValueKind::Unknown,
+                "get" => MirValueKind::Unknown,
+                "has" | "delete" => MirValueKind::Boolean,
+                "clear" | "forEach" => MirValueKind::Unknown,
+                "keys" | "values" | "entries" => MirValueKind::Array,
+                _ => return None,
+            },
+            "Set" => match method {
+                "add" => MirValueKind::Unknown,
+                "has" | "delete" => MirValueKind::Boolean,
+                "clear" | "forEach" => MirValueKind::Unknown,
+                "values" | "keys" => MirValueKind::Array,
+                _ => return None,
+            },
+            "WeakRef" => match method {
+                "deref" => MirValueKind::Unknown,
+                _ => return None,
+            },
+            "ArrayBuffer" => match method {
+                "slice" => MirValueKind::Unknown,
+                _ => return None,
+            },
+            "DataView" => match method {
+                "getInt8" | "getUint8" | "getInt16" | "getUint16" | "getInt32" | "getUint32" => {
+                    MirValueKind::Number
+                }
+                "getFloat32" | "getFloat64" => MirValueKind::Float,
+                "setInt8" | "setUint8" | "setInt16" | "setUint16" | "setInt32" | "setUint32"
+                | "setFloat32" | "setFloat64" => MirValueKind::Unknown,
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let mut args = vec![obj];
+        args.extend(self.lower_stdlib_args(arguments)?);
+        let op = format!("{receiver_name}_{method}");
+        let result_kind = if result_kind == MirValueKind::Unknown {
+            match receiver_name {
+                "Map" if method == "set" => MirValueKind::Unknown,
+                "Set" if method == "add" => MirValueKind::Unknown,
+                _ => result_kind,
+            }
+        } else {
+            result_kind
+        };
+        let stdkind = match (receiver_name, method) {
+            ("Array", "toReversed" | "toSorted" | "toSpliced") => None,
+            _ => None,
+        };
+        Some(self.stdlib_make_call(op, args, result_kind, stdkind))
+    }
+
     fn try_lower_operator_overload(
         &mut self,
         cls_name: &str,
@@ -7919,7 +8672,14 @@ impl MirBuilder {
                     ">>>" => "unsignedRightShift",
                     _ => return None,
                 };
-                let &(vslot, _, ret_kind, ref ret_cls) = layout.methods.get(method_name)?;
+                let found = layout.methods.get(method_name).or_else(|| {
+                    if op == "+" {
+                        layout.methods.get("concat")
+                    } else {
+                        None
+                    }
+                });
+                let &(vslot, _, ret_kind, ref ret_cls) = found?;
                 Some(self.expression_id_with_meta(
                     MirExpression::VirtualCall {
                         object: left,
@@ -7938,6 +8698,41 @@ impl MirBuilder {
         self.destructure_counter += 1;
         format!("$match_subject_{index}")
     }
+}
+
+fn is_stdlib_ambient(name: &str) -> bool {
+    matches!(
+        name,
+        "String"
+            | "Number"
+            | "Boolean"
+            | "BigInt"
+            | "Symbol"
+            | "Error"
+            | "Map"
+            | "Set"
+            | "WeakRef"
+            | "ArrayBuffer"
+            | "DataView"
+            | "Int8Array"
+            | "Uint8Array"
+            | "Uint8ClampedArray"
+            | "Int16Array"
+            | "Uint16Array"
+            | "Int32Array"
+            | "Uint32Array"
+            | "Float32Array"
+            | "Float64Array"
+            | "Math"
+            | "JSON"
+            | "Object"
+            | "Array"
+            | "Console"
+            | "parseInt"
+            | "parseFloat"
+            | "isNaN"
+            | "isFinite"
+    )
 }
 
 fn member_name_str(name: &ast::MemberName) -> Option<String> {
