@@ -7,7 +7,7 @@ fn emit(source: &str) -> String {
 
 fn errors(source: &str) -> String {
     match emit_module(source, Path::new("in-memory-test.tsp")) {
-        Ok(assembly) => panic!("expected a diagnostic, got assembly:\n{assembly}"),
+        Ok(ir) => panic!("expected a diagnostic, got LLVM IR:\n{ir}"),
         Err(diagnostics) => diagnostics
             .into_iter()
             .map(|diagnostic| diagnostic.to_string())
@@ -18,7 +18,7 @@ fn errors(source: &str) -> String {
 
 #[test]
 fn emits_hello_world() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 Console.log("Hello, world!")
@@ -26,18 +26,19 @@ Console.log("Hello, world!")
     );
 
     assert!(
-        assembly.contains("_tsp_main:"),
-        "missing entry point:\n{assembly}"
+        ir.contains("define i64 @tsp_main()"),
+        "missing entry point:\n{ir}"
     );
+    assert!(ir.contains("call i32 @puts("), "missing puts call:\n{ir}");
     assert!(
-        assembly.contains("bl\t_puts"),
-        "missing puts call:\n{assembly}"
+        ir.contains("call void @tsp_console_log("),
+        "missing console log call:\n{ir}"
     );
 }
 
 #[test]
 fn for_loop_emits_a_bounded_terminating_layout() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function count(): void {
@@ -48,31 +49,31 @@ function count(): void {
 "#,
     );
 
-    let top = label_of(&assembly, ".Lfor_top_");
-    let end = label_of(&assembly, ".Lfor_end_");
-    let continue_label = label_of(&assembly, ".Lfor_continue_");
+    let top = label_of(&ir, "for_top_");
+    let end = label_of(&ir, "for_end_");
+    let continue_label = label_of(&ir, "for_continue_");
 
     assert!(
-        assembly.contains(&format!("{continue_label}:\n")),
-        "missing continue label:\n{assembly}"
+        ir.contains(&format!("{continue_label}:\n")),
+        "missing continue label:\n{ir}"
     );
     assert!(
-        assembly.contains(&format!("\tb\t{top}\n{end}:\n")),
-        "loop must branch back to the top exactly once:\n{assembly}"
+        ir.contains(&format!("  br label %{top}\n{end}:\n")),
+        "loop must branch back to the top exactly once:\n{ir}"
     );
     assert!(
-        assembly.contains(&format!("\tcbz\tx0, {end}\n")),
-        "false condition must exit the loop:\n{assembly}"
+        ir.contains(&format!("label %{end}\n")),
+        "false condition must exit the loop:\n{ir}"
     );
     assert!(
-        assembly.contains("str\tx0,  [x29, #"),
-        "update result must be written back to the local:\n{assembly}"
+        ir.contains("store i64 "),
+        "update result must be written back to the local:\n{ir}"
     );
 }
 
 #[test]
 fn while_loop_continue_jumps_to_the_loop_bottom() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function count(): void {
@@ -88,23 +89,23 @@ function count(): void {
 "#,
     );
 
-    let top = label_of(&assembly, ".Lwhile_top_");
-    let update = label_of(&assembly, ".Lwhile_update_");
-    let end = label_of(&assembly, ".Lwhile_end_");
+    let top = label_of(&ir, "while_top_");
+    let update = label_of(&ir, "while_update_");
+    let end = label_of(&ir, "while_end_");
 
     assert!(
-        assembly.contains(&format!("\tb\t{update}\n")),
-        "continue must jump to the loop bottom:\n{assembly}"
+        ir.contains(&format!("  br label %{update}\n")),
+        "continue must jump to the loop bottom:\n{ir}"
     );
     assert!(
-        assembly.contains(&format!("{update}:\n\tb\t{top}\n{end}:\n")),
-        "loop bottom must branch back to the top exactly once:\n{assembly}"
+        ir.contains(&format!("{update}:\n  br label %{top}\n{end}:\n")),
+        "loop bottom must branch back to the top exactly once:\n{ir}"
     );
 }
 
 #[test]
 fn break_jumps_to_the_innermost_loop_end() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function count(): void {
@@ -115,16 +116,16 @@ function count(): void {
 "#,
     );
 
-    let end = label_of(&assembly, ".Lfor_end_");
+    let end = label_of(&ir, "for_end_");
     assert!(
-        assembly.contains(&format!("\tb\t{end}\n")),
-        "break must jump to the loop end:\n{assembly}"
+        ir.contains(&format!("  br label %{end}\n")),
+        "break must jump to the loop end:\n{ir}"
     );
 }
 
 #[test]
 fn nested_loops_resolve_break_and_continue_against_the_inner_loop() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function grid(): void {
@@ -142,28 +143,28 @@ function grid(): void {
 "#,
     );
 
-    let inner_top = first_label_of(&assembly, ".Lfor_top_");
-    let inner_end = first_label_of(&assembly, ".Lfor_end_");
-    let inner_continue = first_label_of(&assembly, ".Lfor_continue_");
+    let inner_top = last_label_of(&ir, "for_top_");
+    let inner_end = first_label_of(&ir, "for_end_");
+    let inner_continue = first_label_of(&ir, "for_continue_");
 
     assert!(
-        assembly.contains(&format!("\tb\t{inner_end}\n")),
-        "break must target the innermost loop end:\n{assembly}"
+        ir.contains(&format!("  br label %{inner_end}\n")),
+        "break must target the innermost loop end:\n{ir}"
     );
     assert!(
-        assembly.contains(&format!("\tb\t{inner_continue}\n")),
-        "continue must target the innermost loop bottom:\n{assembly}"
+        ir.contains(&format!("  br label %{inner_continue}\n")),
+        "continue must target the innermost loop bottom:\n{ir}"
     );
     assert!(
-        assembly.contains(&format!("\tb\t{inner_top}\n"))
-            && assembly.contains(&format!("{inner_end}:\n")),
-        "inner loop must branch back to its own top:\n{assembly}"
+        ir.contains(&format!("  br label %{inner_top}\n"))
+            && ir.contains(&format!("{inner_end}:\n")),
+        "inner loop must branch back to its own top:\n{ir}"
     );
 }
 
 #[test]
 fn update_expressions_emit_increment_and_decrement() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function count(): void {
@@ -180,18 +181,18 @@ function count(): void {
     );
 
     assert!(
-        assembly.contains("\tadd\tx0, x0, #1\n"),
-        "missing increment:\n{assembly}"
+        ir.contains(" = add i64 ") && ir.contains(", 1\n"),
+        "missing increment:\n{ir}"
     );
     assert!(
-        assembly.contains("\tsub\tx0, x0, #1\n"),
-        "missing decrement:\n{assembly}"
+        ir.contains(" = sub i64 ") && ir.contains(", 1\n"),
+        "missing decrement:\n{ir}"
     );
 }
 
 #[test]
 fn compound_assignment_emits_the_underlying_binary_operator() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function count(): void {
@@ -203,12 +204,12 @@ function count(): void {
     );
 
     assert!(
-        assembly.contains("\tadd\tx0, x0, x1\n"),
-        "missing += lowering:\n{assembly}"
+        ir.contains(" = add i64 ") && ir.contains(", 2\n"),
+        "missing += lowering:\n{ir}"
     );
     assert!(
-        assembly.contains("\tsub\tx0, x0, x1\n"),
-        "missing -= lowering:\n{assembly}"
+        ir.contains(" = sub i64 ") && ir.contains(", 1\n"),
+        "missing -= lowering:\n{ir}"
     );
 }
 
@@ -242,7 +243,7 @@ fn continue_outside_a_loop_is_rejected() {
 
 #[test]
 fn conditional_expression_lowers_to_a_branch() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function main(): void {
@@ -252,22 +253,23 @@ function main(): void {
 "#,
     );
 
-    // A conditional evaluates its condition, then branches over the chosen arm,
-    // so the emitted code must contain a conditional branch and both literal
-    // values rather than an "unsupported" diagnostic.
     assert!(
-        assembly.contains("bl\t_tsp_main") || assembly.contains("bl\t_puts"),
-        "missing call into the runtime:\n{assembly}"
+        ir.contains("cond_then_") && ir.contains("cond_else_") && ir.contains("cond_end_"),
+        "missing conditional branch blocks:\n{ir}"
     );
     assert!(
-        !assembly.contains("unsupported"),
-        "conditional should be supported:\n{assembly}"
+        ir.contains("call void @tsp_console_log("),
+        "missing call into the runtime:\n{ir}"
+    );
+    assert!(
+        !ir.contains("unsupported"),
+        "conditional should be supported:\n{ir}"
     );
 }
 
 #[test]
 fn member_length_of_array_calls_the_length_helper() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function main(): void {
@@ -278,14 +280,14 @@ function main(): void {
     );
 
     assert!(
-        assembly.contains("bl\t_tsp_array_length"),
-        "array `.length` must call `_tsp_array_length`:\n{assembly}"
+        ir.contains("call i64 @tsp_array_length("),
+        "array `.length` must call `@tsp_array_length`:\n{ir}"
     );
 }
 
 #[test]
 fn member_length_of_string_calls_strlen() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function main(): void {
@@ -295,14 +297,14 @@ function main(): void {
     );
 
     assert!(
-        assembly.contains("bl\t_tsp_strlen"),
-        "string `.length` must call `_tsp_strlen`:\n{assembly}"
+        ir.contains("call i64 @tsp_strlen("),
+        "string `.length` must call `@tsp_strlen`:\n{ir}"
     );
 }
 
 #[test]
 fn console_log_with_multiple_arguments_joins_with_spaces() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function main(): void {
@@ -311,23 +313,20 @@ function main(): void {
 "#,
     );
 
-    // Each argument is rendered and the pieces are concatenated with a single
-    // `puts` at the end, so there is exactly one console-log call and the
-    // string-concat helper is used to stitch the arguments together.
-    let puts_calls = assembly.matches("bl\t_tsp_console_log").count();
+    let log_calls = ir.matches("call void @tsp_console_log(").count();
     assert_eq!(
-        puts_calls, 1,
-        "multi-arg Console.log must emit exactly one puts call:\n{assembly}"
+        log_calls, 1,
+        "multi-arg Console.log must emit exactly one console log call:\n{ir}"
     );
     assert!(
-        assembly.contains("bl\t_tsp_string_concat"),
-        "multi-arg Console.log must join arguments with the concat helper:\n{assembly}"
+        ir.contains("call ptr @tsp_string_concat("),
+        "multi-arg Console.log must join arguments with the concat helper:\n{ir}"
     );
 }
 
 #[test]
 fn console_log_with_no_arguments_prints_a_blank_line() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function main(): void {
@@ -337,14 +336,14 @@ function main(): void {
     );
 
     assert!(
-        assembly.contains("bl\t_tsp_console_log"),
-        "no-arg Console.log must still call puts:\n{assembly}"
+        ir.contains("call void @tsp_console_log(ptr @.tsp_empty_str)"),
+        "no-arg Console.log must print an empty string line:\n{ir}"
     );
 }
 
 #[test]
 fn array_push_calls_the_push_helper() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function main(): void {
@@ -355,14 +354,14 @@ function main(): void {
     );
 
     assert!(
-        assembly.contains("bl\t_tsp_array_push"),
-        "array `.push` must call `_tsp_array_push`:\n{assembly}"
+        ir.contains("call ptr @tsp_array_push("),
+        "array `.push` must call `@tsp_array_push`:\n{ir}"
     );
 }
 
 #[test]
 fn for_of_walks_the_array_length_header() {
-    let assembly = emit(
+    let ir = emit(
         r#"import { Console } from "std/process"
 
 function main(): void {
@@ -374,43 +373,26 @@ function main(): void {
 "#,
     );
 
-    // The loop reads the length header each iteration and loads elements with
-    // the array-index helper, branching out when the index reaches the length.
     assert!(
-        assembly.contains("bl\t_tsp_array_length"),
-        "for-of must read the array length:\n{assembly}"
+        ir.contains("call i64 @tsp_array_length("),
+        "for-of must read the array length:\n{ir}"
     );
     assert!(
-        assembly.contains("bl\t_tsp_array_index"),
-        "for-of must load each element through `_tsp_array_index`:\n{assembly}"
+        ir.contains("call i64 @tsp_array_index("),
+        "for-of must load each element through `@tsp_array_index`:\n{ir}"
     );
     assert!(
-        assembly.contains(".Lforof_top_") || assembly.contains("forof_top"),
-        "for-of must emit a loop-top label:\n{assembly}"
+        ir.contains("forof_top_"),
+        "for-of must emit a loop-top label:\n{ir}"
     );
 }
 
-/// Returns the name of the label definition with the given prefix. Label
-/// definitions start at the beginning of a line; references are indented.
-/// When several loops share the prefix, the last definition is the innermost
-/// one because loops are emitted in source order.
-fn label_of(assembly: &str, prefix: &str) -> String {
-    let mut found: Option<String> = None;
-    for line in assembly.lines() {
-        if let Some(name) = line.strip_prefix(prefix) {
-            let colon = name.find(':');
-            if colon == Some(name.len().saturating_sub(1)) && !name[..name.len() - 1].is_empty() {
-                found = Some(format!("{prefix}{}", &name[..name.len() - 1]));
-            }
-        }
-    }
-    found.unwrap_or_else(|| panic!("missing label definition `{prefix}`:\n{assembly}"))
+fn label_of(ir: &str, prefix: &str) -> String {
+    last_label_of(ir, prefix)
 }
 
-/// Returns the first label definition with the given prefix. For nested
-/// loops the inner loop is emitted first, so its labels come first.
-fn first_label_of(assembly: &str, prefix: &str) -> String {
-    for line in assembly.lines() {
+fn first_label_of(ir: &str, prefix: &str) -> String {
+    for line in ir.lines() {
         if let Some(name) = line.strip_prefix(prefix) {
             let colon = name.find(':');
             if colon == Some(name.len().saturating_sub(1)) && !name[..name.len() - 1].is_empty() {
@@ -418,5 +400,18 @@ fn first_label_of(assembly: &str, prefix: &str) -> String {
             }
         }
     }
-    panic!("missing label definition `{prefix}`:\n{assembly}");
+    panic!("missing label definition `{prefix}`:\n{ir}");
+}
+
+fn last_label_of(ir: &str, prefix: &str) -> String {
+    let mut found: Option<String> = None;
+    for line in ir.lines() {
+        if let Some(name) = line.strip_prefix(prefix) {
+            let colon = name.find(':');
+            if colon == Some(name.len().saturating_sub(1)) && !name[..name.len() - 1].is_empty() {
+                found = Some(format!("{prefix}{}", &name[..name.len() - 1]));
+            }
+        }
+    }
+    found.unwrap_or_else(|| panic!("missing label definition `{prefix}`:\n{ir}"))
 }

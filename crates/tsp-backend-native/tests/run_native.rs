@@ -1,84 +1,85 @@
+use std::ffi::OsString;
 use std::path::Path;
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::process::{Command, Stdio};
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tsp_backend_native::emit_module;
+use tsp_backend_native::{emit_module, emit_project};
 
-fn run_native(assembly: &str) -> Option<std::process::Output> {
-    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
-    {
-        let _ = assembly;
-        return None;
-    }
+fn run_native(llvm_ir: &str) -> Option<std::process::Output> {
+    static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the system clock should be after the Unix epoch")
+        .as_nanos();
+    let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
+    let stem = std::env::temp_dir().join(format!(
+        "tsp-backend-native-{}-{unique}-{sequence}",
+        std::process::id(),
+    ));
+    let ir_path = stem.with_extension("ll");
+    let binary_path = if cfg!(windows) {
+        stem.with_extension("exe")
+    } else {
+        stem.with_extension("bin")
+    };
 
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("the system clock should be after the Unix epoch")
-            .as_nanos();
-        let sequence = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
-        let stem = std::env::temp_dir().join(format!(
-            "tsp-backend-native-{}-{unique}-{sequence}",
-            std::process::id(),
-        ));
-        let assembly_path = stem.with_extension("s");
-        let binary_path = stem.with_extension("bin");
+    std::fs::write(&ir_path, llvm_ir).expect("should write the generated LLVM IR");
+    let compiler = std::env::var_os("TSP_CLANG").unwrap_or_else(|| OsString::from("clang"));
+    let mut command = Command::new(&compiler);
+    command
+        .arg("-Wno-override-module")
+        .arg("-O2")
+        .arg(&ir_path)
+        .arg("-o")
+        .arg(&binary_path);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    command.arg("-lm");
 
-        std::fs::write(&assembly_path, assembly).expect("should write the generated assembly");
-        let link = Command::new("cc")
-            .arg(&assembly_path)
-            .arg("-o")
-            .arg(&binary_path)
-            .output();
-        let _ = std::fs::remove_file(&assembly_path);
+    let link = command.output();
+    let _ = std::fs::remove_file(&ir_path);
 
-        let link = match link {
-            Ok(link) => link,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                eprintln!("skipping native integration assertion: `cc` was not found");
-                let _ = std::fs::remove_file(&binary_path);
-                return None;
-            }
-            Err(error) => panic!("failed to run cc: {error}"),
-        };
-        if !link.status.success() {
+    let link = match link {
+        Ok(link) => link,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("skipping native integration assertion: `clang` was not found");
             let _ = std::fs::remove_file(&binary_path);
-            panic!(
-                "cc failed with {}\nstderr:\n{}",
-                link.status,
-                String::from_utf8_lossy(&link.stderr)
-            );
+            return None;
         }
-
-        let mut child = Command::new(&binary_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("the linked binary should be executable");
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            match child.try_wait().expect("failed to poll child process") {
-                Some(_) => break,
-                None if Instant::now() >= deadline => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    let _ = std::fs::remove_file(&binary_path);
-                    panic!("native test binary timed out after 5s");
-                }
-                None => std::thread::sleep(Duration::from_millis(10)),
-            }
-        }
-        let output = child.wait_with_output();
+        Err(error) => panic!("failed to run clang: {error}"),
+    };
+    if !link.status.success() {
         let _ = std::fs::remove_file(&binary_path);
-
-        Some(output.expect("failed to collect native binary output"))
+        panic!(
+            "clang failed with {}\nstderr:\n{}\nLLVM IR:\n{}",
+            link.status,
+            String::from_utf8_lossy(&link.stderr),
+            llvm_ir
+        );
     }
+
+    let mut child = Command::new(&binary_path)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the linked binary should be executable");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match child.try_wait().expect("failed to poll child process") {
+            Some(_) => break,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&binary_path);
+                panic!("native test binary timed out after 5s");
+            }
+            None => std::thread::sleep(Duration::from_millis(10)),
+        }
+    }
+    let output = child.wait_with_output();
+    let _ = std::fs::remove_file(&binary_path);
+
+    Some(output.expect("failed to collect native binary output"))
 }
 
 fn assert_native_stdout(source: &str, expected: &str) {
@@ -87,6 +88,42 @@ fn assert_native_stdout(source: &str, expected: &str) {
         return;
     };
 
+    assert!(
+        output.status.success(),
+        "binary exited with {}\nstdout:\n{}\nstderr:\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+}
+
+fn assert_native_project_stdout(files: &[(&str, &str)], entry: &str, expected: &str) {
+    static NEXT_PROJECT: AtomicU64 = AtomicU64::new(0);
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("the system clock should be after the Unix epoch")
+        .as_nanos();
+    let seq = NEXT_PROJECT.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!(
+        "tsp-native-project-{}-{unique}-{seq}",
+        std::process::id(),
+    ));
+    std::fs::create_dir_all(&root).expect("should create temp project dir");
+    for &(rel_path, content) in files {
+        let full = root.join(rel_path);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).expect("should create parent dir");
+        }
+        std::fs::write(&full, content).expect("should write project file");
+    }
+
+    let ir = emit_project(&root, entry).unwrap();
+    let _ = std::fs::remove_dir_all(&root);
+
+    let Some(output) = run_native(&ir) else {
+        return;
+    };
     assert!(
         output.status.success(),
         "binary exited with {}\nstdout:\n{}\nstderr:\n{}",
@@ -1480,25 +1517,595 @@ main()
 }
 
 #[test]
-fn match_with_block_arm_body_is_rejected() {
-    let source = r#"import { Console } from "std/process"
+fn runs_match_with_block_arm_body_and_yield() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
 
-function main(): void {
-  let r = match (3) {
+function classify(n: number): number {
+  return match (n) {
     3 => {
       Console.log("hit")
+      yield 30
+    }
+    _ => {
+      let doubled = n * 2
+      yield doubled + 1
     }
   }
-  Console.log(r)
 }
 
-main()
-"#;
-    let result = tsp_backend_native::emit_module(source, Path::new("in-memory-test.tsp"));
-    assert!(result.is_err(), "expected a diagnostic, got assembly");
-    let diagnostics = result.unwrap_err();
-    assert!(
-        diagnostics.iter().any(|d| d.to_string().contains("块体")),
-        "unexpected diagnostics: {diagnostics:?}"
+Console.log(classify(3))
+Console.log(classify(5))
+"#,
+        "hit\n30\n11\n",
+    );
+}
+
+#[test]
+fn runs_const_and_tagged_enums_with_match() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+enum Color {
+  Red,
+  Green = 10,
+  Blue,
+}
+
+enum Option {
+  Some(value: number),
+  None(),
+}
+
+function unwrapOr(opt: Option, fallback: number): number {
+  return match (opt) {
+    Option.Some(v) if (v > 0) => v * 10,
+    Option.Some(v) => v,
+    Option.None() => fallback,
+  }
+}
+
+Console.log(Color.Red, Color.Green, Color.Blue)
+Console.log(match (Color.Blue) {
+  Color.Red => "r"
+  Color.Blue => "b"
+  _ => "other"
+})
+Console.log(unwrapOr(Option.Some(4), 99))
+Console.log(unwrapOr(Option.Some(-2), 99))
+Console.log(unwrapOr(Option.None(), 99))
+"#,
+        "0 10 11\nb\n40\n-2\n99\n",
+    );
+}
+
+#[test]
+fn runs_match_with_array_patterns() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function describe(xs: number[]): number {
+  return match (xs) {
+    [] => 0,
+    [single] => single,
+    [first, second, ...rest] => first + second + rest.length,
+  }
+}
+
+Console.log(describe([]))
+Console.log(describe([7]))
+Console.log(describe([10, 20]))
+Console.log(describe([10, 20, 30, 40]))
+"#,
+        "0\n7\n30\n32\n",
+    );
+}
+
+#[test]
+fn runs_namespaces_including_nested_and_mutable_state() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+namespace Counter {
+  export let value = 10
+  export function inc(step: number): number {
+    value += step
+    return value
+  }
+  export namespace Inner {
+    export const factor = 3
+    export function triple(n: number): number {
+      return n * factor
+    }
+  }
+}
+
+Console.log(Counter.value)
+Console.log(Counter.inc(5))
+Console.log(Counter.inc(2))
+Console.log(Counter.Inner.triple(Counter.value))
+"#,
+        "10\n15\n17\n51\n",
+    );
+}
+
+#[test]
+fn runs_rest_params_spreads_destructuring_params_and_generics() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function id<T>(x: T): T {
+  return x
+}
+
+function sumAll(base: number, ...nums: number[]): number {
+  let total = base
+  for (let n of nums) {
+    total += n
+  }
+  return total
+}
+
+function addPair([a, b]: number[]): number {
+  return a + b
+}
+
+let a = [2, 3]
+let b = [4, 5]
+let combined = [1, ...a, ...b]
+Console.log(id<number>(combined.length).toString())
+Console.log(sumAll(100, ...combined).toString())
+Console.log(sumAll(50).toString())
+Console.log(addPair([12, 30]).toString())
+"#,
+        "5\n115\n50\n42\n",
+    );
+}
+
+#[test]
+fn runs_closures_first_class_functions_and_trailing_closures() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function double(x: number): number {
+  return x * 2
+}
+
+function apply(x: number, fn: (n: number) => number): number {
+  return fn(x)
+}
+
+function makeCounter(start: number): () => number {
+  let count = start
+  return () => {
+    count += 1
+    return count
+  }
+}
+
+function makeAdder(a: number): (b: number) => number {
+  return (b: number) => a + b
+}
+
+function runThunk(fn: () => number): number {
+  return fn()
+}
+
+let c = makeCounter(10)
+Console.log(c().toString(), c().toString(), c().toString())
+Console.log(makeAdder(7)(8).toString())
+Console.log(apply(21, double).toString())
+let base = 5
+Console.log(runThunk { base * base }.toString())
+let cube = (n: number) => {
+  n * n * n
+}
+Console.log(cube(3).toString())
+"#,
+        "11 12 13\n15\n42\n25\n27\n",
+    );
+}
+
+#[test]
+fn runs_optional_chaining_and_for_in_and_destructuring_for_of() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let empty: number[] = null
+let nums = [10, 20, 30]
+Console.log(empty?.length, nums?.length)
+Console.log(empty?.[1].toString(), nums?.[1].toString())
+
+let maybeFn: () => number = null
+let realFn = () => 77
+Console.log(maybeFn?.().toString(), realFn?.().toString())
+
+let sum = 0
+let pairs = [[1, 2], [3, 4], [5, 6]]
+for (let [x, y] of pairs) {
+  sum += x * y
+}
+Console.log(sum)
+
+for (let k in nums) {
+  Console.log(k)
+}
+"#,
+        "0 3\n0 20\n0 77\n44\n0\n1\n2\n",
+    );
+}
+
+#[test]
+fn runs_classes_inheritance_vtables_getters_setters_and_statics() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Animal {
+  static count: number = 0
+  static {
+    Animal.count = 10
+  }
+
+  constructor(public name: string) {
+    Animal.count += 1
+  }
+
+  speak(): string {
+    return "..."
+  }
+
+  static total(): number {
+    return Animal.count
+  }
+}
+
+class Dog extends Animal {
+  private _energy: number = 5
+
+  constructor(name: string, public breed: string) {
+    super(name)
+  }
+
+  override speak(): string {
+    return this.name + ":" + super.speak() + ":woof"
+  }
+
+  get energy(): number {
+    return this._energy
+  }
+
+  set energy(v: number) {
+    this._energy = v
+  }
+}
+
+function greet(a: Animal): string {
+  return a.speak()
+}
+
+let d = new Dog("Rex", "Corgi")
+let a: Animal = d
+Console.log(greet(a))
+Console.log(d.breed)
+Console.log(d.energy)
+d.energy = 42
+Console.log(d.energy)
+Console.log(Animal.total())
+Console.log(d instanceof Dog, d instanceof Animal, a instanceof Dog)
+"#,
+        "Rex:...:woof\nCorgi\n5\n42\n11\ntrue true true\n",
+    );
+}
+
+#[test]
+fn runs_match_type_patterns_and_operator_overloading() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Vec2 {
+  constructor(public x: number, public y: number) {}
+
+  add(other: Vec2): Vec2 {
+    return new Vec2(this.x + other.x, this.y + other.y)
+  }
+
+  equals(other: Vec2): boolean {
+    return this.x == other.x && this.y == other.y
+  }
+
+  negate(): Vec2 {
+    return new Vec2(-this.x, -this.y)
+  }
+}
+
+class Circle {
+  constructor(public radius: number) {}
+}
+
+function areaTag(shape: Vec2): number {
+  return match (shape) {
+    (c: Circle) => c.radius * c.radius,
+    (v: Vec2) => v.x + v.y,
+    _ => 0,
+  }
+}
+
+let p = new Vec2(3, 4)
+let q = new Vec2(1, 2)
+let s = p + q
+let neg = -q
+Console.log(s.x, s.y)
+Console.log(neg.x, neg.y)
+Console.log(s == new Vec2(4, 6), s != new Vec2(4, 6))
+Console.log(areaTag(s))
+"#,
+        "4 6\n-1 -2\ntrue false\n10\n",
+    );
+}
+
+#[test]
+fn runs_using_disposable_lifo_and_early_return() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Guard {
+  constructor(public label: string) {
+    Console.log("open:" + label)
+  }
+
+  dispose(): void {
+    Console.log("close:" + this.label)
+  }
+}
+
+function work(): number {
+  using first = new Guard("A")
+  using second = new Guard("B")
+  Console.log("body")
+  return 99
+}
+
+Console.log(work())
+"#,
+        "open:A\nopen:B\nbody\nclose:B\nclose:A\n99\n",
+    );
+}
+
+#[test]
+fn runs_function_with_more_than_eight_parameters() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function sum10(
+  a: number,
+  b: number,
+  c: number,
+  d: number,
+  e: number,
+  f: number,
+  g: number,
+  h: number,
+  i: number,
+  j: number
+): number {
+  return a + b + c + d + e + f + g + h + i + j
+}
+
+Console.log(sum10(1, 2, 3, 4, 5, 6, 7, 8, 9, 10))
+"#,
+        "55\n",
+    );
+}
+
+#[test]
+fn runs_async_await_and_promises() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+
+async function doubleAsync(x: number): Promise<number> {
+  return x * 2
+}
+
+async function compute(): Promise<number> {
+  let a = await doubleAsync(10)
+  let b = await Promise.resolve(22)
+  let c = await new Promise<number>((resolve, reject) => {
+    resolve(a + b)
+  })
+  return c
+}
+
+let asyncArrow = async (n: number): Promise<number> => {
+  let base = await compute()
+  return base + n
+}
+
+let res = await asyncArrow(8)
+Console.log(res.toString())
+"#,
+        "50\n",
+    );
+}
+
+#[test]
+fn runs_try_catch_finally_with_typed_error_clauses_and_guards() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+class NetError extends Error {
+  constructor(message: string, public code: number) {
+    super(message)
+  }
+}
+
+class AuthError extends Error {
+  constructor(message: string) {
+    super(message)
+  }
+}
+
+async function fetchUrl(kind: number): Promise<string, Error> {
+  if (kind == 1) {
+    await Promise.reject(new NetError("missing", 404))
+  }
+  if (kind == 2) {
+    await Promise.reject(new NetError("timeout", 504))
+  }
+  if (kind == 3) {
+    await Promise.reject(new AuthError("denied"))
+  }
+  return "ok"
+}
+
+async function runCase(kind: number): Promise<string> {
+  try {
+    let val = await fetchUrl(kind)
+    return "val:" + val
+  } catch (e: NetError) if (e.code == 404) {
+    return "not-found:" + e.message
+  } catch (e: NetError) {
+    return "net:" + e.code.toString()
+  } catch (e: AuthError) {
+    return "auth:" + e.message
+  } finally {
+    Console.log("fin:" + kind.toString())
+  }
+}
+
+Console.log(await runCase(0))
+Console.log(await runCase(1))
+Console.log(await runCase(2))
+Console.log(await runCase(3))
+"#,
+        "fin:0\nval:ok\nfin:1\nnot-found:missing\nfin:2\nnet:504\nfin:3\nauth:denied\n",
+    );
+}
+
+#[test]
+fn runs_await_using_and_for_await_of() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+
+class AsyncRes {
+  constructor(public name: string) {
+    Console.log("open:" + name)
+  }
+
+  async dispose(): Promise<void> {
+    Console.log("close:" + this.name)
+  }
+}
+
+async function run(): Promise<number> {
+  await using a = new AsyncRes("first")
+  await using b = new AsyncRes("second")
+  let items = [Promise.resolve(10), Promise.resolve(20), Promise.resolve(30)]
+  let sum = 0
+  for await (let v of items) {
+    sum += v
+  }
+  return sum
+}
+
+let total = await run()
+Console.log(total.toString())
+"#,
+        "open:first\nopen:second\nclose:second\nclose:first\n60\n",
+    );
+}
+
+#[test]
+fn runs_multi_file_relative_modules_reexports_and_cross_module_inheritance() {
+    assert_native_project_stdout(
+        &[
+            (
+                "math.tsp",
+                r#"export let counter = 10
+
+export function add(a: number, b: number): number {
+  return a + b
+}
+
+export function bump(delta: number): number {
+  counter += delta
+  return counter
+}
+
+export default function triple(n: number): number {
+  return n * 3
+}
+"#,
+            ),
+            (
+                "shapes/index.tsp",
+                r#"export enum Color {
+  Red = 1,
+  Green = 2,
+  Blue = 3,
+}
+
+export enum Opt {
+  Some(value: number),
+  None(),
+}
+
+export class Point {
+  constructor(public x: number, public y: number) {}
+
+  sum(): number {
+    return this.x + this.y
+  }
+}
+
+export default 42
+"#,
+            ),
+            (
+                "barrel.tsp",
+                r#"export { add as plus, bump, counter } from "./math"
+export * from "./shapes"
+export * as MathNS from "./math"
+"#,
+            ),
+            (
+                "main.tsp",
+                r#"import { Console } from "std/process"
+import triple from "./math"
+import answer from "./shapes"
+import * as Barrel from "./barrel"
+import { plus, bump, counter, Point, Color, Opt, MathNS } from "./barrel"
+
+class Point3D extends Point {
+  constructor(x: number, y: number, public z: number) {
+    super(x, y)
+  }
+
+  override sum(): number {
+    return super.sum() + this.z
+  }
+}
+
+Console.log(plus(3, 4), triple(5), answer)
+Console.log(counter, bump(7), counter)
+Console.log(MathNS.add(10, 20), Barrel.Color.Blue)
+
+let p = new Point3D(1, 2, 3)
+Console.log(p.sum(), p instanceof Point, p instanceof Point3D)
+
+let o = Opt.Some(99)
+let v = match (o) {
+  Opt.Some(n) => n + 1,
+  Opt.None() => 0,
+}
+Console.log(v, Color.Green)
+"#,
+            ),
+        ],
+        "main.tsp",
+        "7 15 42\n10 17 17\n30 3\n6 true true\n100 2\n",
     );
 }

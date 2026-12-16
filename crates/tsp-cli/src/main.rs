@@ -360,11 +360,11 @@ fn run_build(entry: &str, output: Option<&str>, emit: &str) -> ExitCode {
         _ => unreachable!("clap selects the emit backend"),
     };
     match result {
-        Ok(assembly) => {
+        Ok(emitted) => {
             if emit == "native" {
-                link_native_assembly(&assembly, &output)
+                link_native_llvm_ir(&emitted, &output)
             } else {
-                if let Err(error) = write_output(&output, &assembly) {
+                if let Err(error) = write_output(&output, &emitted) {
                     eprintln!("error: could not write `{}`: {error}", output.display());
                     return ExitCode::FAILURE;
                 }
@@ -381,32 +381,36 @@ fn run_build(entry: &str, output: Option<&str>, emit: &str) -> ExitCode {
     }
 }
 
-/// Writes the generated assembly to a temporary file and links it into an
-/// executable with the system C compiler, then removes the temporary file.
-fn link_native_assembly(assembly: &str, output: &Path) -> ExitCode {
+/// Writes the generated LLVM IR to a temporary `.ll` file and compiles/links
+/// it into a native executable with `clang`, then removes the temporary file.
+fn link_native_llvm_ir(llvm_ir: &str, output: &Path) -> ExitCode {
     let directory = match output.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let assembly_path = directory.join(format!(
-        ".tsp-native-{}.{}.s",
+    let ir_path = directory.join(format!(
+        ".tsp-native-{}.{}.ll",
         std::process::id(),
         unique_suffix()
     ));
-    if let Err(error) = write_output(&assembly_path, assembly) {
-        eprintln!(
-            "error: could not write `{}`: {error}",
-            assembly_path.display()
-        );
+    if let Err(error) = write_output(&ir_path, llvm_ir) {
+        eprintln!("error: could not write `{}`: {error}", ir_path.display());
         return ExitCode::FAILURE;
     }
 
-    let status = std::process::Command::new("cc")
-        .arg(&assembly_path)
+    let compiler = std::env::var_os("TSP_CLANG").unwrap_or_else(|| OsString::from("clang"));
+    let mut command = std::process::Command::new(&compiler);
+    command
+        .arg("-Wno-override-module")
+        .arg("-O2")
+        .arg(&ir_path)
         .arg("-o")
-        .arg(output)
-        .status();
-    let _ = fs::remove_file(&assembly_path);
+        .arg(output);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    command.arg("-lm");
+
+    let status = command.status();
+    let _ = fs::remove_file(&ir_path);
 
     match status {
         Ok(status) if status.success() => {
@@ -418,7 +422,10 @@ fn link_native_assembly(assembly: &str, output: &Path) -> ExitCode {
             ExitCode::FAILURE
         }
         Err(error) => {
-            eprintln!("error: could not run `cc`: {error}");
+            eprintln!(
+                "error: could not run `{}`: {error}",
+                Path::new(&compiler).display()
+            );
             ExitCode::FAILURE
         }
     }
