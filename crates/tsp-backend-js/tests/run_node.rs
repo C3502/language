@@ -1,7 +1,7 @@
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
-use tsp_backend_js::emit_module;
+use tsp_backend_js::{emit_module, emit_project};
 
 fn run_node(javascript: &str) -> Option<std::process::Output> {
     static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
@@ -22,7 +22,10 @@ fn run_node(javascript: &str) -> Option<std::process::Output> {
     let output = match output {
         Ok(output) => output,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            eprintln!("skipping node integration assertion: `node` was not found");
+            if std::env::var_os("TSP_REQUIRE_NODE").is_some() {
+                panic!("node was not found, but TSP_REQUIRE_NODE is set");
+            }
+            eprintln!("skipping node integration assertion: node was not found");
             return None;
         }
         Err(error) => panic!("failed to run node: {error}"),
@@ -31,19 +34,40 @@ fn run_node(javascript: &str) -> Option<std::process::Output> {
     Some(output)
 }
 
+fn normalize(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}
+
+fn emit(source: &str) -> String {
+    emit_module(source, std::path::Path::new("test.tsp")).unwrap_or_else(|diagnostics| {
+        panic!("emission failed for source:\n{source}\ndiagnostics: {diagnostics:#?}")
+    })
+}
+
 fn assert_node_stdout(javascript: &str, expected: &str) {
     let Some(output) = run_node(javascript) else {
         return;
     };
 
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         output.status.success(),
-        "node exited with {}\nstdout:\n{}\nstderr:\n{}",
+        "node exited with {}\nstdout:\n{stdout}\nstderr:\n{stderr}\njavascript:\n{javascript}",
         output.status,
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert_eq!(normalize(&stdout), normalize(expected));
+}
+
+fn run_tsh(source: &str) -> String {
+    emit(&format!(
+        "import {{ Console }} from \"std/process\"\n\n{source}"
+    ))
+}
+
+fn assert_run(source: &str, expected: &str) {
+    let javascript = run_tsh(source);
+    assert_node_stdout(&javascript, expected);
 }
 
 #[test]
@@ -113,4 +137,684 @@ Console.log("ok");
         emit_module(source, std::path::Path::new("asi.tsp")).expect("emission should succeed");
 
     assert_node_stdout(&javascript, "ok\n");
+}
+
+#[test]
+fn runs_all_control_flow_statements() {
+    assert_run(
+        r#"
+let total = 0
+let i = 0
+while (i < 5) {
+  i += 1
+  if (i === 2) { continue }
+  if (i === 5) { break }
+  total += i
+}
+do {
+  total += 10
+} while (false)
+for (let j = 0; j < 3; j += 1) {
+  total += j
+}
+let listed = ""
+for (const value of [1, 2, 3]) {
+  listed = listed + value
+}
+let chars = ""
+for (const character of "ab") {
+  chars = chars + character
+}
+let keys = ""
+for (const key in ["x", "y"]) {
+  keys = keys + key
+}
+Console.log(total + ":" + listed + ":" + chars + ":" + keys)
+"#,
+        "21:123:ab:01\n",
+    );
+}
+
+#[test]
+fn runs_classes_inheritance_defaults_and_callable_construction() {
+    assert_run(
+        r#"
+interface Named {
+  name(): String
+  label(): String {
+    return "[" + this.name() + "]"
+  }
+}
+
+class Base implements Named {
+  static count: Number = 0
+  value: Number = 1
+  constructor(public id: Number) {
+    Base.count += 1
+  }
+  name(): String {
+    return "base" + this.id
+  }
+  get doubled(): Number {
+    return this.value * 2
+  }
+  set doubled(next: Number) {
+    this.value = next / 2
+  }
+  greet(): String {
+    return "hi"
+  }
+}
+
+class Child extends Base {
+  constructor(id: Number, public extra: Number) {
+    super(id)
+  }
+  greet(): String {
+    return super.greet() + "!"
+  }
+  label(): String {
+    return "custom"
+  }
+}
+
+const a = new Base(1)
+const b = Child(2, 7)
+const c = new Child(3, 8)
+b.doubled = 20
+Console.log(
+  a.label() + "|" + b.label() + "|" + b.greet() + "|" + b.id + "|" +
+  b.extra + "|" + b.doubled + "|" + (b instanceof Base) + "|" + (b instanceof Child) + "|" +
+  Base.count + "|" + c.id
+)
+"#,
+        "[base1]|custom|hi!|2|7|20|true|true|3|3\n",
+    );
+}
+
+#[test]
+fn runs_constant_and_tagged_enums() {
+    assert_run(
+        r#"
+enum Color { Red, Green, Blue }
+enum Direction { Up = 10, Down, Left = "left" }
+enum Option {
+  Some(value: Number),
+  None(),
+}
+function describe(option: Option): String {
+  return match (option) {
+    Option.Some(value) if (value > 10) => "big:" + value,
+    Option.Some(value) => "some:" + value,
+    Option.None() => "none",
+  }
+}
+function colorName(color: Color): String {
+  return match (color) {
+    Color.Red => "red",
+    Color.Green => "green",
+    _ => "other",
+  }
+}
+const option = Option.Some(12)
+Console.log(
+  Color.Red + "," + Color.Blue + "," + Direction.Up + "," + Direction.Down + "," +
+  Direction.Left + "|" + describe(option) + "|" + describe(Option.Some(3)) + "|" +
+  describe(Option.None()) + "|" + colorName(Color.Green) + "|" + option.value
+)
+"#,
+        "0,2,10,11,left|big:12|some:3|none|green|12\n",
+    );
+}
+
+#[test]
+fn runs_namespaces_and_merged_namespace_members() {
+    assert_run(
+        r#"
+namespace Geometry {
+  export const unit = 1
+  export function double(value: Number): Number {
+    return value * 2
+  }
+  const hidden = 5
+  export namespace Inner {
+    export const factor = 3
+    export function scaled(value: Number): Number {
+      return value * factor + hidden
+    }
+  }
+}
+namespace Geometry {
+  export let counter = 4
+}
+namespace Network.Http {
+  export function port(): Number {
+    return 8080
+  }
+}
+class Config {
+  timeout: Number = 5000
+}
+namespace Config {
+  export function make(): Config {
+    return new Config()
+  }
+}
+Geometry.counter = 10
+Console.log(
+  Geometry.unit + "|" + Geometry.double(4) + "|" + Geometry.Inner.factor + "|" +
+  Geometry.Inner.scaled(2) + "|" + Geometry.counter + "|" + Network.Http.port() + "|" +
+  Config.make().timeout
+)
+"#,
+        "1|8|3|11|10|8080|5000\n",
+    );
+}
+
+#[test]
+fn runs_generators_and_custom_iterables() {
+    assert_run(
+        r#"import { IteratorResult } from "std/collections"
+
+function* values(): Generator<Number> {
+  yield 1
+  yield match (true) {
+    true => { yield 2 },
+    false => 0,
+  }
+  yield* [3, 4]
+  return 99
+}
+let text = ""
+for (const value of values()) {
+  text = text + value
+}
+class Counter {
+  current: Number = 0
+  iterator(): Counter {
+    return this
+  }
+  next(): IteratorResult<Number> {
+    this.current += 1
+    if (this.current <= 3) {
+      return IteratorResult.Yield(this.current)
+    }
+    return IteratorResult.Done(0)
+  }
+}
+let custom = ""
+for (const value of new Counter()) {
+  custom = custom + value
+}
+const generator = values()
+const first = generator.next()
+const second = generator.next()
+const summary = text + "|" + custom + "|" + first.value + "|" + second.value
+Console.log(summary)
+"#,
+        "1234|123|1|2\n",
+    );
+}
+
+#[test]
+fn runs_match_patterns_and_expressions() {
+    assert_run(
+        r#"
+enum Result {
+  Ok(value: Number),
+  Err(message: String),
+}
+class Animal {}
+class Dog extends Animal {}
+function classify(value: unknown): String {
+  return match (value) {
+    0 => "zero",
+    -1 => "minus",
+    "hi" => "greet",
+    true => "yes",
+    null => "null",
+    undefined => "undef",
+    NaN => "nan",
+    Infinity => "inf",
+    -Infinity => "ninf",
+    10n => "big",
+    [1, second, ...rest] => "array:" + second + ":" + rest[0],
+    Result.Ok(payload) => "ok:" + payload,
+    Result.Err(message) => "err:" + message,
+    (dog: Dog) if (true) => "dog",
+    (animal: Animal) if (true) => "animal",
+    ((n: Number) || (n: String)) if (true) => "numstr:" + n,
+    _ => "other",
+  }
+}
+let evaluations = 0
+function subject(): Number {
+  evaluations += 1
+  return 2
+}
+const matched = match (subject()) {
+  2 => "two",
+  _ => "no",
+}
+Console.log(
+  classify(0) + "," + classify(-1) + "," + classify("hi") + "," + classify(true) + "," +
+  classify(null) + "," + classify(undefined) + "," + classify(NaN) + "," +
+  classify(Infinity) + "," + classify(-Infinity) + "," + classify(10n) + "," +
+  classify([1, 2, 3]) + "," + classify(Result.Ok(5)) + "," +
+  classify(Result.Err("bad")) + "," + classify(new Dog()) + "," +
+  classify(new Animal()) + "," + classify(7) + "," + matched + ":" + evaluations
+)
+"#,
+        "zero,minus,greet,yes,null,undef,nan,inf,ninf,big,array:2:3,ok:5,err:bad,dog,animal,numstr:7,two:1\n",
+    );
+}
+
+#[test]
+fn runs_using_and_await_using_cleanup() {
+    assert_run(
+        r#"
+class Resource {
+  constructor(public name: String) {}
+  dispose(): void {
+    Console.log("dispose:" + this.name)
+  }
+}
+function body(): void {
+  using outer = new Resource("outer")
+  using inner = new Resource("inner")
+  using nothing = null
+  Console.log("body")
+}
+function early(): Number {
+  using resource = new Resource("early")
+  return 42
+}
+function loop(): void {
+  for (let i = 0; i < 3; i += 1) {
+    using item = new Resource("loop" + i)
+    if (i === 1) { continue }
+    if (i === 2) { break }
+    Console.log("iter" + i)
+  }
+}
+async function asyncBody(): Promise<void> {
+  await using resource = new AsyncResource("async")
+  Console.log("before await done")
+}
+class AsyncResource {
+  constructor(public name: String) {}
+  async dispose(): Promise<void> {
+    Console.log("async-dispose:" + this.name)
+  }
+}
+body()
+early()
+loop()
+await asyncBody()
+"#,
+        "body\ndispose:inner\ndispose:outer\ndispose:early\niter0\ndispose:loop0\ndispose:loop1\ndispose:loop2\nbefore await done\nasync-dispose:async\n",
+    );
+}
+
+#[test]
+fn runs_try_catch_finally_with_typed_guards_and_rethrow() {
+    assert_run(
+        r#"
+function boom(): Number {
+  const notCallable: Number = 1
+  return notCallable()
+}
+function guarded(flag: Boolean): String {
+  try {
+    return boom()
+  } catch (error: RangeError) {
+    return "range"
+  } catch (error: TypeError) if (flag) {
+    return "type-guard:" + error.name
+  } catch (error: TypeError) {
+    return "type-plain"
+  } catch {
+    return "other"
+  } finally {
+    Console.log("finally")
+  }
+}
+function fallback(): String {
+  try {
+    boom()
+  } catch (error: Error) if (false) {
+    return "never"
+  } catch (error: Error) {
+    return "caught:" + error.name
+  }
+}
+Console.log(guarded(true) + "|" + guarded(false) + "|" + fallback())
+"#,
+        "finally\nfinally\ntype-guard:TypeError|type-plain|caught:TypeError\n",
+    );
+}
+
+#[test]
+fn runs_async_await_and_for_await_of() {
+    assert_run(
+        r#"
+async function load(value: Number): Promise<Number> {
+  return value * 2
+}
+async function collect(): Promise<String> {
+  let total = 0
+  for await (const value of [load(1), load(2), load(3)]) {
+    total += value
+  }
+  const arrow = async (value: Number) => value + 1
+  const result = await arrow(total)
+  return "total=" + result
+}
+await asyncFunction()
+async function asyncFunction(): Promise<void> {
+  Console.log(await collect())
+}
+"#,
+        "total=13\n",
+    );
+}
+
+#[test]
+fn runs_functions_destructuring_spread_closures_and_operators() {
+    let tick = '\u{60}';
+    let interpolation = format!("{}{}name{}", '$', '{', '}');
+    let template_source = format!(
+        "let name = \"TSP\"\nconst greeting = {tick}Hello, {interpolation}!{tick}\nConsole.log(greeting)\n"
+    );
+    let javascript = run_tsh(
+        r#"
+function apply(value: Number, callback): Number {
+  return callback(value)
+}
+function collect(first, second = 5, ...rest): String {
+  return first + ":" + second + ":" + rest.length
+}
+function destructured([a, , b = 9, ...rest]): String {
+  return a + ":" + b + ":" + rest[0]
+}
+function makeAdder(base: Number) {
+  return (value: Number) => base + value
+}
+const doubled = apply(4, (value) => value * 2)
+const trailing = apply(8) { return 8 + 1 }
+const trailing2 = apply(8) { 8 + 2 }
+let array = [1, 2, 3]
+const copied = [0, ...array, 4]
+const sum = (a, b) => a + b
+const spreadTotal = sum(...[6, 7])
+const optional = null
+const maybe = optional?.value
+const absent = optional?.[0]
+const fallback = optional?.method?.()
+let assigned = null
+assigned ??= 12
+let bit = ~5
+let power = 2 ** 3
+bit <<= 1
+Console.log(
+  doubled + "|" + trailing + "|" + trailing2 + "|" + collect(1) + "|" + collect(1, 2, 3, 4) + "|" +
+  destructured([1, 2, 3, 4]) + "|" + makeAdder(10)(5) + "|" + copied.length + "|" +
+  copied[1] + ":" + copied[4] + "|" + spreadTotal + "|" + maybe + "|" + absent + "|" +
+  fallback + "|" + assigned + "|" + bit + "|" + power
+)
+"#,
+    );
+    assert_node_stdout(
+        &javascript,
+        "8|9|10|1:5:0|1:2:2|1:3:4|15|5|1:4|13|undefined|undefined|undefined|12|-12|8\n",
+    );
+
+    let template_js = format!("import {{ Console }} from \"std/process\"\n\n{template_source}");
+    let emitted = emit(&template_js);
+    assert_node_stdout(&emitted, "Hello, TSP!\n");
+}
+
+#[test]
+fn runs_runtime_type_checks_casts_and_traps() {
+    assert_run(
+        r#"
+class Base {}
+class Child extends Base {}
+function isBase(value: unknown): Boolean {
+  return value instanceof Base
+}
+function castString(value: unknown): String {
+  return value as String
+}
+const value = castString("ok")
+Console.log(value + "|" + isBase(new Child()) + "|" + isBase("x"))
+"#,
+        "ok|true|false\n",
+    );
+
+    let javascript = run_tsh("const values = [1, 2]\nConsole.log(values[5])\n");
+    let Some(output) = run_node(&javascript) else {
+        return;
+    };
+    assert!(!output.status.success(), "out-of-bounds read must fail");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("index out of bounds"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let javascript = run_tsh(
+        r#"
+function castString(value: unknown): String {
+  return value as String
+}
+castString(1)
+"#,
+    );
+    let Some(output) = run_node(&javascript) else {
+        return;
+    };
+    assert!(!output.status.success(), "failed cast must fail");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cast to String failed"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let javascript = run_tsh(
+        r#"
+try {
+  const values = [1]
+  const value = values[3]
+} catch (error: Error) {
+  Console.log("must not catch trap")
+}
+Console.log("after")
+"#,
+    );
+    let Some(output) = run_node(&javascript) else {
+        return;
+    };
+    assert!(!output.status.success(), "trap must bypass catch");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("must not catch trap"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
+fn runs_bundled_multi_file_projects() {
+    let unique = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "tsp-backend-js-project-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).expect("create dir");
+    let files = [
+        (
+            "base.tsp",
+            "export class Base { constructor(public id: Number) {} label(): String { return \"base\" + this.id } }\n",
+        ),
+        (
+            "lib.tsp",
+            "import { Base } from \"./base\"\nimport type { Named } from \"./types\"\nexport interface Tagged { tag(): String { return \"tag\" } }\nexport enum Color { Red = 1, Blue = 2 }\nexport class Counter extends Base implements Tagged { constructor(id: Number) { super(id) } bump(): Number { return this.id + Color.Blue } }\nexport function add(a: Number, b: Number): Number { return a + b }\nexport default function greet(): String { return \"hi\" }\n",
+        ),
+        (
+            "types.tsp",
+            "export interface Named { name(): String }\n",
+        ),
+        (
+            "mod.tsp",
+            "export const value: Number = 10\nexport function twice(n: Number): Number { return n * 2 }\n",
+        ),
+        (
+            "reexport.tsp",
+            "export { value as renamed } from \"./mod\"\nexport * from \"./mod\"\nexport * as ns from \"./lib\"\nexport * from \"./lib\"\nexport const extra: Number = 1\n",
+        ),
+        (
+            "main.tsp",
+            "import { Console } from \"std/process\"\nimport { add, Counter, Color } from \"./lib\"\nimport greet from \"./lib\"\nimport { renamed, twice } from \"./reexport\"\nimport * as M from \"./mod\"\nimport { ns } from \"./reexport\"\nconst counter = new Counter(3)\nConsole.log(add(1, 2) + \"|\" + counter.label() + \"|\" + counter.bump() + \"|\" + counter.tag() + \"|\" + greet() + \"|\" + renamed + \"|\" + twice(4) + \"|\" + M.value + \"|\" + Color.Blue + \"|\" + ns.Color.Blue)\n",
+        ),
+    ];
+    for (name, source) in files {
+        std::fs::write(dir.join(name), source).expect("write fixture");
+    }
+    let javascript = emit_project(&dir, "main.tsp").unwrap_or_else(|diagnostics| {
+        let _ = std::fs::remove_dir_all(&dir);
+        panic!("project emission failed: {diagnostics:#?}");
+    });
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_node_stdout(&javascript, "3|base3|5|tag|hi|10|8|10|2|2\n");
+}
+
+#[test]
+fn runs_operator_overloading_protocols() {
+    assert_run(
+        r#"
+import { Ordering } from "std/operator"
+import type { Addition, Equatable, Comparable, IndexReadable, IndexWritable, Negation } from "std/operator"
+
+class Vec implements Addition<Vec, Vec>, Equatable<Vec>, Comparable<Vec>, IndexReadable<Number, Number>, IndexWritable<Number, Number>, Negation<Vec> {
+  constructor(public x: Number, public y: Number) {}
+  add(other: Vec): Vec { return new Vec(this.x + other.x, this.y + other.y) }
+  equals(other: Vec): Boolean { return this.x === other.x && this.y === other.y }
+  compareTo(other: Vec): Ordering { if (this.x < other.x) return Ordering.Less; if (this.x > other.x) return Ordering.Greater; return Ordering.Equal }
+  get(index: Number): Number { return index === 0 ? this.x : this.y }
+  set(index: Number, value: Number): void { if (index === 0) { this.x = value } else { this.y = value } }
+  negate(): Vec { return new Vec(-this.x, -this.y) }
+}
+
+let a = new Vec(1, 2)
+let b = new Vec(3, 4)
+const sum = a + b
+const neg = -a
+a += b
+const neq = a !== b
+const less = new Vec(1, 0) < new Vec(2, 0)
+const le = new Vec(1, 0) <= new Vec(1, 0)
+const gt = new Vec(3, 0) > new Vec(2, 0)
+const eq = new Vec(1, 2) === new Vec(1, 2)
+a[0] = 9
+Console.log(sum.x + ":" + sum.y + "|" + neg.x + "|" + a.x + ":" + a.y + "|" + neq + "|" + less + "|" + le + "|" + gt + "|" + eq + "|" + a.get(0) + "|" + a[0])
+"#,
+        "4:6|-1|9:6|true|true|true|true|true|9|9\n",
+    );
+}
+
+#[test]
+fn runs_generic_rtti_interfaces_and_casts() {
+    assert_run(
+        r#"
+class Box<T> {
+  constructor(public value: T) {}
+}
+interface Named {
+  name(): String
+}
+class Person implements Named {
+  name(): String { return "person" }
+}
+function isType<T>(value: unknown): Boolean {
+  return value instanceof T
+}
+function castTo<T>(value: unknown): T {
+  return value as T
+}
+const numberBox = new Box<Number>(1)
+const stringBox = Box<String>("x")
+const person = new Person()
+const unionValue = 5
+Console.log(
+  (numberBox instanceof Box<Number>) + "|" + (numberBox instanceof Box<String>) + "|" +
+  (stringBox instanceof Box<String>) + "|" + isType<Number>(3) + "|" + isType<String>(3) + "|" +
+  (person instanceof Named) + "|" + (unionValue instanceof (Number | String)) + "|" +
+  (unionValue instanceof (Number & String)) + "|" + castTo<String>("ok")
+)
+"#,
+        "true|false|true|true|false|true|true|false|ok\n",
+    );
+
+    let javascript = run_tsh(
+        "function castTo<T>(value: unknown): T { return value as T }\ncastTo<Number>(\"bad\")\n",
+    );
+    let Some(output) = run_node(&javascript) else {
+        return;
+    };
+    assert!(!output.status.success(), "failed generic cast must trap");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("cast to T failed"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn runs_stdlib_runtime_surface() {
+    assert_run(
+        r#"
+import { Map, Set } from "std/collections"
+import { Math, JSON } from "std/utils"
+import { Promise, PromiseSettledResult, setTimeout, AbortController } from "std/async"
+import { Uint8Array, DataView, ArrayBuffer } from "std/binary"
+import { RegExp } from "std"
+import { Ordering } from "std/operator"
+
+const map = new Map<String, Number>()
+map.set("a", 1)
+map.set("b", 2)
+const set = new Set<Number>([1, 2, 2, 3])
+let entries = ""
+for (const [key, value] of map) { entries += key + value }
+let values = ""
+for (const value of set) { values += value }
+const array = [1, 2, 3]
+let units = 0
+for (const unit of "A💡".codeUnits()) { units += 1 }
+let points = ""
+for (const point of "ab".iterator()) { points += point }
+const parsed = await JSON.parse("{\"a\": 2}")
+const text = await JSON.stringify([1, 2])
+const bytes = new Uint8Array([1, 2, 3])
+const view = new DataView(new ArrayBuffer(4))
+view.setInt8(0, 7)
+const all = await Promise.all([1, Promise.resolve(2), 3])
+const settled = await Promise.allSettled([Promise.resolve(4), Promise.reject(new Error("boom"))])
+const raced = await Promise.race([Promise.resolve(9)])
+const controller = new AbortController()
+controller.abort()
+let timed = false
+await new Promise<void>((resolve) => { setTimeout(() => { timed = true; resolve() }, 1) })
+Console.log(
+  entries + "|" + values + "|" + array.length + "|" + units + "|" + points + "|" + parsed.a + "|" +
+  text + "|" + bytes[1] + "|" + view.getInt8(0) + "|" + all.length + "|" + all[1] + "|" +
+  settled[0].value + "|" + settled[1].reason.message + "|" + raced + "|" + controller.signal.aborted + "|" + timed + "|" +
+  new RegExp("a+").test("caa") + "|" + Math.floor(2.9) + "|" + Ordering.Less + "|" + (2 < 3)
+)
+"#,
+        "a1b2|123|3|3|ab|2|[1,2]|2|7|3|2|4|boom|9|true|true|true|2|0|true\n",
+    );
 }

@@ -328,30 +328,30 @@ const strictNotEqual: Boolean = 1 !== 2
 
 #[test]
 fn rejects_unsupported_statement() {
-    let diagnostics =
-        emit_module("while (true) {}\n", Path::new("unsupported-statement.tsp")).unwrap_err();
+    let source = "import fallback from \"./mod\"\n";
+    let diagnostics = emit_module(source, Path::new("unsupported-statement.tsp")).unwrap_err();
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
     assert_eq!(diagnostics[0].code.as_deref(), Some("backend-unsupported"));
     assert!(
-        diagnostics[0].message.contains("while"),
+        diagnostics[0].message.contains("默认导入"),
         "{}",
         diagnostics[0].message
     );
-    assert_eq!(diagnostics[0].line_column("while (true) {}\n"), (1, 1));
+    assert_eq!(diagnostics[0].line_column(source), (1, 1));
 }
 
 #[test]
 fn rejects_unsupported_expression() {
     let diagnostics = emit_module(
-        "const promise = new Promise()\n",
+        "const module = import(\"./runtime\")\n",
         Path::new("new-expression.tsp"),
     )
     .unwrap_err();
 
     assert_eq!(diagnostics[0].code.as_deref(), Some("backend-unsupported"));
     assert!(
-        diagnostics[0].message.contains("new"),
+        diagnostics[0].message.contains("import"),
         "{}",
         diagnostics[0].message
     );
