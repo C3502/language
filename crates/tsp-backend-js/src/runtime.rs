@@ -854,19 +854,21 @@ function %current_fn_targ_d%(index) {
     }
   }
   const TSPJSON = {
-    parse(text) {
-      return new BasePromise((resolve, reject) => {
-        try { resolve(g.JSON.parse(text)); } catch (error) { reject(error); }
-      });
-    },
-    stringify(value, replacer, space) {
-      return new BasePromise((resolve) => {
-        resolve(g.JSON.stringify(value, replacer, space));
-      });
-    },
+    parse(text) { return g.JSON.parse(text); },
+    stringify(value, replacer, space) { return g.JSON.stringify(value, replacer, space); },
     rawJSON(text) { return g.JSON.rawJSON ? g.JSON.rawJSON(text) : text; },
     isRawJSON(value) { return g.JSON.isRawJSON ? g.JSON.isRawJSON(value) : false; },
   };
+  class TSPWeakRef {
+    constructor(target) {
+      if (target !== null && (typeof target === "object" || typeof target === "function")) {
+        this.ref = new g.WeakRef(target);
+      } else {
+        this.value = target;
+      }
+    }
+    deref() { return this.ref ? this.ref.deref() : this.value; }
+  }
   return {
     Object: g.Object,
     Number: g.Number,
@@ -876,7 +878,7 @@ function %current_fn_targ_d%(index) {
     Symbol: g.Symbol,
     Error: g.Error,
     RegExp: g.RegExp,
-    WeakRef: g.WeakRef,
+    WeakRef: TSPWeakRef,
     Array: g.Array,
     Map: g.Map,
     Set: g.Set,

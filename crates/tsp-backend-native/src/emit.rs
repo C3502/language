@@ -2391,9 +2391,24 @@ ret_false:
             Some(op) => {
                 let current = self.load_var(target);
                 let rhs = self.emit_expression(value);
-                let target_is_float =
-                    self.module.value_kinds.get(target).copied() == Some(MirValueKind::Float);
-                let value_is_float = self.expression_value_kind(value) == MirValueKind::Float;
+                let target_kind = self
+                    .module
+                    .value_kinds
+                    .get(target)
+                    .copied()
+                    .unwrap_or(MirValueKind::Unknown);
+                let value_kind = self.expression_value_kind(value);
+                if op == "+"
+                    && (target_kind == MirValueKind::String || value_kind == MirValueKind::String)
+                {
+                    let left_str = self.emit_value_to_string(&current, target_kind);
+                    let right_str = self.emit_value_to_string(&rhs, value_kind);
+                    let updated = self.emit_string_concat(&left_str, &right_str);
+                    self.store_var(target, &updated);
+                    return updated;
+                }
+                let target_is_float = target_kind == MirValueKind::Float;
+                let value_is_float = value_kind == MirValueKind::Float;
                 let updated = if target_is_float || value_is_float {
                     self.emit_float_binary(op, &current, target_is_float, &rhs, value_is_float)
                 } else {

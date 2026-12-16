@@ -1775,3 +1775,402 @@ Console.log((3 < 4).toString())
         assert_eq!(js, native, "CLI JavaScript and native stdout diverged");
     }
 }
+
+#[test]
+fn parity_stdlib_string_methods_and_conversion() {
+    assert_parity(
+        "stdlib-string",
+        r#"import { Console } from "std/process"
+
+let s = "  Hello World  "
+Console.log(s.trim())
+Console.log("[" + "  hi  ".trimStart() + "]", "[" + "  hi  ".trimEnd() + "]")
+Console.log("hello".length, "hello".charAt(1), "hello".charCodeAt(0), "hello".at(-1))
+Console.log("hello".indexOf("l"), "hello".lastIndexOf("l"))
+Console.log("hello".includes("ell"), "hello".startsWith("he"), "hello".endsWith("lo"))
+Console.log("hello".slice(1, 4), "hello".slice(-2), "hello".substring(1, 3))
+Console.log("AbC".toLowerCase(), "AbC".toUpperCase())
+Console.log("ab".repeat(3))
+Console.log("42".padStart(5, "0"), "ab".padEnd(4, "*"))
+let parts = "a,b,c".split(",")
+Console.log(parts.length, parts.join("|"))
+Console.log("hello world".replace("o", "0"))
+Console.log("hello world".replaceAll("o", "0"))
+Console.log("ab".concat("!", "?"))
+Console.log(String(42), String(3.5), String(true), String(null), String(undefined))
+Console.log(String(BigInt(255)))
+Console.log("abc".length, "abc".toString())
+"#,
+        "Hello World\n[hi  ] [  hi]\n5 e 104 o\n2 3\ntrue true true\nell lo el\nabc ABC\nababab\n00042 ab**\n3 a|b|c\nhell0 world\nhell0 w0rld\nab!?\n42 3.5 true null undefined\n255\n3 abc\n",
+    );
+}
+
+#[test]
+fn parity_stdlib_number_bigint_symbol_object_error_weakref() {
+    assert_parity(
+        "stdlib-values",
+        r#"import { Console } from "std/process"
+import { Error, WeakRef } from "std"
+
+Console.log(
+  Number.isNaN(Number.NaN),
+  Number.isNaN(0),
+  Number.isFinite(1.5),
+  Number.isFinite(Number.POSITIVE_INFINITY)
+)
+Console.log(Number.isInteger(2.0), Number.isInteger(2.5))
+Console.log(Number.parseInt("ff", 16), Number.parseFloat("3.25"))
+let n: number = 255
+Console.log(n.toString(16), n.toString(2))
+let f: number = 3.14159
+Console.log(f.toFixed(2))
+let b = BigInt(255)
+Console.log(b.toString(16), b.toString(10))
+let s1 = Symbol("tag")
+let s2 = Symbol("tag")
+Console.log(s1 == s2, s1 == s1, s1.description)
+Console.log(Symbol.iterator == Symbol.iterator)
+let e = new Error("boom")
+Console.log(e.message, e.name, e.toString())
+let w = new WeakRef("kept")
+Console.log(w.deref())
+Console.log(Object.is(0.0, -0.0), Object.is(0.0, 0.0), Object.is(Number.NaN, Number.NaN))
+"#,
+        "true false true false\ntrue false\n255 3.25\nff 11111111\n3.14\nff 255\nfalse true tag\ntrue\nboom Error Error: boom\nkept\nfalse true true\n",
+    );
+}
+
+#[test]
+fn parity_stdlib_array_methods_and_static_helpers() {
+    assert_parity(
+        "stdlib-array",
+        r#"import { Console } from "std/process"
+
+let a = [1, 2, 3, 4]
+Console.log(a.length, a.at(-1))
+Console.log(a.indexOf(3), a.lastIndexOf(2), a.includes(4), a.includes(9))
+let b = a.slice(1, 3)
+Console.log(b.join("-"))
+let c = a.concat([5, 6])
+Console.log(c.length, c.join(","))
+let r = [1, 2, 3].reverse()
+Console.log(r.join(","))
+let q = [1, 2]
+q.push(3)
+Console.log(q.join(","))
+Console.log(q.pop(), q.join(","))
+q.unshift(0)
+Console.log(q.join(","))
+Console.log(q.shift(), q.join(","))
+let nums = [1, 2, 3, 4, 5]
+let doubled = nums.map((x: number) => x * 2)
+Console.log(doubled.join(","))
+let evens = nums.filter((x: number) => x % 2 == 0)
+Console.log(evens.join(","))
+Console.log(nums.reduce((acc: number, x: number) => acc + x, 0))
+nums.forEach((x: number) => Console.log("v" + x.toString()))
+Console.log(nums.find((x: number) => x > 3), nums.findIndex((x: number) => x > 3))
+Console.log(nums.some((x: number) => x == 5), nums.every((x: number) => x > 0))
+let nested = [[1, 2], [3, [4]]]
+Console.log(nested.flat(2).join(","))
+let fm = [1, 2].flatMap((x: number) => [x, x * 10])
+Console.log(fm.join(","))
+let sorted = [3, 1, 2].sort((x: number, y: number) => x - y)
+Console.log(sorted.join(","))
+Console.log(Array.isArray([1]), Array.isArray("x"), Array.isArray(3))
+Console.log(Array.of(7, 8).join(","))
+"#,
+        "4 4\n2 1 true false\n2-3\n6 1,2,3,4,5,6\n3,2,1\n1,2,3\n3 1,2\n0,1,2\n0 1,2\n2,4,6,8,10\n2,4\n15\nv1\nv2\nv3\nv4\nv5\n4 3\ntrue true\n1,2,3,4\n1,10,2,20\n1,2,3\ntrue false false\n7,8\n",
+    );
+}
+
+#[test]
+fn parity_stdlib_map_and_set() {
+    assert_parity(
+        "stdlib-map-set",
+        r#"import { Console } from "std/process"
+import { Map, Set } from "std/collections"
+
+let m = new Map()
+m.set("a", 1)
+m.set("b", 2)
+Console.log(m.size, m.has("a"), m.has("c"), m.get("a"))
+m.set("a", 9)
+Console.log(m.get("a"), m.size)
+let acc = ""
+m.forEach((v: number, k: string) => {
+  acc += k + "=" + v.toString() + ";"
+})
+Console.log(acc)
+Console.log(m.delete("a"), m.has("a"), m.size)
+m.clear()
+Console.log(m.size)
+let s = new Set()
+s.add(1)
+s.add(2)
+s.add(2)
+Console.log(s.size, s.has(1), s.has(3))
+let sum = 0
+s.forEach((v: number) => {
+  sum += v
+})
+Console.log(sum)
+Console.log(s.delete(1), s.size)
+s.clear()
+Console.log(s.size)
+"#,
+        "2 true false 1\n9 2\na=9;b=2;\ntrue false 1\n0\n2 true false\n3\ntrue 1\n0\n",
+    );
+}
+
+#[test]
+fn parity_stdlib_math_and_json() {
+    assert_parity(
+        "stdlib-math-json",
+        r#"import { Console } from "std/process"
+import { Math, JSON } from "std/utils"
+
+Console.log(
+  Math.abs(-4.5),
+  Math.floor(3.9),
+  Math.ceil(3.1),
+  Math.round(2.5),
+  Math.trunc(-3.9)
+)
+Console.log(Math.min(3, 7, 2), Math.max(3, 7, 2))
+Console.log(Math.pow(2, 8), Math.sqrt(81), Math.sign(-7), Math.imul(3, 4), Math.clz32(1))
+Console.log(JSON.stringify("hi"))
+Console.log(JSON.stringify([1, "a", true]))
+Console.log(JSON.parse("42"), JSON.parse("\"ok\""))
+"#,
+        "4.5 3 4 3 -3\n2 7\n256 9 -1 12 31\n\"hi\"\n[1,\"a\",true]\n42 ok\n",
+    );
+}
+
+#[test]
+fn parity_stdlib_binary_typed_arrays_and_dataview() {
+    assert_parity(
+        "stdlib-binary",
+        r#"import { Console } from "std/process"
+import { ArrayBuffer, DataView, Uint8Array, Int32Array, Float64Array } from "std/binary"
+
+let buf = new ArrayBuffer(16)
+Console.log(buf.byteLength)
+let dv = new DataView(buf)
+dv.setInt16(0, 258, true)
+Console.log(dv.getInt16(0, true), dv.getInt16(0, false))
+dv.setInt32(4, -123456, true)
+Console.log(dv.getInt32(4, true))
+dv.setInt32(4, -123456, false)
+Console.log(dv.getInt32(4, false))
+dv.setFloat64(8, 1.5, true)
+Console.log(dv.getFloat64(8, true))
+dv.setFloat64(8, 1.5, false)
+Console.log(dv.getFloat64(8, false))
+let u8 = new Uint8Array([1, 2, 3, 4])
+Console.log(u8[0], u8[1], u8.length, u8.byteLength, u8.byteOffset)
+let i32 = new Int32Array([1, -2, 123456])
+Console.log(i32[0], i32[1], i32[2], i32.length)
+let f64 = new Float64Array([1.5, 2.5])
+Console.log(f64[0], f64[1], f64.length)
+"#,
+        "16\n258 513\n-123456\n-123456\n1.5\n1.5\n1 2 4 4 0\n1 -2 123456 3\n1.5 2.5 2\n",
+    );
+}
+
+#[test]
+fn parity_console_log_zero_and_multiple_arguments() {
+    assert_parity(
+        "console-args",
+        r#"import { Console } from "std/process"
+
+Console.log()
+Console.log("a")
+Console.log("a", 1, true)
+Console.log("x", undefined, null)
+"#,
+        "\na\na 1 true\nx undefined null\n",
+    );
+}
+
+#[test]
+fn parity_project_parent_relative_imports_and_live_reexports() {
+    assert_project_parity(
+        "parent-live-reexports",
+        &[
+            (
+                "shared/a.tsp",
+                r#"export let counter = 10
+export const base = 7
+export function bump(delta: Number): Number {
+  counter += delta
+  return counter
+}
+export function twice(n: Number): Number {
+  return n * 2
+}
+"#,
+            ),
+            (
+                "barrel.tsp",
+                r#"export { counter, bump, base, twice } from "./shared/a"
+"#,
+            ),
+            (
+                "star.tsp",
+                r#"export * from "./shared/a"
+"#,
+            ),
+            (
+                "app/main.tsp",
+                r#"import { Console } from "std/process"
+import { counter, bump, base, twice } from "../barrel"
+import { counter as wildcardCounter, bump as wildcardBump } from "../star"
+
+Console.log(counter, base, twice(base))
+bump(7)
+Console.log(counter)
+Console.log(wildcardCounter)
+wildcardBump(3)
+Console.log(wildcardCounter)
+"#,
+            ),
+        ],
+        "app/main.tsp",
+        "10 7 14\n17\n17\n20\n",
+    );
+}
+
+#[test]
+fn parity_merged_namespaces_referencing_earlier_members() {
+    assert_parity(
+        "merged-namespaces",
+        r#"import { Console } from "std/process"
+
+namespace Counter {
+  export let value = 0
+}
+namespace Counter {
+  export function reset() {
+    value = 0
+  }
+  export function bump(step: Number): Number {
+    value += step
+    return value
+  }
+}
+Counter.value = 10
+Console.log(Counter.bump(7))
+Counter.reset()
+Console.log(Counter.value)
+"#,
+        "17\n0\n",
+    );
+}
+
+#[test]
+fn parity_match_type_patterns_and_interface_dispatch() {
+    assert_parity(
+        "match-type-patterns",
+        r#"import { Console } from "std/process"
+
+interface Named {
+  name(): string
+}
+
+class Dog implements Named {
+  constructor(public label: string) {}
+  name(): string { return this.label }
+}
+
+class Cat implements Named {
+  constructor(public label: string) {}
+  greet(): string { return "hi" }
+  name(): string { return this.label }
+}
+
+let n = 7
+let s = "hi"
+Console.log(match (n) {
+  (dog: Dog) => "dog",
+  (named: Named) => "named",
+  (x: number) => "number",
+  _ => "other",
+})
+Console.log(match (s) {
+  (dog: Dog) => "dog",
+  (named: Named) => "named",
+  "hi" => "string",
+  _ => "other",
+})
+let d: unknown = new Dog("Rex")
+let c: unknown = new Cat("Mia")
+Console.log(match (d) {
+  (named: Named) => named.name(),
+  _ => "none",
+})
+Console.log(match (c) {
+  (named: Named) => named.name(),
+  _ => "none",
+})
+"#,
+        "number\nstring\nRex\nMia\n",
+    );
+}
+
+#[test]
+fn parity_overloaded_equality_locals_and_generator_completion() {
+    assert_parity(
+        "equality-generator-done",
+        r#"import { Console } from "std/process"
+import type { Equatable } from "std/operator"
+import { IteratorResult } from "std/collections"
+
+class Box implements Equatable<Box> {
+  constructor(public value: number) {}
+  equals(other: Box): boolean { return this.value == other.value }
+}
+
+let a = new Box(1)
+let b = new Box(2)
+let c = new Box(1)
+let same = a == c
+let diff = a != b
+let neq = a != c
+Console.log(same, same.toString(), diff, diff.toString(), neq, neq.toString())
+
+function* nums() {
+  yield 1
+  return 3
+}
+
+let g = nums()
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "d",
+})
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => match (v) {
+    undefined => "dundefined",
+    _ => "d" + v.toString(),
+  }
+})
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => match (v) {
+    undefined => "dundefined",
+    _ => "d" + v.toString(),
+  }
+})
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => match (v) {
+    undefined => "dundefined",
+    _ => "d" + v.toString(),
+  }
+})
+"#,
+        "true true true true false false\ny1\nd3\ndundefined\ndundefined\n",
+    );
+}

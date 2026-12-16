@@ -1,6 +1,5 @@
 [package]
 name = "tsp-backend-native"
-
 description = "Native LLVM IR code generation backend for the TSP language."
 
 version.workspace = true
