@@ -143,7 +143,7 @@ fn type_match_distributes_transparent_union_enum_members() {
         r#"
 import { Union } from "std"
 
-interface Pick<T> {
+type Pick<T> {
   return match (T) {
     Number => String,
     String => Number,
@@ -162,7 +162,7 @@ const string: Result = "value"
         r#"
 import { Union } from "std"
 
-interface Pick<T> {
+type Pick<T> {
   return match (T) {
     Number => String,
     String => Number,

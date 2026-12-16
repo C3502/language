@@ -63,7 +63,6 @@ fn std_module_exports_match_confirmed_placement() {
         "WeakRef",
         "Cloneable",
         "Hashable",
-        "Transparent",
         "Evaluation",
         "Platform",
         "Architecture",
@@ -119,6 +118,7 @@ fn std_module_exports_match_confirmed_placement() {
         ("std/binary", "JSON"),
         ("std/utils", "Uint8Array"),
         ("std/utils", "console"),
+        ("std", "Transparent"),
         ("std/ast", "Transparent"),
     ] {
         assert!(
@@ -219,30 +219,10 @@ fn confirmed_enum_members_and_values_match_the_spec() {
         assert_eq!(member.fields[0].name, "value");
     }
 
-    for (name, expected) in [
-        ("Optional", vec![("T", "T"), ("Undefined", "undefined")]),
-        ("Nullable", vec![("T", "T"), ("Null", "null")]),
-        (
-            "Nullish",
-            vec![("T", "T"), ("Null", "null"), ("Undefined", "undefined")],
-        ),
-    ] {
-        let export = export("std", name).expect("transparent enum export");
-        assert_eq!(export.type_parameter_names, ["T"]);
-        assert_eq!(
-            enum_member_names("std", name),
-            expected
-                .iter()
-                .map(|(member_name, _)| *member_name)
-                .collect::<Vec<_>>()
-        );
-        for (member_name, type_name) in expected {
-            let member = tsp::stdlib::enum_member("std", name, member_name).unwrap();
-            assert_eq!(member.kind, StdEnumMemberKind::Transparent);
-            assert_eq!(member.value, None);
-            assert_eq!(member.type_name, Some(type_name));
-            assert!(member.fields.is_empty());
-        }
+    for name in ["Optional", "Nullable", "Nullish"] {
+        let export = export("std", name).expect("std union alias export");
+        assert_eq!(export.type_arguments, Some((1, 1)));
+        assert!(enum_members("std", name).is_none());
     }
 
     assert!(!tsp::stdlib::has_enum_member(
@@ -320,10 +300,8 @@ fn confirmed_contract_signatures_match_the_spec() {
     );
 
     let awaitable = export("std/async", "Awaitable").unwrap();
-    assert_eq!(
-        awaitable.type_parameter_names,
-        ["T", "E extends Error = never"]
-    );
+    assert_eq!(awaitable.type_arguments, Some((1, 2)));
+    assert!(enum_members("std/async", "Awaitable").is_none());
     let iterator_result = export("std/collections", "IteratorResult").unwrap();
     assert_eq!(iterator_result.type_parameter_names, ["T", "R = void"]);
 

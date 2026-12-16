@@ -9,11 +9,10 @@ fn expect(source: &str, codes: &[&str]) {
 const STD: &str = "import type { Intersection, Union } from 'std';";
 
 #[test]
-fn transparent_alternatives_with_a_shared_type_name_keep_their_arguments() {
+fn union_alternatives_with_a_shared_type_name_keep_their_arguments() {
     let source = r#"
-import { Transparent } from "std"
 class Box<T> { constructor(public readonly value: T) {} }
-@Transparent enum Boxes { Box<String>, Box<Number>, Box<String> }
+type Boxes = Box<String> | Box<Number> | Box<String>
 const text: Boxes = new Box<String>("ok")
 const number: Boxes = new Box<Number>(2)
 "#;
@@ -25,11 +24,11 @@ const number: Boxes = new Box<Number>(2)
 }
 
 #[test]
-fn transparent_enum_values_use_their_member_types() {
-    let enums = "import { Transparent } from 'std'; @Transparent enum Scalar { Number, String } @Transparent enum Wrapped<T> { T, Boolean }";
+fn union_type_values_use_their_member_types() {
+    let unions = "type Scalar = Number | String;\ntype Wrapped<T> = T | Boolean;";
     expect(
         &format!(
-            "{STD} {enums}
+            "{STD} {unions}
         const s: Scalar = 's'
         function wrap(n: Number): Wrapped<Scalar> {{ return n }}
         function unwrap(x: Scalar): Union<String,Number> {{ return x }}
@@ -39,7 +38,7 @@ fn transparent_enum_values_use_their_member_types() {
     );
     for declaration in ["const b: Scalar = true", "const x: Wrapped<String> = 1"] {
         expect(
-            &format!("{enums} {declaration}"),
+            &format!("{unions} {declaration}"),
             &["initializer-type-mismatch"],
         );
     }
@@ -58,8 +57,8 @@ fn local_alias_captures_the_type_before_distribution() {
     let defs = format!(
         "{STD}
         type Both = Union<Number,String>
-        interface Keep<T> {{ type All = T; return match (T) {{ Number => All, _ => never }} }}
-        interface Narrow<T> {{ return match (T) {{ Number => T, _ => never }} }}"
+        type Keep<T> {{ type All = T; return match (T) {{ Number => All, _ => never }} }}
+        type Narrow<T> {{ return match (T) {{ Number => T, _ => never }} }}"
     );
     expect(
         &format!("{defs} const s: Keep<Both> = 's'; const n: Narrow<Both> = 1"),
@@ -79,7 +78,7 @@ fn local_alias_captures_the_type_before_distribution() {
 fn generic_local_alias_distinguishes_captured_and_explicit_arguments() {
     let defs = format!(
         "{STD} type Both = Union<Number,String>
-        interface Select<T> {{ type Pair<U = T> = readonly [T,U]
+        type Select<T> {{ type Pair<U = T> = readonly [T,U]
           return match (T) {{ Number => Pair<T>, _ => never }} }}"
     );
     expect(
@@ -96,10 +95,8 @@ fn generic_local_alias_distinguishes_captured_and_explicit_arguments() {
 }
 
 #[test]
-fn intersection_distributes_through_transparent_unions() {
-    let defs = format!(
-        "{STD} import {{ Transparent }} from 'std'; @Transparent enum Scalar {{ Number, String }}"
-    );
+fn intersection_distributes_through_unions() {
+    let defs = format!("{STD} type Scalar = Number | String;");
     for operands in [
         "Boolean,Scalar",
         "Union<Number,String>,Boolean",
@@ -111,7 +108,7 @@ fn intersection_distributes_through_transparent_unions() {
         );
     }
     expect(
-        &format!("{defs} const s: Intersection<Scalar,String> = 's'"),
+        &format!("{defs} const s: Intersection<Scalar,String> = 's'\nconst direct: Scalar & String = 's'"),
         &[],
     );
     expect(
@@ -201,12 +198,9 @@ fn project_imports_use_the_declaring_modules_types() {
     let model = ProjectSource::new(
         "model.tsp",
         "
-        import { Transparent } from 'std'
         export class Model {}
-        @Transparent
-        export enum Value<T = Model> { T, String }
-        @Transparent
-        export enum ModelOrText { Model, String }
+        export type Value<T = Model> = T | String
+        export type ModelOrText = Model | String
         export interface Parent<T> extends T {}
     ",
     );
@@ -230,9 +224,9 @@ fn project_imports_use_the_declaring_modules_types() {
 }
 
 #[test]
-fn transparent_constraints_expand_before_checking_sibling_parents() {
-    let defs = "import { Transparent } from 'std'; interface X {} interface Y {}
-        @Transparent interface Both<A,B> extends A,B {}
+fn intersection_constraints_expand_before_checking_sibling_parents() {
+    let defs = "interface X {} interface Y {}
+        type Both<A,B> = A & B
         interface Parent<A> extends A {} interface Pair<A,B> extends A,B {}";
     expect(
         &format!("{defs} type Good = Parent<Both<X,X>>; type Diamond = Parent<Both<X,Y>>"),
@@ -259,13 +253,12 @@ fn inherited_member_conflicts_are_checked_in_parameter_annotations() {
 }
 
 #[test]
-fn ordinary_interfaces_only_extend_transparent_object_constraints() {
-    let defs = "import { Transparent } from 'std'
-        interface A { a: Number }
+fn ordinary_interfaces_only_extend_intersection_object_constraints() {
+    let defs = "interface A { a: Number }
         class C {}
-        @Transparent interface ObjectBoth<X, Y> extends X, Y {}
-        @Transparent interface WithClass<X> extends X, C {}
-        @Transparent interface WithString<X> extends X, String {}";
+        type ObjectBoth<X, Y> = X & Y;
+        type WithClass<X> = X & C;
+        type WithString<X> = X & String;";
     expect(
         &format!("{defs} interface Good extends ObjectBoth<A, A> {{}}"),
         &[],
@@ -305,7 +298,7 @@ fn defaulted_and_forwarded_parents_use_the_instantiation_bindings() {
 fn alias_defaults_and_alias_references_capture_the_declaration_scope() {
     let defs = format!(
         "{STD} type Both = Union<String,Number>
-        interface Keep<T> {{ type All = T; type Pick<U = All> = U
+        type Keep<T> {{ type All = T; type Pick<U = All> = U
           return match (T) {{ Number => Pick, _ => never }} }}"
     );
     expect(&format!("{defs} const s: Keep<Both> = 's'"), &[]);

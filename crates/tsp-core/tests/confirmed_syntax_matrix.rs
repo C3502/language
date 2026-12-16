@@ -387,8 +387,6 @@ fn rejects_confirmed_removed_and_invalid_forms() {
         "interface Alias = Number",
         "const value: any = input",
         "const value: keyof Type = input",
-        "const value: A | B = input",
-        "const value: A & B = input",
         "const value = { name: \"value\" }",
         "const { name } = value",
         "delete value",
@@ -428,8 +426,6 @@ fn inline_constructor_types_report_ordinary_syntax_errors() {
 fn parses_confirmed_class_interface_and_enum_declarations() {
     let source_file = parse_ok(
         r#"
-import { Transparent } from "std"
-
 @Marker
 export abstract class Base<T> extends Parent<T> implements A<T>, B {
   @Marker
@@ -497,15 +493,13 @@ interface Constructor<T> {
   create(): T
 }
 
-interface Identity<T> {
+type Identity<T> {
   return T
 }
 
-@Transparent
-interface Intersection<A, B> extends A, B {}
+type Intersection<A, B> = A & B
 
-@Transparent
-enum Either<A, B> { A, B }
+type Either<A, B> = A | B
 enum Tagged<T> { Some(value: T), None() }
 enum Constant { A, B = 0, C = "value" }
 
@@ -513,7 +507,7 @@ annotation Marker {}
 "#,
     );
 
-    let StatementKind::Export(export) = &source_file.statements[1].kind else {
+    let StatementKind::Export(export) = &source_file.statements[0].kind else {
         panic!("expected an exported class");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
@@ -567,6 +561,10 @@ annotation Marker {}
     assert!(matches!(class.members[7].kind, ClassMemberKind::Setter(_)));
 
     assert!(matches!(
+        source_file.statements[1].kind,
+        StatementKind::Variable(_)
+    ));
+    assert!(matches!(
         source_file.statements[2].kind,
         StatementKind::Variable(_)
     ));
@@ -576,7 +574,7 @@ annotation Marker {}
     ));
     assert!(matches!(
         source_file.statements[4].kind,
-        StatementKind::Variable(_)
+        StatementKind::Interface(_)
     ));
     assert!(matches!(
         source_file.statements[5].kind,
@@ -588,15 +586,15 @@ annotation Marker {}
     ));
     assert!(matches!(
         source_file.statements[7].kind,
-        StatementKind::Interface(_)
+        StatementKind::TypeAlias(_)
     ));
     assert!(matches!(
         source_file.statements[8].kind,
-        StatementKind::Interface(_)
+        StatementKind::TypeAlias(_)
     ));
     assert!(matches!(
         source_file.statements[9].kind,
-        StatementKind::Interface(_)
+        StatementKind::TypeAlias(_)
     ));
     assert!(matches!(
         source_file.statements[10].kind,
@@ -604,10 +602,6 @@ annotation Marker {}
     ));
     assert!(matches!(
         source_file.statements[11].kind,
-        StatementKind::Enum(_)
-    ));
-    assert!(matches!(
-        source_file.statements[12].kind,
         StatementKind::Enum(_)
     ));
 }
@@ -740,9 +734,6 @@ fn rejects_annotations_that_are_not_confirmed_as_targets() {
         "annotation Marker {}\nenum E { @Marker A = 0 }",
         "annotation Marker {}\nconst value = 1\n@Marker value",
         "annotation Marker {}\ngeneric<@Marker T>()",
-        "import { Transparent } from \"std\"\nclass C {\n  @Transparent\n  method(): void {}\n}",
-        "import { Transparent } from \"std\"\ninterface I {\n  @Transparent\n  method(): void\n}",
-        "import { Transparent } from \"std\"\nfunction f(@Transparent value: Number): void {}",
         "annotation Marker {}\nconst f = (@Marker value: Number) => value",
         "function f(public value: Number): void {}",
         "interface I { new (public value: Number): I }",
@@ -1466,7 +1457,7 @@ value => value
 fn parses_type_level_match_blocks_and_comparisons() {
     let source_file = parse_ok(
         r#"
-interface Select<T, Keys> {
+type Select<T, Keys> {
   return match (T) {
     Array<infer V> => {
       yield V
@@ -1481,16 +1472,19 @@ interface Select<T, Keys> {
   }
 }
 
-interface Conditional<A, B> {
+type Conditional<A, B> {
   return A extends B ? A : never
 }
 "#,
     );
 
-    let StatementKind::Interface(select) = &source_file.statements[0].kind else {
-        panic!("expected a type calculation interface");
+    let StatementKind::TypeAlias(select) = &source_file.statements[0].kind else {
+        panic!("expected a type computation declaration");
     };
-    let InterfaceMemberKind::Return(return_type) = &select.members[0].kind else {
+    let select_block = select
+        .computation()
+        .expect("expected a type computation block");
+    let [TypeComputationStatement::Return(return_type)] = select_block.statements.as_slice() else {
         panic!("expected a type return");
     };
     let TypeNodeKind::Match(match_expression) = &return_type.type_node.kind else {
@@ -1523,10 +1517,14 @@ interface Conditional<A, B> {
         })
     ));
 
-    let StatementKind::Interface(conditional) = &source_file.statements[1].kind else {
-        panic!("expected a conditional type interface");
+    let StatementKind::TypeAlias(conditional) = &source_file.statements[1].kind else {
+        panic!("expected a conditional type declaration");
     };
-    let InterfaceMemberKind::Return(return_type) = &conditional.members[0].kind else {
+    let conditional_block = conditional
+        .computation()
+        .expect("expected a type computation block");
+    let [TypeComputationStatement::Return(return_type)] = conditional_block.statements.as_slice()
+    else {
         panic!("expected a type return");
     };
     assert!(matches!(

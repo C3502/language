@@ -20,7 +20,7 @@ export interface Loader {
   async load(): Promise<String>
 }
 
-export interface Awaited<T> {
+export type Awaited<T> {
   return match (T) {
     Promise<infer V, infer E> => Awaited<V>,
     _ => T,

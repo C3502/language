@@ -2428,10 +2428,6 @@ impl MirBuilder {
     }
 
     fn register_enum(&mut self, decl: &ast::EnumDeclaration, prefix: Option<&str>) {
-        // Transparent union enums (`member_type.is_some()`) are compile-time only.
-        if decl.members.iter().any(|m| m.member_type.is_some()) {
-            return;
-        }
         let key = match prefix {
             Some(p) => format!("{p}${}", decl.name.name),
             None => decl.name.name.clone(),

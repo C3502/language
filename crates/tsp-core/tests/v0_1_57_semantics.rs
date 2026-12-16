@@ -125,11 +125,10 @@ fn accepts_only_one_binding_declarator_in_for_each_heads() {
 }
 
 #[test]
-fn normalizes_transparent_intersections_and_generic_constraints() {
+fn normalizes_intersections_and_generic_constraints() {
     resolve_ok(
         r#"
 import type { Intersection } from "std"
-import { Transparent } from "std"
 
 interface Named {
   name: String
@@ -139,8 +138,7 @@ interface Aged {
   age: Number
 }
 
-@Transparent
-interface Both<A, B> extends A, B {}
+type Both<A, B> = A & B
 
 class User implements Named, Aged {
   name: String = ""
@@ -148,15 +146,16 @@ class User implements Named, Aged {
 }
 
 const intersection: Intersection<Named, Aged> = new User()
-const transparent: Both<Named, Aged> = new User()
+const combined: Both<Named, Aged> = new User()
+const direct: Named & Aged = new User()
 
-class TransparentUser implements Both<Named, Aged> {
+class CombinedUser implements Both<Named, Aged> {
   name: String = ""
   age: Number = 1
 }
 
-const transparentImplemented: Both<Named, Aged> = new TransparentUser()
-const intersectionImplemented: Intersection<Named, Aged> = new TransparentUser()
+const combinedImplemented: Both<Named, Aged> = new CombinedUser()
+const intersectionImplemented: Intersection<Named, Aged> = new CombinedUser()
 
 class Base {
   value: Number = 1
@@ -217,8 +216,6 @@ const value: Intersection<Number, String> = 1
 
     assert_code(
         r#"
-import { Transparent } from "std"
-
 interface Named {
   name: String
 }
@@ -227,8 +224,7 @@ interface Aged {
   age: Number
 }
 
-@Transparent
-interface Both<A, B> extends A, B {}
+type Both<A, B> = A & B
 
 class NamedOnly implements Named {
   name: String = ""
@@ -241,8 +237,6 @@ const value: Both<Named, Aged> = new NamedOnly()
 
     assert_code(
         r#"
-import { Transparent } from "std"
-
 interface Named {
   name: String
 }
@@ -251,8 +245,7 @@ interface Aged {
   age: Number
 }
 
-@Transparent
-interface Both<A, B> extends A, B {}
+type Both<A, B> = A & B
 
 class Invalid implements Both<Named, Number> {
   name: String = ""

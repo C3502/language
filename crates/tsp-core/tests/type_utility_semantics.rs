@@ -385,6 +385,7 @@ const wrong: ConstructorParameters<DefaultFactory> = ["extra"]
 fn constructor_utilities_handle_generic_constraints_and_unknown_inputs_conservatively() {
     resolve_ok(
         r#"
+import { Error } from "std"
 import type { Awaited, AwaitedError } from "std/async"
 import type { Constructor, ConstructorParameters, InstanceType } from "std"
 
@@ -417,7 +418,7 @@ const unknownInstance: UnknownInstance = 1
 const unknownArguments: UnknownArguments = []
 const unknownConstructor: UnknownConstructor = UnknownFactory
 const unknownValue: UnknownValue = 1
-const unknownError: UnknownError = 1
+const unknownError: UnknownError = new Error("bound")
 "#,
     );
 

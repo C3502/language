@@ -143,7 +143,6 @@ pub(crate) struct LinkedAnnotation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BuiltinMacro {
-    Transparent,
     Evaluation,
     Platform,
     Architecture,
@@ -156,7 +155,6 @@ impl BuiltinMacro {
 
     fn from_std_identity(identity: &str) -> Option<Self> {
         Some(match identity {
-            "std:BuiltinMacro.Transparent" => Self::Transparent,
             "std:BuiltinMacro.Evaluation" => Self::Evaluation,
             "std:BuiltinMacro.Platform" => Self::Platform,
             "std:BuiltinMacro.Architecture" => Self::Architecture,
@@ -166,7 +164,6 @@ impl BuiltinMacro {
 
     fn display_name(self) -> &'static str {
         match self {
-            Self::Transparent => "Transparent",
             Self::Evaluation => "Evaluation",
             Self::Platform => "Platform",
             Self::Architecture => "Architecture",
@@ -494,39 +491,6 @@ impl AnnotationSemantics {
             AnnotationSymbol::BuiltinMacro(builtin) => Some(builtin),
             _ => None,
         }
-    }
-
-    pub(crate) fn is_builtin_macro_annotation(
-        &self,
-        annotation: &Annotation,
-        builtin: BuiltinMacro,
-    ) -> bool {
-        self.builtin_macro_for_annotation(annotation) == Some(builtin)
-    }
-
-    pub(crate) fn linked_transparent(
-        annotations: &[Annotation],
-        module: &crate::project::LinkedModule,
-        project: Option<&LinkedProject>,
-    ) -> bool {
-        annotations.iter().any(|annotation| {
-            let Some((root, rest)) = annotation.name.segments.split_first() else {
-                return false;
-            };
-            let binding = match root.quote_origin.as_deref().map(|origin| &origin.module) {
-                Some(QuoteModule::Linked(path)) => {
-                    project.and_then(|project| project.quote_scope_binding(path, &root.name))
-                }
-                None | Some(QuoteModule::Local) => project
-                    .and_then(|project| project.quote_scope_binding(&module.path, &root.name))
-                    .or_else(|| module.standard_annotation_binding(&root.name)),
-                _ => None,
-            };
-            matches!(
-                Self::resolve_quoted_annotation(binding, rest),
-                AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent)
-            )
-        })
     }
 
     pub(crate) fn macro_context_binding<'a>(&self, callee: &'a Expression) -> Option<&'a str> {
@@ -1243,7 +1207,7 @@ pub(crate) fn validate_with_semantics_and_compile_time(
     semantics: &AnnotationSemantics,
     compile_time: Option<crate::compile_time::Context<'_>>,
 ) -> AnnotationValidation {
-    let environment = TypeEnvironment::collect(&source_file.statements, semantics);
+    let environment = TypeEnvironment::collect(&source_file.statements);
     let mut validator = AnnotationValidator {
         metadata: ModuleAnnotations::default(),
         semantics,
@@ -1269,7 +1233,7 @@ pub(crate) fn evaluate_module_initializer(
     initializer: &Expression,
     active: &[&Expression],
 ) -> Result<ConstantValue, ConstantEvaluationError> {
-    let environment = TypeEnvironment::collect(statements, semantics);
+    let environment = TypeEnvironment::collect(statements);
     let mut validator = AnnotationValidator {
         metadata: ModuleAnnotations::default(),
         semantics,
@@ -1295,7 +1259,7 @@ pub(crate) fn link_time_scalar_constants(file: &SourceFile) -> HashSet<String> {
     }
     initializers.sort_by_key(|(start, _, _)| *start);
     let semantics = AnnotationSemantics::from_source(file, None);
-    let environment = TypeEnvironment::collect(&file.statements, &semantics);
+    let environment = TypeEnvironment::collect(&file.statements);
     let mut evaluator = AnnotationValidator {
         semantics: &semantics,
         environment: &environment,
@@ -1354,7 +1318,6 @@ pub(crate) fn conditional_macro_argument_diagnostics(
             StdEnum::ArchitectureTarget,
             &["X64", "ARM64", "X86", "ARM", "RISCV64", "WASM32", "WASM64"][..],
         ),
-        BuiltinMacro::Transparent => return diagnostics,
     };
     let enum_name = std_enum.display_name();
 
@@ -1419,7 +1382,6 @@ struct TypeEnvironment {
     enums: HashMap<String, EnumDeclaration>,
     classes: HashSet<String>,
     interfaces: HashMap<String, InterfaceDeclaration>,
-    transparent_interfaces: Vec<InterfaceDeclaration>,
     aliases: HashMap<String, AliasInfo>,
     imports: HashMap<String, ImportedType>,
     ast_namespaces: HashSet<String>,
@@ -1430,7 +1392,7 @@ struct TypeEnvironment {
 #[derive(Debug, Clone)]
 struct AliasInfo {
     type_parameters: Vec<TypeParameter>,
-    target: TypeNode,
+    target: Option<TypeNode>,
 }
 
 #[derive(Debug, Clone)]
@@ -1440,18 +1402,18 @@ struct ImportedType {
 }
 
 impl TypeEnvironment {
-    fn collect(statements: &[Statement], semantics: &AnnotationSemantics) -> Self {
+    fn collect(statements: &[Statement]) -> Self {
         let mut environment = Self {
             cast_types: crate::evaluation::CastBindings::from_statements(statements),
             ..Self::default()
         };
         for statement in statements {
-            environment.collect_statement(statement, semantics);
+            environment.collect_statement(statement);
         }
         environment
     }
 
-    fn collect_statement(&mut self, statement: &Statement, semantics: &AnnotationSemantics) {
+    fn collect_statement(&mut self, statement: &Statement) {
         match &statement.kind {
             StatementKind::Import(import) => self.collect_import(import),
             StatementKind::Annotation(annotation) => {
@@ -1466,12 +1428,6 @@ impl TypeEnvironment {
                 self.runtime_values.insert(class.name.name.clone());
             }
             StatementKind::Interface(interface) => {
-                let transparent = interface.annotations.iter().any(|annotation| {
-                    semantics.is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
-                });
-                if transparent {
-                    self.transparent_interfaces.push(interface.clone());
-                }
                 self.interfaces
                     .insert(interface.name.name.clone(), interface.clone());
             }
@@ -1480,7 +1436,7 @@ impl TypeEnvironment {
                     type_alias.name.name.clone(),
                     AliasInfo {
                         type_parameters: type_alias.type_parameters.clone(),
-                        target: type_alias.type_node.clone(),
+                        target: type_alias.alias_type().cloned(),
                     },
                 );
             }
@@ -1501,7 +1457,7 @@ impl TypeEnvironment {
         }
 
         for child in statement_child_statements(statement) {
-            self.collect_statement(child, semantics);
+            self.collect_statement(child);
         }
     }
 
@@ -1633,7 +1589,7 @@ pub(crate) fn annotation_rule_from_declaration(
     }
 
     if let Some(constructor) = &annotation.constructor {
-        let environment = TypeEnvironment::collect(statements, &import_semantics);
+        let environment = TypeEnvironment::collect(statements);
         let mut validator = AnnotationValidator {
             metadata: ModuleAnnotations::default(),
             semantics: &import_semantics,
@@ -2425,12 +2381,6 @@ impl<'a> AnnotationValidator<'a> {
                     self.check_annotations(None, member.span, &member.annotations);
                     self.check_parameters(&signature.parameters, None);
                 }
-                InterfaceMemberKind::Return(_) => {
-                    self.check_annotations(None, member.span, &member.annotations);
-                }
-                InterfaceMemberKind::TypeAlias(type_alias) => {
-                    self.check_annotations(None, type_alias.span, &type_alias.annotations);
-                }
                 InterfaceMemberKind::IndexSignature(_) => {
                     self.check_annotations(None, member.span, &member.annotations);
                 }
@@ -2636,6 +2586,13 @@ impl<'a> AnnotationValidator<'a> {
         check_member: impl Fn(&TypeNode, &HashMap<String, TypeNode>, &mut HashSet<String>) -> bool,
     ) -> Option<bool> {
         use crate::macros::MacroTypeBinding;
+        if let TypeNodeKind::Union(members) = &type_node.kind {
+            return Some(
+                members
+                    .iter()
+                    .all(|ty| check_member(ty, substitutions, seen)),
+            );
+        }
         let (name, arguments) = match &type_node.kind {
             TypeNodeKind::Named { name, arguments } => {
                 if constraints.contains_key(&name.name) || substitutions.contains_key(&name.name) {
@@ -2667,24 +2624,6 @@ impl<'a> AnnotationValidator<'a> {
                         .iter()
                         .all(|ty| check_member(ty, substitutions, seen)),
             ),
-            MacroTypeBinding::Enum(name, parameters, members) => {
-                let declaration = self.environment.enums.get(name)?;
-                if !declaration.annotations.iter().any(|annotation| {
-                    self.semantics
-                        .is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
-                }) {
-                    return None;
-                }
-                let key = format!("macro-union:{name}:{}", type_node.span.start);
-                if !seen.insert(key.clone()) {
-                    return Some(false);
-                }
-                let merged =
-                    self.merge_type_parameter_substitutions(parameters, arguments, substitutions);
-                let valid = members.iter().all(|ty| check_member(ty, &merged, seen));
-                seen.remove(&key);
-                Some(valid)
-            }
             _ => None,
         }
     }
@@ -2746,13 +2685,16 @@ impl<'a> AnnotationValidator<'a> {
                     if !seen.insert(key.clone()) {
                         return true;
                     }
+                    let Some(target) = &alias.target else {
+                        seen.remove(&key);
+                        return true;
+                    };
                     let merged = self.merge_type_parameter_substitutions(
                         &alias.type_parameters,
                         arguments,
                         substitutions,
                     );
-                    let valid =
-                        self.macro_target_type_is_valid(&alias.target, constraints, &merged, seen);
+                    let valid = self.macro_target_type_is_valid(target, constraints, &merged, seen);
                     seen.remove(&key);
                     return valid;
                 }
@@ -2869,13 +2811,16 @@ impl<'a> AnnotationValidator<'a> {
                     if !seen.insert(key.clone()) {
                         return true;
                     }
+                    let Some(target) = &alias.target else {
+                        seen.remove(&key);
+                        return true;
+                    };
                     let merged = self.merge_type_parameter_substitutions(
                         &alias.type_parameters,
                         arguments,
                         substitutions,
                     );
-                    let valid =
-                        self.macro_return_type_is_valid(&alias.target, constraints, &merged, seen);
+                    let valid = self.macro_return_type_is_valid(target, constraints, &merged, seen);
                     seen.remove(&key);
                     return valid;
                 }
@@ -3106,87 +3051,7 @@ impl<'a> AnnotationValidator<'a> {
         target_span: Span,
         annotations: &'a [Annotation],
     ) {
-        if let Some(interface) =
-            target.filter(|target| *target == AnnotationTarget::InterfaceDeclaration)
-        {
-            let _ = interface;
-            self.check_transparent_interface_annotations(annotations);
-        }
-        if target == Some(AnnotationTarget::EnumDeclaration) {
-            self.check_transparent_enum_annotations(annotations);
-        }
         self.check_annotations_impl(target, target_span, annotations);
-    }
-
-    fn check_transparent_interface_annotations(&mut self, annotations: &'a [Annotation]) {
-        for annotation in annotations {
-            if !self
-                .semantics
-                .is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
-            {
-                continue;
-            }
-            if !annotation.arguments.is_empty() {
-                self.error(annotation.span, "`@Transparent` does not accept arguments");
-            }
-            self.check_transparent_interface_target(annotation);
-        }
-    }
-
-    fn check_transparent_interface_target(&mut self, annotation: &'a Annotation) {
-        let declarations = self.environment.transparent_interfaces.clone();
-        let mut counts: HashMap<String, usize> = HashMap::new();
-        for interface in &declarations {
-            *counts.entry(interface.name.name.clone()).or_default() += 1;
-        }
-        for interface in &declarations {
-            if counts
-                .get(&interface.name.name)
-                .copied()
-                .unwrap_or_default()
-                > 1
-            {
-                self.error(
-                    annotation.span,
-                    format!(
-                        "`@Transparent` interface `{}` cannot have declaration merges",
-                        interface.name.name
-                    ),
-                );
-            }
-            if !interface.members.is_empty() {
-                self.error(
-                    annotation.span,
-                    "`@Transparent` interfaces must have an empty body",
-                );
-            }
-            let has_default_method = interface.members.iter().any(|member| match &member.kind {
-                InterfaceMemberKind::Method(method)
-                | InterfaceMemberKind::Getter(method)
-                | InterfaceMemberKind::Setter(method) => method.body.is_some(),
-                _ => false,
-            });
-            if has_default_method {
-                self.error(
-                    annotation.span,
-                    "`@Transparent` interfaces cannot declare default methods",
-                );
-            }
-        }
-    }
-
-    fn check_transparent_enum_annotations(&mut self, annotations: &'a [Annotation]) {
-        for annotation in annotations {
-            if !self
-                .semantics
-                .is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
-            {
-                continue;
-            }
-            if !annotation.arguments.is_empty() {
-                self.error(annotation.span, "`@Transparent` does not accept arguments");
-            }
-        }
     }
 
     fn check_import_annotations(&mut self, annotations: &'a [Annotation]) {
@@ -3200,12 +3065,6 @@ impl<'a> AnnotationValidator<'a> {
                         format!(
                             "ordinary annotation `@{name}` cannot modify an import; only macros may do so"
                         ),
-                    );
-                }
-                AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent) => {
-                    self.error(
-                        annotation.span,
-                        "`@Transparent` is only allowed on interface declarations or enum declarations",
                     );
                 }
                 AnnotationSymbol::BuiltinMacro(builtin) => {
@@ -3305,18 +3164,6 @@ impl<'a> AnnotationValidator<'a> {
                     }
                 }
                 AnnotationSymbol::Macro | AnnotationSymbol::External => {}
-                AnnotationSymbol::BuiltinMacro(BuiltinMacro::Transparent) => {
-                    if !matches!(
-                        target,
-                        Some(AnnotationTarget::InterfaceDeclaration)
-                            | Some(AnnotationTarget::EnumDeclaration)
-                    ) {
-                        self.error(
-                            annotation.span,
-                            "`@Transparent` is only allowed on interface declarations or enum declarations",
-                        );
-                    }
-                }
                 AnnotationSymbol::BuiltinMacro(builtin) => {
                     self.validate_conditional_macro_arguments(annotation, builtin);
                 }
@@ -4441,7 +4288,7 @@ impl<'a> AnnotationValidator<'a> {
             if declaration
                 .members
                 .iter()
-                .any(|member| member.fields.is_some() || member.member_type.is_some())
+                .any(|member| member.fields.is_some())
             {
                 return Err(ConstantEvaluationError::new(
                     span,
@@ -5278,6 +5125,16 @@ fn annotation_type_display(type_node: &TypeNode) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        TypeNodeKind::Union(members) => members
+            .iter()
+            .map(annotation_type_display)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        TypeNodeKind::Intersection(members) => members
+            .iter()
+            .map(annotation_type_display)
+            .collect::<Vec<_>>()
+            .join(" & "),
         TypeNodeKind::Optional(inner) => format!("{}?", annotation_type_display(inner)),
         TypeNodeKind::Rest(inner) => format!("...{}", annotation_type_display(inner)),
         TypeNodeKind::NamedTupleElement {

@@ -262,7 +262,7 @@ function value<U>(input: U): U {
 
 #[test]
 fn rejects_statements_after_any_terminating_type_return() {
-    let source = r#"interface After<T> {
+    let source = r#"type After<T> {
   return T
   type Hidden = T
 }"#;
@@ -275,17 +275,14 @@ fn rejects_statements_after_any_terminating_type_return() {
 }
 
 #[test]
-fn deduplicates_transparent_interface_constraints() {
-    let source = r#"import { Transparent } from "std"
-
-@Transparent
-interface Both<A, B> extends A, B {}
+fn deduplicates_intersection_constraints() {
+    let source = r#"type Both<A, B> = A & B
 
 const both: Both<Number, Number> = 1
 const number: Number = both"#;
     let diagnostics = tsp::check(source).diagnostics;
     assert!(
         diagnostics.is_empty(),
-        "transparent duplicate constraints must normalize to Number: {diagnostics:?}"
+        "duplicate intersection constraints must normalize to Number: {diagnostics:?}"
     );
 }

@@ -1,7 +1,12 @@
+import { JSON } from "std/utils"
 import { Console } from "std/process"
 
-export function Hello() {
-  Console.log("Hello world")
+type A<N extends Number> {
+  return match (N) {
+    1 => "Current number is 110",
+    _ => "Current number is not 1",
+  }
 }
 
-Hello()
+const hello: A<1> = "Current number is 110"
+Console.log(hello)

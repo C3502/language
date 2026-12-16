@@ -464,19 +464,16 @@ async function fullyRecover(): Promise<Number, never> {
 }
 
 #[test]
-fn accepts_disposable_intersections_and_transparent_resources() {
+fn accepts_disposable_intersections_and_intersection_alias_resources() {
     assert_ok(&source(
         r#"
-import { Transparent } from "std"
 import type { Disposable, Intersection } from "std"
 
 interface Named {
   name: String
 }
 
-@Transparent
-interface NamedAsyncResource
-  extends Disposable<Promise<void, ProtocolError>>, Named {}
+type NamedAsyncResource = Disposable<Promise<void, ProtocolError>> & Named
 
 async function closeIntersection(
   resource: Intersection<Disposable<Promise<void, ProtocolError>>, Named>,
@@ -484,7 +481,7 @@ async function closeIntersection(
   await using value = resource
 }
 
-async function closeTransparent(
+async function closeAlias(
   resource: NamedAsyncResource,
 ): Promise<void, ProtocolError> {
   await using value = resource

@@ -403,24 +403,27 @@ class GenericTarget {}
 }
 
 #[test]
-fn generic_macro_targets_match_both_members_of_transparent_unions() {
+fn generic_macro_targets_match_both_members_of_union_types() {
     let ast_types = r#"import type { InterfaceDeclaration as Face, EnumDeclaration as Enumeration } from "std/ast""#;
     let targets = MacroModule::new(
         "./types",
-        format!(
-            "{ast_types}\nimport {{ Transparent as Mark }} from \"std\"\n@Mark export enum Targets {{ Face, Enumeration }}"
-        ),
+        format!("{ast_types}\nexport type Targets = Face | Enumeration"),
     );
-    for constraint in ["Either<Face, Enumeration>", "Targets", "TargetsAlias"] {
+    for constraint in [
+        "Face | Enumeration",
+        "Either<Face, Enumeration>",
+        "Targets",
+        "TargetsAlias",
+    ] {
         let macros = MacroModule::new(
             "./macros",
             format!(
                 r#"
 {ast_types}
-import {{ type Union as Either, Transparent as Mark }} from "std"
+import type {{ Union as Either }} from "std"
 import {{ createClassDeclaration }} from "std/ast"
 import type {{ Targets as TargetsAlias }} from "./types"
-@Mark enum Targets {{ Face, Enumeration }}
+type Targets = Face | Enumeration
 export macro Keep<T extends {constraint}>(target: T): T {{ return target }}
 export macro Wrong<T extends {constraint}>(target: T): T {{ return createClassDeclaration("Wrong") }}
 "#

@@ -220,8 +220,6 @@ type Conflict = Intersection<Text, Count>
 
     expect_resolve_code(
         r#"
-import { Transparent } from "std"
-
 interface Text {
   value: String
 }
@@ -230,8 +228,7 @@ interface Count {
   value: Number
 }
 
-@Transparent
-interface Both<A, B> extends A, B {}
+type Both<A, B> = A & B
 
 type Conflict = Both<Text, Count>
 "#,
@@ -357,11 +354,9 @@ function use(value: Intersection<NumberMapper, StringMapper>): void {
 }
 
 #[test]
-fn exposes_members_of_transparent_interface_intersections() {
+fn exposes_members_of_intersection_type_aliases() {
     expect_resolve_ok(
         r#"
-import { Transparent } from "std"
-
 interface Left {
   left: Number
 }
@@ -370,11 +365,11 @@ interface Right {
   right: String
 }
 
-@Transparent
-interface Both<A, B> extends A, B {}
+type Both<A, B> = A & B
 
-function read(value: Both<Left, Right>): Number {
+function read(value: Both<Left, Right>, direct: Left & Right): Number {
   const text: String = value.right
+  const directText: String = direct.right
   return value.left
 }
 "#,

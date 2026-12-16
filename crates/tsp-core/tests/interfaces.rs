@@ -18,8 +18,6 @@ fn parse_ok(source: &str) -> SourceFile {
 fn parses_all_confirmed_interface_forms() {
     let source_file = parse_ok(
         r#"
-import { Transparent } from "std"
-
 interface Callback {
   (a: Number): String
 }
@@ -37,23 +35,22 @@ interface BoxConstructor {
   new <T>(value: T): Box<T>
 }
 
-interface Identity<T> {
+type Identity<T> {
   return T
 }
 
-interface Awaited<T> {
+type Awaited<T> {
   return match (T) {
     Promise<infer V, infer E> => Awaited<V>,
     _ => T,
   }
 }
 
-@Transparent
-export interface Intersection<A, B> extends A, B {}
+export type Intersection<A, B> = A & B
 "#,
     );
 
-    let StatementKind::Interface(callback) = &source_file.statements[1].kind else {
+    let StatementKind::Interface(callback) = &source_file.statements[0].kind else {
         panic!("expected a callable interface");
     };
     assert!(matches!(
@@ -61,7 +58,7 @@ export interface Intersection<A, B> extends A, B {}
         InterfaceMemberKind::CallSignature(_)
     ));
 
-    let StatementKind::Interface(interface) = &source_file.statements[3].kind else {
+    let StatementKind::Interface(interface) = &source_file.statements[2].kind else {
         panic!("expected a constructor interface");
     };
     assert!(matches!(
@@ -73,37 +70,38 @@ export interface Intersection<A, B> extends A, B {}
         InterfaceMemberKind::Method(_)
     ));
 
-    let StatementKind::Interface(identity) = &source_file.statements[5].kind else {
-        panic!("expected a type-calculation interface");
+    let StatementKind::TypeAlias(identity) = &source_file.statements[4].kind else {
+        panic!("expected a type computation declaration");
     };
+    let identity_computation = identity.computation().expect("expected a computation");
     assert!(matches!(
-        identity.members[0].kind,
-        InterfaceMemberKind::Return(_)
+        identity_computation.statements.as_slice(),
+        [TypeComputationStatement::Return(_)]
     ));
 
-    let StatementKind::Interface(awaited) = &source_file.statements[6].kind else {
-        panic!("expected a type-calculation interface");
+    let StatementKind::TypeAlias(awaited) = &source_file.statements[5].kind else {
+        panic!("expected a type computation declaration");
     };
-    let InterfaceMemberKind::Return(return_type) = &awaited.members[0].kind else {
+    let awaited_computation = awaited.computation().expect("expected a computation");
+    let [TypeComputationStatement::Return(return_type)] = awaited_computation.statements.as_slice()
+    else {
         panic!("expected a type return");
     };
     assert!(matches!(return_type.type_node.kind, TypeNodeKind::Match(_)));
 
-    let StatementKind::Export(export) = &source_file.statements[7].kind else {
-        panic!("expected an exported transparent interface");
+    let StatementKind::Export(export) = &source_file.statements[6].kind else {
+        panic!("expected an exported intersection type alias");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
         panic!("expected an exported declaration");
     };
-    let StatementKind::Interface(intersection) = &declaration.kind else {
-        panic!("expected a transparent interface");
+    let StatementKind::TypeAlias(intersection) = &declaration.kind else {
+        panic!("expected a type alias");
     };
-    assert_eq!(intersection.annotations.len(), 1);
-    assert_eq!(
-        intersection.annotations[0].name.segments[0].name,
-        "Transparent"
-    );
-    assert_eq!(intersection.extends.len(), 2);
+    assert!(matches!(
+        &intersection.alias_type().expect("expected an alias").kind,
+        TypeNodeKind::Intersection(parts) if parts.len() == 2
+    ));
 }
 
 #[test]

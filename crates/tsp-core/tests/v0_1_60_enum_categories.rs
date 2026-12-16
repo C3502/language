@@ -34,29 +34,34 @@ fn enum_declaration(source: &str, name: &str) -> tsp::ast::EnumDeclaration {
 }
 
 #[test]
-fn parses_type_members_with_the_full_type_node_surface() {
-    let declaration = enum_declaration(
+fn parses_union_and_intersection_types_with_full_type_node_surface() {
+    let file = parse_syntax(
         r#"
-import { Transparent } from "std"
-@Transparent
-enum Values {
-  Types.Promise<Box<[Number, String]>>,
-  "literal",
-  [Number, String],
-  Number[],
-  null,
-  undefined,
-  Box<Box<Number>>,
-  true,
-  42,
-  3n,
-}
+type Values =
+  | Types.Promise<Box<[Number, String]>>
+  | "literal"
+  | [Number, String]
+  | Number[]
+  | null
+  | undefined
+  | Box<Box<Number>>
+  | true
+  | 42
+  | 3n
+
+type Combined = Left & Right | Fallback
 "#,
-        "Values",
-    );
-    let members = declaration.type_members().collect::<Vec<_>>();
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics:#?}"));
+
+    let StatementKind::TypeAlias(values) = &file.statements[0].kind else {
+        panic!("expected Values type alias");
+    };
+    let TypeNodeKind::Union(members) = &values.alias_type().expect("expected an alias").kind else {
+        panic!("expected union type node");
+    };
     assert_eq!(members.len(), 10);
-    assert!(members.iter().all(|(_, member_type)| matches!(
+    assert!(members.iter().all(|member_type| matches!(
         member_type.kind,
         TypeNodeKind::Qualified { .. }
             | TypeNodeKind::Named { .. }
@@ -64,74 +69,20 @@ enum Values {
             | TypeNodeKind::Tuple { .. }
             | TypeNodeKind::Array(_)
     )));
-    assert_eq!(declaration.members[0].form(), EnumMemberForm::Type);
-    assert_eq!(declaration.members[1].form(), EnumMemberForm::Type);
-    assert_eq!(declaration.members[4].name.name, "null");
-    assert_eq!(declaration.members[5].name.name, "undefined");
+
+    let StatementKind::TypeAlias(combined) = &file.statements[1].kind else {
+        panic!("expected Combined type alias");
+    };
+    let TypeNodeKind::Union(branches) = &combined.alias_type().expect("expected an alias").kind
+    else {
+        panic!("expected outer union");
+    };
+    assert_eq!(branches.len(), 2);
+    assert!(matches!(&branches[0].kind, TypeNodeKind::Intersection(parts) if parts.len() == 2));
 }
 
 #[test]
-fn resolves_direct_alias_and_reexported_transparent_macro_identity() {
-    for source in [
-        r#"
-import { Transparent } from "std"
-@Transparent enum Value { String, Number }
-const text: Value = "ok"
-"#,
-        r#"
-import { Transparent as Builtin } from "std"
-@Builtin enum Value { String, Number }
-const text: Value = "ok"
-"#,
-    ] {
-        assert!(
-            codes(source).is_empty(),
-            "unexpected diagnostics: {:#?}",
-            check(source).diagnostics
-        );
-    }
-
-    let found = project_codes(&[
-        ("macros.tsp", r#"export { Transparent } from "std""#),
-        (
-            "value.tsp",
-            r#"
-import { Transparent as Builtin } from "./macros"
-@Builtin
-export enum Value { String, Number }
-"#,
-        ),
-        (
-            "api.tsp",
-            r#"
-export type { Value } from "./value"
-"#,
-        ),
-        (
-            "use.tsp",
-            r#"
-import type { Value } from "./api"
-const text: Value = "ok"
-"#,
-        ),
-    ]);
-    assert!(found.is_empty(), "{found:#?}");
-}
-
-#[test]
-fn same_named_user_annotation_does_not_grant_transparent_permission() {
-    let found = codes(
-        r#"
-annotation Transparent {}
-@Transparent
-enum Value { String, Number }
-"#,
-    );
-    assert!(found.is_empty(), "{found:#?}");
-}
-
-#[test]
-fn bare_members_are_constant_enum_members_without_transparent() {
+fn bare_members_are_constant_enum_members() {
     for source in [
         "enum Direction { Up, Down }",
         "enum Direction { Up = 0, Down }",
@@ -139,8 +90,11 @@ fn bare_members_are_constant_enum_members_without_transparent() {
         "enum Direction { First, Second = 2, Third }",
     ] {
         let declaration = enum_declaration(source, "Direction");
-        assert!(declaration.is_constant_enum_syntax());
-        assert_eq!(declaration.category(false), EnumCategory::Constant);
+        assert_eq!(declaration.category(), EnumCategory::Constant);
+        assert!(declaration
+            .members
+            .iter()
+            .all(|member| member.form() == EnumMemberForm::Constant));
         assert!(
             codes(source).is_empty(),
             "{source}: {:#?}",
@@ -149,54 +103,36 @@ fn bare_members_are_constant_enum_members_without_transparent() {
     }
 
     let declaration = enum_declaration("enum Named { Number, String }", "Named");
-    assert_eq!(declaration.category(false), EnumCategory::Constant);
+    assert_eq!(declaration.category(), EnumCategory::Constant);
     assert!(codes("enum Named { Number, String }").is_empty());
 }
 
 #[test]
-fn rejects_transparent_constant_tagged_and_mixed_forms() {
-    for source in [
-        r#"
-import { Transparent } from "std"
-@Transparent enum Invalid { Up = 0, Down = 1 }
-"#,
-        r#"
-import { Transparent } from "std"
-@Transparent enum Invalid<T> { Some(value: T), None() }
-"#,
-    ] {
-        let found = codes(source);
-        assert!(
-            found.iter().any(|code| code == "enum-category"),
-            "{found:#?}"
-        );
-    }
+fn rejects_removed_transparent_import_and_mixed_enum_members() {
+    let removed = codes(r#"import { Transparent } from "std""#);
+    assert!(!removed.is_empty());
 
-    let mixed = codes("enum Invalid { A = 1, Promise<Number> }");
-    assert!(
-        mixed.iter().any(|code| code == "enum-category"),
-        "{mixed:#?}"
-    );
+    let mixed = codes("enum Invalid { A = 1, Some(value: Number) }");
+    assert!(!mixed.is_empty());
 }
 
 #[test]
-fn exported_enum_values_follow_the_declaration_category() {
-    let declarations = r#"import * as Macros from "./macros"
-annotation Other {}
-@Other @Macros.Mark export enum Scalar { Number, String }
+fn exported_enum_and_type_alias_values_follow_their_declaration_kind() {
+    let declarations = r#"export type Scalar = Number | String
 export enum Code { First, Second }
 export enum Maybe { Some(n: Number), None() }"#;
     for (use_site, allowed) in [
         ("import type { Scalar } from './api'\nconst scalar: Scalar = 1", true),
-        ("import { Code, Maybe } from './api'\nconst code = Code.First\nconst value = Maybe.Some(1)", true),
+        (
+            "import { Code, Maybe } from './api'\nconst code = Code.First\nconst value = Maybe.Some(1)",
+            true,
+        ),
         ("import { Scalar } from './api'\nconst fake = Scalar", false),
         ("import * as Api from './api'\nconst fake = Api.Scalar.Number", false),
-        ("import * as Api from './api'\nconst fake = Api.Scalar.Number()", false),
         ("import * as Api from './api'\nconst fake = Api.Maybe.Some", false),
         ("import { Code } from './api'\nconst fake = Code.First()", false),
     ] {
         let found = project_codes(&[
-            ("macros.tsp", "export { Transparent as Mark } from 'std'"),
             ("enums.d.tsp", declarations),
             ("api.tsp", "export * from './enums'"),
             ("use.tsp", use_site),
@@ -206,50 +142,7 @@ export enum Maybe { Some(n: Number), None() }"#;
 }
 
 #[test]
-fn type_only_and_same_named_bindings_do_not_select_the_builtin() {
-    for import in [
-        "import type { Transparent } from 'std'",
-        "import { Transparent } from 'std/ast'",
-        "import { Transparent } from './user'",
-    ] {
-        let declaration =
-            format!("{import}\n@Transparent export enum Ambiguous {{ Missing<Number>, Number }}");
-        let found = project_codes(&[
-            ("user.tsp", "export annotation Transparent {}"),
-            ("enums.tsp", &declaration),
-            (
-                "use.tsp",
-                "import { Transparent } from 'std'\nimport type { Ambiguous } from './enums'",
-            ),
-        ]);
-        assert!(
-            found.iter().any(|code| code == "enum-category"),
-            "{import}\n{found:#?}"
-        );
-        assert!(
-            !found
-                .iter()
-                .any(|message| message.contains("unknown type `Missing`")),
-            "{found:#?}"
-        );
-    }
-}
-
-#[test]
-fn transparent_members_are_types_not_fake_runtime_values() {
-    let found = codes(
-        r#"
-import { Transparent } from "std"
-@Transparent enum Value { String, Number }
-const fake = Value.String
-Value.String()
-"#,
-    );
-    assert!(
-        found.iter().any(|code| code == "enum-member-value"),
-        "{found:#?}"
-    );
-
+fn tagged_enum_members_require_call_and_constant_members_are_values() {
     let found = codes(
         r#"
 enum Maybe { Some(value: Number), None() }

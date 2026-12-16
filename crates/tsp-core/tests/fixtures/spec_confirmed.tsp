@@ -12,9 +12,7 @@ const convertedName = String(123)
 const convertedEnabled = Boolean(1)
 
 // spec-block: 003 (1.3.1)
-import { Transparent as TransparentValue } from "std"
-@TransparentValue
-enum Value { Number, String, Boolean }
+type Value = Number | String | Boolean
 enum Result<T, E> { Ok(value: T), Err(error: E) }
 enum Direction { Up = 0, Down = 1 }
 
@@ -23,11 +21,11 @@ interface Callback {
   (a: Number): String
 }
 
-interface Identity<T> {
+type Identity<T> {
   return T
 }
 
-interface Awaited<T> {
+type Awaited<T> {
   return match (T) {
     Promise<infer V, infer E> => Awaited<V>,
     _ => T,
@@ -39,7 +37,7 @@ interface Callable<P, R> {
   (...args: P): R
 }
 
-interface ReturnType<F> {
+type ReturnType<F> {
   return match (F) {
     Callable<infer P, infer R> => R,
     _ => never,
@@ -47,7 +45,7 @@ interface ReturnType<F> {
 }
 
 // spec-block: 006 (1.3.4)
-interface Exclude<T, U> {
+type Exclude<T, U> {
   return match (T) {
     U => never,
     _ => T
@@ -74,13 +72,9 @@ class User implements EqualityWithDefaults<User> {
 }
 
 // spec-block: 008 (1.4.1)
-import { Transparent } from "std"
+export type Union<A, B> = A | B
 
-@Transparent
-export enum Union<A, B> { A, B }
-
-@Transparent
-export interface Intersection<A, B> extends A, B {}
+export type Intersection<A, B> = A & B
 
 // spec-block: 009 (1.5)
 class Counter {
@@ -146,12 +140,7 @@ export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, E
 // 不存在同步异常泛型。
 
 // spec-block: 015 (1.7.5)
-import { Transparent as TransparentAwaitable } from "std"
-@TransparentAwaitable
-export enum Awaitable<T, E extends Error = never> {
-  T,
-  Promise<T, E>,
-}
+export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
 // Promise<T, E extends Error = never> 为 std/async 导出的标准库类。
 
 // spec-block: 016 (1.7.6)

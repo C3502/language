@@ -70,7 +70,6 @@ const AST_NODE_TYPES: &[&str] = &[
     "InterfaceSetterDeclaration",
     "InterfaceCallSignature",
     "InterfaceConstructSignature",
-    "InterfaceReturnDeclaration",
     "TypePattern",
     "OrPattern",
     "ArrayPattern",

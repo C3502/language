@@ -37,7 +37,6 @@ impl StdExportKind {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StdEnumMemberKind {
     Constant,
-    Transparent,
     Tagged,
 }
 
@@ -85,16 +84,6 @@ impl StdEnumMember {
             kind: StdEnumMemberKind::Constant,
             value: Some(StdEnumMemberValue::String(value)),
             type_name: None,
-            fields: &[],
-        }
-    }
-
-    const fn transparent(name: &'static str, type_name: &'static str) -> Self {
-        Self {
-            name,
-            kind: StdEnumMemberKind::Transparent,
-            value: None,
-            type_name: Some(type_name),
             fields: &[],
         }
     }
@@ -410,7 +399,6 @@ const INTERFACE_NAMES: &[&str] = &[
     "NumberFormatOptions",
     "StringCollationOptions",
     "StringRawTemplate",
-    "StringReplacementCallback",
     "RegExpGroups",
     "RegExpReplacementCallback",
     "Disposable",
@@ -459,35 +447,9 @@ const ORDERING_MEMBERS: &[StdEnumMember] = &[
     StdEnumMember::number("Unordered", 3),
 ];
 
-const AWAITABLE_MEMBERS: &[StdEnumMember] = &[
-    StdEnumMember::transparent("T", "T"),
-    StdEnumMember::transparent("Promise", "Promise<T, E>"),
-];
-
 const PROMISE_SETTLED_RESULT_MEMBERS: &[StdEnumMember] = &[
     StdEnumMember::tagged("Fulfilled", &[StdEnumField::new("value", "T")]),
     StdEnumMember::tagged("Rejected", &[StdEnumField::new("reason", "E")]),
-];
-
-const UNION_MEMBERS: &[StdEnumMember] = &[
-    StdEnumMember::transparent("A", "A"),
-    StdEnumMember::transparent("B", "B"),
-];
-
-const OPTIONAL_MEMBERS: &[StdEnumMember] = &[
-    StdEnumMember::transparent("T", "T"),
-    StdEnumMember::transparent("Undefined", "undefined"),
-];
-
-const NULLABLE_MEMBERS: &[StdEnumMember] = &[
-    StdEnumMember::transparent("T", "T"),
-    StdEnumMember::transparent("Null", "null"),
-];
-
-const NULLISH_MEMBERS: &[StdEnumMember] = &[
-    StdEnumMember::transparent("T", "T"),
-    StdEnumMember::transparent("Null", "null"),
-    StdEnumMember::transparent("Undefined", "undefined"),
 ];
 
 const ITERATOR_RESULT_MEMBERS: &[StdEnumMember] = &[
@@ -1252,7 +1214,6 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_and_value("String"),
     StdExport::type_only("StringCollationOptions"),
     StdExport::type_only("StringRawTemplate"),
-    StdExport::type_only("StringReplacementCallback"),
     StdExport::type_and_value("Boolean"),
     StdExport::type_and_value("BigInt"),
     StdExport::type_and_value("Symbol"),
@@ -1266,11 +1227,11 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_only("RegExpReplacementArgument"),
     StdExport::type_only("RegExpReplacementCallback"),
     StdExport::generic_class("WeakRef", 1, 1),
-    StdExport::enumeration_with_parameters("Union", 2, 2, UNION_MEMBERS, &["A", "B"]),
+    StdExport::type_and_value_with_arity("Union", 2, 2),
     StdExport::type_and_value_with_arity("Intersection", 2, 2),
-    StdExport::enumeration_with_parameters("Optional", 1, 1, OPTIONAL_MEMBERS, &["T"]),
-    StdExport::enumeration_with_parameters("Nullable", 1, 1, NULLABLE_MEMBERS, &["T"]),
-    StdExport::enumeration_with_parameters("Nullish", 1, 1, NULLISH_MEMBERS, &["T"]),
+    StdExport::type_and_value_with_arity("Optional", 1, 1),
+    StdExport::type_and_value_with_arity("Nullable", 1, 1),
+    StdExport::type_and_value_with_arity("Nullish", 1, 1),
     StdExport::type_only_with_arity("Constructor", 1, 2),
     StdExport::type_only_with_arity("InstanceType", 1, 1),
     StdExport::type_only_with_arity("ConstructorParameters", 1, 1),
@@ -1293,7 +1254,6 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::meta_annotation("Retention", "std:MetaAnnotation.Retention"),
     StdExport::meta_annotation("Repeatable", "std:MetaAnnotation.Repeatable"),
     StdExport::meta_annotation("Inherited", "std:MetaAnnotation.Inherited"),
-    StdExport::builtin_macro("Transparent", "std:BuiltinMacro.Transparent"),
     StdExport::builtin_macro("Evaluation", "std:BuiltinMacro.Evaluation"),
     StdExport::builtin_macro("Platform", "std:BuiltinMacro.Platform"),
     StdExport::builtin_macro("Architecture", "std:BuiltinMacro.Architecture"),
@@ -1352,13 +1312,7 @@ const ASYNC_EXPORTS: &[StdExport] = &[
     StdExport::type_only_with_arity("PromiseReject", 1, 1),
     StdExport::type_only_with_arity("PromiseExecutor", 1, 2),
     StdExport::type_only_with_arity("PromiseWithResolvers", 1, 2),
-    StdExport::enumeration_with_parameters(
-        "Awaitable",
-        1,
-        2,
-        AWAITABLE_MEMBERS,
-        &["T", "E extends Error = never"],
-    ),
+    StdExport::type_and_value_with_arity("Awaitable", 1, 2),
     StdExport::enumeration_with_parameters(
         "PromiseSettledResult",
         1,

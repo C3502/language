@@ -284,7 +284,8 @@ fn sources_express_confirmed_cross_module_and_protocol_contracts() {
     assert!(index.contains("import type { Awaitable } from \"std/async\""));
     assert!(index.contains("import type { Iterable, Iterator } from \"std/collections\""));
     assert!(!index.contains("from \"std\""));
-    assert!(index.contains("@Transparent\nexport interface Intersection"));
+    assert!(index.contains("export type Intersection<A, B> = A & B"));
+    assert!(index.contains("export type Union<A, B> = A | B"));
     for name in ["Number", "Boolean", "BigInt", "Symbol"] {
         assert!(
             index.contains(&format!("export declare class {name} {{")),
@@ -311,9 +312,8 @@ fn sources_express_confirmed_cross_module_and_protocol_contracts() {
     assert!(collections.contains("export enum IteratorResult<T, R = void>"));
 
     let async_source = source("std/async").expect("std/async source");
-    assert!(
-        async_source.contains("@Transparent\nexport enum Awaitable<T, E extends Error = never>")
-    );
+    assert!(async_source
+        .contains("export type Awaitable<T, E extends Error = never> = T | Promise<T, E>"));
     assert!(async_source.contains("class AbortController implements Disposable<void>"));
     assert!(async_source.contains("dispose(): void"));
 }

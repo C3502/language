@@ -1741,7 +1741,7 @@ interface SetCallback<T, Source> {
  * view can also refer to a sequence with a different runtime identity.
  * @typeParam T The value being copied or expanded.
  */
-interface FlattenArrayElement<T> {
+type FlattenArrayElement<T> {
   return match (T) {
     Array<infer Element> => Element,
     ReadonlyArray<infer Element> => Union<T, Element>,
@@ -1754,7 +1754,7 @@ interface FlattenArrayElement<T> {
  * @typeParam T The original element type.
  * @typeParam Depth The depth type. An unknown numeric depth includes all possible levels.
  */
-interface FlattenArrayElementAtDepth<T, Depth> {
+type FlattenArrayElementAtDepth<T, Depth> {
   return match (Depth) {
     undefined => FlattenArrayElement<T>,
     0 => T,
@@ -1767,7 +1767,7 @@ interface FlattenArrayElementAtDepth<T, Depth> {
  * Union of the element types available at different depths of a nested array.
  * @typeParam T The original element type.
  */
-interface ArrayElementAtAnyDepth<T> {
+type ArrayElementAtAnyDepth<T> {
   return match (T) {
     ReadonlyArray<infer Element> => Union<T, ArrayElementAtAnyDepth<Element>>,
     _ => T,

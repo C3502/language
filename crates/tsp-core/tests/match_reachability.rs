@@ -72,16 +72,15 @@ fn guarded_arms_do_not_make_later_arms_unreachable() {
 
 #[test]
 fn rejects_duplicate_and_unreachable_type_match_arms() {
-    let codes = error_codes(
-        "interface Result<T> { return match (T) { 1 => Number, 1 => String, _ => never } }",
-    );
+    let codes =
+        error_codes("type Result<T> { return match (T) { 1 => Number, 1 => String, _ => never } }");
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
-    let codes = error_codes("interface Result<T> { return match (T) { _ => T, Number => never } }");
+    let codes = error_codes("type Result<T> { return match (T) { _ => T, Number => never } }");
     assert!(codes.iter().any(|code| code == "unreachable-match-arm"));
 
     check_ok(
-        "interface Result<T> { return match (T) { _ if (T instanceof Number) => T, Number => never, _ => T } }",
+        "type Result<T> { return match (T) { _ if (T instanceof Number) => T, Number => never, _ => T } }",
     );
 }
 
@@ -461,7 +460,7 @@ enum Direction {
   Down = 1,
 }
 
-interface Result {
+type Result {
   return match (Direction) {
     Direction.Missing => Number,
     _ => String,

@@ -169,11 +169,9 @@ pub(crate) struct MacroTypeBindings {
     reexports: HashMap<String, std::rc::Rc<HashMap<String, EvaluatorTypeOrigin>>>,
     imported: HashMap<String, EvaluatorTypeOrigin>,
     declarations: HashMap<Span, String>,
-    enums: HashMap<String, (Vec<TypeParameter>, Vec<TypeNode>)>,
 }
 
 pub(crate) enum MacroTypeBinding<'a> {
-    Enum(&'a str, &'a [TypeParameter], &'a [TypeNode]),
     External(usize, Span),
     Standard(&'static str),
     Alias(&'a str, &'a TypeAliasDeclaration),
@@ -1586,22 +1584,6 @@ impl MacroTypeBindings {
                 }
                 StatementKind::Enum(declaration) => {
                     self.collect_local(prefix, &declaration.name.name);
-                    let name = qualify_type_binding_name(prefix, &declaration.name.name);
-                    if !declaration.annotations.is_empty() {
-                        if let Some(members) = declaration
-                            .members
-                            .iter()
-                            .map(|member| member.member_type.clone())
-                            .collect::<Option<Vec<_>>>()
-                            .filter(|v| !v.is_empty())
-                        {
-                            self.declarations
-                                .insert(declaration.name.span, name.clone());
-                            self.declarations.insert(statement.span, name.clone());
-                            self.enums
-                                .insert(name, (declaration.type_parameters.clone(), members));
-                        }
-                    }
                 }
                 StatementKind::TypeAlias(alias) => {
                     let name = qualify_type_binding_name(prefix, &alias.name.name);
@@ -1708,9 +1690,9 @@ impl MacroTypeBindings {
     ) -> Option<&'static str> {
         match self.lookup(name, scope)? {
             MacroTypeBinding::Standard(name) => Some(name),
-            MacroTypeBinding::Alias(qualified, alias) => {
-                self.resolve_alias(qualified, &alias.type_node, visiting)
-            }
+            MacroTypeBinding::Alias(qualified, alias) => alias
+                .alias_type()
+                .and_then(|type_node| self.resolve_alias(qualified, type_node, visiting)),
             _ => None,
         }
     }
@@ -1720,9 +1702,6 @@ impl MacroTypeBindings {
             let qualified = qualify_type_binding_name(scope, name);
             if let Some((qualified, alias)) = self.aliases.get_key_value(&qualified) {
                 return Some(MacroTypeBinding::Alias(qualified, alias));
-            }
-            if let Some((name, (parameters, members))) = self.enums.get_key_value(&qualified) {
-                return Some(MacroTypeBinding::Enum(name, parameters, members));
             }
             if let Some(origin) = self.imported.get(&qualified) {
                 return Some((*origin).into());
@@ -1779,12 +1758,12 @@ impl From<EvaluatorTypeOrigin> for MacroTypeBinding<'_> {
 pub(crate) fn standard_macro_type_name(source: &str, name: &str) -> Option<&'static str> {
     match source {
         "std" => canonical_prelude_type_name(name).or_else(|| {
-            let export = crate::stdlib::export(source, name)?;
-            export
-                .enum_members?
-                .iter()
-                .all(|member| member.kind == crate::stdlib::StdEnumMemberKind::Transparent)
-                .then_some(export.name)
+            matches!(
+                name,
+                "Union" | "Intersection" | "Optional" | "Nullable" | "Nullish"
+            )
+            .then(|| crate::stdlib::export(source, name).map(|export| export.name))
+            .flatten()
         }),
         "std/collections" if matches!(name, "Array" | "ReadonlyArray") => {
             crate::stdlib::export(source, name).map(|export| export.name)
@@ -3105,8 +3084,6 @@ pub(crate) fn interface_member_kind_name(kind: &InterfaceMemberKind) -> &'static
         InterfaceMemberKind::IndexSignature(_) => "IndexSignatureDeclaration",
         InterfaceMemberKind::CallSignature(_) => "InterfaceCallSignature",
         InterfaceMemberKind::ConstructSignature(_) => "InterfaceConstructSignature",
-        InterfaceMemberKind::Return(_) => "InterfaceReturnDeclaration",
-        InterfaceMemberKind::TypeAlias(_) => "TypeAliasDeclaration",
     }
 }
 
@@ -3168,6 +3145,8 @@ fn type_kind_name(kind: &TypeNodeKind) -> &'static str {
         TypeNodeKind::Qualified { .. } => "TypeReference",
         TypeNodeKind::Array(_) => "ArrayType",
         TypeNodeKind::Tuple(_) => "TupleType",
+        TypeNodeKind::Union(_) => "UnionType",
+        TypeNodeKind::Intersection(_) => "IntersectionType",
         TypeNodeKind::Literal(_) => "LiteralType",
         TypeNodeKind::TypeQuery(_) => "TypeQuery",
         TypeNodeKind::Conditional { .. } => "ConditionalType",
@@ -3350,6 +3329,20 @@ impl<'a> MacroParameterTypes<'a> {
                 }
                 return values.len() <= elements.len();
             }
+            TypeNodeKind::Union(members) => {
+                if *union_budget == 0 {
+                    return false;
+                }
+                *union_budget -= 1;
+                return members
+                    .iter()
+                    .any(|member| self.matches_type(value, member, depth, union_budget));
+            }
+            TypeNodeKind::Intersection(members) => {
+                return members
+                    .iter()
+                    .all(|member| self.matches_type(value, member, depth, union_budget));
+            }
             _ => return false,
         };
         match self.bindings.lookup(&name, self.namespace) {
@@ -3367,10 +3360,41 @@ impl<'a> MacroParameterTypes<'a> {
                 self.matches_type(value, left, depth, union_budget)
                     || self.matches_type(value, right, depth, union_budget)
             }
+            Some(MacroTypeBinding::Standard("Intersection")) => {
+                let [left, right] = arguments.as_slice() else {
+                    return false;
+                };
+                self.matches_type(value, left, depth, union_budget)
+                    && self.matches_type(value, right, depth, union_budget)
+            }
+            Some(MacroTypeBinding::Standard("Optional")) => {
+                let [inner] = arguments.as_slice() else {
+                    return false;
+                };
+                matches!(value, MacroValue::Undefined)
+                    || self.matches_type(value, inner, depth, union_budget)
+            }
+            Some(MacroTypeBinding::Standard("Nullable")) => {
+                let [inner] = arguments.as_slice() else {
+                    return false;
+                };
+                matches!(value, MacroValue::Null)
+                    || self.matches_type(value, inner, depth, union_budget)
+            }
+            Some(MacroTypeBinding::Standard("Nullish")) => {
+                let [inner] = arguments.as_slice() else {
+                    return false;
+                };
+                matches!(value, MacroValue::Null | MacroValue::Undefined)
+                    || self.matches_type(value, inner, depth, union_budget)
+            }
             Some(MacroTypeBinding::Standard(canonical)) => {
                 macro_value_matches_named_type(value, canonical)
             }
             Some(MacroTypeBinding::Alias(qualified, alias)) => {
+                let Some(alias_type) = alias.alias_type() else {
+                    return false;
+                };
                 if arguments.len() > alias.type_parameters.len() {
                     return false;
                 }
@@ -3391,9 +3415,9 @@ impl<'a> MacroParameterTypes<'a> {
                         return false;
                     }
                 }
-                scope.matches_type(value, &alias.type_node, depth, union_budget)
+                scope.matches_type(value, alias_type, depth, union_budget)
             }
-            Some(MacroTypeBinding::External(..) | MacroTypeBinding::Enum(..)) => {
+            Some(MacroTypeBinding::External(..)) => {
                 crate::evaluation::matches_cast(value, ty, self.bindings, |_| false)
                     .unwrap_or(false)
             }
@@ -3650,7 +3674,6 @@ fn is_interface_member_type_name(actual: &str) -> bool {
             | "IndexSignatureDeclaration"
             | "InterfaceCallSignature"
             | "InterfaceConstructSignature"
-            | "InterfaceReturnDeclaration"
             | "TypeAliasDeclaration"
     )
 }
@@ -6166,9 +6189,6 @@ impl<'a> Hygienizer<'a> {
                 self.push_scope();
                 self.type_parameters(&mut enum_declaration.type_parameters);
                 for member in &mut enum_declaration.members {
-                    if let Some(member_type) = &mut member.member_type {
-                        self.type_node(member_type);
-                    }
                     if let Some(fields) = &mut member.fields {
                         for field in fields {
                             self.type_node(&mut field.type_node);
@@ -6185,16 +6205,8 @@ impl<'a> Hygienizer<'a> {
                 self.push_scope();
                 self.type_parameters(&mut interface.type_parameters);
                 self.types(&mut interface.extends);
-                for member in &interface.members {
-                    if let InterfaceMemberKind::TypeAlias(alias) = &member.kind {
-                        self.declare_type(&alias.name);
-                    }
-                }
                 for member in &mut interface.members {
                     self.interface_member(member);
-                }
-                if let Some(block) = &mut interface.type_computation {
-                    self.type_computation_block(block);
                 }
                 self.pop_scope();
             }
@@ -6406,8 +6418,6 @@ impl<'a> Hygienizer<'a> {
                 self.pop_scope();
             }
             InterfaceMemberKind::IndexSignature(index) => self.index_signature(index),
-            InterfaceMemberKind::Return(return_type) => self.type_node(&mut return_type.type_node),
-            InterfaceMemberKind::TypeAlias(alias) => self.type_alias(alias),
         }
     }
 
@@ -6677,7 +6687,11 @@ impl<'a> Hygienizer<'a> {
         self.annotations(&mut alias.annotations);
         self.push_scope();
         self.type_parameters(&mut alias.type_parameters);
-        self.type_node(&mut alias.type_node);
+        self.optional_type(&mut alias.return_type);
+        match &mut alias.body {
+            TypeAliasBody::Alias(type_node) => self.type_node(type_node),
+            TypeAliasBody::Computation(block) => self.type_computation_block(block),
+        }
         self.pop_scope();
     }
 
@@ -6739,7 +6753,9 @@ impl<'a> Hygienizer<'a> {
             | TypeNodeKind::NamedTupleElement {
                 type_node: inner, ..
             } => self.type_node(inner),
-            TypeNodeKind::Tuple(types) => self.types(types),
+            TypeNodeKind::Tuple(types)
+            | TypeNodeKind::Union(types)
+            | TypeNodeKind::Intersection(types) => self.types(types),
             TypeNodeKind::IndexedAccess {
                 object_type,
                 index_type,
@@ -7350,7 +7366,6 @@ fn create_interface_declaration(arguments: &[MacroValue], span: Span) -> MacroRe
                 type_parameters: Vec::new(),
                 extends: Vec::new(),
                 members,
-                type_computation: None,
             }),
         },
     ))))
@@ -7366,13 +7381,6 @@ fn create_enum_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<
                 MacroValue::Node(MacroNode::Identifier(identifier)) => Ok(EnumMember {
                     span,
                     name: identifier.clone(),
-                    member_type: Some(TypeNode {
-                        span: identifier.span,
-                        kind: TypeNodeKind::Named {
-                            name: identifier.clone(),
-                            arguments: Vec::new(),
-                        },
-                    }),
                     fields: None,
                     initializer: None,
                 }),
@@ -7434,7 +7442,8 @@ fn create_type_alias_declaration(arguments: &[MacroValue], span: Span) -> MacroR
                 annotations: Vec::new(),
                 name,
                 type_parameters: Vec::new(),
-                type_node,
+                return_type: None,
+                body: TypeAliasBody::Alias(type_node),
             }),
         },
     ))))
@@ -8283,26 +8292,10 @@ fn substitute_interface_body(
     interface: &mut InterfaceDeclaration,
     interpolations: &mut [QuoteInterpolation],
 ) -> MacroResult<()> {
-    let mut type_statements = Vec::new();
-    if let Some(block) = &mut interface.type_computation {
-        type_statements.extend(
-            std::mem::take(&mut block.statements)
-                .into_iter()
-                .filter(|statement| {
-                    matches!(
-                        statement,
-                        TypeComputationStatement::If(_) | TypeComputationStatement::Block(_)
-                    )
-                })
-                .map(|statement| (statement.span().start, statement)),
-        );
-    }
-
     let members = std::mem::take(&mut interface.members);
     let mut result = Vec::with_capacity(members.len());
     for member in members {
         let span = member.span;
-        let first_member = result.len();
         if let Some(value) = take_spread_interpolation(interpolations, span)? {
             let MacroValue::Array(values) = value else {
                 return Err(MacroError::new(
@@ -8324,34 +8317,8 @@ fn substitute_interface_body(
         } else {
             result.push(substitute_interface_member(member, interpolations)?);
         }
-        type_statements.extend(result[first_member..].iter().filter_map(|member| {
-            let statement = match &member.kind {
-                InterfaceMemberKind::TypeAlias(alias) => {
-                    TypeComputationStatement::TypeAlias(alias.clone())
-                }
-                InterfaceMemberKind::Return(return_type) => {
-                    TypeComputationStatement::Return(return_type.clone())
-                }
-                _ => return None,
-            };
-            Some((span.start, statement))
-        }));
     }
     interface.members = result;
-
-    if !type_statements.is_empty() {
-        type_statements.sort_by_key(|(position, _)| *position);
-        let block = interface
-            .type_computation
-            .get_or_insert(TypeComputationBlock {
-                span: interface.span,
-                statements: Vec::new(),
-            });
-        block.statements = type_statements
-            .into_iter()
-            .map(|(_, statement)| statement)
-            .collect();
-    }
     Ok(())
 }
 
@@ -8691,11 +8658,7 @@ fn substitute_statement(
                 .map(|parameter| substitute_type_parameter(parameter, interpolations))
                 .collect::<MacroResult<Vec<_>>>()?;
             for member in &mut enum_declaration.members {
-                if let Some(member_type) = member.member_type.take() {
-                    member.member_type = Some(substitute_type_node(member_type, interpolations)?);
-                } else {
-                    member.name = substitute_identifier(member.name.clone(), interpolations)?;
-                }
+                member.name = substitute_identifier(member.name.clone(), interpolations)?;
                 if let Some(fields) = &mut member.fields {
                     for field in fields {
                         field.name = substitute_identifier(field.name.clone(), interpolations)?;
@@ -8721,16 +8684,8 @@ fn substitute_statement(
             substitute_interface_body(&mut interface, interpolations)?;
             StatementKind::Interface(interface)
         }
-        StatementKind::TypeAlias(mut alias) => {
-            alias.annotations = substitute_annotations(alias.annotations, interpolations)?;
-            alias.name = substitute_identifier(alias.name, interpolations)?;
-            alias.type_parameters = alias
-                .type_parameters
-                .into_iter()
-                .map(|parameter| substitute_type_parameter(parameter, interpolations))
-                .collect::<MacroResult<Vec<_>>>()?;
-            alias.type_node = substitute_type_node(alias.type_node, interpolations)?;
-            StatementKind::TypeAlias(alias)
+        StatementKind::TypeAlias(alias) => {
+            StatementKind::TypeAlias(substitute_type_alias_declaration(alias, interpolations)?)
         }
         StatementKind::Namespace(mut namespace) => {
             namespace.annotations = substitute_annotations(namespace.annotations, interpolations)?;
@@ -9111,22 +9066,83 @@ fn substitute_interface_member_kind(
             signature.return_type =
                 substitute_type_node(signature.return_type.clone(), interpolations)?;
         }
-        InterfaceMemberKind::Return(return_declaration) => {
-            return_declaration.type_node =
-                substitute_type_node(return_declaration.type_node.clone(), interpolations)?;
-        }
-        InterfaceMemberKind::TypeAlias(alias) => {
-            alias.name = substitute_identifier(alias.name.clone(), interpolations)?;
-            alias.type_parameters = alias
-                .type_parameters
-                .clone()
-                .into_iter()
-                .map(|parameter| substitute_type_parameter(parameter, interpolations))
-                .collect::<MacroResult<Vec<_>>>()?;
-            alias.type_node = substitute_type_node(alias.type_node.clone(), interpolations)?;
-        }
     }
     Ok(())
+}
+
+fn substitute_type_alias_declaration(
+    mut alias: TypeAliasDeclaration,
+    interpolations: &mut [QuoteInterpolation],
+) -> MacroResult<TypeAliasDeclaration> {
+    alias.annotations = substitute_annotations(alias.annotations, interpolations)?;
+    alias.name = substitute_identifier(alias.name, interpolations)?;
+    alias.type_parameters = alias
+        .type_parameters
+        .into_iter()
+        .map(|parameter| substitute_type_parameter(parameter, interpolations))
+        .collect::<MacroResult<Vec<_>>>()?;
+    if let Some(return_type) = alias.return_type.take() {
+        alias.return_type = Some(substitute_type_node(return_type, interpolations)?);
+    }
+    alias.body = match alias.body {
+        TypeAliasBody::Alias(type_node) => {
+            TypeAliasBody::Alias(substitute_type_node(type_node, interpolations)?)
+        }
+        TypeAliasBody::Computation(block) => {
+            TypeAliasBody::Computation(substitute_type_computation_block(block, interpolations)?)
+        }
+    };
+    Ok(alias)
+}
+
+fn substitute_type_computation_block(
+    block: TypeComputationBlock,
+    interpolations: &mut [QuoteInterpolation],
+) -> MacroResult<TypeComputationBlock> {
+    let statements = block
+        .statements
+        .into_iter()
+        .map(|statement| substitute_type_computation_statement(statement, interpolations))
+        .collect::<MacroResult<Vec<_>>>()?;
+    Ok(TypeComputationBlock {
+        span: block.span,
+        statements,
+    })
+}
+
+fn substitute_type_computation_statement(
+    statement: TypeComputationStatement,
+    interpolations: &mut [QuoteInterpolation],
+) -> MacroResult<TypeComputationStatement> {
+    match statement {
+        TypeComputationStatement::TypeAlias(alias) => Ok(TypeComputationStatement::TypeAlias(
+            substitute_type_alias_declaration(alias, interpolations)?,
+        )),
+        TypeComputationStatement::Return(mut return_type) => {
+            return_type.type_node = substitute_type_node(return_type.type_node, interpolations)?;
+            Ok(TypeComputationStatement::Return(return_type))
+        }
+        TypeComputationStatement::If(if_statement) => {
+            Ok(TypeComputationStatement::If(TypeComputationIfStatement {
+                span: if_statement.span,
+                condition: substitute_type_node(if_statement.condition, interpolations)?,
+                then_branch: substitute_type_computation_block(
+                    if_statement.then_branch,
+                    interpolations,
+                )?,
+                else_branch: match if_statement.else_branch {
+                    Some(else_branch) => Some(Box::new(substitute_type_computation_statement(
+                        *else_branch,
+                        interpolations,
+                    )?)),
+                    None => None,
+                },
+            }))
+        }
+        TypeComputationStatement::Block(block) => Ok(TypeComputationStatement::Block(
+            substitute_type_computation_block(block, interpolations)?,
+        )),
+    }
 }
 
 fn substitute_interface_member(
@@ -9719,6 +9735,12 @@ fn substitute_type_node(
         }
         TypeNodeKind::Tuple(elements) => {
             TypeNodeKind::Tuple(substitute_type_list(elements, interpolations)?)
+        }
+        TypeNodeKind::Union(members) => {
+            TypeNodeKind::Union(substitute_type_list(members, interpolations)?)
+        }
+        TypeNodeKind::Intersection(members) => {
+            TypeNodeKind::Intersection(substitute_type_list(members, interpolations)?)
         }
         TypeNodeKind::Optional(inner) => {
             TypeNodeKind::Optional(Box::new(substitute_type_node(*inner, interpolations)?))

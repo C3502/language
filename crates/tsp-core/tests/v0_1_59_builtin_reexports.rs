@@ -258,7 +258,7 @@ function wrongTarget(): void {}
 }
 
 #[test]
-fn reexported_evaluation_and_transparent_keep_their_special_checks() {
+fn reexported_evaluation_keeps_its_special_checks() {
     let barrel = ProjectSource::new("barrel.d.tsp", r#"export * as Std from "std""#);
     let main = ProjectSource::new(
         "main.tsp",
@@ -277,25 +277,8 @@ class Result {}
 "#,
     );
     let target = target(Platform::Linux);
-    let diagnostics = check_project_sources_with_target(&[barrel.clone(), main], target);
+    let diagnostics = check_project_sources_with_target(&[barrel, main], target);
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
-
-    let invalid = ProjectSource::new(
-        "main.tsp",
-        r#"
-import { Std as S } from "./barrel"
-
-@S.Transparent
-interface Result { value: Number }
-"#,
-    );
-    let diagnostics = check_project_sources_with_target(&[barrel, invalid], target);
-    assert!(
-        diagnostics
-            .iter()
-            .any(|entry| entry.diagnostic.message.contains("must have an empty body")),
-        "{diagnostics:#?}"
-    );
 }
 
 #[test]

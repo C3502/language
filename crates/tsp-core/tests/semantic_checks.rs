@@ -148,7 +148,7 @@ class Derived extends External {
 fn resolves_local_type_aliases_in_source_order() {
     resolve_ok(
         r#"
-interface Select {
+type Select {
   type First = Second
   type Second = Number
   return First

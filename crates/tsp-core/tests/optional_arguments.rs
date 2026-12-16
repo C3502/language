@@ -18,9 +18,8 @@ fn assert_codes(source: &str, expected: &[&str]) {
 fn forwards_optional_values_to_optional_and_default_parameters() {
     assert_codes(
         r#"
-import { type Optional, Transparent } from "std"
-@Transparent
-enum Maybe<T> { T, undefined }
+import type { Optional } from "std"
+type Maybe<T> = T | undefined
 function read(value?: Number): String { return "ok" }
 class Reader {
   constructor(value: Number = 0) {}
@@ -202,9 +201,7 @@ function forward(n: Optional<Number>, bad: Optional<String>): void {
 fn explicitly_undefined_capable_required_parameters_still_require_a_position() {
     assert_codes(
         r#"
-import { Transparent } from "std"
-@Transparent
-enum Maybe<T> { T, undefined }
+type Maybe<T> = T | undefined
 function read(value: Maybe<Number>): void {}
 const ref = read
 read(undefined)

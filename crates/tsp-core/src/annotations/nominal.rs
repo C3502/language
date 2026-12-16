@@ -110,7 +110,7 @@ pub(crate) fn enum_constant(
     canonical: &str,
     member: &Identifier,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
-    if !declaration.is_constant_enum_syntax() {
+    if declaration.category() != crate::ast::EnumCategory::Constant {
         return Err(ConstantEvaluationError::new(
             member.span,
             "annotation values may only reference members of a constant enum",

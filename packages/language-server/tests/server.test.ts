@@ -562,10 +562,10 @@ describe('tsp language server', () => {
   })
 
   it('completes built-in and user annotations after @', async () => {
-    const transparentUri = 'file:///language-server-annotation-transparent.tsp'
+    const platformUri = 'file:///language-server-annotation-platform.tsp'
     const targetUri = 'file:///language-server-annotation-target.tsp'
     const userUri = 'file:///language-server-annotation-user.tsp'
-    const transparentText = 'import { Transparent } from "std"\n@Tr'
+    const platformText = 'import { Platform } from "std"\n@Pl'
     const targetText = 'import { Target } from "std"\n@Target'
     const userText = [
       'annotation Route {',
@@ -585,13 +585,13 @@ describe('tsp language server', () => {
       }),
       notification('initialized', {}),
       ...openDocuments([
-        [transparentUri, transparentText],
+        [platformUri, platformText],
         [targetUri, targetText],
         [userUri, userText],
       ]),
       request(2, 'textDocument/completion', {
-        textDocument: { uri: transparentUri },
-        position: afterText(transparentText, '@Tr'),
+        textDocument: { uri: platformUri },
+        position: afterText(platformText, '@Pl'),
       }),
       request(3, 'textDocument/completion', {
         textDocument: { uri: targetUri },
@@ -610,7 +610,7 @@ describe('tsp language server', () => {
     )?.result?.capabilities?.completionProvider?.triggerCharacters ?? []
     expect(triggerCharacters).toContain('@')
     expect(completionItems(output, 2).map(item => item.label)).toEqual([
-      'Transparent',
+      'Platform',
     ])
     expect(completionItems(output, 3).map(item => item.label)).toContain(
       'Target',
@@ -4376,12 +4376,10 @@ describe('tsp language server', () => {
   it('defines precise standard enum members and export identities', () => {
     const enumExports = [
       ['std/operator', 'Ordering', [0, 0]],
-      ['std', 'Union', [2, 2]],
       ['std', 'AnnotationTarget', [0, 0]],
       ['std', 'EvaluationTarget', [0, 0]],
       ['std', 'PlatformTarget', [0, 0]],
       ['std', 'ArchitectureTarget', [0, 0]],
-      ['std/async', 'Awaitable', [1, 2]],
       ['std/collections', 'IteratorResult', [1, 2]],
     ] as const
 
@@ -4395,6 +4393,25 @@ describe('tsp language server', () => {
       expect(stdExportHasType(exportInfo!)).toBe(true)
       expect(stdExportHasValue(specifier, name)).toBe(true)
       expect(stdExportHasType(specifier, name)).toBe(true)
+    }
+
+    const typeAliasExports = [
+      ['std', 'Union', [2, 2]],
+      ['std', 'Intersection', [2, 2]],
+      ['std', 'Optional', [1, 1]],
+      ['std', 'Nullable', [1, 1]],
+      ['std', 'Nullish', [1, 1]],
+      ['std/async', 'Awaitable', [1, 2]],
+    ] as const
+
+    for (const [specifier, name, typeParameters] of typeAliasExports) {
+      const exportInfo = stdExport(specifier, name)
+      expect(exportInfo).toBeDefined()
+      expect(exportInfo?.kind).toBe('type-and-value')
+      expect(exportInfo?.typeParameters).toEqual(typeParameters)
+      expect(exportInfo?.enumMembers).toBeUndefined()
+      expect(stdExportHasValue(exportInfo!)).toBe(true)
+      expect(stdExportHasType(exportInfo!)).toBe(true)
     }
 
     expect(stdExport('std', 'Awaitable')).toBeUndefined()
@@ -4448,18 +4465,8 @@ describe('tsp language server', () => {
       { name: 'WASM32', kind: 'constant', value: 'wasm32' },
       { name: 'WASM64', kind: 'constant', value: 'wasm64' },
     ])
-    expect(stdEnumMembers('std/async', 'Awaitable')).toEqual([
-      { name: 'T', kind: 'transparent', typeName: 'T' },
-      {
-        name: 'Promise',
-        kind: 'transparent',
-        typeName: 'Promise<T, E>',
-      },
-    ])
-    expect(stdEnumMembers('std', 'Union')).toEqual([
-      { name: 'A', kind: 'transparent', typeName: 'A' },
-      { name: 'B', kind: 'transparent', typeName: 'B' },
-    ])
+    expect(stdEnumMembers('std/async', 'Awaitable')).toBeUndefined()
+    expect(stdEnumMembers('std', 'Union')).toBeUndefined()
     expect(stdEnumMembers('std/collections', 'IteratorResult')).toEqual([
       {
         name: 'Yield',
@@ -4476,10 +4483,7 @@ describe('tsp language server', () => {
     expect(stdHasEnumMember('std/operator', 'Ordering', 'Less')).toBe(true)
     expect(stdHasEnumMember('std/operator', 'Ordering', 'Ascending')).toBe(false)
     expect(stdEnumMember('std/operator', 'Ordering', 'Ascending')).toBeUndefined()
-    expect(stdEnumMembers('std', 'Optional')).toEqual([
-      { name: 'T', kind: 'transparent', typeName: 'T' },
-      { name: 'Undefined', kind: 'transparent', typeName: 'undefined' },
-    ])
+    expect(stdEnumMembers('std', 'Optional')).toBeUndefined()
 
     expect(stdExportHasValue('std', 'Optional')).toBe(true)
     expect(stdExportHasType('std', 'Optional')).toBe(true)
@@ -4513,12 +4517,13 @@ describe('tsp language server', () => {
       })),
     ).toEqual(rustAstExports(rustAstSource, rustCanonicalAstSource))
 
-    expect(stdExport('std', 'Transparent')).toMatchObject({
+    expect(stdExport('std', 'Transparent')).toBeUndefined()
+    expect(stdExport('std/ast', 'Transparent')).toBeUndefined()
+    expect(stdExport('std', 'Platform')).toMatchObject({
       kind: 'builtin-macro',
     })
-    expect(stdExportHasValue('std', 'Transparent')).toBe(true)
-    expect(stdExportHasType('std', 'Transparent')).toBe(false)
-    expect(stdExport('std/ast', 'Transparent')).toBeUndefined()
+    expect(stdExportHasValue('std', 'Platform')).toBe(true)
+    expect(stdExportHasType('std', 'Platform')).toBe(false)
 
     for (const name of ['Awaited', 'AwaitedError'] as const) {
       expect(stdExport('std/async', name)).toMatchObject({
@@ -4541,12 +4546,10 @@ describe('tsp language server', () => {
     )
     const enumTables = [
       ['std/operator', 'Ordering', 'ORDERING_MEMBERS'],
-      ['std', 'Union', 'UNION_MEMBERS'],
       ['std', 'AnnotationTarget', 'ANNOTATION_TARGET_MEMBERS'],
       ['std', 'EvaluationTarget', 'EVALUATION_TARGET_MEMBERS'],
       ['std', 'PlatformTarget', 'PLATFORM_TARGET_MEMBERS'],
       ['std', 'ArchitectureTarget', 'ARCHITECTURE_TARGET_MEMBERS'],
-      ['std/async', 'Awaitable', 'AWAITABLE_MEMBERS'],
       [
         'std/async',
         'PromiseSettledResult',
@@ -5099,12 +5102,12 @@ describe('tsp language server', () => {
 
   it('exposes only value-bearing enum members in completions, definitions and workspace symbols', async () => {
     const text = [
-      'import { Optional, Transparent as TypeUnion } from "std"',
+      'import { Optional } from "std"',
       'import * as Core from "std"',
       'import * as Async from "std/async"',
       'import { IteratorResult } from "std/collections"',
       'import { Ordering } from "std/operator"',
-      '@TypeUnion enum Scalar { Number, String }',
+      'type Scalar = Number | String',
       'enum Code { Ready = 1 }',
       'enum Reply { Ok(value: Number), Empty() }',
       'const a = Optional.Undefined',
@@ -5583,7 +5586,6 @@ describe('tsp language server', () => {
       'import {  } from "std/async";',
       'import { Promise } from "std/async";',
       'import { IteratorResult } from "std/collections";',
-      'import { Transparent } from "std";',
       'interface Named {',
       '  name: String;',
       '}',
@@ -5600,8 +5602,7 @@ describe('tsp language server', () => {
       '  label: String;',
       '  dispose(): void;',
       '}',
-      '@Transparent',
-      'interface Both<A, B> extends A, B {}',
+      'type Both<A, B> = A & B',
       'enum Result<T, E> {',
       '  Ok(value: T),',
       '  Err(error: E),',
@@ -6533,9 +6534,8 @@ describe('tsp language server', () => {
 
 interface StdEnumMemberSnapshot {
   name: string
-  kind: 'constant' | 'transparent' | 'tagged'
+  kind: 'constant' | 'tagged'
   value?: number | string
-  typeName?: string
   fields?: Array<[string, string]>
 }
 
@@ -6557,15 +6557,6 @@ function nodeEnumMembers(
           name: member.name,
           kind: member.kind,
           value: member.value,
-        }
-      case 'transparent':
-        if (member.typeName === undefined) {
-          throw new Error(`missing type for ${specifier}.${name}.${member.name}`)
-        }
-        return {
-          name: member.name,
-          kind: member.kind,
-          typeName: member.typeName,
         }
       case 'tagged':
         if (!member.fields) {
@@ -6618,16 +6609,6 @@ function rustEnumMembers(
         name: string[1]!,
         kind: 'constant',
         value: string[2]!,
-      })
-      continue
-    }
-
-    const transparent = /^StdEnumMember::transparent\("([^"]+)",\s*"([^"]+)"\),?$/.exec(line)
-    if (transparent) {
-      members.push({
-        name: transparent[1]!,
-        kind: 'transparent',
-        typeName: transparent[2]!,
       })
       continue
     }

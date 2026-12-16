@@ -199,16 +199,15 @@ class Original {}
 }
 
 #[test]
-fn splices_a_type_node_into_a_transparent_enum() {
+fn splices_a_type_node_into_a_union_type_alias() {
     let expanded = expand(
         r#"
-import { Transparent } from "std"
-import type { EnumDeclaration, TypeNode } from "std/ast"
-macro Make(_target: EnumDeclaration): EnumDeclaration {
+import type { TypeAliasDeclaration, TypeNode } from "std/ast"
+macro Make(_target: TypeAliasDeclaration): TypeAliasDeclaration {
   const alternative: TypeNode = quote { [Number, String] }
-  return quote { @Transparent enum Generated { ${alternative}, Boolean } }
+  return quote { type Generated = ${alternative} | Boolean }
 }
-@Make enum Input { Tag() }
+@Make type Input = Number
 "#,
     )
     .unwrap();
@@ -216,15 +215,17 @@ macro Make(_target: EnumDeclaration): EnumDeclaration {
         .statements
         .iter()
         .find_map(|statement| match &statement.kind {
-            StatementKind::Enum(declaration) if declaration.name.name == "Generated" => {
+            StatementKind::TypeAlias(declaration) if declaration.name.name == "Generated" => {
                 Some(declaration)
             }
             _ => None,
         })
         .unwrap();
     assert!(matches!(
-        &generated.members[0].member_type.as_ref().unwrap().kind,
-        TypeNodeKind::Tuple(elements) if elements.len() == 2
+        &generated.alias_type().expect("expected an alias").kind,
+        TypeNodeKind::Union(members)
+            if members.len() == 2
+                && matches!(&members[0].kind, TypeNodeKind::Tuple(elements) if elements.len() == 2)
     ));
 }
 
@@ -317,55 +318,43 @@ interface Original {}
 }
 
 #[test]
-fn expands_return_members_in_quoted_type_computation_interfaces() {
+fn expands_quoted_type_computation_blocks() {
     let expanded = expand(
         r#"
-import type { InterfaceDeclaration, InterfaceReturnDeclaration } from "std/ast"
+import type { TypeAliasDeclaration, TypeNode } from "std/ast"
 
-macro Generate(_target: InterfaceDeclaration): InterfaceDeclaration {
-  const fallback: InterfaceReturnDeclaration = quote { return Number }
-  const members = [fallback]
+macro Generate(_target: TypeAliasDeclaration): TypeAliasDeclaration {
+  const fallback: TypeNode = quote { Number }
   return quote {
-    interface Example<T> {
+    type Example<T> {
       if (T instanceof String) { return String }
-      ${...members}
+      return ${fallback}
     }
   }
 }
 
 @Generate
-interface Original {}
+type Original = unknown
 "#,
     )
-    .expect("expected the spliced return to complete the type computation");
+    .expect("expected the quoted type computation to expand");
 
-    let interface = expanded
+    let example = expanded
         .statements
         .iter()
         .find_map(|statement| match &statement.kind {
-            StatementKind::Interface(interface) if interface.name.name == "Example" => {
-                Some(interface)
-            }
+            StatementKind::TypeAlias(alias) if alias.name.name == "Example" => Some(alias),
             _ => None,
         })
-        .expect("expected the generated interface");
-    let [InterfaceMember {
-        kind: InterfaceMemberKind::Return(member),
-        ..
-    }] = interface.members.as_slice()
-    else {
-        panic!("expected one return member");
-    };
-    let block = interface
-        .type_computation
-        .as_ref()
-        .expect("expected a type computation");
+        .expect("expected the generated type computation");
+    let block = example
+        .computation()
+        .expect("expected a type computation block");
     let [TypeComputationStatement::If(_), TypeComputationStatement::Return(fallback)] =
         block.statements.as_slice()
     else {
         panic!("expected the fallback after the conditional");
     };
-    assert_eq!(fallback, member);
     assert!(matches!(
         &fallback.type_node.kind,
         TypeNodeKind::Named { name, .. } if name.name == "Number"

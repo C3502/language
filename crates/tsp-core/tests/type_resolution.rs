@@ -41,7 +41,7 @@ type Mapper<T> = T extends Promise<infer V, infer E extends Error>
   ? V
   : T
 
-interface AwaitError<T> {
+type AwaitError<T> {
   type Result = T extends Promise<infer _, infer E extends Error> ? E : never
   return match (T) {
     Promise<infer V, infer E extends Error> => E,
@@ -220,7 +220,9 @@ fn parses_constrained_infer_types() {
     let StatementKind::TypeAlias(type_alias) = &source_file.statements[0].kind else {
         panic!("expected a type alias");
     };
-    let TypeNodeKind::Conditional { extends_type, .. } = &type_alias.type_node.kind else {
+    let TypeNodeKind::Conditional { extends_type, .. } =
+        &type_alias.alias_type().expect("expected an alias").kind
+    else {
         panic!("expected a conditional type");
     };
     let TypeNodeKind::Named { arguments, .. } = &extends_type.kind else {

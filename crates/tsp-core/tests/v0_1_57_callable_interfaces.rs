@@ -207,11 +207,7 @@ fn keeps_the_five_interface_forms_separate() {
     );
     assert_diagnostic_contains(
         "interface Broken { return Number; value: Number }",
-        "type calculation interfaces may only contain local `type` aliases and `return <Type>` members",
-    );
-    assert_diagnostic_contains(
-        "import { Transparent } from \"std\"\n@Transparent interface Broken { value: Number }",
-        "must have an empty body",
+        "expected `:` after the interface field name",
     );
 }
 

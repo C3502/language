@@ -1,6 +1,6 @@
 export type StdExportKind = 'type' | 'value' | 'type-and-value' | 'builtin-macro' | 'meta-annotation'
 
-export type StdEnumMemberKind = 'constant' | 'transparent' | 'tagged'
+export type StdEnumMemberKind = 'constant' | 'tagged'
 
 export interface StdEnumField {
   name: string
@@ -64,32 +64,6 @@ const ORDERING_MEMBERS: readonly StdEnumMember[] = [
   constantNumberMember('Equal', 1),
   constantNumberMember('Greater', 2),
   constantNumberMember('Unordered', 3),
-]
-
-const AWAITABLE_MEMBERS: readonly StdEnumMember[] = [
-  transparentMember('T', 'T'),
-  transparentMember('Promise', 'Promise<T, E>'),
-]
-
-const UNION_MEMBERS: readonly StdEnumMember[] = [
-  transparentMember('A', 'A'),
-  transparentMember('B', 'B'),
-]
-
-const OPTIONAL_MEMBERS: readonly StdEnumMember[] = [
-  transparentMember('T', 'T'),
-  transparentMember('Undefined', 'undefined'),
-]
-
-const NULLABLE_MEMBERS: readonly StdEnumMember[] = [
-  transparentMember('T', 'T'),
-  transparentMember('Null', 'null'),
-]
-
-const NULLISH_MEMBERS: readonly StdEnumMember[] = [
-  transparentMember('T', 'T'),
-  transparentMember('Null', 'null'),
-  transparentMember('Undefined', 'undefined'),
 ]
 
 const ITERATOR_RESULT_MEMBERS: readonly StdEnumMember[] = [
@@ -654,7 +628,6 @@ const STD_EXPORTS: readonly StdExport[] = [
   typeAndValue('String'),
   typeExport('StringCollationOptions'),
   typeExport('StringRawTemplate'),
-  typeExport('StringReplacementCallback'),
   typeAndValue('Boolean'),
   typeAndValue('BigInt'),
   typeAndValue('Symbol'),
@@ -668,15 +641,31 @@ const STD_EXPORTS: readonly StdExport[] = [
   typeExport('RegExpReplacementArgument'),
   typeExport('RegExpReplacementCallback'),
   classExport('WeakRef', 1, 1),
-  enumExport('Union', 2, 2, UNION_MEMBERS),
+  {
+    name: 'Union',
+    kind: 'type-and-value',
+    typeParameters: [2, 2],
+  },
   {
     name: 'Intersection',
     kind: 'type-and-value',
     typeParameters: [2, 2],
   },
-  enumExport('Optional', 1, 1, OPTIONAL_MEMBERS),
-  enumExport('Nullable', 1, 1, NULLABLE_MEMBERS),
-  enumExport('Nullish', 1, 1, NULLISH_MEMBERS),
+  {
+    name: 'Optional',
+    kind: 'type-and-value',
+    typeParameters: [1, 1],
+  },
+  {
+    name: 'Nullable',
+    kind: 'type-and-value',
+    typeParameters: [1, 1],
+  },
+  {
+    name: 'Nullish',
+    kind: 'type-and-value',
+    typeParameters: [1, 1],
+  },
   typeExport('Constructor', 1, 2),
   typeExport('InstanceType', 1, 1),
   typeExport('ConstructorParameters', 1, 1),
@@ -693,7 +682,6 @@ const STD_EXPORTS: readonly StdExport[] = [
   { name: 'Retention', kind: 'meta-annotation' },
   { name: 'Repeatable', kind: 'meta-annotation' },
   { name: 'Inherited', kind: 'meta-annotation' },
-  builtinMacroExport('Transparent'),
   builtinMacroExport('Evaluation'),
   builtinMacroExport('Platform'),
   builtinMacroExport('Architecture'),
@@ -733,7 +721,11 @@ const ASYNC_EXPORTS: readonly StdExport[] = [
   typeExport('PromiseReject', 1, 1),
   typeExport('PromiseExecutor', 1, 2),
   typeExport('PromiseWithResolvers', 1, 2),
-  enumExport('Awaitable', 1, 2, AWAITABLE_MEMBERS),
+  {
+    name: 'Awaitable',
+    kind: 'type-and-value',
+    typeParameters: [1, 2],
+  },
   enumExport(
     'PromiseSettledResult',
     1,
@@ -871,7 +863,6 @@ const AST_EXPORTS: readonly StdExport[] = [
   typeExport('InterfaceSetterDeclaration'),
   typeExport('InterfaceCallSignature'),
   typeExport('InterfaceConstructSignature'),
-  typeExport('InterfaceReturnDeclaration'),
   typeExport('TypePattern'),
   typeExport('OrPattern'),
   typeExport('ArrayPattern'),
@@ -1064,7 +1055,6 @@ const STD_INTERFACE_EXPORTS = new Set([
   'ReadonlySetLike',
   'StringCollationOptions',
   'StringRawTemplate',
-  'StringReplacementCallback',
   'ArrayLike',
   'TypedArrayFromMapper',
   'TypedArrayCallback',
@@ -1137,7 +1127,7 @@ export function stdValueEnumMembers(
   specifier: string,
   name: string,
 ): readonly StdEnumMember[] | undefined {
-  return stdEnumMembers(specifier, name)?.filter(member => member.kind !== 'transparent')
+  return stdEnumMembers(specifier, name)
 }
 
 export function stdHasEnumMember(
@@ -1472,13 +1462,6 @@ function constantNumberMember(name: string, value: number): StdEnumMember {
 
 function constantStringMember(name: string, value: string): StdEnumMember {
   return { name, kind: 'constant', value }
-}
-
-function transparentMember(
-  name: string,
-  typeName: string,
-): StdEnumMember {
-  return { name, kind: 'transparent', typeName }
 }
 
 function taggedMember(

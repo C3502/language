@@ -4998,10 +4998,6 @@ fn std_enum_member_markdown(
                 tsp::stdlib::StdEnumMemberValue::String(value) => format!(" = {value:?}"),
             })
             .unwrap_or_default(),
-        tsp::stdlib::StdEnumMemberKind::Transparent => member
-            .type_name
-            .map(|type_name| format!(" = {type_name}"))
-            .unwrap_or_default(),
         tsp::stdlib::StdEnumMemberKind::Tagged => {
             let fields = member
                 .fields
@@ -9654,7 +9650,7 @@ customAnnotated()
     #[test]
     fn reports_annotations_and_macros_with_distinct_symbol_identities() {
         let source = concat!(
-            "import { Architecture, Evaluation, Inherited, Platform, Repeatable, Retention, Target, Transparent } from \"std\"\n",
+            "import { Architecture, Evaluation, Inherited, Platform, Repeatable, Retention, Target } from \"std\"\n",
             "annotation Marker { constructor() {} }\n",
             "macro Rewrite(declaration: ClassDeclaration): ClassDeclaration {\n",
             "  return declaration\n",
@@ -9729,7 +9725,6 @@ customAnnotated()
             "Retention",
             "Repeatable",
             "Inherited",
-            "Transparent",
             "Evaluation",
             "Platform",
             "Architecture",

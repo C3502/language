@@ -73,10 +73,9 @@ fn reexported_aliases_use_definition_bindings_and_use_site_arguments() {
         (
             "library.tsp",
             r#"
-import { type Union as Or, type Optional, Transparent } from "std"
+import { type Union as Or, type Optional } from "std"
 type Private = String
-@Transparent
-export enum Either<A, B> { A, B }
+export type Either<A, B> = A | B
 export type Choice<T = Number> = Either<Private, Optional<T>>
 export type Pair<T> = [Private, Or<T, Boolean>]
 "#,

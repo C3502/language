@@ -27,7 +27,7 @@ fn bigint_patterns_compare_values_across_radices_without_truncation() {
     }
     assert!(codes("function f(x: BigInt) { match(x){0x10n=>1,17n=>2,_=>0} }").is_empty());
     assert_eq!(
-        codes("interface F<T> { return match(T) { 0x10n=>Number, 16n=>String, _=>never } }"),
+        codes("type F<T> { return match(T) { 0x10n=>Number, 16n=>String, _=>never } }"),
         ["duplicate-match-pattern"]
     );
 }

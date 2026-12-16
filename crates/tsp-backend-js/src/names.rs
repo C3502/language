@@ -241,7 +241,6 @@ impl NameCollector {
         self.type_parameters(&declaration.type_parameters);
         for member in &declaration.members {
             self.identifier(&member.name);
-            self.optional_type_node(member.member_type.as_ref());
             if let Some(fields) = &member.fields {
                 for field in fields {
                     self.identifier(&field.name);
@@ -278,16 +277,7 @@ impl NameCollector {
                 | InterfaceMemberKind::ConstructSignature(signature) => {
                     self.interface_call_signature(signature);
                 }
-                InterfaceMemberKind::Return(return_type) => {
-                    self.type_node(&return_type.type_node);
-                }
-                InterfaceMemberKind::TypeAlias(type_alias) => {
-                    self.type_alias_declaration(type_alias);
-                }
             }
-        }
-        if let Some(computation) = &declaration.type_computation {
-            self.type_computation_block(computation);
         }
     }
 
@@ -358,7 +348,11 @@ impl NameCollector {
         self.annotations(&declaration.annotations);
         self.identifier(&declaration.name);
         self.type_parameters(&declaration.type_parameters);
-        self.type_node(&declaration.type_node);
+        self.optional_type_node(declaration.return_type.as_ref());
+        match &declaration.body {
+            TypeAliasBody::Alias(type_node) => self.type_node(type_node),
+            TypeAliasBody::Computation(block) => self.type_computation_block(block),
+        }
     }
 
     fn namespace_declaration(&mut self, declaration: &NamespaceDeclaration) {
@@ -769,7 +763,9 @@ impl NameCollector {
                 self.type_node(object_type);
                 self.type_node(index_type);
             }
-            TypeNodeKind::Tuple(elements) => {
+            TypeNodeKind::Tuple(elements)
+            | TypeNodeKind::Union(elements)
+            | TypeNodeKind::Intersection(elements) => {
                 for element in elements {
                     self.type_node(element);
                 }

@@ -34,7 +34,7 @@ impl<'a> ConstantStrings<'a> {
     ) -> Self {
         Self {
             scopes: Vec::new(),
-            environment: TypeEnvironment::collect(statements, semantics),
+            environment: TypeEnvironment::collect(statements),
             semantics: semantics.clone(),
             compile_time,
         }

@@ -1360,10 +1360,9 @@ impl Analysis {
             let module = std_namespace_import(declaration)?;
             (module, *enum_name)
         };
-        tsp_stdlib::enum_members(module, enum_name)?
-            .iter()
-            .any(|member| member.kind != tsp_stdlib::StdEnumMemberKind::Transparent)
-            .then(|| (module.to_owned(), enum_name.to_owned()))
+        tsp_stdlib::enum_members(module, enum_name)
+            .filter(|members| !members.is_empty())
+            .map(|_| (module.to_owned(), enum_name.to_owned()))
     }
 
     fn std_value_at_receiver(&self, receiver: &str, offset: usize) -> Option<(String, String)> {
@@ -2146,7 +2145,7 @@ fn collect_module_references(statements: &[Statement], references: &mut Vec<Modu
 
 const BUILTIN_ANNOTATIONS: &[&str] = &["Target", "Retention", "Repeatable", "Inherited"];
 
-const BUILTIN_MACROS: &[&str] = &["Transparent", "Evaluation", "Platform", "Architecture"];
+const BUILTIN_MACROS: &[&str] = &["Evaluation", "Platform", "Architecture"];
 
 fn is_builtin_meta_annotation(name: &str) -> bool {
     BUILTIN_ANNOTATIONS.contains(&name)
@@ -3666,10 +3665,22 @@ impl<'source> IndexBuilder<'source> {
                     None,
                     None,
                 ) {
-                    self.declarations[index].alias_target = type_name(Some(&type_alias.type_node));
+                    self.declarations[index].alias_target = type_alias
+                        .alias_type()
+                        .and_then(|node| type_name(Some(node)));
                 }
                 self.visit_type_parameters(&type_alias.type_parameters, type_alias.span);
-                self.visit_type(&type_alias.type_node, type_alias.span);
+                if let Some(return_type) = &type_alias.return_type {
+                    self.visit_type(return_type, type_alias.span);
+                }
+                match &type_alias.body {
+                    TypeAliasBody::Alias(type_node) => {
+                        self.visit_type(type_node, type_alias.span);
+                    }
+                    TypeAliasBody::Computation(block) => {
+                        self.visit_type_computation_block(block, type_alias.span);
+                    }
+                }
             }
             StatementKind::Enum(enum_declaration) => {
                 self.push(
@@ -3689,10 +3700,6 @@ impl<'source> IndexBuilder<'source> {
                     enum_declaration.span,
                 );
                 for member in &enum_declaration.members {
-                    if let Some(member_type) = &member.member_type {
-                        self.visit_type(member_type, enum_declaration.span);
-                        continue;
-                    }
                     let detail = enum_member_detail(enum_declaration, member);
                     let declaration_index = self.push(
                         &member.name,
@@ -4906,23 +4913,64 @@ impl<'source> IndexBuilder<'source> {
                         Some(member.span),
                     );
                 }
-                InterfaceMemberKind::Return(_) => {}
-                InterfaceMemberKind::TypeAlias(type_alias) => {
-                    self.push(
-                        &type_alias.name,
-                        type_alias.span,
-                        SymbolKind::TypeAlias,
-                        self.type_alias_detail(type_alias),
-                        interface_span,
-                        true,
-                        false,
-                        None,
-                        Some(interface_span),
-                        None,
-                    );
-                    self.visit_type_parameters(&type_alias.type_parameters, type_alias.span);
-                    self.visit_type(&type_alias.type_node, type_alias.span);
+            }
+        }
+    }
+
+    fn visit_type_computation_block(&mut self, block: &TypeComputationBlock, scope: Span) {
+        for statement in &block.statements {
+            match statement {
+                TypeComputationStatement::TypeAlias(alias) => {
+                    if let Some(return_type) = &alias.return_type {
+                        self.visit_type(return_type, alias.span);
+                    }
+                    if let Some(type_node) = alias.alias_type() {
+                        self.visit_type(type_node, alias.span);
+                    }
                 }
+                TypeComputationStatement::Return(return_type) => {
+                    self.visit_type(&return_type.type_node, scope);
+                }
+                TypeComputationStatement::If(if_statement) => {
+                    self.visit_type(&if_statement.condition, scope);
+                    self.visit_type_computation_block(&if_statement.then_branch, scope);
+                    if let Some(else_branch) = &if_statement.else_branch {
+                        self.visit_type_computation_statement(else_branch, scope);
+                    }
+                }
+                TypeComputationStatement::Block(block) => {
+                    self.visit_type_computation_block(block, scope);
+                }
+            }
+        }
+    }
+
+    fn visit_type_computation_statement(
+        &mut self,
+        statement: &TypeComputationStatement,
+        scope: Span,
+    ) {
+        match statement {
+            TypeComputationStatement::TypeAlias(alias) => {
+                if let Some(return_type) = &alias.return_type {
+                    self.visit_type(return_type, alias.span);
+                }
+                if let Some(type_node) = alias.alias_type() {
+                    self.visit_type(type_node, alias.span);
+                }
+            }
+            TypeComputationStatement::Return(return_type) => {
+                self.visit_type(&return_type.type_node, scope);
+            }
+            TypeComputationStatement::If(if_statement) => {
+                self.visit_type(&if_statement.condition, scope);
+                self.visit_type_computation_block(&if_statement.then_branch, scope);
+                if let Some(else_branch) = &if_statement.else_branch {
+                    self.visit_type_computation_statement(else_branch, scope);
+                }
+            }
+            TypeComputationStatement::Block(block) => {
+                self.visit_type_computation_block(block, scope);
             }
         }
     }
@@ -4986,7 +5034,9 @@ impl<'source> IndexBuilder<'source> {
                 self.visit_type(object_type, scope);
                 self.visit_type(index_type, scope);
             }
-            TypeNodeKind::Tuple(elements) => {
+            TypeNodeKind::Tuple(elements)
+            | TypeNodeKind::Union(elements)
+            | TypeNodeKind::Intersection(elements) => {
                 for element in elements {
                     self.visit_type(element, scope);
                 }
@@ -5761,12 +5811,23 @@ impl<'source> IndexBuilder<'source> {
                     .join(", ")
             )
         };
-        format!(
-            "type {}{} = {}",
-            type_alias.name.name,
-            parameters,
-            self.slice(type_alias.type_node.span)
-        )
+        let bound = type_alias
+            .return_type
+            .as_ref()
+            .map(|return_type| format!(": {}", self.slice(return_type.span)))
+            .unwrap_or_default();
+        match &type_alias.body {
+            TypeAliasBody::Alias(type_node) => format!(
+                "type {}{} = {}",
+                type_alias.name.name,
+                parameters,
+                self.slice(type_node.span)
+            ),
+            TypeAliasBody::Computation(_) => format!(
+                "type {}{}{} {{ ... }}",
+                type_alias.name.name, parameters, bound
+            ),
+        }
     }
 
     fn signature_until(&self, start: Span, body: Span) -> String {
@@ -6858,22 +6919,6 @@ fn interface_member_outline(source: &str, members: &[InterfaceMember]) -> Vec<Ou
                 selection_span: member.span,
                 children: Vec::new(),
             },
-            InterfaceMemberKind::Return(_) => OutlineSymbol {
-                name: "return".to_owned(),
-                detail: "type calculation".to_owned(),
-                kind: SymbolKind::TypeParameter,
-                span: member.span,
-                selection_span: member.span,
-                children: Vec::new(),
-            },
-            InterfaceMemberKind::TypeAlias(type_alias) => OutlineSymbol {
-                name: type_alias.name.name.clone(),
-                detail: format!("type {}", type_alias.name.name),
-                kind: SymbolKind::TypeAlias,
-                span: member.span,
-                selection_span: type_alias.name.span,
-                children: Vec::new(),
-            },
         })
         .collect()
 }
@@ -7781,18 +7826,18 @@ type Missing = Models.Hidden;
     }
 
     #[test]
-    fn transparent_enum_alternatives_are_type_references_in_the_editor() {
+    fn union_type_alias_alternatives_are_type_references_in_the_editor() {
         let source = concat!(
-            "import { Transparent as UnionMacro, Optional } from 'std'\n",
+            "import { Optional } from 'std'\n",
             "class Model {}\n",
-            "@UnionMacro enum Scalar { Model, Number }\n",
+            "type Scalar = Model | Number\n",
             "enum Code { First, Second }\n",
             "const sample = Optional.Undefined\n",
             "const other = Scalar.Model\n",
         );
         let syntax = parse(source).unwrap();
         let analysis = Analysis::new(source, &syntax);
-        let word = word_at(source, source.find("Model,").unwrap()).unwrap();
+        let word = word_at(source, source.find("Model |").unwrap()).unwrap();
         let declaration = &analysis.declarations[analysis.resolve_word(&word).unwrap()];
         assert_eq!(declaration.kind, super::SymbolKind::Class);
         assert_eq!(declaration.name, "Model");
@@ -7996,7 +8041,7 @@ type Missing = Models.Hidden;
     #[test]
     fn indexes_annotations_and_macros_with_independent_identities() {
         let source = concat!(
-            "import { Architecture, Evaluation, Inherited, Platform, Repeatable, Retention, Target, Transparent } from \"std\"\n",
+            "import { Architecture, Evaluation, Inherited, Platform, Repeatable, Retention, Target } from \"std\"\n",
             "annotation __tsp_completion {}\n",
             "annotation Marker { constructor() {} }\n",
             "macro Rewrite(declaration: ClassDeclaration): ClassDeclaration {\n",
@@ -8071,7 +8116,6 @@ type Missing = Models.Hidden;
             "Retention",
             "Repeatable",
             "Inherited",
-            "Transparent",
             "Evaluation",
             "Platform",
             "Architecture",

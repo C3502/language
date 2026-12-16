@@ -85,7 +85,7 @@ class Subject {}
 }
 
 #[test]
-fn rejects_transparent_on_non_interface_declarations() {
+fn rejects_removed_transparent_builtin_macro() {
     assert_error_contains(
         r#"
 import { Transparent } from "std"
@@ -93,55 +93,7 @@ import { Transparent } from "std"
 @Transparent
 class Subject {}
 "#,
-        "`@Transparent` is only allowed on interface declarations",
-    );
-
-    assert_error_contains(
-        r#"
-import { Transparent } from "std"
-
-@Transparent
-function subject(): void {}
-"#,
-        "`@Transparent` is only allowed on interface declarations",
-    );
-}
-
-#[test]
-fn rejects_transparent_interface_members_and_declaration_merging() {
-    assert_error_contains(
-        r#"
-import { Transparent } from "std"
-
-@Transparent
-interface Subject {
-  method(): void { return }
-}
-"#,
-        "`@Transparent` interfaces must have an empty body",
-    );
-
-    assert_error_contains(
-        r#"
-import { Transparent } from "std"
-
-@Transparent
-interface Subject {}
-@Transparent
-interface Subject {}
-"#,
-        "cannot have declaration merges",
-    );
-
-    assert_ok(
-        r#"
-import { Transparent } from "std"
-
-interface Left { readonly left: Number }
-
-@Transparent
-interface Subject extends Left {}
-"#,
+        "unknown annotation or macro `@Transparent`",
     );
 }
 

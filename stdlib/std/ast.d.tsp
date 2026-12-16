@@ -292,7 +292,7 @@ export interface InterfaceDeclaration extends Declaration {
 }
 
 /**
- * Declaration node for a transparent, constant, or tagged enum.
+ * Declaration node for a constant or tagged enum.
  *
  * The concrete enum form and member representation are intentionally omitted
  * until the enum AST contract is finalized.
@@ -746,7 +746,6 @@ export interface InterfaceConstructSignature extends InterfaceMember {}
  * It represents an interface-level return/match contract rather than a runtime
  * function body.
  */
-export interface InterfaceReturnDeclaration extends InterfaceMember {}
 
 /**
  * Pattern that matches values by type.

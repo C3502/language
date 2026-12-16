@@ -16,6 +16,7 @@ interface StdDefinitionModule {
   document: TextDocument
   source: string
   declarations: Map<string, SourceSpan>
+  declarationKinds: Map<string, string>
   exportedClasses: ReadonlySet<string>
   members: Map<string, SourceSpan>
 }
@@ -102,9 +103,14 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
       let span = member
         ? module.members.get(`${name}.${member}`)
         : module.declarations.get(name) ?? module.members.get(name)
-      if (!span && member && !stdEnumMembers(specifier, name)) {
-        span = module.declarations.get(`${name}.${member}`)
-          ?? module.declarations.get(member) ?? module.declarations.get(name)
+      if (!span && member) {
+        if (name === member) {
+          span = module.declarations.get(name)
+        }
+        else if (!stdEnumMembers(specifier, name) && module.declarationKinds.get(name) !== 'type') {
+          span = module.declarations.get(`${name}.${member}`)
+            ?? module.declarations.get(member) ?? module.declarations.get(name)
+        }
       }
       return span ? { uri: module.uri, span } : undefined
     },
@@ -130,13 +136,14 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
     }
     const uri = url.pathToFileURL(filePath).href
     const document = TextDocument.create(uri, 'tsp', 0, source)
-    const { declarations, exportedClasses } = indexDeclarations(source)
+    const { declarations, declarationKinds, exportedClasses } = indexDeclarations(source)
     const members = indexMembers(specifier, source, declarations)
     const module: StdDefinitionModule = {
       uri,
       document,
       source,
       declarations,
+      declarationKinds,
       exportedClasses,
       members,
     }
@@ -149,14 +156,16 @@ export type StdDefinitionResolver = ReturnType<typeof createStdDefinitionResolve
 
 function indexDeclarations(source: string) {
   const declarations = new Map<string, SourceSpan>()
+  const declarationKinds = new Map<string, string>()
   const exportedClasses = new Set<string>()
   for (const match of source.matchAll(DECLARATION_PATTERN)) {
     const [, kind, name] = match
-    if (!name) {
+    if (!name || !kind) {
       continue
     }
     const start = match.index + match[0].lastIndexOf(name)
     declarations.set(name, { start, end: start + name.length })
+    declarationKinds.set(name, kind)
     if (kind === 'class') {
       exportedClasses.add(name)
     }
@@ -178,7 +187,7 @@ function indexDeclarations(source: string) {
     const start = match.index + match[0].indexOf(name)
     declarations.set(name, { start, end: start + name.length })
   }
-  return { declarations, exportedClasses }
+  return { declarations, declarationKinds, exportedClasses }
 }
 
 function indexMembers(

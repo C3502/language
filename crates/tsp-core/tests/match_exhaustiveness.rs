@@ -132,14 +132,14 @@ fn checks_type_level_enum_and_boolean_matches() {
         r#"
 enum Direction { Up = 0, Down = 1 }
 
-interface DirectionType {
+type DirectionType {
   return match (Direction) {
     Direction.Up => Number,
     Direction.Down => String,
   }
 }
 
-interface BooleanType {
+type BooleanType {
   return match (Boolean) {
     true => Number,
     false => String,
@@ -152,7 +152,7 @@ interface BooleanType {
         r#"
 enum Direction { Up = 0, Down = 1 }
 
-interface DirectionType {
+type DirectionType {
   return match (Direction) {
     Direction.Up => Number,
   }
@@ -162,7 +162,7 @@ interface DirectionType {
     );
     assert_non_exhaustive(
         r#"
-interface BooleanType {
+type BooleanType {
   return match (Boolean) {
     true => Number,
   }

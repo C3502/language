@@ -252,12 +252,8 @@ const nested = factory<Namespace.Type<Number>>()
 fn accepts_compile_time_annotation_parameter_types() {
     parse_ok(
         r#"
-import { Transparent } from "std"
-
-@Transparent
-interface Identifier extends String {}
-
-type Label = String
+type Identifier = String & String
+type Label = String | Number
 enum Mode { Fast = 0, Safe }
 enum Code { Ok = 0 }
 
@@ -337,7 +333,7 @@ fn rejects_disallowed_annotation_parameter_types() {
         "annotation Bad { constructor(value: [Number, Symbol]) {} }",
         "enum Result<T> { Ok(value: T) }\nannotation Bad { constructor(value: Result<Number>) {} }",
         "type BadType = Symbol\nannotation Bad { constructor(value: BadType) {} }",
-        "import { Transparent } from \"std\"\n@Transparent\ninterface BadType extends Symbol {}\nannotation Bad { constructor(value: BadType) {} }",
+        "type BadType = String | Symbol\nannotation Bad { constructor(value: BadType) {} }",
         "annotation Bad { constructor(value) {} }",
         "annotation Bad { constructor(value: Number = getDefault()) {} }",
         "annotation Bad { constructor(value: TypeNode) {} }",

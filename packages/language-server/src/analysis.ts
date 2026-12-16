@@ -66,7 +66,6 @@ const BUILTIN_ANNOTATIONS = [
 ] as const
 
 const BUILTIN_MACROS = [
-  'Transparent',
   'Evaluation',
   'Platform',
   'Architecture',

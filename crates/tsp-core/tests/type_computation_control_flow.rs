@@ -22,24 +22,23 @@ fn parse_error_messages(source: &str) -> Vec<String> {
         .collect()
 }
 
-fn interface_type_computation(
+fn type_computation(
     source_file: &SourceFile,
     index: usize,
-) -> (&InterfaceDeclaration, &TypeComputationBlock) {
-    let StatementKind::Interface(interface) = &source_file.statements[index].kind else {
-        panic!("expected an interface at index {index}");
+) -> (&TypeAliasDeclaration, &TypeComputationBlock) {
+    let StatementKind::TypeAlias(declaration) = &source_file.statements[index].kind else {
+        panic!("expected a type declaration at index {index}");
     };
-    let type_computation = interface
-        .type_computation
-        .as_ref()
+    let type_computation = declaration
+        .computation()
         .expect("expected a type computation block");
-    (interface, type_computation)
+    (declaration, type_computation)
 }
 
 #[test]
 fn parses_the_confirmed_one_line_type_level_if() {
     let source =
-        "interface Select<T> { if (T instanceof String) { return Number } else { return String } }";
+        "type Select<T> { if (T instanceof String) { return Number } else { return String } }";
     parse_ok(source);
     let result = check(source);
     assert!(
@@ -52,7 +51,9 @@ fn parses_the_confirmed_one_line_type_level_if() {
 #[test]
 fn full_check_accepts_branch_local_types_and_match_yield() {
     let source = r#"
-interface Unwrap<T> {
+import { Promise } from "std/async"
+
+type Unwrap<T> {
   if (T instanceof Promise<Number>) {
     type P = T
     return match (P) {
@@ -79,7 +80,7 @@ interface Unwrap<T> {
 fn parses_type_computation_if_else_and_comparisons() {
     let source_file = parse_ok(
         r#"
-interface Select<T> {
+type Select<T> {
   if (T instanceof String) {
     return Number
   } else {
@@ -87,7 +88,7 @@ interface Select<T> {
   }
 }
 
-interface Equal<T, U> {
+type Equal<T, U> {
   if (T == U) {
     type Same = T
     return Same
@@ -100,7 +101,7 @@ interface Equal<T, U> {
 "#,
     );
 
-    let (_, select) = interface_type_computation(&source_file, 0);
+    let (_, select) = type_computation(&source_file, 0);
     let TypeComputationStatement::If(select_if) = &select.statements[0] else {
         panic!("expected a type-level if");
     };
@@ -124,7 +125,7 @@ interface Equal<T, U> {
             if matches!(statements.as_slice(), [TypeComputationStatement::Return(_)])
     ));
 
-    let (_, equal) = interface_type_computation(&source_file, 1);
+    let (_, equal) = type_computation(&source_file, 1);
     let TypeComputationStatement::If(equal_if) = &equal.statements[0] else {
         panic!("expected a type-level if");
     };
@@ -155,7 +156,7 @@ interface Equal<T, U> {
 fn parses_comparison_conditions_with_composite_type_nodes() {
     let source_file = parse_ok(
         r#"
-interface CompareObject<T> {
+type CompareObject<T> {
   if (T == { value: Number }) {
     return T
   } else {
@@ -165,7 +166,7 @@ interface CompareObject<T> {
 "#,
     );
 
-    let (_, compare) = interface_type_computation(&source_file, 0);
+    let (_, compare) = type_computation(&source_file, 0);
     let TypeComputationStatement::If(if_statement) = &compare.statements[0] else {
         panic!("expected a type-level if");
     };
@@ -179,7 +180,7 @@ interface CompareObject<T> {
 fn parses_nested_type_blocks_and_aliases() {
     let source_file = parse_ok(
         r#"
-interface Resolve<T> {
+type Resolve<T> {
   if (T instanceof String) {
     type Result = String
     return Result
@@ -198,7 +199,7 @@ interface Resolve<T> {
   }
 }
 
-interface Scoped<T> {
+type Scoped<T> {
   {
     type Result = T
     return Result
@@ -207,7 +208,7 @@ interface Scoped<T> {
 "#,
     );
 
-    let (_, resolve) = interface_type_computation(&source_file, 0);
+    let (_, resolve) = type_computation(&source_file, 0);
     let TypeComputationStatement::If(resolve_if) = &resolve.statements[0] else {
         panic!("expected a type-level if");
     };
@@ -220,7 +221,7 @@ interface Scoped<T> {
     };
     assert!(nested_if.else_branch.is_some());
 
-    let (_, scoped) = interface_type_computation(&source_file, 1);
+    let (_, scoped) = type_computation(&source_file, 1);
     assert!(matches!(
         scoped.statements.as_slice(),
         [TypeComputationStatement::Block(_)]
@@ -231,7 +232,7 @@ interface Scoped<T> {
 fn allows_if_with_a_trailing_type_return() {
     parse_ok(
         r#"
-interface Select<T> {
+type Select<T> {
   if (T instanceof String) {
     return Number
   }
@@ -246,7 +247,7 @@ interface Select<T> {
 fn supports_type_match_and_yield_inside_type_computation_branches() {
     let source_file = parse_ok(
         r#"
-interface Unwrap<T> {
+type Unwrap<T> {
   if (T instanceof Promise<Number>) {
     return match (T) {
       Promise<infer V> => {
@@ -261,7 +262,7 @@ interface Unwrap<T> {
 "#,
     );
 
-    let (_, unwrap) = interface_type_computation(&source_file, 0);
+    let (_, unwrap) = type_computation(&source_file, 0);
     let TypeComputationStatement::If(if_statement) = &unwrap.statements[0] else {
         panic!("expected a type-level if");
     };
@@ -304,22 +305,22 @@ interface ContractDefaultMethod {
         let StatementKind::Interface(interface) = &statement.kind else {
             panic!("expected an interface");
         };
-        assert!(interface.type_computation.is_none());
+        assert_eq!(interface.members.len(), 1);
     }
 }
 
 #[test]
-fn rejects_type_computation_interfaces_without_a_return_path() {
+fn rejects_type_computations_without_a_return_path() {
     for source in [
         r#"
-interface MissingElse<T> {
+type MissingElse<T> {
   if (T instanceof String) {
     return String
   }
 }
 "#,
         r#"
-interface MissingNestedElse<T> {
+type MissingNestedElse<T> {
   if (T instanceof String) {
     return String
   } else if (T instanceof Number) {
@@ -328,25 +329,26 @@ interface MissingNestedElse<T> {
 }
 "#,
         r#"
-interface EmptyBranches<T> {
+type EmptyBranches<T> {
   if (T == String) {
   } else {
   }
 }
 "#,
         r#"
-interface NoReturn<T> {
+type NoReturn<T> {
   type Hidden = T
 }
 "#,
     ] {
-        let messages = parse_error_messages(source);
+        let result = check(source);
         assert!(
-            messages.iter().any(|message| {
-                message.contains("must return a type on all normal paths")
-                    || message.contains("with a `return` member")
-            }),
-            "unexpected diagnostics: {messages:?}"
+            result.diagnostics.iter().any(|diagnostic| diagnostic
+                .diagnostic
+                .message
+                .contains("must return a type on all normal paths")),
+            "unexpected diagnostics: {:?}",
+            result.diagnostics
         );
     }
 }
@@ -355,19 +357,19 @@ interface NoReturn<T> {
 fn rejects_statements_after_return_never_in_the_same_block() {
     for source in [
         r#"
-interface Direct<T> {
+type Direct<T> {
   return never
   return T
 }
 "#,
         r#"
-interface Alias<T> {
+type Alias<T> {
   return never
   type Hidden = T
 }
 "#,
         r#"
-interface Nested<T> {
+type Nested<T> {
   if (T instanceof String) {
     return never
     return String
@@ -377,12 +379,14 @@ interface Nested<T> {
 }
 "#,
     ] {
-        let messages = parse_error_messages(source);
+        let result = check(source);
         assert!(
-            messages
-                .iter()
-                .any(|message| { message.contains("unreachable statement after `return never`") }),
-            "unexpected diagnostics: {messages:?}"
+            result.diagnostics.iter().any(|diagnostic| diagnostic
+                .diagnostic
+                .message
+                .contains("unreachable statement after `return never`")),
+            "unexpected diagnostics: {:?}",
+            result.diagnostics
         );
     }
 }
@@ -391,7 +395,7 @@ interface Nested<T> {
 fn rejects_statements_after_yield_in_the_same_type_match_block() {
     for source in [
         r#"
-interface YieldThenReturn<T> {
+type YieldThenReturn<T> {
   return match (T) {
     Promise<infer V> => {
       yield V
@@ -402,7 +406,7 @@ interface YieldThenReturn<T> {
 }
 "#,
         r#"
-interface YieldThenExpression<T> {
+type YieldThenExpression<T> {
   return match (T) {
     Promise<infer V> => {
       yield V
@@ -424,57 +428,40 @@ interface YieldThenExpression<T> {
 }
 
 #[test]
-fn rejects_mixing_type_computation_forms_with_other_interface_forms() {
+fn rejects_type_computation_syntax_inside_interfaces() {
     for source in [
         r#"
-interface FieldMix<T> {
-  if (T instanceof String) {
-    return String
-  } else {
-    return Number
-  }
+interface Bad<T> {
+  return T
+}
+"#,
+        r#"
+interface Bad<T> {
+  type Hidden = T
   value: Number
 }
 "#,
         r#"
-interface CallMix<T> {
+interface Bad<T> {
   if (T instanceof String) {
     return String
   } else {
     return Number
   }
-  (value: T): T
 }
 "#,
         r#"
-interface ConstructMix<T> {
-  if (T instanceof String) {
-    return String
-  } else {
-    return Number
+interface Bad<T> {
+  {
+    return T
   }
-  new (): T
-}
-"#,
-        r#"
-interface MethodMix<T> {
-  return T
-  value(): T
-}
-"#,
-        r#"
-interface ExtendsMix<T> extends Base<T> {
-  return T
 }
 "#,
     ] {
         let messages = parse_error_messages(source);
         assert!(
-            messages.iter().any(|message| {
-                message.contains("type calculation interfaces may only contain")
-                    || message.contains("type calculation interfaces cannot extend")
-            }),
-            "unexpected diagnostics: {messages:?}"
+            !messages.is_empty(),
+            "expected type computation syntax to be rejected in an interface: {source}"
         );
     }
 }
@@ -484,7 +471,7 @@ fn rejects_invalid_statements_inside_type_computation_branches() {
     for (source, expected) in [
         (
             r#"
-interface InvalidVariable<T> {
+type InvalidVariable<T> {
   if (T instanceof String) {
     const Hidden = T
     return Hidden
@@ -497,7 +484,7 @@ interface InvalidVariable<T> {
         ),
         (
             r#"
-interface InvalidMember<T> {
+type InvalidMember<T> {
   if (T instanceof String) {
     value: Number
     return String

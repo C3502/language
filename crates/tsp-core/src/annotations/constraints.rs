@@ -135,6 +135,14 @@ impl ConstraintBuilder<'_> {
                 let elements = self.build_list(elements, module, parameters, depth + 1)?;
                 return Some(self.constraints.intern(Constraint::Tuple(elements)));
             }
+            TypeNodeKind::Union(members) => {
+                let members = self.build_list(members, module, parameters, depth + 1)?;
+                return Some(self.constraints.intern(Constraint::Union(members)));
+            }
+            TypeNodeKind::Intersection(members) => {
+                let members = self.build_list(members, module, parameters, depth + 1)?;
+                return Some(self.constraints.intern(Constraint::Intersection(members)));
+            }
             TypeNodeKind::Readonly(inner)
             | TypeNodeKind::Optional(inner)
             | TypeNodeKind::Rest(inner)
@@ -190,17 +198,20 @@ impl ConstraintBuilder<'_> {
             let environment = self.environment;
             if let [name] = path {
                 if let Some(declaration) = environment.enums.get(&name.name) {
-                    return self.enumeration(declaration, &name.name, module, &actuals, depth);
+                    return self.enumeration(declaration, &name.name, &actuals);
                 }
-                if let Some(declaration) = environment.interfaces.get(&name.name) {
-                    return self.interface(declaration, &name.name, module, &actuals, depth);
+                if environment.interfaces.contains_key(&name.name) {
+                    return None;
                 }
                 if let Some(alias) = environment.aliases.get(&name.name) {
+                    let Some(target) = &alias.target else {
+                        return None;
+                    };
                     return self.instantiate(
                         &name.name,
                         &alias.type_parameters,
                         &actuals,
-                        std::slice::from_ref(&alias.target),
+                        std::slice::from_ref(target),
                         Constraint::Intersection,
                         module,
                         depth,
@@ -253,23 +264,26 @@ impl ConstraintBuilder<'_> {
         let canonical = ty.canonical()?;
         match ty {
             LinkedType::Enum { declaration, .. } => {
-                self.enumeration(declaration, canonical, Some(module), actuals, depth)
+                self.enumeration(declaration, canonical, actuals)
             }
             LinkedType::Interface { declaration, .. }
                 if module.path != std::path::Path::new("<std:std/collections>")
                     || !is_array_type_name(&declaration.name.name) =>
             {
-                self.interface(declaration, canonical, Some(module), actuals, depth)
+                None
             }
-            LinkedType::TypeAlias { declaration, .. } => self.instantiate(
-                canonical,
-                &declaration.type_parameters,
-                actuals,
-                std::slice::from_ref(&declaration.type_node),
-                Constraint::Intersection,
-                Some(module),
-                depth,
-            ),
+            LinkedType::TypeAlias { declaration, .. } => {
+                let type_node = declaration.alias_type()?;
+                self.instantiate(
+                    canonical,
+                    &declaration.type_parameters,
+                    actuals,
+                    std::slice::from_ref(type_node),
+                    Constraint::Intersection,
+                    Some(module),
+                    depth,
+                )
+            }
             LinkedType::Annotation { .. } if actuals.is_empty() => Some(
                 self.constraints
                     .intern(Constraint::Annotation(canonical.to_owned())),
@@ -285,65 +299,18 @@ impl ConstraintBuilder<'_> {
         }
     }
 
-    fn transparent(&self, annotations: &[Annotation], module: Option<&LinkedModule>) -> bool {
-        match module {
-            Some(module) => AnnotationSemantics::linked_transparent(
-                annotations,
-                module,
-                self.source.map(|scope| scope.project),
-            ),
-            None => annotations.iter().any(|annotation| {
-                self.semantics
-                    .is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
-            }),
-        }
-    }
-
     fn enumeration(
         &mut self,
         declaration: &EnumDeclaration,
         canonical: &str,
-        module: Option<&LinkedModule>,
         actuals: &[usize],
-        depth: usize,
     ) -> Option<usize> {
-        match declaration.category(self.transparent(&declaration.annotations, module)) {
+        match declaration.category() {
             EnumCategory::Constant if actuals.is_empty() => Some(self.constraints.intern(
                 Constraint::ConstantEnum(nominal::enum_identity(canonical, declaration)),
             )),
-            EnumCategory::Transparent => self.instantiate(
-                canonical,
-                &declaration.type_parameters,
-                actuals,
-                declaration.type_members().map(|(_, ty)| ty),
-                Constraint::Union,
-                module,
-                depth,
-            ),
             _ => None,
         }
-    }
-
-    fn interface(
-        &mut self,
-        declaration: &InterfaceDeclaration,
-        canonical: &str,
-        module: Option<&LinkedModule>,
-        actuals: &[usize],
-        depth: usize,
-    ) -> Option<usize> {
-        if !self.transparent(&declaration.annotations, module) {
-            return None;
-        }
-        self.instantiate(
-            canonical,
-            &declaration.type_parameters,
-            actuals,
-            &declaration.extends,
-            Constraint::Intersection,
-            module,
-            depth,
-        )
     }
 
     fn build_list<'a>(

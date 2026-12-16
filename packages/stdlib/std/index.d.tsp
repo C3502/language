@@ -9,7 +9,7 @@
 //! Prelude members. They are available without an import, but an explicit
 //! import aliases the same canonical declarations.
 
-import type { EnumDeclaration, InterfaceDeclaration, Node } from "std/ast"
+import type { Node } from "std/ast"
 import type { Equatable, IndexReadable } from "std/operator"
 import type { Awaitable } from "std/async"
 import type { Iterable, Iterator } from "std/collections"
@@ -402,20 +402,6 @@ export interface StringRawTemplate {
 }
 
 /**
- * Computes literal replacement text for a string search.
- */
-export interface StringReplacementCallback {
-  /**
-   * Runs synchronously for each selected occurrence.
-   * @param matched The matched text.
-   * @param offset The match's starting UTF-16 code-unit index.
-   * @param input The entire original string.
-   * @returns Text to insert verbatim.
-   */
-  (matched: String, offset: Number, input: String): String
-}
-
-/**
  * A capture, offset, input, or named-capture table in a RegExp replacement callback's argument tail.
  */
 export type RegExpReplacementArgument = Union<Optional<String>, Union<Number, RegExpGroups<String>>>
@@ -668,7 +654,7 @@ export declare class String {
    * input. Its result is inserted verbatim.
    * @returns The substituted text. A missing occurrence leaves the text unchanged and skips the callback.
    */
-  replace(searchValue: String, replacer: StringReplacementCallback): String
+  replace(searchValue: String, replacer: String.StringReplacementCallback): String
 
   /**
    * Replaces RegExp matches with callback results. Global expressions
@@ -699,7 +685,7 @@ export declare class String {
    * @param replacer Runs synchronously in match order. Each result is inserted verbatim.
    * @returns The substituted text or the receiver's value when no match exists.
    */
-  replaceAll(searchValue: String, replacer: StringReplacementCallback): String
+  replaceAll(searchValue: String, replacer: String.StringReplacementCallback): String
 
   /**
    * Replaces all matches of a global expression with callback results.
@@ -870,6 +856,25 @@ export declare class String {
    * @trap If a required substitution cannot be converted to text.
    */
   static raw(template: StringRawTemplate, ...substitutions: unknown[]): String
+}
+
+/**
+ * String-namespaced helper contracts that accompany the String class.
+ */
+export namespace String {
+  /**
+   * Computes literal replacement text for a string search.
+   */
+  export interface StringReplacementCallback {
+    /**
+     * Runs synchronously for each selected occurrence.
+     * @param matched The matched text.
+     * @param offset The match's starting UTF-16 code-unit index.
+     * @param input The entire original string.
+     * @returns Text to insert verbatim.
+     */
+    (matched: String, offset: Number, input: String): String
+  }
 }
 
 /**
@@ -1410,77 +1415,32 @@ export declare class WeakRef<T extends Object> {
  * @typeParam A The first alternative.
  * @typeParam B The second alternative.
  */
-@Transparent
-export enum Union<A, B> {
-  /**
-   * Accepts a value of the first alternative with its original representation.
-   */
-  A,
-  /**
-   * Accepts a value of the second alternative with its original representation.
-   */
-  B,
-}
+export type Union<A, B> = A | B
 
 /**
  * Requires a value to satisfy both type contracts.
  * @typeParam A The first intersected type.
  * @typeParam B The second intersected type.
  */
-@Transparent
-export interface Intersection<A, B> extends A, B {}
+export type Intersection<A, B> = A & B
 
 /**
- * Transparent union of `T` and `undefined`.
+ * Union of `T` and `undefined`.
  * @typeParam T The value type before adding `undefined`.
  */
-@Transparent
-export enum Optional<T> {
-  /**
-   * Carries a supplied value of type `T` directly.
-   */
-  T,
-  /**
-   * Represents an omitted optional argument or an explicitly supplied `undefined`.
-   */
-  undefined,
-}
+export type Optional<T> = T | undefined
 
 /**
- * Transparent union of `T` and `null`.
+ * Union of `T` and `null`.
  * @typeParam T The value type before adding `null`.
  */
-@Transparent
-export enum Nullable<T> {
-  /**
-   * Carries a value of type `T` directly.
-   */
-  T,
-  /**
-   * Allows an explicit `null` wherever this type is accepted.
-   */
-  null,
-}
+export type Nullable<T> = T | null
 
 /**
- * Transparent union of `T`, `null`, and `undefined`.
+ * Union of `T`, `null`, and `undefined`.
  * @typeParam T The value type before adding `null` and `undefined`.
  */
-@Transparent
-export enum Nullish<T> {
-  /**
-   * Carries a value of type `T` directly.
-   */
-  T,
-  /**
-   * Preserves `null` as a distinct value alongside `undefined`.
-   */
-  null,
-  /**
-   * Preserves `undefined`, including the value of an omitted optional argument.
-   */
-  undefined,
-}
+export type Nullish<T> = T | null | undefined
 
 /**
  * Shape of a constructible value producing `T` from arguments `P`.
@@ -1798,16 +1758,6 @@ export enum ArchitectureTarget {
    */
   WASM64 = "wasm64",
 }
-
-/**
- * An annotated empty interface requires all its base types. An annotated
- * enum accepts any of its member types. Both preserve the value's identity.
- *
- * @typeParam T The interface or enum declaration at the annotation site.
- * @param declaration Syntax node supplied by the compiler.
- * @returns The declaration with its transparent type contract.
- */
-export macro Transparent<T extends Union<InterfaceDeclaration, EnumDeclaration>>(declaration: T): T
 
 /**
  * Selects a declaration or static import for specific evaluation phases.

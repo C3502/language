@@ -188,9 +188,11 @@ impl QuoteTypeEnvironment {
                 }
             }
             StatementKind::TypeAlias(type_alias) => {
-                self.aliases
-                    .entry(qualify_type_name(prefix, &type_alias.name.name))
-                    .or_insert_with(|| type_alias.type_node.clone());
+                if let Some(type_node) = type_alias.alias_type() {
+                    self.aliases
+                        .entry(qualify_type_name(prefix, &type_alias.name.name))
+                        .or_insert_with(|| type_node.clone());
+                }
             }
             StatementKind::Namespace(namespace) => {
                 let namespace_name = entity_name_path(&namespace.name);
@@ -675,22 +677,7 @@ impl Parser {
             StatementKind::Import(import) => import.annotations = annotations,
             StatementKind::Function(function) => function.annotations = annotations,
             StatementKind::Class(class) => class.annotations = annotations,
-            StatementKind::Enum(declaration) => {
-                if declaration.members.iter().all(|member| {
-                    member.form() == EnumMemberForm::Constant && member.initializer.is_none()
-                }) {
-                    for member in &mut declaration.members {
-                        member.member_type = Some(TypeNode {
-                            span: member.span,
-                            kind: TypeNodeKind::Named {
-                                name: member.name.clone(),
-                                arguments: Vec::new(),
-                            },
-                        });
-                    }
-                }
-                declaration.annotations = annotations;
-            }
+            StatementKind::Enum(declaration) => declaration.annotations = annotations,
             StatementKind::Interface(interface) => interface.annotations = annotations,
             StatementKind::TypeAlias(type_alias) => type_alias.annotations = annotations,
             StatementKind::Namespace(namespace) => namespace.annotations = annotations,
@@ -1545,57 +1532,19 @@ impl Parser {
             }
         }
 
-        let body_start = self
-            .expect_punct(Punctuation::LeftBrace, "expected `{` before interface body")?
-            .span
-            .start;
+        self.expect_punct(Punctuation::LeftBrace, "expected `{` before interface body")?;
         let mut members = Vec::new();
-        let mut type_computation_statements = Vec::new();
-        let mut has_type_computation = false;
         while !self.check_punct(Punctuation::RightBrace) && !self.at_eof() {
             if self.eat_punct(Punctuation::Semicolon) {
                 continue;
             }
-            if self.looks_like_type_computation_if() {
-                has_type_computation = true;
-                type_computation_statements.push(TypeComputationStatement::If(
-                    self.parse_type_computation_if_statement()?,
-                ));
-                continue;
-            }
-            if self.check_punct(Punctuation::LeftBrace) {
-                has_type_computation = true;
-                type_computation_statements.push(TypeComputationStatement::Block(
-                    self.parse_type_computation_block()?,
-                ));
-                continue;
-            }
-
-            let member = self.parse_interface_member(true)?;
-            match &member.kind {
-                InterfaceMemberKind::Return(return_type) => {
-                    has_type_computation = true;
-                    type_computation_statements
-                        .push(TypeComputationStatement::Return(return_type.clone()));
-                }
-                InterfaceMemberKind::TypeAlias(type_alias) => {
-                    has_type_computation = true;
-                    type_computation_statements
-                        .push(TypeComputationStatement::TypeAlias(type_alias.clone()));
-                }
-                _ => {}
-            }
-            members.push(member);
+            members.push(self.parse_interface_member(true)?);
         }
         let end = self
             .expect_punct(Punctuation::RightBrace, "expected `}` after interface body")?
             .span
             .end;
         let span = Span::new(start, end);
-        let type_computation = has_type_computation.then(|| TypeComputationBlock {
-            span: Span::new(body_start, end),
-            statements: type_computation_statements,
-        });
 
         Ok(Statement {
             span,
@@ -1606,7 +1555,6 @@ impl Parser {
                 type_parameters,
                 extends,
                 members,
-                type_computation,
             }),
         })
     }
@@ -1618,9 +1566,33 @@ impl Parser {
             .start;
         let name = self.expect_identifier()?;
         let type_parameters = self.parse_type_parameters()?;
-        self.expect_punct(Punctuation::Assign, "expected `=` in the type alias")?;
-        let type_node = self.parse_type_node()?;
-        self.finish_statement()?;
+        let (return_type, body, needs_terminator) = if self.eat_punct(Punctuation::Assign) {
+            (None, TypeAliasBody::Alias(self.parse_type_node()?), true)
+        } else if self.eat_punct(Punctuation::Colon) {
+            let return_type = self.parse_type_node()?;
+            if self.check_punct(Punctuation::Assign) {
+                return Err(Diagnostic::error(
+                    self.current().span,
+                    "a plain type alias cannot declare a return type constraint; use a type computation block",
+                ));
+            }
+            (
+                Some(return_type),
+                TypeAliasBody::Computation(self.parse_type_computation_block()?),
+                false,
+            )
+        } else if self.check_punct(Punctuation::LeftBrace) {
+            (
+                None,
+                TypeAliasBody::Computation(self.parse_type_computation_block()?),
+                false,
+            )
+        } else {
+            return Err(self.error_current("expected `=`, `:`, or `{` in the type declaration"));
+        };
+        if needs_terminator {
+            self.finish_statement()?;
+        }
         let span = Span::new(start, self.previous().span.end);
         Ok(Statement {
             span,
@@ -1629,7 +1601,8 @@ impl Parser {
                 annotations: Vec::new(),
                 name,
                 type_parameters,
-                type_node,
+                return_type,
+                body,
             }),
         })
     }
@@ -1668,14 +1641,6 @@ impl Parser {
                 }),
             });
         }
-        if self.looks_like_type_alias_declaration() {
-            let alias = self.parse_type_alias_declaration(start)?;
-            return Ok(InterfaceMember {
-                span: alias.span,
-                annotations,
-                kind: InterfaceMemberKind::TypeAlias(alias),
-            });
-        }
         let is_async = if self.looks_like_async_member_modifier() {
             self.bump();
             true
@@ -1683,24 +1648,6 @@ impl Parser {
             false
         };
         let is_generator = self.eat_punct(Punctuation::Star);
-
-        if self.looks_like_interface_type_return() {
-            if is_async || is_generator {
-                return Err(Diagnostic::error(
-                    Span::new(start, self.previous().span.end),
-                    "async and generator markers require an interface method body",
-                ));
-            }
-            self.bump();
-            let type_node = self.parse_member_type()?;
-            self.finish_member()?;
-            let span = Span::new(start, self.previous().span.end);
-            return Ok(InterfaceMember {
-                span,
-                annotations,
-                kind: InterfaceMemberKind::Return(TypeReturnDeclaration { span, type_node }),
-            });
-        }
 
         if self.check_punct(Punctuation::LeftParen) || self.check_punct(Punctuation::Less) {
             if is_async || is_generator {
@@ -2000,6 +1947,12 @@ impl Parser {
         self.expect_keyword(Keyword::Type, "expected `type`")?;
         let name = self.expect_identifier()?;
         let type_parameters = self.parse_type_parameters()?;
+        if self.check_punct(Punctuation::Colon) || self.check_punct(Punctuation::LeftBrace) {
+            return Err(Diagnostic::error(
+                self.current().span,
+                "nested type computation blocks are not allowed inside a type computation block",
+            ));
+        }
         self.expect_punct(Punctuation::Assign, "expected `=` in the type alias")?;
         let type_node = self.parse_type_node()?;
         self.finish_member()?;
@@ -2009,7 +1962,8 @@ impl Parser {
             annotations: Vec::new(),
             name,
             type_parameters,
-            type_node,
+            return_type: None,
+            body: TypeAliasBody::Alias(type_node),
         })
     }
 
@@ -2020,7 +1974,7 @@ impl Parser {
             .start;
         self.expect_punct(
             Punctuation::LeftParen,
-            "expected `(` after `if` in the type computation interface",
+            "expected `(` after `if` in the type computation block",
         )?;
         let condition = self.parse_type_node()?;
         self.expect_punct(
@@ -2039,7 +1993,7 @@ impl Parser {
                 )))
             } else {
                 return Err(self.error_current(
-                    "expected `{` or `if` after `else` in the type computation interface",
+                    "expected `{` or `if` after `else` in the type computation block",
                 ));
             }
         } else {
@@ -2144,20 +2098,12 @@ impl Parser {
             .span
             .end;
         let span = Span::new(start, end);
-        if members
-            .iter()
-            .all(|member| member.initializer.is_some() || member.is_bare_type_member())
-        {
-            for member in &mut members {
-                member.member_type = None;
-            }
-        }
         if members.iter().any(|member| member.fields.is_some())
             && members.iter().any(|member| member.fields.is_none())
         {
             return Err(Diagnostic::error(
                 span,
-                "tagged enum members cannot be mixed with transparent or constant enum members in one declaration",
+                "tagged enum members cannot be mixed with constant enum members in one declaration",
             ));
         }
         Ok(Statement {
@@ -2174,39 +2120,12 @@ impl Parser {
 
     fn parse_enum_member(&mut self) -> ParseResult<EnumMember> {
         let start = self.current().span.start;
-        let word = matches!(
-            self.current().kind,
-            TokenKind::Identifier | TokenKind::Keyword(_)
-        );
-        let suffix = self.peek(1);
-        let constant = word && suffix.kind == TokenKind::Punctuation(Punctuation::Assign);
-        let tagged = word
-            && !self.check_word("match")
-            && !self.check_keyword(Keyword::Readonly)
-            && !suffix.line_break_before
-            && suffix.kind == TokenKind::Punctuation(Punctuation::LeftParen);
-        if !constant && !tagged {
-            let member_type = self.parse_member_type()?;
-            let span = member_type.span;
-            let name = match &member_type.kind {
-                TypeNodeKind::Named { name, .. } => name.clone(),
-                _ => Identifier::new(span, &self.source[span.start..span.end]),
-            };
-            return Ok(EnumMember {
-                span,
-                name,
-                member_type: Some(member_type),
-                fields: None,
-                initializer: None,
-            });
-        }
         let name = self.expect_word_identifier()?;
-        self.bump();
         let mut fields = None;
         let mut initializer = None;
-        if constant {
+        if self.eat_punct(Punctuation::Assign) {
             initializer = Some(self.parse_expression()?);
-        } else {
+        } else if !self.current().line_break_before && self.eat_punct(Punctuation::LeftParen) {
             let mut payload = Vec::new();
             while !self.check_punct(Punctuation::RightParen) && !self.at_eof() {
                 let name = self.expect_word_identifier()?;
@@ -2236,7 +2155,6 @@ impl Parser {
         Ok(EnumMember {
             span: Span::new(start, self.previous().span.end),
             name,
-            member_type: None,
             fields,
             initializer,
         })
@@ -5211,7 +5129,6 @@ impl Parser {
                         type_parameters: Vec::new(),
                         extends: Vec::new(),
                         members: vec![member],
-                        type_computation: None,
                     }),
                 })))
             }
@@ -5301,7 +5218,6 @@ impl Parser {
                                 type_parameters: Vec::new(),
                                 extends: Vec::new(),
                                 members: vec![member],
-                                type_computation: None,
                             }),
                         })));
                     }
@@ -5791,7 +5707,7 @@ impl Parser {
     }
 
     fn parse_type_comparison(&mut self) -> ParseResult<TypeNode> {
-        let mut left = self.parse_postfix_type()?;
+        let mut left = self.parse_type_union()?;
 
         while matches!(
             self.current().kind,
@@ -5806,7 +5722,7 @@ impl Parser {
                 )?;
                 TypeComparisonOperator::Equal
             };
-            let right = self.parse_postfix_type()?;
+            let right = self.parse_type_union()?;
             let span = left.span.cover(right.span);
             left = TypeNode {
                 span,
@@ -5819,6 +5735,58 @@ impl Parser {
         }
 
         Ok(left)
+    }
+
+    fn parse_type_union(&mut self) -> ParseResult<TypeNode> {
+        let leading_start = self
+            .check_punct(Punctuation::Pipe)
+            .then(|| self.bump().span.start);
+        let first = self.parse_type_intersection()?;
+        if !self.check_punct(Punctuation::Pipe) {
+            return Ok(match leading_start {
+                Some(start) => TypeNode {
+                    span: Span::new(start, first.span.end),
+                    kind: first.kind,
+                },
+                None => first,
+            });
+        }
+        let start = leading_start.unwrap_or(first.span.start);
+        let mut types = vec![first];
+        while self.eat_punct(Punctuation::Pipe) {
+            types.push(self.parse_type_intersection()?);
+        }
+        let end = types.last().expect("union member").span.end;
+        Ok(TypeNode {
+            span: Span::new(start, end),
+            kind: TypeNodeKind::Union(types),
+        })
+    }
+
+    fn parse_type_intersection(&mut self) -> ParseResult<TypeNode> {
+        let leading_start = self
+            .check_punct(Punctuation::Ampersand)
+            .then(|| self.bump().span.start);
+        let first = self.parse_postfix_type()?;
+        if !self.check_punct(Punctuation::Ampersand) {
+            return Ok(match leading_start {
+                Some(start) => TypeNode {
+                    span: Span::new(start, first.span.end),
+                    kind: first.kind,
+                },
+                None => first,
+            });
+        }
+        let start = leading_start.unwrap_or(first.span.start);
+        let mut types = vec![first];
+        while self.eat_punct(Punctuation::Ampersand) {
+            types.push(self.parse_postfix_type()?);
+        }
+        let end = types.last().expect("intersection member").span.end;
+        Ok(TypeNode {
+            span: Span::new(start, end),
+            kind: TypeNodeKind::Intersection(types),
+        })
     }
 
     fn parse_postfix_type(&mut self) -> ParseResult<TypeNode> {
@@ -6907,7 +6875,12 @@ impl Parser {
             )
             && matches!(
                 self.peek(2).kind,
-                TokenKind::Punctuation(Punctuation::Assign | Punctuation::Less)
+                TokenKind::Punctuation(
+                    Punctuation::Assign
+                        | Punctuation::Less
+                        | Punctuation::Colon
+                        | Punctuation::LeftBrace
+                )
             )
     }
 
@@ -6945,20 +6918,6 @@ impl Parser {
             ),
             TokenKind::Punctuation(Punctuation::LeftBracket) => true,
             _ => false,
-        }
-    }
-
-    fn looks_like_interface_type_return(&self) -> bool {
-        if !self.check_keyword(Keyword::Return) {
-            return false;
-        }
-
-        match self.peek(1).kind {
-            TokenKind::Punctuation(Punctuation::Colon | Punctuation::Question) => false,
-            TokenKind::Punctuation(Punctuation::Less | Punctuation::LeftParen) => {
-                !self.looks_like_interface_member_signature_at(self.index + 1)
-            }
-            _ => true,
         }
     }
 
@@ -7584,8 +7543,7 @@ pub(crate) fn quote_category_for_name(name: &str) -> QuoteCategory {
         | "InterfaceGetterDeclaration"
         | "InterfaceSetterDeclaration"
         | "InterfaceCallSignature"
-        | "InterfaceConstructSignature"
-        | "InterfaceReturnDeclaration" => QuoteCategory::InterfaceMember,
+        | "InterfaceConstructSignature" => QuoteCategory::InterfaceMember,
         "Parameter" => QuoteCategory::Parameter,
         "Pattern" | "PatternNode" => QuoteCategory::Pattern,
         "Identifier" => QuoteCategory::Identifier,
@@ -7621,6 +7579,10 @@ fn type_node_matches_name(type_node: &TypeNode, expected: Option<&str>) -> bool 
         "ArrayType" | "ArrayTypeNode" => matches!(type_node.kind, TypeNodeKind::Array(_)),
         "IndexedAccessType" => matches!(type_node.kind, TypeNodeKind::IndexedAccess { .. }),
         "TupleType" | "TupleTypeNode" => matches!(type_node.kind, TypeNodeKind::Tuple(_)),
+        "UnionType" | "UnionTypeNode" => matches!(type_node.kind, TypeNodeKind::Union(_)),
+        "IntersectionType" | "IntersectionTypeNode" => {
+            matches!(type_node.kind, TypeNodeKind::Intersection(_))
+        }
         "LiteralType" => matches!(type_node.kind, TypeNodeKind::Literal(_)),
         "TypeQuery" | "TypeofType" => matches!(type_node.kind, TypeNodeKind::TypeQuery(_)),
         "ConditionalType" => matches!(type_node.kind, TypeNodeKind::Conditional { .. }),

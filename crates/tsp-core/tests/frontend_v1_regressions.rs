@@ -303,7 +303,7 @@ fn validates_readonly_types_and_infer_contexts() {
 const array: readonly Number[] = values
 const tuple: readonly [Number, String] = values
 const conditional: T extends Array<infer V> ? V : never = value
-interface Select<T> {
+type Select<T> {
   return match (T) {
     Array<infer V> => V,
     _ => never,
@@ -492,7 +492,7 @@ const callable: (first: Number, second?: String, ...rest: Boolean[]) => void = v
 fn parses_type_match_tail_expressions_and_preserves_semicolon_state() {
     let source_file = parse_ok(
         r#"
-interface Tail<T> {
+type Tail<T> {
   return match (T) {
     _ => {
       T
@@ -500,7 +500,7 @@ interface Tail<T> {
   }
 }
 
-interface Discarded<T> {
+type Discarded<T> {
   return match (T) {
     _ => {
       T;
@@ -511,10 +511,13 @@ interface Discarded<T> {
     );
 
     let tail_block = |index: usize| {
-        let StatementKind::Interface(interface) = &source_file.statements[index].kind else {
-            panic!("expected a type calculation interface");
+        let StatementKind::TypeAlias(alias) = &source_file.statements[index].kind else {
+            panic!("expected a type computation declaration");
         };
-        let InterfaceMemberKind::Return(return_type) = &interface.members[0].kind else {
+        let block = alias
+            .computation()
+            .expect("expected a type computation block");
+        let [TypeComputationStatement::Return(return_type)] = block.statements.as_slice() else {
             panic!("expected a type return");
         };
         let TypeNodeKind::Match(match_expression) = &return_type.type_node.kind else {

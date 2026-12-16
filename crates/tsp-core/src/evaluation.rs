@@ -367,6 +367,7 @@ enum CastDescriptor {
     Array(Rc<Self>),
     Tuple(Vec<(Rc<Self>, bool)>, Option<Rc<Self>>),
     Union(Vec<Rc<Self>>),
+    Intersection(Vec<Rc<Self>>),
 }
 
 type TypeArguments = HashMap<String, Rc<CastDescriptor>>;
@@ -434,6 +435,14 @@ impl<N: Fn(&str) -> bool, F: Fn(&str) -> bool> DescriptorBuilder<'_, N, F> {
                 }
                 return Some(Rc::new(CastDescriptor::Tuple(elements, rest)));
             }
+            TypeNodeKind::Union(members) => {
+                let members = members.iter().map(child).collect::<Option<Vec<_>>>()?;
+                return Some(Rc::new(CastDescriptor::Union(members)));
+            }
+            TypeNodeKind::Intersection(members) => {
+                let members = members.iter().map(child).collect::<Option<Vec<_>>>()?;
+                return Some(Rc::new(CastDescriptor::Intersection(members)));
+            }
             TypeNodeKind::Named { name, arguments } => {
                 if let Some(bound) = parameters.get(&name.name) {
                     return arguments.is_empty().then(|| bound.clone());
@@ -480,52 +489,53 @@ impl<N: Fn(&str) -> bool, F: Fn(&str) -> bool> DescriptorBuilder<'_, N, F> {
         }
         match binding {
             MacroTypeBinding::Alias(name, alias) => {
+                let type_node = alias.alias_type()?;
                 let scope = name.rsplit_once('.').map_or("", |(ns, _)| ns);
                 let args = self.bind(&alias.type_parameters, actuals, owner, scope, depth)?;
-                self.descriptor(&alias.type_node, owner, scope, &args, false, depth)
-            }
-            MacroTypeBinding::Enum(name, formals, members) => {
-                let scope = name.rsplit_once('.').map_or("", |(ns, _)| ns);
-                let args = self.bind(formals, actuals, owner, scope, depth)?;
-                let members = members
-                    .iter()
-                    .map(|ty| self.descriptor(ty, owner, scope, &args, false, depth))
-                    .collect::<Option<Vec<_>>>()?;
-                Some(Rc::new(CastDescriptor::Union(members)))
+                self.descriptor(type_node, owner, scope, &args, false, depth)
             }
             MacroTypeBinding::Standard("Array" | "ReadonlyArray") => match actuals.as_slice() {
                 [element] => Some(Rc::new(CastDescriptor::Array(element.clone()))),
                 _ => None,
             },
-            MacroTypeBinding::Standard(name) => {
-                if let Some(export) =
-                    crate::stdlib::export("std", name).filter(|e| e.enum_members.is_some())
-                {
-                    if actuals.len() != export.type_parameter_names.len() {
-                        return None;
-                    }
-                    let args = export
-                        .type_parameter_names
-                        .iter()
-                        .map(|n| (*n).to_owned())
-                        .zip(actuals)
-                        .collect();
-                    let members = export
-                        .enum_members?
-                        .iter()
-                        .map(|m| {
-                            // Standard transparent enum metadata uses the canonical member type
-                            // (e.g. Optional.Undefined is the language type undefined).
-                            let ty = crate::resolve::std_type_node(m.type_name?)?;
-                            self.descriptor(&ty, owner, "", &args, false, depth)
-                        })
-                        .collect::<Option<Vec<_>>>()?;
-                    Some(Rc::new(CastDescriptor::Union(members)))
-                } else {
-                    (actuals.is_empty() && (self.known_name)(name))
-                        .then(|| Rc::new(CastDescriptor::Named(name)))
-                }
-            }
+            MacroTypeBinding::Standard("Union") => match actuals.as_slice() {
+                [left, right] => Some(Rc::new(CastDescriptor::Union(vec![
+                    left.clone(),
+                    right.clone(),
+                ]))),
+                _ => None,
+            },
+            MacroTypeBinding::Standard("Intersection") => match actuals.as_slice() {
+                [left, right] => Some(Rc::new(CastDescriptor::Intersection(vec![
+                    left.clone(),
+                    right.clone(),
+                ]))),
+                _ => None,
+            },
+            MacroTypeBinding::Standard("Optional") => match actuals.as_slice() {
+                [inner] => Some(Rc::new(CastDescriptor::Union(vec![
+                    inner.clone(),
+                    Rc::new(CastDescriptor::Named("undefined")),
+                ]))),
+                _ => None,
+            },
+            MacroTypeBinding::Standard("Nullable") => match actuals.as_slice() {
+                [inner] => Some(Rc::new(CastDescriptor::Union(vec![
+                    inner.clone(),
+                    Rc::new(CastDescriptor::Named("null")),
+                ]))),
+                _ => None,
+            },
+            MacroTypeBinding::Standard("Nullish") => match actuals.as_slice() {
+                [inner] => Some(Rc::new(CastDescriptor::Union(vec![
+                    inner.clone(),
+                    Rc::new(CastDescriptor::Named("null")),
+                    Rc::new(CastDescriptor::Named("undefined")),
+                ]))),
+                _ => None,
+            },
+            MacroTypeBinding::Standard(name) => (actuals.is_empty() && (self.known_name)(name))
+                .then(|| Rc::new(CastDescriptor::Named(name))),
             MacroTypeBinding::External(..) => None,
         }
     }
@@ -581,6 +591,14 @@ impl CastDescriptor {
                     }
                 }
                 Some(false)
+            }
+            Self::Intersection(members) => {
+                for member in members {
+                    if !member.accepts(value, remaining)? {
+                        return Some(false);
+                    }
+                }
+                Some(true)
             }
             Self::Tuple(..) | Self::Array(_) => {
                 let Some(array) = value.array() else {

@@ -131,12 +131,6 @@ fn check_declaration(
         }
         StatementKind::Interface(declaration) => {
             for member in &declaration.members {
-                if matches!(
-                    member.kind,
-                    InterfaceMemberKind::Return(_) | InterfaceMemberKind::TypeAlias(_)
-                ) {
-                    continue;
-                }
                 check_node(
                     specifier,
                     source,

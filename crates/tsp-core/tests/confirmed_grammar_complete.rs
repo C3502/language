@@ -79,6 +79,8 @@ fn parses_all_confirmed_type_forms() {
         "const value: { -readonly [K in Keys]-?: Box<K> } = input",
         "const value: `item-${Number}-${Namespace.Type}` = input",
         "const value: match (T) { Array<infer V> => V, _ => never } = input",
+        "const value: A | B = input",
+        "const value: A & B = input",
     ] {
         assert_parses(source);
     }
@@ -86,8 +88,6 @@ fn parses_all_confirmed_type_forms() {
     for source in [
         "const value: any = input",
         "const value: keyof Type = input",
-        "const value: A | B = input",
-        "const value: A & B = input",
         "const value: new <T extends Number = Number>(value: T) => Box<T> = input",
         "const value: { new <T>(value: T): Box<T> } = input",
         "interface Alias = Number",
@@ -115,8 +115,8 @@ fn parses_all_confirmed_class_and_interface_forms() {
         "interface I { method(value: Number): Number { return value } }",
         "interface I { (value: Number): String; <T>(value: T): T }",
         "interface I { new <T>(value: T): Box<T>; readonly prototype: Box<unknown>; create(): Box<Number>; get current(): Number; set current(value: Number) }",
-        "import { Transparent } from \"std\"\n@Transparent interface I<A, B> extends A, B {}",
-        "interface I<T> { return match (T) { Array<infer V> => { yield V }, (Other) if (Other == T) => Other, _ => never } }",
+        "type I<A, B> = A & B",
+        "type I<T> { return match (T) { Array<infer V> => { yield V }, (Other) if (Other == T) => Other, _ => never } }",
     ] {
         assert_parses(source);
     }
@@ -128,7 +128,6 @@ fn parses_all_confirmed_class_and_interface_forms() {
         "interface I { new (); (value: Number): String }",
         "interface I { (value: Number): String; value: Number }",
         "interface I { return Number; value: Number }",
-        "import { Transparent } from \"std\"\n@Transparent interface I { value: Number }",
         "class C { #value = 1 }",
         "class C { readonly constructor() {} }",
     ] {

@@ -1,7 +1,6 @@
 //! Asynchronous standard library module (`std/async`).
 //!
 import type { Disposable, Error, Intersection, Nullable, Nullish, Optional, Union } from "std"
-import { Transparent } from "std"
 import type { Array, Iterable } from "std/collections"
 
 /**
@@ -414,24 +413,13 @@ export interface PromiseWithResolvers<T, E extends Error = never> {
 }
 
 /**
- * Transparent union for APIs that can produce a result immediately or later.
+ * Union for APIs that can produce a result immediately or later.
  * It introduces no wrapper or runtime tag. Awaiting either alternative
  * resumes asynchronously.
  * @typeParam T The eventual success value.
  * @typeParam E The possible rejection reasons. Defaults to `never`.
  */
-@Transparent
-export enum Awaitable<T, E extends Error = never> {
-  /**
-   * Supplies an immediate value of type `T`. Awaiting it resumes asynchronously.
-   */
-  T,
-
-  /**
-   * Awaiting this promise yields its fulfillment value or propagates its rejection of type `E`.
-   */
-  Promise<T, E>,
-}
+export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
 
 /**
  * Immutable tagged outcome from `Promise.allSettled`. Reference payloads
@@ -457,13 +445,13 @@ export enum PromiseSettledResult<T, E extends Error = never> {
 
 /**
  * Computes the success type of awaiting a value. Recursively unwraps genuine
- * promises and distributes across transparent unions. Plain values keep
+ * promises and distributes across unions. Plain values keep
  * their type. The result is `never` when there is no successful alternative.
  * @typeParam T The value or promise type to examine.
  * @returns The union of ultimate fulfillment types.
  * @example `Awaited<Union<Promise<Number>, String>>` is `Union<Number, String>`.
  */
-export interface Awaited<T> {
+export type Awaited<T> {
   return match (T) {
     Promise<infer Value, infer Failure> => Awaited<Value>,
     _ => T,
@@ -472,14 +460,14 @@ export interface Awaited<T> {
 
 /**
  * Computes the recoverable rejection type of awaiting a value. Collects
- * errors at every genuine promise layer and distributes across transparent
+ * errors at every genuine promise layer and distributes across
  * unions. Plain values and runtime Traps contribute no rejection type.
  * @typeParam T The value or promise type to examine.
  * @returns The union of possible rejection reasons, or `never` if empty.
  * @example `AwaitedError<Promise<Promise<Number, ErrorA>, ErrorB>>`
  * is `Union<ErrorA, ErrorB>`.
  */
-export interface AwaitedError<T> {
+export type AwaitedError<T>: Error {
   return match (T) {
     Promise<infer Value, infer Failure> => Union<Failure, AwaitedError<Value>>,
     _ => never,

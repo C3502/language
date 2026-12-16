@@ -34,18 +34,18 @@ fn check_annotation(declarations: &str, parameter: &str, argument: &str, error: 
     }
 }
 
-const SCALAR: &str =
-    "import { Transparent } from \"std\"\n@Transparent enum Scalar { Number, String }";
-const BOTH: &str =
-    "import { Transparent } from \"std\"\n@Transparent interface Both<A,B> extends A,B {}";
+const SCALAR: &str = "type Scalar = Number | String";
+const BOTH: &str = "type Both<A, B> = A & B";
 
 #[test]
-fn transparent_enum_accepts_any_member_and_requires_every_member_to_be_annotation_safe() {
+fn union_type_accepts_any_member_and_requires_every_member_to_be_annotation_safe() {
     check_annotation(SCALAR, "Scalar", "1", None);
     check_annotation(SCALAR, "Scalar", "\"ok\"", None);
     check_annotation(SCALAR, "Scalar", "true", Some("not assignable"));
+    check_annotation("", "Number | String", "\"ok\"", None);
+    check_annotation("", "Number | String", "true", Some("not assignable"));
     check_annotation(
-        &format!("{SCALAR}\nclass Box {{}}\n@Transparent enum Mixed {{ Scalar, Box }}"),
+        &format!("{SCALAR}\nclass Box {{}}\ntype Mixed = Scalar | Box"),
         "Mixed",
         "1",
         Some("constructor parameter types"),
@@ -53,10 +53,12 @@ fn transparent_enum_accepts_any_member_and_requires_every_member_to_be_annotatio
 }
 
 #[test]
-fn transparent_interface_requires_the_value_to_satisfy_every_constraint() {
+fn intersection_type_requires_the_value_to_satisfy_every_constraint() {
     check_annotation(BOTH, "Both<Number, 1>", "1", None);
     check_annotation(BOTH, "Both<Number, 1>", "2", Some("not assignable"));
     check_annotation(BOTH, "Both<Number, String>", "1", Some("not assignable"));
+    check_annotation("", "Number & 1", "1", None);
+    check_annotation("", "Number & 1", "2", Some("not assignable"));
 }
 
 #[test]
@@ -78,9 +80,8 @@ fn standard_transparent_types_expand_from_their_declarations() {
 }
 
 #[test]
-fn recursive_transparent_types_validate_nested_elements_without_accepting_unrelated_values() {
-    let declarations =
-        "import { Transparent } from \"std\"\n@Transparent enum Tree<T> { T, Tree<T>[] }";
+fn recursive_union_types_validate_nested_elements_without_accepting_unrelated_values() {
+    let declarations = "type Tree<T> = T | Tree<T>[]";
     check_annotation(declarations, "Tree<Number>", "[[1], [2]]", None);
     check_annotation(
         declarations,
@@ -92,9 +93,8 @@ fn recursive_transparent_types_validate_nested_elements_without_accepting_unrela
 
 #[test]
 fn imported_annotation_uses_definition_scopes_for_constraints_and_argument_scopes_for_generics() {
-    let modules = r#"import * as M from "./macros"
-@M.T export enum Either<T> { T, "fallback" }
-@M.T export interface Both<A,B> extends A,B {}"#;
+    let modules = r#"export type Either<T> = T | "fallback"
+export type Both<A, B> = A & B"#;
     let signature = r#"import type { Either, Both } from "./types"
 type Local = 7
 export annotation Mark { constructor(x: Both<Either<Local>, Local>) {} }"#;
@@ -103,7 +103,6 @@ export annotation Mark { constructor(x: Both<Either<Local>, Local>) {} }"#;
             "import {{ Mark }} from \"./mark\"\ntype Local = 8\n@Mark({argument}) class C {{}}"
         );
         let diagnostics = check_project_sources(&[
-            ProjectSource::new("macros.tsp", "export { Transparent as T } from \"std\""),
             ProjectSource::new("types.d.tsp", modules),
             ProjectSource::new("mark.tsp", signature),
             ProjectSource::new("main.tsp", &main),

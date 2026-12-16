@@ -36,12 +36,10 @@ fn resolve_codes(source: &str) -> Vec<String> {
 fn parses_all_confirmed_enum_member_forms() {
     let source_file = parse_ok(
         r#"
-import { Transparent } from "std"
-@Transparent
-enum Value {
-  Number
-  String
-  Boolean
+enum Color {
+  Red
+  Green
+  Blue
 }
 
 enum Result<T, E> {
@@ -55,24 +53,20 @@ export enum Direction {
   Down = 1,
 }
 
-@Transparent
-export enum Awaitable<T, E extends Error = never> {
-  T,
-  Promise<T, E>,
-}
+export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
 "#,
     );
 
-    let StatementKind::Enum(value) = &source_file.statements[1].kind else {
+    let StatementKind::Enum(color) = &source_file.statements[0].kind else {
         panic!("expected an enum declaration");
     };
-    assert_eq!(value.members.len(), 3);
-    assert!(value
+    assert_eq!(color.members.len(), 3);
+    assert!(color
         .members
         .iter()
         .all(|member| { member.fields.is_none() && member.initializer.is_none() }));
 
-    let StatementKind::Enum(result) = &source_file.statements[2].kind else {
+    let StatementKind::Enum(result) = &source_file.statements[1].kind else {
         panic!("expected an enum declaration");
     };
     assert_eq!(result.type_parameters.len(), 2);
@@ -83,7 +77,7 @@ export enum Awaitable<T, E extends Error = never> {
         .expect("tagged without fields")
         .is_empty());
 
-    let StatementKind::Export(export) = &source_file.statements[3].kind else {
+    let StatementKind::Export(export) = &source_file.statements[2].kind else {
         panic!("expected an export declaration");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
@@ -97,18 +91,20 @@ export enum Awaitable<T, E extends Error = never> {
         .iter()
         .all(|member| { member.fields.is_none() && member.initializer.is_some() }));
 
-    let StatementKind::Export(export) = &source_file.statements[4].kind else {
-        panic!("expected an exported enum");
+    let StatementKind::Export(export) = &source_file.statements[3].kind else {
+        panic!("expected an exported type alias");
     };
     let ExportKind::Declaration(declaration) = &export.kind else {
         panic!("expected an exported declaration");
     };
-    let StatementKind::Enum(awaitable) = &declaration.kind else {
-        panic!("expected a transparent union enum");
+    let StatementKind::TypeAlias(awaitable) = &declaration.kind else {
+        panic!("expected a union type alias");
     };
     assert!(matches!(
-        awaitable.members[1].member_type.as_ref().map(|member| &member.kind),
-        Some(TypeNodeKind::Named { arguments, .. }) if arguments.len() == 2
+        &awaitable.alias_type().expect("expected an alias").kind,
+        TypeNodeKind::Union(members)
+            if members.len() == 2
+                && matches!(&members[1].kind, TypeNodeKind::Named { arguments, .. } if arguments.len() == 2)
     ));
 }
 
@@ -207,17 +203,11 @@ enum Direction {
   Down = 1,
 }
 
-import { Transparent } from "std"
-@Transparent
-enum Value {
-  Number,
-  String,
-}
+type Value = Number | String
 
 Result.Ok(1)
 Result.None()
 Direction.Up()
-Value.Number()
 "#,
     );
     assert!(!codes.iter().any(|code| code == "enum-payload-arity"));

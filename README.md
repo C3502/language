@@ -1,6 +1,6 @@
 # TSP compiler frontend
 
-这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.62 的
+这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.64 的
 `Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析和静态检查实现；Node
 语言服务器通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。
 当前实现覆盖词法、语法、名称解析、类型检查、编译期宏执行、标准库身份表、
@@ -15,10 +15,11 @@ LSP、跨平台 CLI，以及可输出 Node.js ES module 的最小 JavaScript 后
   列表导出、别名、`export *`、`export * as`、`export type *` 和
   `export type * as`、字符串模块名和 `export default`。
 - 声明：`let`/`const`、`using`/`await using`、函数、类、interface、不可变
-  `type` 别名、enum、namespace、annotation、macro、`declare global`；类支持
-  `static {}` 初始化块、`override` 和索引签名。
-- 类型语法：命名/限定类型、泛型实参、模块/namespace/泛型/类型计算接口局部
-  `type` 别名、数组、元组、字面量、静态 `typeof`、函数/构造签名、条件类型、
+  `type` 类型别名与类型计算块（支持可选 `: Bound` 返回上界）、enum、namespace、
+  annotation、macro、`declare global`；类支持 `static {}` 初始化块、`override`
+  和索引签名。
+- 类型语法：命名/限定类型、泛型实参、模块/namespace/泛型/`type` 计算块局部
+  `type` 别名、联合类型（`A | B`）、交叉类型（`A & B`）、数组、元组、字面量、静态 `typeof`、函数/构造签名、条件类型、
   映射类型及键 `as` 重映射、索引访问类型、对象/interface 索引签名、类型比较
   和类型级 `match`。
 - 表达式：标量/数组/模板字面量、`this`/`super`、成员访问、索引、调用、
@@ -58,10 +59,10 @@ node hello.mjs
 在 `{` 处报告 `` expected an expression, found `{` ``。`parse()` 在构建 AST 后
 执行本地校验，并可以返回多个诊断。当前覆盖：
 
-- 透明联合枚举须使用 `std` 导出的 `@Transparent`，成员保留各自的类型和值语义。
-  `enum Fruit { Apple, Orange }` 是常量枚举，两个成员的值分别为 `0` 和 `1`。
-  显式指定数字后，后续省略初始化器的成员从该数字继续递增。带标签枚举的每个成员都带参数列表（包括 `()`）。
-- interface 五种形式不得混用。函数签名使用具名接口；透明接口的接口体必须为空。
+- 联合与交叉类型使用 `A | B` 和 `A & B` 语法（搭配 `type` 别名命名），不再使用 `@Transparent`。
+  `enum` 仅保留常量枚举与带标签枚举两种形式：`enum Fruit { Apple, Orange }` 是常量枚举，两个成员的值分别为 `0` 和 `1`，
+  显式指定数字后，后续省略初始化器的成员从该数字继续递增；带标签枚举的每个成员都带参数列表（包括 `()`）。
+- interface 三种形式（对象契约、函数签名、构造签名）不得混用，不再承载编译期类型计算；函数签名使用具名接口。
 - 索引签名仅允许单个标识符参数；interface/class 不允许 `static`、访问控制、
   `abstract` 或 `override` 修饰索引签名，class 索引签名另不允许 `async`/
   generator。
@@ -80,8 +81,10 @@ node hello.mjs
 - catch 仅允许绑定、类型与 `||` 组合；禁止 `catch ()`、`catch (_)`、字面量、
   对象/数组解构和枚举载荷模式。
 - 泛型参数不得重名，必需参数不能跟在带默认值的参数之后。
-- `type` 仅允许在模块、namespace 或类型计算接口局部声明；后者禁止类型级
-  `const`/`let`，且必须包含 `return`。
+- `type` 声明分为纯类型别名（不允许 `: Bound`）与类型计算块两种形式；计算块
+  支持可选 `: Bound` 返回上界，仅允许在模块、namespace 或计算块内部声明 `type`
+  别名（块内局部别名限单行且禁止嵌套计算块），禁止类型级 `const`/`let`，且所有
+  正常路径必须显式 `return`。
 - 同一继承列表不得重复父类型，类与接口的继承关系不得形成循环。
 - match 分支会检查重复字面量、重复类型模式，以及无守卫兜底分支之后的不可达
   分支。只有无守卫的分支参与穷尽性证明。
@@ -95,7 +98,7 @@ node hello.mjs
   `using` 等不可变绑定赋值或执行 `++`/`--`。
 - 登记类、interface、enum 与 `type` 别名的类型名称并检测同一作用域的重名。
 - 解析命名、限定、泛型与类型参数引用，校验未知类型、类型实参数量和约束；
-  模块级、namespace 与类型计算接口局部 `type` 别名均参与解析。
+  模块级、namespace 与 `type` 类型计算块局部 `type` 别名均参与解析。
 - 对基础类型、类、interface、enum、元组、数组、Promise 和泛型实例做保守静态
   类型推导，检查赋值、返回、构造、`implements` 成员、`as` 转换、严格空值和
   `Disposable` 资源协议。

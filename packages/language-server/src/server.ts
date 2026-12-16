@@ -3110,6 +3110,20 @@ function createCrossFileSymbols(
           unresolved = true
         }
       }
+      if (!ambiguous && !unresolved && targets.size > 1) {
+        const list = [...targets.values()]
+        const sameModuleDeclarations = list.every(
+          target => target.kind === 'declaration' && target.uri === uri,
+        )
+        if (sameModuleDeclarations) {
+          const primary = list.filter(
+            target => target.kind === 'declaration' && target.declaration.kind !== 'namespace',
+          )
+          if (primary.length === 1) {
+            return { target: primary[0], ambiguous: false }
+          }
+        }
+      }
       if (ambiguous || unresolved || targets.size > 1) {
         return { ambiguous: true }
       }

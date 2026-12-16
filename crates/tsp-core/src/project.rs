@@ -1311,7 +1311,6 @@ fn linked_std_exports() -> LinkedExports {
                             Some(EnumMember {
                                 span,
                                 name: Identifier::new(span, member.name),
-                                member_type: None,
                                 fields: None,
                                 initializer: Some(Expression { span, kind }),
                             })
@@ -1371,50 +1370,11 @@ fn merge_linked_export(
 
 fn linked_enum_category(
     declaration: &EnumDeclaration,
-    module: &Path,
-    statements: &[Statement],
-    load: &mut LoadExports<'_>,
+    _module: &Path,
+    _statements: &[Statement],
+    _load: &mut LoadExports<'_>,
 ) -> EnumCategory {
-    if declaration.annotations.is_empty() {
-        return declaration.category(false);
-    }
-    let bindings = collect_linked_import_bindings(statements);
-    let transparent = declaration.annotations.iter().any(|annotation| {
-        let Some((root, rest)) = annotation.name.segments.split_first() else {
-            return false;
-        };
-        if module == Path::new(CORE_STD_DECLARATION_PATH)
-            && root.name == "Transparent"
-            && rest.is_empty()
-        {
-            return true;
-        }
-        let Some(binding) = bindings
-            .get(&root.name)
-            .filter(|binding| !binding.type_only)
-        else {
-            return false;
-        };
-        let (name, rest) = if binding.namespace {
-            let Some((first, rest)) = rest.split_first() else {
-                return false;
-            };
-            (first.name.as_str(), rest)
-        } else {
-            (binding.imported.as_str(), rest)
-        };
-        if crate::stdlib::is_std_specifier(&binding.source) {
-            return binding.source == "std" && name == "Transparent" && rest.is_empty();
-        }
-        let exports = load(&binding.source);
-        let item = rest.iter().fold(exports.get(name), |item, segment| {
-            item?.namespace.as_ref()?.members.get(&segment.name)
-        });
-        item.is_some_and(|item| {
-            item.value.is_some() && item.origin.as_deref() == Some("std:BuiltinMacro.Transparent")
-        })
-    });
-    declaration.category(transparent)
+    declaration.category()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5194,9 +5154,6 @@ impl ModuleResolver<'_> {
                 self.visit_annotations(module, &enum_declaration.annotations, bindings);
                 self.visit_type_parameters(module, &enum_declaration.type_parameters, bindings);
                 for member in &enum_declaration.members {
-                    if let Some(member_type) = &member.member_type {
-                        self.visit_type_node(module, member_type, bindings);
-                    }
                     if let Some(initializer) = &member.initializer {
                         self.visit_expression(module, initializer, bindings, false);
                     }
@@ -5214,14 +5171,21 @@ impl ModuleResolver<'_> {
                 for member in &interface.members {
                     self.visit_interface_member(module, member, bindings);
                 }
-                if let Some(type_computation) = &interface.type_computation {
-                    self.visit_type_computation(module, type_computation, bindings);
-                }
             }
             StatementKind::TypeAlias(type_alias) => {
                 self.visit_annotations(module, &type_alias.annotations, bindings);
                 self.visit_type_parameters(module, &type_alias.type_parameters, bindings);
-                self.visit_type_node(module, &type_alias.type_node, bindings);
+                if let Some(return_type) = &type_alias.return_type {
+                    self.visit_type_node(module, return_type, bindings);
+                }
+                match &type_alias.body {
+                    TypeAliasBody::Alias(type_node) => {
+                        self.visit_type_node(module, type_node, bindings);
+                    }
+                    TypeAliasBody::Computation(block) => {
+                        self.visit_type_computation(module, block, bindings);
+                    }
+                }
             }
             StatementKind::Namespace(namespace) => {
                 self.visit_annotations(module, &namespace.annotations, bindings);
@@ -5610,13 +5574,6 @@ impl ModuleResolver<'_> {
                 self.visit_parameters(module, &signature.parameters, bindings);
                 self.visit_type_node(module, &signature.return_type, bindings);
             }
-            InterfaceMemberKind::Return(return_type) => {
-                self.visit_type_node(module, &return_type.type_node, bindings);
-            }
-            InterfaceMemberKind::TypeAlias(type_alias) => {
-                self.visit_type_parameters(module, &type_alias.type_parameters, bindings);
-                self.visit_type_node(module, &type_alias.type_node, bindings);
-            }
         }
     }
 
@@ -5640,7 +5597,9 @@ impl ModuleResolver<'_> {
         match statement {
             TypeComputationStatement::TypeAlias(type_alias) => {
                 self.visit_type_parameters(module, &type_alias.type_parameters, bindings);
-                self.visit_type_node(module, &type_alias.type_node, bindings);
+                if let Some(type_node) = type_alias.alias_type() {
+                    self.visit_type_node(module, type_node, bindings);
+                }
             }
             TypeComputationStatement::Return(return_type) => {
                 self.visit_type_node(module, &return_type.type_node, bindings);
@@ -5794,7 +5753,9 @@ impl ModuleResolver<'_> {
                 self.visit_type_node(module, object_type, bindings);
                 self.visit_type_node(module, index_type, bindings);
             }
-            TypeNodeKind::Tuple(elements) => {
+            TypeNodeKind::Tuple(elements)
+            | TypeNodeKind::Union(elements)
+            | TypeNodeKind::Intersection(elements) => {
                 for element in elements {
                     self.visit_type_node(module, element, bindings);
                 }
@@ -7131,16 +7092,7 @@ fn declaration_export_names(statement: &Statement) -> Vec<(String, ExportKinds, 
         }
         StatementKind::Enum(enum_declaration) => vec![(
             enum_declaration.name.name.clone(),
-            if enum_declaration
-                .category(
-                    !enum_declaration.annotations.is_empty()
-                        && enum_declaration
-                            .members
-                            .iter()
-                            .any(|member| member.member_type.is_some()),
-                )
-                .has_value()
-            {
+            if enum_declaration.category().has_value() {
                 ExportKinds::BOTH
             } else {
                 ExportKinds::TYPE
@@ -7586,9 +7538,7 @@ fn global_member_record(member: &InterfaceMember) -> Option<(String, GlobalMembe
         )),
         InterfaceMemberKind::IndexSignature(_)
         | InterfaceMemberKind::CallSignature(_)
-        | InterfaceMemberKind::ConstructSignature(_)
-        | InterfaceMemberKind::Return(_)
-        | InterfaceMemberKind::TypeAlias(_) => None,
+        | InterfaceMemberKind::ConstructSignature(_) => None,
     }
 }
 

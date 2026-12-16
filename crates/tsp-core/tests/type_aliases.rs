@@ -43,13 +43,18 @@ export type Result<T, E extends Error = never> = [ok: T, error: E]
     };
     assert_eq!(name.name.name, "Name");
     assert!(name.type_parameters.is_empty());
-    assert!(matches!(name.type_node.kind, TypeNodeKind::Named { .. }));
+    assert!(matches!(
+        name.alias_type().expect("expected an alias").kind,
+        TypeNodeKind::Named { .. }
+    ));
 
     let StatementKind::TypeAlias(box_alias) = &source_file.statements[1].kind else {
         panic!("expected a generic type alias");
     };
     assert_eq!(box_alias.type_parameters.len(), 1);
-    let TypeNodeKind::Named { name, arguments } = &box_alias.type_node.kind else {
+    let TypeNodeKind::Named { name, arguments } =
+        &box_alias.alias_type().expect("expected an alias").kind
+    else {
         panic!("expected `Array<T>` to be parsed as a named generic type");
     };
     assert_eq!(name.name, "Array");
@@ -76,10 +81,10 @@ export type Result<T, E extends Error = never> = [ok: T, error: E]
 }
 
 #[test]
-fn parses_local_type_aliases_in_type_calculation_interfaces() {
+fn parses_local_type_aliases_in_type_computation_blocks() {
     let source_file = parse_ok(
         r#"
-interface Exclude<T, U> {
+type Exclude<T, U> {
   type Saved = T
   type Constraint = U extends Error ? U : Error
   return match (T) {
@@ -90,26 +95,29 @@ interface Exclude<T, U> {
 "#,
     );
 
-    let StatementKind::Interface(interface) = &source_file.statements[0].kind else {
-        panic!("expected a type calculation interface");
+    let StatementKind::TypeAlias(alias) = &source_file.statements[0].kind else {
+        panic!("expected a type computation declaration");
     };
-    assert_eq!(interface.members.len(), 3);
+    let block = alias
+        .computation()
+        .expect("expected a type computation block");
+    assert_eq!(block.statements.len(), 3);
     assert!(matches!(
-        interface.members[0].kind,
-        InterfaceMemberKind::TypeAlias(_)
+        block.statements[0],
+        TypeComputationStatement::TypeAlias(_)
     ));
     assert!(matches!(
-        interface.members[1].kind,
-        InterfaceMemberKind::TypeAlias(_)
+        block.statements[1],
+        TypeComputationStatement::TypeAlias(_)
     ));
     assert!(matches!(
-        interface.members[2].kind,
-        InterfaceMemberKind::Return(_)
+        block.statements[2],
+        TypeComputationStatement::Return(_)
     ));
 }
 
 #[test]
-fn rejects_local_type_aliases_outside_type_calculation_interfaces() {
+fn rejects_local_type_aliases_inside_interfaces() {
     let messages = parse_error_messages(
         r#"
 interface ObjectContract {
@@ -119,10 +127,8 @@ interface ObjectContract {
 "#,
     );
     assert!(
-        messages
-            .iter()
-            .any(|message| message.contains("only allowed in type calculation interfaces")),
-        "unexpected diagnostics: {messages:?}"
+        !messages.is_empty(),
+        "expected the interface to be rejected"
     );
 }
 

@@ -2270,10 +2270,10 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     ),
                 )
             })?;
-        if member.fields.is_some() || member.member_type.is_some() {
+        if member.fields.is_some() {
             return Err(EvalError::new(
                 span,
-                "compile-time evaluation cannot construct data-carrying or transparent enum members",
+                "compile-time evaluation cannot construct data-carrying enum members",
             ));
         }
         Ok(Some(ConstantValue::Enum {

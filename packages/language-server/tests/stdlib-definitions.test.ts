@@ -32,7 +32,7 @@ describe('real stdlib definitions', () => {
     expect(sourceText(resolver.resolve('std/collections', 'IteratorResult', 'Yield')!)).toBe('Yield')
   })
 
-  it('does not resolve transparent enum members as values', () => {
+  it('does not resolve type alias members as values', () => {
     expect(resolver.resolve('std', 'Optional', 'Undefined')).toBeUndefined()
     expect(resolver.resolve('std', 'Optional', 'undefined')).toBeUndefined()
     expect(resolver.resolve('std', 'Optional.T')).toBeUndefined()

@@ -141,11 +141,9 @@ class User implements Combined<Named, Aged> {
 }
 
 #[test]
-fn rejects_non_object_contracts_inside_transparent_implements() {
+fn rejects_non_object_contracts_inside_intersection_implements() {
     assert_code(
         r#"
-import { Transparent } from "std"
-
 interface Callback {
   (value: Number): String
 }
@@ -154,8 +152,7 @@ interface Named {
   name: String
 }
 
-@Transparent
-interface Both<A, B> extends A, B {}
+type Both<A, B> = A & B
 
 class Invalid implements Both<Callback, Named> {
   name: String = ""
@@ -167,14 +164,12 @@ class Invalid implements Both<Callback, Named> {
     resolve_ok(
         r#"
 import { External } from "./external"
-import { Transparent } from "std"
 
 interface Named {
   name: String
 }
 
-@Transparent
-interface Wrap<T> extends T {}
+type Wrap<T> = T
 
 class ExternalUser implements Wrap<External> {}
 
@@ -210,18 +205,15 @@ function pass(value: A): void {
 }
 
 #[test]
-fn resolves_qualified_transparent_interface_constraints() {
+fn resolves_qualified_intersection_alias_constraints() {
     resolve_ok(
         r#"
-import { Transparent } from "std"
-
 namespace Contracts {
   export interface Named {
     name: String
   }
 
-  @Transparent
-  export interface Shape extends Named {}
+  export type Shape = Named & Named
 }
 
 class User implements Contracts.Shape {

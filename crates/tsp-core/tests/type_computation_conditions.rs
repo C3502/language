@@ -14,7 +14,7 @@ fn has_diagnostic_code(
 fn rejects_conditions_without_a_confirmed_boolean_form() {
     for source in [
         r#"
-interface Identity<T> {
+type Identity<T> {
   if (T) {
     return T
   } else {
@@ -23,7 +23,7 @@ interface Identity<T> {
 }
 "#,
         r#"
-interface Named<T> {
+type Named<T> {
   if (Number) {
     return T
   } else {
@@ -32,7 +32,7 @@ interface Named<T> {
 }
 "#,
         r#"
-interface Parenthesized<T> {
+type Parenthesized<T> {
   if ((T)) {
     return T
   } else {
@@ -41,7 +41,7 @@ interface Parenthesized<T> {
 }
 "#,
         r#"
-interface Guarded<T> {
+type Guarded<T> {
   return match (T) {
     _ if (T) => T,
     _ => Number,
@@ -74,7 +74,7 @@ interface Guarded<T> {
 fn resolver_reports_unsupported_conditions_instead_of_skipping_them() {
     let source_file = parse_syntax(
         r#"
-interface Identity<T> {
+type Identity<T> {
   if (T) {
     return T
   } else {
@@ -105,7 +105,7 @@ const resolved: Identity<Number> = 1
 fn accepts_boolean_literals_and_confirmed_comparison_conditions() {
     let result = check(
         r#"
-interface Always<T> {
+type Always<T> {
   if (true) {
     return T
   } else {
@@ -113,7 +113,7 @@ interface Always<T> {
   }
 }
 
-interface AlwaysFalse<T> {
+type AlwaysFalse<T> {
   if (false) {
     return Number
   } else {
@@ -121,7 +121,7 @@ interface AlwaysFalse<T> {
   }
 }
 
-interface IsString<T> {
+type IsString<T> {
   if (T instanceof String) {
     return String
   } else {
@@ -129,7 +129,7 @@ interface IsString<T> {
   }
 }
 
-interface Equal<T, U> {
+type Equal<T, U> {
   if (T == U) {
     return T
   } else {
@@ -166,14 +166,14 @@ fn keeps_recursive_type_computations_and_transparent_unions_working() {
 import { Error, Union } from "std"
 import { Promise } from "std/async"
 
-interface Unwrap<T> {
+type Unwrap<T> {
   return match (T) {
     Promise<infer V, infer E> => Unwrap<V>,
     _ => T,
   }
 }
 
-interface PreserveUnion<T> {
+type PreserveUnion<T> {
   if (T == Union<Number, String>) {
     return T
   } else {

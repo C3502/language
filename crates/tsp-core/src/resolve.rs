@@ -1,4 +1,4 @@
-use crate::annotations::{AnnotationSemantics, BuiltinMacro};
+use crate::annotations::AnnotationSemantics;
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
 use crate::pattern_values::canonical_bigint;
@@ -908,7 +908,6 @@ struct EnumInfo {
     payload_arities: HashMap<String, usize>,
     payload_fields: HashMap<String, Vec<TypeNode>>,
     constant_values: HashMap<String, String>,
-    transparent_types: Vec<TypeNode>,
     type_parameters: Vec<TypeParameter>,
     type_parameter_names: Vec<String>,
 }
@@ -920,11 +919,6 @@ impl EnumInfo {
         type_parameter_names: &'static [&'static str],
     ) -> Self {
         let category = if members
-            .iter()
-            .any(|member| member.kind == stdlib::StdEnumMemberKind::Transparent)
-        {
-            EnumCategory::Transparent
-        } else if members
             .iter()
             .any(|member| member.kind == stdlib::StdEnumMemberKind::Tagged)
         {
@@ -961,11 +955,6 @@ impl EnumInfo {
                             .collect(),
                     )
                 })
-                .collect(),
-            transparent_types: members
-                .iter()
-                .filter(|member| member.kind == stdlib::StdEnumMemberKind::Transparent)
-                .filter_map(|member| member.type_name.and_then(std_type_node))
                 .collect(),
             type_parameters: type_parameter_names
                 .iter()
@@ -1063,12 +1052,6 @@ struct IndexSignatureContract {
     parameter_type: TypeNode,
     type_node: TypeNode,
     readonly: bool,
-}
-
-#[derive(Debug, Clone, Default)]
-struct TransparentInterface {
-    type_parameters: Vec<TypeParameter>,
-    constraints: Vec<TypeNode>,
 }
 
 #[derive(Debug, Clone)]
@@ -1439,6 +1422,12 @@ struct LocalAlias {
     scopes: Vec<LocalAliasScope>,
 }
 
+#[derive(Clone)]
+struct TypeComputationProofContext {
+    bounds: HashMap<String, usize>,
+    expanding: HashSet<String>,
+}
+
 struct Resolver {
     editor_types: Option<HashMap<EditorTypeSite, usize>>,
     module_strings: Option<ModuleExpressionStrings>,
@@ -1462,7 +1451,6 @@ struct Resolver {
     enums: HashMap<String, EnumInfo>,
     interfaces: HashMap<String, InterfaceContract>,
     heritage_instances: Option<Vec<usize>>,
-    transparent_interfaces: HashMap<String, TransparentInterface>,
     annotation_semantics: AnnotationSemantics,
     qualified_types: HashMap<String, TypeBinding>,
     qualified_type_aliases: HashMap<String, TypeAliasDeclaration>,
@@ -1498,7 +1486,6 @@ struct Resolver {
     expression_expected_types: HashMap<(usize, usize), usize>,
     inferred_types: Vec<HashSet<String>>,
     local_type_aliases: Vec<LocalAliasScope>,
-    type_computations: HashMap<String, InterfaceDeclaration>,
     type_computation_cache: HashMap<String, Option<usize>>,
     type_computation_depth: usize,
     reported_match_value_errors: HashSet<(usize, usize)>,
@@ -1558,7 +1545,6 @@ impl Resolver {
             enums: HashMap::new(),
             interfaces: HashMap::new(),
             heritage_instances: None,
-            transparent_interfaces: HashMap::new(),
             annotation_semantics: AnnotationSemantics::default(),
             qualified_types: HashMap::new(),
             qualified_type_aliases: HashMap::new(),
@@ -1593,7 +1579,6 @@ impl Resolver {
             expression_expected_types: HashMap::new(),
             inferred_types: Vec::new(),
             local_type_aliases: Vec::new(),
-            type_computations: HashMap::new(),
             type_computation_cache: HashMap::new(),
             type_computation_depth: 0,
             reported_match_value_errors: HashSet::new(),
@@ -3114,7 +3099,10 @@ impl Resolver {
 
                 if let Some((module, declaration)) = declaration_module
                     .as_ref()
-                    .filter(|_| !is_core || stdlib::core_export_uses_declaration(export.name))
+                    .filter(|_| {
+                        (!is_core || stdlib::core_export_uses_declaration(export.name))
+                            && export.name != "Awaitable"
+                    })
                     .and_then(|module| {
                         Some((
                             module.clone(),
@@ -3598,9 +3586,7 @@ impl Resolver {
                 declaration,
                 canonical,
             } => {
-                if self.interfaces.contains_key(canonical)
-                    || self.transparent_interfaces.contains_key(canonical)
-                {
+                if self.interfaces.contains_key(canonical) {
                     return;
                 }
                 let mut declaration = self.rewrite_linked_interface(declaration, module);
@@ -4494,6 +4480,22 @@ impl Resolver {
                     })
                     .collect(),
             ),
+            TypeNodeKind::Union(items) => TypeNodeKind::Union(
+                items
+                    .iter()
+                    .map(|item| {
+                        self.rewrite_linked_type_node_with_parameters(item, module, type_parameters)
+                    })
+                    .collect(),
+            ),
+            TypeNodeKind::Intersection(items) => TypeNodeKind::Intersection(
+                items
+                    .iter()
+                    .map(|item| {
+                        self.rewrite_linked_type_node_with_parameters(item, module, type_parameters)
+                    })
+                    .collect(),
+            ),
             TypeNodeKind::Optional(inner) => TypeNodeKind::Optional(Box::new(
                 self.rewrite_linked_type_node_with_parameters(inner, module, type_parameters),
             )),
@@ -4924,7 +4926,6 @@ impl Resolver {
                     self.rewrite_linked_type_node_with_parameters(parent, module, &type_parameters)
                 })
                 .collect(),
-            type_computation: interface.type_computation.clone(),
             members: interface
                 .members
                 .iter()
@@ -5050,19 +5051,6 @@ impl Resolver {
                                 InterfaceMemberKind::ConstructSignature(rewritten)
                             }
                         }
-                        InterfaceMemberKind::Return(return_type) => {
-                            InterfaceMemberKind::Return(TypeReturnDeclaration {
-                                span: return_type.span,
-                                type_node: self.rewrite_linked_type_node_with_parameters(
-                                    &return_type.type_node,
-                                    module,
-                                    &type_parameters,
-                                ),
-                            })
-                        }
-                        InterfaceMemberKind::TypeAlias(alias) => InterfaceMemberKind::TypeAlias(
-                            self.rewrite_linked_type_alias(alias, module),
-                        ),
                     };
                     InterfaceMember {
                         span: member.span,
@@ -5090,12 +5078,7 @@ impl Resolver {
             *parameter = self.rewrite_linked_type_parameter(parameter, module, &type_parameters);
         }
         for member in &mut declaration.members {
-            if category == EnumCategory::Transparent {
-                if let Some(ty) = &mut member.member_type {
-                    *ty =
-                        self.rewrite_linked_type_node_with_parameters(ty, module, &type_parameters);
-                }
-            } else if category == EnumCategory::Tagged {
+            if category == EnumCategory::Tagged {
                 for field in member.fields.iter_mut().flatten() {
                     field.type_node = self.rewrite_linked_type_node_with_parameters(
                         &field.type_node,
@@ -5129,10 +5112,118 @@ impl Resolver {
                     self.rewrite_linked_type_parameter(parameter, module, &type_parameters)
                 })
                 .collect(),
-            type_node: self.rewrite_linked_type_node_with_parameters(
-                &alias.type_node,
-                module,
-                &type_parameters,
+            return_type: alias.return_type.as_ref().map(|type_node| {
+                self.rewrite_linked_type_node_with_parameters(type_node, module, &type_parameters)
+            }),
+            body: match &alias.body {
+                TypeAliasBody::Alias(type_node) => {
+                    TypeAliasBody::Alias(self.rewrite_linked_type_node_with_parameters(
+                        type_node,
+                        module,
+                        &type_parameters,
+                    ))
+                }
+                TypeAliasBody::Computation(block) => TypeAliasBody::Computation(
+                    self.rewrite_linked_type_computation_block(block, module, &type_parameters),
+                ),
+            },
+        }
+    }
+
+    fn rewrite_linked_type_computation_block(
+        &self,
+        block: &TypeComputationBlock,
+        module: &LinkedModule,
+        type_parameters: &HashSet<String>,
+    ) -> TypeComputationBlock {
+        TypeComputationBlock {
+            span: block.span,
+            statements: block
+                .statements
+                .iter()
+                .map(|statement| {
+                    self.rewrite_linked_type_computation_statement(
+                        statement,
+                        module,
+                        type_parameters,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    fn rewrite_linked_type_computation_statement(
+        &self,
+        statement: &TypeComputationStatement,
+        module: &LinkedModule,
+        type_parameters: &HashSet<String>,
+    ) -> TypeComputationStatement {
+        match statement {
+            TypeComputationStatement::TypeAlias(alias) => {
+                let mut parameters = type_parameters.clone();
+                for parameter in &alias.type_parameters {
+                    parameters.insert(parameter.name.name.clone());
+                }
+                let body = alias.alias_type().cloned().unwrap_or_else(|| TypeNode {
+                    span: alias.span,
+                    kind: TypeNodeKind::Named {
+                        name: Identifier::new(alias.span, "unknown"),
+                        arguments: Vec::new(),
+                    },
+                });
+                TypeComputationStatement::TypeAlias(TypeAliasDeclaration {
+                    span: alias.span,
+                    annotations: alias.annotations.clone(),
+                    name: alias.name.clone(),
+                    type_parameters: alias
+                        .type_parameters
+                        .iter()
+                        .map(|parameter| {
+                            self.rewrite_linked_type_parameter(parameter, module, &parameters)
+                        })
+                        .collect(),
+                    return_type: None,
+                    body: TypeAliasBody::Alias(self.rewrite_linked_type_node_with_parameters(
+                        &body,
+                        module,
+                        &parameters,
+                    )),
+                })
+            }
+            TypeComputationStatement::Return(return_type) => {
+                TypeComputationStatement::Return(TypeReturnDeclaration {
+                    span: return_type.span,
+                    type_node: self.rewrite_linked_type_node_with_parameters(
+                        &return_type.type_node,
+                        module,
+                        type_parameters,
+                    ),
+                })
+            }
+            TypeComputationStatement::If(if_statement) => {
+                TypeComputationStatement::If(TypeComputationIfStatement {
+                    span: if_statement.span,
+                    condition: self.rewrite_linked_type_node_with_parameters(
+                        &if_statement.condition,
+                        module,
+                        type_parameters,
+                    ),
+                    then_branch: self.rewrite_linked_type_computation_block(
+                        &if_statement.then_branch,
+                        module,
+                        type_parameters,
+                    ),
+                    else_branch: if_statement.else_branch.as_ref().map(|branch| {
+                        Box::new(self.rewrite_linked_type_computation_statement(
+                            branch,
+                            module,
+                            type_parameters,
+                        ))
+                    }),
+                })
+            }
+            TypeComputationStatement::Block(block) => TypeComputationStatement::Block(
+                self.rewrite_linked_type_computation_block(block, module, type_parameters),
             ),
         }
     }
@@ -5371,13 +5462,14 @@ impl Resolver {
 
     fn import_type_query_source(&self, name: &str) -> Option<String> {
         let alias = self.lookup_type_alias(name)?;
-        let TypeNodeKind::TypeQuery(query) = alias.type_node.kind else {
+        let alias_type = alias.alias_type()?;
+        let TypeNodeKind::TypeQuery(query) = &alias_type.kind else {
             return None;
         };
-        let TypeQueryOperand::Import(source) = query.operand else {
+        let TypeQueryOperand::Import(source) = &query.operand else {
             return None;
         };
-        Some(source.value)
+        Some(source.value.clone())
     }
 
     fn record_generic_type_parameters(&mut self, name: &str, parameters: &[TypeParameter]) {
@@ -5939,17 +6031,9 @@ impl Resolver {
     fn enum_category(
         &self,
         enum_declaration: &EnumDeclaration,
-        declaration_module: Option<&LinkedModule>,
+        _declaration_module: Option<&LinkedModule>,
     ) -> EnumCategory {
-        let transparent = match declaration_module {
-            Some(module) => AnnotationSemantics::linked_transparent(
-                &enum_declaration.annotations,
-                module,
-                self.linked_imports.as_ref().map(|imports| &imports.project),
-            ),
-            None => self.has_builtin_transparent_annotation(&enum_declaration.annotations),
-        };
-        enum_declaration.category(transparent)
+        enum_declaration.category()
     }
 
     fn register_enum(&mut self, enum_declaration: &EnumDeclaration, category: EnumCategory) {
@@ -5995,30 +6079,16 @@ impl Resolver {
         info.constant_values.extend(constant_values);
         for member in &enum_declaration.members {
             info.members.insert(member.name.name.clone());
-            match category {
-                EnumCategory::Transparent => {
-                    let Some(ty) = member.member_type.clone() else {
-                        continue;
-                    };
-                    if !info.transparent_types.contains(&ty) {
-                        info.transparent_types.push(ty);
-                    }
-                }
-                EnumCategory::Tagged => {
-                    let Some(fields) = &member.fields else {
-                        continue;
-                    };
-                    info.payload_arities
-                        .insert(member.name.name.clone(), fields.len());
-                    info.payload_fields.insert(
-                        member.name.name.clone(),
-                        fields.iter().map(|field| field.type_node.clone()).collect(),
-                    );
-                }
-                EnumCategory::Constant
-                | EnumCategory::Ambiguous
-                | EnumCategory::Mixed
-                | EnumCategory::Empty => {}
+            if category == EnumCategory::Tagged {
+                let Some(fields) = &member.fields else {
+                    continue;
+                };
+                info.payload_arities
+                    .insert(member.name.name.clone(), fields.len());
+                info.payload_fields.insert(
+                    member.name.name.clone(),
+                    fields.iter().map(|field| field.type_node.clone()).collect(),
+                );
             }
         }
         if info.type_parameters.is_empty() {
@@ -6084,37 +6154,8 @@ impl Resolver {
     fn register_interface_in_module(
         &mut self,
         interface: &InterfaceDeclaration,
-        module: Option<&LinkedModule>,
+        _module: Option<&LinkedModule>,
     ) {
-        let transparent = match module {
-            Some(module) => AnnotationSemantics::linked_transparent(
-                &interface.annotations,
-                module,
-                self.linked_imports.as_ref().map(|imports| &imports.project),
-            ),
-            None => self.has_builtin_transparent_annotation(&interface.annotations),
-        };
-        if transparent {
-            self.transparent_interfaces.insert(
-                interface.name.name.clone(),
-                TransparentInterface {
-                    type_parameters: interface.type_parameters.clone(),
-                    constraints: interface.extends.clone(),
-                },
-            );
-            return;
-        }
-        if interface.type_computation.is_some()
-            || interface.members.iter().any(|member| {
-                matches!(
-                    member.kind,
-                    InterfaceMemberKind::Return(_) | InterfaceMemberKind::TypeAlias(_)
-                )
-            })
-        {
-            self.type_computations
-                .insert(interface.name.name.clone(), interface.clone());
-        }
         let mut readonly_fields = HashSet::new();
         let mut instance_members = HashSet::new();
         let mut instance_access = HashMap::new();
@@ -6235,9 +6276,6 @@ impl Resolver {
                         true,
                     ));
                 }
-                InterfaceMemberKind::Return(_) | InterfaceMemberKind::TypeAlias(_) => {
-                    contract.unsupported = true;
-                }
             }
         }
         let is_construct_interface = !contract.construct_signatures.is_empty()
@@ -6349,13 +6387,6 @@ impl Resolver {
         merged.unsupported |= contract.unsupported;
     }
 
-    fn has_builtin_transparent_annotation(&self, annotations: &[Annotation]) -> bool {
-        annotations.iter().any(|annotation| {
-            self.annotation_semantics
-                .is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
-        })
-    }
-
     fn check_implements_contracts(&mut self, class_name: &str, implements: &[TypeNode]) {
         if implements.is_empty() || class_name.is_empty() {
             return;
@@ -6445,25 +6476,20 @@ impl Resolver {
         }
     }
 
-    fn expanded_transparent_constraints(&self, type_node: &TypeNode) -> Option<Vec<TypeNode>> {
-        let canonical = self.canonical_type_node_name(type_node)?;
-        if canonical == "Intersection" {
-            return Some(type_node_arguments(type_node).to_vec());
+    fn expanded_intersection_constraints(&self, type_node: &TypeNode) -> Option<Vec<TypeNode>> {
+        let expanded =
+            self.expand_heritage_type_node(type_node, &HashMap::new(), &mut HashSet::new());
+        match &expanded.kind {
+            TypeNodeKind::Parenthesized(inner) => self.expanded_intersection_constraints(inner),
+            TypeNodeKind::Intersection(members) => Some(members.clone()),
+            _ => {
+                let canonical = self.canonical_type_node_name(&expanded)?;
+                if canonical == "Intersection" {
+                    return Some(type_node_arguments(&expanded).to_vec());
+                }
+                None
+            }
         }
-        let transparent = self.transparent_interfaces.get(&canonical)?;
-        let arguments = type_node_arguments(type_node);
-        let mut substitutions = HashMap::new();
-        for (index, parameter) in transparent.type_parameters.iter().enumerate() {
-            let argument = arguments.get(index).or(parameter.default.as_ref())?.clone();
-            substitutions.insert(parameter.name.name.clone(), argument);
-        }
-        Some(
-            transparent
-                .constraints
-                .iter()
-                .map(|constraint| substitute_transparent_constraint(constraint, &substitutions))
-                .collect(),
-        )
     }
 
     fn type_parameter_constraint_map(
@@ -6508,33 +6534,97 @@ impl Resolver {
                 let Some(alias) = self.lookup_type_alias(&name.name) else {
                     return type_node.clone();
                 };
-                let alias_key = format!(
-                    "{}<{}>",
-                    alias.name.name,
-                    arguments.iter().map(type_key).collect::<Vec<_>>().join(",")
-                );
-                if !aliases.insert(alias_key.clone()) {
+                if alias.alias_type().is_none() {
                     return type_node.clone();
                 }
-                let substitutions = alias
-                    .type_parameters
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, parameter)| {
-                        arguments
-                            .get(index)
-                            .or(parameter.default.as_ref())
-                            .map(|argument| (parameter.name.name.clone(), argument.clone()))
-                    })
-                    .collect::<HashMap<_, _>>();
-                let expanded = substitute_type_node(&alias.type_node, &substitutions);
-                let expanded =
-                    self.expand_heritage_type_node(&expanded, parameter_constraints, aliases);
-                aliases.remove(&alias_key);
-                expanded
+                self.expand_heritage_alias(&alias, arguments, parameter_constraints, aliases)
+            }
+            TypeNodeKind::Qualified { name, arguments } => {
+                let qualified = self
+                    .qualified_type_path(name)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| entity_name_key(name));
+                let Some(alias) = self.qualified_type_aliases.get(&qualified).cloned() else {
+                    return type_node.clone();
+                };
+                if alias.alias_type().is_none() {
+                    return type_node.clone();
+                }
+                self.expand_heritage_alias(&alias, arguments, parameter_constraints, aliases)
             }
             _ => type_node.clone(),
         }
+    }
+
+    fn expand_heritage_alias(
+        &self,
+        alias: &TypeAliasDeclaration,
+        arguments: &[TypeNode],
+        parameter_constraints: &HashMap<String, TypeNode>,
+        aliases: &mut HashSet<String>,
+    ) -> TypeNode {
+        let alias_key = format!(
+            "{}<{}>",
+            alias.name.name,
+            arguments.iter().map(type_key).collect::<Vec<_>>().join(",")
+        );
+        let Some(alias_type_node) = alias.alias_type() else {
+            return TypeNode {
+                span: alias.span,
+                kind: TypeNodeKind::Named {
+                    name: alias.name.clone(),
+                    arguments: arguments.to_vec(),
+                },
+            };
+        };
+        if !aliases.insert(alias_key.clone()) {
+            return alias_type_node.clone();
+        }
+        let mut substitutions = alias
+            .type_parameters
+            .iter()
+            .enumerate()
+            .filter_map(|(index, parameter)| {
+                arguments
+                    .get(index)
+                    .or(parameter.default.as_ref())
+                    .map(|argument| (parameter.name.name.clone(), argument.clone()))
+            })
+            .collect::<HashMap<_, _>>();
+        let mut target = alias_type_node.clone();
+        if let Some(block) = self.namespace_type_alias_blocks.get(&alias.name.name) {
+            let formal_names = alias
+                .type_parameters
+                .iter()
+                .map(|parameter| parameter.name.name.clone())
+                .collect::<HashSet<_>>();
+            bind_signature_type(&mut target, &formal_names, &|root, suffix| {
+                let mut relative = root.name.clone();
+                for segment in suffix {
+                    relative.push('.');
+                    relative.push_str(&segment.name);
+                }
+                let mut current = Some(block);
+                while let Some(ns) = current {
+                    for prefix in [&ns.private_path, &ns.path] {
+                        let candidate = join_namespace_path(prefix, &relative);
+                        if self.qualified_types.contains_key(&candidate) {
+                            return Some(candidate);
+                        }
+                    }
+                    current = ns.parent.as_deref();
+                }
+                None
+            });
+        }
+        for value in substitutions.values_mut() {
+            *value = self.expand_heritage_type_node(value, parameter_constraints, aliases);
+        }
+        let expanded = substitute_type_node(&target, &substitutions);
+        let expanded = self.expand_heritage_type_node(&expanded, parameter_constraints, aliases);
+        aliases.remove(&alias_key);
+        expanded
     }
 
     fn collect_expanded_interface_names(
@@ -6543,7 +6633,7 @@ impl Resolver {
         names: &mut Vec<String>,
         visited: &mut HashSet<String>,
     ) {
-        if let Some(constraints) = self.expanded_transparent_constraints(type_node) {
+        if let Some(constraints) = self.expanded_intersection_constraints(type_node) {
             for constraint in constraints {
                 self.collect_expanded_interface_names(&constraint, names, visited);
             }
@@ -6622,7 +6712,7 @@ impl Resolver {
             }
             return;
         }
-        if let Some(constraints) = self.expanded_transparent_constraints(type_node) {
+        if let Some(constraints) = self.expanded_intersection_constraints(type_node) {
             for constraint in constraints {
                 self.collect_std_interface_names(&constraint, names, visited);
             }
@@ -6707,7 +6797,7 @@ impl Resolver {
     ) {
         let type_node =
             self.expand_heritage_type_node(type_node, parameter_constraints, &mut HashSet::new());
-        if let Some(expanded) = self.expanded_transparent_constraints(&type_node) {
+        if let Some(expanded) = self.expanded_intersection_constraints(&type_node) {
             for constraint in expanded {
                 self.collect_object_interface_constraints(
                     &constraint,
@@ -6726,10 +6816,7 @@ impl Resolver {
             *invalid = true;
             return;
         };
-        if self.interfaces.contains_key(&name)
-            && !self.transparent_interfaces.contains_key(&name)
-            && !self.type_computations.contains_key(&name)
-        {
+        if self.interfaces.contains_key(&name) {
             if via_transparent
                 && self.interfaces.get(&name).is_some_and(|contract| {
                     contract.unsupported
@@ -6796,7 +6883,7 @@ impl Resolver {
             parameter_constraints,
             &mut HashSet::new(),
         );
-        if let Some(constraints) = self.expanded_transparent_constraints(&interface_type) {
+        if let Some(constraints) = self.expanded_intersection_constraints(&interface_type) {
             for constraint in constraints {
                 if !self.collect_interface_requirements(
                     &constraint,
@@ -8805,7 +8892,7 @@ impl Resolver {
                 return result;
             }
         }
-        if let Some(constraints) = self.expanded_transparent_constraints(&type_node) {
+        if let Some(constraints) = self.expanded_intersection_constraints(&type_node) {
             return constraints.iter().any(|constraint| {
                 self.type_node_satisfies_static_type(
                     constraint,
@@ -8891,6 +8978,16 @@ impl Resolver {
                     .collect::<Vec<_>>()
                     .join(",")
             ),
+            TypeNodeKind::Union(members) => members
+                .iter()
+                .map(|member| self.type_node_shape_key(member, substitutions))
+                .collect::<Vec<_>>()
+                .join("|"),
+            TypeNodeKind::Intersection(members) => members
+                .iter()
+                .map(|member| self.type_node_shape_key(member, substitutions))
+                .collect::<Vec<_>>()
+                .join("&"),
             TypeNodeKind::Literal(literal) => static_literal_from_type_literal(literal)
                 .map_or_else(
                     || type_key(type_node),
@@ -14390,25 +14487,6 @@ impl Resolver {
                 self.report_intersection_member_conflicts(type_id, type_node.span);
                 return Some(type_id);
             }
-            if let Some(transparent) = self.transparent_interfaces.get(&name.name).cloned() {
-                return self.expand_transparent_interface(
-                    &transparent,
-                    arguments,
-                    substitutions,
-                    expanding_aliases,
-                    type_node.span,
-                );
-            }
-            if let Some(interface) = self.type_computations.get(&name.name).cloned() {
-                if let Some(type_id) = self.evaluate_type_computation(
-                    &interface,
-                    arguments,
-                    substitutions,
-                    expanding_aliases,
-                ) {
-                    return Some(type_id);
-                }
-            }
         }
         if let TypeNodeKind::Qualified { name, arguments } = &type_node.kind {
             if self.canonical_std_type_name(name) == Some("Generator") {
@@ -14823,6 +14901,34 @@ impl Resolver {
                     .collect::<Option<Vec<_>>>()?;
                 StaticType::Tuple(element_types)
             }
+            TypeNodeKind::Union(members) => {
+                let member_types = members
+                    .iter()
+                    .map(|member| {
+                        self.static_type_for_annotation_inner(
+                            member,
+                            substitutions,
+                            expanding_aliases,
+                        )
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                return Some(self.intern_union(member_types));
+            }
+            TypeNodeKind::Intersection(members) => {
+                let member_types = members
+                    .iter()
+                    .map(|member| {
+                        self.static_type_for_annotation_inner(
+                            member,
+                            substitutions,
+                            expanding_aliases,
+                        )
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                let type_id = self.intern_intersection(member_types);
+                self.report_intersection_member_conflicts(type_id, type_node.span);
+                return Some(type_id);
+            }
             TypeNodeKind::Array(inner) => {
                 let element =
                     self.static_type_for_annotation_inner(inner, substitutions, expanding_aliases)?;
@@ -14914,43 +15020,6 @@ impl Resolver {
         Some(id)
     }
 
-    fn expand_transparent_interface(
-        &mut self,
-        interface: &TransparentInterface,
-        arguments: &[TypeNode],
-        outer_substitutions: &HashMap<String, usize>,
-        expanding_aliases: &mut HashSet<String>,
-        span: Span,
-    ) -> Option<usize> {
-        let mut substitutions = HashMap::new();
-        for (index, parameter) in interface.type_parameters.iter().enumerate() {
-            let id = match arguments.get(index) {
-                Some(node) => self.static_type_for_annotation_inner(
-                    node,
-                    outer_substitutions,
-                    expanding_aliases,
-                )?,
-                None => self.static_type_for_annotation_inner(
-                    parameter.default.as_ref()?,
-                    &substitutions,
-                    expanding_aliases,
-                )?,
-            };
-            substitutions.insert(parameter.name.name.clone(), id);
-        }
-        let mut constraints = Vec::new();
-        for constraint in &interface.constraints {
-            constraints.push(self.static_type_for_annotation_inner(
-                constraint,
-                &substitutions,
-                expanding_aliases,
-            )?);
-        }
-        let type_id = self.intern_intersection(constraints);
-        self.report_intersection_member_conflicts(type_id, span);
-        Some(type_id)
-    }
-
     fn static_type_for_alias_annotation(
         &mut self,
         type_alias: &TypeAliasDeclaration,
@@ -14958,6 +15027,15 @@ impl Resolver {
         substitutions: &HashMap<String, usize>,
         expanding_aliases: &mut HashSet<String>,
     ) -> Option<usize> {
+        if let Some(block) = type_alias.computation() {
+            return self.static_type_for_type_computation_alias(
+                type_alias,
+                block,
+                arguments,
+                substitutions,
+                expanding_aliases,
+            );
+        }
         let name = &type_alias.name.name;
         let local = self
             .local_type_aliases
@@ -15002,11 +15080,8 @@ impl Resolver {
                 };
                 bindings.insert(parameter.name.name.clone(), argument);
             }
-            resolver.static_type_for_annotation_inner(
-                &type_alias.type_node,
-                &bindings,
-                expanding_aliases,
-            )
+            let alias_type = type_alias.alias_type()?;
+            resolver.static_type_for_annotation_inner(alias_type, &bindings, expanding_aliases)
         };
         let result = match &block {
             Some(block) => self.with_namespace_block(block, evaluate),
@@ -15660,15 +15735,17 @@ impl Resolver {
         }
     }
 
-    fn evaluate_type_computation(
+    fn static_type_for_type_computation_alias(
         &mut self,
-        interface: &InterfaceDeclaration,
+        declaration: &TypeAliasDeclaration,
+        block: &TypeComputationBlock,
         arguments: &[TypeNode],
         outer_substitutions: &HashMap<String, usize>,
         expanding_aliases: &mut HashSet<String>,
     ) -> Option<usize> {
         let mut substitutions = outer_substitutions.clone();
-        for (index, parameter) in interface.type_parameters.iter().enumerate() {
+        let mut argument_ids = Vec::new();
+        for (index, parameter) in declaration.type_parameters.iter().enumerate() {
             let argument = arguments.get(index).or(parameter.default.as_ref())?;
             let type_id =
                 self.static_type_for_annotation_inner(argument, &substitutions, expanding_aliases)?;
@@ -15683,59 +15760,134 @@ impl Resolver {
                 }
             }
             substitutions.insert(parameter.name.name.clone(), type_id);
+            argument_ids.push(type_id);
         }
+        if let Some(bound_node) = &declaration.return_type {
+            if argument_ids
+                .iter()
+                .any(|type_id| self.static_type_contains_unresolved(*type_id))
+            {
+                return self.static_type_for_annotation_inner(
+                    bound_node,
+                    &substitutions,
+                    expanding_aliases,
+                );
+            }
+        }
+        let result = self
+            .evaluate_type_computation(declaration, block, substitutions.clone(), expanding_aliases)
+            .or_else(|| {
+                declaration.return_type.as_ref().and_then(|bound_node| {
+                    self.static_type_for_annotation_inner(
+                        bound_node,
+                        &substitutions,
+                        expanding_aliases,
+                    )
+                })
+            })?;
+        Some(result)
+    }
 
-        let argument_keys = interface
+    fn static_type_contains_unresolved(&self, type_id: usize) -> bool {
+        self.static_type_contains_unresolved_inner(type_id, &mut HashSet::new())
+    }
+
+    fn static_type_contains_unresolved_inner(
+        &self,
+        type_id: usize,
+        visited: &mut HashSet<usize>,
+    ) -> bool {
+        if !visited.insert(type_id) {
+            return false;
+        }
+        match self.types.get(type_id) {
+            Some(StaticType::Unknown | StaticType::TypeParameter { .. }) => true,
+            Some(StaticType::This(bound)) => bound
+                .is_some_and(|bound| self.static_type_contains_unresolved_inner(bound, visited)),
+            Some(StaticType::Array(element) | StaticType::ReadonlyArray(element)) => {
+                self.static_type_contains_unresolved_inner(*element, visited)
+            }
+            Some(StaticType::Promise { value, error }) => {
+                self.static_type_contains_unresolved_inner(*value, visited)
+                    || self.static_type_contains_unresolved_inner(*error, visited)
+            }
+            Some(StaticType::Tuple(elements) | StaticType::ReadonlyTuple(elements)) => elements
+                .iter()
+                .any(|element| self.static_type_contains_unresolved_inner(*element, visited)),
+            Some(
+                StaticType::GenericClass { arguments, .. }
+                | StaticType::GenericInterface { arguments, .. }
+                | StaticType::GenericEnum { arguments, .. },
+            ) => arguments
+                .iter()
+                .any(|argument| self.static_type_contains_unresolved_inner(*argument, visited)),
+            Some(StaticType::Union(members) | StaticType::Intersection(members)) => members
+                .iter()
+                .any(|member| self.static_type_contains_unresolved_inner(*member, visited)),
+            Some(_) | None => false,
+        }
+    }
+
+    fn evaluate_type_computation(
+        &mut self,
+        declaration: &TypeAliasDeclaration,
+        block: &TypeComputationBlock,
+        mut substitutions: HashMap<String, usize>,
+        expanding_aliases: &mut HashSet<String>,
+    ) -> Option<usize> {
+        let argument_keys = declaration
             .type_parameters
             .iter()
             .filter_map(|parameter| substitutions.get(&parameter.name.name).copied())
             .map(|type_id| self.static_type_key_for_id(type_id))
             .collect::<Vec<_>>()
             .join(",");
-        let cache_key = format!("{}<{argument_keys}>", interface.name.name);
+        let cache_key = format!(
+            "{}:{}<{argument_keys}>",
+            declaration.name.name, declaration.span.start
+        );
         if let Some(cached) = self.type_computation_cache.get(&cache_key) {
             return *cached;
         }
         if !expanding_aliases.insert(format!("type-computation:{cache_key}")) {
             self.diagnostics.push(Diagnostic::error_with_code(
-                interface.span,
+                declaration.span,
                 "type-computation-cycle",
                 format!(
                     "type computation `{}` recursively instantiates itself without a terminating case",
-                    interface.name.name
+                    declaration.name.name
                 ),
             ));
             return None;
         }
         if self.type_computation_depth >= 64 {
             self.diagnostics.push(Diagnostic::error_with_code(
-                interface.span,
+                declaration.span,
                 "type-computation-budget",
                 format!(
                     "type computation `{}` exceeded the instantiation budget",
-                    interface.name.name
+                    declaration.name.name
                 ),
             ));
             expanding_aliases.remove(&format!("type-computation:{cache_key}"));
             return None;
         }
-
         self.type_computation_depth += 1;
-        let result = if let Some(block) = &interface.type_computation {
-            match self.evaluate_type_computation_block(block, &mut substitutions, expanding_aliases)
-            {
-                TypeEvaluationFlow::Return(type_id) | TypeEvaluationFlow::Value(type_id) => {
-                    Some(type_id)
-                }
-                TypeEvaluationFlow::FallsThrough => None,
+        let result = match self.evaluate_type_computation_block(
+            block,
+            &mut substitutions,
+            expanding_aliases,
+        ) {
+            TypeEvaluationFlow::Return(type_id) | TypeEvaluationFlow::Value(type_id) => {
+                Some(type_id)
             }
-        } else {
-            self.evaluate_type_computation_members(
-                &interface.members,
-                &mut substitutions,
-                expanding_aliases,
-            )
-        };
+            TypeEvaluationFlow::FallsThrough => None,
+        }
+        .or_else(|| {
+            declaration.return_type.as_ref().and_then(|bound_node| {
+                self.static_type_for_annotation_inner(bound_node, &substitutions, expanding_aliases)
+            })
+        });
         self.type_computation_depth -= 1;
         expanding_aliases.remove(&format!("type-computation:{cache_key}"));
         if result.is_some() {
@@ -15758,40 +15910,6 @@ impl Resolver {
             .last_mut()
             .expect("local alias scope")
             .insert(declaration.name.name.clone(), alias);
-    }
-
-    fn evaluate_type_computation_members(
-        &mut self,
-        members: &[InterfaceMember],
-        substitutions: &mut HashMap<String, usize>,
-        expanding_aliases: &mut HashSet<String>,
-    ) -> Option<usize> {
-        self.local_type_aliases.push(HashMap::new());
-        let mut result = None;
-        for member in members {
-            match &member.kind {
-                InterfaceMemberKind::TypeAlias(type_alias) => {
-                    self.capture_local_type_alias(type_alias, substitutions);
-                }
-                InterfaceMemberKind::Return(return_type) => {
-                    match self.evaluate_type_node_flow(
-                        &return_type.type_node,
-                        substitutions,
-                        expanding_aliases,
-                    ) {
-                        TypeEvaluationFlow::Return(type_id)
-                        | TypeEvaluationFlow::Value(type_id) => {
-                            result = Some(type_id);
-                        }
-                        TypeEvaluationFlow::FallsThrough => {}
-                    }
-                    break;
-                }
-                _ => {}
-            }
-        }
-        self.local_type_aliases.pop();
-        result
     }
 
     fn evaluate_type_computation_block(
@@ -16055,12 +16173,6 @@ impl Resolver {
         let subject_members = match self.types.get(subject_type).cloned() {
             Some(StaticType::Union(members)) => members,
             Some(StaticType::Never) => return TypeEvaluationFlow::Value(subject_type),
-            Some(StaticType::Enum(name)) => self
-                .transparent_enum_member_types(&name, &[])
-                .unwrap_or_else(|| vec![subject_type]),
-            Some(StaticType::GenericEnum { name, arguments }) => self
-                .transparent_enum_member_types(&name, &arguments)
-                .unwrap_or_else(|| vec![subject_type]),
             Some(StaticType::Boolean) => {
                 let true_type = self.intern_type(StaticType::Literal(StaticLiteral::Boolean(true)));
                 let false_type =
@@ -16220,6 +16332,19 @@ impl Resolver {
                     substitutions,
                     expanding_aliases,
                 )
+            }
+            TypeNodeKind::Union(members) if members.iter().any(type_node_contains_infer) => {
+                for member in members {
+                    if let Some(bindings) = self.match_type_pattern(
+                        member,
+                        subject_type,
+                        substitutions,
+                        expanding_aliases,
+                    ) {
+                        return Some(bindings);
+                    }
+                }
+                None
             }
             TypeNodeKind::Tuple(elements) => {
                 let Some(
@@ -16819,7 +16944,7 @@ impl Resolver {
         if !optional {
             return Some(actual);
         }
-        let actual = self.expand_cast_domain(actual, &mut HashSet::new());
+        let actual = self.expand_cast_domain(actual);
         self.remove_undefined_type(actual)
     }
 
@@ -16929,8 +17054,8 @@ impl Resolver {
         if self.contextual_function_compatible(expected, actual) {
             return true;
         }
-        let expected = self.expand_cast_domain(expected, &mut HashSet::new());
-        let actual = self.expand_cast_domain(actual, &mut HashSet::new());
+        let expected = self.expand_cast_domain(expected);
+        let actual = self.expand_cast_domain(actual);
         self.static_types_compatible(expected, actual)
     }
 
@@ -18306,6 +18431,51 @@ impl Resolver {
             }
             TypeNodeKind::Readonly(inner) | TypeNodeKind::Optional(inner) => {
                 self.infer_generic_type_arguments(inner, actual, generic_names, substitutions)
+            }
+            TypeNodeKind::Union(members) => {
+                let formals: Vec<TypeParameter> = generic_names
+                    .iter()
+                    .map(|name| TypeParameter {
+                        span: Span::empty(0),
+                        name: Identifier::new(Span::empty(0), name.clone()),
+                        constraint: None,
+                        default: None,
+                    })
+                    .collect();
+                let mut candidates = Vec::new();
+                for member in members {
+                    let has_generic =
+                        type_node_has_unresolved_parameter(member, &formals, &HashMap::new());
+                    if !has_generic {
+                        if let Some(concrete) = self.static_type_for_annotation(member) {
+                            if self.static_types_compatible(concrete, actual) {
+                                return Ok(());
+                            }
+                        }
+                    } else {
+                        candidates.push(member);
+                    }
+                }
+                for candidate in candidates {
+                    self.infer_generic_type_arguments(
+                        candidate,
+                        actual,
+                        generic_names,
+                        substitutions,
+                    )?;
+                }
+                Ok(())
+            }
+            TypeNodeKind::Intersection(members) => {
+                for member in members {
+                    self.infer_generic_type_arguments(
+                        member,
+                        actual,
+                        generic_names,
+                        substitutions,
+                    )?;
+                }
+                Ok(())
             }
             TypeNodeKind::Tuple(elements) => {
                 let Some(StaticType::Tuple(actual) | StaticType::ReadonlyTuple(actual)) =
@@ -20133,15 +20303,6 @@ impl Resolver {
                 let enum_name = self.enum_key_for_expression(object)?;
                 let category = self.enums.get(&enum_name)?.category;
                 match category {
-                    EnumCategory::Transparent => {
-                        self.report_enum_member_value(
-                            property.span,
-                            &enum_name,
-                            &property.name,
-                            "transparent enum members are types and cannot be used as values",
-                        );
-                        return None;
-                    }
                     EnumCategory::Tagged
                         if !self.enum_constructor_callees.contains(&property.span) =>
                     {
@@ -22371,7 +22532,7 @@ impl Resolver {
                 }
                 self.check_heritage_application(type_node);
                 self.check_type_reference(name, arguments);
-                if self.expanded_transparent_constraints(type_node).is_some() {
+                if self.expanded_intersection_constraints(type_node).is_some() {
                     if let Some(type_id) = self.static_type_for_annotation(type_node) {
                         self.report_intersection_member_conflicts(type_id, type_node.span);
                     }
@@ -22545,6 +22706,19 @@ impl Resolver {
             TypeNodeKind::Tuple(elements) => {
                 for element in elements {
                     self.resolve_type_node(element);
+                }
+            }
+            TypeNodeKind::Union(members) => {
+                for member in members {
+                    self.resolve_type_node(member);
+                }
+            }
+            TypeNodeKind::Intersection(members) => {
+                for member in members {
+                    self.resolve_type_node(member);
+                }
+                if let Some(type_id) = self.static_type_for_annotation(type_node) {
+                    self.report_intersection_member_conflicts(type_id, type_node.span);
                 }
             }
             TypeNodeKind::NamedTupleElement { type_node, .. } => self.resolve_type_node(type_node),
@@ -26631,6 +26805,11 @@ impl Resolver {
                     self.walk_invariant_type_variance(element, parameter, walk, visited);
                 }
             }
+            TypeNodeKind::Union(members) | TypeNodeKind::Intersection(members) => {
+                for member in members {
+                    self.walk_type_variance(member, parameter, polarity, walk, visited);
+                }
+            }
             TypeNodeKind::Optional(inner)
             | TypeNodeKind::Rest(inner)
             | TypeNodeKind::Parenthesized(inner) => {
@@ -27636,7 +27815,9 @@ impl Resolver {
                     expanding,
                 );
             }
-            TypeNodeKind::Tuple(elements) => {
+            TypeNodeKind::Tuple(elements)
+            | TypeNodeKind::Union(elements)
+            | TypeNodeKind::Intersection(elements) => {
                 let mut descriptor = DescriptorArgument::new(checkable);
                 for element in elements {
                     descriptor.combine(self.describe_annotation_descriptor(
@@ -27730,32 +27911,15 @@ impl Resolver {
         {
             (
                 alias.type_parameters.clone(),
-                vec![alias.type_node.clone()],
-                false,
-            )
-        } else if let Some(interface) = self.transparent_interfaces.get(canonical) {
-            (
-                interface.type_parameters.clone(),
-                interface.constraints.clone(),
-                false,
-            )
-        } else if let Some(info) = self
-            .enums
-            .get(canonical)
-            .filter(|info| !info.transparent_types.is_empty() && info.standard_name.is_none())
-        {
-            (
-                info.type_parameters.clone(),
-                info.transparent_types.clone(),
+                alias
+                    .alias_type()
+                    .map(|type_node| vec![type_node.clone()])
+                    .unwrap_or_default(),
                 false,
             )
         } else if let Some(class) = self.classes.get(canonical) {
             (class.type_parameters.clone(), Vec::new(), false)
-        } else if let Some(contract) = self
-            .interfaces
-            .get(canonical)
-            .filter(|_| !self.type_computations.contains_key(canonical))
-        {
+        } else if let Some(contract) = self.interfaces.get(canonical) {
             (
                 contract.type_parameters.clone(),
                 Vec::new(),
@@ -27898,33 +28062,15 @@ impl Resolver {
         descriptor
     }
 
-    fn expand_cast_domain(&mut self, type_id: usize, expanding: &mut HashSet<String>) -> usize {
-        let (name, arguments) = match self.types.get(type_id).cloned() {
-            Some(StaticType::Enum(name)) => (name, Vec::new()),
-            Some(StaticType::GenericEnum { name, arguments }) => (name, arguments),
-            Some(StaticType::Union(members)) => {
-                let expanded = members
-                    .into_iter()
-                    .map(|member| self.expand_cast_domain(member, expanding))
-                    .collect::<Vec<_>>();
-                return self.intern_union(expanded);
-            }
-            _ => return type_id,
-        };
-        if !expanding.insert(name.clone()) {
-            return type_id;
-        }
-        let result = if let Some(members) = self.transparent_enum_member_types(&name, &arguments) {
-            let members = members
+    fn expand_cast_domain(&mut self, type_id: usize) -> usize {
+        if let Some(StaticType::Union(members)) = self.types.get(type_id).cloned() {
+            let expanded = members
                 .into_iter()
-                .map(|member| self.expand_cast_domain(member, expanding))
+                .map(|member| self.expand_cast_domain(member))
                 .collect::<Vec<_>>();
-            self.intern_union(members)
-        } else {
-            type_id
-        };
-        expanding.remove(&name);
-        result
+            return self.intern_union(expanded);
+        }
+        type_id
     }
 
     fn static_types_castable(&mut self, target_id: usize, source_id: usize) -> bool {
@@ -29074,55 +29220,40 @@ impl Resolver {
                 for parent in &interface.extends {
                     self.resolve_type_node(parent);
                 }
-                if !self.has_builtin_transparent_annotation(&interface.annotations) {
-                    let parameter_constraints =
-                        Self::type_parameter_constraint_map(&interface.type_parameters);
-                    for parent in &interface.extends {
-                        if self.expanded_transparent_constraints(parent).is_none() {
-                            continue;
-                        }
-                        let mut constraints = Vec::new();
-                        let mut invalid = false;
-                        self.collect_object_interface_constraints(
-                            parent,
-                            &parameter_constraints,
-                            &mut constraints,
-                            &mut invalid,
-                            false,
-                        );
-                        if invalid {
-                            self.diagnostics.push(Diagnostic::error_with_code(
-                                parent.span,
-                                "invalid-transparent-heritage",
-                                "an interface may only extend transparent constraints that expand to ordinary object interfaces",
-                            ));
-                        }
+                let parameter_constraints =
+                    Self::type_parameter_constraint_map(&interface.type_parameters);
+                for parent in &interface.extends {
+                    let expanded_parent = self.expand_heritage_type_node(
+                        parent,
+                        &parameter_constraints,
+                        &mut HashSet::new(),
+                    );
+                    if self
+                        .expanded_intersection_constraints(&expanded_parent)
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    let mut constraints = Vec::new();
+                    let mut invalid = false;
+                    self.collect_object_interface_constraints(
+                        parent,
+                        &parameter_constraints,
+                        &mut constraints,
+                        &mut invalid,
+                        false,
+                    );
+                    if invalid {
+                        self.diagnostics.push(Diagnostic::error_with_code(
+                            parent.span,
+                            "invalid-transparent-heritage",
+                            "an interface may only extend intersection constraints that expand to ordinary object interfaces",
+                        ));
                     }
                 }
                 let receiver =
                     self.member_instance_receiver(&owner, &interface.type_parameters, true);
                 self.scopes.last_mut().expect("interface scope").receiver = Some(receiver);
-                for member in &interface.members {
-                    if let InterfaceMemberKind::TypeAlias(type_alias) = &member.kind {
-                        let declared = self.declare_type_name(
-                            &type_alias.name,
-                            TypeBindingKind::TypeAlias,
-                            Some(type_parameter_arity(&type_alias.type_parameters)),
-                        );
-                        if declared {
-                            self.record_type_alias(type_alias);
-                            self.record_generic_type_parameters(
-                                &type_alias.name.name,
-                                &type_alias.type_parameters,
-                            );
-                        }
-                    }
-                }
-                for member in &interface.members {
-                    if let InterfaceMemberKind::TypeAlias(type_alias) = &member.kind {
-                        self.resolve_type_alias(type_alias);
-                    }
-                }
                 for member in &interface.members {
                     if let InterfaceMemberKind::Method(method)
                     | InterfaceMemberKind::Getter(method)
@@ -29995,19 +30126,8 @@ impl Resolver {
             StaticType::Enum(name) => {
                 let info = self.enums.get(&name)?;
                 if info.standard_name == Some("IteratorResult") {
-                    let transparent_type = info.transparent_types.first().cloned();
-                    let element_type = transparent_type
-                        .as_ref()
-                        .and_then(|type_node| {
-                            self.static_type_for_annotation_inner(
-                                type_node,
-                                &HashMap::new(),
-                                &mut HashSet::new(),
-                            )
-                        })
-                        .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
                     Some(IterationElement {
-                        element_type,
+                        element_type: self.intern_type(StaticType::Unknown),
                         semantics: IterationSemantics::Sync,
                         error_type: None,
                     })
@@ -30406,31 +30526,8 @@ impl Resolver {
                     .collect::<Option<Vec<_>>>()?;
                 Some(self.intern_union(results))
             }
-            StaticType::GenericEnum { name, arguments } => {
-                if let Some(members) = self.transparent_enum_member_types(&name, &arguments) {
-                    let results = members
-                        .into_iter()
-                        .map(|member| {
-                            self.compute_awaited_standard_type(member, extract_error, expanding)
-                        })
-                        .collect::<Option<Vec<_>>>()?;
-                    Some(self.intern_union(results))
-                } else if extract_error {
-                    Some(self.intern_type(StaticType::Never))
-                } else {
-                    Some(source_type)
-                }
-            }
-            StaticType::Enum(name) => {
-                if let Some(members) = self.transparent_enum_member_types(&name, &[]) {
-                    let results = members
-                        .into_iter()
-                        .map(|member| {
-                            self.compute_awaited_standard_type(member, extract_error, expanding)
-                        })
-                        .collect::<Option<Vec<_>>>()?;
-                    Some(self.intern_union(results))
-                } else if extract_error {
+            StaticType::GenericEnum { .. } | StaticType::Enum(_) => {
+                if extract_error {
                     Some(self.intern_type(StaticType::Never))
                 } else {
                     Some(source_type)
@@ -30440,33 +30537,6 @@ impl Resolver {
             _ if extract_error => Some(self.intern_type(StaticType::Never)),
             _ => Some(source_type),
         }
-    }
-
-    fn transparent_enum_member_types(
-        &mut self,
-        enum_name: &str,
-        arguments: &[usize],
-    ) -> Option<Vec<usize>> {
-        let info = self.enums.get(enum_name)?.clone();
-        if info.transparent_types.is_empty() {
-            return None;
-        }
-        let substitutions = info
-            .type_parameter_names
-            .iter()
-            .zip(arguments)
-            .map(|(parameter, argument)| (parameter.clone(), *argument))
-            .collect::<HashMap<_, _>>();
-        info.transparent_types
-            .iter()
-            .map(|type_node| {
-                self.static_type_for_annotation_inner(
-                    type_node,
-                    &substitutions,
-                    &mut HashSet::new(),
-                )
-            })
-            .collect()
     }
 
     fn promise_error_type(&self, type_id: usize) -> Option<usize> {
@@ -31601,7 +31671,7 @@ impl Resolver {
                 self.valid_inferred_macro_return(member, allow_sequence_or_void, visiting)
             }),
             Some(StaticType::Enum(_) | StaticType::GenericEnum { .. }) => {
-                let expanded = self.expand_cast_domain(ty, &mut HashSet::new());
+                let expanded = self.expand_cast_domain(ty);
                 expanded != ty
                     && self.valid_inferred_macro_return(expanded, allow_sequence_or_void, visiting)
             }
@@ -32450,11 +32520,6 @@ impl Resolver {
         self.push_scope();
         self.resolve_type_parameters(&enum_declaration.type_parameters);
         for member in &enum_declaration.members {
-            if category == EnumCategory::Transparent {
-                if let Some(member_type) = &member.member_type {
-                    self.resolve_type_node(member_type);
-                }
-            }
             if let Some(fields) = &member.fields {
                 for field in fields {
                     self.resolve_type_node(&field.type_node);
@@ -32644,16 +32709,892 @@ impl Resolver {
     fn resolve_type_alias(&mut self, type_alias: &TypeAliasDeclaration) {
         self.push_scope();
         self.resolve_type_parameters(&type_alias.type_parameters);
-        self.resolve_type_node(&type_alias.type_node);
-        if type_alias.type_parameters.is_empty()
-            && matches!(
-                type_alias.type_node.kind,
-                TypeNodeKind::IndexedAccess { .. }
-            )
-        {
-            let _ = self.static_type_for_annotation(&type_alias.type_node);
+        match &type_alias.body {
+            TypeAliasBody::Alias(type_node) => {
+                self.resolve_type_node(type_node);
+                if type_alias.type_parameters.is_empty()
+                    && matches!(type_node.kind, TypeNodeKind::IndexedAccess { .. })
+                {
+                    let _ = self.static_type_for_annotation(type_node);
+                }
+            }
+            TypeAliasBody::Computation(block) => {
+                if let Some(return_type) = &type_alias.return_type {
+                    self.resolve_type_node(return_type);
+                }
+                self.resolve_type_computation_block(block);
+                if let Some(bound_node) = &type_alias.return_type {
+                    self.check_type_computation_return_bound(type_alias, block, bound_node);
+                }
+            }
         }
         self.pop_scope();
+    }
+
+    fn resolve_type_computation_block(&mut self, block: &TypeComputationBlock) {
+        self.push_scope();
+        for statement in &block.statements {
+            if let TypeComputationStatement::TypeAlias(alias) = statement {
+                let declared = self.declare_type_name(
+                    &alias.name,
+                    TypeBindingKind::TypeAlias,
+                    Some(type_parameter_arity(&alias.type_parameters)),
+                );
+                if declared {
+                    self.record_type_alias(alias);
+                    self.record_generic_type_parameters(&alias.name.name, &alias.type_parameters);
+                }
+            }
+        }
+        for statement in &block.statements {
+            self.resolve_type_computation_statement(statement);
+        }
+        self.pop_scope();
+    }
+
+    fn resolve_type_computation_statement(&mut self, statement: &TypeComputationStatement) {
+        match statement {
+            TypeComputationStatement::TypeAlias(alias) => {
+                self.push_scope();
+                self.resolve_type_parameters(&alias.type_parameters);
+                if let Some(type_node) = alias.alias_type() {
+                    self.resolve_type_node(type_node);
+                }
+                self.pop_scope();
+            }
+            TypeComputationStatement::Return(return_type) => {
+                self.resolve_type_node(&return_type.type_node);
+            }
+            TypeComputationStatement::If(if_statement) => {
+                self.resolve_type_node(&if_statement.condition);
+                self.resolve_type_computation_block(&if_statement.then_branch);
+                if let Some(else_branch) = &if_statement.else_branch {
+                    self.resolve_type_computation_statement(else_branch);
+                }
+            }
+            TypeComputationStatement::Block(block) => {
+                self.resolve_type_computation_block(block);
+            }
+        }
+    }
+
+    fn check_type_computation_return_bound(
+        &mut self,
+        declaration: &TypeAliasDeclaration,
+        block: &TypeComputationBlock,
+        bound_node: &TypeNode,
+    ) {
+        let mut local_aliases: Vec<HashMap<String, TypeAliasDeclaration>> = Vec::new();
+        let mut context = TypeComputationProofContext {
+            bounds: HashMap::new(),
+            expanding: HashSet::new(),
+        };
+        for parameter in &declaration.type_parameters {
+            let bound = parameter
+                .constraint
+                .as_ref()
+                .and_then(|constraint| {
+                    self.proof_resolve_type(constraint, &context, &mut local_aliases, 0)
+                })
+                .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
+            context.bounds.insert(parameter.name.name.clone(), bound);
+        }
+        let Some(bound_id) = self.proof_resolve_type(bound_node, &context, &mut local_aliases, 0)
+        else {
+            return;
+        };
+        self.check_type_computation_bound_block(
+            block,
+            &context,
+            bound_id,
+            &mut local_aliases,
+            &declaration.name.name,
+        );
+    }
+
+    fn check_type_computation_bound_block(
+        &mut self,
+        block: &TypeComputationBlock,
+        context: &TypeComputationProofContext,
+        bound_id: usize,
+        local_aliases: &mut Vec<HashMap<String, TypeAliasDeclaration>>,
+        name: &str,
+    ) {
+        local_aliases.push(HashMap::new());
+        for statement in &block.statements {
+            self.check_type_computation_bound_statement(
+                statement,
+                context,
+                bound_id,
+                local_aliases,
+                name,
+            );
+        }
+        local_aliases.pop();
+    }
+
+    fn check_type_computation_bound_statement(
+        &mut self,
+        statement: &TypeComputationStatement,
+        context: &TypeComputationProofContext,
+        bound_id: usize,
+        local_aliases: &mut Vec<HashMap<String, TypeAliasDeclaration>>,
+        name: &str,
+    ) {
+        match statement {
+            TypeComputationStatement::TypeAlias(alias) => {
+                if let Some(scope) = local_aliases.last_mut() {
+                    scope.insert(alias.name.name.clone(), alias.clone());
+                }
+            }
+            TypeComputationStatement::Return(return_type) => {
+                let actual =
+                    self.proof_resolve_type(&return_type.type_node, context, local_aliases, 0);
+                let valid =
+                    actual.is_some_and(|actual| self.static_types_compatible(bound_id, actual));
+                if !valid {
+                    let actual_text = actual
+                        .map(|actual| self.display_static_type(actual))
+                        .unwrap_or_else(|| "unknown".to_owned());
+                    let expected_text = self.display_static_type(bound_id);
+                    self.diagnostics.push(Diagnostic::error_with_code(
+                        return_type.type_node.span,
+                        "type-computation-return-bound",
+                        format!(
+                            "returned type `{actual_text}` does not satisfy the return type constraint `{expected_text}` of type computation `{name}`"
+                        ),
+                    ));
+                }
+            }
+            TypeComputationStatement::If(if_statement) => {
+                if let Some(then_context) = self.proof_condition_context(
+                    &if_statement.condition,
+                    context,
+                    true,
+                    local_aliases,
+                ) {
+                    self.check_type_computation_bound_block(
+                        &if_statement.then_branch,
+                        &then_context,
+                        bound_id,
+                        local_aliases,
+                        name,
+                    );
+                }
+                if let Some(else_branch) = &if_statement.else_branch {
+                    if let Some(else_context) = self.proof_condition_context(
+                        &if_statement.condition,
+                        context,
+                        false,
+                        local_aliases,
+                    ) {
+                        self.check_type_computation_bound_statement(
+                            else_branch,
+                            &else_context,
+                            bound_id,
+                            local_aliases,
+                            name,
+                        );
+                    }
+                }
+            }
+            TypeComputationStatement::Block(block) => {
+                self.check_type_computation_bound_block(
+                    block,
+                    context,
+                    bound_id,
+                    local_aliases,
+                    name,
+                );
+            }
+        }
+    }
+
+    fn proof_condition_context(
+        &mut self,
+        condition: &TypeNode,
+        context: &TypeComputationProofContext,
+        truth: bool,
+        local_aliases: &mut Vec<HashMap<String, TypeAliasDeclaration>>,
+    ) -> Option<TypeComputationProofContext> {
+        let mut narrowed = context.clone();
+        if self.proof_narrow_condition(&mut narrowed, condition, truth, local_aliases) {
+            Some(narrowed)
+        } else {
+            None
+        }
+    }
+
+    fn proof_narrow_condition(
+        &mut self,
+        context: &mut TypeComputationProofContext,
+        condition: &TypeNode,
+        truth: bool,
+        local_aliases: &mut Vec<HashMap<String, TypeAliasDeclaration>>,
+    ) -> bool {
+        match &condition.kind {
+            TypeNodeKind::Parenthesized(inner) => {
+                self.proof_narrow_condition(context, inner, truth, local_aliases)
+            }
+            TypeNodeKind::Literal(TypeLiteral::Boolean(value)) => *value == truth,
+            TypeNodeKind::Comparison {
+                left,
+                operator,
+                right,
+            } => {
+                if !truth {
+                    return true;
+                }
+                let base = context.clone();
+                let Some(left_id) = self.proof_resolve_type(left, &base, local_aliases, 0) else {
+                    return true;
+                };
+                let Some(right_id) = self.proof_resolve_type(right, &base, local_aliases, 0) else {
+                    return true;
+                };
+                let left_name = proof_type_variable_name(left);
+                let right_name = proof_type_variable_name(right);
+                match operator {
+                    TypeComparisonOperator::InstanceOf => {
+                        if let Some(name) = left_name {
+                            let old = context
+                                .bounds
+                                .get(&name)
+                                .copied()
+                                .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
+                            let narrowed = self.intern_intersection(vec![old, right_id]);
+                            context.bounds.insert(name, narrowed);
+                        }
+                    }
+                    TypeComparisonOperator::Equal => {
+                        if let Some(name) = left_name.clone() {
+                            let old = context
+                                .bounds
+                                .get(&name)
+                                .copied()
+                                .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
+                            let narrowed = self.intern_intersection(vec![old, right_id]);
+                            context.bounds.insert(name, narrowed);
+                        }
+                        if let Some(name) = right_name {
+                            let old = context
+                                .bounds
+                                .get(&name)
+                                .copied()
+                                .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
+                            let narrowed = self.intern_intersection(vec![old, left_id]);
+                            context.bounds.insert(name, narrowed);
+                        }
+                    }
+                }
+                true
+            }
+            _ => true,
+        }
+    }
+
+    fn proof_resolve_type(
+        &mut self,
+        node: &TypeNode,
+        context: &TypeComputationProofContext,
+        local_aliases: &mut Vec<HashMap<String, TypeAliasDeclaration>>,
+        depth: usize,
+    ) -> Option<usize> {
+        if depth > 32 {
+            return None;
+        }
+        match &node.kind {
+            TypeNodeKind::Parenthesized(inner) => {
+                self.proof_resolve_type(inner, context, local_aliases, depth + 1)
+            }
+            TypeNodeKind::Named { name, arguments } => {
+                if let Some(alias) = local_aliases
+                    .iter()
+                    .rev()
+                    .find_map(|scope| scope.get(&name.name))
+                    .cloned()
+                {
+                    let mut arguments_resolved = Vec::new();
+                    for argument in arguments {
+                        arguments_resolved.push(self.proof_resolve_type(
+                            argument,
+                            context,
+                            local_aliases,
+                            depth + 1,
+                        )?);
+                    }
+                    let key = format!(
+                        "proof-local:{}:{}:{:?}",
+                        name.name, alias.span.start, arguments_resolved
+                    );
+                    if context.expanding.contains(&key) {
+                        return None;
+                    }
+                    let mut inner = context.clone();
+                    inner.expanding.insert(key);
+                    for (index, parameter) in alias.type_parameters.iter().enumerate() {
+                        let value = match arguments_resolved.get(index) {
+                            Some(value) => *value,
+                            None => {
+                                let default = parameter.default.as_ref()?;
+                                self.proof_resolve_type(default, &inner, local_aliases, depth + 1)?
+                            }
+                        };
+                        inner.bounds.insert(parameter.name.name.clone(), value);
+                    }
+                    let body = alias.alias_type()?;
+                    return self.proof_resolve_type(body, &inner, local_aliases, depth + 1);
+                }
+                if let Some(bound) = context.bounds.get(&name.name).copied() {
+                    return Some(bound);
+                }
+                let mut resolved = Vec::new();
+                for argument in arguments {
+                    resolved.push(self.proof_resolve_type(
+                        argument,
+                        context,
+                        local_aliases,
+                        depth + 1,
+                    )?);
+                }
+                if let Some(computation) = self.proof_lookup_computation_alias(node) {
+                    if let Some(bound_node) = &computation.return_type {
+                        if resolved
+                            .iter()
+                            .any(|type_id| self.static_type_contains_unresolved(*type_id))
+                        {
+                            let mut bound_context = context.clone();
+                            for (index, parameter) in computation.type_parameters.iter().enumerate()
+                            {
+                                if let Some(value) = resolved.get(index) {
+                                    bound_context
+                                        .bounds
+                                        .insert(parameter.name.name.clone(), *value);
+                                }
+                            }
+                            let bound_node = bound_node.clone();
+                            return self.proof_resolve_type(
+                                &bound_node,
+                                &bound_context,
+                                local_aliases,
+                                depth + 1,
+                            );
+                        }
+                    }
+                }
+                if let Some(argument_nodes) = resolved
+                    .iter()
+                    .map(|type_id| self.type_node_for_static_type_argument(*type_id))
+                    .collect::<Option<Vec<_>>>()
+                {
+                    let rewritten = TypeNode {
+                        span: node.span,
+                        kind: TypeNodeKind::Named {
+                            name: name.clone(),
+                            arguments: argument_nodes,
+                        },
+                    };
+                    return self.static_type_for_annotation_inner(
+                        &rewritten,
+                        &HashMap::new(),
+                        &mut HashSet::new(),
+                    );
+                }
+                self.static_type_for_annotation_inner(node, &context.bounds, &mut HashSet::new())
+            }
+            TypeNodeKind::Qualified { name, arguments } => {
+                let mut resolved = Vec::new();
+                for argument in arguments {
+                    resolved.push(self.proof_resolve_type(
+                        argument,
+                        context,
+                        local_aliases,
+                        depth + 1,
+                    )?);
+                }
+                if let Some(computation) = self.proof_lookup_computation_alias(node) {
+                    if let Some(bound_node) = &computation.return_type {
+                        if resolved
+                            .iter()
+                            .any(|type_id| self.static_type_contains_unresolved(*type_id))
+                        {
+                            let mut bound_context = context.clone();
+                            for (index, parameter) in computation.type_parameters.iter().enumerate()
+                            {
+                                if let Some(value) = resolved.get(index) {
+                                    bound_context
+                                        .bounds
+                                        .insert(parameter.name.name.clone(), *value);
+                                }
+                            }
+                            let bound_node = bound_node.clone();
+                            return self.proof_resolve_type(
+                                &bound_node,
+                                &bound_context,
+                                local_aliases,
+                                depth + 1,
+                            );
+                        }
+                    }
+                }
+                if let Some(argument_nodes) = resolved
+                    .iter()
+                    .map(|type_id| self.type_node_for_static_type_argument(*type_id))
+                    .collect::<Option<Vec<_>>>()
+                {
+                    let rewritten = TypeNode {
+                        span: node.span,
+                        kind: TypeNodeKind::Qualified {
+                            name: name.clone(),
+                            arguments: argument_nodes,
+                        },
+                    };
+                    return self.static_type_for_annotation_inner(
+                        &rewritten,
+                        &HashMap::new(),
+                        &mut HashSet::new(),
+                    );
+                }
+                self.static_type_for_annotation_inner(node, &context.bounds, &mut HashSet::new())
+            }
+            TypeNodeKind::Array(inner) => {
+                let inner = self.proof_resolve_type(inner, context, local_aliases, depth + 1)?;
+                Some(self.intern_type(StaticType::Array(inner)))
+            }
+            TypeNodeKind::Readonly(inner) => {
+                let inner = self.proof_resolve_type(inner, context, local_aliases, depth + 1)?;
+                match self.types.get(inner).cloned() {
+                    Some(StaticType::Array(element) | StaticType::ReadonlyArray(element)) => {
+                        Some(self.intern_type(StaticType::ReadonlyArray(element)))
+                    }
+                    _ => self.static_type_for_annotation_inner(
+                        node,
+                        &context.bounds,
+                        &mut HashSet::new(),
+                    ),
+                }
+            }
+            TypeNodeKind::Tuple(elements) => {
+                let mut resolved = Vec::new();
+                for element in elements {
+                    resolved.push(self.proof_resolve_type(
+                        element,
+                        context,
+                        local_aliases,
+                        depth + 1,
+                    )?);
+                }
+                Some(self.intern_type(StaticType::Tuple(resolved)))
+            }
+            TypeNodeKind::Union(members) => {
+                let mut resolved = Vec::new();
+                for member in members {
+                    resolved.push(self.proof_resolve_type(
+                        member,
+                        context,
+                        local_aliases,
+                        depth + 1,
+                    )?);
+                }
+                Some(self.intern_union(resolved))
+            }
+            TypeNodeKind::Intersection(members) => {
+                let mut resolved = Vec::new();
+                for member in members {
+                    resolved.push(self.proof_resolve_type(
+                        member,
+                        context,
+                        local_aliases,
+                        depth + 1,
+                    )?);
+                }
+                Some(self.intern_intersection(resolved))
+            }
+            TypeNodeKind::Optional(inner) => {
+                let inner = self.proof_resolve_type(inner, context, local_aliases, depth + 1)?;
+                let undefined = self.intern_type(StaticType::Undefined);
+                Some(self.intern_union(vec![inner, undefined]))
+            }
+            TypeNodeKind::Conditional {
+                check_type,
+                extends_type,
+                true_type,
+                false_type,
+            } => {
+                let mut then_context = context.clone();
+                let mut condition_aliases = local_aliases.clone();
+                let _ = self.proof_narrow_condition(
+                    &mut then_context,
+                    &TypeNode {
+                        span: node.span,
+                        kind: TypeNodeKind::Comparison {
+                            left: check_type.clone(),
+                            operator: TypeComparisonOperator::InstanceOf,
+                            right: extends_type.clone(),
+                        },
+                    },
+                    true,
+                    &mut condition_aliases,
+                );
+                let true_id =
+                    self.proof_resolve_type(true_type, &then_context, local_aliases, depth + 1)?;
+                let false_id =
+                    self.proof_resolve_type(false_type, context, local_aliases, depth + 1)?;
+                Some(self.intern_union(vec![true_id, false_id]))
+            }
+            TypeNodeKind::Match(match_expression) => {
+                self.proof_match_type(match_expression, context, local_aliases, depth + 1)
+            }
+            _ => self.static_type_for_annotation_inner(node, &context.bounds, &mut HashSet::new()),
+        }
+    }
+
+    fn proof_lookup_computation_alias(&self, node: &TypeNode) -> Option<TypeAliasDeclaration> {
+        match &node.kind {
+            TypeNodeKind::Named { name, .. } => self
+                .lookup_type_alias(&name.name)
+                .filter(TypeAliasDeclaration::is_computation),
+            TypeNodeKind::Qualified { name, .. } => {
+                let qualified = self
+                    .qualified_type_path(name)
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| entity_name_key(name));
+                self.qualified_type_aliases
+                    .get(&qualified)
+                    .filter(|alias| alias.is_computation())
+                    .cloned()
+            }
+            _ => None,
+        }
+    }
+
+    fn proof_generic_type_parameters(&self, node: &TypeNode) -> Vec<TypeParameter> {
+        let name = match &node.kind {
+            TypeNodeKind::Named { name, .. } => name.name.clone(),
+            TypeNodeKind::Qualified { name, .. } => {
+                let Some(segment) = name.segments.last() else {
+                    return Vec::new();
+                };
+                segment.name.clone()
+            }
+            _ => return Vec::new(),
+        };
+        let mut candidates = vec![name.clone()];
+        if let Some(binding) = self.lookup_type_binding(&name) {
+            if let Some(canonical) = binding.canonical {
+                if !candidates.contains(&canonical) {
+                    candidates.push(canonical);
+                }
+            }
+        }
+        for candidate in &candidates {
+            if let Some(parameters) = self.lookup_generic_type_parameters(candidate) {
+                return parameters;
+            }
+            if let Some(class) = self.classes.get(candidate) {
+                if !class.type_parameters.is_empty() {
+                    return class.type_parameters.clone();
+                }
+            }
+            if let Some(interface) = self.interfaces.get(candidate) {
+                if !interface.type_parameters.is_empty() {
+                    return interface.type_parameters.clone();
+                }
+            }
+            if let Some(alias) = self
+                .lookup_type_alias(candidate)
+                .or_else(|| self.qualified_type_aliases.get(candidate).cloned())
+            {
+                if !alias.type_parameters.is_empty() {
+                    return alias.type_parameters;
+                }
+            }
+        }
+        for (key, class) in &self.classes {
+            if (key == &name || key.ends_with(&format!("::{name}")))
+                && !class.type_parameters.is_empty()
+            {
+                return class.type_parameters.clone();
+            }
+        }
+        Vec::new()
+    }
+
+    fn proof_collect_pattern_bindings(
+        &mut self,
+        pattern: &TypeNode,
+        context: &TypeComputationProofContext,
+        local_aliases: &mut Vec<HashMap<String, TypeAliasDeclaration>>,
+        out: &mut HashMap<String, usize>,
+    ) {
+        match &pattern.kind {
+            TypeNodeKind::Wildcard => {}
+            TypeNodeKind::Parenthesized(inner) => {
+                self.proof_collect_pattern_bindings(inner, context, local_aliases, out);
+            }
+            TypeNodeKind::Infer { name, constraint } => {
+                let bound = constraint
+                    .as_ref()
+                    .and_then(|constraint| {
+                        self.proof_resolve_type(constraint, context, local_aliases, 0)
+                    })
+                    .unwrap_or_else(|| self.intern_type(StaticType::Unknown));
+                out.insert(name.name.clone(), bound);
+            }
+            TypeNodeKind::Named { arguments, .. }
+                if arguments.iter().any(type_node_contains_infer) =>
+            {
+                let parameters = self.proof_generic_type_parameters(pattern);
+                let mut parameter_context = context.clone();
+                for (index, argument) in arguments.iter().enumerate() {
+                    let constraint = parameters
+                        .get(index)
+                        .and_then(|parameter| parameter.constraint.as_ref());
+                    let constraint_id = constraint.and_then(|constraint| {
+                        self.proof_resolve_type(constraint, &parameter_context, local_aliases, 0)
+                    });
+                    match &argument.kind {
+                        TypeNodeKind::Infer { name, constraint } => {
+                            let explicit = constraint.as_ref().and_then(|constraint| {
+                                self.proof_resolve_type(
+                                    constraint,
+                                    &parameter_context,
+                                    local_aliases,
+                                    0,
+                                )
+                            });
+                            let bound = match (constraint_id, explicit) {
+                                (Some(left), Some(right)) => {
+                                    self.intern_intersection(vec![left, right])
+                                }
+                                (Some(left), None) => left,
+                                (None, Some(right)) => right,
+                                (None, None) => self.intern_type(StaticType::Unknown),
+                            };
+                            out.insert(name.name.clone(), bound);
+                            if let Some(parameter) = parameters.get(index) {
+                                parameter_context
+                                    .bounds
+                                    .insert(parameter.name.name.clone(), bound);
+                            }
+                        }
+                        _ => {
+                            self.proof_collect_pattern_bindings(
+                                argument,
+                                context,
+                                local_aliases,
+                                out,
+                            );
+                            if let Some(parameter) = parameters.get(index) {
+                                if let Some(value) =
+                                    self.proof_resolve_type(argument, context, local_aliases, 0)
+                                {
+                                    parameter_context
+                                        .bounds
+                                        .insert(parameter.name.name.clone(), value);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            TypeNodeKind::Union(members) if members.iter().any(type_node_contains_infer) => {
+                let mut merged: HashMap<String, usize> = HashMap::new();
+                for member in members {
+                    let mut nested = HashMap::new();
+                    self.proof_collect_pattern_bindings(
+                        member,
+                        context,
+                        local_aliases,
+                        &mut nested,
+                    );
+                    for (name, bound) in nested {
+                        merged
+                            .entry(name)
+                            .and_modify(|existing| {
+                                *existing = self.intern_union(vec![*existing, bound]);
+                            })
+                            .or_insert(bound);
+                    }
+                }
+                for (name, bound) in merged {
+                    match out.get(&name).copied() {
+                        Some(existing) => {
+                            out.insert(name, self.intern_union(vec![existing, bound]));
+                        }
+                        None => {
+                            out.insert(name, bound);
+                        }
+                    }
+                }
+            }
+            TypeNodeKind::Array(inner) | TypeNodeKind::Readonly(inner) => {
+                self.proof_collect_pattern_bindings(inner, context, local_aliases, out);
+            }
+            TypeNodeKind::Tuple(elements) => {
+                for element in elements {
+                    self.proof_collect_pattern_bindings(element, context, local_aliases, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn proof_pattern_bound_node(
+        &self,
+        pattern: &TypeNode,
+        bindings: &HashMap<String, usize>,
+    ) -> Option<TypeNode> {
+        match &pattern.kind {
+            TypeNodeKind::Wildcard => None,
+            TypeNodeKind::Infer { name, .. } => {
+                let id = *bindings.get(&name.name)?;
+                self.type_node_for_static_type_argument(id)
+            }
+            TypeNodeKind::Parenthesized(inner) => self.proof_pattern_bound_node(inner, bindings),
+            TypeNodeKind::Named { name, arguments } => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.proof_pattern_bound_node(argument, bindings))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(TypeNode {
+                    span: pattern.span,
+                    kind: TypeNodeKind::Named {
+                        name: name.clone(),
+                        arguments,
+                    },
+                })
+            }
+            TypeNodeKind::Qualified { name, arguments } => {
+                let arguments = arguments
+                    .iter()
+                    .map(|argument| self.proof_pattern_bound_node(argument, bindings))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(TypeNode {
+                    span: pattern.span,
+                    kind: TypeNodeKind::Qualified {
+                        name: name.clone(),
+                        arguments,
+                    },
+                })
+            }
+            TypeNodeKind::Array(inner) => Some(TypeNode {
+                span: pattern.span,
+                kind: TypeNodeKind::Array(Box::new(
+                    self.proof_pattern_bound_node(inner, bindings)?,
+                )),
+            }),
+            TypeNodeKind::Union(members) => {
+                let members = members
+                    .iter()
+                    .map(|member| self.proof_pattern_bound_node(member, bindings))
+                    .collect::<Option<Vec<_>>>()?;
+                Some(TypeNode {
+                    span: pattern.span,
+                    kind: TypeNodeKind::Union(members),
+                })
+            }
+            _ => Some(pattern.clone()),
+        }
+    }
+
+    fn proof_match_type(
+        &mut self,
+        match_expression: &TypeMatchExpression,
+        context: &TypeComputationProofContext,
+        local_aliases: &mut Vec<HashMap<String, TypeAliasDeclaration>>,
+        depth: usize,
+    ) -> Option<usize> {
+        let subject_variable = proof_type_variable_name(&match_expression.subject);
+        let mut results = Vec::new();
+        for arm in &match_expression.arms {
+            let mut bindings = HashMap::new();
+            self.proof_collect_pattern_bindings(
+                &arm.pattern,
+                context,
+                local_aliases,
+                &mut bindings,
+            );
+            let mut arm_context = context.clone();
+            for (name, bound) in &bindings {
+                arm_context.bounds.insert(name.clone(), *bound);
+            }
+            if let Some(subject) = &subject_variable {
+                if let Some(old) = arm_context.bounds.get(subject).copied() {
+                    if let Some(pattern_node) =
+                        self.proof_pattern_bound_node(&arm.pattern, &bindings)
+                    {
+                        let mut aliases_clone = local_aliases.clone();
+                        if let Some(pattern_id) = self.proof_resolve_type(
+                            &pattern_node,
+                            &arm_context,
+                            &mut aliases_clone,
+                            0,
+                        ) {
+                            let narrowed = self.intern_intersection(vec![old, pattern_id]);
+                            arm_context.bounds.insert(subject.clone(), narrowed);
+                        }
+                    }
+                }
+            }
+            if let Some(guard) = &arm.guard {
+                if let Some(guarded_context) =
+                    self.proof_condition_context(guard, &arm_context, true, local_aliases)
+                {
+                    arm_context = guarded_context;
+                } else {
+                    continue;
+                }
+            }
+            let result = match &arm.body {
+                TypeMatchArmBody::Type(type_node) => {
+                    self.proof_resolve_type(type_node, &arm_context, local_aliases, depth + 1)?
+                }
+                TypeMatchArmBody::Block(block) => {
+                    self.proof_match_block_type(block, &arm_context, local_aliases, depth + 1)?
+                }
+            };
+            results.push(result);
+        }
+        if results.is_empty() {
+            Some(self.intern_type(StaticType::Never))
+        } else {
+            Some(self.intern_union(results))
+        }
+    }
+
+    fn proof_match_block_type(
+        &mut self,
+        block: &TypeMatchBlock,
+        context: &TypeComputationProofContext,
+        local_aliases: &mut Vec<HashMap<String, TypeAliasDeclaration>>,
+        depth: usize,
+    ) -> Option<usize> {
+        let last_index = block.statements.len().saturating_sub(1);
+        for (index, statement) in block.statements.iter().enumerate() {
+            match statement {
+                TypeMatchBlockStatement::Yield { type_node, .. }
+                | TypeMatchBlockStatement::Return { type_node, .. } => {
+                    return self.proof_resolve_type(type_node, context, local_aliases, depth + 1);
+                }
+                TypeMatchBlockStatement::Expression {
+                    type_node,
+                    has_semicolon,
+                    ..
+                } => {
+                    if index == last_index && !has_semicolon {
+                        return self.proof_resolve_type(
+                            type_node,
+                            context,
+                            local_aliases,
+                            depth + 1,
+                        );
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn resolve_interface_member_signature(&mut self, method: &InterfaceMethodDeclaration) {
@@ -32693,17 +33634,13 @@ impl Resolver {
                 self.resolve_type_node(&signature.return_type);
                 self.pop_scope();
             }
-            InterfaceMemberKind::Return(return_type) => {
-                self.resolve_type_node(&return_type.type_node);
-            }
             InterfaceMemberKind::IndexSignature(signature) => {
                 self.resolve_type_node(&signature.parameter_type);
                 self.resolve_type_node(&signature.type_node);
             }
             InterfaceMemberKind::Method(_)
             | InterfaceMemberKind::Getter(_)
-            | InterfaceMemberKind::Setter(_)
-            | InterfaceMemberKind::TypeAlias(_) => {}
+            | InterfaceMemberKind::Setter(_) => {}
         }
     }
 
@@ -33189,11 +34126,7 @@ impl Resolver {
 
     fn enum_key_for_expression(&self, expression: &Expression) -> Option<String> {
         if let Some(identifier) = direct_identifier(expression) {
-            let Some(binding) = self.lookup(&identifier.name) else {
-                let canonical = self.canonical_enum_type_name(&identifier.name)?;
-                return (self.enums.get(&canonical)?.category == EnumCategory::Transparent)
-                    .then_some(canonical);
-            };
+            let binding = self.lookup(&identifier.name)?;
             if !matches!(binding.kind, BindingKind::Enum | BindingKind::Import) {
                 return None;
             }
@@ -33269,18 +34202,6 @@ impl Resolver {
                     }
                 };
                 bindings.insert(formal.name.name.clone(), id);
-            }
-            if info.standard_name.is_none() && !info.transparent_types.is_empty() {
-                let members = info
-                    .transparent_types
-                    .iter()
-                    .map(|node| {
-                        resolver.static_type_for_annotation_inner(node, &bindings, expanding)
-                    })
-                    .collect::<Option<Vec<_>>>();
-                if let Some(members) = members {
-                    return resolver.intern_union(members);
-                }
             }
             resolver.enum_type_with_arguments(name, arguments)
         };
@@ -33513,24 +34434,15 @@ impl Resolver {
         };
         let category = info.category;
         if info.members.contains(&member.name) {
-            match category {
-                EnumCategory::Transparent => {
-                    self.report_enum_member_value(
-                        member.span,
-                        &enum_name,
-                        &member.name,
-                        "transparent enum members are types and cannot be used as values",
-                    );
-                }
-                EnumCategory::Tagged if !self.enum_constructor_callees.contains(&member.span) => {
-                    self.report_enum_member_value(
-                        member.span,
-                        &enum_name,
-                        &member.name,
-                        "tagged enum members construct values only when called",
-                    );
-                }
-                _ => {}
+            if category == EnumCategory::Tagged
+                && !self.enum_constructor_callees.contains(&member.span)
+            {
+                self.report_enum_member_value(
+                    member.span,
+                    &enum_name,
+                    &member.name,
+                    "tagged enum members construct values only when called",
+                );
             }
             return true;
         }
@@ -34224,8 +35136,8 @@ impl Resolver {
                     return;
                 }
                 if let (Some(expected), Some(source_type)) = (expected, source_type) {
-                    let target_domain = self.expand_cast_domain(expected, &mut HashSet::new());
-                    let source_domain = self.expand_cast_domain(source_type, &mut HashSet::new());
+                    let target_domain = self.expand_cast_domain(expected);
+                    let source_domain = self.expand_cast_domain(source_type);
                     let safe = if self
                         .static_type_contains_parameter(target_domain, &mut HashSet::new())
                     {
@@ -35170,6 +36082,14 @@ fn is_standard_class(name: &str) -> bool {
     stdlib::is_constructor(name)
 }
 
+fn proof_type_variable_name(type_node: &TypeNode) -> Option<String> {
+    match &type_node.kind {
+        TypeNodeKind::Named { name, arguments } if arguments.is_empty() => Some(name.name.clone()),
+        TypeNodeKind::Parenthesized(inner) => proof_type_variable_name(inner),
+        _ => None,
+    }
+}
+
 fn type_parameter_arity(type_parameters: &[TypeParameter]) -> TypeArity {
     let required = type_parameters
         .iter()
@@ -35649,7 +36569,9 @@ fn collect_inferred_type_names(type_node: &TypeNode, names: &mut HashSet<String>
             collect_inferred_type_names(object_type, names);
             collect_inferred_type_names(index_type, names);
         }
-        TypeNodeKind::Tuple(elements) => {
+        TypeNodeKind::Tuple(elements)
+        | TypeNodeKind::Union(elements)
+        | TypeNodeKind::Intersection(elements) => {
             for element in elements {
                 collect_inferred_type_names(element, names);
             }
@@ -35819,7 +36741,9 @@ fn substitute_transparent_constraint(
             **object_type = substitute_transparent_constraint(object_type, substitutions);
             **index_type = substitute_transparent_constraint(index_type, substitutions);
         }
-        TypeNodeKind::Tuple(elements) => {
+        TypeNodeKind::Tuple(elements)
+        | TypeNodeKind::Union(elements)
+        | TypeNodeKind::Intersection(elements) => {
             for element in elements {
                 *element = substitute_transparent_constraint(element, substitutions);
             }
@@ -35870,7 +36794,9 @@ fn substitute_type_node(
             **object_type = substitute_type_node(object_type, substitutions);
             **index_type = substitute_type_node(index_type, substitutions);
         }
-        TypeNodeKind::Tuple(elements) => {
+        TypeNodeKind::Tuple(elements)
+        | TypeNodeKind::Union(elements)
+        | TypeNodeKind::Intersection(elements) => {
             for element in elements {
                 *element = substitute_type_node(element, substitutions);
             }
@@ -36108,7 +37034,9 @@ fn type_node_has_unresolved_parameter(
             type_node_has_unresolved_parameter(object_type, parameters, substitutions)
                 || type_node_has_unresolved_parameter(index_type, parameters, substitutions)
         }
-        TypeNodeKind::Tuple(elements) => elements
+        TypeNodeKind::Tuple(elements)
+        | TypeNodeKind::Union(elements)
+        | TypeNodeKind::Intersection(elements) => elements
             .iter()
             .any(|element| type_node_has_unresolved_parameter(element, parameters, substitutions)),
         TypeNodeKind::NamedTupleElement { type_node, .. } => {
@@ -36267,6 +37195,16 @@ fn type_node_label(type_node: &TypeNode) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        TypeNodeKind::Union(members) => members
+            .iter()
+            .map(type_node_label)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        TypeNodeKind::Intersection(members) => members
+            .iter()
+            .map(type_node_label)
+            .collect::<Vec<_>>()
+            .join(" & "),
         TypeNodeKind::Parenthesized(inner) => type_node_label(inner),
         _ => type_key(type_node),
     }
@@ -36570,7 +37508,9 @@ fn bind_signature_type(
             type_node: inner, ..
         }
         | TypeNodeKind::Parenthesized(inner) => bind(inner),
-        TypeNodeKind::Tuple(items) => items.iter_mut().for_each(bind),
+        TypeNodeKind::Tuple(items)
+        | TypeNodeKind::Union(items)
+        | TypeNodeKind::Intersection(items) => items.iter_mut().for_each(bind),
         TypeNodeKind::IndexedAccess {
             object_type,
             index_type,
@@ -36772,6 +37712,9 @@ fn parameter_type_kind(type_node: &TypeNode) -> ParameterTypeKind {
         },
         TypeNodeKind::Tuple(elements) => {
             ParameterTypeKind::Tuple(elements.iter().map(parameter_type_kind).collect::<Vec<_>>())
+        }
+        TypeNodeKind::Intersection(members) => {
+            ParameterTypeKind::Intersection(members.iter().map(parameter_type_kind).collect())
         }
         TypeNodeKind::Array(inner) => {
             ParameterTypeKind::Array(Box::new(parameter_type_kind(inner)))

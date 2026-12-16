@@ -51,16 +51,13 @@ fn assert_ok(source: &str) {
 }
 
 #[test]
-fn ordinary_interfaces_forward_transparent_requirements() {
+fn ordinary_interfaces_forward_intersection_requirements() {
     assert_code(
         r#"
-import { Transparent } from "std"
-
 interface A { a: Number }
 interface B { b: String }
 
-@Transparent
-interface Both<X, Y> extends X, Y {}
+type Both<X, Y> = X & Y
 
 interface Ordinary extends Both<A, B> {}
 
@@ -73,19 +70,15 @@ class C implements Ordinary {
 }
 
 #[test]
-fn transparent_constraints_expand_aliases_and_type_parameter_bounds() {
+fn intersection_constraints_expand_aliases_and_type_parameter_bounds() {
     assert_code(
         r#"
-import { Transparent } from "std"
-
 class Base {}
 interface A { a: Number }
 interface B { b: String }
 
 type Alias = B
-
-@Transparent
-interface Both<X, Y> extends X, Y {}
+type Both<X, Y> = X & Y
 
 class C<X extends Base> implements Both<X, A> {
   a: Number = 1
@@ -96,14 +89,10 @@ class C<X extends Base> implements Both<X, A> {
 
     assert_code(
         r#"
-import { Transparent } from "std"
-
 interface A { a: Number }
 interface B { b: String }
 type Alias = B
-
-@Transparent
-interface Both<X, Y> extends X, Y {}
+type Both<X, Y> = X & Y
 
 class D implements Both<A, Alias> {
   a: Number = 1

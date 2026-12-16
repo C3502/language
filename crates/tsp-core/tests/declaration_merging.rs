@@ -71,6 +71,27 @@ namespace Utilities {
 }
 
 #[test]
+fn parses_exported_value_and_namespace_merges() {
+    tsp::parse_for_path(
+        r#"
+export class HttpClient {}
+export namespace HttpClient {
+  export interface Config {
+    timeout: Number
+  }
+}
+
+export function configure(): void {}
+export namespace configure {
+  export const enabled = true
+}
+"#,
+        "src/http.tsp",
+    )
+    .expect("exported value/namespace merges must pass single-file validation");
+}
+
+#[test]
 fn rejects_non_mergeable_or_conflicting_declarations() {
     assert_resolve_error_contains(
         "class Value {}\nclass Value {}",

@@ -104,7 +104,9 @@ fn alpha_normalize_type_node(
             alpha_normalize_type_node(object_type, mapping, binder_counter);
             alpha_normalize_type_node(index_type, mapping, binder_counter);
         }
-        TypeNodeKind::Tuple(elements) => {
+        TypeNodeKind::Tuple(elements)
+        | TypeNodeKind::Union(elements)
+        | TypeNodeKind::Intersection(elements) => {
             for element in elements {
                 alpha_normalize_type_node(element, mapping, binder_counter);
             }
@@ -289,6 +291,10 @@ pub(crate) fn type_key(type_node: &TypeNode) -> String {
         ),
         TypeNodeKind::Readonly(inner) => format!("readonly({})", type_key(inner)),
         TypeNodeKind::Tuple(elements) => format!("tuple({})", type_list_key(elements)),
+        TypeNodeKind::Union(members) => format!("union({})", type_list_key(members)),
+        TypeNodeKind::Intersection(members) => {
+            format!("intersection({})", type_list_key(members))
+        }
         TypeNodeKind::Optional(inner) => format!("optional({})", type_key(inner)),
         TypeNodeKind::Rest(inner) => format!("rest({})", type_key(inner)),
         TypeNodeKind::NamedTupleElement {

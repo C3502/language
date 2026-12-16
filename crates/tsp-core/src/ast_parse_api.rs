@@ -134,7 +134,8 @@ fn validation_type_source_file(type_node: &TypeNode) -> SourceFile {
             annotations: Vec::new(),
             name: synthetic_identifier(type_node.span, "__parsed_type"),
             type_parameters: Vec::new(),
-            type_node: type_node.clone(),
+            return_type: None,
+            body: TypeAliasBody::Alias(type_node.clone()),
         }),
     })
 }
@@ -164,26 +165,6 @@ fn validation_class_member_source_file(member: &ClassMember) -> SourceFile {
 
 fn validation_interface_member_source_file(member: &InterfaceMember) -> SourceFile {
     let span = member.span;
-    let type_computation = match &member.kind {
-        InterfaceMemberKind::Return(return_type) => Some(TypeComputationBlock {
-            span,
-            statements: vec![TypeComputationStatement::Return(return_type.clone())],
-        }),
-        InterfaceMemberKind::TypeAlias(_) => Some(TypeComputationBlock {
-            span,
-            statements: vec![TypeComputationStatement::Return(TypeReturnDeclaration {
-                span,
-                type_node: TypeNode {
-                    span,
-                    kind: TypeNodeKind::Named {
-                        name: synthetic_identifier(span, "unknown"),
-                        arguments: Vec::new(),
-                    },
-                },
-            })],
-        }),
-        _ => None,
-    };
     source_file_with_statements(Statement {
         span,
         kind: StatementKind::Interface(InterfaceDeclaration {
@@ -193,7 +174,6 @@ fn validation_interface_member_source_file(member: &InterfaceMember) -> SourceFi
             type_parameters: Vec::new(),
             extends: Vec::new(),
             members: vec![member.clone()],
-            type_computation,
         }),
     })
 }
@@ -418,7 +398,6 @@ fn is_interface_member_category(name: &str) -> bool {
             | "InterfaceSetterDeclaration"
             | "InterfaceCallSignature"
             | "InterfaceConstructSignature"
-            | "InterfaceReturnDeclaration"
     )
 }
 
@@ -641,11 +620,6 @@ mod tests {
                 "new (value: Number): String",
                 "InterfaceConstructSignature",
                 "InterfaceConstructSignature",
-            ),
-            (
-                "return Number",
-                "InterfaceReturnDeclaration",
-                "InterfaceReturnDeclaration",
             ),
             ("value: Number", "Parameter", "Parameter"),
         ] {

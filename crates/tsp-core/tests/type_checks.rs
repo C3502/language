@@ -474,7 +474,7 @@ type Alias = Count
 
 const value: Alias = 1
 
-interface Calculation {
+type Calculation {
   type InnerCount = Number
   type Saved = InnerCount
   return Saved
@@ -980,18 +980,18 @@ fn evaluates_type_computation_interfaces_and_internal_unions() {
 import { Union } from "std"
 import { Promise } from "std/async"
 
-interface Identity<T> {
+type Identity<T> {
   return T
 }
 
-interface Unwrap<T> {
+type Unwrap<T> {
   return match (T) {
     Promise<infer V> => V,
     _ => T,
   }
 }
 
-interface Exclude<T, U> {
+type Exclude<T, U> {
   return match (T) {
     U => never,
     _ => T,
@@ -1007,7 +1007,7 @@ const excluded: Exclude<Union<Number, String>, String> = 3
 
     assert_code(
         r#"
-interface Identity<T> {
+type Identity<T> {
   return T
 }
 
@@ -1027,7 +1027,7 @@ const value: Union<Number, String> = true
         r#"
 import { Promise } from "std/async"
 
-interface Unwrap<T> {
+type Unwrap<T> {
   return match (T) {
     Promise<infer V> => V,
     _ => T,
@@ -1530,7 +1530,7 @@ fn return_paths_use_the_resolved_type_in_the_callable_scope() {
         r#"
 import { Promise as Task } from "std/async"
 type Unit = void
-interface Identity<T> { return T }
+type Identity<T> { return T }
 function empty(): Unit {}
 function done(): Identity<undefined> { return }
 async function wait(): Task<Unit> { return }

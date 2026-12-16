@@ -1,8 +1,7 @@
-import { Optional, Transparent } from "std"
+import { Optional } from "std"
 import { Ordering } from "std/operator"
 
-@Transparent
-enum Scalar { Number, String }
+type Scalar = Number | String
 enum Code { Ready = 1 }
 const total = 1 + 2
 enum Reply { Empty() }

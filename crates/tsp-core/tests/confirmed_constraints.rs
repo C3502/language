@@ -64,15 +64,7 @@ fn enforces_interface_forms_and_member_constraints() {
     );
     assert_parse_error_contains(
         "interface Broken { return Number; value: Number }",
-        "type calculation interfaces may only contain local `type` aliases and `return <Type>` members",
-    );
-    assert_parse_error_contains(
-        "import { Transparent } from \"std\"\n@Transparent interface Broken { value: Number }",
-        "must have an empty body",
-    );
-    assert_parse_error_contains(
-        "import { Transparent } from \"std\"\n@Transparent class Broken {}",
-        "only allowed on interface declarations",
+        "expected `:` after the interface field name, found `Number`",
     );
     assert_parse_error_contains(
         "interface Broken { private value: Number }",
@@ -89,8 +81,6 @@ fn enforces_interface_forms_and_member_constraints() {
 
     parse_ok(
         r#"
-import { Transparent } from "std"
-
 interface Callback {
   (value: Number): String
 }
@@ -100,12 +90,11 @@ interface Constructor<T> {
   readonly prototype: T
 }
 
-interface Identity<T> {
+type Identity<T> {
   return T
 }
 
-@Transparent
-interface Both<A, B> extends A, B {}
+type Both<A, B> = A & B
 "#,
     );
 }
@@ -120,7 +109,7 @@ fn rejects_inline_function_types_in_interfaces_and_type_match_patterns() {
             ":",
         ),
         ("interface Broken { method(): () => void }", ")"),
-        ("interface Broken { return () => void }", ")"),
+        ("interface Broken { return () => void }", "=>"),
         ("interface Broken { callback: <T>(x: T) => T }", "<"),
         ("interface Broken { callback: new () => T }", "new"),
         ("interface Broken { field: `value-${() => T}` }", ")"),
@@ -479,15 +468,15 @@ const Abstract = abstract class {
   abstract run(): void
 }
 
-interface Assignable<A, B> {
+type Assignable<A, B> {
   return A instanceof B
 }
 
-interface Equivalent<A, B> {
+type Equivalent<A, B> {
   return A == B
 }
 
-interface Concrete<A, B> {
+type Concrete<A, B> {
   return match (A) {
     _ if (A instanceof B) => true,
     _ => false,
@@ -513,10 +502,14 @@ interface Concrete<A, B> {
             if class.name.as_ref().is_some_and(|name| name.name == "Box")
     ));
 
-    let StatementKind::Interface(assignable) = &source_file.statements[3].kind else {
-        panic!("expected a type calculation interface");
+    let StatementKind::TypeAlias(assignable) = &source_file.statements[3].kind else {
+        panic!("expected a type computation declaration");
     };
-    let InterfaceMemberKind::Return(return_type) = &assignable.members[0].kind else {
+    let assignable_block = assignable
+        .computation()
+        .expect("expected a type computation block");
+    let [TypeComputationStatement::Return(return_type)] = assignable_block.statements.as_slice()
+    else {
         panic!("expected a type return");
     };
     assert!(matches!(
@@ -527,10 +520,14 @@ interface Concrete<A, B> {
         }
     ));
 
-    let StatementKind::Interface(equivalent) = &source_file.statements[4].kind else {
-        panic!("expected a type calculation interface");
+    let StatementKind::TypeAlias(equivalent) = &source_file.statements[4].kind else {
+        panic!("expected a type computation declaration");
     };
-    let InterfaceMemberKind::Return(return_type) = &equivalent.members[0].kind else {
+    let equivalent_block = equivalent
+        .computation()
+        .expect("expected a type computation block");
+    let [TypeComputationStatement::Return(return_type)] = equivalent_block.statements.as_slice()
+    else {
         panic!("expected a type return");
     };
     assert!(matches!(

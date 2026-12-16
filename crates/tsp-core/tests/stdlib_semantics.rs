@@ -285,16 +285,11 @@ type LocalArray = Array
 #[test]
 fn standard_library_table_matches_confirmed_exports() {
     for (specifier, name, type_arguments) in [
-        ("std", "Union", (2, 2)),
         ("std/operator", "Ordering", (0, 0)),
         ("std", "AnnotationTarget", (0, 0)),
         ("std", "EvaluationTarget", (0, 0)),
         ("std", "PlatformTarget", (0, 0)),
         ("std", "ArchitectureTarget", (0, 0)),
-        ("std", "Optional", (1, 1)),
-        ("std", "Nullable", (1, 1)),
-        ("std", "Nullish", (1, 1)),
-        ("std/async", "Awaitable", (1, 2)),
         ("std/collections", "IteratorResult", (1, 2)),
     ] {
         let export = stdlib::export(specifier, name).expect("enum export exists");
@@ -309,13 +304,29 @@ fn standard_library_table_matches_confirmed_exports() {
         assert_eq!(stdlib::export_has_type(specifier, name), Some(true));
     }
 
+    for (specifier, name, type_arguments) in [
+        ("std", "Union", (2, 2)),
+        ("std", "Intersection", (2, 2)),
+        ("std", "Optional", (1, 1)),
+        ("std", "Nullable", (1, 1)),
+        ("std", "Nullish", (1, 1)),
+        ("std/async", "Awaitable", (1, 2)),
+    ] {
+        let export = stdlib::export(specifier, name).expect("type alias export exists");
+        assert_eq!(export.kind, StdExportKind::TypeAndValue);
+        assert!(export.has_value());
+        assert!(export.has_type());
+        assert_eq!(export.type_arguments, Some(type_arguments));
+        assert!(export.enum_members.is_none());
+    }
+
     for name in ["ImportDeclaration", "TypeReference"] {
         let export = stdlib::export("std/ast", name).expect("AST type export exists");
         assert_eq!(export.kind, StdExportKind::Type);
         assert_eq!(export.type_arguments, Some((0, 0)));
     }
 
-    for name in ["Transparent", "Evaluation", "Platform", "Architecture"] {
+    for name in ["Evaluation", "Platform", "Architecture"] {
         let export = stdlib::export("std", name).expect("builtin macro export exists");
         assert_eq!(export.kind, StdExportKind::BuiltinMacro);
         assert!(export.has_value());
@@ -368,30 +379,11 @@ fn standard_library_table_matches_confirmed_exports() {
     );
     assert_eq!(stdlib::export_has_value("std", "Missing"), None);
     assert_eq!(stdlib::export_has_type("std", "Missing"), None);
-    for (name, expected) in [
-        ("Optional", vec![("T", "T"), ("Undefined", "undefined")]),
-        ("Nullable", vec![("T", "T"), ("Null", "null")]),
-        (
-            "Nullish",
-            vec![("T", "T"), ("Null", "null"), ("Undefined", "undefined")],
-        ),
-    ] {
-        let export = stdlib::export("std", name).expect("transparent enum export");
+    for name in ["Optional", "Nullable", "Nullish"] {
+        let export = stdlib::export("std", name).expect("std union alias export");
         assert_eq!(export.kind, StdExportKind::TypeAndValue);
-        assert_eq!(export.type_parameter_names, &["T"]);
-        let members = stdlib::enum_members("std", name).expect("transparent enum members");
-        assert_eq!(
-            members
-                .iter()
-                .map(|member| (member.name, member.type_name.unwrap_or_default()))
-                .collect::<Vec<_>>(),
-            expected
-        );
-        assert!(members
-            .iter()
-            .all(|member| member.kind == StdEnumMemberKind::Transparent
-                && member.value.is_none()
-                && member.fields.is_empty()));
+        assert_eq!(export.type_arguments, Some((1, 1)));
+        assert!(stdlib::enum_members("std", name).is_none());
     }
 }
 
@@ -452,7 +444,7 @@ fn std_ast_and_async_exports_match_v0_1_59_identities() {
         assert!(!export.constructible);
     }
 
-    for name in ["Transparent", "Evaluation", "Platform", "Architecture"] {
+    for name in ["Evaluation", "Platform", "Architecture"] {
         let export = stdlib::export("std", name).expect("builtin macro export exists");
         assert_eq!(export.kind, StdExportKind::BuiltinMacro);
         assert_eq!(export.type_arguments, None);
@@ -532,20 +524,9 @@ fn std_enum_member_tables_match_v0_1_57_declarations() {
         ],
     );
 
-    for (name, type_name) in [("T", "T"), ("Promise", "Promise<T, E>")] {
-        let member = enum_member("std/async", "Awaitable", name);
-        assert_eq!(member.kind, StdEnumMemberKind::Transparent);
-        assert_eq!(member.value, None);
-        assert_eq!(member.type_name, Some(type_name));
-        assert!(member.fields.is_empty());
-    }
-    for (name, type_name) in [("A", "A"), ("B", "B")] {
-        let member = enum_member("std", "Union", name);
-        assert_eq!(member.kind, StdEnumMemberKind::Transparent);
-        assert_eq!(member.value, None);
-        assert_eq!(member.type_name, Some(type_name));
-        assert!(member.fields.is_empty());
-    }
+    assert!(stdlib::enum_members("std/async", "Awaitable").is_none());
+    assert!(stdlib::enum_members("std", "Union").is_none());
+    assert!(stdlib::export("std", "Transparent").is_none());
     for (name, field_type) in [("Yield", "T"), ("Done", "R")] {
         let member = enum_member("std/collections", "IteratorResult", name);
         assert_eq!(member.kind, StdEnumMemberKind::Tagged);
@@ -605,11 +586,8 @@ new Evaluation()
 fn imported_ast_builtin_macros_are_usable_as_annotations() {
     resolve_ok(
         r#"
-import { Transparent, Evaluation, Platform, Architecture } from "std"
+import { Evaluation, Platform, Architecture } from "std"
 import { EvaluationTarget, PlatformTarget, ArchitectureTarget } from "std"
-
-@Transparent
-interface Both<A, B> extends A, B {}
 
 @Evaluation(EvaluationTarget.Runtime)
 @Platform(PlatformTarget.Linux)

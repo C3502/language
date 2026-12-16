@@ -28,7 +28,7 @@ fn assert_code(source: &str, expected: &str) {
 fn requires_a_wildcard_for_open_type_parameter_matches() {
     assert_code(
         r#"
-interface Select<T> {
+type Select<T> {
   return match (T) {
     Number => T,
   }
@@ -39,7 +39,7 @@ interface Select<T> {
 
     resolve_ok(
         r#"
-interface Select<T> {
+type Select<T> {
   return match (T) {
     Number => T,
     _ => T,
@@ -66,7 +66,7 @@ fn rechecks_boolean_enum_and_union_instantiations() {
 import { Union } from "std"
 import { Array } from "std/collections"
 
-interface BooleanSelection<T> {
+type BooleanSelection<T> {
   return match (T) {
     true => Number,
     false => String,
@@ -76,7 +76,7 @@ interface BooleanSelection<T> {
 
 enum Direction { Up = 0, Down = 1 }
 
-interface DirectionSelection<T> {
+type DirectionSelection<T> {
   return match (T) {
     Direction.Up => Number,
     Direction.Down => String,
@@ -84,7 +84,7 @@ interface DirectionSelection<T> {
   }
 }
 
-interface UnionSelection<T> {
+type UnionSelection<T> {
   return match (T) {
     Number => String,
     String => Number,
@@ -107,7 +107,7 @@ const unionString: UnionResult = 1
 fn treats_ordinary_tuple_transparent_and_array_domains_as_open() {
     assert_code(
         r#"
-interface Ordinary {
+type Ordinary {
   return match (Number) {
     Number => Number,
   }
@@ -117,7 +117,7 @@ interface Ordinary {
     );
     assert_code(
         r#"
-interface Tuple {
+type Tuple {
   return match ([Number]) {
     [Number] => Number,
   }
@@ -127,12 +127,9 @@ interface Tuple {
     );
     assert_code(
         r#"
-import { Transparent } from "std"
+type Both<A, B> = A & B
 
-@Transparent
-interface Both<A, B> extends A, B {}
-
-interface TransparentMatch {
+type IntersectionMatch {
   return match (Both<Number, Number>) {
     Number => String,
   }
@@ -144,7 +141,7 @@ interface TransparentMatch {
         r#"
 import { Array } from "std/collections"
 
-interface ArrayMatch {
+type ArrayMatch {
   return match (Array<Number>) {
     Array<Number> => Number,
   }
@@ -156,33 +153,31 @@ interface ArrayMatch {
     resolve_ok(
         r#"
 import { Array } from "std/collections"
-import { Transparent } from "std"
 
-@Transparent
-interface Both<A, B> extends A, B {}
+type Both<A, B> = A & B
 
-interface Ordinary {
+type Ordinary {
   return match (Number) {
     Number => Number,
     _ => never,
   }
 }
 
-interface Tuple {
+type Tuple {
   return match ([Number]) {
     [Number] => Number,
     _ => never,
   }
 }
 
-interface TransparentMatch {
+type IntersectionMatch {
   return match (Both<Number, Number>) {
     Number => String,
     _ => never,
   }
 }
 
-interface ArrayMatch {
+type ArrayMatch {
   return match (Array<Number>) {
     Array<Number> => Number,
     _ => never,
@@ -198,7 +193,7 @@ fn rejects_non_exhaustive_concrete_enum_and_never_does_not_hide_it() {
         r#"
 enum Direction { Up = 0, Down = 1 }
 
-interface DirectionResult {
+type DirectionResult {
   return match (Direction) {
     Direction.Up => Number,
   }
@@ -212,7 +207,7 @@ const value: Result = 1
 
     resolve_ok(
         r#"
-interface NeverResult {
+type NeverResult {
   return match (never) {}
 }
 "#,
@@ -225,7 +220,7 @@ fn constrained_infer_is_not_a_catch_all_pattern() {
         r#"
 import { Array } from "std/collections"
 
-interface ExtractNumber<T> {
+type ExtractNumber<T> {
   return match (T) {
     Array<infer Item extends Number> => Item,
     _ => never,
@@ -247,7 +242,7 @@ interface Parent<Key, Value> {
 interface Reversed<Value, Key> extends Parent<Key, Value> {}
 interface StringKey<Value> extends Reversed<Value, String> {}
 
-interface ParentArguments<T> {
+type ParentArguments<T> {
   return match (T) {
     Parent<infer Key, infer Value> => [Key, Value],
     _ => never,

@@ -875,14 +875,6 @@ fn filter_nested_statement(
             removed_spans,
         ),
         StatementKind::Enum(enum_declaration) => {
-            let transparent = enum_declaration.annotations.iter().any(|annotation| {
-                semantics.is_builtin_macro_annotation(annotation, BuiltinMacro::Transparent)
-            });
-            if enum_declaration.category(transparent) == EnumCategory::Constant {
-                for member in &mut enum_declaration.members {
-                    member.member_type = None;
-                }
-            }
             filter_annotations(
                 &mut enum_declaration.annotations,
                 namespace_path,
@@ -2255,7 +2247,6 @@ fn non_callable_function_declaration(
                 return_type,
             }),
         }],
-        type_computation: None,
     }))
 }
 
@@ -2420,7 +2411,6 @@ fn conditional_set(annotations: &[Annotation], semantics: &AnnotationSemantics) 
                     }
                 }
             }
-            BuiltinMacro::Transparent => {}
         }
     }
     if condition.platforms.as_ref().is_some_and(|platforms| {
@@ -2630,7 +2620,6 @@ fn builtin_name(builtin: BuiltinMacro) -> &'static str {
         BuiltinMacro::Evaluation => "Evaluation",
         BuiltinMacro::Platform => "Platform",
         BuiltinMacro::Architecture => "Architecture",
-        BuiltinMacro::Transparent => "Transparent",
     }
 }
 

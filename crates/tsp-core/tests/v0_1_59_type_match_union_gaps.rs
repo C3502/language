@@ -19,7 +19,7 @@ fn prelude_union_members_are_exhaustive_by_named_type_patterns() {
         r#"
 import type { Union } from "std"
 
-interface M {
+type M {
   return match (Union<Number, String>) {
     Number => String,
     String => Boolean,
@@ -35,7 +35,7 @@ fn a_missing_prelude_union_member_is_still_non_exhaustive() {
         r#"
 import type { Union } from "std"
 
-interface M {
+type M {
   return match (Union<Number, String>) {
     Number => String,
   }

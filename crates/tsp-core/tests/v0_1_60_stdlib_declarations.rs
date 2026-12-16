@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use tsp::ast::{EnumDeclaration, ExportKind, Statement, StatementKind, TypeNodeKind};
+use tsp::ast::{EnumCategory, EnumDeclaration, ExportKind, Statement, StatementKind};
 use tsp::check;
 use tsp::project::{build_module_graph, ProjectSource};
 use tsp::stdlib_sources::{source, sources};
@@ -57,16 +57,6 @@ fn collect_enums<'a>(statements: &'a [Statement], enums: &mut Vec<&'a EnumDeclar
     }
 }
 
-fn is_transparent(declaration: &EnumDeclaration) -> bool {
-    declaration.annotations.iter().any(|annotation| {
-        annotation
-            .name
-            .segments
-            .last()
-            .is_some_and(|segment| segment.name == "Transparent")
-    })
-}
-
 #[test]
 fn operator_protocols_are_exported_only_from_std_operator() {
     let modules = sources()
@@ -116,7 +106,6 @@ fn operator_protocols_are_exported_only_from_std_operator() {
 
 #[test]
 fn enum_declarations_use_explicit_categories() {
-    let mut transparent_members = Vec::new();
     for (specifier, text) in sources() {
         let path = declaration_path(specifier);
         let source_file = tsp::parse_syntax_for_path(text, &path)
@@ -124,29 +113,11 @@ fn enum_declarations_use_explicit_categories() {
         let mut enums = Vec::new();
         collect_enums(&source_file.statements, &mut enums);
         for declaration in enums {
-            let transparent = is_transparent(declaration);
             let tagged = declaration
                 .members
                 .iter()
                 .any(|member| member.fields.is_some());
-            if transparent {
-                assert!(
-                    declaration
-                        .members
-                        .iter()
-                        .all(|member| { member.fields.is_none() && member.initializer.is_none() }),
-                    "`{}` is transparent and cannot carry constants or payloads",
-                    declaration.name.name
-                );
-                transparent_members.push((
-                    declaration.name.name.clone(),
-                    declaration
-                        .members
-                        .iter()
-                        .map(|member| member.name.name.clone())
-                        .collect::<Vec<_>>(),
-                ));
-            } else if tagged {
+            if tagged {
                 assert!(
                     declaration
                         .members
@@ -156,8 +127,9 @@ fn enum_declarations_use_explicit_categories() {
                     declaration.name.name
                 );
             } else {
-                assert!(
-                    declaration.is_constant_enum_syntax(),
+                assert_eq!(
+                    declaration.category(),
+                    EnumCategory::Constant,
                     "invalid constant members in `{}`",
                     declaration.name.name
                 );
@@ -165,67 +137,22 @@ fn enum_declarations_use_explicit_categories() {
         }
     }
 
-    for (name, members) in [
-        ("Union", vec!["A", "B"]),
-        ("Optional", vec!["T", "undefined"]),
-        ("Nullable", vec!["T", "null"]),
-        ("Nullish", vec!["T", "null", "undefined"]),
-        ("Awaitable", vec!["T", "Promise"]),
+    let std_source = source("std").expect("std source");
+    for expected in [
+        "export type Union<A, B> = A | B",
+        "export type Intersection<A, B> = A & B",
+        "export type Optional<T> = T | undefined",
+        "export type Nullable<T> = T | null",
+        "export type Nullish<T> = T | null | undefined",
     ] {
-        let (_, actual) = transparent_members
-            .iter()
-            .find(|(candidate, _)| candidate == name)
-            .unwrap_or_else(|| panic!("missing transparent enum `{name}`"));
-        assert_eq!(actual, &members, "transparent enum `{name}` members");
+        assert!(std_source.contains(expected), "missing `{expected}` in std");
     }
+    assert!(!std_source.contains("Transparent"));
 
     let async_source = source("std/async").expect("std/async source");
-    assert!(async_source.contains("import { Transparent } from \"std\""));
-    assert!(
-        async_source.contains("@Transparent\nexport enum Awaitable<T, E extends Error = never>")
-    );
-}
-
-#[test]
-fn transparent_macro_declaration_preserves_both_target_categories() {
-    let file = tsp::parse_syntax_for_path(source("std").unwrap(), "std/index.d.tsp").unwrap();
-    let definition = file
-        .statements
-        .iter()
-        .find_map(|statement| {
-            let StatementKind::Export(export) = &statement.kind else {
-                return None;
-            };
-            let ExportKind::Declaration(inner) = &export.kind else {
-                return None;
-            };
-            let StatementKind::Macro(declaration) = &inner.kind else {
-                return None;
-            };
-            (declaration.name.name == "Transparent").then_some(declaration)
-        })
-        .unwrap();
-    let [parameter] = definition.type_parameters.as_slice() else {
-        panic!("expected a target parameter")
-    };
-    let TypeNodeKind::Named { name, arguments } = &parameter.constraint.as_ref().unwrap().kind
-    else {
-        panic!("expected a union constraint")
-    };
-    assert_eq!(name.name, "Union");
-    let names = arguments
-        .iter()
-        .map(|argument| match &argument.kind {
-            TypeNodeKind::Named { name, .. } => name.name.as_str(),
-            other => panic!("unexpected syntax category {other:?}"),
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(names, ["InterfaceDeclaration", "EnumDeclaration"]);
-    for ty in [&definition.parameters[0].type_node, &definition.return_type] {
-        assert!(
-            matches!(&ty.as_ref().unwrap().kind, TypeNodeKind::Named { name, arguments } if name.name == parameter.name.name && arguments.is_empty())
-        );
-    }
+    assert!(!async_source.contains("Transparent"));
+    assert!(async_source
+        .contains("export type Awaitable<T, E extends Error = never> = T | Promise<T, E>"));
 }
 
 #[test]
@@ -234,7 +161,7 @@ fn imported_macro_target_unions_are_validated_in_their_defining_module() {
         tsp::check_project_sources(&[
             ProjectSource::new("types.tsp", format!(
                 "import type {{ InterfaceDeclaration as Face, EnumDeclaration as Enumeration }} from \"std/ast\"\n\
-                 import {{ Transparent }} from \"std\"\n@Transparent export enum Targets {{ Face, {alternative} }}"
+                 export type Targets = Face | {alternative}"
             )),
             ProjectSource::new("api.tsp", "export type { Targets as Allowed } from \"./types\""),
             ProjectSource::new("macro.tsp", "import type { Allowed } from \"./api\"\nexport macro Keep<T extends Allowed>(target: T): T { return target }"),

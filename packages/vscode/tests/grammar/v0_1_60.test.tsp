@@ -4,11 +4,11 @@
 //         ^^^^^^^^ entity.name.type.tsp
 //                          ^^^^^^^^^^^^ string.quoted.double.tsp
 
-  import { Transparent } from "std"
-  @Transparent
-  enum Scalar { Number, String }
-//              ^^^^^^ entity.name.type.tsp -meta.enum.member.tsp
-//                      ^^^^^^ entity.name.type.tsp -meta.enum.member.tsp
+  type Scalar = Number | String
+//^^^^ storage.type.type.tsp
+//     ^^^^^^ entity.name.type.tsp
+//              ^^^^^^ entity.name.type.tsp
+//                       ^^^^^^ entity.name.type.tsp
 
   enum Code { Ready = 1, Done }
 //                    ^ constant.numeric.tsp
