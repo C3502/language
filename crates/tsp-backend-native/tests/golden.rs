@@ -382,7 +382,7 @@ function main(): void {
         "for-of must load each element through `@tsp_array_index`:\n{ir}"
     );
     assert!(
-        ir.contains("forof_top_"),
+        ir.contains("for_top_"),
         "for-of must emit a loop-top label:\n{ir}"
     );
 }

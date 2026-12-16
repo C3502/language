@@ -208,6 +208,19 @@ fn user_vtable_symbol(name: &str) -> String {
     llvm_quoted_symbol("tsp_vtable_", name)
 }
 
+fn mir_kind_code(kind: MirValueKind) -> i64 {
+    match kind {
+        MirValueKind::Unknown => 0,
+        MirValueKind::Number | MirValueKind::Float => 1,
+        MirValueKind::String => 2,
+        MirValueKind::Boolean => 3,
+        MirValueKind::BigInt => 4,
+        MirValueKind::Array => 5,
+        MirValueKind::Null => 6,
+        MirValueKind::Undefined => 7,
+    }
+}
+
 /// Interned read-only NUL-terminated UTF-8 string constants emitted as private
 /// LLVM global constants.
 #[derive(Debug, Default)]
@@ -269,6 +282,9 @@ struct MatchContext {
 /// Per-function IR builder state.
 #[derive(Debug, Default)]
 struct FunctionBuilder {
+    /// Generator iterator frame fields: local name -> word offset from the
+    /// iterator object. Reads/writes of these names load/store the heap frame.
+    gen_fields: BTreeMap<String, usize>,
     /// Parameters in declaration order: `(name, alloca_name, is_boxed)`.
     param_allocas: Vec<(String, String, bool)>,
     /// Captured outer variables from `%env`: `(name, alloca_name)`. Always boxed.
@@ -399,7 +415,7 @@ impl FunctionBuilder {
         for (index, (_name, ptr_name, is_boxed)) in self.param_allocas.iter().enumerate() {
             if *is_boxed {
                 out.push_str(&format!("  {ptr_name} = alloca ptr\n"));
-                out.push_str(&format!("  %pcell_{index} = call ptr @malloc(i64 8)\n"));
+                out.push_str(&format!("  %pcell_{index} = call ptr @tsp_alloc(i64 8)\n"));
                 out.push_str(&format!("  store i64 %arg{index}, ptr %pcell_{index}\n"));
                 out.push_str(&format!("  store ptr %pcell_{index}, ptr {ptr_name}\n"));
             } else {
@@ -424,7 +440,7 @@ impl FunctionBuilder {
         for (index, (ptr_name, is_boxed)) in self.local_order.iter().enumerate() {
             if *is_boxed {
                 out.push_str(&format!("  {ptr_name} = alloca ptr\n"));
-                out.push_str(&format!("  %lcell_{index} = call ptr @malloc(i64 8)\n"));
+                out.push_str(&format!("  %lcell_{index} = call ptr @tsp_alloc(i64 8)\n"));
                 out.push_str(&format!("  store i64 0, ptr %lcell_{index}\n"));
                 out.push_str(&format!("  store ptr %lcell_{index}, ptr {ptr_name}\n"));
             } else {
@@ -544,11 +560,8 @@ impl<'a> Codegen<'a> {
     }
 
     fn emit_class_tables(&self, out: &mut String) {
-        if self.module.classes.is_empty() {
-            return;
-        }
-        out.push_str("; Class vtables and hierarchy table\n");
-        let mut parents = vec![0i64; self.module.classes.len() + 1];
+        out.push_str("; Class vtables, hierarchy, interface table and RTTI descriptors\n");
+        let mut parents = vec![0i64; self.module.classes.len().max(1) + 1];
         for cls in &self.module.classes {
             if (cls.class_id as usize) < parents.len() {
                 parents[cls.class_id as usize] = cls.parent_id;
@@ -578,36 +591,467 @@ impl<'a> Codegen<'a> {
             .join(", ");
         let table_len = parents.len();
         out.push_str(&format!(
-            "@.tsp_class_parents = private constant [{table_len} x i64] [ {parent_entries} ]\n\n"
+            "@.tsp_class_parents = private constant [{table_len} x i64] [ {parent_entries} ]\n"
         ));
-        out.push_str(&format!(
-            "define internal i64 @tsp_instanceof(i64 %obj_word, i64 %target_id) {{\n\
-entry:\n\
-  %is_null = icmp eq i64 %obj_word, 0\n\
-  br i1 %is_null, label %ret_false, label %read_cid\n\
-read_cid:\n\
-  %obj_ptr = inttoptr i64 %obj_word to ptr\n\
-  %init_cid = load i64, ptr %obj_ptr\n\
-  br label %loop\n\
-loop:\n\
-  %cid = phi i64 [ %init_cid, %read_cid ], [ %parent_cid, %next ]\n\
-  %valid = icmp sgt i64 %cid, 0\n\
-  %in_bounds = icmp slt i64 %cid, {table_len}\n\
-  %ok = and i1 %valid, %in_bounds\n\
-  br i1 %ok, label %check, label %ret_false\n\
-check:\n\
-  %eq = icmp eq i64 %cid, %target_id\n\
-  br i1 %eq, label %ret_true, label %next\n\
-next:\n\
-  %p_slot = getelementptr inbounds i64, ptr @.tsp_class_parents, i64 %cid\n\
-  %parent_cid = load i64, ptr %p_slot\n\
-  br label %loop\n\
-ret_true:\n\
-  ret i64 1\n\
-ret_false:\n\
-  ret i64 0\n\
-}}\n\n"
-        ));
+        let mut pairs: Vec<(i64, i64)> = Vec::new();
+        for cls in &self.module.classes {
+            for &iface in &cls.interfaces {
+                if !pairs.contains(&(cls.class_id, iface)) {
+                    pairs.push((cls.class_id, iface));
+                }
+            }
+        }
+        let pair_count = pairs.len();
+        if pairs.is_empty() {
+            out.push_str("@.tsp_iface_pairs = private constant [1 x i64] [ i64 0 ]\n");
+        } else {
+            let entries = pairs
+                .iter()
+                .flat_map(|(cid, iid)| [format!("i64 {cid}"), format!("i64 {iid}")])
+                .collect::<Vec<_>>()
+                .join(", ");
+            out.push_str(&format!(
+                "@.tsp_iface_pairs = private constant [{} x i64] [ {entries} ]\n",
+                pairs.len() * 2
+            ));
+        }
+
+        // Static RTTI type descriptor constants.
+        for (index, desc) in self.module.type_descs.iter().enumerate() {
+            let (kind, id, args): (i64, i64, &[usize]) = match desc {
+                mir::MirTypeDesc::Primitive(code) => (0, *code, &[]),
+                mir::MirTypeDesc::Class { id, args } => (1, *id, args),
+                mir::MirTypeDesc::Interface { id, args } => (2, *id, args),
+                mir::MirTypeDesc::Union(args) => (3, 0, args),
+                mir::MirTypeDesc::Intersection(args) => (4, 0, args),
+                mir::MirTypeDesc::Array(child) => {
+                    out.push_str(&format!(
+                        "@.tsp_td_{index} = private constant {{ i64, i64, i64, ptr }} {{ i64 5, i64 0, i64 1, ptr @.tsp_td_args_{index} }}\n"
+                    ));
+                    out.push_str(&format!(
+                        "@.tsp_td_args_{index} = private constant [1 x ptr] [ ptr @.tsp_td_{child} ]\n"
+                    ));
+                    continue;
+                }
+                mir::MirTypeDesc::Tuple(args) => (6, 0, args),
+            };
+            if args.is_empty() {
+                out.push_str(&format!(
+                    "@.tsp_td_{index} = private constant {{ i64, i64, i64, ptr }} {{ i64 {kind}, i64 {id}, i64 0, ptr null }}\n"
+                ));
+            } else {
+                let entries = args
+                    .iter()
+                    .map(|child| format!("ptr @.tsp_td_{child}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                out.push_str(&format!(
+                    "@.tsp_td_args_{index} = private constant [{} x ptr] [ {entries} ]\n",
+                    args.len()
+                ));
+                out.push_str(&format!(
+                    "@.tsp_td_{index} = private constant {{ i64, i64, i64, ptr }} {{ i64 {kind}, i64 {id}, i64 {}, ptr @.tsp_td_args_{index} }}\n",
+                    args.len()
+                ));
+            }
+        }
+        out.push('\n');
+
+        let rtti = r#"
+define internal i64 @tsp_instanceof(i64 %obj_word, i64 %target_id) {
+entry:
+  %is_null = icmp eq i64 %obj_word, 0
+  br i1 %is_null, label %ret_false, label %read_cid
+read_cid:
+  %obj_ptr = inttoptr i64 %obj_word to ptr
+  %init_cid = load i64, ptr %obj_ptr
+  br label %loop
+loop:
+  %cid = phi i64 [ %init_cid, %read_cid ], [ %parent_cid, %next ]
+  %valid = icmp sgt i64 %cid, 0
+  %in_bounds = icmp slt i64 %cid, @@CLASS_LEN@@
+  %ok = and i1 %valid, %in_bounds
+  br i1 %ok, label %check, label %ret_false
+check:
+  %eq = icmp eq i64 %cid, %target_id
+  br i1 %eq, label %ret_true, label %next
+next:
+  %p_slot = getelementptr inbounds i64, ptr @.tsp_class_parents, i64 %cid
+  %parent_cid = load i64, ptr %p_slot
+  br label %loop
+ret_true:
+  ret i64 1
+ret_false:
+  ret i64 0
+}
+
+define internal i64 @tsp_class_implements(i64 %cid, i64 %iface) {
+entry:
+  br label %outer
+outer:
+  %cur = phi i64 [ %cid, %entry ], [ %parent, %next_parent ]
+  %valid = icmp sgt i64 %cur, 0
+  %inb = icmp slt i64 %cur, @@CLASS_LEN@@
+  %ok = and i1 %valid, %inb
+  br i1 %ok, label %scan_start, label %ret_false
+scan_start:
+  br label %scan
+scan:
+  %i = phi i64 [ 0, %scan_start ], [ %inext, %scan_next ]
+  %done = icmp sge i64 %i, @@PAIR_COUNT@@
+  br i1 %done, label %next_parent, label %check
+check:
+  %even = mul i64 %i, 2
+  %cslot = getelementptr inbounds i64, ptr @.tsp_iface_pairs, i64 %even
+  %ccid = load i64, ptr %cslot
+  %eqc = icmp eq i64 %ccid, %cur
+  br i1 %eqc, label %check_iface, label %scan_next
+check_iface:
+  %ispan = add i64 %even, 1
+  %islot = getelementptr inbounds i64, ptr @.tsp_iface_pairs, i64 %ispan
+  %iid = load i64, ptr %islot
+  %eqi = icmp eq i64 %iid, %iface
+  br i1 %eqi, label %ret_true, label %scan_next
+scan_next:
+  %inext = add i64 %i, 1
+  br label %scan
+next_parent:
+  %pslot = getelementptr inbounds i64, ptr @.tsp_class_parents, i64 %cur
+  %parent = load i64, ptr %pslot
+  br label %outer
+ret_true:
+  ret i64 1
+ret_false:
+  ret i64 0
+}
+
+@.tsp_obj_types = internal global ptr null
+@.tsp_obj_types_count = internal global i64 0
+@.tsp_obj_types_cap = internal global i64 0
+
+define internal void @tsp_set_type_desc(i64 %obj, ptr %desc) {
+entry:
+  %cnt = load i64, ptr @.tsp_obj_types_count
+  %tab = load ptr, ptr @.tsp_obj_types
+  br label %scan
+scan:
+  %i = phi i64 [ 0, %entry ], [ %inext, %next ]
+  %done = icmp sge i64 %i, %cnt
+  br i1 %done, label %append, label %check
+check:
+  %off = mul i64 %i, 2
+  %oslot = getelementptr inbounds i64, ptr %tab, i64 %off
+  %oval = load i64, ptr %oslot
+  %eq = icmp eq i64 %oval, %obj
+  br i1 %eq, label %update, label %next
+update:
+  %doff = add i64 %off, 1
+  %dslot = getelementptr inbounds i64, ptr %tab, i64 %doff
+  store ptr %desc, ptr %dslot
+  ret void
+next:
+  %inext = add i64 %i, 1
+  br label %scan
+append:
+  %cap = load i64, ptr @.tsp_obj_types_cap
+  %grow = icmp sge i64 %cnt, %cap
+  br i1 %grow, label %growbb, label %store
+growbb:
+  %cap2 = mul i64 %cap, 2
+  %newcap = add i64 %cap2, 32
+  %oldtab = load ptr, ptr @.tsp_obj_types
+  %bytes = mul i64 %newcap, 16
+  %newtab = call ptr @tsp_realloc(ptr %oldtab, i64 %bytes)
+  store ptr %newtab, ptr @.tsp_obj_types
+  store i64 %newcap, ptr @.tsp_obj_types_cap
+  br label %store
+store:
+  %tab2 = load ptr, ptr @.tsp_obj_types
+  %off2 = mul i64 %cnt, 2
+  %oslot2 = getelementptr inbounds i64, ptr %tab2, i64 %off2
+  store i64 %obj, ptr %oslot2
+  %doff2 = add i64 %off2, 1
+  %dslot2 = getelementptr inbounds i64, ptr %tab2, i64 %doff2
+  store ptr %desc, ptr %dslot2
+  %ncount = add i64 %cnt, 1
+  store i64 %ncount, ptr @.tsp_obj_types_count
+  ret void
+}
+
+define internal ptr @tsp_get_type_desc(i64 %obj) {
+entry:
+  %cnt = load i64, ptr @.tsp_obj_types_count
+  %tab = load ptr, ptr @.tsp_obj_types
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %entry ], [ %inext, %next ]
+  %done = icmp sge i64 %i, %cnt
+  br i1 %done, label %ret_null, label %check
+check:
+  %off = mul i64 %i, 2
+  %oslot = getelementptr inbounds i64, ptr %tab, i64 %off
+  %oval = load i64, ptr %oslot
+  %eq = icmp eq i64 %oval, %obj
+  br i1 %eq, label %found, label %next
+found:
+  %doff = add i64 %off, 1
+  %dslot = getelementptr inbounds i64, ptr %tab, i64 %doff
+  %d = load ptr, ptr %dslot
+  ret ptr %d
+next:
+  %inext = add i64 %i, 1
+  br label %loop
+ret_null:
+  ret ptr null
+}
+
+define internal i64 @tsp_get_type_arg(i64 %obj, i64 %index) {
+entry:
+  %desc = call ptr @tsp_get_type_desc(i64 %obj)
+  %is_null = icmp eq ptr %desc, null
+  br i1 %is_null, label %ret_zero, label %read
+read:
+  %cslot = getelementptr inbounds i64, ptr %desc, i64 2
+  %cnt = load i64, ptr %cslot
+  %neg = icmp slt i64 %index, 0
+  %oob = icmp sge i64 %index, %cnt
+  %bad = or i1 %neg, %oob
+  br i1 %bad, label %ret_zero, label %get
+get:
+  %aslot = getelementptr inbounds i64, ptr %desc, i64 3
+  %args = load ptr, ptr %aslot
+  %slot = getelementptr inbounds i64, ptr %args, i64 %index
+  %child = load ptr, ptr %slot
+  %out = ptrtoint ptr %child to i64
+  ret i64 %out
+ret_zero:
+  ret i64 0
+}
+
+define internal ptr @tsp_make_type_desc(i64 %kind, i64 %id, i64 %count, ptr %args_words) {
+entry:
+  %d = call ptr @tsp_alloc(i64 32)
+  store i64 %kind, ptr %d
+  %idslot = getelementptr inbounds i64, ptr %d, i64 1
+  store i64 %id, ptr %idslot
+  %cslot = getelementptr inbounds i64, ptr %d, i64 2
+  store i64 %count, ptr %cslot
+  %aslot = getelementptr inbounds i64, ptr %d, i64 3
+  %has_args = icmp sgt i64 %count, 0
+  br i1 %has_args, label %copy, label %empty
+copy:
+  %bytes = mul i64 %count, 8
+  %arr = call ptr @tsp_alloc(i64 %bytes)
+  call void @llvm.memcpy.p0.p0.i64(ptr %arr, ptr %args_words, i64 %bytes, i1 false)
+  store ptr %arr, ptr %aslot
+  ret ptr %d
+empty:
+  store ptr null, ptr %aslot
+  ret ptr %d
+}
+
+define internal ptr @tsp_make_class_desc(i64 %id, i64 %count, ptr %args_words) {
+entry:
+  %d = call ptr @tsp_make_type_desc(i64 1, i64 %id, i64 %count, ptr %args_words)
+  ret ptr %d
+}
+
+define internal i64 @tsp_type_desc_equal(ptr %a, ptr %b) {
+entry:
+  %same = icmp eq ptr %a, %b
+  br i1 %same, label %ret_true, label %non_null
+non_null:
+  %an = icmp eq ptr %a, null
+  %bn = icmp eq ptr %b, null
+  %anyn = or i1 %an, %bn
+  br i1 %anyn, label %ret_false, label %compare
+compare:
+  %ka = load i64, ptr %a
+  %kb = load i64, ptr %b
+  %keq = icmp eq i64 %ka, %kb
+  br i1 %keq, label %cmp_id, label %ret_false
+cmp_id:
+  %a1 = getelementptr inbounds i64, ptr %a, i64 1
+  %b1 = getelementptr inbounds i64, ptr %b, i64 1
+  %ia = load i64, ptr %a1
+  %ib = load i64, ptr %b1
+  %ieq = icmp eq i64 %ia, %ib
+  br i1 %ieq, label %cmp_cnt, label %ret_false
+cmp_cnt:
+  %a2 = getelementptr inbounds i64, ptr %a, i64 2
+  %b2 = getelementptr inbounds i64, ptr %b, i64 2
+  %ca = load i64, ptr %a2
+  %cb = load i64, ptr %b2
+  %ceq = icmp eq i64 %ca, %cb
+  br i1 %ceq, label %cmp_args, label %ret_false
+cmp_args:
+  %zero = icmp sle i64 %ca, 0
+  br i1 %zero, label %ret_true, label %loop_start
+loop_start:
+  %a3 = getelementptr inbounds i64, ptr %a, i64 3
+  %b3 = getelementptr inbounds i64, ptr %b, i64 3
+  %aa = load ptr, ptr %a3
+  %ab = load ptr, ptr %b3
+  br label %loop
+loop:
+  %i = phi i64 [ 0, %loop_start ], [ %inext, %next ]
+  %done = icmp sge i64 %i, %ca
+  br i1 %done, label %ret_true, label %body
+body:
+  %as = getelementptr inbounds i64, ptr %aa, i64 %i
+  %bs = getelementptr inbounds i64, ptr %ab, i64 %i
+  %childa = load ptr, ptr %as
+  %childb = load ptr, ptr %bs
+  %eq = call i64 @tsp_type_desc_equal(ptr %childa, ptr %childb)
+  %ok = icmp ne i64 %eq, 0
+  br i1 %ok, label %next, label %ret_false
+next:
+  %inext = add i64 %i, 1
+  br label %loop
+ret_true:
+  ret i64 1
+ret_false:
+  ret i64 0
+}
+
+define internal i64 @tsp_instanceof_desc(i64 %val, i64 %val_kind, ptr %desc) {
+entry:
+  %is_null = icmp eq ptr %desc, null
+  br i1 %is_null, label %ret_false, label %dispatch
+dispatch:
+  %kind = load i64, ptr %desc
+  %idslot = getelementptr inbounds i64, ptr %desc, i64 1
+  %id = load i64, ptr %idslot
+  %cslot = getelementptr inbounds i64, ptr %desc, i64 2
+  %cnt = load i64, ptr %cslot
+  %aslot = getelementptr inbounds i64, ptr %desc, i64 3
+  %args = load ptr, ptr %aslot
+  %is_prim = icmp eq i64 %kind, 0
+  br i1 %is_prim, label %prim, label %check_class
+prim:
+  %is_obj = icmp eq i64 %id, 11
+  br i1 %is_obj, label %prim_obj, label %prim_cmp
+prim_cmp:
+  %eq = icmp eq i64 %id, %val_kind
+  %r0 = zext i1 %eq to i64
+  ret i64 %r0
+prim_obj:
+  %nonzero = icmp ne i64 %val, 0
+  %not_prim = icmp eq i64 %val_kind, 0
+  %is_arr = icmp eq i64 %val_kind, 5
+  %is_objk = icmp eq i64 %val_kind, 11
+  %ok1 = or i1 %not_prim, %is_arr
+  %ok2 = or i1 %ok1, %is_objk
+  %ok3 = and i1 %nonzero, %ok2
+  %r1 = zext i1 %ok3 to i64
+  ret i64 %r1
+check_class:
+  %is_class = icmp eq i64 %kind, 1
+  br i1 %is_class, label %class_ent, label %check_iface
+class_ent:
+  %vk_bad = icmp ne i64 %val_kind, 0
+  br i1 %vk_bad, label %ret_false, label %class_zero
+class_zero:
+  %vz = icmp eq i64 %val, 0
+  br i1 %vz, label %ret_false, label %class_match
+class_match:
+  %ins = call i64 @tsp_instanceof(i64 %val, i64 %id)
+  %okc = icmp ne i64 %ins, 0
+  br i1 %okc, label %class_args, label %ret_false
+class_args:
+  %noargs = icmp sle i64 %cnt, 0
+  br i1 %noargs, label %ret_true, label %class_desc
+class_desc:
+  %odesc = call ptr @tsp_get_type_desc(i64 %val)
+  %odesc_null = icmp eq ptr %odesc, null
+  br i1 %odesc_null, label %ret_false, label %class_cmp
+class_cmp:
+  %eqd = call i64 @tsp_type_desc_equal(ptr %desc, ptr %odesc)
+  ret i64 %eqd
+check_iface:
+  %is_iface = icmp eq i64 %kind, 2
+  br i1 %is_iface, label %iface_ent, label %check_union
+iface_ent:
+  %ivk_bad = icmp ne i64 %val_kind, 0
+  br i1 %ivk_bad, label %ret_false, label %iface_zero
+iface_zero:
+  %ivz = icmp eq i64 %val, 0
+  br i1 %ivz, label %ret_false, label %iface_match
+iface_match:
+  %iptr = inttoptr i64 %val to ptr
+  %cid = load i64, ptr %iptr
+  %res = call i64 @tsp_class_implements(i64 %cid, i64 %id)
+  ret i64 %res
+check_union:
+  %is_union = icmp eq i64 %kind, 3
+  br i1 %is_union, label %union_ent, label %check_inter
+union_ent:
+  %uzero = icmp sle i64 %cnt, 0
+  br i1 %uzero, label %ret_false, label %union_start
+union_start:
+  br label %union_loop
+union_loop:
+  %ui = phi i64 [ 0, %union_start ], [ %uinext, %union_next ]
+  %udone = icmp sge i64 %ui, %cnt
+  br i1 %udone, label %ret_false, label %union_body
+union_body:
+  %uslot = getelementptr inbounds i64, ptr %args, i64 %ui
+  %uchild = load ptr, ptr %uslot
+  %ur = call i64 @tsp_instanceof_desc(i64 %val, i64 %val_kind, ptr %uchild)
+  %uok = icmp ne i64 %ur, 0
+  br i1 %uok, label %ret_true, label %union_next
+union_next:
+  %uinext = add i64 %ui, 1
+  br label %union_loop
+check_inter:
+  %is_inter = icmp eq i64 %kind, 4
+  br i1 %is_inter, label %inter_ent, label %check_array
+inter_ent:
+  %izero = icmp sle i64 %cnt, 0
+  br i1 %izero, label %ret_true, label %inter_start
+inter_start:
+  br label %inter_loop
+inter_loop:
+  %ii = phi i64 [ 0, %inter_start ], [ %iinext, %inter_next ]
+  %idone = icmp sge i64 %ii, %cnt
+  br i1 %idone, label %ret_true, label %inter_body
+inter_body:
+  %islot = getelementptr inbounds i64, ptr %args, i64 %ii
+  %ichild = load ptr, ptr %islot
+  %ir = call i64 @tsp_instanceof_desc(i64 %val, i64 %val_kind, ptr %ichild)
+  %iok = icmp ne i64 %ir, 0
+  br i1 %iok, label %inter_next, label %ret_false
+inter_next:
+  %iinext = add i64 %ii, 1
+  br label %inter_loop
+check_array:
+  %is_arrk = icmp eq i64 %kind, 5
+  %is_tupk = icmp eq i64 %kind, 6
+  %arrlike = or i1 %is_arrk, %is_tupk
+  br i1 %arrlike, label %array_ent, label %ret_false
+array_ent:
+  %vk_arr = icmp eq i64 %val_kind, 5
+  %arr_ok = icmp eq i64 %val_kind, 0
+  %maybe = or i1 %vk_arr, %arr_ok
+  br i1 %maybe, label %array_truecheck, label %ret_false
+array_truecheck:
+  %nz = icmp ne i64 %val, 0
+  %r2 = zext i1 %vk_arr to i64
+  %r3 = zext i1 %nz to i64
+  %both = and i1 %vk_arr, %nz
+  %r4 = zext i1 %both to i64
+  ret i64 %r4
+ret_true:
+  ret i64 1
+ret_false:
+  ret i64 0
+}
+"#;
+        let rendered = rtti
+            .replace("@@CLASS_LEN@@", &table_len.to_string())
+            .replace("@@PAIR_COUNT@@", &pair_count.to_string());
+        out.push_str(&rendered);
+        out.push('\n');
     }
 
     fn collect_console_aliases(&mut self, statements: &[MirStatement]) {
@@ -656,6 +1100,12 @@ ret_false:\n\
 
     fn emit_function(&mut self, out: &mut String, function: &MirFunctionDecl) {
         self.fn_ctx = FunctionBuilder::new(function.boxed_locals.clone());
+        self.fn_ctx.gen_fields = self
+            .module
+            .generator_field_maps
+            .get(&function.name)
+            .cloned()
+            .unwrap_or_default();
         self.loop_labels.clear();
         self.match_contexts.clear();
         self.in_async_fn = function.is_async;
@@ -663,6 +1113,9 @@ ret_false:\n\
         self.finally_stack.clear();
         for parameter in &function.parameters {
             self.fn_ctx.declare_param(parameter);
+        }
+        for type_param in &function.type_parameters {
+            self.fn_ctx.declare_param(&format!("$type${type_param}"));
         }
         for capture in &function.captures {
             if !self.fn_ctx.has_local(capture) {
@@ -695,7 +1148,8 @@ ret_false:\n\
         }
 
         let mut param_list = vec!["ptr %env".to_owned()];
-        for index in 0..function.parameters.len() {
+        let total_params = function.parameters.len() + function.type_parameters.len();
+        for index in 0..total_params {
             param_list.push(format!("i64 %arg{index}"));
         }
         let fn_sym = user_fn_symbol(&function.name);
@@ -727,6 +1181,9 @@ ret_false:\n\
             out.push_str("  %rest_word = ptrtoint ptr %rest_ptr to i64\n");
             call_args.push("i64 %rest_word".to_owned());
         }
+        for _ in 0..function.type_parameters.len() {
+            call_args.push("i64 0".to_owned());
+        }
         out.push_str(&format!(
             "  %res = call i64 {fn_sym}({})\n  ret i64 %res\n}}\n\n",
             call_args.join(", ")
@@ -745,6 +1202,10 @@ ret_false:\n\
     fn emit_statements(&mut self, statements: &[MirStatement]) {
         for statement in statements {
             if self.fn_ctx.terminated {
+                if matches!(statement, MirStatement::GenLabel(_)) {
+                    self.emit_statement(statement);
+                    continue;
+                }
                 break;
             }
             self.emit_statement(statement);
@@ -853,6 +1314,11 @@ ret_false:\n\
                         }
                         mir::MirForInitializer::Expression(expression) => {
                             let _ = self.emit_expression(*expression);
+                        }
+                        mir::MirForInitializer::Multiple(statements) => {
+                            for statement in statements {
+                                self.emit_statement(statement);
+                            }
                         }
                     }
                 }
@@ -1007,6 +1473,60 @@ ret_false:\n\
             } => {
                 self.emit_try_statement(body, catches, finally_body.as_deref());
             }
+            MirStatement::GenLabel(id) => {
+                let label = format!("gen_bb_{id}");
+                self.fn_ctx.emit_label(&label);
+            }
+            MirStatement::GenGoto(id) => {
+                let label = format!("gen_bb_{id}");
+                self.fn_ctx.emit_br(&label);
+            }
+            MirStatement::GenBranch {
+                condition,
+                when_true,
+                when_false,
+            } => {
+                let cond_word = self.emit_expression(*condition);
+                let cond_i1 = self.is_nonzero(&cond_word);
+                let t = format!("gen_bb_{when_true}");
+                let f = format!("gen_bb_{when_false}");
+                self.fn_ctx.emit_cond_br(&cond_i1, &t, &f);
+            }
+            MirStatement::GenYield { value, resume } => {
+                let val = self.emit_expression(*value);
+                let resume_word = resume.to_string();
+                self.store_var("$gen_state", &resume_word);
+                let res = self.emit_tagged_enum_words(0, &[val]);
+                let finished = if self.in_async_fn {
+                    let wrapped = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{wrapped} = call i64 @tsp_promise_resolve(i64 {res})"
+                    ));
+                    wrapped
+                } else {
+                    res
+                };
+                self.fn_ctx.emit_ret(&finished);
+            }
+            MirStatement::GenReturn { value } => {
+                let val = match value {
+                    Some(expr) => self.emit_expression(*expr),
+                    None => "0".to_owned(),
+                };
+                self.store_var("$gen_state", "-1");
+                self.store_var("$gen_ret", &val);
+                let res = self.emit_tagged_enum_words(1, &[val]);
+                let finished = if self.in_async_fn {
+                    let wrapped = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{wrapped} = call i64 @tsp_promise_resolve(i64 {res})"
+                    ));
+                    wrapped
+                } else {
+                    res
+                };
+                self.fn_ctx.emit_ret(&finished);
+            }
         }
     }
 
@@ -1020,7 +1540,11 @@ ret_false:\n\
                 let left_val = self.emit_expression(left);
                 let right_val = self.emit_expression(right);
                 if op == "+" && self.binary_add_is_string(left, right) {
-                    self.emit_string_concat(&left_val, &right_val)
+                    let left_kind = self.expression_value_kind(left);
+                    let right_kind = self.expression_value_kind(right);
+                    let left_str = self.emit_value_to_string(&left_val, left_kind);
+                    let right_str = self.emit_value_to_string(&right_val, right_kind);
+                    self.emit_string_concat(&left_str, &right_str)
                 } else if matches!(
                     op.as_str(),
                     "==" | "===" | "!=" | "!==" | "<" | "<=" | ">" | ">="
@@ -1094,6 +1618,276 @@ ret_false:\n\
                 } else {
                     old
                 }
+            }
+            MirExpression::UpdateIndex {
+                object,
+                index,
+                op,
+                prefix,
+                kind,
+            } => {
+                let obj_word = self.emit_expression(object);
+                let idx_val = self.emit_expression(index);
+                let obj_ptr = self.inttoptr(&obj_word);
+                let old = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{old} = call i64 @tsp_array_index(ptr {obj_ptr}, i64 {idx_val})"
+                ));
+                let one = "1".to_owned();
+                let delta = if kind == MirValueKind::Float {
+                    let one_f = (1.0f64).to_bits() as i64;
+                    let _ = one_f;
+                    let old_f = self.bitcast_i64_to_double(&old);
+                    let one_d = self.fn_ctx.fresh_reg();
+                    self.fn_ctx
+                        .push_inst(&format!("{one_d} = fadd double 1.0, 0.0"));
+                    let updated_f = self.fn_ctx.fresh_reg();
+                    let inst = if op == "++" { "fadd" } else { "fsub" };
+                    self.fn_ctx
+                        .push_inst(&format!("{updated_f} = {inst} double {old_f}, 1.0"));
+                    self.bitcast_double_to_i64(&updated_f)
+                } else {
+                    let updated = self.fn_ctx.fresh_reg();
+                    let inst = if op == "++" { "add" } else { "sub" };
+                    self.fn_ctx
+                        .push_inst(&format!("{updated} = {inst} i64 {old}, {one}"));
+                    updated
+                };
+                self.emit_array_set(&obj_word, &idx_val, &delta);
+                if prefix {
+                    delta
+                } else {
+                    old
+                }
+            }
+            MirExpression::UpdateField {
+                object,
+                offset,
+                op,
+                prefix,
+            } => {
+                let obj_word = self.emit_expression(object);
+                let obj_ptr = self.inttoptr(&obj_word);
+                let slot_ptr = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{slot_ptr} = getelementptr inbounds i64, ptr {obj_ptr}, i64 {offset}"
+                ));
+                let old = self.load_i64(&slot_ptr);
+                let inst = if op == "++" { "add" } else { "sub" };
+                let updated = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{updated} = {inst} i64 {old}, 1"));
+                self.fn_ctx
+                    .push_inst(&format!("store i64 {updated}, ptr {slot_ptr}"));
+                if prefix {
+                    updated
+                } else {
+                    old
+                }
+            }
+            MirExpression::TaggedEnumSpread { tag, segments } => {
+                let arr_word = self.emit_array_concat(&segments);
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{res} = call i64 @tsp_tagged_from_array(i64 {tag}, i64 {arr_word})"
+                ));
+                res
+            }
+            MirExpression::AsCast {
+                value,
+                target_class_id,
+                target_kind,
+                known_kind,
+            } => {
+                let val = self.emit_expression(value);
+                if let Some(cid) = target_class_id {
+                    let ok = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{ok} = call i64 @tsp_instanceof(i64 {val}, i64 {cid})"
+                    ));
+                    let ok_i1 = self.is_nonzero(&ok);
+                    let pass = self.fn_ctx.fresh_label("cast_ok");
+                    let fail = self.fn_ctx.fresh_label("cast_fail");
+                    self.fn_ctx.emit_cond_br(&ok_i1, &pass, &fail);
+                    self.fn_ctx.emit_label(&fail);
+                    self.fn_ctx
+                        .push_inst("call void @tsp_trap(ptr @.tsp_trap_cast_str)");
+                    self.fn_ctx.push_inst("unreachable");
+                    self.fn_ctx.terminated = true;
+                    self.fn_ctx.emit_label(&pass);
+                    let pass = self.fn_ctx.fresh_label("cast_done");
+                    self.fn_ctx.emit_label(&pass);
+                    val
+                } else if let Some(target) = target_kind {
+                    let compatible = match target {
+                        MirValueKind::Number => matches!(
+                            known_kind,
+                            MirValueKind::Number | MirValueKind::Float | MirValueKind::Unknown
+                        ),
+                        MirValueKind::String => {
+                            matches!(known_kind, MirValueKind::String | MirValueKind::Unknown)
+                        }
+                        MirValueKind::Boolean => {
+                            matches!(known_kind, MirValueKind::Boolean | MirValueKind::Unknown)
+                        }
+                        MirValueKind::BigInt => {
+                            matches!(known_kind, MirValueKind::BigInt | MirValueKind::Unknown)
+                        }
+                        MirValueKind::Null | MirValueKind::Undefined => {
+                            matches!(known_kind, MirValueKind::Unknown)
+                                || known_kind == target
+                                || known_kind == MirValueKind::Null
+                                || known_kind == MirValueKind::Undefined
+                        }
+                        _ => true,
+                    };
+                    if !compatible {
+                        self.fn_ctx
+                            .push_inst("call void @tsp_trap(ptr @.tsp_trap_cast_str)");
+                        self.fn_ctx.push_inst("unreachable");
+                        self.fn_ctx.terminated = true;
+                    }
+                    val
+                } else {
+                    val
+                }
+            }
+            MirExpression::AsCastDesc { value, target } => {
+                let val = self.emit_expression(value);
+                let desc_word = self.emit_expression(target);
+                let desc_ptr = self.inttoptr(&desc_word);
+                let val_kind = mir_kind_code(self.expression_value_kind(value));
+                let ok = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{ok} = call i64 @tsp_instanceof_desc(i64 {val}, i64 {val_kind}, ptr {desc_ptr})"
+                ));
+                let ok_i1 = self.is_nonzero(&ok);
+                let pass = self.fn_ctx.fresh_label("cast_desc_ok");
+                let fail = self.fn_ctx.fresh_label("cast_desc_fail");
+                self.fn_ctx.emit_cond_br(&ok_i1, &pass, &fail);
+                self.fn_ctx.emit_label(&fail);
+                self.fn_ctx
+                    .push_inst("call void @tsp_trap(ptr @.tsp_trap_cast_str)");
+                self.fn_ctx.push_inst("unreachable");
+                self.fn_ctx.terminated = true;
+                self.fn_ctx.emit_label(&pass);
+                val
+            }
+            MirExpression::TypeDesc(index) => {
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{res} = ptrtoint ptr @.tsp_td_{index} to i64"));
+                res
+            }
+            MirExpression::TypeDescBuild { kind, id, args } => {
+                let (count, argv) = self.emit_desc_args_ptr(&args);
+                let ptr = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{ptr} = call ptr @tsp_make_type_desc(i64 {kind}, i64 {id}, i64 {count}, ptr {argv})"
+                ));
+                self.ptrtoint(&ptr)
+            }
+            MirExpression::ClassTypeArg { object, index } => {
+                let obj_word = self.emit_expression(object);
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{res} = call i64 @tsp_get_type_arg(i64 {obj_word}, i64 {index})"
+                ));
+                res
+            }
+            MirExpression::GenericCall {
+                callee,
+                args,
+                type_args,
+            } => {
+                let name = match self.module.expression(callee) {
+                    MirExpression::Local { name } => name.clone(),
+                    _ => {
+                        self.unsupported("泛型调用的非直接目标");
+                        return "0".to_owned();
+                    }
+                };
+                let mut extra = Vec::with_capacity(type_args.len());
+                for ta in &type_args {
+                    let word = self.emit_expression(*ta);
+                    let desc_ptr = self.inttoptr(&word);
+                    let direct = self.ptrtoint_of_desc(&desc_ptr);
+                    extra.push(direct);
+                }
+                self.emit_direct_call_with_extra(&name, &args, extra)
+            }
+            MirExpression::InstanceOfDesc { value, target } => {
+                let val = self.emit_expression(value);
+                let desc_word = self.emit_expression(target);
+                let desc_ptr = self.inttoptr(&desc_word);
+                let val_kind = mir_kind_code(self.expression_value_kind(value));
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{res} = call i64 @tsp_instanceof_desc(i64 {val}, i64 {val_kind}, ptr {desc_ptr})"
+                ));
+                res
+            }
+            MirExpression::PromiseCombinator { kind, values } => {
+                let arr_word = self.emit_expression(values);
+                let helper = match kind {
+                    mir::MirPromiseCombinator::All => "@tsp_promise_all",
+                    mir::MirPromiseCombinator::Race => "@tsp_promise_race",
+                    mir::MirPromiseCombinator::AllSettled => "@tsp_promise_all_settled",
+                    mir::MirPromiseCombinator::Any => "@tsp_promise_any",
+                };
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{res} = call i64 {helper}(i64 {arr_word})"));
+                res
+            }
+            MirExpression::PromiseWithResolvers => {
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{res} = call i64 @tsp_promise_with_resolvers()"));
+                res
+            }
+            MirExpression::SetTimeout {
+                callback,
+                delay,
+                args,
+            } => {
+                let cb = self.emit_expression(callback);
+                let delay_word = match delay {
+                    Some(d) => self.emit_expression(d),
+                    None => "0".to_owned(),
+                };
+                let args_word = self.emit_array_literal(&args);
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{res} = call i64 @tsp_set_timeout(i64 {cb}, i64 {delay_word}, i64 {args_word})"
+                ));
+                res
+            }
+            MirExpression::ClearTimeout { handle } => {
+                let handle_word = match handle {
+                    Some(h) => self.emit_expression(h),
+                    None => "0".to_owned(),
+                };
+                self.fn_ctx
+                    .push_inst(&format!("call void @tsp_clear_timeout(i64 {handle_word})"));
+                "0".to_owned()
+            }
+            MirExpression::AbortControllerNew => {
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{res} = call i64 @tsp_abort_controller_new()"));
+                res
+            }
+            MirExpression::AbortSignalAbort { reason } => {
+                let reason_word = match reason {
+                    Some(r) => self.emit_expression(r),
+                    None => "0".to_owned(),
+                };
+                let res = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{res} = call i64 @tsp_abort_signal_abort(i64 {reason_word})"
+                ));
+                res
             }
             MirExpression::Assign { target, op, value } => {
                 self.emit_assign_expression(&target, op.as_deref(), value)
@@ -1201,7 +1995,10 @@ ret_false:\n\
                 let val = self.emit_expression(operand);
                 let helper = match kind {
                     MirSpecialTest::IsNaN => "@tsp_is_nan",
-                    MirSpecialTest::IsInfinity => "@tsp_is_inf",
+                    MirSpecialTest::IsInfinity | MirSpecialTest::IsPositiveInfinity => {
+                        "@tsp_is_pos_inf"
+                    }
+                    MirSpecialTest::IsNegativeInfinity => "@tsp_is_neg_inf",
                 };
                 let res = self.fn_ctx.fresh_reg();
                 self.fn_ctx
@@ -1230,7 +2027,15 @@ ret_false:\n\
                 field_count,
                 ctor_fn,
                 args,
-            } => self.emit_new_object(class_id, &class_name, field_count, &ctor_fn, &args),
+                type_descs,
+            } => self.emit_new_object(
+                class_id,
+                &class_name,
+                field_count,
+                &ctor_fn,
+                &args,
+                &type_descs,
+            ),
             MirExpression::VirtualCall {
                 object,
                 vtable_slot,
@@ -1296,6 +2101,25 @@ ret_false:\n\
                 res
             }
         }
+    }
+
+    /// Evaluates descriptor argument expressions into a contiguous argument
+    /// buffer, returning `(count, ptr)`.
+    fn emit_desc_args_ptr(&mut self, args: &[mir::MirExprId]) -> (usize, String) {
+        if args.is_empty() {
+            return (0, "null".to_owned());
+        }
+        let arr_word = self.emit_array_literal(args);
+        let arr_ptr = self.inttoptr(&arr_word);
+        let argv = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{argv} = getelementptr inbounds i64, ptr {arr_ptr}, i64 1"
+        ));
+        (args.len(), argv)
+    }
+
+    fn ptrtoint_of_desc(&mut self, desc_ptr: &str) -> String {
+        self.ptrtoint(desc_ptr)
     }
 
     fn emit_try_statement(
@@ -1626,8 +2450,22 @@ ret_false:\n\
             "+" => self.emit_simple_binop("add", left, right),
             "-" => self.emit_simple_binop("sub", left, right),
             "*" => self.emit_simple_binop("mul", left, right),
-            "/" => self.emit_simple_binop("sdiv", left, right),
-            "%" => self.emit_simple_binop("srem", left, right),
+            "/" | "%" => {
+                let is_zero = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{is_zero} = icmp eq i64 {right}, 0"));
+                let ok_lbl = self.fn_ctx.fresh_label("div_ok");
+                let trap_lbl = self.fn_ctx.fresh_label("div_trap");
+                self.fn_ctx.emit_cond_br(&is_zero, &trap_lbl, &ok_lbl);
+                self.fn_ctx.emit_label(&trap_lbl);
+                self.fn_ctx
+                    .push_inst("call void @tsp_trap(ptr @.tsp_trap_div0_str)");
+                self.fn_ctx.push_inst("unreachable");
+                self.fn_ctx.terminated = true;
+                self.fn_ctx.emit_label(&ok_lbl);
+                let inst = if op == "/" { "sdiv" } else { "srem" };
+                self.emit_simple_binop(inst, left, right)
+            }
             "&" => self.emit_simple_binop("and", left, right),
             "|" => self.emit_simple_binop("or", left, right),
             "^" => self.emit_simple_binop("xor", left, right),
@@ -1830,7 +2668,43 @@ ret_false:\n\
                 .push_inst(&format!("{res} = call i64 {helper}(ptr {obj_ptr})"));
             return res;
         }
-        self.unsupported(format!("成员 `{property}`（目前只支持 `.length`）"));
+        if property == "signal" {
+            let obj_ptr = self.inttoptr(obj_val);
+            let res = self.fn_ctx.fresh_reg();
+            self.fn_ctx.push_inst(&format!(
+                "{res} = call i64 @tsp_abort_controller_signal(i64 {obj_val})"
+            ));
+            let _ = obj_ptr;
+            return res;
+        }
+        if property == "aborted" {
+            let res = self.fn_ctx.fresh_reg();
+            self.fn_ctx.push_inst(&format!(
+                "{res} = call i64 @tsp_abort_signal_aborted(i64 {obj_val})"
+            ));
+            return res;
+        }
+        if property == "reason" {
+            let res = self.fn_ctx.fresh_reg();
+            self.fn_ctx.push_inst(&format!(
+                "{res} = call i64 @tsp_abort_signal_reason(i64 {obj_val})"
+            ));
+            return res;
+        }
+        if matches!(property, "promise" | "resolve" | "reject") {
+            let obj_ptr = self.inttoptr(obj_val);
+            let offset = match property {
+                "promise" => 0,
+                "resolve" => 1,
+                _ => 2,
+            };
+            let slot = self.fn_ctx.fresh_reg();
+            self.fn_ctx.push_inst(&format!(
+                "{slot} = getelementptr inbounds i64, ptr {obj_ptr}, i64 {offset}"
+            ));
+            return self.load_i64(&slot);
+        }
+        self.unsupported(format!("成员 `{property}`（目前不支持该成员访问）"));
         "0".to_owned()
     }
 
@@ -1839,7 +2713,7 @@ ret_false:\n\
         if self.expression_value_kind(object) == MirValueKind::String {
             let res_ptr = self.fn_ctx.fresh_reg();
             self.fn_ctx.push_inst(&format!(
-                "{res_ptr} = call ptr @tsp_string_char_at(ptr {obj_ptr}, i64 {idx_val})"
+                "{res_ptr} = call ptr @tsp_string_index(ptr {obj_ptr}, i64 {idx_val})"
             ));
             self.ptrtoint(&res_ptr)
         } else {
@@ -1856,7 +2730,7 @@ ret_false:\n\
         let bytes = 8 + count * 8;
         let arr_ptr = self.fn_ctx.fresh_reg();
         self.fn_ctx
-            .push_inst(&format!("{arr_ptr} = call ptr @malloc(i64 {bytes})"));
+            .push_inst(&format!("{arr_ptr} = call ptr @tsp_alloc(i64 {bytes})"));
         self.fn_ctx
             .push_inst(&format!("store i64 {count}, ptr {arr_ptr}"));
         for (index, element) in elements.iter().enumerate() {
@@ -1900,15 +2774,14 @@ ret_false:\n\
         self.ptrtoint(&arr_ptr)
     }
 
-    fn emit_tagged_enum(&mut self, tag: i64, fields: &[mir::MirExprId]) -> String {
-        let bytes = 8 + fields.len() * 8;
+    fn emit_tagged_enum_words(&mut self, tag: i64, values: &[String]) -> String {
+        let bytes = 8 + values.len() * 8;
         let obj_ptr = self.fn_ctx.fresh_reg();
         self.fn_ctx
-            .push_inst(&format!("{obj_ptr} = call ptr @malloc(i64 {bytes})"));
+            .push_inst(&format!("{obj_ptr} = call ptr @tsp_alloc(i64 {bytes})"));
         self.fn_ctx
             .push_inst(&format!("store i64 {tag}, ptr {obj_ptr}"));
-        for (index, field) in fields.iter().enumerate() {
-            let val = self.emit_expression(*field);
+        for (index, val) in values.iter().enumerate() {
             let slot_ptr = self.fn_ctx.fresh_reg();
             let offset = index + 1;
             self.fn_ctx.push_inst(&format!(
@@ -1920,6 +2793,14 @@ ret_false:\n\
         self.ptrtoint(&obj_ptr)
     }
 
+    fn emit_tagged_enum(&mut self, tag: i64, fields: &[mir::MirExprId]) -> String {
+        let mut values = Vec::with_capacity(fields.len());
+        for field in fields {
+            values.push(self.emit_expression(*field));
+        }
+        self.emit_tagged_enum_words(tag, &values)
+    }
+
     fn emit_new_object(
         &mut self,
         class_id: i64,
@@ -1927,11 +2808,12 @@ ret_false:\n\
         field_count: usize,
         ctor_fn: &str,
         args: &[MirCallArg],
+        type_descs: &[mir::MirExprId],
     ) -> String {
         let bytes = (2 + field_count) * 8;
         let obj_ptr = self.fn_ctx.fresh_reg();
         self.fn_ctx
-            .push_inst(&format!("{obj_ptr} = call ptr @malloc(i64 {bytes})"));
+            .push_inst(&format!("{obj_ptr} = call ptr @tsp_alloc(i64 {bytes})"));
         self.fn_ctx.push_inst(&format!(
             "call void @llvm.memset.p0.i64(ptr {obj_ptr}, i8 0, i64 {bytes}, i1 false)"
         ));
@@ -1945,6 +2827,16 @@ ret_false:\n\
         self.fn_ctx
             .push_inst(&format!("store ptr {vt_sym}, ptr {vt_slot}"));
         let obj_word = self.ptrtoint(&obj_ptr);
+        if !type_descs.is_empty() {
+            let (count, argv) = self.emit_desc_args_ptr(type_descs);
+            let desc = self.fn_ctx.fresh_reg();
+            self.fn_ctx.push_inst(&format!(
+                "{desc} = call ptr @tsp_make_class_desc(i64 {class_id}, i64 {count}, ptr {argv})"
+            ));
+            self.fn_ctx.push_inst(&format!(
+                "call void @tsp_set_type_desc(i64 {obj_word}, ptr {desc})"
+            ));
+        }
         let thunk_sym = user_thunk_symbol(ctor_fn);
         let _ = self.emit_thunk_call_with_receiver(&thunk_sym, &obj_word, args);
         obj_word
@@ -2057,7 +2949,7 @@ ret_false:\n\
         let bytes = 16 + captures.len() * 8;
         let clos_ptr = self.fn_ctx.fresh_reg();
         self.fn_ctx
-            .push_inst(&format!("{clos_ptr} = call ptr @malloc(i64 {bytes})"));
+            .push_inst(&format!("{clos_ptr} = call ptr @tsp_alloc(i64 {bytes})"));
         let thunk_sym = user_thunk_symbol(function);
         self.fn_ctx
             .push_inst(&format!("store ptr {thunk_sym}, ptr {clos_ptr}"));
@@ -2144,6 +3036,79 @@ ret_false:\n\
                     ));
                     return self.ptrtoint(&sliced_ptr);
                 }
+                if matches!(property.as_str(), "then" | "catch" | "finally") {
+                    let recv = self.emit_expression(object);
+                    if property == "then" {
+                        let onf = match args.first() {
+                            Some(a) => self.emit_expression(*a),
+                            None => "0".to_owned(),
+                        };
+                        let onr = match args.get(1) {
+                            Some(a) => self.emit_expression(*a),
+                            None => "0".to_owned(),
+                        };
+                        let res = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!(
+                            "{res} = call i64 @tsp_promise_then(i64 {recv}, i64 {onf}, i64 {onr})"
+                        ));
+                        return res;
+                    }
+                    if property == "catch" {
+                        let onr = match args.first() {
+                            Some(a) => self.emit_expression(*a),
+                            None => "0".to_owned(),
+                        };
+                        let res = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!(
+                            "{res} = call i64 @tsp_promise_then(i64 {recv}, i64 0, i64 {onr})"
+                        ));
+                        return res;
+                    }
+                    let onfin = match args.first() {
+                        Some(a) => self.emit_expression(*a),
+                        None => "0".to_owned(),
+                    };
+                    let res = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{res} = call i64 @tsp_promise_finally(i64 {recv}, i64 {onfin})"
+                    ));
+                    return res;
+                }
+                if property == "abort" || property == "dispose" {
+                    let recv = self.emit_expression(object);
+                    let reason = if property == "abort" {
+                        match args.first() {
+                            Some(a) => self.emit_expression(*a),
+                            None => "0".to_owned(),
+                        }
+                    } else {
+                        "0".to_owned()
+                    };
+                    self.fn_ctx.push_inst(&format!(
+                        "call void @tsp_abort_controller_abort(i64 {recv}, i64 {reason})"
+                    ));
+                    return "0".to_owned();
+                }
+                if property == "throwIfAborted" {
+                    let recv = self.emit_expression(object);
+                    self.fn_ctx.push_inst(&format!(
+                        "call void @tsp_abort_signal_throw_if_aborted(i64 {recv})"
+                    ));
+                    return "0".to_owned();
+                }
+                if property == "resolve" || property == "reject" {
+                    let recv = self.emit_expression(object);
+                    let recv_ptr = self.inttoptr(&recv);
+                    let offset = if property == "resolve" { 1 } else { 2 };
+                    let slot = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{slot} = getelementptr inbounds i64, ptr {recv_ptr}, i64 {offset}"
+                    ));
+                    let clos_word = self.load_i64(&slot);
+                    let call_args: Vec<MirCallArg> =
+                        args.iter().copied().map(MirCallArg::Value).collect();
+                    return self.emit_closure_call_with_args(&clos_word, &call_args, None);
+                }
                 self.unsupported("只支持 `Console.log` 和 `Number.toString` 调用");
                 "0".to_owned()
             }
@@ -2176,6 +3141,21 @@ ret_false:\n\
     }
 
     fn emit_direct_call(&mut self, name: &str, args: &[mir::MirExprId]) -> String {
+        let hidden = self
+            .module
+            .function_type_params
+            .get(name)
+            .map(|params| vec!["0".to_owned(); params.len()])
+            .unwrap_or_default();
+        self.emit_direct_call_with_extra(name, args, hidden)
+    }
+
+    fn emit_direct_call_with_extra(
+        &mut self,
+        name: &str,
+        args: &[mir::MirExprId],
+        extra: Vec<String>,
+    ) -> String {
         let expected_params = self.module.function_param_kinds.get(name).cloned();
         let param_count = self.module.function_param_counts.get(name).copied();
         let has_rest = self
@@ -2185,20 +3165,13 @@ ret_false:\n\
             .copied()
             .unwrap_or(false);
 
-        if let Some(param_count) = param_count {
-            if !has_rest && args.len() > param_count {
-                self.unsupported("实参多于形参的调用");
-                return "0".to_owned();
-            }
-        }
-
         let fixed_count = if has_rest {
             param_count.unwrap_or(args.len()).saturating_sub(1)
         } else {
             param_count.unwrap_or(args.len())
         };
 
-        let mut evaluated_args = Vec::with_capacity(param_count.unwrap_or(args.len()));
+        let mut evaluated_args = Vec::with_capacity(fixed_count);
         for index in 0..fixed_count {
             if let Some(&argument) = args.get(index) {
                 let raw = self.emit_expression(argument);
@@ -2219,6 +3192,11 @@ ret_false:\n\
                 evaluated_args.push("0".to_owned());
             }
         }
+        // Extra arguments beyond the declared parameters are still evaluated
+        // left-to-right for their side effects, then discarded.
+        for &argument in args.iter().skip(fixed_count) {
+            let _ = self.emit_expression(argument);
+        }
         if has_rest {
             let rest_slice = if args.len() > fixed_count {
                 &args[fixed_count..]
@@ -2231,6 +3209,9 @@ ret_false:\n\
 
         let mut call_parts = vec!["ptr null".to_owned()];
         for val in &evaluated_args {
+            call_parts.push(format!("i64 {val}"));
+        }
+        for val in &extra {
             call_parts.push(format!("i64 {val}"));
         }
         let sym = user_fn_symbol(name);
@@ -2383,8 +3364,12 @@ ret_false:\n\
                 self.ptrtoint(&ptr)
             }
             MirValueKind::Array => {
-                self.unsupported("把数组渲染成字符串");
-                "0".to_owned()
+                let arr_ptr = self.inttoptr(val);
+                let ptr = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{ptr} = call ptr @tsp_array_to_string(ptr {arr_ptr})"
+                ));
+                self.ptrtoint(&ptr)
             }
         }
     }
@@ -2453,10 +3438,6 @@ ret_false:\n\
                 let part_val = self.emit_expression(*part);
                 let kind = self.expression_value_kind(*part);
                 let rendered = match kind {
-                    MirValueKind::Array => {
-                        self.unsupported("模板字面量中的数组插值");
-                        self.ptrtoint("@.tsp_empty_str")
-                    }
                     MirValueKind::Unknown => {
                         self.emit_value_to_string(&part_val, MirValueKind::Number)
                     }
@@ -2482,6 +3463,15 @@ ret_false:\n\
     }
 
     fn load_var(&mut self, name: &str) -> String {
+        if let Some(offset) = self.fn_ctx.gen_fields.get(name).copied() {
+            let obj_word = self.load_var("$gen_self");
+            let obj_ptr = self.inttoptr(&obj_word);
+            let slot_ptr = self.fn_ctx.fresh_reg();
+            self.fn_ctx.push_inst(&format!(
+                "{slot_ptr} = getelementptr inbounds i64, ptr {obj_ptr}, i64 {offset}"
+            ));
+            return self.load_i64(&slot_ptr);
+        }
         if self.module.globals.contains(name) {
             let sym = user_global_symbol(name);
             return self.load_i64(&sym);
@@ -2498,6 +3488,9 @@ ret_false:\n\
     }
 
     fn load_var_or_fn(&mut self, name: &str) -> String {
+        if self.fn_ctx.gen_fields.contains_key(name) {
+            return self.load_var(name);
+        }
         if self.module.globals.contains(name) {
             let sym = user_global_symbol(name);
             return self.load_i64(&sym);
@@ -2510,6 +3503,17 @@ ret_false:\n\
     }
 
     fn store_var(&mut self, name: &str, val: &str) {
+        if let Some(offset) = self.fn_ctx.gen_fields.get(name).copied() {
+            let obj_word = self.load_var("$gen_self");
+            let obj_ptr = self.inttoptr(&obj_word);
+            let slot_ptr = self.fn_ctx.fresh_reg();
+            self.fn_ctx.push_inst(&format!(
+                "{slot_ptr} = getelementptr inbounds i64, ptr {obj_ptr}, i64 {offset}"
+            ));
+            self.fn_ctx
+                .push_inst(&format!("store i64 {val}, ptr {slot_ptr}"));
+            return;
+        }
         if self.module.globals.contains(name) {
             let sym = user_global_symbol(name);
             self.fn_ctx
@@ -2543,7 +3547,7 @@ ret_false:\n\
             let val = self.load_i64(&ptr_name);
             let cell = self.fn_ctx.fresh_reg();
             self.fn_ctx
-                .push_inst(&format!("{cell} = call ptr @malloc(i64 8)"));
+                .push_inst(&format!("{cell} = call ptr @tsp_alloc(i64 8)"));
             self.fn_ctx
                 .push_inst(&format!("store i64 {val}, ptr {cell}"));
             self.ptrtoint(&cell)

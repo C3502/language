@@ -42,6 +42,9 @@ fn run_native(llvm_ir: &str) -> Option<std::process::Output> {
     let link = match link {
         Ok(link) => link,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            if std::env::var_os("TSP_REQUIRE_NATIVE_CLANG").is_some() {
+                panic!("TSP_REQUIRE_NATIVE_CLANG is set but `clang` was not found: {error}");
+            }
             eprintln!("skipping native integration assertion: `clang` was not found");
             let _ = std::fs::remove_file(&binary_path);
             return None;
@@ -82,6 +85,15 @@ fn run_native(llvm_ir: &str) -> Option<std::process::Output> {
     Some(output.expect("failed to collect native binary output"))
 }
 
+fn normalize_stdout(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    if cfg!(windows) {
+        text.replace("\r\n", "\n")
+    } else {
+        text.into_owned()
+    }
+}
+
 fn assert_native_stdout(source: &str, expected: &str) {
     let assembly = emit_module(source, Path::new("in-memory-test.tsp")).unwrap();
     let Some(output) = run_native(&assembly) else {
@@ -92,10 +104,10 @@ fn assert_native_stdout(source: &str, expected: &str) {
         output.status.success(),
         "binary exited with {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
-        String::from_utf8_lossy(&output.stdout),
+        normalize_stdout(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert_eq!(normalize_stdout(&output.stdout), expected);
 }
 
 fn assert_native_project_stdout(files: &[(&str, &str)], entry: &str, expected: &str) {
@@ -128,10 +140,10 @@ fn assert_native_project_stdout(files: &[(&str, &str)], entry: &str, expected: &
         output.status.success(),
         "binary exited with {}\nstdout:\n{}\nstderr:\n{}",
         output.status,
-        String::from_utf8_lossy(&output.stdout),
+        normalize_stdout(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(String::from_utf8_lossy(&output.stdout), expected);
+    assert_eq!(normalize_stdout(&output.stdout), expected);
 }
 
 #[test]
@@ -1163,27 +1175,29 @@ main()
 }
 
 #[test]
-fn runs_call_with_more_arguments_than_parameters_is_rejected() {
-    let source = r#"import { Console } from "std/process"
+fn runs_call_with_more_arguments_evaluates_extra_arguments() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
 
-function one(a): void {
+let calls = 0
+
+function bump(): number {
+  calls += 1
+  return calls
+}
+
+function one(a: number): void {
   Console.log(a)
 }
 
 function main(): void {
-  one(1, 2)
+  one(1, Console.log("first"), Console.log("second"))
+  Console.log(calls)
 }
 
 main()
-"#;
-    let result = tsp_backend_native::emit_module(source, Path::new("in-memory-test.tsp"));
-    assert!(result.is_err(), "expected a diagnostic, got assembly");
-    let diagnostics = result.unwrap_err();
-    assert!(
-        diagnostics
-            .iter()
-            .any(|d| d.to_string().contains("实参多于形参")),
-        "unexpected diagnostics: {diagnostics:?}"
+"#,
+        "first\nsecond\n1\n0\n",
     );
 }
 
@@ -2107,5 +2121,717 @@ Console.log(v, Color.Green)
         ],
         "main.tsp",
         "7 15 42\n10 17 17\n30 3\n6 true true\n100 2\n",
+    );
+}
+
+fn assert_native_trap(source: &str) {
+    let assembly = emit_module(source, Path::new("in-memory-test.tsp")).unwrap();
+    let Some(output) = run_native(&assembly) else {
+        return;
+    };
+    let stdout = normalize_stdout(&output.stdout);
+    assert!(
+        !output.status.success(),
+        "expected a trap exit, but the binary succeeded\nstdout:\n{stdout}"
+    );
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stdout.contains("Trap"),
+        "expected trap diagnostic on stdout, got:\n{stdout}"
+    );
+}
+
+#[test]
+fn runs_generators_next_yield_return_and_for_of() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function* nums() {
+  yield 1
+  yield 2
+  return 3
+}
+
+let g = nums()
+let r1 = g.next()
+let r2 = g.next()
+let r3 = g.next()
+let r4 = g.next()
+Console.log(match (r1) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "d" + v.toString(),
+})
+Console.log(match (r2) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "d" + v.toString(),
+})
+Console.log(match (r3) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "d" + v.toString(),
+})
+Console.log(match (r4) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "d" + v.toString(),
+})
+let sum = 0
+for (let v of nums()) {
+  sum += v
+}
+Console.log(sum)
+"#,
+        "y1\ny2\nd3\nd3\n3\n",
+    );
+}
+
+#[test]
+fn runs_generator_loops_yield_delegate_and_finally() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function* core() {
+  try {
+    for (let i = 0; i < 4; i = i + 1) {
+      if (i == 1) {
+        continue
+      }
+      yield i
+    }
+  } finally {
+    Console.log("fin")
+  }
+}
+
+function* outer() {
+  yield 10
+  yield* core()
+  yield* [100, 200]
+  yield 20
+}
+
+let out = ""
+for (let v of outer()) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+"#,
+        "fin\n10,0,2,3,100,200,20,\n",
+    );
+}
+
+#[test]
+fn runs_class_generator_methods_and_custom_iterable_for_of() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Range {
+  constructor(public limit: number) {}
+  *values() {
+    yield 10
+    yield 20
+    yield 30
+  }
+  iterator() {
+    return this.values()
+  }
+}
+
+let r = new Range(3)
+let total = 0
+for (let v of r) {
+  total += v
+}
+let it = r.iterator()
+Console.log(match (it.next()) {
+  IteratorResult.Yield(v) => v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+Console.log(total)
+let direct = 0
+for (let v of r.values()) {
+  direct += v
+}
+Console.log(direct)
+"#,
+        "10\n60\n60\n",
+    );
+}
+
+#[test]
+fn runs_async_generator_and_for_await_of() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+async function* nums() {
+  yield 1
+  yield 2
+  yield 3
+}
+
+let sum = 0
+for await (let v of nums()) {
+  sum += v
+}
+Console.log(sum)
+"#,
+        "6\n",
+    );
+}
+
+#[test]
+fn runs_interface_default_methods() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+interface Greeter {
+  greet(): string {
+    return "hello"
+  }
+}
+
+class Base {
+  base(): string { return "base" }
+}
+
+class DefaultGreeter extends Base implements Greeter {}
+
+class OverrideGreeter implements Greeter {
+  greet(): string { return "override" }
+}
+
+Console.log(new DefaultGreeter().greet())
+Console.log(new DefaultGreeter().base())
+Console.log(new OverrideGreeter().greet())
+"#,
+        "hello\nbase\noverride\n",
+    );
+}
+
+#[test]
+fn runs_callable_constructors_and_spread_arguments() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+enum Pair {
+  Make(left: number, right: number),
+}
+
+class Point {
+  constructor(public x: number, public y: number) {}
+  sum(): number { return this.x + this.y }
+}
+
+class Point3D extends Point {
+  constructor(x: number, y: number, public z: number) {
+    super(...[x, y])
+  }
+  total(): number { return this.sum() + this.z }
+}
+
+let p = Point(2, 3)
+let q = new Point(4, 5)
+Console.log(p.sum(), q.sum())
+let p3 = Point3D(1, 2, 3)
+Console.log(p3.total())
+let args = [7, 8]
+let made = Pair.Make(...args)
+Console.log(match (made) {
+  Pair.Make(l, r) => l.toString() + "," + r.toString()
+})
+"#,
+        "5 9\n6\n7,8\n",
+    );
+}
+
+#[test]
+fn runs_update_on_fields_and_array_elements_and_multi_var_loops() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Box {
+  constructor(public n: number) {}
+}
+
+let b = new Box(5)
+b.n++
+Console.log(b.n)
+Console.log(++b.n)
+Console.log(--b.n)
+let a = [1, 2, 3]
+a[1]++
+Console.log(a[1])
+++a[2]
+Console.log(a[2])
+--a[0]
+Console.log(a[0])
+
+let total = 0
+for (let i = 0, j = 10; i < 3; i++) {
+  total += i + j
+}
+Console.log(total)
+
+let pairs = [[1, 2], [3, 4]]
+let sum = 0
+for (let [k, v] of pairs) {
+  sum += k * v
+}
+Console.log(sum)
+"#,
+        "6\n7\n6\n3\n4\n0\n33\n14\n",
+    );
+}
+
+#[test]
+fn runs_array_rendering_and_template_interpolation() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let arr = [1, 2, 3]
+Console.log(arr)
+Console.log("run:" + arr)
+Console.log(`values=${arr}`)
+"#,
+        "1,2,3\nrun:1,2,3\nvalues=1,2,3\n",
+    );
+}
+
+#[test]
+fn runs_expanded_match_patterns() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function classify(x: number): string {
+  return match (x) {
+    NaN => "nan",
+    Infinity => "inf",
+    -Infinity => "-inf",
+    _ => "num",
+  }
+}
+
+function kindNumber(x: number): string {
+  return match (x) {
+    1 => "one",
+    Number => "number",
+  }
+}
+
+function kindString(x: string): string {
+  return match (x) {
+    "a" => "letter-a",
+    String => "string",
+  }
+}
+
+function kindBoolean(x: boolean): string {
+  return match (x) {
+    true => "yes",
+    Boolean => "boolean",
+  }
+}
+
+function kindBigInt(x: bigint): string {
+  return match (x) {
+    1n => "one-big",
+    BigInt => "bigint",
+  }
+}
+
+Console.log(classify(1), classify(Infinity), classify(-Infinity), classify(NaN))
+Console.log(kindNumber(1), kindNumber(2), kindString("a"), kindString("b"), kindBoolean(true), kindBoolean(false), kindBigInt(1n), kindBigInt(2n))
+"#,
+        "num inf -inf nan\none number letter-a string yes boolean one-big bigint\n",
+    );
+}
+
+#[test]
+fn runs_constructor_parameter_properties() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class User {
+  constructor(public name: string, private readonly age: number, public active: boolean = true) {}
+  describe(): string {
+    return this.name + ":" + this.age.toString() + ":" + this.active.toString()
+  }
+}
+
+let u = new User("Ada", 36)
+Console.log(u.name, u.active)
+Console.log(u.describe())
+let v = new User("Bob", 20)
+Console.log(v.describe())
+"#,
+        "Ada true\nAda:36:true\nBob:20:true\n",
+    );
+}
+
+#[test]
+fn traps_on_out_of_bounds_array_and_string_index() {
+    assert_native_trap(
+        r#"import { Console } from "std/process"
+
+let arr = [1, 2, 3]
+let i = 5
+Console.log(arr[i])
+"#,
+    );
+    assert_native_trap(
+        r#"import { Console } from "std/process"
+
+let arr = [1, 2, 3]
+let i = 5
+arr[i] = 9
+"#,
+    );
+    assert_native_trap(
+        r#"import { Console } from "std/process"
+
+let s = "abc"
+let i = 5
+Console.log(s[i])
+"#,
+    );
+}
+
+#[test]
+fn traps_on_bigint_division_and_remainder_by_zero() {
+    assert_native_trap(
+        r#"import { Console } from "std/process"
+
+let zero = 0n
+Console.log((10n / zero).toString())
+"#,
+    );
+    assert_native_trap(
+        r#"import { Console } from "std/process"
+
+let zero = 0n
+Console.log((10n % zero).toString())
+"#,
+    );
+}
+
+#[test]
+fn traps_on_failed_runtime_as_cast() {
+    assert_native_trap(
+        r#"import { Console } from "std/process"
+
+class A {
+  a(): number { return 1 }
+}
+
+class B {
+  b(): number { return 2 }
+}
+
+function toB(x: A): B {
+  return x as B
+}
+
+Console.log(toB(new A()).b())
+"#,
+    );
+}
+
+#[test]
+fn runs_interface_instanceof_and_match_including_transitive_extends() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+interface Named {
+  name(): string
+}
+
+interface Aged extends Named {
+  age(): number
+}
+
+class Base {
+  alive(): boolean { return true }
+}
+
+class Dog extends Base implements Aged {
+  constructor(public label: string) {
+    super()
+  }
+
+  name(): string { return this.label }
+  age(): number { return 3 }
+}
+
+class Cat {
+  constructor(public label: string) {}
+}
+
+let d: unknown = new Dog("Rex")
+let c: unknown = new Cat("Mia")
+
+Console.log(d instanceof Named, d instanceof Aged, c instanceof Named)
+Console.log(d instanceof Base, new Dog("A") instanceof Base)
+Console.log(match (d) {
+  (x: Aged) => "aged",
+  (x: Named) => "named",
+  _ => "none",
+})
+Console.log(match (c) {
+  (x: Aged) => "aged",
+  (x: Named) => "named",
+  _ => "none",
+})
+"#,
+        "true true false\ntrue true\naged\nnone\n",
+    );
+}
+
+#[test]
+fn runs_generic_rtti_for_generic_classes_and_functions() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Box<T> {
+  constructor(public value: T) {}
+}
+
+class Animal {
+  kind(): string { return "animal" }
+}
+
+class Dog extends Animal {
+  kind(): string { return "dog" }
+}
+
+class Cat extends Animal {
+  kind(): string { return "cat" }
+}
+
+function isInstance<T>(v: unknown): boolean {
+  return v instanceof T
+}
+
+let bn = new Box<number>(1)
+let bs = new Box<string>("hi")
+let d = new Dog()
+let c = new Cat()
+
+Console.log(bn instanceof Box<number>, bn instanceof Box<string>)
+Console.log(bs instanceof Box<string>, bs instanceof Box<number>)
+Console.log(isInstance<Dog>(d), isInstance<Animal>(d), isInstance<Cat>(d))
+Console.log(isInstance(d), isInstance<Animal>(c))
+"#,
+        "true false\ntrue false\ntrue true false\ntrue true\n",
+    );
+}
+
+#[test]
+fn runs_union_and_intersection_instanceof_and_checked_as() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+interface Runner {
+  run(): string
+}
+
+class Animal {
+  kind(): string { return "animal" }
+}
+
+class Dog extends Animal implements Runner {
+  constructor(public name: string) {
+    super()
+  }
+
+  run(): string { return this.name + " runs" }
+}
+
+class Rock {}
+
+let d: unknown = new Dog("Rex")
+let r: unknown = new Rock()
+
+Console.log(d instanceof (Animal & Runner), d instanceof (Animal | Rock))
+Console.log(r instanceof (Animal | Runner), r instanceof (Animal & Runner))
+let checked = d as (Animal & Runner)
+Console.log(checked instanceof Animal, checked instanceof Runner)
+"#,
+        "true true\nfalse false\ntrue true\n",
+    );
+}
+
+#[test]
+fn traps_on_failed_intersection_as_cast() {
+    assert_native_trap(
+        r#"import { Console } from "std/process"
+
+interface Runner {
+  run(): string
+}
+
+class Rock {}
+
+let r: unknown = new Rock()
+let checked = r as (Runner & Rock)
+Console.log("unreachable")
+"#,
+    );
+}
+
+#[test]
+fn runs_promise_then_catch_finally_chaining_and_microtask_order() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void> {
+  let order = ""
+  Promise.resolve(1).then((v: number) => {
+    order = order + "a"
+  })
+  order = order + "sync"
+  await Promise.resolve()
+  Console.log(order)
+
+  let chained = Promise.resolve(10)
+    .then((v: number) => v + 5)
+    .then((v: number) => v * 2)
+  Console.log((await chained).toString())
+
+  let caught = Promise.reject(new Error("boom"))
+    .catch((e: Error) => "caught:" + (e != null).toString())
+  Console.log(await caught)
+
+  let fin = Promise.resolve(7).finally(() => {
+    order = order + "f"
+  })
+  Console.log((await fin).toString())
+  Console.log(order)
+}
+
+await main()
+"#,
+        "synca\n30\ncaught:true\n7\nsyncaf\n",
+    );
+}
+
+#[test]
+fn runs_promise_combinators_and_with_resolvers() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise, PromiseSettledResult } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void> {
+  let all = await Promise.all([
+    Promise.resolve(1),
+    Promise.resolve(2),
+    Promise.resolve(3),
+  ])
+  let total = 0
+  for (let v of all) {
+    total += v
+  }
+  Console.log(all.length.toString(), total.toString())
+
+  let race = await Promise.race([Promise.resolve(9), Promise.resolve(8)])
+  Console.log(race.toString())
+
+  let settled = await Promise.allSettled([
+    Promise.resolve(5),
+    Promise.reject(new Error("bad")),
+  ])
+  let out = ""
+  for (let item of settled) {
+    out = out + match (item) {
+      PromiseSettledResult.Fulfilled(v) => "F" + v.toString(),
+      PromiseSettledResult.Rejected(r) => "R",
+    }
+  }
+  Console.log(out)
+
+  let any = await Promise.any([
+    Promise.reject(new Error("x")),
+    Promise.resolve(4),
+  ])
+  Console.log(any.toString())
+
+  let pending = Promise.withResolvers<number>()
+  pending.resolve(11)
+  Console.log((await pending.promise).toString())
+}
+
+await main()
+"#,
+        "3 6\n9\nF5R\n4\n11\n",
+    );
+}
+
+#[test]
+fn runs_set_timeout_clear_timeout_and_abort_controller() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise, AbortController, AbortSignal, setTimeout, clearTimeout } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void> {
+  let order = ""
+  setTimeout(() => { order = order + "late" }, 20)
+  let cancelled = setTimeout(() => { order = order + "cancel" }, 5)
+  clearTimeout(cancelled)
+  let done = new Promise<void>((resolve) => {
+    setTimeout(() => {
+      order = order + "early"
+      resolve()
+    }, 1)
+  })
+  await done
+  Console.log(order)
+
+  let second = new Promise<void>((resolve) => {
+    setTimeout(() => {
+      order = order + ",zero"
+      resolve()
+    }, 0)
+  })
+  await second
+  Console.log(order)
+
+  let ctrl = new AbortController()
+  Console.log(ctrl.signal.aborted)
+  ctrl.abort(new Error("stop"))
+  Console.log(ctrl.signal.aborted)
+  let reason = ctrl.signal.reason
+  Console.log(reason != null)
+  let sig2 = AbortSignal.abort()
+  Console.log(sig2.aborted)
+}
+
+await main()
+"#,
+        "early\nearly,zero\nfalse\ntrue\ntrue\ntrue\n",
+    );
+}
+
+#[test]
+fn runs_heap_allocation_stress_loop() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+class Holder {
+  constructor(public v: number) {}
+  total(): number { return this.v }
+}
+
+let sum = 0
+for (let i = 0; i < 20000; i = i + 1) {
+  let s = "item-" + i.toString()
+  let arr = [i, i + 1, s.length]
+  let obj = new Holder(arr[0] + arr[1])
+  let fn = (n: number) => n + i
+  sum += obj.total() + arr.length + s.length + fn(1)
+}
+Console.log(sum.toString())
+"#,
+        "600258890\n",
     );
 }
