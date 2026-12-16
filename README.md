@@ -192,10 +192,17 @@ Rust 参考实现和 CLI 入口。当前支持：
 只处理相对 `.tsp` 路径，不解析 `std/*` 运行时实现、node_modules、路径映射或
 远程模块。成员解析结合轻量容器索引和静态检查结果，但不宣称等同完整类型服务。
 
+## 代码生成后端
+
+仓库提供两个基于宏展开后 AST 的代码生成后端，均可通过 `tsp build --emit <js|native>` 调用：
+
+- **原生后端（`crates/tsp-backend-native`）**：经由 MIR 降级输出可移植 LLVM IR（兼容 Linux glibc、macOS libSystem 与 Windows UCRT/MSVC），支持完整控制流、类/继承/虚表/接口默认方法/可调用构造器/参数属性、常量与带标签枚举、`match`/`yield`、生成器与自定义 `Iterable`、`using`/`await using`、状态化 `Promise` 与微任务/定时器事件循环（`then`/`catch`/`finally`/`all`/`race`/`allSettled`/`any`/`withResolvers`/`setTimeout`/`AbortController`）、泛型 RTTI 与接口/联合/交叉 `instanceof`/受检查 `as` Trap、托管堆分配、20 个 `std/operator` 协议、多文件相对模块链接，以及覆盖 `std` / `std/collections` / `std/utils` / `std/binary` / `std/async` / `std/process` 的标准库原生运行时。
+- **JavaScript 后端（`crates/tsp-backend-js`）**：输出独立可运行的 ES Module（`.mjs`），完整覆盖上述语言特性、多文件模块打包与实时可变重导出、20 个运算符协议分发、泛型/接口/联合/交叉 RTTI 与受检查 `as` Trap，以及无全局遮蔽冲突的标准库运行时绑定。
+- **跨后端一致性与跨平台 CI**：`crates/tsp-cli/tests/backend_parity.rs` 将 44 组覆盖全语言与标准库的 TSP 程序分别通过原生后端（`clang`）与 JS 后端（`node`）编译运行，校验标准输出与 Trap 退出状态严格一致；`.github/workflows/backends.yml` 在 Linux、macOS 与 Windows 平台持续验证双后端与一致性测试。
+
 ## 后续范围
 
-代码生成、运行时执行和描述符布局属于后续工作。独立宏沙箱和增量编译也尚待实现。
-AST 的公开字段、完整继承关系、工厂参数和节点更新 API 仍以规范后续定稿为准。
+独立宏沙箱和增量编译尚待实现。AST 的公开字段、完整继承关系、工厂参数和节点更新 API 仍以规范后续定稿为准。
 
 ## 使用
 
@@ -207,6 +214,8 @@ cargo run -p tsp-cli -- parse crates/tsp-core/examples/basic.tsp
 cargo run -p tsp-cli -- resolve crates/tsp-core/examples/basic.tsp
 cargo run -p tsp-cli -- check crates/tsp-core/examples
 cargo run -p tsp-cli -- check crates/tsp-core/examples --json
+cargo run -p tsp-cli -- build crates/tsp-core/examples/basic.tsp --emit js -o /tmp/basic.mjs
+cargo run -p tsp-cli -- build crates/tsp-core/examples/basic.tsp --emit native -o /tmp/basic.ll
 ```
 
 `parse` 输出 `Debug` 格式 AST；`resolve` 在最小名称解析通过时输出成功信息；
