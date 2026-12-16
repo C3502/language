@@ -27,19 +27,29 @@ import type { Array, IndexedArraySource, IteratorObject, ReadonlyArray } from "s
  * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-number-objects
  */
 export declare class Number {
-  /** Blocks construction with `new` and keeps numeric values primitive. */
+  /**
+   * Blocks construction with `new` and keeps numeric values primitive.
+   */
   private constructor()
 
-  /** The gap from `1` to the next representable value, exactly `2 ** -52`. */
+  /**
+   * The gap from `1` to the next representable value, exactly `2 ** -52`.
+   */
   static readonly EPSILON: Number
 
-  /** Upper bound for safe integers, `9007199254740991` (`2 ** 53 - 1`). */
+  /**
+   * Upper bound for safe integers, `9007199254740991` (`2 ** 53 - 1`).
+   */
   static readonly MAX_SAFE_INTEGER: Number
 
-  /** Largest finite positive value, approximately `1.7976931348623157e308`. */
+  /**
+   * Largest finite positive value, approximately `1.7976931348623157e308`.
+   */
   static readonly MAX_VALUE: Number
 
-  /** Lower bound for safe integers, `-9007199254740991` (`-(2 ** 53 - 1)`). */
+  /**
+   * Lower bound for safe integers, `-9007199254740991` (`-(2 ** 53 - 1)`).
+   */
   static readonly MIN_SAFE_INTEGER: Number
 
   /**
@@ -48,13 +58,19 @@ export declare class Number {
    */
   static readonly MIN_VALUE: Number
 
-  /** The numeric result of an invalid operation such as `0 / 0`. Test with `Number.isNaN`. */
+  /**
+   * The numeric result of an invalid operation such as `0 / 0`. Test with `Number.isNaN`.
+   */
   static readonly NaN: Number
 
-  /** Negative infinity, below every finite number. Negative overflow can produce it. */
+  /**
+   * Negative infinity, below every finite number. Negative overflow can produce it.
+   */
   static readonly NEGATIVE_INFINITY: Number
 
-  /** Positive infinity, above every finite number. Positive overflow can produce it. */
+  /**
+   * Positive infinity, above every finite number. Positive overflow can produce it.
+   */
   static readonly POSITIVE_INFINITY: Number
 
   /**
@@ -188,17 +204,25 @@ export declare class Number {
    */
   toString(radix?: Number): String
 
-  /** Returns the receiver unchanged, preserving signed zero, infinities, and `NaN`. */
+  /**
+   * Returns the receiver unchanged, preserving signed zero, infinities, and `NaN`.
+   */
   valueOf(): Number
 }
 
-/** Strings read in order from an array or an indexed source. */
+/**
+ * Strings read in order from an array or an indexed source.
+ */
 type StringSegments = Union<ReadonlyArray<String>, IndexedArraySource<String>>
 
-/** A Unicode locale identifier or an indexed list of identifiers in preference order. */
+/**
+ * A Unicode locale identifier or an indexed list of identifiers in preference order.
+ */
 type Locales = Union<String, StringSegments>
 
-/** Rounding rules for ties and for values between two increments. */
+/**
+ * Rounding rules for ties and for values between two increments.
+ */
 type NumberRoundingMode = Union<
   Union<Union<"ceil", "floor">, Union<"expand", "trunc">>,
   Union<Union<"halfCeil", "halfFloor">, Union<"halfExpand", Union<"halfTrunc", "halfEven">>>
@@ -210,55 +234,89 @@ type NumberRoundingMode = Union<
  * @see https://tc39.es/ecma402/2026/#sec-intl.numberformat
  */
 export interface NumberFormatOptions {
-  /** Uses lookup or implementation-defined best fit, the default. */
+  /**
+   * Uses lookup or implementation-defined best fit, the default.
+   */
   readonly localeMatcher?: Union<"lookup", "best fit">
 
-  /** Unicode numbering system identifier, overriding any `nu` locale extension. */
+  /**
+   * Unicode numbering system identifier, overriding any `nu` locale extension.
+   */
   readonly numberingSystem?: String
 
-  /** Selects decimal, percentage, currency, or unit display. */
+  /**
+   * Selects decimal, percentage, currency, or unit display.
+   */
   readonly style?: Union<Union<"decimal", "percent">, Union<"currency", "unit">>
 
-  /** Three-letter currency code. Required for currency display. */
+  /**
+   * Three-letter currency code. Required for currency display.
+   */
   readonly currency?: String
 
-  /** Displays the currency as its code, symbol, narrow symbol, or localized name. */
+  /**
+   * Displays the currency as its code, symbol, narrow symbol, or localized name.
+   */
   readonly currencyDisplay?: Union<Union<"code", "symbol">, Union<"narrowSymbol", "name">>
 
-  /** Uses standard or accounting conventions for currency signs. */
+  /**
+   * Uses standard or accounting conventions for currency signs.
+   */
   readonly currencySign?: Union<"standard", "accounting">
 
-  /** Sanctioned measure unit identifier. Required for unit display. */
+  /**
+   * Sanctioned measure unit identifier. Required for unit display.
+   */
   readonly unit?: String
 
-  /** Selects the width of the localized unit label. */
+  /**
+   * Selects the width of the localized unit label.
+   */
   readonly unitDisplay?: Union<"short", Union<"narrow", "long">>
 
-  /** Controls standard, scientific, engineering, or compact notation. */
+  /**
+   * Controls standard, scientific, engineering, or compact notation.
+   */
   readonly notation?: Union<Union<"standard", "scientific">, Union<"engineering", "compact">>
 
-  /** Selects a short or long magnitude label in compact notation. */
+  /**
+   * Selects a short or long magnitude label in compact notation.
+   */
   readonly compactDisplay?: Union<"short", "long">
 
-  /** Controls digit grouping. `false` disables grouping and `true` selects `"always"`. */
+  /**
+   * Controls digit grouping. `false` disables grouping and `true` selects `"always"`.
+   */
   readonly useGrouping?: Union<Boolean, Union<"auto", Union<"always", "min2">>>
 
-  /** Controls when to display a sign. `"negative"` excludes negative zero. */
+  /**
+   * Controls when to display a sign. `"negative"` excludes negative zero.
+   */
   readonly signDisplay?: Union<Union<"auto", "never">, Union<"always", Union<"exceptZero", "negative">>>
 
-  /** Minimum integer digits, from 1 through 21. Smaller values are padded with zeros. */
+  /**
+   * Minimum integer digits, from 1 through 21. Smaller values are padded with zeros.
+   */
   readonly minimumIntegerDigits?: Number
 
-  /** Minimum fraction digits, from 0 through 100. Trailing zeros fill the minimum. */
+  /**
+   * Minimum fraction digits, from 0 through 100. Trailing zeros fill the minimum.
+   */
   readonly minimumFractionDigits?: Number
 
-  /** Maximum fraction digits, from 0 through 100. Values are rounded to this precision. */
+  /**
+   * Maximum fraction digits, from 0 through 100. Values are rounded to this precision.
+   */
   readonly maximumFractionDigits?: Number
 
-  /** Minimum significant digits, from 1 through 21. */
+  /**
+   * Minimum significant digits, from 1 through 21.
+   */
   readonly minimumSignificantDigits?: Number
 
-  /** Maximum significant digits, from 1 through 21. */
+  /**
+   * Maximum significant digits, from 1 through 21.
+   */
   readonly maximumSignificantDigits?: Number
 
   /**
@@ -269,13 +327,19 @@ export interface NumberFormatOptions {
    */
   readonly roundingIncrement?: Number
 
-  /** Resolves rounding direction and ties. The default is `"halfExpand"`. */
+  /**
+   * Resolves rounding direction and ties. The default is `"halfExpand"`.
+   */
   readonly roundingMode?: NumberRoundingMode
 
-  /** Chooses which of significant and fraction digit precision takes precedence. */
+  /**
+   * Chooses which of significant and fraction digit precision takes precedence.
+   */
   readonly roundingPriority?: Union<"auto", Union<"morePrecision", "lessPrecision">>
 
-  /** Controls whether a formatted integer keeps its fraction zeros. */
+  /**
+   * Controls whether a formatted integer keeps its fraction zeros.
+   */
   readonly trailingZeroDisplay?: Union<"auto", "stripIfInteger">
 }
 
@@ -285,10 +349,14 @@ export interface NumberFormatOptions {
  * @see https://tc39.es/ecma402/2026/#sec-intl.collator
  */
 export interface StringCollationOptions {
-  /** Selects prefix lookup or implementation-defined best fit, which is the default. */
+  /**
+   * Selects prefix lookup or implementation-defined best fit, which is the default.
+   */
   readonly localeMatcher?: Union<"lookup", "best fit">
 
-  /** Selects sorting (the default) or matching, for which only equality is useful. */
+  /**
+   * Selects sorting (the default) or matching, for which only equality is useful.
+   */
   readonly usage?: Union<"sort", "search">
 
   /**
@@ -300,7 +368,9 @@ export interface StringCollationOptions {
    */
   readonly sensitivity?: Union<"base", Union<"accent", Union<"case", "variant">>>
 
-  /** Controls whether punctuation affects the comparison. The default depends on the locale. */
+  /**
+   * Controls whether punctuation affects the comparison. The default depends on the locale.
+   */
   readonly ignorePunctuation?: Boolean
 
   /**
@@ -310,20 +380,30 @@ export interface StringCollationOptions {
    */
   readonly collation?: String
 
-  /** Compares digit sequences numerically when true. Overrides the locale's `kn` extension. */
+  /**
+   * Compares digit sequences numerically when true. Overrides the locale's `kn` extension.
+   */
   readonly numeric?: Boolean
 
-  /** Sorts upper or lower case first, or uses the default case order with `"false"`. Overrides `kf`. */
+  /**
+   * Sorts upper or lower case first, or uses the default case order with `"false"`. Overrides `kf`.
+   */
   readonly caseFirst?: Union<"upper", Union<"lower", "false">>
 }
 
-/** Supplies the literal segments that `String.raw` interleaves with substitutions. */
+/**
+ * Supplies the literal segments that `String.raw` interleaves with substitutions.
+ */
 export interface StringRawTemplate {
-  /** Segments in source order, with one more segment than substitution for a complete template. */
+  /**
+   * Segments in source order, with one more segment than substitution for a complete template.
+   */
   readonly raw: StringSegments
 }
 
-/** Computes literal replacement text for a string search. */
+/**
+ * Computes literal replacement text for a string search.
+ */
 export interface StringReplacementCallback {
   /**
    * Runs synchronously for each selected occurrence.
@@ -335,10 +415,14 @@ export interface StringReplacementCallback {
   (matched: String, offset: Number, input: String): String
 }
 
-/** A capture, offset, input, or named-capture table in a RegExp replacement callback's argument tail. */
+/**
+ * A capture, offset, input, or named-capture table in a RegExp replacement callback's argument tail.
+ */
 export type RegExpReplacementArgument = Union<Optional<String>, Union<Number, RegExpGroups<String>>>
 
-/** Computes literal replacement text for a regular-expression search. */
+/**
+ * Computes literal replacement text for a regular-expression search.
+ */
 export interface RegExpReplacementCallback {
   /**
    * Runs synchronously for each selected match.
@@ -367,7 +451,9 @@ export interface RegExpReplacementCallback {
 export declare class String {
   private constructor()
 
-  /** Number of UTF-16 code units. A supplementary code point contributes two units. */
+  /**
+   * Number of UTF-16 code units. A supplementary code point contributes two units.
+   */
   readonly length: Number
 
   /**
@@ -459,7 +545,9 @@ export declare class String {
    */
   indexOf(searchString: String, position?: Number): Number
 
-  /** Tests whether every surrogate is paired. The empty string is well formed. */
+  /**
+   * Tests whether every surrogate is paired. The empty string is well formed.
+   */
   isWellFormed(): Boolean
 
   /**
@@ -725,7 +813,9 @@ export declare class String {
    */
   toWellFormed(): String
 
-  /** Returns this primitive string value unchanged. */
+  /**
+   * Returns this primitive string value unchanged.
+   */
   toString(): String
 
   /**
@@ -746,7 +836,9 @@ export declare class String {
    */
   trimStart(): String
 
-  /** Returns this primitive string value unchanged. */
+  /**
+   * Returns this primitive string value unchanged.
+   */
   valueOf(): String
 
   /**
@@ -780,9 +872,13 @@ export declare class String {
   static raw(template: StringRawTemplate, ...substitutions: unknown[]): String
 }
 
-/** The primitive boolean type. Call `Boolean(value?)` for an explicit conversion. */
+/**
+ * The primitive boolean type. Call `Boolean(value?)` for an explicit conversion.
+ */
 export declare class Boolean {
-  /** Blocks construction with `new` and keeps boolean values primitive. */
+  /**
+   * Blocks construction with `new` and keeps boolean values primitive.
+   */
   private constructor()
 
   /**
@@ -799,9 +895,13 @@ export declare class Boolean {
   toString(): String
 }
 
-/** The primitive arbitrary-precision integer type. Call `BigInt(value)` for a conversion. */
+/**
+ * The primitive arbitrary-precision integer type. Call `BigInt(value)` for a conversion.
+ */
 export declare class BigInt {
-  /** Blocks construction with `new` and keeps integer values primitive. */
+  /**
+   * Blocks construction with `new` and keeps integer values primitive.
+   */
   private constructor()
 
   /**
@@ -855,48 +955,78 @@ export declare class BigInt {
   valueOf(): BigInt
 }
 
-/** The primitive unique identity type. Call `Symbol(description?)` to create an identity. */
+/**
+ * The primitive unique identity type. Call `Symbol(description?)` to create an identity.
+ */
 export declare class Symbol {
-  /** Blocks construction with `new`. Create identities by calling `Symbol()`. */
+  /**
+   * Blocks construction with `new`. Create identities by calling `Symbol()`.
+   */
   private constructor()
 
-  /** Well-known identity for obtaining an asynchronous iterator. */
+  /**
+   * Well-known identity for obtaining an asynchronous iterator.
+   */
   static readonly asyncIterator: Symbol
 
-  /** Well-known identity for the ECMAScript instance-test protocol. */
+  /**
+   * Well-known identity for the ECMAScript instance-test protocol.
+   */
   static readonly hasInstance: Symbol
 
-  /** Well-known identity for opting into or out of concatenation spreading. */
+  /**
+   * Well-known identity for opting into or out of concatenation spreading.
+   */
   static readonly isConcatSpreadable: Symbol
 
-  /** Well-known identity for obtaining a synchronous iterator. */
+  /**
+   * Well-known identity for obtaining a synchronous iterator.
+   */
   static readonly iterator: Symbol
 
-  /** Well-known identity for finding matches in a string. */
+  /**
+   * Well-known identity for finding matches in a string.
+   */
   static readonly match: Symbol
 
-  /** Well-known identity for iterating all matches in a string. */
+  /**
+   * Well-known identity for iterating all matches in a string.
+   */
   static readonly matchAll: Symbol
 
-  /** Well-known identity for replacing matches in a string. */
+  /**
+   * Well-known identity for replacing matches in a string.
+   */
   static readonly replace: Symbol
 
-  /** Well-known identity for locating a match in a string. */
+  /**
+   * Well-known identity for locating a match in a string.
+   */
   static readonly search: Symbol
 
-  /** Well-known identity for selecting a derived object's constructor. */
+  /**
+   * Well-known identity for selecting a derived object's constructor.
+   */
   static readonly species: Symbol
 
-  /** Well-known identity for splitting a string at matches. */
+  /**
+   * Well-known identity for splitting a string at matches.
+   */
   static readonly split: Symbol
 
-  /** Well-known identity for an object's conversion to a primitive. */
+  /**
+   * Well-known identity for an object's conversion to a primitive.
+   */
   static readonly toPrimitive: Symbol
 
-  /** Well-known identity for an object's descriptive type tag. */
+  /**
+   * Well-known identity for an object's descriptive type tag.
+   */
   static readonly toStringTag: Symbol
 
-  /** Well-known identity for ECMAScript object-scope exclusions. */
+  /**
+   * Well-known identity for ECMAScript object-scope exclusions.
+   */
   static readonly unscopables: Symbol
 
   /**
@@ -1022,20 +1152,26 @@ export declare class Object {
  * @see https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-error-objects
  */
 export declare class Error {
-  /** Display name, initially the name of the built-in error class. */
+  /**
+   * Display name, initially the name of the built-in error class.
+   */
   name: String
 
-  /** Human-readable description, initially empty when no message is given. */
+  /**
+   * Human-readable description, initially empty when no message is given.
+   */
   message: String
 
-  /** Underlying value supplied at construction, initially `undefined` when omitted. */
+  /**
+   * Underlying value supplied at construction, initially `undefined` when omitted.
+   */
   cause?: unknown
 
   /**
    * Creates an error value.
    * @param message Human-readable description. Omit for an empty string.
    * @param cause Underlying value, passed directly and stored unchanged.
-   * @example `new Error("Could not load settings", new SyntaxError("Invalid JSON"))`
+   * @example `new Error("Could not load settings", new Error("Invalid JSON"))`
    * preserves the original parsing failure as `cause`.
    */
   constructor(message?: String, cause?: unknown)
@@ -1051,143 +1187,9 @@ export declare class Error {
    * Formats the current name and message. An empty component is omitted.
    * @returns The nonempty component, an empty string if both are empty,
    * or the name followed by `": "` and the message if both are nonempty.
-   * @example `new RangeError("Invalid size").toString()` gives `"RangeError: Invalid size"`.
+   * @example `new Error("Invalid size").toString()` gives `"Error: Invalid size"`.
    */
   toString(): String
-}
-
-/** Compatibility type for a failure explicitly reported by an evaluator. */
-export declare class EvalError extends Error {
-  /**
-   * Creates an evaluation error value.
-   * @param message Evaluation failure details. Omit for an empty string.
-   * @param cause Underlying value, stored unchanged.
-   */
-  constructor(message?: String, cause?: unknown)
-}
-
-/**
- * Describes a recoverable failure caused by a value outside an accepted range.
- * Direct out-of-bounds indexing traps.
- */
-export declare class RangeError extends Error {
-  /**
-   * Creates a range error value.
-   * @param message Description of the invalid value or allowed range. Omit for an empty string.
-   * @param cause Underlying value, stored unchanged.
-   */
-  constructor(message?: String, cause?: unknown)
-}
-
-/**
- * Describes a recoverable failure to resolve a reference, such as a missing
- * name in application data. Reading an uninitialized TSP binding traps.
- */
-export declare class ReferenceError extends Error {
-  /**
-   * Creates a reference error value.
-   * @param message Details about the unresolved reference. Omit for an empty string.
-   * @param cause Underlying value, stored unchanged.
-   */
-  constructor(message?: String, cause?: unknown)
-}
-
-/** Describes a recoverable parsing failure, such as malformed JSON input. */
-export declare class SyntaxError extends Error {
-  /**
-   * Creates a syntax error value.
-   * @param message Details about the invalid syntax. Omit for an empty string.
-   * @param cause Underlying value, stored unchanged.
-   */
-  constructor(message?: String, cause?: unknown)
-}
-
-/**
- * Describes a recoverable operation failure caused by an incompatible value
- * type. A failed dynamic `as` check traps.
- */
-export declare class TypeError extends Error {
-  /**
-   * Creates a type error value.
-   * @param message Details about the incompatible value. Omit for an empty string.
-   * @param cause Underlying value, stored unchanged.
-   */
-  constructor(message?: String, cause?: unknown)
-}
-
-/** Describes a URI encoding or decoding failure, such as a malformed percent escape. */
-export declare class URIError extends Error {
-  /**
-   * Creates a URI error value.
-   * @param message Details about the invalid URI input. Omit for an empty string.
-   * @param cause Underlying value, stored unchanged.
-   */
-  constructor(message?: String, cause?: unknown)
-}
-
-/**
- * Reports a dynamic import failure while loading or linking a module or
- * resolving a runtime dependency. Initialization rejections retain their
- * original error types.
- */
-export declare class ModuleLoadError extends Error {
-  /**
-   * Creates a module load error value.
-   * @param message Details about the failed import. Omit for an empty string.
-   * @param cause Underlying value, stored unchanged.
-   */
-  constructor(message?: String, cause?: unknown)
-}
-
-/**
- * Combines an `await using` release rejection with the rejection already
- * pending. Resources are released in reverse acquisition order. Each
- * subsequent release rejection wraps the pending rejection again.
- * @typeParam E The newest release error type.
- * @typeParam S The type of the pending rejection being wrapped.
- */
-export declare class SuppressedError<E extends Error = Error, S extends Error = Error> extends Error {
-  /** The newest resource-release failure. */
-  readonly error: E
-
-  /** The previously pending rejection, which may itself be a `SuppressedError`. */
-  readonly suppressed: S
-
-  /**
-   * Preserves both rejection reasons by reference.
-   * @param error The newest resource-release rejection.
-   * @param suppressed The rejection already pending when the release failed.
-   */
-  constructor(error: E, suppressed: S)
-}
-
-/**
- * Collects related failures in one error value. When all inputs reject,
- * `Promise.any` reports an aggregate with reasons in input order.
- */
-export declare class AggregateError extends Error {
-  /**
-   * A shallow snapshot of the source in iteration order. Duplicate entries
-   * are preserved, and each error retains its identity.
-   */
-  errors: Array<Error>
-
-  /**
-   * Consumes a synchronous source immediately. An empty source produces an
-   * empty array. The iterator's completion value is discarded.
-   * @typeParam R Iterator completion type. Defaults to `void`.
-   * @param errors An array view or synchronous iterable of errors.
-   * @param message Description of the group. Omit for an empty string.
-   * @param cause Underlying value for the group, stored unchanged.
-   * @trap If the source yields more entries than an array can hold.
-   * @example `new AggregateError([firstError, secondError], "Both attempts failed")`
-   * retains the two errors in the order given.
-   */
-  constructor<R = void>(
-    errors: Union<ReadonlyArray<Error>, Iterable<Error, R>>,
-    message?: String,
-    cause?: unknown,
-  )
 }
 
 /**
@@ -1210,7 +1212,9 @@ export type RegExpMatchRange = [start: Number, end: Number]
  * order. An unmatched capture has an `undefined` entry.
  */
 export declare class RegExpMatchIndices extends Array<Optional<RegExpMatchRange>> {
-  /** Allocated by the matching operation when the pattern requests indices. */
+  /**
+   * Allocated by the matching operation when the pattern requests indices.
+   */
   private constructor()
 
   /**
@@ -1219,7 +1223,9 @@ export declare class RegExpMatchIndices extends Array<Optional<RegExpMatchRange>
    */
   [index: Number]: Optional<RegExpMatchRange>
 
-  /** The ranges keyed by group name, or `undefined` when there are no named groups. */
+  /**
+   * The ranges keyed by group name, or `undefined` when there are no named groups.
+   */
   groups: Optional<RegExpGroups<RegExpMatchRange>>
 }
 
@@ -1230,7 +1236,9 @@ export declare class RegExpMatchIndices extends Array<Optional<RegExpMatchRange>
  * that matches without consuming input contributes an empty string.
  */
 export declare class RegExpMatch extends Array<Optional<String>> {
-  /** Allocated by `RegExp.exec`, non-global `String.match`, or each step of `String.matchAll`. */
+  /**
+   * Allocated by `RegExp.exec`, non-global `String.match`, or each step of `String.matchAll`.
+   */
   private constructor()
 
   /**
@@ -1239,16 +1247,24 @@ export declare class RegExpMatch extends Array<Optional<String>> {
    */
   [index: Number]: Optional<String>
 
-  /** Zero-based UTF-16 code-unit position where the entire match starts. */
+  /**
+   * Zero-based UTF-16 code-unit position where the entire match starts.
+   */
   index: Number
 
-  /** The complete original input string. */
+  /**
+   * The complete original input string.
+   */
   input: String
 
-  /** Captured text keyed by group name, or `undefined` when there are no named groups. */
+  /**
+   * Captured text keyed by group name, or `undefined` when there are no named groups.
+   */
   groups: Optional<RegExpGroups<String>>
 
-  /** The matching code-unit ranges when `d` is set, otherwise `undefined`. */
+  /**
+   * The matching code-unit ranges when `d` is set, otherwise `undefined`.
+   */
   indices: Optional<RegExpMatchIndices>
 }
 
@@ -1284,19 +1300,29 @@ export declare class RegExp {
    */
   static escape(text: String): String
 
-  /** Whether `s` allows the dot atom to match line terminators. */
+  /**
+   * Whether `s` allows the dot atom to match line terminators.
+   */
   readonly dotAll: Boolean
 
-  /** Enabled flags in `dgimsuvy` order, or `""` when none are enabled. */
+  /**
+   * Enabled flags in `dgimsuvy` order, or `""` when none are enabled.
+   */
   readonly flags: String
 
-  /** Whether `g` makes repeated matching use and update `lastIndex`. */
+  /**
+   * Whether `g` makes repeated matching use and update `lastIndex`.
+   */
   readonly global: Boolean
 
-  /** Whether `d` adds code-unit ranges to each match result's `indices`. */
+  /**
+   * Whether `d` adds code-unit ranges to each match result's `indices`.
+   */
   readonly hasIndices: Boolean
 
-  /** Whether `i` enables case-insensitive matching under the chosen Unicode mode. */
+  /**
+   * Whether `i` enables case-insensitive matching under the chosen Unicode mode.
+   */
   readonly ignoreCase: Boolean
 
   /**
@@ -1308,19 +1334,29 @@ export declare class RegExp {
    */
   lastIndex: Number
 
-  /** Whether `m` allows `^` and `$` to match at line boundaries inside the input. */
+  /**
+   * Whether `m` allows `^` and `$` to match at line boundaries inside the input.
+   */
   readonly multiline: Boolean
 
-  /** Pattern text, escaped as needed for a regular-expression literal. Empty patterns produce `(?:)`. */
+  /**
+   * Pattern text, escaped as needed for a regular-expression literal. Empty patterns produce `(?:)`.
+   */
   readonly source: String
 
-  /** Whether `y` requires a match at `lastIndex` without searching later positions. */
+  /**
+   * Whether `y` requires a match at `lastIndex` without searching later positions.
+   */
   readonly sticky: Boolean
 
-  /** Whether the `u` Unicode flag is set, enabling code-point matching and Unicode syntax. */
+  /**
+   * Whether the `u` Unicode flag is set, enabling code-point matching and Unicode syntax.
+   */
   readonly unicode: Boolean
 
-  /** Whether the `v` flag enables Unicode matching with extended character-set syntax. */
+  /**
+   * Whether the `v` flag enables Unicode matching with extended character-set syntax.
+   */
   readonly unicodeSets: Boolean
 
   /**
@@ -1343,7 +1379,9 @@ export declare class RegExp {
    */
   test(string: String): Boolean
 
-  /** Returns a literal-style representation containing `/`, `source`, `/`, and `flags`, in that order. */
+  /**
+   * Returns a literal-style representation containing `/`, `source`, `/`, and `flags`, in that order.
+   */
   toString(): String
 }
 
@@ -1374,9 +1412,13 @@ export declare class WeakRef<T extends Object> {
  */
 @Transparent
 export enum Union<A, B> {
-  /** Accepts a value of the first alternative with its original representation. */
+  /**
+   * Accepts a value of the first alternative with its original representation.
+   */
   A,
-  /** Accepts a value of the second alternative with its original representation. */
+  /**
+   * Accepts a value of the second alternative with its original representation.
+   */
   B,
 }
 
@@ -1394,9 +1436,13 @@ export interface Intersection<A, B> extends A, B {}
  */
 @Transparent
 export enum Optional<T> {
-  /** Carries a supplied value of type `T` directly. */
+  /**
+   * Carries a supplied value of type `T` directly.
+   */
   T,
-  /** Represents an omitted optional argument or an explicitly supplied `undefined`. */
+  /**
+   * Represents an omitted optional argument or an explicitly supplied `undefined`.
+   */
   undefined,
 }
 
@@ -1406,9 +1452,13 @@ export enum Optional<T> {
  */
 @Transparent
 export enum Nullable<T> {
-  /** Carries a value of type `T` directly. */
+  /**
+   * Carries a value of type `T` directly.
+   */
   T,
-  /** Allows an explicit `null` wherever this type is accepted. */
+  /**
+   * Allows an explicit `null` wherever this type is accepted.
+   */
   null,
 }
 
@@ -1418,11 +1468,17 @@ export enum Nullable<T> {
  */
 @Transparent
 export enum Nullish<T> {
-  /** Carries a value of type `T` directly. */
+  /**
+   * Carries a value of type `T` directly.
+   */
   T,
-  /** Preserves `null` as a distinct value alongside `undefined`. */
+  /**
+   * Preserves `null` as a distinct value alongside `undefined`.
+   */
   null,
-  /** Preserves `undefined`, including the value of an omitted optional argument. */
+  /**
+   * Preserves `undefined`, including the value of an omitted optional argument.
+   */
   undefined,
 }
 
@@ -1432,7 +1488,9 @@ export enum Nullish<T> {
  * @typeParam P The constructor argument tuple, empty by default.
  */
 export interface Constructor<T, P extends unknown[] = []> {
-  /** Constructs an instance of `T` with the supplied arguments. */
+  /**
+   * Constructs an instance of `T` with the supplied arguments.
+   */
   new (...args: P): T
 }
 
@@ -1473,8 +1531,7 @@ export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, E
    * @returns `void` for synchronous release or a promise that settles when
    * asynchronous release completes.
    * @rejects The asynchronous release can reject. During `await using` cleanup,
-   * the remaining resources are still released. A new rejection wraps an
-   * already pending rejection in a `SuppressedError`.
+   * the remaining resources are still released.
    */
   dispose(): R
 }
@@ -1513,47 +1570,87 @@ export interface Hashable extends Equatable {
   hashCode(): Number
 }
 
-/** Declaration kinds that may carry a runtime annotation. */
+/**
+ * Declaration kinds that may carry a runtime annotation.
+ */
 export enum AnnotationTarget {
-  /** Allows the annotation on a class declaration. */
+  /**
+   * Allows the annotation on a class declaration.
+   */
   ClassDeclaration = 0,
-  /** Allows the annotation on a class method declaration. */
+  /**
+   * Allows the annotation on a class method declaration.
+   */
   ClassMethodDeclaration = 1,
-  /** Allows the annotation on a parameter of a class method. */
+  /**
+   * Allows the annotation on a parameter of a class method.
+   */
   ClassMethodParameterDeclaration = 2,
-  /** Allows the annotation on a class getter declaration. */
+  /**
+   * Allows the annotation on a class getter declaration.
+   */
   ClassGetterDeclaration = 3,
-  /** Allows the annotation on a class setter declaration. */
+  /**
+   * Allows the annotation on a class setter declaration.
+   */
   ClassSetterDeclaration = 4,
-  /** Allows the annotation on a class field declaration. */
+  /**
+   * Allows the annotation on a class field declaration.
+   */
   ClassFieldDeclaration = 5,
-  /** Allows the annotation on an interface declaration. */
+  /**
+   * Allows the annotation on an interface declaration.
+   */
   InterfaceDeclaration = 6,
-  /** Allows the annotation on an interface method declaration. */
+  /**
+   * Allows the annotation on an interface method declaration.
+   */
   InterfaceMethodDeclaration = 7,
-  /** Allows the annotation on a parameter of an interface method. */
+  /**
+   * Allows the annotation on a parameter of an interface method.
+   */
   InterfaceMethodParameterDeclaration = 8,
-  /** Allows the annotation on an interface getter declaration. */
+  /**
+   * Allows the annotation on an interface getter declaration.
+   */
   InterfaceGetterDeclaration = 9,
-  /** Allows the annotation on an interface setter declaration. */
+  /**
+   * Allows the annotation on an interface setter declaration.
+   */
   InterfaceSetterDeclaration = 10,
-  /** Allows the annotation on an interface field declaration. */
+  /**
+   * Allows the annotation on an interface field declaration.
+   */
   InterfaceFieldDeclaration = 11,
-  /** Allows the annotation on an enum declaration. */
+  /**
+   * Allows the annotation on an enum declaration.
+   */
   EnumDeclaration = 12,
-  /** Allows the annotation on a function declaration. */
+  /**
+   * Allows the annotation on a function declaration.
+   */
   FunctionDeclaration = 13,
-  /** Allows the annotation on a parameter of a function declaration. */
+  /**
+   * Allows the annotation on a parameter of a function declaration.
+   */
   FunctionParameterDeclaration = 14,
 }
 
-/** Whether an annotation is retained in source, binary metadata, or at runtime. */
+/**
+ * Whether an annotation is retained in source, binary metadata, or at runtime.
+ */
 export enum RetentionPolicy {
-  /** Retains the annotation only in source text. */
+  /**
+   * Retains the annotation only in source text.
+   */
   Source = "source",
-  /** Retains the annotation in compiled binary metadata. */
+  /**
+   * Retains the annotation in compiled binary metadata.
+   */
   Binary = "binary",
-  /** Retains the annotation for runtime reflection. */
+  /**
+   * Retains the annotation for runtime reflection.
+   */
   Runtime = "runtime",
 }
 
@@ -1563,11 +1660,17 @@ export enum RetentionPolicy {
  * interchangeable in `@Retention` arguments.
  */
 export enum AnnotationRetention {
-  /** Retains the annotation only in source text. */
+  /**
+   * Retains the annotation only in source text.
+   */
   Source = "source",
-  /** Retains the annotation in compiled binary metadata. */
+  /**
+   * Retains the annotation in compiled binary metadata.
+   */
   Binary = "binary",
-  /** Retains the annotation for runtime reflection. */
+  /**
+   * Retains the annotation for runtime reflection.
+   */
   Runtime = "runtime",
 }
 
@@ -1610,49 +1713,89 @@ export annotation Repeatable {}
  */
 export annotation Inherited {}
 
-/** Phase in which an evaluation annotation is valid. */
+/**
+ * Phase in which an evaluation annotation is valid.
+ */
 export enum EvaluationTarget {
-  /** Evaluates the annotated declaration or static import at compile time. */
+  /**
+   * Evaluates the annotated declaration or static import at compile time.
+   */
   CompileTime = "compile-time",
-  /** Activates the annotated declaration or static import in the runtime target. */
+  /**
+   * Activates the annotated declaration or static import in the runtime target.
+   */
   Runtime = "runtime",
 }
 
-/** Platforms recognized by built-in conditional macros. */
+/**
+ * Platforms recognized by built-in conditional macros.
+ */
 export enum PlatformTarget {
-  /** The Microsoft Windows platform. */
+  /**
+   * The Microsoft Windows platform.
+   */
   Windows = "windows",
-  /** The Apple macOS platform. */
+  /**
+   * The Apple macOS platform.
+   */
   MacOS = "macos",
-  /** The Linux platform. */
+  /**
+   * The Linux platform.
+   */
   Linux = "linux",
-  /** The Android platform. */
+  /**
+   * The Android platform.
+   */
   Android = "android",
-  /** The Apple iOS platform. */
+  /**
+   * The Apple iOS platform.
+   */
   IOS = "ios",
-  /** The HarmonyOS platform. */
+  /**
+   * The HarmonyOS platform.
+   */
   HarmonyOS = "harmonyos",
-  /** The OpenHarmony platform. */
+  /**
+   * The OpenHarmony platform.
+   */
   OpenHarmony = "openharmony",
-  /** The FreeBSD platform. */
+  /**
+   * The FreeBSD platform.
+   */
   FreeBSD = "freebsd",
 }
 
-/** Architectures recognized by built-in conditional macros. */
+/**
+ * Architectures recognized by built-in conditional macros.
+ */
 export enum ArchitectureTarget {
-  /** The 64-bit x86 (x86-64) architecture. */
+  /**
+   * The 64-bit x86 (x86-64) architecture.
+   */
   X64 = "x64",
-  /** The 64-bit ARM (AArch64) architecture. */
+  /**
+   * The 64-bit ARM (AArch64) architecture.
+   */
   ARM64 = "arm64",
-  /** The 32-bit x86 architecture. */
+  /**
+   * The 32-bit x86 architecture.
+   */
   X86 = "x86",
-  /** The 32-bit ARM architecture. */
+  /**
+   * The 32-bit ARM architecture.
+   */
   ARM = "arm",
-  /** The 64-bit RISC-V architecture. */
+  /**
+   * The 64-bit RISC-V architecture.
+   */
   RISCV64 = "riscv64",
-  /** The 32-bit WebAssembly target. */
+  /**
+   * The 32-bit WebAssembly target.
+   */
   WASM32 = "wasm32",
-  /** The 64-bit WebAssembly target. */
+  /**
+   * The 64-bit WebAssembly target.
+   */
   WASM64 = "wasm64",
 }
 

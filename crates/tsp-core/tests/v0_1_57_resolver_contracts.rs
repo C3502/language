@@ -120,17 +120,17 @@ let promise: Promise<Number, String>
 
     resolve_ok(
         r#"
-import { Error, SuppressedError, TypeError, WeakRef } from "std"
+import { Error, WeakRef } from "std"
 import type { Promise } from "std/async"
 
 class Token {}
+class CustomError extends Error {}
 
 const token = new Token()
 let weak: WeakRef<Token>
 const ref = new WeakRef(token)
 let promise: Promise<Number, Error>
-let typedPromise: Promise<Number, TypeError>
-let suppressedPromise: Promise<Number, SuppressedError<Error, Error>>
+let typedPromise: Promise<Number, CustomError>
 "#,
     );
 }

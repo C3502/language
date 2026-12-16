@@ -29,53 +29,60 @@ fn computes_deeply_nested_and_union_awaited_types() {
     resolve_ok(
         r#"
 import { Promise } from "std/async"
-import { RangeError, SyntaxError, TypeError, Union } from "std"
+import { Error, Union } from "std"
 import type { Awaited, AwaitedError } from "std/async"
 
-type Deep = Promise<Promise<Promise<Number, TypeError>, SyntaxError>, RangeError>
+class ErrA extends Error {}
+class ErrB extends Error {}
+class ErrC extends Error {}
+
+type Deep = Promise<Promise<Promise<Number, ErrA>, ErrB>, ErrC>
 
 const deeplyAwaited: Awaited<Deep> = 1
-const outerError: AwaitedError<Deep> = new RangeError()
-const middleError: AwaitedError<Deep> = new SyntaxError()
-const innerError: AwaitedError<Deep> = new TypeError()
+const outerError: AwaitedError<Deep> = new ErrC()
+const middleError: AwaitedError<Deep> = new ErrB()
+const innerError: AwaitedError<Deep> = new ErrA()
 
-type Mixed = Promise<Union<Promise<Number, TypeError>, Boolean>, RangeError>
+type Mixed = Promise<Union<Promise<Number, ErrA>, Boolean>, ErrC>
 
 const mixedNumber: Awaited<Mixed> = 1
 const mixedBoolean: Awaited<Mixed> = true
-const mixedPromiseError: AwaitedError<Mixed> = new TypeError()
-const mixedOuterError: AwaitedError<Mixed> = new RangeError()
+const mixedPromiseError: AwaitedError<Mixed> = new ErrA()
+const mixedOuterError: AwaitedError<Mixed> = new ErrC()
 
 const plain: Awaited<String> = "plain"
-const plainBranch: Awaited<Union<Promise<Number, TypeError>, Boolean>> = false
-const deduplicatedError: AwaitedError<Union<Promise<Number, TypeError>, Boolean>> = new TypeError()
+const plainBranch: Awaited<Union<Promise<Number, ErrA>, Boolean>> = false
+const deduplicatedError: AwaitedError<Union<Promise<Number, ErrA>, Boolean>> = new ErrA()
 "#,
     );
 
     assert_code(
         r#"
 import { Promise } from "std/async"
-import { TypeError } from "std"
+import { Error } from "std"
 import type { Awaited } from "std/async"
-const wrong: Awaited<Promise<Number, TypeError>> = "one"
+class ErrA extends Error {}
+const wrong: Awaited<Promise<Number, ErrA>> = "one"
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
 import { Promise } from "std/async"
-import { TypeError } from "std"
+import { Error } from "std"
 import type { AwaitedError } from "std/async"
-const wrong: AwaitedError<Promise<Number, TypeError>> = true
+class ErrA extends Error {}
+const wrong: AwaitedError<Promise<Number, ErrA>> = true
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
-import { TypeError, Union } from "std"
+import { Error, Union } from "std"
 import { Promise } from "std/async"
 import type { AwaitedError } from "std/async"
-const wrong: AwaitedError<Union<Promise<Number, TypeError>, Boolean>> = true
+class ErrA extends Error {}
+const wrong: AwaitedError<Union<Promise<Number, ErrA>, Boolean>> = true
 "#,
         "initializer-type-mismatch",
     );
@@ -107,10 +114,12 @@ fn computes_awaited_types_through_standard_namespace_imports() {
         r#"
 import { Promise } from "std/async"
 import * as stdAsync from "std/async"
-import { TypeError } from "std"
+import { Error } from "std"
 
-const value: stdAsync.Awaited<Promise<Number, TypeError>> = 1
-const rejection: stdAsync.AwaitedError<Promise<Number, TypeError>> = new TypeError()
+class ErrA extends Error {}
+
+const value: stdAsync.Awaited<Promise<Number, ErrA>> = 1
+const rejection: stdAsync.AwaitedError<Promise<Number, ErrA>> = new ErrA()
 "#,
     );
 }
@@ -120,23 +129,27 @@ fn distributes_awaited_types_over_transparent_enum_members() {
     resolve_ok(
         r#"
 import { Awaitable, Promise } from "std/async"
-import { RangeError, SyntaxError } from "std"
+import { Error } from "std"
 import type { Awaited, AwaitedError } from "std/async"
 
-type Nested = Awaitable<Promise<Number, SyntaxError>, RangeError>
+class ErrA extends Error {}
+class ErrB extends Error {}
+
+type Nested = Awaitable<Promise<Number, ErrA>, ErrB>
 
 const value: Awaited<Nested> = 1
-const innerError: AwaitedError<Nested> = new SyntaxError()
-const outerError: AwaitedError<Nested> = new RangeError()
+const innerError: AwaitedError<Nested> = new ErrA()
+const outerError: AwaitedError<Nested> = new ErrB()
 "#,
     );
 
     assert_code(
         r#"
 import { Awaitable } from "std/async"
-import { TypeError } from "std"
+import { Error } from "std"
 import type { AwaitedError } from "std/async"
-const wrong: AwaitedError<Awaitable<Number, TypeError>> = true
+class ErrA extends Error {}
+const wrong: AwaitedError<Awaitable<Number, ErrA>> = true
 "#,
         "initializer-type-mismatch",
     );

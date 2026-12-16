@@ -1,13 +1,17 @@
 //! Binary standard library module (`std/binary`).
 //!
-import type { Optional, SyntaxError, TypeError, Union } from "std"
+import type { Error, Optional, Union } from "std"
 import type { Promise } from "std/async"
 import type { Array, Iterable, Iterator, ReadonlyArray } from "std/collections"
 
-/** The backing storage kinds accepted by DataView and typed arrays. */
+/**
+ * The backing storage kinds accepted by DataView and typed arrays.
+ */
 export type ArrayBufferLike = Union<ArrayBuffer, SharedArrayBuffer>
 
-/** Allocation options for a resizable ArrayBuffer or a growable SharedArrayBuffer. */
+/**
+ * Allocation options for a resizable ArrayBuffer or a growable SharedArrayBuffer.
+ */
 export declare class ArrayBufferOptions {
   /**
    * Supplies a maximum capacity in bytes. Omit it for a fixed-length buffer.
@@ -15,7 +19,9 @@ export declare class ArrayBufferOptions {
    */
   constructor(maxByteLength?: Number)
 
-  /** Maximum capacity in bytes, or `undefined` for a fixed-length allocation. */
+  /**
+   * Maximum capacity in bytes, or `undefined` for a fixed-length allocation.
+   */
   readonly maxByteLength: Optional<Number>
 }
 
@@ -34,16 +40,24 @@ export declare class ArrayBuffer {
    */
   constructor(length?: Number, options?: ArrayBufferOptions)
 
-  /** Current size in bytes. A detached buffer reports zero. */
+  /**
+   * Current size in bytes. A detached buffer reports zero.
+   */
   readonly byteLength: Number
 
-  /** Whether the storage has been detached. Existing views lose access to its bytes. */
+  /**
+   * Whether the storage has been detached. Existing views lose access to its bytes.
+   */
   readonly detached: Boolean
 
-  /** Maximum size in bytes. Equals `byteLength` for fixed storage and is zero after detachment. */
+  /**
+   * Maximum size in bytes. Equals `byteLength` for fixed storage and is zero after detachment.
+   */
   readonly maxByteLength: Number
 
-  /** Whether the allocation was created with a maximum capacity. Survives detachment. */
+  /**
+   * Whether the allocation was created with a maximum capacity. Survives detachment.
+   */
   readonly resizable: Boolean
 
   /**
@@ -110,13 +124,19 @@ export declare class SharedArrayBuffer {
    */
   constructor(length?: Number, options?: ArrayBufferOptions)
 
-  /** Current size of the shared storage in bytes. */
+  /**
+   * Current size of the shared storage in bytes.
+   */
   readonly byteLength: Number
 
-  /** Whether the allocation was created with a maximum capacity. */
+  /**
+   * Whether the allocation was created with a maximum capacity.
+   */
   readonly growable: Boolean
 
-  /** Maximum size in bytes. Equals the original size for fixed-length shared storage. */
+  /**
+   * Maximum size in bytes. Equals the original size for fixed-length shared storage.
+   */
   readonly maxByteLength: Number
 
   /**
@@ -138,18 +158,28 @@ export declare class SharedArrayBuffer {
   slice(start?: Number, end?: Number): SharedArrayBuffer
 }
 
-/** Common backing storage and byte ranges of DataView and typed arrays. */
+/**
+ * Common backing storage and byte ranges of DataView and typed arrays.
+ */
 export declare abstract class ArrayBufferView {
-  /** The concrete view constructor supplies the backing storage and range. */
+  /**
+   * The concrete view constructor supplies the backing storage and range.
+   */
   protected constructor()
 
-  /** The original backing buffer, including after detachment. */
+  /**
+   * The original backing buffer, including after detachment.
+   */
   readonly buffer: ArrayBufferLike
 
-  /** Current byte count of the view. Invalidated views follow their concrete type's rules. */
+  /**
+   * Current byte count of the view. Invalidated views follow their concrete type's rules.
+   */
   readonly byteLength: Number
 
-  /** Byte position of the view relative to its backing buffer. */
+  /**
+   * Byte position of the view relative to its backing buffer.
+   */
   readonly byteOffset: Number
 }
 
@@ -179,10 +209,14 @@ export declare class DataView extends ArrayBufferView {
    */
   constructor(buffer: ArrayBufferLike, byteOffset?: Number, byteLength?: Number)
 
-  /** Current byte size. Reading it on a detached or out-of-bounds view traps. */
+  /**
+   * Current byte size. Reading it on a detached or out-of-bounds view traps.
+   */
   readonly byteLength: Number
 
-  /** Start position in the buffer. Reading it on a detached or out-of-bounds view traps. */
+  /**
+   * Start position in the buffer. Reading it on a detached or out-of-bounds view traps.
+   */
   readonly byteOffset: Number
 
   /**
@@ -380,7 +414,9 @@ export declare class DataView extends ArrayBufferView {
   setUint32(byteOffset: Number, value: Number, littleEndian?: Boolean): void
 }
 
-/** Both numeric categories accepted by typed-array storage. */
+/**
+ * Both numeric categories accepted by typed-array storage.
+ */
 export type TypedArrayElement = Union<Number, BigInt>
 
 /**
@@ -388,7 +424,9 @@ export type TypedArrayElement = Union<Number, BigInt>
  * @typeParam Element The type of each element.
  */
 export interface ArrayLike<Element> {
-  /** Number of elements to copy, starting at index zero. */
+  /**
+   * Number of elements to copy, starting at index zero.
+   */
   readonly length: Number
 
   /**
@@ -513,19 +551,29 @@ export interface TypedArrayIterator<Item> extends Iterator<Item>, Iterable<Item>
  */
 export declare abstract class TypedArray<Element extends TypedArrayElement, View extends ArrayBufferView>
     extends ArrayBufferView implements ArrayLike<Element>, Iterable<Element> {
-  /** Concrete views choose an element width and backing storage. */
+  /**
+   * Concrete views choose an element width and backing storage.
+   */
   protected constructor()
 
-  /** Width in bytes of one element of this view. */
+  /**
+   * Width in bytes of one element of this view.
+   */
   readonly BYTES_PER_ELEMENT: Number
 
-  /** Current size in bytes. Reports zero if detached or out of bounds. */
+  /**
+   * Current size in bytes. Reports zero if detached or out of bounds.
+   */
   readonly byteLength: Number
 
-  /** Start position in the backing buffer. Reports zero if detached or out of bounds. */
+  /**
+   * Start position in the backing buffer. Reports zero if detached or out of bounds.
+   */
   readonly byteOffset: Number
 
-  /** Current number of elements. Reports zero if detached or out of bounds. */
+  /**
+   * Current number of elements. Reports zero if detached or out of bounds.
+   */
   readonly length: Number
 
   /**
@@ -554,7 +602,9 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    */
   copyWithin(target: Number, start: Number, end?: Number): View
 
-  /** Creates an iterator over `[index, value]` pairs in ascending index order. */
+  /**
+   * Creates an iterator over `[index, value]` pairs in ascending index order.
+   */
   entries(): TypedArrayIterator<[index: Number, value: Element]>
 
   /**
@@ -632,7 +682,9 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    */
   indexOf(searchElement: Element, fromIndex?: Number): Number
 
-  /** Implements the TSP iteration protocol by returning a fresh values cursor. */
+  /**
+   * Implements the TSP iteration protocol by returning a fresh values cursor.
+   */
   iterator(): Iterator<Element>
 
   /**
@@ -642,7 +694,9 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    */
   join(separator?: String): String
 
-  /** Creates an iterator over the view's zero-based indices in ascending order. */
+  /**
+   * Creates an iterator over the view's zero-based indices in ascending order.
+   */
   keys(): TypedArrayIterator<Number>
 
   /**
@@ -697,7 +751,9 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    */
   reduceRight<Accumulator>(callback: TypedArrayReducer<Element, View, Accumulator>, initialValue: Accumulator): Accumulator
 
-  /** Reverses the order of elements in place and returns this view. */
+  /**
+   * Reverses the order of elements in place and returns this view.
+   */
   reverse(): View
 
   /**
@@ -748,10 +804,14 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    */
   subarray(begin?: Number, end?: Number): View
 
-  /** Formats elements using the runtime's default locale and joins them using its locale separator. */
+  /**
+   * Formats elements using the runtime's default locale and joins them using its locale separator.
+   */
   toLocaleString(): String
 
-  /** Returns a new array in reverse order, leaving the original bytes unchanged. */
+  /**
+   * Returns a new array in reverse order, leaving the original bytes unchanged.
+   */
   toReversed(): View
 
   /**
@@ -760,10 +820,14 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    */
   toSorted(comparator?: TypedArrayComparator<Element>): View
 
-  /** Joins the element strings with commas, like `join()`. An empty view gives an empty string. */
+  /**
+   * Joins the element strings with commas, like `join()`. An empty view gives an empty string.
+   */
   toString(): String
 
-  /** Creates a fresh iterator over element values in ascending index order. */
+  /**
+   * Creates a fresh iterator over element values in ascending index order.
+   */
   values(): TypedArrayIterator<Element>
 
   /**
@@ -775,12 +839,18 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
   with(index: Number, value: Element): View
 }
 
-/** Signed 8-bit integer elements in the range −128 to 127. */
+/**
+ * Signed 8-bit integer elements in the range −128 to 127.
+ */
 export declare class Int8Array extends TypedArray<Number, Int8Array> {
-  /** Storage width of one signed byte. */
+  /**
+   * Storage width of one signed byte.
+   */
   static readonly BYTES_PER_ELEMENT: 1
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 1
 
   /**
@@ -840,7 +910,9 @@ export declare class Int8Array extends TypedArray<Number, Int8Array> {
   static of(...items: Array<Number>): Int8Array
 }
 
-/** The ordinary Base64 alphabet or its URL-safe variant using `-` and `_`. */
+/**
+ * The ordinary Base64 alphabet or its URL-safe variant using `-` and `_`.
+ */
 export type Base64Alphabet = Union<"base64", "base64url">
 
 /**
@@ -851,7 +923,9 @@ export type Base64Alphabet = Union<"base64", "base64url">
  */
 export type Base64LastChunkHandling = Union<"loose", Union<"strict", "stop-before-partial">>
 
-/** Options shared by the two Uint8Array Base64 decoding operations. */
+/**
+ * Options shared by the two Uint8Array Base64 decoding operations.
+ */
 export declare class Uint8ArrayFromBase64Options {
   /**
    * Configures the alphabet and final quartet validation.
@@ -860,14 +934,20 @@ export declare class Uint8ArrayFromBase64Options {
    */
   constructor(alphabet?: Base64Alphabet, lastChunkHandling?: Base64LastChunkHandling)
 
-  /** Accepted alphabet for the input text. */
+  /**
+   * Accepted alphabet for the input text.
+   */
   readonly alphabet: Base64Alphabet
 
-  /** Controls padding and unused-bit checks on the final quartet. */
+  /**
+   * Controls padding and unused-bit checks on the final quartet.
+   */
   readonly lastChunkHandling: Base64LastChunkHandling
 }
 
-/** Options for turning bytes into Base64 text. */
+/**
+ * Options for turning bytes into Base64 text.
+ */
 export declare class Uint8ArrayToBase64Options {
   /**
    * Configures the generated text.
@@ -876,19 +956,29 @@ export declare class Uint8ArrayToBase64Options {
    */
   constructor(alphabet?: Base64Alphabet, omitPadding?: Boolean)
 
-  /** Alphabet used for the encoded text. */
+  /**
+   * Alphabet used for the encoded text.
+   */
   readonly alphabet: Base64Alphabet
 
-  /** Whether trailing padding characters are omitted. */
+  /**
+   * Whether trailing padding characters are omitted.
+   */
   readonly omitPadding: Boolean
 }
 
-/** Progress of a bounded decode into an existing Uint8Array. */
+/**
+ * Progress of a bounded decode into an existing Uint8Array.
+ */
 export interface Uint8ArrayDecodeResult {
-  /** Number of UTF-16 code units consumed. Resume at this offset into the original string. */
+  /**
+   * Number of UTF-16 code units consumed. Resume at this offset into the original string.
+   */
   readonly read: Number
 
-  /** Number of decoded bytes written at the start of the destination view. */
+  /**
+   * Number of decoded bytes written at the start of the destination view.
+   */
   readonly written: Number
 }
 
@@ -898,10 +988,14 @@ export interface Uint8ArrayDecodeResult {
  * @see https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-uint8array-objects
  */
 export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
-  /** Storage width of one unsigned byte. */
+  /**
+   * Storage width of one unsigned byte.
+   */
   static readonly BYTES_PER_ELEMENT: 1
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 1
 
   /**
@@ -965,20 +1059,20 @@ export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
    * @param string Input using the selected alphabet.
    * @param options Alphabet and final quartet policy. Defaults to standard Base64 in loose mode.
    * @returns A promise for the decoded bytes.
-   * @rejects SyntaxError The text has an invalid character, length, padding, or unused bits under the selected policy.
+   * @rejects Error The text has an invalid character, length, padding, or unused bits under the selected policy.
    * @example
    * const bytes = await Uint8Array.fromBase64("SGk=")
    * bytes.toHex() // "4869"
    */
-  static fromBase64(string: String, options?: Uint8ArrayFromBase64Options): Promise<Uint8Array, SyntaxError>
+  static fromBase64(string: String, options?: Uint8ArrayFromBase64Options): Promise<Uint8Array, Error>
 
   /**
    * Decodes pairs of ASCII hex digits into fresh byte storage.
    * @param string Even-length hex text. Both letter cases are accepted.
    * @returns A promise for the decoded bytes.
-   * @rejects SyntaxError The input has odd length or contains a non-hex character, including whitespace.
+   * @rejects Error The input has odd length or contains a non-hex character, including whitespace.
    */
-  static fromHex(string: String): Promise<Uint8Array, SyntaxError>
+  static fromHex(string: String): Promise<Uint8Array, Error>
 
   /**
    * Decodes Base64 into the beginning of this view, stopping before a quartet
@@ -987,20 +1081,20 @@ export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
    * @param string Input using the selected alphabet. ASCII whitespace is ignored.
    * @param options Alphabet and final quartet policy. Defaults to standard Base64 in loose mode.
    * @returns A promise for the input code units consumed and output bytes written.
-   * @rejects SyntaxError The portion processed contains invalid Base64. Bytes
+   * @rejects Error The portion processed contains invalid Base64. Bytes
    * successfully decoded before the error remain written.
    */
-  setFromBase64(string: String, options?: Uint8ArrayFromBase64Options): Promise<Uint8ArrayDecodeResult, SyntaxError>
+  setFromBase64(string: String, options?: Uint8ArrayFromBase64Options): Promise<Uint8ArrayDecodeResult, Error>
 
   /**
    * Decodes pairs of hex digits into the beginning of this view, up to capacity.
    * @param string Even-length hex text without whitespace.
    * @returns A promise for the code units read and bytes written. Each written
    * byte accounts for two code units.
-   * @rejects SyntaxError Odd input length, detected before writing, or an invalid
+   * @rejects Error Odd input length, detected before writing, or an invalid
    * digit in the processed prefix. Bytes written before an invalid digit remain.
    */
-  setFromHex(string: String): Promise<Uint8ArrayDecodeResult, SyntaxError>
+  setFromHex(string: String): Promise<Uint8ArrayDecodeResult, Error>
 
   /**
    * Encodes the bytes in this view as Base64 with no line breaks.
@@ -1009,7 +1103,9 @@ export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
    */
   toBase64(options?: Uint8ArrayToBase64Options): String
 
-  /** Encodes the view as two lowercase hexadecimal digits per byte, with no separators. */
+  /**
+   * Encodes the view as two lowercase hexadecimal digits per byte, with no separators.
+   */
   toHex(): String
 }
 
@@ -1019,10 +1115,14 @@ export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
  * the nearest integer, with ties going to the even integer.
  */
 export declare class Uint8ClampedArray extends TypedArray<Number, Uint8ClampedArray> {
-  /** Storage width of one clamped byte. */
+  /**
+   * Storage width of one clamped byte.
+   */
   static readonly BYTES_PER_ELEMENT: 1
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 1
 
   /**
@@ -1082,12 +1182,18 @@ export declare class Uint8ClampedArray extends TypedArray<Number, Uint8ClampedAr
   static of(...items: Array<Number>): Uint8ClampedArray
 }
 
-/** Signed 16-bit integer elements in the range −32,768 to 32,767. */
+/**
+ * Signed 16-bit integer elements in the range −32,768 to 32,767.
+ */
 export declare class Int16Array extends TypedArray<Number, Int16Array> {
-  /** Storage width of one signed 16-bit element. */
+  /**
+   * Storage width of one signed 16-bit element.
+   */
   static readonly BYTES_PER_ELEMENT: 2
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 2
 
   /**
@@ -1147,12 +1253,18 @@ export declare class Int16Array extends TypedArray<Number, Int16Array> {
   static of(...items: Array<Number>): Int16Array
 }
 
-/** Unsigned 16-bit integer elements in the range 0 to 65,535. */
+/**
+ * Unsigned 16-bit integer elements in the range 0 to 65,535.
+ */
 export declare class Uint16Array extends TypedArray<Number, Uint16Array> {
-  /** Storage width of one unsigned 16-bit element. */
+  /**
+   * Storage width of one unsigned 16-bit element.
+   */
   static readonly BYTES_PER_ELEMENT: 2
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 2
 
   /**
@@ -1212,12 +1324,18 @@ export declare class Uint16Array extends TypedArray<Number, Uint16Array> {
   static of(...items: Array<Number>): Uint16Array
 }
 
-/** Signed 32-bit integer elements in the range −2^31 through 2^31 − 1. */
+/**
+ * Signed 32-bit integer elements in the range −2^31 through 2^31 − 1.
+ */
 export declare class Int32Array extends TypedArray<Number, Int32Array> {
-  /** Storage width of one signed 32-bit element. */
+  /**
+   * Storage width of one signed 32-bit element.
+   */
   static readonly BYTES_PER_ELEMENT: 4
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 4
 
   /**
@@ -1277,12 +1395,18 @@ export declare class Int32Array extends TypedArray<Number, Int32Array> {
   static of(...items: Array<Number>): Int32Array
 }
 
-/** Unsigned 32-bit integer elements in the range 0 through 2^32 − 1. */
+/**
+ * Unsigned 32-bit integer elements in the range 0 through 2^32 − 1.
+ */
 export declare class Uint32Array extends TypedArray<Number, Uint32Array> {
-  /** Storage width of one unsigned 32-bit element. */
+  /**
+   * Storage width of one unsigned 32-bit element.
+   */
   static readonly BYTES_PER_ELEMENT: 4
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 4
 
   /**
@@ -1348,10 +1472,14 @@ export declare class Uint32Array extends TypedArray<Number, Uint32Array> {
  * zero, infinities and NaN, and its largest finite magnitude is 65,504.
  */
 export declare class Float16Array extends TypedArray<Number, Float16Array> {
-  /** Storage width of one binary16 element. */
+  /**
+   * Storage width of one binary16 element.
+   */
   static readonly BYTES_PER_ELEMENT: 2
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 2
 
   /**
@@ -1416,10 +1544,14 @@ export declare class Float16Array extends TypedArray<Number, Float16Array> {
  * nearest representable value, with ties to even.
  */
 export declare class Float32Array extends TypedArray<Number, Float32Array> {
-  /** Storage width of one binary32 element. */
+  /**
+   * Storage width of one binary32 element.
+   */
   static readonly BYTES_PER_ELEMENT: 4
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 4
 
   /**
@@ -1479,12 +1611,18 @@ export declare class Float32Array extends TypedArray<Number, Float32Array> {
   static of(...items: Array<Number>): Float32Array
 }
 
-/** IEEE 754 binary64 elements exposed as Number values. */
+/**
+ * IEEE 754 binary64 elements exposed as Number values.
+ */
 export declare class Float64Array extends TypedArray<Number, Float64Array> {
-  /** Storage width of one binary64 element. */
+  /**
+   * Storage width of one binary64 element.
+   */
   static readonly BYTES_PER_ELEMENT: 8
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 8
 
   /**
@@ -1549,10 +1687,14 @@ export declare class Float64Array extends TypedArray<Number, Float64Array> {
  * Writes retain the low 64 bits and use two's-complement interpretation.
  */
 export declare class BigInt64Array extends TypedArray<BigInt, BigInt64Array> {
-  /** Storage width of one signed 64-bit element. */
+  /**
+   * Storage width of one signed 64-bit element.
+   */
   static readonly BYTES_PER_ELEMENT: 8
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 8
 
   /**
@@ -1617,10 +1759,14 @@ export declare class BigInt64Array extends TypedArray<BigInt, BigInt64Array> {
  * Writes reduce values modulo 2^64, including negative inputs.
  */
 export declare class BigUint64Array extends TypedArray<BigInt, BigUint64Array> {
-  /** Storage width of one unsigned 64-bit element. */
+  /**
+   * Storage width of one unsigned 64-bit element.
+   */
   static readonly BYTES_PER_ELEMENT: 8
 
-  /** Width of each element in this view, in bytes. */
+  /**
+   * Width of each element in this view, in bytes.
+   */
   readonly BYTES_PER_ELEMENT: 8
 
   /**
@@ -1680,10 +1826,14 @@ export declare class BigUint64Array extends TypedArray<BigInt, BigUint64Array> {
   static of(...items: Array<BigInt>): BigUint64Array
 }
 
-/** Unclamped integer views whose atomic operations use Number operands and results. */
+/**
+ * Unclamped integer views whose atomic operations use Number operands and results.
+ */
 export type AtomicNumberArray = Union<Int8Array, Union<Uint8Array, Union<Int16Array, Union<Uint16Array, Union<Int32Array, Uint32Array>>>>>
 
-/** Integer views whose atomic operations use BigInt operands and results. */
+/**
+ * Integer views whose atomic operations use BigInt operands and results.
+ */
 export type AtomicBigIntArray = Union<BigInt64Array, BigUint64Array>
 
 /**
@@ -1699,7 +1849,9 @@ export type AtomicBigIntArray = Union<BigInt64Array, BigUint64Array>
  * @see https://tc39.es/ecma262/2026/multipage/structured-data.html#sec-atomics-object
  */
 export declare class Atomics {
-  /** Keeps the operations on the static side. */
+  /**
+   * Keeps the operations on the static side.
+   */
   private constructor()
 
   /**
@@ -1886,12 +2038,18 @@ export declare class Atomics {
  */
 export type AllowSharedBufferSource = Union<ArrayBufferLike, ArrayBufferView>
 
-/** Counts units consumed and bytes written by `TextEncoder.encodeInto`. */
+/**
+ * Counts units consumed and bytes written by `TextEncoder.encodeInto`.
+ */
 export interface TextEncoderEncodeIntoResult {
-  /** Number of UTF-16 code units consumed, counting both units of a surrogate pair. */
+  /**
+   * Number of UTF-16 code units consumed, counting both units of a surrogate pair.
+   */
   readonly read: Number
 
-  /** Number of UTF-8 bytes written to the destination view. */
+  /**
+   * Number of UTF-8 bytes written to the destination view.
+   */
   readonly written: Number
 }
 
@@ -1901,10 +2059,14 @@ export interface TextEncoderEncodeIntoResult {
  * @see https://encoding.spec.whatwg.org/#interface-textencoder
  */
 export declare class TextEncoder {
-  /** Creates a UTF-8 encoder. */
+  /**
+   * Creates a UTF-8 encoder.
+   */
   constructor()
 
-  /** The canonical output encoding name, always `"utf-8"`. */
+  /**
+   * The canonical output encoding name, always `"utf-8"`.
+   */
   readonly encoding: "utf-8"
 
   /**
@@ -1931,7 +2093,9 @@ export declare class TextEncoder {
   encodeInto(source: String, destination: Uint8Array): TextEncoderEncodeIntoResult
 }
 
-/** Malformed input and byte-order mark handling for a TextDecoder. */
+/**
+ * Malformed input and byte-order mark handling for a TextDecoder.
+ */
 export declare class TextDecoderOptions {
   /**
    * Configures decoding of complete byte sequences.
@@ -1940,10 +2104,14 @@ export declare class TextDecoderOptions {
    */
   constructor(fatal?: Boolean, ignoreBOM?: Boolean)
 
-  /** Whether to reject malformed sequences instead of substituting U+FFFD. */
+  /**
+   * Whether to reject malformed sequences instead of substituting U+FFFD.
+   */
   readonly fatal: Boolean
 
-  /** Whether to preserve an initial BOM when decoding UTF-8 or UTF-16. */
+  /**
+   * Whether to preserve an initial BOM when decoding UTF-8 or UTF-16.
+   */
   readonly ignoreBOM: Boolean
 }
 
@@ -1962,13 +2130,19 @@ export declare class TextDecoder {
    */
   constructor(label?: String, options?: TextDecoderOptions)
 
-  /** Canonical encoding name in lowercase, even if an alias was supplied. */
+  /**
+   * Canonical encoding name in lowercase, even if an alias was supplied.
+   */
   readonly encoding: String
 
-  /** Whether malformed bytes reject the decode. Defaults to `false`. */
+  /**
+   * Whether malformed bytes reject the decode. Defaults to `false`.
+   */
   readonly fatal: Boolean
 
-  /** Whether to preserve an initial UTF-8 or UTF-16 BOM. Defaults to `false`. */
+  /**
+   * Whether to preserve an initial UTF-8 or UTF-16 BOM. Defaults to `false`.
+   */
   readonly ignoreBOM: Boolean
 
   /**
@@ -1978,13 +2152,13 @@ export declare class TextDecoder {
    * detached sources are treated as empty input.
    * @returns A promise for the decoded string. A leading U+FEFF in UTF-8 or
    * UTF-16 is removed unless `ignoreBOM` is true.
-   * @rejects TypeError The input is malformed and `fatal` is true.
+   * @rejects Error The input is malformed and `fatal` is true.
    * @trap The input has resizable or growable backing storage.
    * @example
    * const bytes = new TextEncoder().encode("Hello")
    * const text = await new TextDecoder().decode(bytes)
    */
-  decode(input?: AllowSharedBufferSource): Promise<String, TypeError>
+  decode(input?: AllowSharedBufferSource): Promise<String, Error>
 }
 
 /**
@@ -1994,7 +2168,9 @@ export declare class TextDecoder {
  * @see https://infra.spec.whatwg.org/#forgiving-base64
  */
 export declare class Base64 {
-  /** Keeps the operations on the static side. */
+  /**
+   * Keeps the operations on the static side.
+   */
   private constructor()
 
   /**
@@ -2002,9 +2178,9 @@ export declare class Base64 {
    * final groups with two or three symbols may omit padding.
    * @param data Base64 text using the standard alphabet.
    * @returns A promise for a string with one U+0000–U+00FF code unit per byte.
-   * @rejects SyntaxError The input has invalid alphabet characters, length, or padding.
+   * @rejects Error The input has invalid alphabet characters, length, or padding.
    */
-  static atob(data: String): Promise<String, SyntaxError>
+  static atob(data: String): Promise<String, Error>
 
   /**
    * Encodes byte-valued code units as standard Base64.

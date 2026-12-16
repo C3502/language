@@ -4604,8 +4604,8 @@ describe('tsp language server', () => {
         specifier: 'std/utils',
         expected: {
           label: 'Math',
-          kind: 6,
-          detail: 'value export from "std/utils"',
+          kind: 9,
+          detail: 'namespace export from "std/utils"',
         },
         absent: ['Promise', 'Array'],
       },

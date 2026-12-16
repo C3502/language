@@ -33,15 +33,14 @@ fn assert_code(source: &str, expected: &str) {
 }
 
 const PRELUDE: &str = r#"
-import { Error, SuppressedError } from "std"
+import { Error } from "std"
 import type { Disposable, Union } from "std"
 import { Promise } from "std/async"
 
 class FirstError extends Error {}
 class SecondError extends Error {}
 class ThirdError extends Error {}
-type Combined = SuppressedError<Error, Error>
-type TwoFailures = Union<Union<FirstError, SecondError>, Combined>
+type TwoFailures = Union<Union<FirstError, SecondError>, Error>
 
 class FirstResource {
   dispose(): Promise<void, FirstError> {

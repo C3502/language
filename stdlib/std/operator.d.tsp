@@ -204,7 +204,9 @@ export interface Negation<Output = this> {
   negate(): Output
 }
 
-/** Logical NOT protocol for `!a`. */
+/**
+ * Logical NOT protocol for `!a`.
+ */
 export interface LogicalNot {
   /**
    * Implements `!a`.
@@ -286,14 +288,24 @@ export interface Comparable<Operand = this> {
   compareTo(operand: Operand): Ordering
 }
 
-/** Result of a relational comparison, including unordered operands. */
+/**
+ * Result of a relational comparison, including unordered operands.
+ */
 export enum Ordering {
-  /** The left operand sorts before the right operand. */
+  /**
+   * The left operand sorts before the right operand.
+   */
   Less = 0,
-  /** The operands have equal rank. */
+  /**
+   * The operands have equal rank.
+   */
   Equal = 1,
-  /** The left operand sorts after the right operand. */
+  /**
+   * The left operand sorts after the right operand.
+   */
   Greater = 2,
-  /** The operands are not ordered relative to each other. */
+  /**
+   * The operands are not ordered relative to each other.
+   */
   Unordered = 3,
 }

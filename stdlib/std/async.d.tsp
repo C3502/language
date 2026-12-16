@@ -1,6 +1,6 @@
 //! Asynchronous standard library module (`std/async`).
 //!
-import type { AggregateError, Disposable, Error, Intersection, Nullable, Nullish, Optional, Union } from "std"
+import type { Disposable, Error, Intersection, Nullable, Nullish, Optional, Union } from "std"
 import { Transparent } from "std"
 import type { Array, Iterable } from "std/collections"
 
@@ -124,23 +124,22 @@ export class Promise<T, E extends Error = never> {
    * @param values Synchronous source of ordinary values and promises.
    * The iterator's completion payload is ignored.
    * @returns A promise for the first successful value.
-   * @rejects `AggregateError` if every input rejects.
-   * @remarks ECMAScript rejects an empty input with an empty aggregate.
+   * @rejects `Error` if every input rejects.
+   * @remarks ECMAScript rejects an empty input.
    * TSP's empty-input rule is pending, so the rejection type includes
-   * `AggregateError` even when individual elements cannot reject.
+   * `Error` even when individual elements cannot reject.
    * @example `Promise.any([Promise.reject(error), Promise.resolve(1)])`
    * fulfills with `1`.
    */
-  static any<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, AggregateError>
+  static any<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, Error>
 
   /**
    * Fulfills with the first Unicode code point of a nonempty string.
    * @param values The string to iterate.
-   * @returns A promise for the first code point. The type allows the
-   * `AggregateError` used by ECMAScript for an empty source while TSP's
-   * empty-input rule is pending.
+   * @returns A promise for the first code point. The type allows
+   * `Error` for an empty source while TSP's empty-input rule is pending.
    */
-  static any(values: String): Promise<String, AggregateError>
+  static any(values: String): Promise<String, Error>
 
   /**
    * Adopts the first input outcome observed, whether it is fulfillment
@@ -398,13 +397,19 @@ export interface PromiseExecutor<T, E extends Error = never> {
  * @typeParam E The possible rejection reasons. Defaults to `never`.
  */
 export interface PromiseWithResolvers<T, E extends Error = never> {
-  /** The newly created pending promise that the two functions settle. */
+  /**
+   * The newly created pending promise that the two functions settle.
+   */
   promise: Promise<T, E>
 
-  /** The function for fulfilling the promise or adopting another promise. */
+  /**
+   * The function for fulfilling the promise or adopting another promise.
+   */
   resolve: PromiseResolve<T, E>
 
-  /** The function for rejecting the promise with an `E`. */
+  /**
+   * The function for rejecting the promise with an `E`.
+   */
   reject: PromiseReject<E>
 }
 
@@ -417,10 +422,14 @@ export interface PromiseWithResolvers<T, E extends Error = never> {
  */
 @Transparent
 export enum Awaitable<T, E extends Error = never> {
-  /** Supplies an immediate value of type `T`. Awaiting it resumes asynchronously. */
+  /**
+   * Supplies an immediate value of type `T`. Awaiting it resumes asynchronously.
+   */
   T,
 
-  /** Awaiting this promise yields its fulfillment value or propagates its rejection of type `E`. */
+  /**
+   * Awaiting this promise yields its fulfillment value or propagates its rejection of type `E`.
+   */
   Promise<T, E>,
 }
 
@@ -467,8 +476,8 @@ export interface Awaited<T> {
  * unions. Plain values and runtime Traps contribute no rejection type.
  * @typeParam T The value or promise type to examine.
  * @returns The union of possible rejection reasons, or `never` if empty.
- * @example `AwaitedError<Promise<Promise<Number, SyntaxError>, RangeError>>`
- * is `Union<SyntaxError, RangeError>`.
+ * @example `AwaitedError<Promise<Promise<Number, ErrorA>, ErrorB>>`
+ * is `Union<ErrorA, ErrorB>`.
  */
 export interface AwaitedError<T> {
   return match (T) {
@@ -489,10 +498,14 @@ export interface AwaitedError<T> {
  * ```
  */
 export class AbortController implements Disposable<void> {
-  /** Creates a controller whose signal is initially un-aborted and has no reason. */
+  /**
+   * Creates a controller whose signal is initially un-aborted and has no reason.
+   */
   constructor()
 
-  /** The same signal for the lifetime of the controller. Share it with each operation to cancel. */
+  /**
+   * The same signal for the lifetime of the controller. Share it with each operation to cancel.
+   */
   readonly signal: AbortSignal
 
   /**
@@ -518,10 +531,14 @@ export class AbortController implements Disposable<void> {
  * a typed rejected promise if cancellation is a recoverable failure.
  */
 export class AbortSignal {
-  /** Signals are created by their controller. */
+  /**
+   * Signals are created by their controller.
+   */
   private constructor()
 
-  /** Starts as `false` and stays `true` after cancellation is requested. */
+  /**
+   * Starts as `false` and stays `true` after cancellation is requested.
+   */
   readonly aborted: Boolean
 
   /**

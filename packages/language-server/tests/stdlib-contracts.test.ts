@@ -29,7 +29,6 @@ const CONTRACT_CONSTANTS: Readonly<Record<string, string>> = {
   Map: 'MAP_CONTRACT',
   Set: 'SET_CONTRACT',
   WeakRef: 'WEAK_REF_CONTRACT',
-  SuppressedError: 'SUPPRESSED_ERROR_CONTRACT',
   AbortSignal: 'ABORT_SIGNAL_CONTRACT',
   AbortController: 'ABORT_CONTROLLER_CONTRACT',
   Promise: 'PROMISE_CONTRACT',
@@ -139,16 +138,6 @@ describe('standard library member contracts', () => {
       .toEqual(['target: T'])
     expect(stdContractMember(contract('WeakRef'), 'deref', false)?.member.signature)
       .toBe('deref(): Optional<T>')
-
-    const suppressed = contract('SuppressedError')
-    expect(suppressed.typeParameters).toEqual([
-      'E extends Error = Error',
-      'S extends Error = Error',
-    ])
-    expect(stdContractMember(suppressed, 'error', false)?.member.readonly)
-      .toBe(true)
-    expect(stdContractMember(suppressed, 'suppressed', false)?.member.readonly)
-      .toBe(true)
   })
 
   it('models MacroContext and standard-library token identities', () => {
@@ -322,7 +311,6 @@ describe('standard library member contracts', () => {
       ['Map', 'std/collections'],
       ['Set', 'std/collections'],
       ['WeakRef', 'std'],
-      ['SuppressedError', 'std'],
       ['AbortSignal', 'std/async'],
       ['AbortController', 'std/async'],
       ['Promise', 'std/async'],
@@ -343,10 +331,6 @@ describe('standard library member contracts', () => {
   it('keeps confirmed error and object constraints', () => {
     expect(contract('Promise').typeParameters)
       .toContain('E extends Error = never')
-    expect(contract('SuppressedError').typeParameters).toEqual([
-      'E extends Error = Error',
-      'S extends Error = Error',
-    ])
     expect(contract('Disposable').typeParameters).toEqual([
       'R extends Awaitable<void, Error> = Awaitable<void, Error>',
     ])

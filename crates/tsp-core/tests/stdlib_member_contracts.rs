@@ -186,27 +186,6 @@ fn exposes_object_weakref_and_error_members() {
         member("WeakRef", "deref", false).signature,
         "deref(): Optional<T>"
     );
-
-    let suppressed = contract("SuppressedError");
-    assert_eq!(suppressed.specifier, "std");
-    assert_eq!(
-        suppressed.type_parameters,
-        &["E extends Error = Error", "S extends Error = Error"]
-    );
-    assert_eq!(
-        member("SuppressedError", "error", false).signature,
-        "readonly error: E"
-    );
-    assert!(member("SuppressedError", "error", false).readonly);
-    assert_eq!(
-        member("SuppressedError", "suppressed", false).signature,
-        "readonly suppressed: S"
-    );
-    assert!(member("SuppressedError", "suppressed", false).readonly);
-    assert_eq!(
-        member("SuppressedError", "constructor", false).parameters,
-        &["error: E", "suppressed: S"]
-    );
 }
 
 #[test]
@@ -418,7 +397,6 @@ fn assigns_required_contracts_to_their_standard_modules() {
         ("String", "std"),
         ("Object", "std"),
         ("WeakRef", "std"),
-        ("SuppressedError", "std"),
         ("AbortController", "std/async"),
         ("AbortSignal", "std/async"),
         ("Promise", "std/async"),

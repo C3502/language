@@ -4029,9 +4029,7 @@ impl Resolver {
         {
             return type_id;
         }
-        let module_load_error = self
-            .annotation_type_from_std("ModuleLoadError")
-            .unwrap_or_else(|| self.intern_type(StaticType::Class("ModuleLoadError".to_owned())));
+        let module_load_error = self.error_base_type();
         let linked_modules = self
             .linked_imports
             .as_ref()
@@ -19958,11 +19956,7 @@ impl Resolver {
                 };
                 let error = match module {
                     Some(module) => self.module_initialization_error_type(&module),
-                    None => self
-                        .annotation_type_from_std("ModuleLoadError")
-                        .unwrap_or_else(|| {
-                            self.intern_type(StaticType::Class("ModuleLoadError".to_owned()))
-                        }),
+                    None => self.error_base_type(),
                 };
                 return Some(self.intern_type(StaticType::Promise { value, error }));
             }
@@ -25853,11 +25847,6 @@ impl Resolver {
             },
         ) = (expected, actual)
         {
-            if self.same_std_nominal_identity(expected_name, actual_name)
-                && std_export_name(expected_name) == Some("SuppressedError")
-            {
-                return true;
-            }
             if expected_name == actual_name
                 && expected_arguments.len() == actual_arguments.len()
                 && expected_arguments
@@ -30681,33 +30670,12 @@ impl Resolver {
     }
 
     fn suppressed_release_error(&mut self) -> usize {
-        let error_base = self.error_base_type();
-        let suppressed_type = self.generic_class_type(
-            stdlib::export_by_name("SuppressedError")
-                .map_or("SuppressedError", |export| export.name),
-            [error_base, error_base],
-        );
-        if self.is_std_class_type(suppressed_type, "SuppressedError") {
-            suppressed_type
-        } else {
-            error_base
-        }
+        self.error_base_type()
     }
 
     fn error_base_type(&mut self) -> usize {
         self.annotation_type_from_std("Error")
             .unwrap_or_else(|| self.intern_type(StaticType::Class("Error".to_owned())))
-    }
-
-    fn is_std_class_type(&self, type_id: usize, name: &str) -> bool {
-        match self.types.get(type_id) {
-            Some(StaticType::Class(actual) | StaticType::Interface(actual))
-            | Some(StaticType::GenericClass { name: actual, .. })
-            | Some(StaticType::GenericInterface { name: actual, .. }) => {
-                stdlib::export_by_name(actual).is_some_and(|export| export.name == name)
-            }
-            _ => false,
-        }
     }
 
     fn annotation_type_from_std(&mut self, name: &str) -> Option<usize> {

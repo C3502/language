@@ -304,16 +304,18 @@ async function lostAsync(): Promise<Number, never> {
 fn respects_disposal_constraints_on_generic_resources() {
     assert_ok(
         r#"
-import { type Disposable, RangeError } from "std"
+import { type Disposable, Error } from "std"
 import { Promise } from "std/async"
+
+class CloseError extends Error {}
 
 function close<Sync extends Disposable<void>, Resource extends Sync>(value: Resource): void {
   using resource = value
 }
 
-async function closeLater<Resource extends Disposable<Promise<void, RangeError>>>(
+async function closeLater<Resource extends Disposable<Promise<void, CloseError>>>(
   value: Resource,
-): Promise<void, RangeError> {
+): Promise<void, CloseError> {
   await using resource = value
 }
 "#,
@@ -333,10 +335,12 @@ function closeTooSoon<Resource extends Disposable<Promise<void>>>(value: Resourc
 
     assert_code(
         r#"
-import { type Disposable, RangeError } from "std"
+import { type Disposable, Error } from "std"
 import { Promise } from "std/async"
 
-async function closeWithoutEffect<Resource extends Disposable<Promise<void, RangeError>>>(
+class CloseError extends Error {}
+
+async function closeWithoutEffect<Resource extends Disposable<Promise<void, CloseError>>>(
   value: Resource,
 ): Promise<void> {
   await using resource = value

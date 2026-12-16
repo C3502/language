@@ -175,15 +175,19 @@ identity<Number>(1)
 fn resolves_catch_or_pattern_bindings_and_guards() {
     resolve_ok(
         r#"
-import { Error, RangeError, SyntaxError, TypeError } from "std"
+import { Error } from "std"
 import { Promise } from "std/async"
+
+class ErrA extends Error {}
+class ErrB extends Error {}
+class ErrC extends Error {}
 
 async function run() {
   try {
     await Promise.reject(new Error("boom"))
-  } catch ((error: Error) || (error: TypeError)) if (error) {
+  } catch ((error: Error) || (error: ErrA)) if (error) {
     error
-  } catch ((error: RangeError) || (error: SyntaxError)) {
+  } catch ((error: ErrB) || (error: ErrC)) {
     error
   } finally {
     Number("2")
@@ -194,13 +198,15 @@ async function run() {
 
     assert_resolve_error_contains(
         r#"
-import { Error, TypeError } from "std"
+import { Error } from "std"
 import { Promise } from "std/async"
+
+class ErrA extends Error {}
 
 async function run() {
   try {
     await Promise.reject(new Error("boom"))
-  } catch ((error: Error) || (error: TypeError)) if (missing) {
+  } catch ((error: Error) || (error: ErrA)) if (missing) {
     error
   }
 }

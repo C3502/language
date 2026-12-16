@@ -7396,7 +7396,7 @@ async function run(): Promise<void> {
             "import { Array } from \"std/collections\";\n",
             "import { Generator } from \"std/collections\";\n",
             "import { Promise, AbortSignal } from \"std/async\";\n",
-            "import { WeakRef, SuppressedError, Disposable, Hashable, Cloneable } from \"std\";\n",
+            "import { WeakRef, Error, Disposable, Hashable, Cloneable } from \"std\";\n",
             "const values: Array<Number> = [];\n",
             "const pending: Promise<Number> = Promise.resolve(1);\n",
             "const weak: WeakRef<Resource> = new WeakRef(resource);\n",
@@ -7499,10 +7499,10 @@ async function run(): Promise<void> {
             assert_eq!(info.member.expect("member").signature, signature);
         }
 
-        let unresolved = source.find("SuppressedError").unwrap();
+        let unresolved = source.find("Error").unwrap();
         let word = word_at(source, unresolved).expect("imported standard export");
         let info = analysis.std_word_info(&word).expect("standard export info");
-        assert_eq!(info.export.expect("export").name, "SuppressedError");
+        assert_eq!(info.export.expect("export").name, "Error");
 
         let then_call = source.find("pending.then(").unwrap() + "pending.then(".len();
         let help = analysis

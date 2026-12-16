@@ -443,15 +443,6 @@ pub(crate) fn core_export_uses_declaration(name: &str) -> bool {
         || matches!(
             name,
             "Error"
-                | "EvalError"
-                | "RangeError"
-                | "ReferenceError"
-                | "SyntaxError"
-                | "TypeError"
-                | "URIError"
-                | "ModuleLoadError"
-                | "SuppressedError"
-                | "AggregateError"
                 | "RegExp"
                 | "RegExpMatchIndices"
                 | "RegExpMatch"
@@ -736,24 +727,6 @@ const WEAK_REF_CONTRACT: StdTypeContract = StdTypeContract {
     index_read: None,
     bases: &[],
     members: WEAK_REF_MEMBERS,
-};
-
-const SUPPRESSED_ERROR_MEMBERS: &[StdMember] = &[
-    StdMember::property("error", "readonly error: E", "E", true),
-    StdMember::property("suppressed", "readonly suppressed: S", "S", true),
-    StdMember::constructor(
-        "constructor(error: E, suppressed: S)",
-        &["error: E", "suppressed: S"],
-    ),
-];
-
-const SUPPRESSED_ERROR_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
-    name: "SuppressedError",
-    type_parameters: &["E extends Error = Error", "S extends Error = Error"],
-    index_read: None,
-    bases: &["Error"],
-    members: SUPPRESSED_ERROR_MEMBERS,
 };
 
 const ABORT_SIGNAL_MEMBERS: &[StdMember] = &[
@@ -1241,7 +1214,6 @@ pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
     STRING_CONTRACT,
     OBJECT_CONTRACT,
     WEAK_REF_CONTRACT,
-    SUPPRESSED_ERROR_CONTRACT,
     ABORT_CONTROLLER_CONTRACT,
     ABORT_SIGNAL_CONTRACT,
     PROMISE_CONTRACT,
@@ -1286,15 +1258,6 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_and_value("Symbol"),
     StdExport::type_and_value("Object"),
     StdExport::class("Error"),
-    StdExport::generic_class("EvalError", 0, 0),
-    StdExport::generic_class("RangeError", 0, 0),
-    StdExport::generic_class("ReferenceError", 0, 0),
-    StdExport::generic_class("SyntaxError", 0, 0),
-    StdExport::generic_class("TypeError", 0, 0),
-    StdExport::generic_class("URIError", 0, 0),
-    StdExport::generic_class("ModuleLoadError", 0, 0),
-    StdExport::generic_class("SuppressedError", 0, 2),
-    StdExport::class("AggregateError"),
     StdExport::class("RegExp"),
     StdExport::type_only_with_arity("RegExpGroups", 1, 1),
     StdExport::type_only("RegExpMatchRange"),
@@ -1463,7 +1426,6 @@ const UTILS_EXPORTS: &[StdExport] = &[
     StdExport::value("Math"),
     StdExport::class("Date"),
     StdExport::value("JSON"),
-    StdExport::value("console"),
 ];
 
 const PROCESS_EXPORTS: &[StdExport] = &[StdExport::value("Console")];
@@ -1564,13 +1526,9 @@ pub fn type_contract(name: &str) -> Option<StdTypeContract> {
 }
 
 pub fn standard_type_bases(name: &str) -> &'static [&'static str] {
-    match name {
-        "EvalError" | "RangeError" | "ReferenceError" | "SyntaxError" | "TypeError"
-        | "URIError" | "ModuleLoadError" | "AggregateError" => &["Error"],
-        _ => type_contract(name)
-            .map(|contract| contract.bases)
-            .unwrap_or(&[]),
-    }
+    type_contract(name)
+        .map(|contract| contract.bases)
+        .unwrap_or(&[])
 }
 
 pub fn type_contract_for_export(specifier: &str, name: &str) -> Option<StdTypeContract> {

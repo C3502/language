@@ -5,9 +5,9 @@
 
 import type { Disposable, Optional } from "std"
 import type { IndexReadable, IndexWritable } from "std/operator"
-import type { Error, Intersection, Nullable, RangeError, Union } from "std"
+import type { Error, Intersection, Nullable, Union } from "std"
 import type { Awaitable } from "std/async"
-import type { Awaited, AwaitedError, Promise } from "std/async"
+import type { Awaited, Promise } from "std/async"
 
 /**
  * Mutable, invariant sequence. Aliases observe the same writes. Methods that
@@ -22,7 +22,9 @@ import type { Awaited, AwaitedError, Promise } from "std/async"
  * @typeParam T The type of elements stored in the sequence.
  */
 export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable<Number, T>, ReadonlyArray<T> {
-  /** Creates a new empty sequence with length zero. */
+  /**
+   * Creates a new empty sequence with length zero.
+   */
   constructor()
 
   /**
@@ -88,7 +90,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param mapper Omit or pass `undefined` to collect awaited values directly.
    * @returns A promise for a new array in source order. A rejected step,
    * element, or required iterator release rejects the promise. Exceeding
-   * the array length limit rejects with `RangeError`.
+   * the array length limit rejects with `Error`.
    */
   static fromAsync<
     T,
@@ -108,7 +110,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param mapper Receives each awaited value and its zero-based output index.
    * @returns A promise for a new array. A rejected step, element, mapper
    * result, or required iterator release stops or prevents fulfillment.
-   * Exceeding the array length limit rejects with `RangeError`.
+   * Exceeding the array length limit rejects with `Error`.
    * @example `await Array.fromAsync([2, 3], async (value) => value * 2)` produces `[4, 6]`.
    */
   static fromAsync<
@@ -126,9 +128,9 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param items The string to iterate.
    * @param mapper Omit or pass `undefined` to collect code points directly.
    * @returns A promise for a new array of code point strings in reading order.
-   * Exceeding the array length limit rejects with `RangeError`.
+   * Exceeding the array length limit rejects with `Error`.
    */
-  static fromAsync(items: String, mapper?: undefined): Promise<Array<String>, RangeError>
+  static fromAsync(items: String, mapper?: undefined): Promise<Array<String>, Error>
 
   /**
    * Maps the code points of a string in order, awaiting each mapper result.
@@ -137,12 +139,12 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param mapper Receives each code point string and its zero-based code point index.
    * @returns A promise for a new array of mapped values. The first mapper
    * rejection stops collection and rejects the promise with that reason.
-   * Exceeding the array length limit rejects with `RangeError`.
+   * Exceeding the array length limit rejects with `Error`.
    */
   static fromAsync<U>(
     items: String,
     mapper: IndexedCallback<String, U>,
-  ): Promise<Array<Awaited<U>>, Union<RangeError, Intersection<Error, AwaitedError<U>>>>
+  ): Promise<Array<Awaited<U>>, Error>
 
   /**
    * Tests whether a value has the canonical array runtime identity.
@@ -161,7 +163,9 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    */
   static of<T = never>(...items: T[]): Array<T>
 
-  /** The current element count. Length changes through collection operations. */
+  /**
+   * The current element count. Length changes through collection operations.
+   */
   readonly length: Number
 
   /**
@@ -895,7 +899,9 @@ export declare class Map<K, V> implements ReadonlyMap<K, V> {
    */
   static groupBy<Key>(items: String, callback: IndexedCallback<String, Key>): Map<Key, Array<String>>
 
-  /** The current number of distinct keys, including keys mapped to `undefined`. */
+  /**
+   * The current number of distinct keys, including keys mapped to `undefined`.
+   */
   readonly size: Number
 
   /**
@@ -1050,7 +1056,9 @@ export interface ReadonlyMap<K, V> extends IndexReadable<K, Optional<V>>, Readon
  * @typeParam T The member or key type.
  */
 export interface ReadonlySetLike<T> {
-  /** The number of distinct members, or positive infinity for an unbounded source. */
+  /**
+   * The number of distinct members, or positive infinity for an unbounded source.
+   */
   readonly size: Number
 
   /**
@@ -1090,7 +1098,9 @@ export declare class Set<T> implements ReadonlySet<T> {
    */
   constructor<R = void>(iterable?: Nullable<Iterable<T, R>>)
 
-  /** The current number of distinct members. */
+  /**
+   * The current number of distinct members.
+   */
   readonly size: Number
 
   /**
@@ -1494,11 +1504,15 @@ interface IteratorHelpers<T, R> extends Iterable<T, R>, Disposable<void> {
   toArray(): Array<T>
 }
 
-/** The static entry point for creating synchronous cursors with iterator helpers. */
+/**
+ * The static entry point for creating synchronous cursors with iterator helpers.
+ */
 declare const Iterator: IteratorFactory
 export { Iterator }
 
-/** Factory methods for the `Iterator` value. */
+/**
+ * Factory methods for the `Iterator` value.
+ */
 interface IteratorFactory {
   /**
    * Lazily sequences synchronous iterables in argument order. The next

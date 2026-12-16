@@ -118,25 +118,39 @@ export interface BindingPattern extends Pattern {}
  * `statements`, including when annotated as `SourceFile`.
  */
 export interface SourceFile extends Node {
-  /** Number of top-level statements. */
+  /**
+   * Number of top-level statements.
+   */
   readonly statementCount: Number
 
-  /** Top-level statements in source order. */
+  /**
+   * Top-level statements in source order.
+   */
   readonly statements: Statement[]
 
-  /** Path of the invocation module, or its specifier for an in-memory module. */
+  /**
+   * Path of the invocation module, or its specifier for an in-memory module.
+   */
   readonly path: String
 
-  /** Source text of the invocation module. */
+  /**
+   * Source text of the invocation module.
+   */
   readonly text: String
 
-  /** Number of macros in the invocation module. */
+  /**
+   * Number of macros in the invocation module.
+   */
   readonly macroCount: Number
 
-  /** Number of functions in the invocation module. */
+  /**
+   * Number of functions in the invocation module.
+   */
   readonly functionCount: Number
 
-  /** Compiler-generated summary of the invocation module's syntax. */
+  /**
+   * Compiler-generated summary of the invocation module's syntax.
+   */
   readonly astSummary: String
 }
 
@@ -147,10 +161,14 @@ export interface SourceFile extends Node {
  * Severity and source-location details remain compiler-managed.
  */
 export interface Diagnostic {
-  /** Text reported to the user. */
+  /**
+   * Text reported to the user.
+   */
   readonly message: String
 
-  /** Code supplied with the diagnostic, or `undefined` when omitted. */
+  /**
+   * Code supplied with the diagnostic, or `undefined` when omitted.
+   */
   readonly code: Optional<String>
 }
 
@@ -161,7 +179,9 @@ export interface Diagnostic {
  * access are not exposed by the v0.1.59 AST contract.
  */
 export interface Identifier extends Expression {
-  /** Spelling of the identifier. */
+  /**
+   * Spelling of the identifier.
+   */
   readonly name: String
 }
 
@@ -187,13 +207,19 @@ export interface Annotation extends Node {}
  * The interpreter exposes the class name, members, and type parameter defaults.
  */
 export interface ClassDeclaration extends Declaration {
-  /** Declared class name. */
+  /**
+   * Declared class name.
+   */
   readonly name: Identifier
 
-  /** Class members in source order. */
+  /**
+   * Class members in source order.
+   */
   readonly members: ClassMember[]
 
-  /** Default type nodes of parameters that declare a default, in source order. */
+  /**
+   * Default type nodes of parameters that declare a default, in source order.
+   */
   readonly typeParameters: TypeNode[]
 }
 
@@ -201,16 +227,24 @@ export interface ClassDeclaration extends Declaration {
  * Declaration node for a named function.
  */
 export interface FunctionDeclaration extends Declaration {
-  /** Declared function name. */
+  /**
+   * Declared function name.
+   */
   readonly name: Identifier
 
-  /** Parameters in declaration order. */
+  /**
+   * Parameters in declaration order.
+   */
   readonly parameters: Parameter[]
 
-  /** Explicit return type, or `undefined` when omitted. */
+  /**
+   * Explicit return type, or `undefined` when omitted.
+   */
   readonly returnType: Optional<TypeNode>
 
-  /** Block containing the function's statements. */
+  /**
+   * Block containing the function's statements.
+   */
   readonly body: BlockStatement
 }
 
@@ -221,16 +255,24 @@ export interface FunctionDeclaration extends Declaration {
  * from `FunctionDeclaration` and `FunctionExpression`.
  */
 export interface MethodDeclaration extends ClassMember {
-  /** Identifier, literal, or computed expression naming the method. */
+  /**
+   * Identifier, literal, or computed expression naming the method.
+   */
   readonly name: Expression
 
-  /** Parameters in declaration order. */
+  /**
+   * Parameters in declaration order.
+   */
   readonly parameters: Parameter[]
 
-  /** Explicit return type, or `undefined` when omitted. */
+  /**
+   * Explicit return type, or `undefined` when omitted.
+   */
   readonly returnType: Optional<TypeNode>
 
-  /** Block containing the method's statements. */
+  /**
+   * Block containing the method's statements.
+   */
   readonly body: BlockStatement
 }
 
@@ -238,10 +280,14 @@ export interface MethodDeclaration extends ClassMember {
  * Declaration node for an interface.
  */
 export interface InterfaceDeclaration extends Declaration {
-  /** Declared interface name. */
+  /**
+   * Declared interface name.
+   */
   readonly name: Identifier
 
-  /** Base types in the order written in the extends clause. */
+  /**
+   * Base types in the order written in the extends clause.
+   */
   readonly extends: TypeNode[]
 }
 
@@ -301,7 +347,9 @@ export interface DeclareGlobalDeclaration extends Declaration {}
  * dynamic `import()` is represented by `ImportExpression` instead.
  */
 export interface ImportDeclaration extends Statement {
-  /** Module specifier from the import's string literal. */
+  /**
+   * Module specifier from the import's string literal.
+   */
   readonly source: String
 }
 
@@ -320,10 +368,14 @@ export interface ExportDeclaration extends Statement {}
  * The interpreter supports field reads on unqualified references only.
  */
 export interface TypeReference extends TypeNode {
-  /** Identifier naming the unqualified type. */
+  /**
+   * Identifier naming the unqualified type.
+   */
   readonly name: Identifier
 
-  /** Type arguments of the unqualified reference, in source order. */
+  /**
+   * Type arguments of the unqualified reference, in source order.
+   */
   readonly arguments: TypeNode[]
 }
 
@@ -354,7 +406,9 @@ export interface ReturnStatement extends Statement {}
  * Statement node for a braced block.
  */
 export interface BlockStatement extends Statement {
-  /** Statements in the order they appear in the block. */
+  /**
+   * Statements in the order they appear in the block.
+   */
   readonly statements: Statement[]
 }
 
@@ -362,10 +416,14 @@ export interface BlockStatement extends Statement {
  * Syntax of a source file produced by `parseAst` or `quote`.
  */
 export interface SourceFileNode extends Node {
-  /** Number of top-level statements. */
+  /**
+   * Number of top-level statements.
+   */
   readonly statementCount: Number
 
-  /** Top-level statements in source order. */
+  /**
+   * Top-level statements in source order.
+   */
   readonly statements: Statement[]
 }
 
@@ -389,7 +447,9 @@ export interface InterfaceMember extends Node {}
  * Node category for a function, method, constructor, or macro parameter.
  */
 export interface Parameter extends Node {
-  /** Explicit parameter type, or `undefined` when omitted. */
+  /**
+   * Explicit parameter type, or `undefined` when omitted.
+   */
   readonly type: Optional<TypeNode>
 }
 
@@ -582,10 +642,14 @@ export interface EmptyStatement extends Statement {}
  * Class member node for a field declaration.
  */
 export interface ClassFieldDeclaration extends ClassMember {
-  /** Identifier, literal, or computed expression naming the field. */
+  /**
+   * Identifier, literal, or computed expression naming the field.
+   */
   readonly name: Expression
 
-  /** Explicit field type, or `undefined` when omitted. */
+  /**
+   * Explicit field type, or `undefined` when omitted.
+   */
   readonly type: Optional<TypeNode>
 }
 

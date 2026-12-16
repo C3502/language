@@ -3,7 +3,7 @@ use tsp::{check, CheckPhase};
 fn expect(body: &str, codes: &[&str]) {
     let source = format!(
         r#"
-import {{ Error, SuppressedError, type Disposable, type Nullable, type Union }} from "std"
+import {{ Error, type Disposable, type Nullable, type Union }} from "std"
 import {{ Promise }} from "std/async"
 class ReadError extends Error {{}}
 class CloseError extends Error {{}}
@@ -86,11 +86,11 @@ fn catching_one_release_does_not_catch_two_failures() {
     };
     let both = "await using first = a; await using second = b";
     let single = "catch (err: CloseError) {}";
-    let aggregate = "catch (err: SuppressedError<Error, Error>) {}";
+    let aggregate = "catch (err: Error) {}";
     expect(&run(both, single, "never"), &["promise-error-mismatch"]);
-    expect(&run(both, single, "SuppressedError<Error, Error>"), &[]);
-    expect(&run(both, aggregate, "never"), &["promise-error-mismatch"]);
-    expect(&run(both, &format!("{aggregate} {single}"), "never"), &[]);
+    expect(&run(both, single, "Error"), &[]);
+    expect(&run(both, aggregate, "never"), &[]);
+    expect(&run(both, &format!("{single} {aggregate}"), "never"), &[]);
     expect(&run(both, "catch {}", "never"), &[]);
     expect(
         &run(
@@ -106,7 +106,7 @@ type R = Disposable<Promise<void, CloseError>>
 async function recover(a: R, b: R) {
   try { await using first = a; await using second = b }
   catch (err: CloseError) {}
-  catch (err: SuppressedError<Error, Error>) { return request() }
+  catch (err: Error) { return request() }
   return 0
 }
 declare const resource: R
@@ -240,7 +240,7 @@ async function run(value: Disposable<Promise<void, Union<ReadError, CloseError>>
         &[],
     );
     expect(
-        "async function direct(): Promise<void, SuppressedError<Error, Error>> { await request() }",
+        "async function direct(): Promise<void, CloseError> { await request() }",
         &["promise-error-mismatch"],
     );
 }

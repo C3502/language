@@ -53,8 +53,6 @@ fn std_module_exports_match_confirmed_placement() {
         "Symbol",
         "Object",
         "Error",
-        "SuppressedError",
-        "AggregateError",
         "RegExp",
         "Union",
         "Intersection",
@@ -100,7 +98,6 @@ fn std_module_exports_match_confirmed_placement() {
         ("std/utils", "Math"),
         ("std/utils", "Date"),
         ("std/utils", "JSON"),
-        ("std/utils", "console"),
         ("std/process", "Console"),
         ("std/ast", "SyntaxKind"),
         ("std/ast", "Type"),
@@ -121,6 +118,7 @@ fn std_module_exports_match_confirmed_placement() {
         ("std/collections", "TextEncoder"),
         ("std/binary", "JSON"),
         ("std/utils", "Uint8Array"),
+        ("std/utils", "console"),
         ("std/ast", "Transparent"),
     ] {
         assert!(
@@ -160,12 +158,6 @@ fn prelude_members_are_the_six_confirmed_std_declarations() {
 
 #[test]
 fn confirmed_generic_export_arities_are_stable() {
-    assert_export(
-        "std",
-        "SuppressedError",
-        StdExportKind::TypeAndValue,
-        Some((0, 2)),
-    );
     assert_export("std", "WeakRef", StdExportKind::TypeAndValue, Some((1, 1)));
     assert_export("std", "Cloneable", StdExportKind::Type, Some((0, 1)));
     assert_export("std", "Hashable", StdExportKind::Type, Some((0, 0)));
@@ -197,8 +189,6 @@ fn confirmed_generic_export_arities_are_stable() {
         Some((1, 2)),
     );
 
-    let suppressed = export("std", "SuppressedError").unwrap();
-    assert!(suppressed.constructible);
     let weak_ref = export("std", "WeakRef").unwrap();
     assert!(weak_ref.constructible);
 }
@@ -264,21 +254,6 @@ fn confirmed_enum_members_and_values_match_the_spec() {
 
 #[test]
 fn confirmed_contract_signatures_match_the_spec() {
-    let suppressed = type_contract_for_export("std", "SuppressedError").unwrap();
-    assert_eq!(
-        suppressed.type_parameters,
-        ["E extends Error = Error", "S extends Error = Error"]
-    );
-    assert_eq!(suppressed.bases, ["Error"]);
-    assert_member_signature("SuppressedError", "error", false, "readonly error: E");
-    assert_member_signature(
-        "SuppressedError",
-        "suppressed",
-        false,
-        "readonly suppressed: S",
-    );
-    assert_constructor_signature("SuppressedError", "constructor(error: E, suppressed: S)");
-
     let weak_ref = type_contract_for_export("std", "WeakRef").unwrap();
     assert_eq!(weak_ref.type_parameters, ["T extends Object"]);
     assert_constructor_signature("WeakRef", "constructor(target: T)");
@@ -391,7 +366,7 @@ fn binary_and_utils_exports_use_confirmed_modules() {
             "missing std/binary.{name}"
         );
     }
-    for name in ["Math", "Date", "JSON", "console"] {
+    for name in ["Math", "Date", "JSON"] {
         assert!(
             export("std/utils", name).is_some(),
             "missing std/utils.{name}"

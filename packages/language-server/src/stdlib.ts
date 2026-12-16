@@ -241,24 +241,6 @@ const WEAK_REF_CONTRACT: StdTypeContract = {
   ],
 }
 
-const SUPPRESSED_ERROR_CONTRACT: StdTypeContract = {
-  specifier: 'std',
-  name: 'SuppressedError',
-  typeParameters: [
-    'E extends Error = Error',
-    'S extends Error = Error',
-  ],
-  bases: ['Error'],
-  members: [
-    readonlyProperty('error', 'readonly error: E', 'E'),
-    readonlyProperty('suppressed', 'readonly suppressed: S', 'S'),
-    constructorMember(
-      'constructor(error: E, suppressed: S)',
-      ['error: E', 'suppressed: S'],
-    ),
-  ],
-}
-
 const ABORT_SIGNAL_CONTRACT: StdTypeContract = {
   specifier: 'std/async',
   name: 'AbortSignal',
@@ -624,7 +606,6 @@ export const STD_MEMBER_CONTRACTS: readonly StdTypeContract[] = [
   MAP_CONTRACT,
   SET_CONTRACT,
   WEAK_REF_CONTRACT,
-  SUPPRESSED_ERROR_CONTRACT,
   ABORT_SIGNAL_CONTRACT,
   ABORT_CONTROLLER_CONTRACT,
   PROMISE_CONTRACT,
@@ -679,15 +660,6 @@ const STD_EXPORTS: readonly StdExport[] = [
   typeAndValue('Symbol'),
   typeAndValue('Object'),
   classExport('Error'),
-  classExport('EvalError', 0, 0),
-  classExport('RangeError', 0, 0),
-  classExport('ReferenceError', 0, 0),
-  classExport('SyntaxError', 0, 0),
-  classExport('TypeError', 0, 0),
-  classExport('URIError', 0, 0),
-  classExport('ModuleLoadError', 0, 0),
-  classExport('SuppressedError', 0, 2),
-  classExport('AggregateError'),
   classExport('RegExp'),
   typeExport('RegExpGroups', 1, 1),
   typeExport('RegExpMatchRange'),
@@ -825,10 +797,9 @@ const BINARY_EXPORTS: readonly StdExport[] = [
 ]
 
 const UTILS_EXPORTS: readonly StdExport[] = [
-  valueExport('Math'),
+  namespaceExport('Math'),
   classExport('Date'),
-  valueExport('JSON'),
-  valueExport('console'),
+  namespaceExport('JSON'),
 ]
 
 const PROCESS_EXPORTS: readonly StdExport[] = [namespaceExport('Console')]

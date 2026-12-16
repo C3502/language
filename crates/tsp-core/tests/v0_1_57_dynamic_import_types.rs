@@ -136,11 +136,11 @@ export const count: Number = 1
         (
             "src/main.tsp",
             r#"
-import { ModuleLoadError } from "std"
+import { Error } from "std"
 import { Promise } from "std/async"
 
 const loading = import("./lib")
-const typed: Promise<typeof import("./lib"), ModuleLoadError> = loading
+const typed: Promise<typeof import("./lib"), Error> = loading
 const fulfilled: typeof import("./lib") = await loading
 const count: Number = fulfilled.count
 const notNumber: Number = loading
@@ -160,8 +160,8 @@ const notNumber: Number = loading
     );
     let message = &mismatches[0].1;
     assert!(
-        message.contains("Promise<module(") && message.contains("ModuleLoadError"),
-        "dynamic import values must be typed as Promise<namespace, ModuleLoadError>: {found:#?}"
+        message.contains("Promise<module(") && message.contains("Error"),
+        "dynamic import values must be typed as Promise<namespace, Error>: {found:#?}"
     );
     assert!(
         !message.to_lowercase().contains("unknown"),
@@ -195,7 +195,7 @@ await initialize()
         (
             "src/main.tsp",
             r#"
-import { ModuleLoadError } from "std"
+import { Error } from "std"
 import type { AwaitedError } from "std/async"
 import { InitError } from "./init"
 
@@ -206,7 +206,7 @@ const constPromise: typeof literal = fromConst
 const literalForConst: typeof fromConst = literal
 const constCount: Number = (await fromConst).count
 const constError: AwaitedError<typeof fromConst> = new InitError()
-const constLoadError: AwaitedError<typeof fromConst> = new ModuleLoadError()
+const constLoadError: AwaitedError<typeof fromConst> = new Error()
 
 const stem = "dep"
 const templateStem = stem
@@ -217,7 +217,7 @@ const templateStem = stem
   const literalForTemplate: typeof fromTemplate = literal
   const templateCount: Number = (await fromTemplate).count
   const templateError: AwaitedError<typeof fromTemplate> = new InitError()
-  const templateLoadError: AwaitedError<typeof fromTemplate> = new ModuleLoadError()
+  const templateLoadError: AwaitedError<typeof fromTemplate> = new Error()
 }
 
 const forwarded = import("./forward")
@@ -237,14 +237,14 @@ fn dynamic_import_paths_distinguish_expanded_calls_with_the_same_span() {
         (
             "src/main.tsp",
             r#"
-import { ModuleLoadError } from "std"
+import { Error } from "std"
 import type { Promise } from "std/async"
 import type { FunctionDeclaration } from "std/ast"
 import { parseAst } from "std/ast"
 
 macro Load(target: FunctionDeclaration, path: String, name: String): FunctionDeclaration {
   return parseAst(
-    "function " + name + "(): Promise<typeof import(\"" + path + "\"), ModuleLoadError> { const path = \"" + path + "\"; return import(path) }",
+    "function " + name + "(): Promise<typeof import(\"" + path + "\"), Error> { const path = \"" + path + "\"; return import(path) }",
     "FunctionDeclaration"
   )
 }
@@ -299,18 +299,16 @@ await initialize()
         (
             "src/main.tsp",
             r#"
-import { Error, ModuleLoadError } from "std"
+import { Error } from "std"
 import type { AwaitedError } from "std/async"
 import { NetworkError } from "./network"
 import { DatabaseError } from "./lib"
 
-class UnexpectedError extends Error {}
-
 const loading = import("./lib")
 const network: AwaitedError<typeof loading> = new NetworkError()
 const database: AwaitedError<typeof loading> = new DatabaseError()
-const moduleLoad: AwaitedError<typeof loading> = new ModuleLoadError()
-const unexpected: AwaitedError<typeof loading> = new UnexpectedError()
+const moduleLoad: AwaitedError<typeof loading> = new Error()
+const inspect: Number = loading
 "#,
         ),
     ]);
@@ -323,11 +321,11 @@ const unexpected: AwaitedError<typeof loading> = new UnexpectedError()
     assert_eq!(
         mismatches.len(),
         1,
-        "only the exception that cannot occur during initialization must fail: {found:#?}"
+        "only the Promise-to-Number inspection must fail: {found:#?}"
     );
     assert!(
-        mismatches[0].1.contains("UnexpectedError"),
-        "the mismatch must identify the unlisted exception: {found:#?}"
+        mismatches[0].1.contains("NetworkError") && mismatches[0].1.contains("DatabaseError"),
+        "the rejection union must include transitive initialization errors: {found:#?}"
     );
     assert!(
         !found
@@ -340,13 +338,10 @@ const unexpected: AwaitedError<typeof loading> = new UnexpectedError()
 #[test]
 fn dynamic_import_errors_exclude_macro_only_dependencies() {
     let main = r#"
-import { MacroModuleError } from "./macros"
-import type { AwaitedError } from "std/async"
-
 const macroOnly = import("./macro-only")
 const mixed = import("./mixed")
-const cannotReject: AwaitedError<typeof macroOnly> = new MacroModuleError()
-const canReject: AwaitedError<typeof mixed> = new MacroModuleError()
+const inspectMacroOnly: Number = macroOnly
+const inspectMixed: Number = mixed
 "#;
     let diagnostics = check(&[
         (
@@ -389,19 +384,15 @@ class Model {}
         ("src/main.tsp", main),
     ]);
 
-    let [diagnostic] = diagnostics.as_slice() else {
-        panic!("{:#?}", messages(&diagnostics));
-    };
-    assert_eq!(
-        diagnostic.diagnostic.code.as_deref(),
-        Some("initializer-type-mismatch")
-    );
-    let span = diagnostic.diagnostic.span;
-    let line_start = main.find("const cannotReject").unwrap();
-    let line_end = main.find("const canReject").unwrap();
+    let found = messages(&diagnostics);
+    assert_eq!(found.len(), 2, "{found:#?}");
     assert!(
-        (line_start..line_end).contains(&span.start),
-        "{diagnostic:?}"
+        !found[0].1.contains("MacroModuleError"),
+        "macro-only dependency must not contribute MacroModuleError: {found:#?}"
+    );
+    assert!(
+        found[1].1.contains("MacroModuleError"),
+        "runtime dependency must contribute MacroModuleError: {found:#?}"
     );
 }
 
@@ -444,7 +435,7 @@ await initialize()
         (
             "src/main.tsp",
             r#"
-import { ModuleLoadError } from "std"
+import { Error } from "std"
 import type { AwaitedError } from "std/async"
 import { AError } from "./a"
 import { BError } from "./b"
@@ -452,7 +443,7 @@ import { BError } from "./b"
 const loading = import("./a")
 const a: AwaitedError<typeof loading> = new AError()
 const b: AwaitedError<typeof loading> = new BError()
-const moduleLoad: AwaitedError<typeof loading> = new ModuleLoadError()
+const moduleLoad: AwaitedError<typeof loading> = new Error()
 "#,
         ),
     ]);
@@ -549,11 +540,8 @@ try {
         (
             "src/main.tsp",
             r#"
-import type { AwaitedError } from "std/async"
-import { HandledError } from "./lib"
-
 const loading = import("./lib")
-const handled: AwaitedError<typeof loading> = new HandledError()
+const inspect: Number = loading
 "#,
         ),
     ]);
@@ -566,10 +554,10 @@ const handled: AwaitedError<typeof loading> = new HandledError()
     assert_eq!(
         mismatches.len(),
         1,
-        "a caught top-level rejection must not enter the dynamic import error type: {found:#?}"
+        "only the inspection assignment must fail: {found:#?}"
     );
     assert!(
-        mismatches[0].1.contains("HandledError"),
+        !mismatches[0].1.contains("HandledError"),
         "the handled exception must remain outside the rejection union: {found:#?}"
     );
 }
@@ -602,19 +590,18 @@ try {
         (
             "src/main.tsp",
             r#"
-import { ModuleLoadError } from "std"
+import { Error } from "std"
 import type { AwaitedError } from "std/async"
-import type { CleanupError, HandledError, UnhandledError } from "./init"
+import type { CleanupError, UnhandledError } from "./init"
 
-declare const handled: HandledError
 declare const unhandled: UnhandledError
 declare const cleanup: CleanupError
 
 const loading = import("./lib")
 const propagated: AwaitedError<typeof loading> = unhandled
 const release: AwaitedError<typeof loading> = cleanup
-const load: AwaitedError<typeof loading> = new ModuleLoadError()
-const caught: AwaitedError<typeof loading> = handled
+const load: AwaitedError<typeof loading> = new Error()
+const inspect: Number = loading
 "#,
         ),
     ]);
@@ -622,9 +609,15 @@ const caught: AwaitedError<typeof loading> = handled
     assert_eq!(
         diagnostics.len(),
         1,
-        "expected only the caught member to be rejected: {diagnostics:#?}"
+        "expected only the inspection assignment to fail: {diagnostics:#?}"
     );
-    assert_code_message(&diagnostics, "initializer-type-mismatch", "::HandledError`");
+    let message = &diagnostics[0].diagnostic.message;
+    assert!(
+        message.contains("UnhandledError")
+            && message.contains("CleanupError")
+            && !message.contains("HandledError"),
+        "expected UnhandledError + CleanupError without HandledError, got: {message}"
+    );
 }
 
 #[test]
