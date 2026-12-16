@@ -20,6 +20,7 @@ const languageServerRoot = path.join(
 const nativeRoot = path.join(repositoryRoot, 'packages', 'native')
 const requestedPlatformPackage
   = readOption('--platform') ?? inferHostPlatformPackage()
+const skipWasi = process.argv.includes('--no-wasi')
 
 if (!fs.existsSync(path.join(languageServerRoot, 'bin.cjs'))) {
   throw new Error(
@@ -103,6 +104,10 @@ while (queue.length > 0) {
   const { name } = item
   const wasmPackage = isWasiPackage(name)
   const nativePlatformPackage = name.startsWith('tsp-native-') && !wasmPackage
+  if (skipWasi && wasmPackage) {
+    copied.add(name)
+    continue
+  }
   if (
     nativePlatformPackage
     && requestedPlatformPackage

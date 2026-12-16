@@ -46,6 +46,10 @@ export default defineConfig({
         'vp run tsp-vscode#build',
         'vp run tsp-vscode#bundle',
       ],
+      'vscode:prepare:dev': [
+        'vp run tsp-vscode#build',
+        'vp run tsp-vscode#bundle:dev',
+      ],
       'vscode:e2e': 'vp run tsp-vscode#test:e2e',
       'package': 'vp run tsp-vscode#package',
     },

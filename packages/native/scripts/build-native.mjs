@@ -21,7 +21,9 @@ const napiCli = path.join(
   'dist',
   'cli.js',
 )
-const napiBuildArgs = process.argv.slice(2)
+const rawArgs = process.argv.slice(2)
+const isDev = rawArgs.includes('--dev')
+const napiBuildArgs = rawArgs.filter(arg => arg !== '--dev')
 
 fs.rmSync(stagingDir, { recursive: true, force: true })
 fs.mkdirSync(stagingDir, { recursive: true })
@@ -46,7 +48,7 @@ const result = spawnSync(
     '--manifest-path',
     path.join(repositoryRoot, 'crates', 'tsp-napi', 'Cargo.toml'),
     '--platform',
-    '--release',
+    ...(isDev ? [] : ['--release']),
     '--js',
     'binding.cjs',
     '--dts',

@@ -4,7 +4,7 @@
     {
       "label": "TSP: Prepare Extension",
       "type": "shell",
-      "command": "pnpm exec vp run vscode:prepare",
+      "command": "pnpm exec vp run vscode:prepare:dev",
       "options": {
         "cwd": "${workspaceFolder}"
       },

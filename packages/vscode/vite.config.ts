@@ -52,6 +52,10 @@ export default defineConfig({
         command: 'node scripts/bundle-server.mjs',
         dependsOn: ['tsp-native#build', 'tsp-language-server#build'],
       },
+      'bundle:dev': {
+        command: 'node scripts/bundle-server.mjs --no-wasi',
+        dependsOn: ['tsp-native#build:native:dev', 'tsp-language-server#build'],
+      },
       'package': {
         command: 'node scripts/package-vsix.mjs',
         dependsOn: [
