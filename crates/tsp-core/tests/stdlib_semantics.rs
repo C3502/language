@@ -154,7 +154,7 @@ const target: Std.AnnotationTarget = Std.AnnotationTarget.ClassDeclaration
 import type * as Std from "std"
 
 type Count = Std.Number
-type Pair = Std.Union<Number, String>
+type Pair = Number | String
 "#,
     );
 }
@@ -172,7 +172,7 @@ const typeAsValue = Ast.TypeNode
 type MissingType = Std.Missing
 type ValueAsType = Async.setTimeout
 type NumberArity = Std.Number<String>
-type UnionArity = Std.Union<Number>
+type RemovedUnion = Std.Union
 new Std.Number("1")
 "#,
     );
@@ -187,7 +187,7 @@ new Std.Number("1")
         "`setTimeout` is a value-only export of `std/async` and cannot be used as a type",
     );
     assert_message(&messages, "type `Std.Number` expects 0 type argument");
-    assert_message(&messages, "type `Std.Union` expects 2 type argument");
+    assert_message(&messages, "does not export `Union`");
     assert_message(
         &messages,
         "value `Std.Number` does not have a construct signature",
@@ -305,8 +305,6 @@ fn standard_library_table_matches_confirmed_exports() {
     }
 
     for (specifier, name, type_arguments) in [
-        ("std", "Union", (2, 2)),
-        ("std", "Intersection", (2, 2)),
         ("std", "Optional", (1, 1)),
         ("std", "Nullable", (1, 1)),
         ("std", "Nullish", (1, 1)),
@@ -525,7 +523,8 @@ fn std_enum_member_tables_match_v0_1_57_declarations() {
     );
 
     assert!(stdlib::enum_members("std/async", "Awaitable").is_none());
-    assert!(stdlib::enum_members("std", "Union").is_none());
+    assert!(stdlib::export("std", "Union").is_none());
+    assert!(stdlib::export("std", "Intersection").is_none());
     assert!(stdlib::export("std", "Transparent").is_none());
     for (name, field_type) in [("Yield", "T"), ("Done", "R")] {
         let member = enum_member("std/collections", "IteratorResult", name);
@@ -700,13 +699,13 @@ fn imported_std_types_keep_their_arity() {
         r#"
 import { Number as N, String as S } from "std"
 import { Ordering } from "std/operator"
-import type { Union } from "std"
+import type { Optional } from "std"
 import { Array as CollectionArray } from "std/collections"
 
 type NumberWithoutArguments = N
 type BadNumber = N<String>
 type BadString = S<Number, String>
-type BadUnion = Union<Number>
+type BadOptional = Optional<Number, String>
 type BadOrdering = Ordering<String>
 type BadArray = CollectionArray
 "#,
@@ -714,7 +713,23 @@ type BadArray = CollectionArray
 
     assert_message(&messages, "type `N` expects 0 type argument");
     assert_message(&messages, "type `S` expects 0 type argument");
-    assert_message(&messages, "type `Union` expects 2 type argument");
+    assert_message(&messages, "type `Optional` expects 1 type argument");
     assert_message(&messages, "type `Ordering` expects 0 type argument");
     assert_message(&messages, "type `CollectionArray` expects 1 type argument");
+}
+
+#[test]
+fn union_and_intersection_are_not_exported_from_std() {
+    assert!(stdlib::export("std", "Union").is_none());
+    assert!(stdlib::export("std", "Intersection").is_none());
+    for name in ["Union", "Intersection"] {
+        let messages = diagnostics(&format!(
+            "import type {{ {name} }} from \"std\"\ntype Value = {name}<Number, String>"
+        ));
+        assert_message(&messages, &format!("does not export `{name}`"));
+        let messages = diagnostics(&format!(
+            "import * as Std from \"std\"\ntype Value = Std.{name}<Number, String>"
+        ));
+        assert_message(&messages, &format!("does not export `{name}`"));
+    }
 }

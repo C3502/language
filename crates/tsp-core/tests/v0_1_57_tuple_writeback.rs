@@ -128,9 +128,9 @@ pair[0] += 1
 fn dynamic_tuple_writes_are_safe_for_every_possible_destination() {
     resolve_ok(
         r#"
-import type { Union } from "std"
-function write(t: [Number, String, Number], k: Union<0, 2>): void { t[k] = 2 }
-function read(t: [Number, String], k: Number): Union<Number, String> { return t[k] }
+
+function write(t: [Number, String, Number], k: 0 | 2): void { t[k] = 2 }
+function read(t: [Number, String], k: Number): Number | String { return t[k] }
 function same(t: [Number, Number], k: Number): void { t[k]++ }
 "#,
     );

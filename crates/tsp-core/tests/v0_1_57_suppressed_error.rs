@@ -34,13 +34,13 @@ fn assert_code(source: &str, expected: &str) {
 
 const PRELUDE: &str = r#"
 import { Error } from "std"
-import type { Disposable, Union } from "std"
+import type { Disposable } from "std"
 import { Promise } from "std/async"
 
 class FirstError extends Error {}
 class SecondError extends Error {}
 class ThirdError extends Error {}
-type TwoFailures = Union<Union<FirstError, SecondError>, Error>
+type TwoFailures = FirstError | SecondError | Error
 
 class FirstResource {
   dispose(): Promise<void, FirstError> {
@@ -107,7 +107,7 @@ async function useTwo(): Promise<Number, TwoFailures> {
   return 1
 }
 
-async function useThree(): Promise<Number, Union<TwoFailures, ThirdError>> {
+async function useThree(): Promise<Number, TwoFailures | ThirdError> {
   await using first: Disposable<Promise<void, FirstError>> = new FirstResource()
   await using second: Disposable<Promise<void, SecondError>> = new SecondResource()
   await using third: Disposable<Promise<void, ThirdError>> = new ThirdResource()

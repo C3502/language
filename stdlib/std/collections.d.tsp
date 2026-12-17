@@ -5,7 +5,7 @@
 
 import type { Disposable, Optional } from "std"
 import type { IndexReadable, IndexWritable } from "std/operator"
-import type { Error, Intersection, Nullable, Union } from "std"
+import type { Error, Nullable } from "std"
 import type { Awaitable } from "std/async"
 import type { Awaited, Promise } from "std/async"
 
@@ -45,7 +45,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param mapper Omit or pass `undefined` to copy values directly.
    * @returns A new array, empty when the source yields or contains no elements.
    */
-  static from<T, R = void>(items: Union<Iterable<T, R>, IndexedArraySource<T>>, mapper?: undefined): Array<T>
+  static from<T, R = void>(items: Iterable<T, R> | IndexedArraySource<T>, mapper?: undefined): Array<T>
 
   /**
    * Maps a synchronous iterable or indexed source during collection. If both
@@ -59,7 +59,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @returns A new array of mapped values.
    * @example `Array.from([2, 3], (value, index) => value + index)` produces `[2, 4]`.
    */
-  static from<T, U, R = void>(items: Union<Iterable<T, R>, IndexedArraySource<T>>, mapper: IndexedCallback<T, U>): Array<U>
+  static from<T, U, R = void>(items: Iterable<T, R> | IndexedArraySource<T>, mapper: IndexedCallback<T, U>): Array<U>
 
   /**
    * Copies a string's Unicode code points in reading order.
@@ -96,7 +96,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
     T,
     R = void,
     Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>,
-  >(items: Union<Iterable<T, R, Output>, IndexedArraySource<T>>, mapper?: undefined): Promise<Array<Awaited<T>>, Error>
+  >(items: Iterable<T, R, Output> | IndexedArraySource<T>, mapper?: undefined): Promise<Array<Awaited<T>>, Error>
 
   /**
    * Maps an indexed source or iterable while collecting it asynchronously.
@@ -119,7 +119,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
     R = void,
     Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>,
   >(
-    items: Union<Iterable<T, R, Output>, IndexedArraySource<T>>,
+    items: Iterable<T, R, Output> | IndexedArraySource<T>,
     mapper: IndexedCallback<Awaited<T>, U>,
   ): Promise<Array<Awaited<U>>, Error>
 
@@ -198,12 +198,12 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * Copies this array and then appends the arguments in order. Each array
    * argument contributes its elements one level deep. Other values contribute
    * a single element.
-   * @typeParam U The argument type. Use an explicit `Union` for unrelated argument types.
+   * @typeParam U The argument type. Use an explicit union type (`A | B`) for unrelated argument types.
    * @param items The values or arrays to append.
    * @returns A new shallow array, including when no arguments are supplied.
    * @example `[1, 2].concat([3, 4])` produces `[1, 2, 3, 4]`.
    */
-  concat<U = never>(...items: U[]): Array<Union<T, FlattenArrayElement<U>>>
+  concat<U = never>(...items: U[]): Array<T | FlattenArrayElement<U>>
 
   /**
    * Copies a range into this array starting at `target`. Overlap behaves as
@@ -520,7 +520,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @returns A new array containing the prefix, replacements, and remaining suffix.
    * @example `[1, 2, 3].toSpliced(1, 1, 8)` produces `[1, 8, 3]`.
    */
-  toSpliced<U = never>(start: Optional<Number>, skipCount: Optional<Number>, ...items: U[]): Array<Union<T, U>>
+  toSpliced<U = never>(start: Optional<Number>, skipCount: Optional<Number>, ...items: U[]): Array<T | U>
 
   /**
    * Formats the array using its comma-separated `join` result.
@@ -551,7 +551,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @trap If the converted index is outside the array.
    * @example `[1, 2, 3].with(-1, 9)` produces `[1, 2, 9]`.
    */
-  with<U>(index: Number, value: U): Array<Union<T, U>>
+  with<U>(index: Number, value: U): Array<T | U>
 
   /**
    * Implements the TSP iteration protocol with the same traversal as `values`.
@@ -601,7 +601,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @returns A new shallow array.
    * @see Array.concat
    */
-  concat<U = never>(...items: U[]): Array<Union<T, FlattenArrayElement<U>>>
+  concat<U = never>(...items: U[]): Array<T | FlattenArrayElement<U>>
 
   /**
    * Creates a live forward iterator over index and element pairs.
@@ -822,7 +822,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @returns A new array containing the prefix, replacements, and remaining suffix.
    * @see Array.toSpliced
    */
-  toSpliced<U = never>(start: Optional<Number>, skipCount: Optional<Number>, ...items: U[]): Array<Union<T, U>>
+  toSpliced<U = never>(start: Optional<Number>, skipCount: Optional<Number>, ...items: U[]): Array<T | U>
 
   /**
    * Formats the sequence using its comma-separated `join` result.
@@ -844,7 +844,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @returns A new array of the same length.
    * @trap If the converted index is outside the sequence.
    */
-  with<U>(index: Number, value: U): Array<Union<T, U>>
+  with<U>(index: Number, value: U): Array<T | U>
 
   /**
    * Implements the TSP iteration protocol with the same traversal as `values`.
@@ -1208,7 +1208,7 @@ export declare class Set<T> implements ReadonlySet<T> {
    * order, followed by the other operand's exclusive members in key order.
    * @example `Set([1, 2]).symmetricDifference(Set([2, 3]))` iterates as `1, 3`.
    */
-  symmetricDifference<U>(other: ReadonlySetLike<U>): Set<Union<T, U>>
+  symmetricDifference<U>(other: ReadonlySetLike<U>): Set<T | U>
 
   /**
    * Combines both operands, keeping the first representative of each member.
@@ -1218,7 +1218,7 @@ export declare class Set<T> implements ReadonlySet<T> {
    * followed by previously absent keys from the other operand in key order.
    * @example `Set([1, 2]).union(Set([2, 3]))` iterates as `1, 2, 3`.
    */
-  union<U>(other: ReadonlySetLike<U>): Set<Union<T, U>>
+  union<U>(other: ReadonlySetLike<U>): Set<T | U>
 
   /**
    * Creates a live iterator over the members in insertion order.
@@ -1304,7 +1304,7 @@ export interface ReadonlySet<T> extends ReadonlySetLike<T>, Iterable<T> {
    * @returns A new set with exclusive members of this set first, followed by
    * exclusive members from `other` in its key order.
    */
-  symmetricDifference<U>(other: ReadonlySetLike<U>): Set<Union<T, U>>
+  symmetricDifference<U>(other: ReadonlySetLike<U>): Set<T | U>
 
   /**
    * Combines this set with another operand.
@@ -1313,7 +1313,7 @@ export interface ReadonlySet<T> extends ReadonlySetLike<T>, Iterable<T> {
    * @returns A new set in receiver insertion order followed by newly added
    * keys in the other operand's order.
    */
-  union<U>(other: ReadonlySetLike<U>): Set<Union<T, U>>
+  union<U>(other: ReadonlySetLike<U>): Set<T | U>
 
   /**
    * Creates a live iterator over members in insertion order.
@@ -1373,7 +1373,7 @@ export interface Iterable<T, R = void, Output extends Awaitable<IteratorResult<T
  * @typeParam T The yielded element type.
  * @typeParam R The completion value type. Defaults to `void`.
  */
-export type IteratorObject<T, R = void> = Intersection<Iterator<T, R>, IteratorHelpers<T, R>>
+export type IteratorObject<T, R = void> = Iterator<T, R> & IteratorHelpers<T, R>
 
 /**
  * Operations supplied by a synchronous helper cursor. Its callbacks run
@@ -1440,7 +1440,7 @@ interface IteratorHelpers<T, R> extends Iterable<T, R>, Disposable<void> {
    * @example `[1, 2].values().flatMap((value) => [value, -value]).toArray()` produces `[1, -1, 2, -2]`.
    */
   flatMap<U, Completion = void>(
-    mapper: IndexedCallback<T, Union<Iterable<U, Completion>, Iterator<U, Completion>>>,
+    mapper: IndexedCallback<T, Iterable<U, Completion> | Iterator<U, Completion>>,
   ): IteratorObject<U>
 
   /**
@@ -1537,7 +1537,7 @@ interface IteratorFactory {
    * otherwise a wrapper sharing its current traversal position.
    * @example `Iterator.from<Number>(source).take(5).toArray()` collects at most five numbers.
    */
-  from<T, R = void>(source: Union<Iterable<T, R>, Iterator<T, R>>): IteratorObject<T, R>
+  from<T, R = void>(source: Iterable<T, R> | Iterator<T, R>): IteratorObject<T, R>
 
   /**
    * Adapts a string to a synchronous iterator with helper methods.
@@ -1744,7 +1744,7 @@ interface SetCallback<T, Source> {
 type FlattenArrayElement<T> {
   return match (T) {
     Array<infer Element> => Element,
-    ReadonlyArray<infer Element> => Union<T, Element>,
+    ReadonlyArray<infer Element> => T | Element,
     _ => T,
   }
 }
@@ -1769,7 +1769,7 @@ type FlattenArrayElementAtDepth<T, Depth> {
  */
 type ArrayElementAtAnyDepth<T> {
   return match (T) {
-    ReadonlyArray<infer Element> => Union<T, ArrayElementAtAnyDepth<Element>>,
+    ReadonlyArray<infer Element> => T | ArrayElementAtAnyDepth<Element>,
     _ => T,
   }
 }

@@ -52,7 +52,7 @@ type Exclude<T, U> {
   }
 }
 
-type Result = Exclude<Union<Number, String>, String>
+type Result = Exclude<Number | String, String>
 
 // spec-block: 007 (1.4)
 import { Equatable } from "std/operator"

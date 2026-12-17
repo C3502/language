@@ -72,9 +72,9 @@ function equality(b?: Box): void {
 fn narrows_literal_unions_and_boolean_conditions_in_each_branch() {
     assert_codes(
         r#"
-import { Union } from "std"
 
-function literals(value: Union<"a", "b">): void {
+
+function literals(value: "a" | "b"): void {
   if (value == "a") {
     const a: "a" = value
   } else {

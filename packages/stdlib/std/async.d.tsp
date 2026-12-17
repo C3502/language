@@ -1,6 +1,6 @@
 //! Asynchronous standard library module (`std/async`).
 //!
-import type { Disposable, Error, Intersection, Nullable, Nullish, Optional, Union } from "std"
+import type { Disposable, Error, Nullable, Nullish, Optional } from "std"
 import type { Array, Iterable } from "std/collections"
 
 /**
@@ -50,7 +50,7 @@ export class Promise<T, E extends Error = never> {
    * input rejection reasons.
    * @example `Promise.resolve(42)` fulfills with `42`.
    */
-  static resolve<T>(value: T): Promise<Awaited<T>, Intersection<Error, AwaitedError<T>>>
+  static resolve<T>(value: T): Promise<Awaited<T>, Error & AwaitedError<T>>
 
   /**
    * Creates an already rejected promise carrying the supplied error.
@@ -78,7 +78,7 @@ export class Promise<T, E extends Error = never> {
    */
   static all<T, R = void>(
     values: Iterable<T, R>,
-  ): Promise<Array<Awaited<T>>, Intersection<Error, AwaitedError<T>>>
+  ): Promise<Array<Awaited<T>>, Error & AwaitedError<T>>
 
   /**
    * Collects the Unicode code points of a string in iteration order.
@@ -104,7 +104,7 @@ export class Promise<T, E extends Error = never> {
    */
   static allSettled<T, R = void>(
     values: Iterable<T, R>,
-  ): Promise<Array<PromiseSettledResult<Awaited<T>, Intersection<Error, AwaitedError<T>>>>, never>
+  ): Promise<Array<PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>>, never>
 
   /**
    * Collects a fulfilled outcome for each Unicode code point of a string.
@@ -156,7 +156,7 @@ export class Promise<T, E extends Error = never> {
    * // If the rejection is observed first, `first` rejects with `error`.
    * // The pending read continues.
    */
-  static race<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, Intersection<Error, AwaitedError<T>>>
+  static race<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, Error & AwaitedError<T>>
 
   /**
    * Fulfills with the first Unicode code point of a nonempty string.
@@ -181,7 +181,7 @@ export class Promise<T, E extends Error = never> {
   static try<T, Args = []>(
     callback: PromiseCallback<T, Args>,
     ...args: Args,
-  ): Promise<Awaited<T>, Intersection<Error, AwaitedError<T>>>
+  ): Promise<Awaited<T>, Error & AwaitedError<T>>
 
   /**
    * Creates a pending promise with externally accessible settlement functions.
@@ -212,7 +212,7 @@ export class Promise<T, E extends Error = never> {
   then<U, V>(
     onFulfilled: PromiseHandler<T, U>,
     onRejected: PromiseHandler<E, V>,
-  ): Promise<Awaited<Union<U, V>>, Intersection<Error, AwaitedError<Union<U, V>>>>
+  ): Promise<Awaited<U | V>, Error & AwaitedError<U | V>>
 
   /**
    * Transforms the fulfilled value and optionally handles an original
@@ -228,7 +228,7 @@ export class Promise<T, E extends Error = never> {
   then<U, V = never>(
     onFulfilled: PromiseHandler<T, U>,
     onRejected?: Nullable<PromiseHandler<E, V>>,
-  ): Promise<Awaited<Union<U, V>>, Union<E, AwaitedError<Union<U, V>>>>
+  ): Promise<Awaited<U | V>, E | AwaitedError<U | V>>
 
   /**
    * Handles every original rejection and optionally transforms fulfillment.
@@ -243,7 +243,7 @@ export class Promise<T, E extends Error = never> {
   then<U = never, V = never>(
     onFulfilled: Nullish<PromiseHandler<T, U>>,
     onRejected: PromiseHandler<E, V>,
-  ): Promise<Union<T, Awaited<Union<U, V>>>, Intersection<Error, AwaitedError<Union<U, V>>>>
+  ): Promise<T | Awaited<U | V>, Error & AwaitedError<U | V>>
 
   /**
    * Registers handlers that may be absent at runtime. An outcome passes
@@ -257,7 +257,7 @@ export class Promise<T, E extends Error = never> {
   then<U = never, V = never>(
     onFulfilled?: Nullable<PromiseHandler<T, U>>,
     onRejected?: Nullable<PromiseHandler<E, V>>,
-  ): Promise<Union<T, Awaited<Union<U, V>>>, Union<E, AwaitedError<Union<U, V>>>>
+  ): Promise<T | Awaited<U | V>, E | AwaitedError<U | V>>
 
   /**
    * Creates a new promise that forwards the original outcome.
@@ -275,7 +275,7 @@ export class Promise<T, E extends Error = never> {
    * @example `request().catch(reason => cachedValue)` uses `cachedValue`
    * only when `request()` rejects.
    */
-  catch<U>(onRejected: PromiseHandler<E, U>): Promise<Union<T, Awaited<U>>, Intersection<Error, AwaitedError<U>>>
+  catch<U>(onRejected: PromiseHandler<E, U>): Promise<T | Awaited<U>, Error & AwaitedError<U>>
 
   /**
    * Recovers from an original rejection when a handler is available.
@@ -284,7 +284,7 @@ export class Promise<T, E extends Error = never> {
    * @returns A new promise covering the original and recovery fulfillment values.
    * @rejects The original error when no handler runs, or a rejection from recovery.
    */
-  catch<U>(onRejected: Nullish<PromiseHandler<E, U>>): Promise<Union<T, Awaited<U>>, Union<E, AwaitedError<U>>>
+  catch<U>(onRejected: Nullish<PromiseHandler<E, U>>): Promise<T | Awaited<U>, E | AwaitedError<U>>
 
   /**
    * Runs cleanup asynchronously when the original promise settles. A promise
@@ -298,7 +298,7 @@ export class Promise<T, E extends Error = never> {
    * @example `request().finally(() => release())` waits if `release` returns
    * a promise.
    */
-  finally<U = never>(onFinally?: Nullable<PromiseFinallyHandler<U>>): Promise<T, Union<E, AwaitedError<U>>>
+  finally<U = never>(onFinally?: Nullable<PromiseFinallyHandler<U>>): Promise<T, E | AwaitedError<U>>
 }
 
 /**
@@ -449,7 +449,7 @@ export enum PromiseSettledResult<T, E extends Error = never> {
  * their type. The result is `never` when there is no successful alternative.
  * @typeParam T The value or promise type to examine.
  * @returns The union of ultimate fulfillment types.
- * @example `Awaited<Union<Promise<Number>, String>>` is `Union<Number, String>`.
+ * @example `Awaited<Promise<Number> | String>` is `Number | String`.
  */
 export type Awaited<T> {
   return match (T) {
@@ -465,11 +465,11 @@ export type Awaited<T> {
  * @typeParam T The value or promise type to examine.
  * @returns The union of possible rejection reasons, or `never` if empty.
  * @example `AwaitedError<Promise<Promise<Number, ErrorA>, ErrorB>>`
- * is `Union<ErrorA, ErrorB>`.
+ * is `ErrorA | ErrorB`.
  */
 export type AwaitedError<T>: Error {
   return match (T) {
-    Promise<infer Value, infer Failure> => Union<Failure, AwaitedError<Value>>,
+    Promise<infer Value, infer Failure> => Failure | AwaitedError<Value>,
     _ => never,
   }
 }

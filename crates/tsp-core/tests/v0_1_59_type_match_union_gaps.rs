@@ -17,10 +17,10 @@ fn resolve_ok(source: &str) {
 fn prelude_union_members_are_exhaustive_by_named_type_patterns() {
     resolve_ok(
         r#"
-import type { Union } from "std"
+
 
 type M {
-  return match (Union<Number, String>) {
+  return match (Number | String) {
     Number => String,
     String => Boolean,
   }
@@ -33,10 +33,10 @@ type M {
 fn a_missing_prelude_union_member_is_still_non_exhaustive() {
     let diagnostics = check(
         r#"
-import type { Union } from "std"
+
 
 type M {
-  return match (Union<Number, String>) {
+  return match (Number | String) {
     Number => String,
   }
 }

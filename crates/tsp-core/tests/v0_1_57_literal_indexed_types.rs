@@ -81,13 +81,13 @@ const annotatedText: String = "ok"
 fn normalizes_literal_unions_and_checks_literal_assignability() {
     resolve_ok(
         r#"
-import { Union } from "std"
 
-type Choice = Union<1, Union<1, 2>>
+
+type Choice = 1 | 1 | 2
 const one: Choice = 1
 const two: Choice = 2
 
-type Flag = Union<true, false>
+type Flag = true | false
 const yes: Flag = true
 const no: Flag = false
 "#,
@@ -95,8 +95,8 @@ const no: Flag = false
 
     assert_code(
         r#"
-import { Union } from "std"
-type Choice = Union<1, Union<1, 2>>
+
+type Choice = 1 | 1 | 2
 const invalid: Choice = 3
 "#,
         "initializer-type-mismatch",
@@ -252,7 +252,7 @@ type Value = Node["value"]
 fn evaluates_tuple_array_union_and_literal_key_indexed_access() {
     resolve_ok(
         r#"
-import { Union } from "std"
+
 import { Array } from "std/collections"
 import type { ReadonlyArray } from "std/collections"
 
@@ -277,13 +277,13 @@ interface Person {
   age: Number
 }
 
-type PersonValue = Person[Union<"name", "age">]
+type PersonValue = Person["name" | "age"]
 const personName: PersonValue = "Ada"
 const personAge: PersonValue = 37
 
 interface TextBox { value: String }
 interface CountBox { value: Number }
-type BoxValue = Union<TextBox, CountBox>["value"]
+type BoxValue = (TextBox | CountBox)["value"]
 
 const textBoxValue: BoxValue = "text"
 const countBoxValue: BoxValue = 1
@@ -321,10 +321,10 @@ const countBoxValue: BoxValue = 1
         ),
         (
             r#"
-import { Union } from "std"
+
 interface TextBox { value: String }
 interface CountBox { value: Number }
-type BoxValue = Union<TextBox, CountBox>["value"]
+type BoxValue = (TextBox | CountBox)["value"]
 const invalid: BoxValue = true
 "#,
             "initializer-type-mismatch",

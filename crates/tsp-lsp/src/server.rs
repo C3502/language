@@ -2557,18 +2557,27 @@ impl SemanticWorkspace {
         name: &str,
         offset: usize,
     ) -> Vec<TypeTarget> {
-        let Some(reference) = analysis::TypeReference::parse(name) else {
+        let trimmed = name.trim();
+        if let Some(inner) = trimmed
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            return self.resolve_direct_type_targets_from_name(snapshot, inner, offset);
+        }
+        for separator in ['|', '&'] {
+            let parts = analysis::split_top_level_types(trimmed, separator);
+            if parts.len() > 1 {
+                return parts
+                    .iter()
+                    .flat_map(|part| {
+                        self.resolve_direct_type_targets_from_name(snapshot, part, offset)
+                    })
+                    .collect();
+            }
+        }
+        let Some(reference) = analysis::TypeReference::parse(trimmed) else {
             return Vec::new();
         };
-        if matches!(reference.name.as_str(), "Intersection" | "Union") {
-            return reference
-                .arguments
-                .iter()
-                .flat_map(|argument| {
-                    self.resolve_direct_type_targets_from_name(snapshot, &argument.render(), offset)
-                })
-                .collect();
-        }
         if let Some((receiver, name)) = reference.name.rsplit_once('.') {
             if let Some(target) = self.imported_namespace_member(snapshot, offset, receiver, name) {
                 return self
@@ -2693,18 +2702,27 @@ impl SemanticWorkspace {
         offset: usize,
         seen: &mut HashSet<String>,
     ) -> Vec<TypeTarget> {
-        let Some(reference) = analysis::TypeReference::parse(name) else {
+        let trimmed = name.trim();
+        if let Some(inner) = trimmed
+            .strip_prefix('(')
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            return self.resolve_type_targets_from_name(snapshot, inner, offset, seen);
+        }
+        for separator in ['|', '&'] {
+            let parts = analysis::split_top_level_types(trimmed, separator);
+            if parts.len() > 1 {
+                return parts
+                    .iter()
+                    .flat_map(|part| {
+                        self.resolve_type_targets_from_name(snapshot, part, offset, seen)
+                    })
+                    .collect();
+            }
+        }
+        let Some(reference) = analysis::TypeReference::parse(trimmed) else {
             return Vec::new();
         };
-        if matches!(reference.name.as_str(), "Intersection" | "Union") {
-            return reference
-                .arguments
-                .iter()
-                .flat_map(|argument| {
-                    self.resolve_type_targets_from_name(snapshot, &argument.render(), offset, seen)
-                })
-                .collect();
-        }
 
         let Some(declaration_index) = snapshot
             .analysis
@@ -9195,7 +9213,7 @@ customAnnotated()
             "}\n",
             "@Transparent\n",
             "interface Both<A, B> extends A, B {}\n",
-            "function inspect(both: Intersection<Named, Aged>, generic: Both<Named, Aged>): String {\n",
+            "function inspect(both: Named & Aged, generic: Both<Named, Aged>): String {\n",
             "  both.__complete\n",
             "  generic.__complete\n",
             "  return both.name;\n",

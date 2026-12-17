@@ -1,6 +1,6 @@
 # 自研语言设计规范（草案）
 
-版本：0.1.64 · 2026-12-16
+版本：0.1.65 · 2026-12-17
 
 本文档分为三个部分：**Confirmed（已确认）**、**Proposals（候选方案）**、**Open Questions（待解决问题）**。只有用户明确确认的决定才进入 Confirmed；助手提出但尚未确认的内容放入 Proposals；尚未形成具体方案或需要进一步澄清的内容放入 Open Questions。
 
@@ -47,7 +47,7 @@ const convertedEnabled = Boolean(1)
 ## 1.3.1 联合类型与枚举（已确认）
 
 - 联合类型使用 `A | B` 语法，交叉类型使用 `A & B` 语法（支持可选前导 `|` / `&`），配合 `type` 别名命名组合类型；不引入 `@Transparent` 宏。优先级沿用 TypeScript：`[]` / `[K]` 高于 `&`，`&` 高于 `|`，`|` 高于类型比较（`instanceof`、`==`）与条件类型（`extends ? :`）。
-- 联合类型和交叉类型均保留成员原本的运行时表示与值/引用语义，不引入包装或标签。标准库中的 `Union<A, B>`、`Intersection<A, B>`、`Optional<T>`、`Nullable<T>`、`Nullish<T>`（`std`）与 `Awaitable<T, E>`（`std/async`）均以 `export type` 别名定义。
+- 联合类型和交叉类型均保留成员原本的运行时表示与值/引用语义，不引入包装或标签。标准库中的 `Optional<T>`、`Nullable<T>`、`Nullish<T>`（`std`）与 `Awaitable<T, E>`（`std/async`）均以 `export type` 别名定义；不再提供 `Union`、`Intersection` 别名，联合与交叉类型直接使用 `A | B`、`A & B` 语法。
 - `enum` 仅支持传统常量枚举和带标签联合枚举两种形式，两者不得在同一 `enum` 声明中混用。常量枚举支持从 `0` 自动编号（如 `enum Fruit { Apple, Orange }`），显式指定数字后后续省略初始化器的成员继续递增，字符串成员后须显式初始化；带标签枚举支持携带数据。
 - 带标签枚举的所有成员声明必须带括号，包括无数据成员（如 `None()`）；带数据成员如 `Some(value: T)`。
 - 第一版带标签枚举不允许定义实例方法；类与接口不受影响。
@@ -114,7 +114,7 @@ type ReturnType<F> {
 
 type AwaitedError<T>: Error {
   return match (T) {
-    Promise<infer Value, infer Failure> => Union<Failure, AwaitedError<Value>>,
+    Promise<infer Value, infer Failure> => Failure | AwaitedError<Value>,
     _ => never,
   }
 }
@@ -152,7 +152,7 @@ type Exclude<T, U> {
   }
 }
 
-type Result = Exclude<Union<Number, String>, String>
+type Result = Exclude<Number | String, String>
 ```
 
 ## 1.4 类、接口与对象模型
@@ -188,19 +188,23 @@ class User implements Equatable<User> {
 
 - 普通对象接口支持固定数量的泛型父接口，例如 `interface Combined<A, B> extends A, B {}`；实例化时检查父类型合法性、循环继承、重复父接口及成员冲突。V1 不支持泛型剩余参数或泛型参数包展开；普通函数剩余参数、注解展开和元组剩余模式不受影响。
 - 交叉类型使用 `A & B` 语法（可用 `type` 别名命名），表示同时满足全部类型约束，不建立新的名义身份或运行时实体。允许类、对象接口、函数接口、基本类型、字面量、元组、联合类型及泛型参数作为约束。约束顺序无关，嵌套展开、去重、消除冗余父类型；unknown 为单位元，never 为吸收元，已证明互斥的约束化简为 never，无法证明互斥则保留约束。
-- 标准库提供以下具名别名（删除 `@Transparent` 宏与透明接口/透明枚举）：
+- 标准库提供以下具名别名（删除 `@Transparent` 宏与透明接口/透明枚举；联合与交叉类型直接使用 `A | B`、`A & B` 语法，不再提供 `Union`、`Intersection` 别名）：
 
 ```ts
-export type Union<A, B> = A | B
+export type Optional<T> = T | undefined
 
-export type Intersection<A, B> = A & B
+export type Nullable<T> = T | null
+
+export type Nullish<T> = T | null | undefined
+
+export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
 ```
 
 - 目标为交叉类型时，源类型须满足全部约束；交叉类型可赋值给任一约束。类与接口的组合允许子类满足额外接口；不得仅因基类未实现接口就判为 never。无继承关系的两个单继承类互斥。联合约束按成员分发，可延迟展开以避免组合爆炸。
 - 普通类 `implements` 或普通接口 `extends` 交叉类型（或展开为交叉类型的 `type` 别名），仅当其展开后全部为合法普通对象接口时允许，等价于直接列出这些接口；包含类、基本类型等约束时禁止此用法。
 - 成员视图合并公开成员，不安装默认实现。不同名称直接合并；同名只读属性取交叉；同名可变属性要求类型等价，否则契约不兼容；只读与可变组合须保证可变契约满足只读契约。不同参数的方法形成重载；相同参数的方法合并返回类型和同步异常范围（取交叉），异步拒绝须同时满足双方 Promise 契约，不产生仅返回类型不同的重载。默认方法冲突由实际实现类解决。
 - 函数签名接口组合要求同时满足全部调用签名。固定长度元组可逐元素组合，但不得破坏可变元组的写入安全；不同长度固定元组互斥。
-- 泛型型变由编译器自动推导，不新增 in/out 修饰符。只输出协变，只输入逆变，读写兼有不变；Promise<T,E> 在无公开写入口时双协变，Array、Map、Set 不变，ReadonlyArray 协变，Awaitable、Union 及 Intersection 对其类型参数协变。复杂递归型变算法待定。
+- 泛型型变由编译器自动推导，不新增 in/out 修饰符。只输出协变，只输入逆变，读写兼有不变；Promise<T,E> 在无公开写入口时双协变，Array、Map、Set 不变，ReadonlyArray 协变，Awaitable 及联合/交叉类型对其类型参数协变。复杂递归型变算法待定。
 - 交叉类型支持 `instanceof` 和 `match` 类型模式，运行时检查展开为全部约束的合取；只有全部约束可可靠运行时判定时才允许，不得因泛型擦除产生错误结果。
 
 ## 1.5 `this` 与实例方法
@@ -528,7 +532,7 @@ export interface IndexWritable<Index, Value> { set(index: Index, value: Value): 
 - 顶层 await 使依赖模块等待异步初始化完成；循环依赖本身不是死锁。运行时检测可确定的模块初始化等待环，报告模块初始化死锁（具体报告方式待定）；不保证检测任意用户 Promise 或外部操作形成的间接死锁，不以任意超时判定死锁。
 - 内部状态包括未初始化、已链接、求值中、异步等待、成功、失败；等待可多次恢复求值。
 - 推导顶层 await 未处理的拒绝及静态依赖的初始化失败；同步异常效果已删除。具体初始化故障与 Promise 拒绝边界待定。
-- 静态依赖初始化失败向导入者传播，阻止其继续求值；静态 import 不可由普通 try/catch 包裹。动态导入返回 `Promise<typeof import("./target"), Union<ModuleLoadError, E>>`（E 为目标模块及其依赖的初始化异常集合），保留原始异常类型，不统一包装；ModuleLoadError 表示加载、链接或运行时依赖解析失败。
+- 静态依赖初始化失败向导入者传播，阻止其继续求值；静态 import 不可由普通 try/catch 包裹。动态导入返回 `Promise<typeof import("./target"), ModuleLoadError | E>`（E 为目标模块及其依赖的初始化异常集合），保留原始异常类型，不统一包装；ModuleLoadError 表示加载、链接或运行时依赖解析失败。
 - 求值失败缓存原异常，不自动重试、不回滚已发生副作用；加载或链接失败的重试策略由加载器后续定义。
 
 ### 1.12.4 模块命名空间与 RTTI
@@ -795,7 +799,7 @@ export interface Cloneable<Output = this> {
 
 | 模块 | 主要导出 |
 | --- | --- |
-| `std` | Number、String、Boolean、BigInt、Symbol、Object、Error、RegExp、Union、Intersection、Optional、Nullable、Nullish、Disposable、WeakRef、Cloneable、Hashable、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、RetentionPolicy、AnnotationRetention、Repeatable、Inherited |
+| `std` | Number、String、Boolean、BigInt、Symbol、Object、Error、RegExp、Optional、Nullable、Nullish、Disposable、WeakRef、Cloneable、Hashable、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、RetentionPolicy、AnnotationRetention、Repeatable、Inherited |
 | `std/operator` | 20 个运算符协议（Addition、Subtraction 等）及 Ordering |
 | `std/collections` | Array、ReadonlyArray、Map、Set、Iterator、Iterable、Generator、IteratorResult |
 | `std/async` | Promise、Awaitable、Awaited、AwaitedError、AbortController、AbortSignal、定时器 |
@@ -1097,3 +1101,5 @@ const values: Array<Number> = [1, 2, 3]
 - 0.1.63：恢复类型级联合运算符 `A | B` 与交叉运算符 `A & B`（配合 `type` 别名命名），彻底移除 `@Transparent` 内置宏、透明联合枚举与透明接口；`enum` 收敛为常量枚举与带标签枚举两种形式，`interface` 收敛为四种形式；标准库 `Union`、`Intersection`、`Optional`、`Nullable`、`Nullish`（`std`）与 `Awaitable`（`std/async`）统一改写为 `export type` 别名。
 
 - 0.1.64：`type` 声明收敛为纯类型别名与类型计算块两种纯编译期形式；类型计算块取代原类型计算接口，支持可选 `: Bound` 返回上界并在声明期静态证明，内部仅允许单行局部 `type` 别名；`interface` 收敛为对象契约、函数签名与构造签名三种形式，不再承载编译期类型计算；`std/async` 的 `Awaited<T>` 与 `AwaitedError<T>: Error`、`std/collections` 的数组展平辅助改为 `type` 计算块，`std/ast` 移除 `InterfaceReturnDeclaration`。
+
+- 0.1.65：`std` 移除 `Union` 与 `Intersection` 工具类型别名，联合与交叉类型直接使用 `A | B`、`A & B` 语法；成员契约签名同步改用原生 `|` 语法（如 `Promise<U, E | F>`）；保留 `Optional<T>`、`Nullable<T>`、`Nullish<T>`（`std`）与 `Awaitable<T, E>`（`std/async`）。

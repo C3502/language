@@ -145,10 +145,10 @@ function guarded(value: Number, ready: Boolean): Number {
 fn covers_transparent_scalar_unions_with_type_patterns() {
     resolve_ok(
         r#"
-import type { Union } from "std"
+
 
 type Text = String
-type Scalar = Union<Number, Union<String, Union<BigInt, Union<Symbol, Boolean>>>>
+type Scalar = Number | String | BigInt | Symbol | Boolean
 
 function classify(value: Scalar): Number {
   return match (value) {
@@ -164,9 +164,9 @@ function classify(value: Scalar): Number {
 
     assert_code(
         r#"
-import type { Union } from "std"
 
-type Scalar = Union<Number, String>
+
+type Scalar = Number | String
 
 function classify(value: Scalar, ready: Boolean): Number {
   return match (value) {
@@ -183,9 +183,9 @@ function classify(value: Scalar, ready: Boolean): Number {
 fn excludes_covered_union_members_from_later_bindings_and_subject_reads() {
     resolve_ok(
         r#"
-import type { Union } from "std"
 
-type Scalar = Union<Number, Union<Boolean, String>>
+
+type Scalar = Number | Boolean | String
 
 function binding(value: Scalar): String {
   return match (value) {
@@ -231,9 +231,9 @@ function read(values: [Number, String], index: Number, ready: Boolean): String {
 #[test]
 fn preserves_the_match_binding_when_a_guard_can_change_the_subject() {
     let source = r#"
-import type { Union } from "std"
 
-type Scalar = Union<Number, String>
+
+type Scalar = Number | String
 
 function read(value: Scalar): String {
   const overwrite = (): Boolean => {

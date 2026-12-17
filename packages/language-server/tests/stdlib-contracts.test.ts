@@ -164,11 +164,8 @@ describe('standard library member contracts', () => {
     expect(stdExportSemanticTokenType('std/async', 'Promise')).toBe('class')
     expect(stdExportSemanticTokenType('std/collections', 'Array')).toBe('class')
     expect(stdExportSemanticTokenType('std', 'Platform')).toBe('macro')
-    expect(stdExport('std', 'Intersection')).toMatchObject({
-      kind: 'type-and-value',
-      typeParameters: [2, 2],
-    })
-    expect(stdExportSemanticTokenType('std', 'Intersection')).toBe('interface')
+    expect(stdExport('std', 'Union')).toBeUndefined()
+    expect(stdExport('std', 'Intersection')).toBeUndefined()
     expect(stdExportSemanticTokenType('std/ast', 'MacroContext')).toBe(
       'interface',
     )
@@ -205,11 +202,11 @@ describe('standard library member contracts', () => {
       expect(stdContractMember(promise, name, false)?.member.name).toBe(name)
     }
     expect(stdContractMember(promise, 'then', false)?.member.returnType)
-      .toBe('Promise<U, Union<E, F>>')
+      .toBe('Promise<U, E | F>')
     expect(stdContractMember(promise, 'catch', false)?.member.returnType)
       .toBe('Promise<U, F>')
     expect(stdContractMember(promise, 'finally', false)?.member.returnType)
-      .toBe('Promise<T, Union<E, F>>')
+      .toBe('Promise<T, E | F>')
 
     const settled = stdExport('std/async', 'PromiseSettledResult')
     expect(settled).toMatchObject({
@@ -349,7 +346,7 @@ describe('standard library member contracts', () => {
         ...(member.returnType === undefined ? [] : [member.returnType]),
       ]),
     ])) {
-      expect(value).not.toContain(' | ')
+      expect(value).not.toMatch(/\b(?:Union|Intersection)\s*</)
     }
     for (const value of STD_MEMBER_CONTRACTS) {
       for (const member of value.members) {
@@ -477,7 +474,7 @@ describe('standard library member contracts', () => {
       [
         'pending.then',
         'Promise',
-        'then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, Union<E, F>>',
+        'then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, E | F>',
       ],
       ['weak.deref', 'WeakRef', 'deref(): Optional<T>'],
       ['signal.aborted', 'AbortSignal', 'readonly aborted: Boolean'],

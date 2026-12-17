@@ -4086,8 +4086,8 @@ impl MirBuilder {
 
     fn collect_catch_classes_from_type(&self, ty: &ast::TypeNode, out: &mut Vec<String>) {
         match &ty.kind {
-            ast::TypeNodeKind::Named { name, arguments } if name.name == "Union" => {
-                for t in arguments {
+            ast::TypeNodeKind::Union(members) => {
+                for t in members {
                     self.collect_catch_classes_from_type(t, out);
                 }
             }

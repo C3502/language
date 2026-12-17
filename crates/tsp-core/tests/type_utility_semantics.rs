@@ -28,7 +28,7 @@ fn assert_code(source: &str, expected: &str) {
 fn awaited_types_flatten_nested_promises_and_transparent_unions() {
     resolve_ok(
         r#"
-import { Error, Union } from "std"
+import { Error } from "std"
 import { Awaitable, Promise } from "std/async"
 import type { Awaited as Unwrap, AwaitedError as UnwrapError } from "std/async"
 
@@ -36,8 +36,8 @@ class ErrA extends Error {}
 class ErrB extends Error {}
 class ErrC extends Error {}
 
-type Nested = Promise<Promise<Union<Number, Boolean>, ErrA>, ErrB>
-type Transparent = Awaitable<Promise<Union<Number, Boolean>, ErrC>, ErrA>
+type Nested = Promise<Promise<Number | Boolean, ErrA>, ErrB>
+type Transparent = Awaitable<Promise<Number | Boolean, ErrC>, ErrA>
 
 const nestedNumber: Unwrap<Nested> = 1
 const nestedBoolean: Unwrap<Nested> = true
@@ -94,11 +94,7 @@ import type {
   Awaited as Unwrap,
   AwaitedError as UnwrapError,
 } from "std/async"
-import type {
-  Constructor as Ctor,
-  ConstructorParameters as Params,
-  InstanceType as Instance,
-} from "std"
+import type { Constructor as Ctor, ConstructorParameters as Params, InstanceType as Instance } from "std"
 
 class ErrA extends Error {}
 

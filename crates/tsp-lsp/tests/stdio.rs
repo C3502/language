@@ -662,7 +662,7 @@ fn serves_type_aware_bindings_and_std_signature_help() {
         "  Ok(value: T),\n",
         "  Err(error: E),\n",
         "}\n",
-        "function inspectTypes(both: Intersection<Named, Aged>, generic: Both<Named, Aged>): String {\n",
+        "function inspectTypes(both: Named & Aged, generic: Both<Named, Aged>): String {\n",
         "  both.__both\n",
         "  generic.__generic\n",
         "  return both.name\n",

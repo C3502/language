@@ -54,8 +54,6 @@ fn std_module_exports_match_confirmed_placement() {
         "Object",
         "Error",
         "RegExp",
-        "Union",
-        "Intersection",
         "Optional",
         "Nullable",
         "Nullish",
@@ -119,6 +117,8 @@ fn std_module_exports_match_confirmed_placement() {
         ("std/utils", "Uint8Array"),
         ("std/utils", "console"),
         ("std", "Transparent"),
+        ("std", "Union"),
+        ("std", "Intersection"),
         ("std/ast", "Transparent"),
     ] {
         assert!(

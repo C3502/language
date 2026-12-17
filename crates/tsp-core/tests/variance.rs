@@ -126,7 +126,7 @@ fn awaitable_and_intersection_arguments_are_covariant() {
     resolve_ok(
         r#"
 import { Error } from "std"
-import type { Intersection } from "std"
+
 import { Awaitable } from "std/async"
 
 class Base {}
@@ -142,7 +142,7 @@ interface Awaiting<T> {
 }
 
 interface WithName<T> {
-  readonly value: Intersection<T, Named>
+  readonly value: T & Named
 }
 
 function acceptAwaiting(value: Awaiting<Base>): void {}

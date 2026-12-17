@@ -57,11 +57,11 @@ function test<T>(value: unknown): Boolean {
 fn safe_impossible_and_dynamic_casts_have_distinct_requirements() {
     assert_codes(
         r#"
-import { Union } from "std"
+
 type Scalar = Number | String
 class Base {}
 class Child extends Base {}
-function narrow(value: Union<Number, String>, base: Base): void {
+function narrow(value: Number | String, base: Base): void {
   const number = value as Number
   const child = base as Child
   const wide = child as Base
@@ -177,11 +177,11 @@ fn mutable_and_readonly_sequences_check_key_types_on_reads_and_writes() {
         "readonly Number[]",
         "readonly [Number, Number]",
     ] {
-        for key in ["Boolean", "String", "Union<0, \"x\">"] {
-            let source = format!("import {{ Union }} from \"std\"\nfunction read(values: {sequence}, key: {key}): void {{ const result = values[key] }}");
+        for key in ["Boolean", "String", "0 | \"x\""] {
+            let source = format!("\nfunction read(values: {sequence}, key: {key}): void {{ const result = values[key] }}");
             assert_codes(&source, &["invalid-index-type"]);
         }
-        let source = format!("import {{ Union }} from \"std\"\nfunction read(values: {sequence}, key: Union<0, 1>, index: Number): void {{ const a = values[key]; const b = values[index] }}");
+        let source = format!("\nfunction read(values: {sequence}, key: 0 | 1, index: Number): void {{ const a = values[key]; const b = values[index] }}");
         assert_codes(&source, &[]);
     }
     for sequence in ["Number[]", "[Number, Number]"] {
@@ -197,8 +197,8 @@ fn mutable_and_readonly_sequences_check_key_types_on_reads_and_writes() {
     );
     assert_codes(
         r#"
-import { Union } from "std"
-function select(values: [String, Boolean, String], key: Union<0, 2>): String {
+
+function select(values: [String, Boolean, String], key: 0 | 2): String {
   return values[key]
 }
 "#,

@@ -498,20 +498,6 @@ impl<N: Fn(&str) -> bool, F: Fn(&str) -> bool> DescriptorBuilder<'_, N, F> {
                 [element] => Some(Rc::new(CastDescriptor::Array(element.clone()))),
                 _ => None,
             },
-            MacroTypeBinding::Standard("Union") => match actuals.as_slice() {
-                [left, right] => Some(Rc::new(CastDescriptor::Union(vec![
-                    left.clone(),
-                    right.clone(),
-                ]))),
-                _ => None,
-            },
-            MacroTypeBinding::Standard("Intersection") => match actuals.as_slice() {
-                [left, right] => Some(Rc::new(CastDescriptor::Intersection(vec![
-                    left.clone(),
-                    right.clone(),
-                ]))),
-                _ => None,
-            },
             MacroTypeBinding::Standard("Optional") => match actuals.as_slice() {
                 [inner] => Some(Rc::new(CastDescriptor::Union(vec![
                     inner.clone(),

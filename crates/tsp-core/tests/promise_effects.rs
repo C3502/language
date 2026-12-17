@@ -56,7 +56,7 @@ async function forwarded(): Promise<Number, Error> {{
         &format!(
             r#"
 import {{ Promise }} from "std/async"
-import {{ Union }} from "std"
+
 {ERROR_TYPES}
 
 function request(): Promise<Number, NetworkError> {{
@@ -77,7 +77,7 @@ fn merges_rejections_from_returned_and_awaited_promises() {
     resolve_ok(&format!(
         r#"
 import {{ Promise }} from "std/async"
-import {{ Union }} from "std"
+
 {ERROR_TYPES}
 
 function network(): Promise<Number, NetworkError> {{
@@ -88,7 +88,7 @@ function protocol(): Promise<String, ProtocolError> {{
   return Promise.reject(new ProtocolError())
 }}
 
-async function combined(flag: Boolean): Promise<Union<Number, String>, Error> {{
+async function combined(flag: Boolean): Promise<Number | String, Error> {{
   if (flag) {{
     return await network()
   }}

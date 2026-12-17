@@ -296,9 +296,37 @@ export interface ParsedTypeReference {
 }
 
 export function parseTypeReference(text: string): ParsedTypeReference | undefined {
-  const trimmed = text.trim()
+  let trimmed = text.trim()
   if (!trimmed) {
     return undefined
+  }
+  while (isWrappedInParens(trimmed)) {
+    trimmed = trimmed.slice(1, -1).trim()
+    if (!trimmed) {
+      return undefined
+    }
+  }
+  const unionParts = splitTopLevelTypeParts(trimmed, ['|']).filter(Boolean)
+  if (unionParts.length > 1) {
+    const arguments_ = unionParts.map(part => parseTypeReference(part))
+    if (arguments_.includes(undefined)) {
+      return undefined
+    }
+    return {
+      name: '|',
+      arguments: arguments_ as ParsedTypeReference[],
+    }
+  }
+  const intersectionParts = splitTopLevelTypeParts(trimmed, ['&']).filter(Boolean)
+  if (intersectionParts.length > 1) {
+    const arguments_ = intersectionParts.map(part => parseTypeReference(part))
+    if (arguments_.includes(undefined)) {
+      return undefined
+    }
+    return {
+      name: '&',
+      arguments: arguments_ as ParsedTypeReference[],
+    }
   }
   const open = topLevelTypeAngleOpen(trimmed)
   if (open < 0) {
@@ -324,7 +352,30 @@ export function parseTypeReference(text: string): ParsedTypeReference | undefine
   }
 }
 
+function isWrappedInParens(text: string): boolean {
+  if (!text.startsWith('(') || !text.endsWith(')')) {
+    return false
+  }
+  let depth = 0
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index]!
+    if (character === '(') {
+      depth += 1
+    }
+    else if (character === ')') {
+      depth -= 1
+      if (depth === 0 && index < text.length - 1) {
+        return false
+      }
+    }
+  }
+  return depth === 0
+}
+
 export function renderTypeReference(reference: ParsedTypeReference): string {
+  if (reference.name === '|' || reference.name === '&') {
+    return reference.arguments.map(renderTypeReference).join(` ${reference.name} `)
+  }
   return reference.arguments.length === 0
     ? reference.name
     : `${reference.name}<${reference.arguments.map(renderTypeReference).join(', ')}>`
@@ -441,7 +492,7 @@ function resolveTypeDeclarationIndices(
   if (!reference) {
     return []
   }
-  if (reference.name === 'Intersection' || reference.name === 'Union') {
+  if (reference.name === '&' || reference.name === '|') {
     return dedupeIndices(
       reference.arguments.flatMap(argument =>
         resolveTypeDeclarationIndices(

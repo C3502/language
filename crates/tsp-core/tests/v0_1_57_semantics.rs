@@ -128,7 +128,7 @@ fn accepts_only_one_binding_declarator_in_for_each_heads() {
 fn normalizes_intersections_and_generic_constraints() {
     resolve_ok(
         r#"
-import type { Intersection } from "std"
+
 
 interface Named {
   name: String
@@ -145,7 +145,7 @@ class User implements Named, Aged {
   age: Number = 1
 }
 
-const intersection: Intersection<Named, Aged> = new User()
+const intersection: Named & Aged = new User()
 const combined: Both<Named, Aged> = new User()
 const direct: Named & Aged = new User()
 
@@ -155,7 +155,7 @@ class CombinedUser implements Both<Named, Aged> {
 }
 
 const combinedImplemented: Both<Named, Aged> = new CombinedUser()
-const intersectionImplemented: Intersection<Named, Aged> = new CombinedUser()
+const intersectionImplemented: Named & Aged = new CombinedUser()
 
 class Base {
   value: Number = 1
@@ -165,13 +165,13 @@ class Derived extends Base {
   extra: String = ""
 }
 
-const narrowed: Intersection<Derived, Base> = new Derived()
+const narrowed: Derived & Base = new Derived()
 "#,
     );
 
     assert_code(
         r#"
-import type { Intersection } from "std"
+
 
 interface Named {
   name: String
@@ -185,13 +185,13 @@ class NamedOnly implements Named {
   name: String = ""
 }
 
-const value: Intersection<Named, Aged> = new NamedOnly()
+const value: Named & Aged = new NamedOnly()
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
-import type { Intersection } from "std"
+
 
 class Base {
   value: Number = 1
@@ -201,15 +201,15 @@ class Derived extends Base {
   extra: String = ""
 }
 
-const value: Intersection<Derived, Base> = new Base()
+const value: Derived & Base = new Base()
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
-import type { Intersection } from "std"
 
-const value: Intersection<Number, String> = 1
+
+const value: Number & String = 1
 "#,
         "initializer-type-mismatch",
     );

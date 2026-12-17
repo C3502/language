@@ -568,14 +568,14 @@ fn dynamic_import_excludes_caught_members_of_an_awaited_rejection_union() {
         (
             "src/init.tsp",
             r#"
-import { Error, Union } from "std"
+import { Error } from "std"
 import type { Promise } from "std/async"
 
 export class HandledError extends Error {}
 export class UnhandledError extends Error {}
 export class CleanupError extends Error {}
 
-declare function initialize(): Promise<void, Union<HandledError, UnhandledError>>
+declare function initialize(): Promise<void, HandledError | UnhandledError>
 declare function cleanup(): Promise<void, CleanupError>
 
 try {

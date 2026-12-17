@@ -63,17 +63,13 @@ fn intersection_type_requires_the_value_to_satisfy_every_constraint() {
 
 #[test]
 fn standard_transparent_types_expand_from_their_declarations() {
-    let declarations = "import type { Optional as Maybe, Intersection, Union } from \"std\"";
+    let declarations = "import type { Optional as Maybe } from \"std\"";
     for (ty, argument, error) in [
         ("Maybe<Number>", "1", None),
         ("Maybe<Number>", "undefined", None),
         ("Maybe<Number>", "null", Some("not assignable")),
-        ("Intersection<Union<String, Number>, 1>", "1", None),
-        (
-            "Intersection<Union<String, Number>, 1>",
-            "\"x\"",
-            Some("not assignable"),
-        ),
+        ("(String | Number) & 1", "1", None),
+        ("(String | Number) & 1", "\"x\"", Some("not assignable")),
     ] {
         check_annotation(declarations, ty, argument, error);
     }

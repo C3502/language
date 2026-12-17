@@ -213,20 +213,17 @@ export declare class Number {
 /**
  * Strings read in order from an array or an indexed source.
  */
-type StringSegments = Union<ReadonlyArray<String>, IndexedArraySource<String>>
+type StringSegments = ReadonlyArray<String> | IndexedArraySource<String>
 
 /**
  * A Unicode locale identifier or an indexed list of identifiers in preference order.
  */
-type Locales = Union<String, StringSegments>
+type Locales = String | StringSegments
 
 /**
  * Rounding rules for ties and for values between two increments.
  */
-type NumberRoundingMode = Union<
-  Union<Union<"ceil", "floor">, Union<"expand", "trunc">>,
-  Union<Union<"halfCeil", "halfFloor">, Union<"halfExpand", Union<"halfTrunc", "halfEven">>>
->
+type NumberRoundingMode = "ceil" | "floor" | "expand" | "trunc" | "halfCeil" | "halfFloor" | "halfExpand" | "halfTrunc" | "halfEven"
 
 /**
  * Locale and numeric display options shared by Number and BigInt.
@@ -237,7 +234,7 @@ export interface NumberFormatOptions {
   /**
    * Uses lookup or implementation-defined best fit, the default.
    */
-  readonly localeMatcher?: Union<"lookup", "best fit">
+  readonly localeMatcher?: "lookup" | "best fit"
 
   /**
    * Unicode numbering system identifier, overriding any `nu` locale extension.
@@ -247,7 +244,7 @@ export interface NumberFormatOptions {
   /**
    * Selects decimal, percentage, currency, or unit display.
    */
-  readonly style?: Union<Union<"decimal", "percent">, Union<"currency", "unit">>
+  readonly style?: "decimal" | "percent" | "currency" | "unit"
 
   /**
    * Three-letter currency code. Required for currency display.
@@ -257,12 +254,12 @@ export interface NumberFormatOptions {
   /**
    * Displays the currency as its code, symbol, narrow symbol, or localized name.
    */
-  readonly currencyDisplay?: Union<Union<"code", "symbol">, Union<"narrowSymbol", "name">>
+  readonly currencyDisplay?: "code" | "symbol" | "narrowSymbol" | "name"
 
   /**
    * Uses standard or accounting conventions for currency signs.
    */
-  readonly currencySign?: Union<"standard", "accounting">
+  readonly currencySign?: "standard" | "accounting"
 
   /**
    * Sanctioned measure unit identifier. Required for unit display.
@@ -272,27 +269,27 @@ export interface NumberFormatOptions {
   /**
    * Selects the width of the localized unit label.
    */
-  readonly unitDisplay?: Union<"short", Union<"narrow", "long">>
+  readonly unitDisplay?: "short" | "narrow" | "long"
 
   /**
    * Controls standard, scientific, engineering, or compact notation.
    */
-  readonly notation?: Union<Union<"standard", "scientific">, Union<"engineering", "compact">>
+  readonly notation?: "standard" | "scientific" | "engineering" | "compact"
 
   /**
    * Selects a short or long magnitude label in compact notation.
    */
-  readonly compactDisplay?: Union<"short", "long">
+  readonly compactDisplay?: "short" | "long"
 
   /**
    * Controls digit grouping. `false` disables grouping and `true` selects `"always"`.
    */
-  readonly useGrouping?: Union<Boolean, Union<"auto", Union<"always", "min2">>>
+  readonly useGrouping?: Boolean | "auto" | "always" | "min2"
 
   /**
    * Controls when to display a sign. `"negative"` excludes negative zero.
    */
-  readonly signDisplay?: Union<Union<"auto", "never">, Union<"always", Union<"exceptZero", "negative">>>
+  readonly signDisplay?: "auto" | "never" | "always" | "exceptZero" | "negative"
 
   /**
    * Minimum integer digits, from 1 through 21. Smaller values are padded with zeros.
@@ -335,12 +332,12 @@ export interface NumberFormatOptions {
   /**
    * Chooses which of significant and fraction digit precision takes precedence.
    */
-  readonly roundingPriority?: Union<"auto", Union<"morePrecision", "lessPrecision">>
+  readonly roundingPriority?: "auto" | "morePrecision" | "lessPrecision"
 
   /**
    * Controls whether a formatted integer keeps its fraction zeros.
    */
-  readonly trailingZeroDisplay?: Union<"auto", "stripIfInteger">
+  readonly trailingZeroDisplay?: "auto" | "stripIfInteger"
 }
 
 /**
@@ -352,12 +349,12 @@ export interface StringCollationOptions {
   /**
    * Selects prefix lookup or implementation-defined best fit, which is the default.
    */
-  readonly localeMatcher?: Union<"lookup", "best fit">
+  readonly localeMatcher?: "lookup" | "best fit"
 
   /**
    * Selects sorting (the default) or matching, for which only equality is useful.
    */
-  readonly usage?: Union<"sort", "search">
+  readonly usage?: "sort" | "search"
 
   /**
    * Controls which differences are significant. `base` distinguishes base
@@ -366,7 +363,7 @@ export interface StringCollationOptions {
    * and possibly other differences. Sorting defaults to `variant`. Search
    * uses a locale-dependent default.
    */
-  readonly sensitivity?: Union<"base", Union<"accent", Union<"case", "variant">>>
+  readonly sensitivity?: "base" | "accent" | "case" | "variant"
 
   /**
    * Controls whether punctuation affects the comparison. The default depends on the locale.
@@ -388,7 +385,7 @@ export interface StringCollationOptions {
   /**
    * Sorts upper or lower case first, or uses the default case order with `"false"`. Overrides `kf`.
    */
-  readonly caseFirst?: Union<"upper", Union<"lower", "false">>
+  readonly caseFirst?: "upper" | "lower" | "false"
 }
 
 /**
@@ -404,7 +401,7 @@ export interface StringRawTemplate {
 /**
  * A capture, offset, input, or named-capture table in a RegExp replacement callback's argument tail.
  */
-export type RegExpReplacementArgument = Union<Optional<String>, Union<Number, RegExpGroups<String>>>
+export type RegExpReplacementArgument = Optional<String> | Number | RegExpGroups<String>
 
 /**
  * Computes literal replacement text for a regular-expression search.
@@ -577,7 +574,7 @@ export declare class String {
    * strings without capture metadata. A non-global match returns a `RegExpMatch`.
    * @trap If a string pattern is invalid.
    */
-  match(pattern?: Union<String, RegExp>): Nullable<Union<Array<String>, RegExpMatch>>
+  match(pattern?: String | RegExp): Nullable<Array<String> | RegExpMatch>
 
   /**
    * Walks all matches and captures lazily. A supplied RegExp is copied with
@@ -590,7 +587,7 @@ export declare class String {
    * @trap If a supplied RegExp lacks `g` or the source text is invalid.
    * @example For `"aba"` and pattern `"a"`, the matches start at offsets `0` and `2`.
    */
-  matchAll(pattern?: Union<String, RegExp>): IteratorObject<RegExpMatch>
+  matchAll(pattern?: String | RegExp): IteratorObject<RegExpMatch>
 
   /**
    * Transforms text into a Unicode normalization form.
@@ -645,7 +642,7 @@ export declare class String {
    * @returns The substituted text, or the receiver's value if no match exists.
    * @example `"abc".replace("b", "[$&]")` produces `"a[b]c"`.
    */
-  replace(searchValue: Union<String, RegExp>, replacement: String): String
+  replace(searchValue: String | RegExp, replacement: String): String
 
   /**
    * Replaces the first literal occurrence with the result of a synchronous callback.
@@ -677,7 +674,7 @@ export declare class String {
    * @trap If a RegExp is supplied without `g`.
    * @example `"ab".replaceAll("", "-")` produces `"-a-b-"`.
    */
-  replaceAll(searchValue: Union<String, RegExp>, replacement: String): String
+  replaceAll(searchValue: String | RegExp, replacement: String): String
 
   /**
    * Replaces all non-overlapping literal occurrences with callback results.
@@ -704,7 +701,7 @@ export declare class String {
    * @returns The first match's code-unit index or `-1` when there is no match.
    * @trap If a string pattern is invalid.
    */
-  search(pattern?: Union<String, RegExp>): Number
+  search(pattern?: String | RegExp): Number
 
   /**
    * Extracts a half-open range of code units. Negative bounds count back
@@ -740,7 +737,7 @@ export declare class String {
    * @returns A new array of segments and any captured values.
    * @example `"a1b".split(new RegExp("(\\d)"))` produces `["a", "1", "b"]`.
    */
-  split(separator?: Union<String, RegExp>, limit?: Number): Array<Optional<String>>
+  split(separator?: String | RegExp, limit?: Number): Array<Optional<String>>
 
   /**
    * Checks for a prefix at the given position.
@@ -1117,7 +1114,7 @@ export declare class Object {
    * @example `Object.hasOwn(settings, "theme")` is `true` for a declared
    * `theme` field, while an inherited helper name is not an own property.
    */
-  static hasOwn(target: Object, key: Union<String, Symbol>): Boolean
+  static hasOwn(target: Object, key: String | Symbol): Boolean
 
   /**
    * Compares values using built-in equality without calling `Equatable`.
@@ -1292,7 +1289,7 @@ export declare class RegExp {
    * repeated, or both `u` and `v` are supplied.
    * @example `new RegExp("\\d+", "g")` compiles a global match for runs of digits.
    */
-  constructor(pattern?: Union<String, RegExp>, flags?: String)
+  constructor(pattern?: String | RegExp, flags?: String)
 
   /**
    * Produces pattern text that matches the input literally. Characters
@@ -1409,20 +1406,6 @@ export declare class WeakRef<T extends Object> {
    */
   deref(): Optional<T>
 }
-
-/**
- * Admits a value of either alternative directly, preserving its runtime representation.
- * @typeParam A The first alternative.
- * @typeParam B The second alternative.
- */
-export type Union<A, B> = A | B
-
-/**
- * Requires a value to satisfy both type contracts.
- * @typeParam A The first intersected type.
- * @typeParam B The second intersected type.
- */
-export type Intersection<A, B> = A & B
 
 /**
  * Union of `T` and `undefined`.

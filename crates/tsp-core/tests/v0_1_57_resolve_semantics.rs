@@ -184,7 +184,7 @@ class NamedUser implements Wrap<Named> {
 fn rejects_arguments_that_only_satisfy_one_side_of_an_intersection() {
     assert_code(
         r#"
-import type { Intersection } from "std"
+
 
 interface A {
   value: String
@@ -194,7 +194,7 @@ interface B {
   value: Number
 }
 
-function accept(value: Intersection<A, B>): void {}
+function accept(value: A & B): void {}
 
 function pass(value: A): void {
   accept(value)

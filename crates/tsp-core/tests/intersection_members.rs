@@ -28,7 +28,7 @@ fn expect_resolve_code(source: &str, expected: &str) {
 fn reads_interface_and_class_members_through_intersections() {
     expect_resolve_ok(
         r#"
-import type { Intersection } from "std"
+
 
 interface Left {
   left: Number
@@ -46,12 +46,12 @@ class ClassRight {
   right: String = ""
 }
 
-function readInterfaces(value: Intersection<Left, Right>): Number {
+function readInterfaces(value: Left & Right): Number {
   const text: String = value.right
   return value.left
 }
 
-function readClasses(value: Intersection<ClassLeft, ClassRight>): String {
+function readClasses(value: ClassLeft & ClassRight): String {
   const count: Number = value.left
   return value.right
 }
@@ -63,7 +63,7 @@ function readClasses(value: Intersection<ClassLeft, ClassRight>): String {
 fn types_intersection_member_reads_for_assignability() {
     expect_resolve_code(
         r#"
-import type { Intersection } from "std"
+
 
 interface Left {
   left: Number
@@ -73,7 +73,7 @@ interface Right {
   right: String
 }
 
-function read(value: Intersection<Left, Right>): void {
+function read(value: Left & Right): void {
   const wrong: Number = value.right
 }
 "#,
@@ -85,7 +85,7 @@ function read(value: Intersection<Left, Right>): void {
 fn calls_call_signatures_from_all_intersection_members() {
     expect_resolve_ok(
         r#"
-import type { Intersection } from "std"
+
 
 interface NumberCall {
   (value: Number): String
@@ -95,7 +95,7 @@ interface StringCall {
   (value: String): Number
 }
 
-function callBoth(value: Intersection<NumberCall, StringCall>): void {
+function callBoth(value: NumberCall & StringCall): void {
   const text: String = value(1)
   const count: Number = value("value")
 }
@@ -107,7 +107,7 @@ function callBoth(value: Intersection<NumberCall, StringCall>): void {
 fn types_intersection_call_signature_results() {
     expect_resolve_code(
         r#"
-import type { Intersection } from "std"
+
 
 interface NumberCall {
   (value: Number): String
@@ -117,7 +117,7 @@ interface StringCall {
   (value: String): Number
 }
 
-function callBoth(value: Intersection<NumberCall, StringCall>): void {
+function callBoth(value: NumberCall & StringCall): void {
   const wrong: Number = value(1)
 }
 "#,
@@ -129,7 +129,7 @@ function callBoth(value: Intersection<NumberCall, StringCall>): void {
 fn rejects_arguments_that_match_no_intersection_call_signature() {
     expect_resolve_code(
         r#"
-import type { Intersection } from "std"
+
 
 interface NumberCall {
   (value: Number): String
@@ -139,7 +139,7 @@ interface StringCall {
   (value: String): Number
 }
 
-function callBoth(value: Intersection<NumberCall, StringCall>): void {
+function callBoth(value: NumberCall & StringCall): void {
   value(true)
 }
 "#,
@@ -151,7 +151,7 @@ function callBoth(value: Intersection<NumberCall, StringCall>): void {
 fn intersects_readonly_property_types_instead_of_collapsing_the_receiver() {
     expect_resolve_ok(
         r#"
-import type { Intersection } from "std"
+
 
 interface Broad {
   readonly value: Number
@@ -181,17 +181,17 @@ interface RightHolder {
   readonly nested: RightValue
 }
 
-function readNarrow(value: Intersection<Broad, Narrow>): 1 {
+function readNarrow(value: Broad & Narrow): 1 {
   return value.value
 }
 
 function acceptNever(value: never): void {}
 
-function readDisjoint(value: Intersection<Broad, Disjoint>): void {
+function readDisjoint(value: Broad & Disjoint): void {
   acceptNever(value.value)
 }
 
-function readNested(value: Intersection<LeftHolder, RightHolder>): Number {
+function readNested(value: LeftHolder & RightHolder): Number {
   const text: String = value.nested.right
   return value.nested.left
 }
@@ -203,7 +203,7 @@ function readNested(value: Intersection<LeftHolder, RightHolder>): Number {
 fn diagnoses_non_equivalent_mutable_properties() {
     expect_resolve_code(
         r#"
-import type { Intersection } from "std"
+
 
 interface Text {
   value: String
@@ -213,7 +213,7 @@ interface Count {
   value: Number
 }
 
-type Conflict = Intersection<Text, Count>
+type Conflict = Text & Count
 "#,
         "intersection-member-conflict",
     );
@@ -240,7 +240,7 @@ type Conflict = Both<Text, Count>
 fn accepts_equivalent_mutable_properties_and_preserves_intersection_readonly() {
     expect_resolve_ok(
         r#"
-import type { Intersection } from "std"
+
 
 interface CountA {
   value: Number
@@ -250,7 +250,7 @@ interface CountB {
   value: Number
 }
 
-function read(value: Intersection<CountA, CountB>): Number {
+function read(value: CountA & CountB): Number {
   return value.value
 }
 "#,
@@ -258,7 +258,7 @@ function read(value: Intersection<CountA, CountB>): Number {
 
     expect_resolve_code(
         r#"
-import type { Intersection } from "std"
+
 
 interface CountA {
   readonly value: Number
@@ -268,7 +268,7 @@ interface CountB {
   readonly value: Number
 }
 
-function write(value: Intersection<CountA, CountB>): void {
+function write(value: CountA & CountB): void {
   value.value = 1
 }
 "#,
@@ -280,7 +280,7 @@ function write(value: Intersection<CountA, CountB>): void {
 fn merges_method_overloads_and_compatible_return_types() {
     expect_resolve_ok(
         r#"
-import type { Intersection } from "std"
+
 
 interface NumberMapper {
   map(value: Number): Number
@@ -292,7 +292,7 @@ interface StringMapper {
   same(value: Number): 1
 }
 
-function use(value: Intersection<NumberMapper, StringMapper>): void {
+function use(value: NumberMapper & StringMapper): void {
   const count: Number = value.map(1)
   const text: String = value.map("value")
   const one: 1 = value.same(1)
@@ -305,7 +305,7 @@ function use(value: Intersection<NumberMapper, StringMapper>): void {
 fn substitutes_generic_members_across_intersection_members() {
     expect_resolve_ok(
         r#"
-import type { Intersection } from "std"
+
 
 interface ReadonlyBox<T> {
   readonly value: T
@@ -319,11 +319,11 @@ interface Mapper<T> {
   map(value: T): T
 }
 
-function read(value: Intersection<NumericBox, LiteralBox>): 1 {
+function read(value: NumericBox & LiteralBox): 1 {
   return value.value
 }
 
-function map(value: Intersection<Mapper<Number>, Mapper<String>>): void {
+function map(value: Mapper<Number> & Mapper<String>): void {
   const count: Number = value.map(1)
   const text: String = value.map("value")
 }
@@ -335,7 +335,7 @@ function map(value: Intersection<Mapper<Number>, Mapper<String>>): void {
 fn rejects_method_arguments_that_match_no_intersection_member() {
     expect_resolve_code(
         r#"
-import type { Intersection } from "std"
+
 
 interface NumberMapper {
   map(value: Number): Number
@@ -345,7 +345,7 @@ interface StringMapper {
   map(value: String): String
 }
 
-function use(value: Intersection<NumberMapper, StringMapper>): void {
+function use(value: NumberMapper & StringMapper): void {
   value.map(true)
 }
 "#,

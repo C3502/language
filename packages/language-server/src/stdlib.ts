@@ -340,12 +340,12 @@ const PROMISE_CONTRACT: StdTypeContract = {
     ),
     method(
       'then',
-      'then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, Union<E, F>>',
+      'then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, E | F>',
       [
         'onFulfilled?: (value: T) => Awaitable<U, F>',
         'onRejected?: (reason: E) => Awaitable<U, F>',
       ],
-      'Promise<U, Union<E, F>>',
+      'Promise<U, E | F>',
     ),
     method(
       'catch',
@@ -355,9 +355,9 @@ const PROMISE_CONTRACT: StdTypeContract = {
     ),
     method(
       'finally',
-      'finally<F extends Error = never>(onFinally?: () => Awaitable<void, F>): Promise<T, Union<E, F>>',
+      'finally<F extends Error = never>(onFinally?: () => Awaitable<void, F>): Promise<T, E | F>',
       ['onFinally?: () => Awaitable<void, F>'],
-      'Promise<T, Union<E, F>>',
+      'Promise<T, E | F>',
     ),
   ],
 }
@@ -641,16 +641,6 @@ const STD_EXPORTS: readonly StdExport[] = [
   typeExport('RegExpReplacementArgument'),
   typeExport('RegExpReplacementCallback'),
   classExport('WeakRef', 1, 1),
-  {
-    name: 'Union',
-    kind: 'type-and-value',
-    typeParameters: [2, 2],
-  },
-  {
-    name: 'Intersection',
-    kind: 'type-and-value',
-    typeParameters: [2, 2],
-  },
   {
     name: 'Optional',
     kind: 'type-and-value',
@@ -1040,7 +1030,6 @@ const STD_INTERFACE_EXPORTS = new Set([
   'IndexedArraySource',
   'IndexReadable',
   'IndexWritable',
-  'Intersection',
   'Iterable',
   'Iterator',
   'NumberFormatOptions',

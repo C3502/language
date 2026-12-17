@@ -136,8 +136,8 @@ class Subject {}
 fn tuple_length_checks_respect_tuple_unions_and_nested_lengths() {
     let result = check(
         r#"
-import type { Union } from "std"
-function read(x: Union<[Number], [Number,Number]>): Number {
+
+function read(x: [Number] | [Number,Number]): Number {
     return match(x) { [n]=>n, [a,b]=>a+b }
 }
 "#,

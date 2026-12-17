@@ -100,7 +100,7 @@ function mutate(tuple: readonly [Number]): void {
 fn tuple_literal_and_or_patterns_cover_finite_product_domains() {
     resolve_ok(
         r#"
-import { Union } from "std"
+
 
 function exact(value: [1, "a"]): Number {
   return match (value) {
@@ -108,7 +108,7 @@ function exact(value: [1, "a"]): Number {
   }
 }
 
-function finite(value: [Union<1, 2>, Union<"a", "b">]): Number {
+function finite(value: [1 | 2, "a" | "b"]): Number {
   return match (value) {
     [1, "a"] => 1,
     [1, "b"] => 2,
@@ -117,13 +117,13 @@ function finite(value: [Union<1, 2>, Union<"a", "b">]): Number {
   }
 }
 
-function alternatives(value: [Union<1, 2>, Union<"a", "b">]): Number {
+function alternatives(value: [1 | 2, "a" | "b"]): Number {
   return match (value) {
     [(1 || 2), ("a" || "b")] => 1,
   }
 }
 
-function booleans(value: [Boolean, Union<1, 2>]): Number {
+function booleans(value: [Boolean, 1 | 2]): Number {
   return match (value) {
     [true, 1] => 1,
     [true, 2] => 2,
@@ -143,7 +143,7 @@ function typePatterns(value: [Number, String]): Number {
   }
 }
 
-function primitiveUnion(value: [Union<Number, String>, Boolean]): Number {
+function primitiveUnion(value: [Number | String, Boolean]): Number {
   return match (value) {
     [(number: Number), true] => 1,
     [(number: Number), false] => 2,
@@ -171,9 +171,9 @@ function open(value: [Number, String]): Number {
 fn finite_tuple_products_report_missing_literal_combinations() {
     assert_non_exhaustive(
         r#"
-import { Union } from "std"
 
-function missing(value: [Union<1, 2>, Union<"a", "b">]): Number {
+
+function missing(value: [1 | 2, "a" | "b"]): Number {
   return match (value) {
     [1, "a"] => 1,
     [1, "b"] => 2,

@@ -141,7 +141,7 @@ const rejected = Promise.reject(new NetworkError())
 fn type_match_distributes_transparent_union_enum_members() {
     assert_ok(
         r#"
-import { Union } from "std"
+
 
 type Pick<T> {
   return match (T) {
@@ -151,7 +151,7 @@ type Pick<T> {
   }
 }
 
-type Result = Pick<Union<Number, String>>
+type Result = Pick<Number | String>
 
 const number: Result = 1
 const string: Result = "value"
@@ -160,7 +160,7 @@ const string: Result = "value"
 
     assert_code(
         r#"
-import { Union } from "std"
+
 
 type Pick<T> {
   return match (T) {
@@ -170,7 +170,7 @@ type Pick<T> {
   }
 }
 
-type Result = Pick<Union<Number, String>>
+type Result = Pick<Number | String>
 
 const number: Result = 1
 const string: Result = "value"

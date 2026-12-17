@@ -1,5 +1,5 @@
 use tsp::check;
-use tsp::stdlib::{export, StdExportKind};
+use tsp::stdlib::export;
 
 fn diagnostic_codes(source: &str) -> Vec<String> {
     check(source)
@@ -10,52 +10,33 @@ fn diagnostic_codes(source: &str) -> Vec<String> {
 }
 
 #[test]
-fn intersection_is_a_non_constructible_type_and_value_export() {
-    let export = export("std", "Intersection").expect("Intersection export");
-    assert_eq!(export.kind, StdExportKind::TypeAndValue);
-    assert!(!export.constructible);
+fn union_and_intersection_are_not_std_exports() {
+    for name in ["Union", "Intersection"] {
+        assert!(
+            export("std", name).is_none(),
+            "std must not export `{name}`"
+        );
+    }
 }
 
 #[test]
-fn intersection_runtime_import_supports_instanceof() {
-    let codes = diagnostic_codes(
-        r#"
-import { Intersection } from "std"
-
-class Named { name: String = "named" }
-class Aged { age: Number = 1 }
-
-const value: unknown = new Named()
-if (value instanceof Intersection<Named, Aged>) {
-  const named: Named = value
-}
-"#,
-    );
-    assert!(
-        codes.is_empty(),
-        "runtime Intersection import should be checkable: {codes:?}"
-    );
-}
-
-#[test]
-fn intersection_type_only_import_stays_unavailable_for_runtime_checks() {
-    let codes = diagnostic_codes(
-        r#"
-import type { Intersection } from "std"
-
-class Named { name: String = "named" }
-class Aged { age: Number = 1 }
-
-const value: unknown = new Named()
-if (value instanceof Intersection<Named, Aged>) {
-  const named: Named = value
-}
-"#,
-    );
-    assert!(
-        codes.iter().any(|code| code == "runtime-check-unavailable"),
-        "type-only Intersection import must require a runtime import: {codes:?}"
-    );
+fn removed_utility_types_cannot_be_imported_from_std() {
+    for name in ["Union", "Intersection"] {
+        for keyword in ["", "type "] {
+            let source = format!(
+                "import {{ {keyword}{name} }} from \"std\"\nclass Named {{ name: String = \"named\" }}\nclass Aged {{ age: Number = 1 }}\nconst value: unknown = new Named()\nif (value instanceof {name}<Named, Aged>) {{}}\n"
+            );
+            let result = check(&source);
+            assert!(
+                result.diagnostics.iter().any(|entry| entry
+                    .diagnostic
+                    .message
+                    .contains(&format!("does not export `{name}`"))),
+                "importing `{name}` from std must fail: {:#?}",
+                result.diagnostics
+            );
+        }
+    }
 }
 
 #[test]

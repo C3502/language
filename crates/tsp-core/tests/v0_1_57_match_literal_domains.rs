@@ -238,7 +238,7 @@ function choose(value: Maybe): Number {
 fn keeps_unknown_union_open_guarded_and_dynamic_subjects_conservative() {
     assert_no_domain_mismatch(
         r#"
-import type { Union } from "std"
+
 
 class Open {}
 
@@ -249,7 +249,7 @@ function unknownValue(value: unknown): Number {
   }
 }
 
-function unionValue(value: Union<Number, String>): Number {
+function unionValue(value: Number | String): Number {
   return match (value) {
     "value" => 1,
     _ => 0,

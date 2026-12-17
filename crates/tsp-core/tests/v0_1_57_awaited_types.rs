@@ -29,7 +29,7 @@ fn computes_deeply_nested_and_union_awaited_types() {
     resolve_ok(
         r#"
 import { Promise } from "std/async"
-import { Error, Union } from "std"
+import { Error } from "std"
 import type { Awaited, AwaitedError } from "std/async"
 
 class ErrA extends Error {}
@@ -43,7 +43,7 @@ const outerError: AwaitedError<Deep> = new ErrC()
 const middleError: AwaitedError<Deep> = new ErrB()
 const innerError: AwaitedError<Deep> = new ErrA()
 
-type Mixed = Promise<Union<Promise<Number, ErrA>, Boolean>, ErrC>
+type Mixed = Promise<Promise<Number, ErrA> | Boolean, ErrC>
 
 const mixedNumber: Awaited<Mixed> = 1
 const mixedBoolean: Awaited<Mixed> = true
@@ -51,8 +51,8 @@ const mixedPromiseError: AwaitedError<Mixed> = new ErrA()
 const mixedOuterError: AwaitedError<Mixed> = new ErrC()
 
 const plain: Awaited<String> = "plain"
-const plainBranch: Awaited<Union<Promise<Number, ErrA>, Boolean>> = false
-const deduplicatedError: AwaitedError<Union<Promise<Number, ErrA>, Boolean>> = new ErrA()
+const plainBranch: Awaited<Promise<Number, ErrA> | Boolean> = false
+const deduplicatedError: AwaitedError<Promise<Number, ErrA> | Boolean> = new ErrA()
 "#,
     );
 
@@ -78,11 +78,11 @@ const wrong: AwaitedError<Promise<Number, ErrA>> = true
     );
     assert_code(
         r#"
-import { Error, Union } from "std"
+import { Error } from "std"
 import { Promise } from "std/async"
 import type { AwaitedError } from "std/async"
 class ErrA extends Error {}
-const wrong: AwaitedError<Union<Promise<Number, ErrA>, Boolean>> = true
+const wrong: AwaitedError<Promise<Number, ErrA> | Boolean> = true
 "#,
         "initializer-type-mismatch",
     );

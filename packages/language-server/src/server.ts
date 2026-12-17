@@ -3612,7 +3612,7 @@ function createCrossFileSymbols(
 
   function receiverFromType(snapshot: OpenDocument, type: string, offset: number): TypeReceiver | undefined {
     const reference = parseTypeReference(type)
-    if (reference?.name === 'Union' && reference.arguments.length) {
+    if (reference?.name === '|' && reference.arguments.length) {
       const alternatives = reference.arguments.flatMap((argument) => {
         const arm = receiverFromType(snapshot, renderTypeReference(argument), offset)
         return arm?.alternatives ?? [arm ? receiverTargetTargets(arm) : []]
@@ -4328,7 +4328,7 @@ function createCrossFileSymbols(
     if (!reference) {
       return []
     }
-    if (reference.name === 'Intersection' || reference.name === 'Union') {
+    if (reference.name === '&' || reference.name === '|') {
       return dedupeTypeTargets(
         reference.arguments.flatMap(argument =>
           resolveTypeTargetsFromName(
@@ -5502,7 +5502,7 @@ function createCrossFileSymbols(
       })
 
     function resolveBase(reference: ParsedTypeReference): DeclarationTarget[] {
-      if (reference.name === 'Intersection' || reference.name === 'Union') {
+      if (reference.name === '&' || reference.name === '|') {
         return reference.arguments.flatMap(resolveBase)
       }
       const resolved = resolveTypeDeclarationCross(snapshot, reference.name, declaration.span.start)

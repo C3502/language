@@ -38,9 +38,9 @@ pnpm exec vp run vscode:prepare
 服务器并重新分析已打开文档。`tsp.trace.server` 可设为 `messages` 或
 `verbose`，协议 trace 会写入独立的 “TSP Language Server Trace” 输出通道。
 
-v0.1.60 将 20 个运算符协议和 `Ordering` 移至 `std/operator`。联合类型与交叉类型使用 `A | B` 与 `A & B` 语法（搭配 `type` 别名命名），`@Transparent` 已移除。自 v0.1.61 起，`enum Fruit { Apple, Orange }` 声明两个从 `0` 开始编号的常量。标签枚举的每个成员都带括号。
+v0.1.60 将 20 个运算符协议和 `Ordering` 移至 `std/operator`。联合类型与交叉类型使用 `A | B` 与 `A & B` 语法（搭配 `type` 别名命名），`@Transparent` 已移除。自 v0.1.65 起，`std` 不再提供 `Union` 与 `Intersection` 别名，仅保留 `Optional`、`Nullable`、`Nullish`。自 v0.1.61 起，`enum Fruit { Apple, Orange }` 声明两个从 `0` 开始编号的常量。标签枚举的每个成员都带括号。
 
-语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供，覆盖 v0.1.64 的 `type` 类型
+语法高亮由 `syntaxes/tsp.tmLanguage.json` 提供，覆盖 v0.1.65 的 `type` 类型
 别名与类型计算块声明（含可选 `: Bound`），以及关键字、标准类型与协议、
 注解/宏调用、`quote` 插值和展开、尾随闭包、可选链、空值合并、match 箭头与
 标签枚举。`language-configuration.json` 提供括号、注释、自动闭合和缩进规则。运行下面的任务会用 `vscode-textmate` 和 Oniguruma

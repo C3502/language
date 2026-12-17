@@ -63,7 +63,7 @@ const direction: DirectionSelection = Direction.Up
 fn rechecks_boolean_enum_and_union_instantiations() {
     resolve_ok(
         r#"
-import { Union } from "std"
+
 import { Array } from "std/collections"
 
 type BooleanSelection<T> {
@@ -94,7 +94,7 @@ type UnionSelection<T> {
 
 type BooleanResult = BooleanSelection<Boolean>
 type DirectionResult = DirectionSelection<Direction>
-type UnionResult = UnionSelection<Union<Number, String>>
+type UnionResult = UnionSelection<Number | String>
 
 const boolean: BooleanResult = 1
 const unionNumber: UnionResult = "number"

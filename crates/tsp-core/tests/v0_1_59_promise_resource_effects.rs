@@ -3,7 +3,7 @@ use tsp::{check, CheckPhase};
 fn expect(body: &str, codes: &[&str]) {
     let source = format!(
         r#"
-import {{ Error, type Disposable, type Nullable, type Union }} from "std"
+import {{ Error, type Disposable, type Nullable }} from "std"
 import {{ Promise }} from "std/async"
 class ReadError extends Error {{}}
 class CloseError extends Error {{}}
@@ -233,7 +233,7 @@ async function run(value: Disposable<Promise<void, ReadError>>): Promise<void> {
     );
     expect(
         r#"
-async function run(value: Disposable<Promise<void, Union<ReadError, CloseError>>>): Promise<void, CloseError> {
+async function run(value: Disposable<Promise<void, ReadError | CloseError>>): Promise<void, CloseError> {
   try { await using a = value } catch (error: ReadError) {}
 }
 "#,
@@ -265,10 +265,10 @@ async function two(first: Disposable<Promise<void, CloseError>>, second: Disposa
 fn separately_closed_blocks_do_not_combine_release_errors() {
     expect(
         r#"
-async function choose(flag: Boolean, a: Disposable<Promise<void, ReadError>>, b: Disposable<Promise<void, CloseError>>): Promise<void, Union<ReadError, CloseError>> {
+async function choose(flag: Boolean, a: Disposable<Promise<void, ReadError>>, b: Disposable<Promise<void, CloseError>>): Promise<void, ReadError | CloseError> {
   if (flag) { await using first = a } else { await using second = b }
 }
-async function successive(a: Disposable<Promise<void, ReadError>>, b: Disposable<Promise<void, CloseError>>): Promise<void, Union<ReadError, CloseError>> {
+async function successive(a: Disposable<Promise<void, ReadError>>, b: Disposable<Promise<void, CloseError>>): Promise<void, ReadError | CloseError> {
   { await using first = a }
   { await using second = b }
 }

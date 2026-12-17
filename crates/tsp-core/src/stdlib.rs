@@ -644,8 +644,8 @@ const OBJECT_MEMBERS: &[StdMember] = &[
     ),
     StdMember::static_method(
         "hasOwn",
-        "hasOwn(target: Object, key: Union<String, Symbol>): Boolean",
-        &["target: Object", "key: Union<String, Symbol>"],
+        "hasOwn(target: Object, key: String | Symbol): Boolean",
+        &["target: Object", "key: String | Symbol"],
         "Boolean",
     ),
     StdMember::static_method(
@@ -775,12 +775,12 @@ const PROMISE_MEMBERS: &[StdMember] = &[
     ),
     StdMember::method(
         "then",
-        "then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, Union<E, F>>",
+        "then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, E | F>",
         &[
             "onFulfilled?: (value: T) => Awaitable<U, F>",
             "onRejected?: (reason: E) => Awaitable<U, F>",
         ],
-        "Promise<U, Union<E, F>>",
+        "Promise<U, E | F>",
     ),
     StdMember::method(
         "catch",
@@ -790,9 +790,9 @@ const PROMISE_MEMBERS: &[StdMember] = &[
     ),
     StdMember::method(
         "finally",
-        "finally<F extends Error = never>(onFinally?: () => Awaitable<void, F>): Promise<T, Union<E, F>>",
+        "finally<F extends Error = never>(onFinally?: () => Awaitable<void, F>): Promise<T, E | F>",
         &["onFinally?: () => Awaitable<void, F>"],
-        "Promise<T, Union<E, F>>",
+        "Promise<T, E | F>",
     ),
 ];
 
@@ -1227,8 +1227,6 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::type_only("RegExpReplacementArgument"),
     StdExport::type_only("RegExpReplacementCallback"),
     StdExport::generic_class("WeakRef", 1, 1),
-    StdExport::type_and_value_with_arity("Union", 2, 2),
-    StdExport::type_and_value_with_arity("Intersection", 2, 2),
     StdExport::type_and_value_with_arity("Optional", 1, 1),
     StdExport::type_and_value_with_arity("Nullable", 1, 1),
     StdExport::type_and_value_with_arity("Nullish", 1, 1),

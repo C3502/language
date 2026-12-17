@@ -437,9 +437,9 @@ async function inspect(flag: Boolean): Promise<void, never> {
 fn typed_catches_filter_members_of_an_awaited_rejection_union() {
     assert_ok(&source(
         r#"
-import type { Union } from "std"
 
-declare function requestEither(): Promise<Number, Union<NetworkError, ProtocolError>>
+
+declare function requestEither(): Promise<Number, NetworkError | ProtocolError>
 
 async function partiallyRecover(): Promise<Number, ProtocolError> {
   try {
@@ -467,7 +467,7 @@ async function fullyRecover(): Promise<Number, never> {
 fn accepts_disposable_intersections_and_intersection_alias_resources() {
     assert_ok(&source(
         r#"
-import type { Disposable, Intersection } from "std"
+import type { Disposable } from "std"
 
 interface Named {
   name: String
@@ -476,7 +476,7 @@ interface Named {
 type NamedAsyncResource = Disposable<Promise<void, ProtocolError>> & Named
 
 async function closeIntersection(
-  resource: Intersection<Disposable<Promise<void, ProtocolError>>, Named>,
+  resource: Disposable<Promise<void, ProtocolError>> & Named,
 ): Promise<void, ProtocolError> {
   await using value = resource
 }

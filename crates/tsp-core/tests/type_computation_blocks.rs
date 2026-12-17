@@ -42,7 +42,7 @@ fn assert_code(source: &str, expected: &str) {
 fn parses_and_checks_type_computation_blocks() {
     resolve_ok(
         r#"
-import { Union } from "std"
+
 import { Promise } from "std/async"
 
 type Select<T> {
@@ -70,7 +70,7 @@ type Local<T> {
 const selected: Select<String> = 1
 const unwrapped: Unwrap<Promise<Promise<Number>>> = 1
 const local: Local<Number> = 1
-const union: Union<Number, String> = "value"
+const union: Number | String = "value"
 "#,
     );
 }

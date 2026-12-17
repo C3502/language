@@ -139,8 +139,6 @@ fn enum_declarations_use_explicit_categories() {
 
     let std_source = source("std").expect("std source");
     for expected in [
-        "export type Union<A, B> = A | B",
-        "export type Intersection<A, B> = A & B",
         "export type Optional<T> = T | undefined",
         "export type Nullable<T> = T | null",
         "export type Nullish<T> = T | null | undefined",
@@ -148,6 +146,8 @@ fn enum_declarations_use_explicit_categories() {
         assert!(std_source.contains(expected), "missing `{expected}` in std");
     }
     assert!(!std_source.contains("Transparent"));
+    assert!(!std_source.contains("export type Union<A, B> = A | B"));
+    assert!(!std_source.contains("export type Intersection<A, B> = A & B"));
 
     let async_source = source("std/async").expect("std/async source");
     assert!(!async_source.contains("Transparent"));

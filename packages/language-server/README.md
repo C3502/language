@@ -15,7 +15,7 @@
   访问控制、接口契约和已知 Boolean/enum match 穷尽性诊断复用 Rust 核心。
 - 文档符号和工作区符号搜索。`workspace/symbol` 会索引工作区内尚未打开的 `.tsp` 文件。
 - v0.1.60 的 `std/operator` 导出 20 个运算符协议和 `Ordering`。从该模块导入后可查询补全、悬停，并跳转到 `operator.d.tsp`。
-- 枚举成员补全、定义跳转与符号索引覆盖常量和标签成员。联合与交叉类型通过 `A | B`、`A & B` 表达式和 `type` 别名处理。
+- 枚举成员补全、定义跳转与符号索引覆盖常量和标签成员。联合与交叉类型通过 `A | B`、`A & B` 表达式和 `type` 别名处理；`std` 仅保留 `Optional`、`Nullable`、`Nullish` 工具类型别名。
 
 ## 构建与测试
 

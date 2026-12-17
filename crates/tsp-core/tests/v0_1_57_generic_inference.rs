@@ -239,7 +239,7 @@ const text: Number = map(1, (value) => value + 1)
 fn infers_generic_returns_from_contextual_expected_types() {
     resolve_ok(
         r#"
-import { Union } from "std"
+
 
 interface Box<T> {
   value: T
@@ -270,7 +270,7 @@ const box: Box<Number> = makeBox()
 const callback: () => Number[] = () => make()
 const methodValues: Number[] = new Factory().make()
 const parenthesized: Number[] = (make())
-const union: Union<Number, String> = makeValue()
+const union: Number | String = makeValue()
 
 let assigned: Number[] = []
 assigned = make()

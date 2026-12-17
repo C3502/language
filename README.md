@@ -1,6 +1,6 @@
 # TSP compiler frontend
 
-这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.64 的
+这是 TSP 语言在 Rust 中的编译器前端，对应语言规范 v0.1.65 的
 `Confirmed` 部分。Rust 侧是唯一的词法、语法、名称解析和静态检查实现；Node
 语言服务器通过 napi-rs 复用同一份核心代码，VS Code 扩展再消费该语言服务器。
 当前实现覆盖词法、语法、名称解析、类型检查、编译期宏执行、标准库身份表、
@@ -59,7 +59,7 @@ node hello.mjs
 在 `{` 处报告 `` expected an expression, found `{` ``。`parse()` 在构建 AST 后
 执行本地校验，并可以返回多个诊断。当前覆盖：
 
-- 联合与交叉类型使用 `A | B` 和 `A & B` 语法（搭配 `type` 别名命名），不再使用 `@Transparent`。
+- 联合与交叉类型使用 `A | B` 和 `A & B` 语法（搭配 `type` 别名命名），不再使用 `@Transparent`；标准库 `std` 不再提供 `Union`、`Intersection` 别名，仅保留 `Optional`、`Nullable`、`Nullish`。
   `enum` 仅保留常量枚举与带标签枚举两种形式：`enum Fruit { Apple, Orange }` 是常量枚举，两个成员的值分别为 `0` 和 `1`，
   显式指定数字后，后续省略初始化器的成员从该数字继续递增；带标签枚举的每个成员都带参数列表（包括 `()`）。
 - interface 三种形式（对象契约、函数签名、构造签名）不得混用，不再承载编译期类型计算；函数签名使用具名接口。

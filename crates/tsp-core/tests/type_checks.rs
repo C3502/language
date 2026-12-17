@@ -335,11 +335,11 @@ fn infers_heterogeneous_array_elements_as_internal_unions() {
     resolve_ok(
         r#"
 import { Array } from "std/collections"
-import { Union } from "std"
+
 
 const values = [1, "one"]
-const first: Union<Number, String> = values[0]
-const numbers: Array<Union<Number, String>> = values
+const first: Number | String = values[0]
+const numbers: Array<Number | String> = values
 "#,
     );
 
@@ -977,7 +977,7 @@ namespace Models {
 fn evaluates_type_computation_interfaces_and_internal_unions() {
     resolve_ok(
         r#"
-import { Union } from "std"
+
 import { Promise } from "std/async"
 
 type Identity<T> {
@@ -1000,8 +1000,8 @@ type Exclude<T, U> {
 
 const identity: Identity<Number> = 1
 const pending: Unwrap<Promise<Number>> = 2
-const union: Union<Number, String> = "value"
-const excluded: Exclude<Union<Number, String>, String> = 3
+const union: Number | String = "value"
+const excluded: Exclude<Number | String, String> = 3
 "#,
     );
 
@@ -1017,9 +1017,9 @@ const value: Identity<Number> = "wrong"
     );
     assert_code(
         r#"
-import { Union } from "std"
 
-const value: Union<Number, String> = true
+
+const value: Number | String = true
 "#,
         "initializer-type-mismatch",
     );

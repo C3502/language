@@ -409,18 +409,12 @@ fn generic_macro_targets_match_both_members_of_union_types() {
         "./types",
         format!("{ast_types}\nexport type Targets = Face | Enumeration"),
     );
-    for constraint in [
-        "Face | Enumeration",
-        "Either<Face, Enumeration>",
-        "Targets",
-        "TargetsAlias",
-    ] {
+    for constraint in ["Face | Enumeration", "Targets", "TargetsAlias"] {
         let macros = MacroModule::new(
             "./macros",
             format!(
                 r#"
 {ast_types}
-import type {{ Union as Either }} from "std"
 import {{ createClassDeclaration }} from "std/ast"
 import type {{ Targets as TargetsAlias }} from "./types"
 type Targets = Face | Enumeration

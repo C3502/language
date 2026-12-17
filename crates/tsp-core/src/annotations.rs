@@ -2593,17 +2593,16 @@ impl<'a> AnnotationValidator<'a> {
                     .all(|ty| check_member(ty, substitutions, seen)),
             );
         }
-        let (name, arguments) = match &type_node.kind {
-            TypeNodeKind::Named { name, arguments } => {
+        let name = match &type_node.kind {
+            TypeNodeKind::Named { name, .. } => {
                 if constraints.contains_key(&name.name) || substitutions.contains_key(&name.name) {
                     return None;
                 }
-                (std::borrow::Cow::Borrowed(name.name.as_str()), arguments)
+                std::borrow::Cow::Borrowed(name.name.as_str())
             }
-            TypeNodeKind::Qualified { name, arguments } => (
-                std::borrow::Cow::Owned(crate::resolve::entity_name_key(name)),
-                arguments,
-            ),
+            TypeNodeKind::Qualified { name, .. } => {
+                std::borrow::Cow::Owned(crate::resolve::entity_name_key(name))
+            }
             _ => return None,
         };
         let bindings = self
@@ -2617,12 +2616,6 @@ impl<'a> AnnotationValidator<'a> {
                 type_node,
                 returns,
                 is_ast_node_name,
-            ),
-            MacroTypeBinding::Standard("Union") => Some(
-                arguments.len() == 2
-                    && arguments
-                        .iter()
-                        .all(|ty| check_member(ty, substitutions, seen)),
             ),
             _ => None,
         }
@@ -5193,9 +5186,7 @@ fn is_ast_node_name(name: &str) -> bool {
 fn is_known_std_non_ast_type(name: &str) -> bool {
     matches!(
         name,
-        "Union"
-            | "Intersection"
-            | "Optional"
+        "Optional"
             | "Nullable"
             | "Nullish"
             | "Constructor"

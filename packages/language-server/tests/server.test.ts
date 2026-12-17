@@ -53,7 +53,7 @@ describe('tsp language server', () => {
     const typeOf = (name: string) => analysis.declarations.find(item => item.name === name)?.typeName
     expect(analysis.declarations.find(item => item.name === 'choose')?.detail).toContain('): Box')
     expect([typeOf('item'), typeOf('boxCount'), typeOf('first'), typeOf('second')]).toEqual(['Box', 'Number', 'Box', 'String'])
-    expect(typeOf('mixed')).toMatch(/^Array<Union<(?:Number, String|String, Number)>>$/)
+    expect(typeOf('mixed')).toMatch(/^Array<(?:Number \| String|String \| Number)>$/)
   })
 
   it('completes an unfinished member and offers usable named, default and type-only imports', async () => {
@@ -120,7 +120,6 @@ describe('tsp language server', () => {
 
   it('completes accessible members after narrowing and resolves inherited, indexed and factory member identifiers', async () => {
     const source = [
-      'import { Union } from "std"',
       'class Base {',
       '  /** The **common** field. */',
       '  shared: String = ""',
@@ -132,7 +131,7 @@ describe('tsp language server', () => {
       'class Right extends Base { right: Number = 4 }',
       'function make() { return new Left() }',
       'const tuple: [Left, Right] = [new Left(), new Right()]',
-      'function inspect(value: Union<Left, Right>) {',
+      'function inspect(value: Left | Right) {',
       '  value.shared',
       '  if (value instanceof Left) { value.left }',
       '}',
@@ -4396,8 +4395,6 @@ describe('tsp language server', () => {
     }
 
     const typeAliasExports = [
-      ['std', 'Union', [2, 2]],
-      ['std', 'Intersection', [2, 2]],
       ['std', 'Optional', [1, 1]],
       ['std', 'Nullable', [1, 1]],
       ['std', 'Nullish', [1, 1]],
@@ -4415,6 +4412,8 @@ describe('tsp language server', () => {
     }
 
     expect(stdExport('std', 'Awaitable')).toBeUndefined()
+    expect(stdExport('std', 'Union')).toBeUndefined()
+    expect(stdExport('std', 'Intersection')).toBeUndefined()
     expect(stdExport('std/async', 'Union')).toBeUndefined()
     expect(stdExport('std/async', 'IteratorResult')).toBeUndefined()
 
@@ -4467,6 +4466,7 @@ describe('tsp language server', () => {
     ])
     expect(stdEnumMembers('std/async', 'Awaitable')).toBeUndefined()
     expect(stdEnumMembers('std', 'Union')).toBeUndefined()
+    expect(stdEnumMembers('std', 'Intersection')).toBeUndefined()
     expect(stdEnumMembers('std/collections', 'IteratorResult')).toEqual([
       {
         name: 'Yield',
@@ -5607,7 +5607,7 @@ describe('tsp language server', () => {
       '  Ok(value: T),',
       '  Err(error: E),',
       '}',
-      'function inspectTypes(both: Intersection<Named, Aged>, generic: Both<Named, Aged>): String {',
+      'function inspectTypes(both: Named & Aged, generic: Both<Named, Aged>): String {',
       '  both.__both',
       '  generic.__generic',
       '  return both.name',

@@ -60,8 +60,8 @@ const chained: Promise<Number, never> = mapped.then(text => text.length)
 fn catch_success_includes_original_fulfillment_and_recovery() {
     assert_ok(&source(
         r#"
-import type { Union } from "std"
-const recovered: Promise<Union<Number, String>, never> = request().catch(() => "fallback")
+
+const recovered: Promise<Number | String, never> = request().catch(() => "fallback")
 "#,
     ));
 

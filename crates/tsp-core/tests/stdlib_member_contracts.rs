@@ -235,7 +235,7 @@ fn exposes_promise_static_and_instance_contracts() {
     );
     assert_eq!(
         member("Promise", "then", false).return_type,
-        Some("Promise<U, Union<E, F>>")
+        Some("Promise<U, E | F>")
     );
     assert_eq!(
         member("Promise", "catch", false).return_type,
@@ -243,7 +243,7 @@ fn exposes_promise_static_and_instance_contracts() {
     );
     assert_eq!(
         member("Promise", "finally", false).return_type,
-        Some("Promise<T, Union<E, F>>")
+        Some("Promise<T, E | F>")
     );
 
     let settled = export("std/async", "PromiseSettledResult").expect("PromiseSettledResult export");
@@ -415,8 +415,8 @@ fn assigns_required_contracts_to_their_standard_modules() {
         );
         for base in contract.bases {
             assert!(
-                !base.contains(" | "),
-                "{name} base uses removed union syntax: {base}"
+                !base.contains("Union<") && !base.contains("Intersection<"),
+                "{name} base uses removed utility type syntax: {base}"
             );
         }
     }
@@ -430,40 +430,40 @@ fn keeps_member_contracts_public_and_spec_syntax_clean() {
         assert!(!contract.name.is_empty());
         for type_parameter in contract.type_parameters {
             assert!(
-                !type_parameter.contains(" | "),
-                "{}.<{}> uses removed union syntax",
+                !type_parameter.contains("Union<") && !type_parameter.contains("Intersection<"),
+                "{}.<{}> uses removed utility type syntax",
                 contract.name,
                 type_parameter
             );
         }
         if let Some(index_read) = contract.index_read {
             assert!(
-                !index_read.contains(" | "),
-                "{} index read uses removed union syntax: {index_read}",
+                !index_read.contains("Union<") && !index_read.contains("Intersection<"),
+                "{} index read uses removed utility type syntax: {index_read}",
                 contract.name
             );
         }
         for member in contract.members {
             assert_eq!(member.visibility, StdMemberVisibility::Public);
             assert!(
-                !member.signature.contains(" | "),
-                "{}.{} uses removed union syntax: {}",
+                !member.signature.contains("Union<") && !member.signature.contains("Intersection<"),
+                "{}.{} uses removed utility type syntax: {}",
                 contract.name,
                 member.name,
                 member.signature
             );
             for parameter in member.parameters {
                 assert!(
-                    !parameter.contains(" | "),
-                    "{}.{} parameter uses removed union syntax: {parameter}",
+                    !parameter.contains("Union<") && !parameter.contains("Intersection<"),
+                    "{}.{} parameter uses removed utility type syntax: {parameter}",
                     contract.name,
                     member.name
                 );
             }
             if let Some(return_type) = member.return_type {
                 assert!(
-                    !return_type.contains(" | "),
-                    "{}.{} return type uses removed union syntax: {return_type}",
+                    !return_type.contains("Union<") && !return_type.contains("Intersection<"),
+                    "{}.{} return type uses removed utility type syntax: {return_type}",
                     contract.name,
                     member.name
                 );

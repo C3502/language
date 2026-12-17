@@ -105,7 +105,7 @@ fn object_contract_exposes_applicable_static_methods_only() {
         ),
         (
             "hasOwn",
-            "hasOwn(target: Object, key: Union<String, Symbol>): Boolean",
+            "hasOwn(target: Object, key: String | Symbol): Boolean",
         ),
         ("is", "is(a: unknown, b: unknown): Boolean"),
         ("keys", "keys(target: Object): Array<String>"),

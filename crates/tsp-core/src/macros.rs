@@ -1758,12 +1758,9 @@ impl From<EvaluatorTypeOrigin> for MacroTypeBinding<'_> {
 pub(crate) fn standard_macro_type_name(source: &str, name: &str) -> Option<&'static str> {
     match source {
         "std" => canonical_prelude_type_name(name).or_else(|| {
-            matches!(
-                name,
-                "Union" | "Intersection" | "Optional" | "Nullable" | "Nullish"
-            )
-            .then(|| crate::stdlib::export(source, name).map(|export| export.name))
-            .flatten()
+            matches!(name, "Optional" | "Nullable" | "Nullish")
+                .then(|| crate::stdlib::export(source, name).map(|export| export.name))
+                .flatten()
         }),
         "std/collections" if matches!(name, "Array" | "ReadonlyArray") => {
             crate::stdlib::export(source, name).map(|export| export.name)
@@ -3348,24 +3345,6 @@ impl<'a> MacroParameterTypes<'a> {
         match self.bindings.lookup(&name, self.namespace) {
             Some(MacroTypeBinding::Standard("Array" | "ReadonlyArray")) => {
                 matches!(arguments.as_slice(), [element] if self.matches_elements(value, element, depth, union_budget))
-            }
-            Some(MacroTypeBinding::Standard("Union")) => {
-                let [left, right] = arguments.as_slice() else {
-                    return false;
-                };
-                if *union_budget == 0 {
-                    return false;
-                }
-                *union_budget -= 1;
-                self.matches_type(value, left, depth, union_budget)
-                    || self.matches_type(value, right, depth, union_budget)
-            }
-            Some(MacroTypeBinding::Standard("Intersection")) => {
-                let [left, right] = arguments.as_slice() else {
-                    return false;
-                };
-                self.matches_type(value, left, depth, union_budget)
-                    && self.matches_type(value, right, depth, union_budget)
             }
             Some(MacroTypeBinding::Standard("Optional")) => {
                 let [inner] = arguments.as_slice() else {

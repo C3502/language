@@ -62,11 +62,11 @@ function forward(value: Optional<Number>): void {
 fn overloads_require_one_signature_to_accept_the_whole_argument() {
     assert_codes(
         r#"
-import type { Optional, Union } from "std"
+import type { Optional } from "std"
 function read(value?: Number): Number { return 1 }
 function read(value: String): String { return value }
 const ref = read
-function forward(n: Optional<Number>, mixed: Union<Number, String>): void {
+function forward(n: Optional<Number>, mixed: Number | String): void {
   const a: String = read(n)
   const b: String = ref(n)
   read(mixed)

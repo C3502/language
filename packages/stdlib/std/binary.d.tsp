@@ -1,13 +1,13 @@
 //! Binary standard library module (`std/binary`).
 //!
-import type { Error, Optional, Union } from "std"
+import type { Error, Optional } from "std"
 import type { Promise } from "std/async"
 import type { Array, Iterable, Iterator, ReadonlyArray } from "std/collections"
 
 /**
  * The backing storage kinds accepted by DataView and typed arrays.
  */
-export type ArrayBufferLike = Union<ArrayBuffer, SharedArrayBuffer>
+export type ArrayBufferLike = ArrayBuffer | SharedArrayBuffer
 
 /**
  * Allocation options for a resizable ArrayBuffer or a growable SharedArrayBuffer.
@@ -417,7 +417,7 @@ export declare class DataView extends ArrayBufferView {
 /**
  * Both numeric categories accepted by typed-array storage.
  */
-export type TypedArrayElement = Union<Number, BigInt>
+export type TypedArrayElement = Number | BigInt
 
 /**
  * A sequence readable by integer index.
@@ -440,7 +440,7 @@ export interface ArrayLike<Element> {
  * Indexed inputs supported by the typed-array `set` method.
  * @typeParam Element The source element type.
  */
-export type TypedArraySetSource<Element> = Union<ArrayLike<Element>, Union<Array<Element>, ReadonlyArray<Element>>>
+export type TypedArraySetSource<Element> = ArrayLike<Element> | Array<Element> | ReadonlyArray<Element>
 
 /**
  * Sources supported by typed-array copy constructors and `from` factories.
@@ -448,7 +448,7 @@ export type TypedArraySetSource<Element> = Union<ArrayLike<Element>, Union<Array
  * read in order from zero up to its length.
  * @typeParam Element The element type before storage conversion.
  */
-export type TypedArraySource<Element> = Union<TypedArraySetSource<Element>, Iterable<Element>>
+export type TypedArraySource<Element> = TypedArraySetSource<Element> | Iterable<Element>
 
 /**
  * Maps a source element to the value stored by a typed-array `from` factory.
@@ -913,7 +913,7 @@ export declare class Int8Array extends TypedArray<Number, Int8Array> {
 /**
  * The ordinary Base64 alphabet or its URL-safe variant using `-` and `_`.
  */
-export type Base64Alphabet = Union<"base64", "base64url">
+export type Base64Alphabet = "base64" | "base64url"
 
 /**
  * How to handle the final Base64 quartet. `loose` accepts two or three final
@@ -921,7 +921,7 @@ export type Base64Alphabet = Union<"base64", "base64url">
  * where needed and zero unused bits. `stop-before-partial` leaves an unfinished
  * final quartet unread and still accepts properly padded input.
  */
-export type Base64LastChunkHandling = Union<"loose", Union<"strict", "stop-before-partial">>
+export type Base64LastChunkHandling = "loose" | "strict" | "stop-before-partial"
 
 /**
  * Options shared by the two Uint8Array Base64 decoding operations.
@@ -1829,12 +1829,12 @@ export declare class BigUint64Array extends TypedArray<BigInt, BigUint64Array> {
 /**
  * Unclamped integer views whose atomic operations use Number operands and results.
  */
-export type AtomicNumberArray = Union<Int8Array, Union<Uint8Array, Union<Int16Array, Union<Uint16Array, Union<Int32Array, Uint32Array>>>>>
+export type AtomicNumberArray = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
 
 /**
  * Integer views whose atomic operations use BigInt operands and results.
  */
-export type AtomicBigIntArray = Union<BigInt64Array, BigUint64Array>
+export type AtomicBigIntArray = BigInt64Array | BigUint64Array
 
 /**
  * Non-waiting operations on integer cells of typed arrays over either backing
@@ -2036,7 +2036,7 @@ export declare class Atomics {
  * fixed-length backing storage.
  * @see https://webidl.spec.whatwg.org/#AllowSharedBufferSource
  */
-export type AllowSharedBufferSource = Union<ArrayBufferLike, ArrayBufferView>
+export type AllowSharedBufferSource = ArrayBufferLike | ArrayBufferView
 
 /**
  * Counts units consumed and bytes written by `TextEncoder.encodeInto`.

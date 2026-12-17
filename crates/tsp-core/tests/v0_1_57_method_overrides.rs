@@ -105,7 +105,7 @@ class Service {
 fn accepts_compatible_override_contracts() {
     resolve_ok(
         r#"
-import { Union } from "std"
+
 
 class Animal {
   name: String = ""
@@ -137,7 +137,7 @@ class Derived extends Base {
   override optional: Number = 1
   override fixed: Number = 2
   override pet: Dog = new Dog()
-  override run(value: Union<Number, String>): Dog {
+  override run(value: Number | String): Dog {
     return new Dog()
   }
   override convert(value: String): Number {

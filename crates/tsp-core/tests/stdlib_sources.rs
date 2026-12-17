@@ -284,8 +284,10 @@ fn sources_express_confirmed_cross_module_and_protocol_contracts() {
     assert!(index.contains("import type { Awaitable } from \"std/async\""));
     assert!(index.contains("import type { Iterable, Iterator } from \"std/collections\""));
     assert!(!index.contains("from \"std\""));
-    assert!(index.contains("export type Intersection<A, B> = A & B"));
-    assert!(index.contains("export type Union<A, B> = A | B"));
+    assert!(!index.contains("export type Intersection<A, B> = A & B"));
+    assert!(!index.contains("export type Union<A, B> = A | B"));
+    assert!(!index.contains("export type Intersection<"));
+    assert!(!index.contains("export type Union<"));
     for name in ["Number", "Boolean", "BigInt", "Symbol"] {
         assert!(
             index.contains(&format!("export declare class {name} {{")),

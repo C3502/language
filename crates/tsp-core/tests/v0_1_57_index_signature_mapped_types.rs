@@ -199,9 +199,9 @@ const value: Missing = 1
 fn evaluates_mapped_types_over_finite_key_unions() {
     resolve_ok(
         r#"
-import { Optional, Union } from "std"
+import { Optional } from "std"
 
-type Keys = Union<"a", "b">
+type Keys = "a" | "b"
 type Flags = { [K in Keys]?: Boolean }
 type RequiredFlags = { [K in Keys]: Boolean }
 type ReadonlyFlags = { readonly [K in Keys]: Boolean }
@@ -227,9 +227,9 @@ function writeRequired(flags: RequiredFlags): void {
 
     assert_code(
         r#"
-import { Union } from "std"
 
-type Keys = Union<"a", "b">
+
+type Keys = "a" | "b"
 type RequiredFlags = { [K in Keys]: Boolean }
 
 function invalidValue(flags: RequiredFlags): void {
@@ -241,9 +241,9 @@ function invalidValue(flags: RequiredFlags): void {
 
     assert_code(
         r#"
-import { Union } from "std"
 
-type Keys = Union<"a", "b">
+
+type Keys = "a" | "b"
 type ReadonlyFlags = { readonly [K in Keys]: Boolean }
 
 function invalidWrite(flags: ReadonlyFlags): void {
@@ -255,9 +255,9 @@ function invalidWrite(flags: ReadonlyFlags): void {
 
     assert_code(
         r#"
-import { Union } from "std"
 
-type Keys = Union<"a", "b">
+
+type Keys = "a" | "b"
 type RequiredFlags = { [K in Keys]: Boolean }
 
 function invalidRead(flags: RequiredFlags): void {
@@ -272,14 +272,14 @@ function invalidRead(flags: RequiredFlags): void {
 fn instantiates_mapped_value_types_that_reference_the_key_parameter() {
     resolve_ok(
         r#"
-import { Union } from "std"
+
 
 interface Source {
   name: String
   count: Number
 }
 
-type Selected = { [K in Union<"name", "count">]: Source[K] }
+type Selected = { [K in "name" | "count"]: Source[K] }
 
 function readSelected(selected: Selected): void {
   const name: String = selected["name"]
@@ -290,14 +290,14 @@ function readSelected(selected: Selected): void {
 
     assert_code(
         r#"
-import { Union } from "std"
+
 
 interface Source {
   name: String
   count: Number
 }
 
-type Selected = { [K in Union<"name", "count">]: Source[K] }
+type Selected = { [K in "name" | "count"]: Source[K] }
 
 function invalidRead(selected: Selected): void {
   const name: Number = selected["name"]
@@ -308,14 +308,14 @@ function invalidRead(selected: Selected): void {
 
     assert_code(
         r#"
-import { Union } from "std"
+
 
 interface Source {
   name: String
   count: Number
 }
 
-type Selected = { [K in Union<"name", "count">]: Source[K] }
+type Selected = { [K in "name" | "count"]: Source[K] }
 
 function invalidValue(selected: Selected): void {
   selected["name"] = 1
@@ -361,7 +361,7 @@ function invalidWrite(byMode: ByMode): void {
 
     assert_code(
         r#"
-import { Union } from "std"
+
 
 enum Mode {
   Fast = 0,
@@ -380,9 +380,9 @@ const value: Missing = true
 fn keeps_mapped_types_consistent_with_interface_and_class_shapes() {
     resolve_ok(
         r#"
-import { Union } from "std"
 
-type Keys = Union<"a", "b">
+
+type Keys = "a" | "b"
 type Flags = { [K in Keys]: Boolean }
 type AliasShape = { a: Boolean; b: Boolean }
 interface FlagShape {

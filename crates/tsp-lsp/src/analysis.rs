@@ -1019,23 +1019,26 @@ impl Analysis {
                 .find(|site| !site.is_path && site.property.start == prefix_start)
             {
                 if let Some(ty) = &site.type_name {
-                    if let Some(contract) = std_contract_for_type_name(ty, offset, self) {
-                        push_std_contract_member_completions(
-                            contract,
-                            false,
-                            prefix,
-                            &mut seen,
-                            &mut completions,
-                        );
-                    }
-                    if let Some(reference) = TypeReference::parse(ty) {
-                        self.push_member_completions(
-                            prefix,
-                            offset,
-                            Some(&reference.name),
-                            &mut seen,
-                            &mut completions,
-                        );
+                    for container in type_member_containers(ty) {
+                        if let Some(contract) = std_contract_for_type_name(&container, offset, self)
+                        {
+                            push_std_contract_member_completions(
+                                contract,
+                                false,
+                                prefix,
+                                &mut seen,
+                                &mut completions,
+                            );
+                        }
+                        if let Some(reference) = TypeReference::parse(&container) {
+                            self.push_member_completions(
+                                prefix,
+                                offset,
+                                Some(&reference.name),
+                                &mut seen,
+                                &mut completions,
+                            );
+                        }
                     }
                 }
                 completions.sort_by(|left, right| left.label.cmp(&right.label));
@@ -5943,8 +5946,44 @@ fn type_name(type_node: Option<&TypeNode>) -> Option<String> {
         | TypeNodeKind::Rest(inner) => type_name(Some(inner)),
         TypeNodeKind::Array(inner) => Some(render_type_path("Array", &[type_name(Some(inner))?])),
         TypeNodeKind::Tuple(_) => Some("Array".to_owned()),
+        TypeNodeKind::Union(members) => Some(
+            members
+                .iter()
+                .map(|member| type_name(Some(member)))
+                .collect::<Option<Vec<_>>>()?
+                .join(" | "),
+        ),
+        TypeNodeKind::Intersection(members) => Some(
+            members
+                .iter()
+                .map(|member| type_name(Some(member)))
+                .collect::<Option<Vec<_>>>()?
+                .join(" & "),
+        ),
         _ => None,
     }
+}
+
+fn type_member_containers(ty: &str) -> Vec<String> {
+    let trimmed = ty.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        return type_member_containers(inner);
+    }
+    for separator in ['|', '&'] {
+        let parts = split_top_level_types(trimmed, separator);
+        if parts.len() > 1 {
+            return parts
+                .iter()
+                .flat_map(|part| type_member_containers(part))
+                .collect();
+        }
+    }
+    TypeReference::parse(trimmed)
+        .map(|reference| vec![reference.name])
+        .unwrap_or_default()
 }
 
 fn render_type_path(name: &str, arguments: &[String]) -> String {
@@ -6034,7 +6073,7 @@ fn inferred_union(types: impl IntoIterator<Item = String>) -> Option<String> {
     }
     unique
         .into_iter()
-        .reduce(|left, right| format!("Union<{left}, {right}>"))
+        .reduce(|left, right| format!("{left} | {right}"))
 }
 
 fn awaited_value_type(type_name: &str) -> Option<String> {
@@ -7507,7 +7546,7 @@ async function run(): Promise<void> {
             (
                 "pending.then",
                 "Promise",
-                "then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, Union<E, F>>",
+                "then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, E | F>",
             ),
             ("weak.deref", "WeakRef", "deref(): Optional<T>"),
             (
@@ -7729,7 +7768,7 @@ type Missing = Models.Hidden;
     fn completes_std_imports_namespaces_and_prelude_boundary() {
         for (specifier, expected, expected_kind) in [
             ("std", "Number", 7),
-            ("std", "Union", 7),
+            ("std", "Optional", 7),
             ("std/operator", "Addition", 8),
             ("std/collections", "Array", 7),
             ("std/async", "Promise", 7),

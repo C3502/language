@@ -28269,17 +28269,11 @@ impl Resolver {
             }
             StaticType::Union(members) | StaticType::Intersection(members) => {
                 let union = matches!(static_type, StaticType::Union(_));
-                let names = members.iter().map(|member| display(*member));
-                if for_editor {
-                    let name = if union { "Union" } else { "Intersection" };
-                    names
-                        .reduce(|left, right| format!("{name}<{left}, {right}>"))
-                        .unwrap_or_default()
-                } else {
-                    names
-                        .collect::<Vec<_>>()
-                        .join(if union { " | " } else { " & " })
-                }
+                members
+                    .iter()
+                    .map(|member| display(*member))
+                    .collect::<Vec<_>>()
+                    .join(if union { " | " } else { " & " })
             }
             StaticType::Boolean => "Boolean".to_owned(),
             StaticType::Number => "Number".to_owned(),

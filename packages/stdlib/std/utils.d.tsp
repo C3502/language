@@ -3,7 +3,7 @@
 //! Import these utilities explicitly. The declarations describe runtime
 //! contracts adapted from ECMAScript.
 
-import type { Error, Nullable, Optional, Union } from "std"
+import type { Error, Nullable, Optional } from "std"
 import type { Promise } from "std/async"
 import type { Array, Iterable, ReadonlyArray } from "std/collections"
 
@@ -329,7 +329,7 @@ export namespace Math {
    * @example
    * Math.sumPrecise([1e20, 1, -1e20]) // 1
    */
-  export function sumPrecise(items: Union<ReadonlyArray<Number>, Iterable<Number>>): Number
+  export function sumPrecise(items: ReadonlyArray<Number> | Iterable<Number>): Number
 
   /**
    * @param value An angle in radians.
@@ -357,7 +357,7 @@ export namespace Math {
 /**
  * A timestamp in epoch milliseconds, text accepted by `Date.parse`, or a date to copy.
  */
-type DateInput = Union<Union<Number, String>, Date>
+type DateInput = Number | String | Date
 
 /**
  * A mutable instant stored as whole milliseconds since `1970-01-01T00:00:00Z`.
@@ -795,5 +795,5 @@ export namespace JSON {
    * const parsed = await JSON.parse('{"keep":1,"omit":2}')
    * await JSON.stringify(parsed, ["keep"]) // '{"keep":1}'
    */
-  export function stringify(value: unknown, replacer?: Nullable<ReadonlyArray<Union<String, Number>>>, space?: Union<Number, String>): Promise<Optional<String>, Error>
+  export function stringify(value: unknown, replacer?: Nullable<ReadonlyArray<String | Number>>, space?: Number | String): Promise<Optional<String>, Error>
 }

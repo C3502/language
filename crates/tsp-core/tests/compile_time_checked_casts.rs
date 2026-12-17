@@ -73,11 +73,11 @@ fn reexported_aliases_use_definition_bindings_and_use_site_arguments() {
         (
             "library.tsp",
             r#"
-import { type Union as Or, type Optional } from "std"
+import { type Optional } from "std"
 type Private = String
 export type Either<A, B> = A | B
 export type Choice<T = Number> = Either<Private, Optional<T>>
-export type Pair<T> = [Private, Or<T, Boolean>]
+export type Pair<T> = [Private, T | Boolean]
 "#,
         ),
         (
@@ -250,10 +250,10 @@ const ok = result === rows && (tail as Variadic) === tail"#,
 
 #[test]
 fn uncheckable_targets_are_rejected_even_for_empty_arrays_or_matching_union_arms() {
-    let types = r#"import type { Union } from "std"
+    let types = r#"
 class Hidden {}
 type Opaque = Hidden
-type Ambiguous = Union<Number, Opaque>
+type Ambiguous = Number | Opaque
 type Fn = (value: Number) => Boolean"#;
     for entry in [Entry::Macro, Entry::Evaluation] {
         for expr in ["[] as Opaque[]", "1 as Ambiguous", "1 as Fn"] {

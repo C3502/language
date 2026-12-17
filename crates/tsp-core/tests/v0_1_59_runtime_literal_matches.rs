@@ -4,7 +4,7 @@ use tsp::{check, CheckPhase};
 fn accepts_exhaustive_runtime_matches_over_literal_types() {
     let result = check(
         r#"
-import type { Union } from "std"
+
 
 function booleanLiteral(value: true): Number {
   return match (value) { true => 1 }
@@ -22,13 +22,13 @@ function stringLiteral(value: "ready"): Number {
   return match (value) { "ready" => 1 }
 }
 
-function mixed(value: Union<true, Union<0, "ready">>): Number {
+function mixed(value: true | 0 | "ready"): Number {
   return match (value) { (true || -0 || "ready") => 1 }
 }
 
 type Numeric = Number
 
-function typed(value: Union<Boolean, Union<0, "ready">>): Number {
+function typed(value: Boolean | 0 | "ready"): Number {
   return match (value) {
     true => 1,
     false => 2,
@@ -45,11 +45,11 @@ function typed(value: Union<Boolean, Union<0, "ready">>): Number {
 fn reports_only_missing_values_in_finite_runtime_matches() {
     let result = check(
         r#"
-import type { Union } from "std"
+
 
 enum Tagged { Item() }
 
-function guarded(value: Union<true, Union<0, "ready">>, enabled: Boolean): Number {
+function guarded(value: true | 0 | "ready", enabled: Boolean): Number {
   return match (value) {
     (true || -0) => 1,
     "ready" if (enabled) => 2,

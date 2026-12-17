@@ -163,7 +163,7 @@ const unequal: Equal<Number, String> = "value"
 fn keeps_recursive_type_computations_and_transparent_unions_working() {
     let result = check(
         r#"
-import { Error, Union } from "std"
+import { Error } from "std"
 import { Promise } from "std/async"
 
 type Unwrap<T> {
@@ -174,7 +174,7 @@ type Unwrap<T> {
 }
 
 type PreserveUnion<T> {
-  if (T == Union<Number, String>) {
+  if (T == Number | String) {
     return T
   } else {
     return T
@@ -182,7 +182,7 @@ type PreserveUnion<T> {
 }
 
 type Nested = Unwrap<Promise<Promise<Number, Error>, Error>>
-type Transparent = PreserveUnion<Union<Number, String>>
+type Transparent = PreserveUnion<Number | String>
 
 const value: Nested = 1
 const numberUnion: Transparent = 1
