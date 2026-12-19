@@ -10,7 +10,7 @@ fn check(files: &[(&str, &str)]) -> Vec<tsp::ProjectCheckDiagnostic> {
 
 const DECL: &str = r#"
 export enum Shade { Red = 0, Blue }
-export annotation Inner { constructor(public n: Number = 1) {} }
+export annotation Inner { constructor(public n: Int = 1) {} }
 export annotation Outer { constructor(public inner: Inner, shades: Shade[]) {} }
 "#;
 const BARREL: &str = r#"export { Shade as Color, Inner as Leaf, Outer as Tree } from "./decl""#;
@@ -107,7 +107,7 @@ import * as B from "./barrel""#;
         ("A", r#"a["n"] += 2"#),
         ("A", r#"const k = "n"; a[k] = 2"#),
     ] {
-        let main = format!("{pre}\nfunction f(a: {ty}): Number {{ {write}; return a.n }}");
+        let main = format!("{pre}\nfunction f(a: {ty}): Int {{ {write}; return a.n }}");
         let errors = check(&[
             ("main.tsp", &main),
             ("barrel.tsp", BARREL),
@@ -120,14 +120,17 @@ import * as B from "./barrel""#;
             "{main}: {errors:#?}"
         );
     }
-    let errors = check(&[("main.tsp","annotation A { constructor(public n: Number) {} }\nfunction get(a: A): Number { return a.n }")]);
+    let errors = check(&[(
+        "main.tsp",
+        "annotation A { constructor(public n: Int) {} }\nfunction get(a: A): Int { return a.n }",
+    )]);
     assert!(errors.is_empty(), "{errors:#?}");
 }
 
 #[test]
 fn compile_time_only_annotation_defaults_are_checked_in_their_declaration_phase() {
     let dep = r#"import { Evaluation, EvaluationTarget } from "std"
-@Evaluation(EvaluationTarget.CompileTime) function pick(): Number { return 3 }
+@Evaluation(EvaluationTarget.CompileTime) function pick(): Int { return 3 }
 export annotation A { constructor(n: 3 = pick()) {} }"#;
     let main = r#"import { A } from "./dep"
 @A class Good {}
@@ -154,7 +157,7 @@ fn enum_constants_flow_through_helpers_and_match_by_identity() {
 import * as B from "./barrel"
 import { Color as C } from "./barrel"
 @Evaluation(EvaluationTarget.CompileTime) function read(): C { return B.Color.Red }
-@Evaluation(EvaluationTarget.CompileTime) function pick(x: C): Number {
+@Evaluation(EvaluationTarget.CompileTime) function pick(x: C): Int {
  return match (x) { C.Red => 1, _ => 0 }
 }
 annotation Tag { constructor(x: C, n: 1) {} }
@@ -173,10 +176,10 @@ fn retention_and_inheritance_are_observable_on_project_analysis() {
     use tsp::check::{
         analyze_project_sources_with_target, AnnotationRetention::*, AnnotationTarget::*,
     };
-    let defs = r#"import { Inherited, Repeatable, Retention, RetentionPolicy } from "std"
-@Inherited @Repeatable @Retention(RetentionPolicy.Binary)
-export annotation Tag { constructor(n: Number) {} }
-@Inherited @Retention(RetentionPolicy.Runtime) export annotation Flag {}
+    let defs = r#"import { AnnotationRetention, Inherited, Repeatable, Retention } from "std"
+@Inherited @Repeatable @Retention(AnnotationRetention.Binary)
+export annotation Tag { constructor(n: Int) {} }
+@Inherited @Retention(AnnotationRetention.Runtime) export annotation Flag {}
 export annotation Local {}
 "#;
     let base = r#"import { Tag, Flag, Local } from "./defs"
@@ -246,7 +249,7 @@ class OnlyInterface implements Contract {}
 
 #[test]
 fn unused_annotation_checks_a_nonconstant_default_at_its_declaration() {
-    let source = "annotation Bad { constructor(value: Number = getDefault()) {} }";
+    let source = "annotation Bad { constructor(value: Int = getDefault()) {} }";
     let single = tsp::check(source);
     let project = check(&[("unused.tsp", source)]);
     for diagnostics in [
@@ -271,7 +274,7 @@ fn unused_annotation_checks_a_nonconstant_default_at_its_declaration() {
 #[test]
 fn applying_a_default_still_type_checks_the_compile_time_helper_arguments() {
     let source = r#"import { Evaluation, EvaluationTarget } from "std"
-@Evaluation(EvaluationTarget.CompileTime) function pick(n: Number): Number { return 3 }
+@Evaluation(EvaluationTarget.CompileTime) function pick(n: Int): Int { return 3 }
 annotation A { constructor(value: 3 = pick("wrong")) {} }
 @A class Use {}
 "#;
@@ -305,7 +308,7 @@ annotation A { constructor(value: 3 = pick("wrong")) {} }
 
 #[test]
 fn array_data_read_from_an_annotation_stays_readonly_through_aliases() {
-    let source = "type Numbers = Number[][]
+    let source = "type Numbers = Int[][]
 annotation A { constructor(public n: Numbers) {} }
 function edit(a: A): void { const xs = a.n; xs[0][0] = 2 }";
     let errors = check(&[("app.tsp", source)]);

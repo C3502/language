@@ -71,6 +71,15 @@ impl LineIndex {
         (start, end)
     }
 
+    pub fn line_content_ranges(&self, source: &str) -> Vec<(usize, usize)> {
+        (0..self.line_starts.len())
+            .map(|line| {
+                let start = self.line_starts[line];
+                (start, self.line_content_end(source, line))
+            })
+            .collect()
+    }
+
     fn line_for_offset(&self, offset: usize) -> usize {
         self.line_starts
             .partition_point(|start| *start <= offset)

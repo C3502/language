@@ -31,8 +31,8 @@ interface Box<T> {
   readonly value: T
 }
 
-function accept(value: Box<Base>): Number { return 1 }
-function run(value: Box<Derived>): Number { return accept(value) }
+function accept(value: Box<Base>): Int { return 1 }
+function run(value: Box<Derived>): Int { return accept(value) }
 "#,
     );
 }
@@ -127,7 +127,7 @@ fn awaitable_and_intersection_arguments_are_covariant() {
         r#"
 import { Error } from "std"
 
-import { Awaitable } from "std/async"
+import { Awaitable } from "std/types"
 
 class Base {}
 class Derived extends Base {}

@@ -28,7 +28,7 @@ fn assert_code(source: &str, expected: &str) {
 fn tuple_match_checks_finite_boolean_combinations_recursively() {
     assert_code(
         r#"
-function classify(value: [Boolean, Boolean]): Number {
+function classify(value: [Boolean, Boolean]): Int {
   return match (value) {
     [true, true] => 1,
     [true, false] => 2,
@@ -41,7 +41,7 @@ function classify(value: [Boolean, Boolean]): Number {
 
     assert_ok(
         r#"
-function classify(value: [Boolean, Boolean]): Number {
+function classify(value: [Boolean, Boolean]): Int {
   return match (value) {
     [true, true] => 1,
     [true, false] => 2,
@@ -50,7 +50,7 @@ function classify(value: [Boolean, Boolean]): Number {
   }
 }
 
-function guarded(value: [Boolean, Boolean]): Number {
+function guarded(value: [Boolean, Boolean]): Int {
   return match (value) {
     [_, _] => 0,
   }
@@ -65,14 +65,14 @@ fn tuple_match_does_not_treat_dynamic_sequences_as_finite() {
         r#"
 import { Array } from "std/collections"
 
-function first(items: Array<Boolean>): Number {
+function first(items: Array<Boolean>): Int {
   return match (items) {
     [] => 0,
     _ => 1,
   }
 }
 
-function tagged(value: [Number, Boolean]): Number {
+function tagged(value: [Int, Boolean]): Int {
   return match (value) {
     [_, true] => 1,
     [_, false] => 2,
@@ -86,7 +86,7 @@ function tagged(value: [Number, Boolean]): Number {
 fn rejects_non_exhaustive_open_tuple_matches() {
     assert_code(
         r#"
-function choose(value: [Number, Boolean]): Number {
+function choose(value: [Int, Boolean]): Int {
   return match (value) {
     [_, true] => 1,
   }
@@ -97,14 +97,14 @@ function choose(value: [Number, Boolean]): Number {
 
     assert_ok(
         r#"
-function choose(value: [Number, Boolean]): Number {
+function choose(value: [Int, Boolean]): Int {
   return match (value) {
     [_, true] => 1,
     [_, false] => 2,
   }
 }
 
-function ignore(value: [Number, String]): Number {
+function ignore(value: [Int, String]): Int {
   return match (value) {
     [_, _] => 1,
   }
@@ -145,13 +145,13 @@ fn type_match_distributes_transparent_union_enum_members() {
 
 type Pick<T> {
   return match (T) {
-    Number => String,
-    String => Number,
+    Int => String,
+    String => Int,
     _ => never,
   }
 }
 
-type Result = Pick<Number | String>
+type Result = Pick<Int | String>
 
 const number: Result = 1
 const string: Result = "value"
@@ -164,17 +164,17 @@ const string: Result = "value"
 
 type Pick<T> {
   return match (T) {
-    Number => String,
-    String => Number,
+    Int => String,
+    String => Int,
     _ => never,
   }
 }
 
-type Result = Pick<Number | String>
+type Result = Pick<Int | String>
 
 const number: Result = 1
 const string: Result = "value"
-const wrong: Number = string
+const wrong: Int = string
 "#,
         "initializer-type-mismatch",
     );
@@ -236,10 +236,10 @@ macro Inspect(subject: ClassDeclaration): ClassDeclaration {
 @Inspect
 class Subject {}
 
-function useMacroContext(): Number { return 42 }
+function useMacroContext(): Int { return 42 }
 const value = useMacroContext()
 
-function run(context: () => Number): Number {
+function run(context: () => Int): Int {
   return context()
 }
 "#,

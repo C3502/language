@@ -3,6 +3,11 @@
   // declaration and module syntax
 //^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ comment.line.double-slash.tsp
 
+  /**/
+//^^^^ comment.block.tsp
+  /** Documentation */
+//^^^^^^^^^^^^^^^^^^^^ comment.block.documentation.tsp
+
   import { User as Person, type Account } from "./models"
 //^^^^^^ keyword.control.import.tsp
 //         ^^^^ entity.name.type.tsp
@@ -12,6 +17,18 @@
 //                              ^^^^^^^ entity.name.type.tsp
 //                                        ^^^^ keyword.control.import.tsp
 //                                             ^^^^^^^^^^ string.quoted.double.tsp
+
+  function choose(flag: Boolean): Boolean { return flag }
+//^^^^^^^^ storage.type.function.tsp
+//         ^^^^^^ entity.name.function.tsp
+//                ^^^^ variable.other.readwrite.tsp
+//                      ^^^^^^^ entity.name.type.tsp
+//                                ^^^^^^^ entity.name.type.tsp
+//                                          ^^^^^^ keyword.control.tsp
+
+  let chosen = choose(true)
+//^^^ storage.type.variable.tsp
+//    ^^^^^^ variable.other.declaration.tsp
 
   @Transparent
 //^ punctuation.decorator.tsp

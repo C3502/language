@@ -113,7 +113,7 @@ fn rejects_invalid_enum_member_shapes() {
     let message = parse_error_message(
         r#"
 enum Broken {
-  Ok(value: Number) = 1
+  Ok(value: Int) = 1
 }
 "#,
     );
@@ -203,7 +203,7 @@ enum Direction {
   Down = 1,
 }
 
-type Value = Number | String
+type Value = Int | String
 
 Result.Ok(1)
 Result.None()
@@ -235,7 +235,7 @@ enum Maybe {
   None(),
 }
 
-function read(value: Maybe): Number {
+function read(value: Maybe): Int {
   return match (value) {
     Maybe.Some(payload) => {
       const wrong: String = payload

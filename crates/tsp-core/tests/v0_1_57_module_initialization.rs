@@ -277,7 +277,7 @@ export const probe = ready
         (r#"export * from "./macros""#, true),
         (r#"export * as Macros from "./macros""#, true),
     ] {
-        let main = format!("{declarations}\nexport const ready: Number = 1");
+        let main = format!("{declarations}\nexport const ready: Int = 1");
         let diagnostics = check(&[("src/main.tsp", &main), ("src/macros.tsp", macros)]);
         if has_runtime_edge {
             let [diagnostic] = diagnostics.as_slice() else {

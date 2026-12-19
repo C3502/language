@@ -36,16 +36,33 @@ describe('real stdlib definitions', () => {
     expect(resolver.resolve('std', 'Optional', 'Undefined')).toBeUndefined()
     expect(resolver.resolve('std', 'Optional', 'undefined')).toBeUndefined()
     expect(resolver.resolve('std', 'Optional.T')).toBeUndefined()
-    expect(resolver.resolve('std/async', 'Awaitable', 'Promise')).toBeUndefined()
+    expect(resolver.resolve('std/types', 'Awaitable', 'Promise')).toBeUndefined()
   })
 
   it('locates interface and class members', () => {
     const macroContext = resolver.resolve('std/ast', 'MacroContext', 'report')
     expect(sourceText(macroContext!)).toBe('report')
-    const typeChecker = resolver.resolve('std/ast', 'TypeChecker', 'getTypeOf')
-    expect(sourceText(typeChecker!)).toBe('getTypeOf')
+    const typeChecker = resolver.resolve('std/ast', 'TypeChecker', 'typeOf')
+    expect(sourceText(typeChecker!)).toBe('typeOf')
     const abortSignal = resolver.resolve('std/async', 'AbortSignal', 'reason')
     expect(sourceText(abortSignal!)).toBe('reason')
+  })
+
+  it('distinguishes merged namespace factory members by owner', () => {
+    for (const owner of ['Identifier', 'Diagnostic', 'CallExpression']) {
+      const target = resolver.resolve('std/ast', owner, 'create')!
+      expect(sourceText(target)).toBe('create')
+      const source = fs.readFileSync(url.fileURLToPath(target.uri), 'utf8')
+      const line = source.slice(source.lastIndexOf('\n', target.span.start - 1) + 1, source.indexOf('\n', target.span.start))
+      expect(line).toContain(`export function create(`)
+      expect(line).toContain(`): ${owner}`)
+      expect(resolver.resolveMember('std/ast', owner, 'create')).toEqual(target)
+    }
+    expect(resolver.resolveMember('std/ast', 'Identifier', 'create'))
+      .not
+      .toEqual(resolver.resolveMember('std/ast', 'Diagnostic', 'create'))
+    expect(resolver.resolve('std/ast', 'Identifier')).toBeDefined()
+    expect(sourceText(resolver.resolve('std/ast', 'Identifier')!)).toBe('Identifier')
   })
 
   it('locates namespace declarations and their members', () => {
@@ -53,8 +70,18 @@ describe('real stdlib definitions', () => {
     expect(sourceText(resolver.resolve('std/process', 'Console', 'log')!)).toBe('log')
   })
 
-  it('locates SyntaxKind and semantic Type declarations', () => {
-    expect(sourceText(resolver.resolve('std/ast', 'SyntaxKind')!)).toBe('SyntaxKind')
+  it('indexes primitive static members and nested fixed-width types', () => {
+    expect(sourceText(resolver.resolve('std', 'Int', 'getMinValue')!)).toBe('getMinValue')
+    expect(sourceText(resolver.resolve('std', 'Float', 'getEpsilon')!)).toBe('getEpsilon')
+    expect(sourceText(resolver.resolve('std', 'Int', 'Int8')!)).toBe('Int8')
+    expect(sourceText(resolver.resolve('std', 'Int.Int8', 'getMaxValue')!)).toBe('getMaxValue')
+    expect(resolver.namespaceMembers('std', 'Float').find(member => member.name === 'getEpsilon')).toMatchObject({
+      isStatic: true,
+    })
+  })
+
+  it('locates readonly and semantic Type declarations', () => {
+    expect(sourceText(resolver.resolve('std/ast', 'ReadonlyIdentifier')!)).toBe('ReadonlyIdentifier')
     expect(sourceText(resolver.resolve('std/ast', 'Type')!)).toBe('Type')
   })
 

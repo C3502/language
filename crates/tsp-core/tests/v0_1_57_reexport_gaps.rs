@@ -47,7 +47,7 @@ fn local_reexport_of_type_only_std_import_stays_type_only() {
         ProjectSource::new(
             "bridge.tsp",
             r#"
-import type { Number as Numeric } from "std"
+import type { Int as Numeric } from "std"
 export { Numeric }
 "#,
         ),
@@ -132,7 +132,7 @@ export * from "./c"
             "main.tsp",
             r#"
 import { Namespace } from "./d"
-const value: Number = Namespace.value
+const value: Int = Namespace.value
 "#,
         ),
     ]);
@@ -211,14 +211,14 @@ fn std_re_exports_share_the_original_std_binding_identity() {
         ProjectSource::new(
             "b.tsp",
             r#"
-import type { Number as Numeric } from "std"
+import type { Int as Numeric } from "std"
 export { Numeric }
 "#,
         ),
         ProjectSource::new(
             "c.tsp",
             r#"
-import type { Number as Numeric } from "std"
+import type { Int as Numeric } from "std"
 export { Numeric }
 "#,
         ),

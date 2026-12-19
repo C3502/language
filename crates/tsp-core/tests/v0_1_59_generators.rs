@@ -23,7 +23,7 @@ fn delegates_to_arrays_iterables_and_iterators() {
         r#"
 import type { Generator, Iterable, Iterator } from "std/collections"
 
-function* values(sequence: Iterable<Number>, cursor: Iterator<Number, String>): Generator<Number> {
+function* values(sequence: Iterable<Int>, cursor: Iterator<Int, String>): Generator<Int> {
   yield* [1, 2]
   yield* sequence
   yield* cursor
@@ -38,7 +38,7 @@ fn checks_delegation_in_generator_expressions() {
         r#"
 import type { Generator } from "std/collections"
 
-const values = function* (): Generator<Number> { yield* [1, 2] }
+const values = function* (): Generator<Int> { yield* [1, 2] }
 "#,
     );
     assert_resolve_error(
@@ -50,7 +50,7 @@ const values = function* (): Generator<Number> { yield* [1, 2] }
 
 #[test]
 fn rejects_non_iterable_delegates_with_or_without_a_return_annotation() {
-    for return_annotation in ["", ": Generator<Number>"] {
+    for return_annotation in ["", ": Generator<Int>"] {
         let source = format!(
             r#"
 import type {{ Generator }} from "std/collections"
@@ -68,7 +68,7 @@ fn checks_the_delegated_element_type_against_the_generator_annotation() {
         r#"
 import type { Generator, Iterator } from "std/collections"
 
-function* values(cursor: Iterator<String, Number>): Generator<Number> {
+function* values(cursor: Iterator<String, Int>): Generator<Int> {
   yield* cursor
 }
 "#,
@@ -91,7 +91,7 @@ function* values() {
 }
 "#;
     check_ok(&format!(
-        "{source}\nconst result: Generator<Number> = values()"
+        "{source}\nconst result: Generator<Int> = values()"
     ));
     assert_resolve_error(
         &format!("{source}\nconst result: Generator<String> = values()"),
@@ -106,7 +106,7 @@ fn match_yield_targets_the_nearest_match_and_respects_function_boundaries() {
         r#"
 import type { Generator } from "std/collections"
 
-function* values(flag: Boolean): Generator<Number> {
+function* values(flag: Boolean): Generator<Int> {
   yield match (flag) {
     true => {
       const label: String = match (flag) {
@@ -124,7 +124,7 @@ function* values(flag: Boolean): Generator<Number> {
         r#"
 import type { Generator } from "std/collections"
 
-function* values(flag: Boolean): Generator<Number> {
+function* values(flag: Boolean): Generator<Int> {
   yield match (flag) {
     _ => {
       function* inner(): Generator<String> { yield 1 }
@@ -144,7 +144,7 @@ fn checks_the_whole_match_result_at_the_generator_yield() {
         r#"
 import type { Generator } from "std/collections"
 
-function* values(flag: Boolean): Generator<Number> {
+function* values(flag: Boolean): Generator<Int> {
   yield match (flag) { _ => { yield "one" } }
 }
 "#,
@@ -159,7 +159,7 @@ fn checks_direct_match_yield_as_the_arms_result() {
         r#"
 import type { Generator } from "std/collections"
 
-function* values(flag: Boolean): Generator<Number> {
+function* values(flag: Boolean): Generator<Int> {
   yield match (flag) { _ => yield "one" }
 }
 "#,
@@ -181,7 +181,7 @@ function* values(flag: Boolean) {
 }
 "#;
     check_ok(&format!(
-        "{source}\nconst result: Generator<Number> = values(true)"
+        "{source}\nconst result: Generator<Int> = values(true)"
     ));
     assert_resolve_error(
         &format!("{source}\nconst result: Generator<String> = values(true)"),
@@ -196,11 +196,11 @@ fn promised_iterator_steps_require_an_async_generator() {
 import type { Promise } from "std/async"
 import type { Generator, Iterator, IteratorResult } from "std/collections"
 
-type Step = Promise<IteratorResult<Number>>
+type Step = Promise<IteratorResult<Int>>
 "#;
     check_ok(&format!(
         r#"{imports}
-async function* values(cursor: Iterator<Number, void, Step>): Generator<Number, void, Step> {{
+async function* values(cursor: Iterator<Int, void, Step>): Generator<Int, void, Step> {{
   yield* cursor
   yield* [1, 2]
 }}
@@ -209,7 +209,7 @@ async function* values(cursor: Iterator<Number, void, Step>): Generator<Number, 
     assert_resolve_error(
         &format!(
             r#"{imports}
-function* values(cursor: Iterator<Number, void, Step>): Generator<Number> {{
+function* values(cursor: Iterator<Int, void, Step>): Generator<Int> {{
   yield* cursor
 }}
 "#,
@@ -225,11 +225,11 @@ fn delegates_through_a_constrained_generic_parameter() {
         r#"
 import type { Generator, Iterable, Iterator } from "std/collections"
 
-function* values<T extends Iterable<Number>>(source: T): Generator<Number> {
+function* values<T extends Iterable<Int>>(source: T): Generator<Int> {
   yield* source
 }
 
-function* cursors<T extends Iterator<Number>>(source: T): Generator<Number> {
+function* cursors<T extends Iterator<Int>>(source: T): Generator<Int> {
   yield* source
 }
 "#,
@@ -238,7 +238,7 @@ function* cursors<T extends Iterator<Number>>(source: T): Generator<Number> {
         r#"
 import type { Generator } from "std/collections"
 
-function* values<T extends Number>(source: T): Generator<Number> {
+function* values<T extends Int>(source: T): Generator<Int> {
   yield* source
 }
 "#,
@@ -252,7 +252,7 @@ fn empty_delegates_contribute_no_yielded_element() {
     let source = r#"
 import type { Generator } from "std/collections"
 
-function* values(): Generator<Number> {
+function* values(): Generator<Int> {
   yield* []
   yield 1
 }
@@ -263,7 +263,7 @@ function* inferred() {
 }
 "#;
     check_ok(&format!(
-        "{source}\nconst result: Generator<Number> = inferred()"
+        "{source}\nconst result: Generator<Int> = inferred()"
     ));
 }
 
@@ -272,7 +272,7 @@ fn checks_explicit_generator_completion_values_and_paths() {
     let imports = r#"import type { Generator as Sequence } from "std/collections""#;
     check_ok(&format!(
         r#"{imports}
-type Result = Sequence<Number, String>
+type Result = Sequence<Int, String>
 
 function* values(flag: Boolean): Result {{
   yield 1
@@ -282,7 +282,7 @@ function* values(flag: Boolean): Result {{
   return "second"
 }}
 
-function* noValue(): Sequence<Number> {{
+function* noValue(): Sequence<Int> {{
   yield 1
   return
 }}
@@ -291,18 +291,18 @@ function* noValue(): Sequence<Number> {{
     assert_resolve_error(
         &format!(
             r#"{imports}
-const values = function* (): Sequence<Number, String> {{ yield 1; return 2 }}"#
+const values = function* (): Sequence<Int, String> {{ yield 1; return 2 }}"#
         ),
         "return-type-mismatch",
         "2",
     );
     assert_resolve_error(
-        &format!("{imports}\nfunction* values(): Sequence<Number, String> {{ return }}"),
+        &format!("{imports}\nfunction* values(): Sequence<Int, String> {{ return }}"),
         "missing-return-value",
         "return",
     );
     let missing_return =
-        r#"function* values(flag: Boolean): Sequence<Number, String> { if (flag) return "done" }"#;
+        r#"function* values(flag: Boolean): Sequence<Int, String> { if (flag) return "done" }"#;
     assert_resolve_error(
         &format!("{imports}\n{missing_return}"),
         "missing-return",
@@ -327,16 +327,16 @@ function* values(flag: Boolean) {
 const expression = function* () { yield 1; return "done" }
 "#;
     check_ok(&format!(
-        "{source}\nconst named: Generator<Number, String> = values(true)
-const anonymous: Generator<Number, String> = expression()",
+        "{source}\nconst named: Generator<Int, String> = values(true)
+const anonymous: Generator<Int, String> = expression()",
     ));
     assert_resolve_error(
-        &format!("{source}\nconst incorrect: Generator<Number, Number> = expression()"),
+        &format!("{source}\nconst incorrect: Generator<Int, Int> = expression()"),
         "initializer-type-mismatch",
         "expression()",
     );
     assert_resolve_error(
-        &format!("{source}\nconst incorrect: IteratorResult<Number, Number> = values(true).next()"),
+        &format!("{source}\nconst incorrect: IteratorResult<Int, Int> = values(true).next()"),
         "initializer-type-mismatch",
         "values(true).next()",
     );
@@ -366,7 +366,7 @@ function* annotated(): Generator<void> { yield }
         "{source}\nconst result: Generator<undefined> = inferred()"
     ));
     assert_resolve_error(
-        &format!("{source}\nfunction* invalid(): Generator<Number> {{ yield }}"),
+        &format!("{source}\nfunction* invalid(): Generator<Int> {{ yield }}"),
         "yield-type-mismatch",
         "yield",
     );
@@ -380,26 +380,26 @@ fn async_generator_calls_return_a_generator_with_promised_steps() {
 import type { Generator, IteratorResult } from "std/collections"
 import { Promise } from "std/async"
 
-type Step = Promise<IteratorResult<Number, String>>
+type Step = Promise<IteratorResult<Int, String>>
 
 async function* inferred(flag: Boolean) {
   yield 1
   if (flag) return Promise.resolve("first")
   return "done"
 }
-const annotated = async function* (): Generator<Number, String, Step> {
+const annotated = async function* (): Generator<Int, String, Step> {
   yield 1
   return await "done"
 }
 "#;
     check_ok(&format!(
-        "{source}\nconst generated: Generator<Number, String, Step> = inferred(true)
+        "{source}\nconst generated: Generator<Int, String, Step> = inferred(true)
 const step: Step = annotated().next()
-const direct: IteratorResult<Number, String> = await inferred(false).iterator().next()
-for await (const element of inferred(true)) {{ const value: Number = element }}",
+const direct: IteratorResult<Int, String> = await inferred(false).iterator().next()
+for await (const element of inferred(true)) {{ const value: Int = element }}",
     ));
     assert_resolve_error(
-        &format!("{source}\nconst step: IteratorResult<Number, String> = inferred(true).next()"),
+        &format!("{source}\nconst step: IteratorResult<Int, String> = inferred(true).next()"),
         "initializer-type-mismatch",
         "inferred(true).next()",
     );
@@ -414,17 +414,15 @@ for await (const element of inferred(true)) {{ const value: Number = element }}"
 fn requires_each_generator_annotation_to_use_its_fixed_output_mode() {
     let imports = r#"
 import type { Generator, IteratorResult } from "std/collections"
-import type { Awaitable, Promise } from "std/async"
+import type { Promise } from "std/async"
+import type { Awaitable } from "std/types"
 "#;
     for (modifier, annotation) in [
-        ("async ", "Generator<Number>"),
-        (
-            "",
-            "Generator<Number, void, Promise<IteratorResult<Number>>>",
-        ),
+        ("async ", "Generator<Int>"),
+        ("", "Generator<Int, void, Promise<IteratorResult<Int>>>"),
         (
             "async ",
-            "Generator<Number, void, Awaitable<IteratorResult<Number>>>",
+            "Generator<Int, void, Awaitable<IteratorResult<Int>>>",
         ),
     ] {
         assert_resolve_error(
@@ -438,12 +436,12 @@ import type { Awaitable, Promise } from "std/async"
     }
     check_ok(&format!(
         "{imports}
-function* values(): Generator<Number, void, IteratorResult<Number>> {{ yield 1 }}
-const step: IteratorResult<Number> = values().next()",
+function* values(): Generator<Int, void, IteratorResult<Int>> {{ yield 1 }}
+const step: IteratorResult<Int> = values().next()",
     ));
     assert_resolve_error(
         &format!(
-            "{imports}\ntype Sequence = Generator<Number, void, IteratorResult<String>>
+            "{imports}\ntype Sequence = Generator<Int, void, IteratorResult<String>>
 function* values(): Sequence {{ yield 1 }}",
         ),
         "generator-output-type",
@@ -459,7 +457,7 @@ import type { Generator, IteratorResult } from "std/collections"
 declare function stop(): never
 
 class Source {
-  *sync(): Generator<Number, String> {
+  *sync(): Generator<Int, String> {
     yield 1
     stop()
   }
@@ -471,10 +469,10 @@ class Source {
 }
 "#;
     check_ok(&format!(
-        "{source}\nconst item: IteratorResult<Number, String> = await Source().stream().next()",
+        "{source}\nconst item: IteratorResult<Int, String> = await Source().stream().next()",
     ));
     assert_resolve_error(
-        &format!("{source}\nconst item: IteratorResult<Number, Number> = Source().sync().next()"),
+        &format!("{source}\nconst item: IteratorResult<Int, Int> = Source().sync().next()"),
         "initializer-type-mismatch",
         "Source().sync().next()",
     );
@@ -489,8 +487,8 @@ fn generator_declaration_files_have_no_completion_body_to_check() {
 import type { Generator, IteratorResult } from "std/collections"
 import type { Promise } from "std/async"
 
-export function* syncValues(): Generator<Number, String>
-export async function* asyncValues(): Generator<Number, String, Promise<IteratorResult<Number, String>>>
+export function* syncValues(): Generator<Int, String>
+export async function* asyncValues(): Generator<Int, String, Promise<IteratorResult<Int, String>>>
 "#,
         ),
         ProjectSource::new(
@@ -499,8 +497,8 @@ export async function* asyncValues(): Generator<Number, String, Promise<Iterator
 import { syncValues, asyncValues } from "./generators"
 import type { IteratorResult } from "std/collections"
 
-const syncStep: IteratorResult<Number, String> = syncValues().next()
-const asyncStep: IteratorResult<Number, String> = await asyncValues().next()
+const syncStep: IteratorResult<Int, String> = syncValues().next()
+const asyncStep: IteratorResult<Int, String> = await asyncValues().next()
 "#,
         ),
     ];

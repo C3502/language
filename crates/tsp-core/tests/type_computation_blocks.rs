@@ -47,7 +47,7 @@ import { Promise } from "std/async"
 
 type Select<T> {
   if (T instanceof String) {
-    return Number
+    return Int
   } else {
     return String
   }
@@ -68,9 +68,9 @@ type Local<T> {
 }
 
 const selected: Select<String> = 1
-const unwrapped: Unwrap<Promise<Promise<Number>>> = 1
-const local: Local<Number> = 1
-const union: Number | String = "value"
+const unwrapped: Unwrap<Promise<Promise<Int>>> = 1
+const local: Local<Int> = 1
+const union: Int | String = "value"
 "#,
     );
 }
@@ -81,7 +81,7 @@ fn supports_namespace_qualified_and_imported_type_computations() {
         r#"
 import { Error } from "std"
 import { Promise } from "std/async"
-import type { Awaited as Unwrap, AwaitedError } from "std/async"
+import type { Awaited as Unwrap, AwaitedError } from "std/types"
 
 class NetError extends Error {}
 
@@ -94,9 +94,9 @@ namespace Meta {
   }
 }
 
-type LocalResult = Meta.Unwrap<Promise<Number, NetError>>
+type LocalResult = Meta.Unwrap<Promise<Int, NetError>>
 type ImportedResult = Unwrap<Promise<String, NetError>>
-type ImportedError = AwaitedError<Promise<Number, NetError>>
+type ImportedError = AwaitedError<Promise<Int, NetError>>
 
 const result: LocalResult = 1
 const imported: ImportedResult = "value"
@@ -173,7 +173,7 @@ type Partial<T>: Error {
   if (T instanceof Error) {
     return T
   } else {
-    return Number
+    return Int
   }
 }
 "#,
@@ -213,7 +213,7 @@ type AwaitedError<T>: Error {
   }
 }
 
-type Concrete = AwaitedError<Promise<Number, NetError>>
+type Concrete = AwaitedError<Promise<Int, NetError>>
 const concrete: Concrete = new NetError()
 "#,
     );
@@ -232,7 +232,7 @@ type AwaitedError<T>: Error {
   }
 }
 
-type Concrete = AwaitedError<Promise<Number, NetError>>
+type Concrete = AwaitedError<Promise<Int, NetError>>
 const concrete: Concrete = new Error("base")
 "#,
         "initializer-type-mismatch",
@@ -245,7 +245,7 @@ fn unresolved_generic_instantiations_satisfy_the_bound_in_constraints() {
         r#"
 import { Error } from "std"
 import { Promise } from "std/async"
-import type { Awaited, AwaitedError } from "std/async"
+import type { Awaited, AwaitedError } from "std/types"
 
 function handle<T>(value: Promise<Awaited<T>, AwaitedError<T>>): void {}
 
@@ -281,8 +281,8 @@ type Outer<T> {
         r#"
 type Outer<T> {
   if (T instanceof String) {
-    type Inner: Number {
-      return Number
+    type Inner: Int {
+      return Int
     }
     return Inner
   } else {
@@ -309,8 +309,8 @@ type Outer<T> {
 fn rejects_type_computation_forms_inside_interfaces() {
     for source in [
         "interface Bad<T> { return T }",
-        "interface Bad<T> { type Hidden = T; value: Number }",
-        "interface Bad<T> { if (T instanceof String) { return String } else { return Number } }",
+        "interface Bad<T> { type Hidden = T; value: Int }",
+        "interface Bad<T> { if (T instanceof String) { return String } else { return Int } }",
         "interface Bad<T> { { return T } }",
     ] {
         assert!(

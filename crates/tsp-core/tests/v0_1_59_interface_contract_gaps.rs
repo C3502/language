@@ -54,7 +54,7 @@ fn assert_ok(source: &str) {
 fn ordinary_interfaces_forward_intersection_requirements() {
     assert_code(
         r#"
-interface A { a: Number }
+interface A { a: Int }
 interface B { b: String }
 
 type Both<X, Y> = X & Y
@@ -62,7 +62,7 @@ type Both<X, Y> = X & Y
 interface Ordinary extends Both<A, B> {}
 
 class C implements Ordinary {
-  a: Number = 1
+  a: Int = 1
 }
 "#,
         "implements-member-missing",
@@ -74,14 +74,14 @@ fn intersection_constraints_expand_aliases_and_type_parameter_bounds() {
     assert_code(
         r#"
 class Base {}
-interface A { a: Number }
+interface A { a: Int }
 interface B { b: String }
 
 type Alias = B
 type Both<X, Y> = X & Y
 
 class C<X extends Base> implements Both<X, A> {
-  a: Number = 1
+  a: Int = 1
 }
 "#,
         "implements-transparent-invalid",
@@ -89,13 +89,13 @@ class C<X extends Base> implements Both<X, A> {
 
     assert_code(
         r#"
-interface A { a: Number }
+interface A { a: Int }
 interface B { b: String }
 type Alias = B
 type Both<X, Y> = X & Y
 
 class D implements Both<A, Alias> {
-  a: Number = 1
+  a: Int = 1
 }
 "#,
         "implements-member-missing",
@@ -109,8 +109,8 @@ fn callable_and_construct_interface_inheritance_merges_parent_signatures() {
 class Box {}
 
 interface BaseCtor {
-  new (value: Number): Box
-  readonly version: Number
+  new (value: Int): Box
+  readonly version: Int
 }
 
 interface Expected extends BaseCtor {}
@@ -119,15 +119,15 @@ declare const ctor: Expected
 const box: Box = new ctor(1)
 
 interface SameCtor {
-  new (value: Number): Box
-  readonly version: Number
+  new (value: Int): Box
+  readonly version: Int
 }
 
 declare const same: SameCtor
 const target: Expected = same
 
 interface BaseFn {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface ChildFn extends BaseFn {}
@@ -141,11 +141,11 @@ const result: String = fn(1)
         r#"
 class Box {}
 interface BaseFn {
-  (value: Number): String
+  (value: Int): String
 }
 interface ChildFn extends BaseFn {}
 declare const fn: ChildFn
-const wrong: Number = fn(1)
+const wrong: Int = fn(1)
 "#,
         "initializer-type-mismatch",
     );
@@ -156,18 +156,18 @@ fn constructor_static_members_inherit_require_public_and_respect_optionality() {
     assert_ok(
         r#"
 class Parent {
-  static readonly version: Number = 1
+  static readonly version: Int = 1
 }
 
 class Box extends Parent {
-  static value: Number = 1
+  static value: Int = 1
   constructor() { super() }
 }
 
 interface Expected {
   new (): Box
-  value: Number
-  readonly version: Number
+  value: Int
+  readonly version: Int
 }
 
 const ctor: Expected = Box
@@ -177,13 +177,13 @@ const ctor: Expected = Box
     assert_code(
         r#"
 class Box {
-  private static value: Number = 1
+  private static value: Int = 1
   constructor() {}
 }
 
 interface Expected {
   new (): Box
-  value: Number
+  value: Int
 }
 
 const ctor: Expected = Box
@@ -197,12 +197,12 @@ class Box {}
 
 interface NeedsValue {
   new (): Box
-  value: Number
+  value: Int
 }
 
 interface MaybeValue {
   new (): Box
-  value?: Number
+  value?: Int
 }
 
 declare const maybeValue: MaybeValue
@@ -217,7 +217,7 @@ class Box {}
 
 interface MaybeMethod {
   new (): Box
-  create?(): Number
+  create?(): Int
 }
 
 const maybeMethod: MaybeMethod = Box
@@ -257,7 +257,7 @@ class Box implements Expected {
 
 interface Expected {
   new (): Box
-  create(...values: Number[]): Number
+  create(...values: Int[]): Int
 }
 "#,
         &["implements-static-member", "argument-type"],
@@ -294,19 +294,19 @@ fn nested_callable_interfaces_are_structurally_compatible() {
     assert_ok(
         r#"
 interface CallbackA {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface CallbackB {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Expected {
-  (callback: CallbackA): Number
+  (callback: CallbackA): Int
 }
 
 interface Actual {
-  (callback: CallbackB): Number
+  (callback: CallbackB): Int
 }
 
 declare const actual: Actual
@@ -337,11 +337,11 @@ const expected: Expected = actual
     assert_ok(
         r#"
 interface Expected {
-  (value: Number): Number
+  (value: Int): Int
 }
 
 interface Actual {
-  (...values: Number[]): Number
+  (...values: Int[]): Int
 }
 
 declare const actual: Actual
@@ -354,7 +354,7 @@ const expected: Expected = actual
 fn generic_callbacks_unions_and_generic_class_returns_are_signature_compatible() {
     assert_ok(
         r#"
-import { Optional } from "std"
+import { Optional } from "std/types"
 
 interface Callback<T, R, Source> {
   (value: T, source: Source): R
@@ -369,14 +369,14 @@ interface View<T> {
 }
 
 interface BaseArray<T> {
-  at(index: Number): Optional<T>
+  at(index: Int): Optional<T>
   find(callback: Callback<Optional<T>, Boolean, View<T>>): Optional<T>
   fold<A>(callback: Fold<T, A, View<T>>, initial: A): A
 }
 
 declare class ArrayLike<T> implements View<T>, BaseArray<T> {
   read(): T
-  at(index: Number): Optional<T>
+  at(index: Int): Optional<T>
   find(callback: Callback<Optional<T>, Boolean, ArrayLike<T>>): Optional<T>
   fold<A>(callback: Fold<T, A, ArrayLike<T>>, initial: A): A
 }

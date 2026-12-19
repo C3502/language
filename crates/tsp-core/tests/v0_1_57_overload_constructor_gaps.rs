@@ -27,7 +27,7 @@ function convert(value: String): String {
   return value
 }
 
-function convert<T extends Number>(value: T): T {
+function convert<T extends Int>(value: T): T {
   return value
 }
 
@@ -42,12 +42,12 @@ function convert(value: String): String {
   return value
 }
 
-function convert<T extends Number>(value: T): T {
+function convert<T extends Int>(value: T): T {
   return value
 }
 
 const text: String = convert("value")
-const count: Number = convert(1)
+const count: Int = convert(1)
 "#,
     );
 }
@@ -56,7 +56,7 @@ const count: Number = convert(1)
 fn generic_overloads_infer_and_validate_independently() {
     resolve_ok(
         r#"
-function convert<T extends Number>(value: T): T {
+function convert<T extends Int>(value: T): T {
   return value
 }
 
@@ -64,7 +64,7 @@ function convert<T extends String>(value: T, strict: Boolean): T {
   return value
 }
 
-const count: Number = convert(1)
+const count: Int = convert(1)
 const text: String = convert("value", true)
 "#,
     );
@@ -79,8 +79,8 @@ function choose<T, U>(first: T, second: U): [T, U] {
   return [first, second]
 }
 
-const one: Number = choose(1)
-const two: [Number, String] = choose<Number, String>(1, "value")
+const one: Int = choose(1)
+const two: [Int, String] = choose<Int, String>(1, "value")
 "#,
     );
 }
@@ -129,7 +129,7 @@ class Box<T> {
 }
 
 const Ctor = Box
-const explicit: Box<Number> = new Ctor<Number>(1)
+const explicit: Box<Int> = new Ctor<Int>(1)
 const inferred: Box<String> = new Ctor("value")
 "#,
     );
@@ -141,14 +141,14 @@ class Box<T> {
 }
 
 const Ctor = Box
-const wrong: Box<Number> = new Ctor("value")
+const wrong: Box<Int> = new Ctor("value")
 "#,
         "initializer-type-mismatch",
     );
 
     assert_code(
         r#"
-class Box<T extends Number> {
+class Box<T extends Int> {
   constructor(public value: T) {}
 }
 

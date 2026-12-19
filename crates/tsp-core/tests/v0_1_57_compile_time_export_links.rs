@@ -16,7 +16,7 @@ fn missing_export_filter_only_matches_the_imported_module() {
 {IMPORTS}
 
 @Evaluation(EvaluationTarget.CompileTime)
-export function value(): Number {{ return 1 }}
+export function value(): Int {{ return 1 }}
 "#
             ),
         ),
@@ -47,7 +47,7 @@ fn namespace_aliased_compile_time_reexport_is_callable() {
 {IMPORTS}
 
 @Evaluation(EvaluationTarget.CompileTime)
-export function value(): Number {{ return 7 }}
+export function value(): Int {{ return 7 }}
 export {{ value as renamed }}
 "#
             ),
@@ -58,7 +58,7 @@ export {{ value as renamed }}
 import * as Lib from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(Lib.renamed())

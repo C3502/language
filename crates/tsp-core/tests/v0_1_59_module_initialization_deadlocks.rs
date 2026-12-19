@@ -149,7 +149,7 @@ fn records_only_waits_executed_by_module_initialization() {
         (
             r#"import { Promise } from "std/async"
 import { Error } from "std"
-async function fail(): Promise<Number, Error> { return Promise.reject(new Error()) }
+async function fail(): Promise<Int, Error> { return Promise.reject(new Error()) }
 if (Boolean(0)) { try { await fail() } catch { await import('./a') } } else { await import('./a') }"#,
             0,
         ),

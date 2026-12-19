@@ -1,4 +1,5 @@
 use crate::server::uri::path_to_file_uri;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::PathBuf;
@@ -16,7 +17,7 @@ pub(crate) fn is_prelude_class(module: &str, name: &str) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[allow(dead_code)]
-pub(crate) enum DeclarationKind {
+pub enum DeclarationKind {
     Export,
     Enum,
     Interface,
@@ -27,6 +28,16 @@ pub(crate) enum DeclarationKind {
     Function,
     Const,
     Let,
+    Namespace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdNamespaceMember {
+    pub namespace: String,
+    pub name: String,
+    pub kind: DeclarationKind,
+    pub span: tsp::Span,
+    pub full_span: tsp::Span,
 }
 
 #[derive(Debug, Clone)]
@@ -36,6 +47,25 @@ struct Declaration {
     name: String,
     name_span: tsp::Span,
     full_span: tsp::Span,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StdTypeMemberKind {
+    Method,
+    Property,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdTypeMember {
+    pub owner: String,
+    pub name: String,
+    pub kind: StdTypeMemberKind,
+    pub span: tsp::Span,
+    pub full_span: tsp::Span,
+    pub is_static: bool,
+    pub readonly: bool,
+    pub signature: String,
+    pub return_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +87,15 @@ struct Member {
 pub struct StdFile {
     pub specifier: &'static str,
     pub source: &'static str,
-    declarations: Vec<Declaration>,
-    members: Vec<Member>,
+    declarations_by_name: HashMap<String, Vec<(DeclarationKind, tsp::Span, tsp::Span)>>,
+    members_by_name: HashMap<(String, String), tsp::Span>,
+    namespace_members_by_name: HashMap<(String, String), StdNamespaceMember>,
+    namespace_members_by_namespace: HashMap<String, Vec<StdNamespaceMember>>,
+    type_members_by_owner: HashMap<String, Vec<StdTypeMember>>,
+    type_bases_by_owner: HashMap<String, Vec<String>>,
+    enum_members_by_name: HashMap<(String, String), tsp::Span>,
+    declaration_spans: HashSet<(usize, usize)>,
+    member_spans: HashSet<(usize, usize)>,
 }
 
 impl StdFile {
@@ -70,54 +107,209 @@ impl StdFile {
                 panic!("embedded standard library `{specifier}` must parse: {diagnostics:?}")
             }
         };
-        let mut declarations = Vec::new();
-        let mut members = Vec::new();
-        collect_declarations(&file.statements, &mut declarations, &mut members, None);
+        let mut output = CollectOutput::default();
+        collect_declarations(&file.statements, source, &mut output, None);
+        let CollectOutput {
+            declarations,
+            members,
+            namespace_members,
+            type_members,
+            type_bases,
+        } = output;
+        let mut declarations_by_name: HashMap<
+            String,
+            Vec<(DeclarationKind, tsp::Span, tsp::Span)>,
+        > = HashMap::new();
+        let mut declaration_spans = HashSet::new();
+        for declaration in &declarations {
+            declarations_by_name
+                .entry(declaration.name.clone())
+                .or_default()
+                .push((
+                    declaration.kind,
+                    declaration.name_span,
+                    declaration.full_span,
+                ));
+            declaration_spans.insert((declaration.name_span.start, declaration.name_span.end));
+        }
+        let mut members_by_name = HashMap::new();
+        let mut enum_members_by_name = HashMap::new();
+        let mut member_spans = HashSet::new();
+        for member in &members {
+            let key = (member.owner.clone(), member.name.clone());
+            if member.kind == MemberKind::EnumMember {
+                enum_members_by_name
+                    .entry(key.clone())
+                    .or_insert(member.name_span);
+            }
+            members_by_name.entry(key).or_insert(member.name_span);
+            member_spans.insert((member.name_span.start, member.name_span.end));
+        }
+        let mut type_members_by_owner: HashMap<String, Vec<StdTypeMember>> = HashMap::new();
+        for member in &type_members {
+            type_members_by_owner
+                .entry(member.owner.clone())
+                .or_default()
+                .push(member.clone());
+        }
+        let mut type_bases_by_owner: HashMap<String, Vec<String>> = HashMap::new();
+        for (owner, bases) in &type_bases {
+            type_bases_by_owner
+                .entry(owner.clone())
+                .or_default()
+                .extend(bases.iter().cloned());
+        }
+        let mut namespace_members_by_name = HashMap::new();
+        let mut namespace_members_by_namespace: HashMap<String, Vec<StdNamespaceMember>> =
+            HashMap::new();
+        for member in &namespace_members {
+            let key = (member.namespace.clone(), member.name.clone());
+            namespace_members_by_name
+                .entry(key)
+                .or_insert_with(|| member.clone());
+            namespace_members_by_namespace
+                .entry(member.namespace.clone())
+                .or_default()
+                .push(member.clone());
+            member_spans.insert((member.span.start, member.span.end));
+        }
         Self {
             specifier,
             source,
-            declarations,
-            members,
+            declarations_by_name,
+            members_by_name,
+            namespace_members_by_name,
+            enum_members_by_name,
+            namespace_members_by_namespace,
+            type_members_by_owner,
+            type_bases_by_owner,
+            declaration_spans,
+            member_spans,
         }
     }
 
     pub fn declaration_span(&self, name: &str) -> Option<tsp::Span> {
-        self.declarations
-            .iter()
-            .find(|declaration| declaration.name == name)
-            .map(|declaration| declaration.name_span)
+        self.declarations_by_name
+            .get(name)
+            .and_then(|entries| entries.first())
+            .map(|&(_, span, _)| span)
+    }
+
+    pub fn declaration_full_span(&self, name: &str) -> Option<tsp::Span> {
+        self.declarations_by_name
+            .get(name)
+            .and_then(|entries| entries.first())
+            .map(|&(_, _, full_span)| full_span)
     }
 
     pub(crate) fn declaration_kind(&self, name: &str) -> Option<DeclarationKind> {
-        self.declarations
+        self.declarations_by_name
+            .get(name)
+            .and_then(|entries| entries.first())
+            .map(|&(kind, _, _)| kind)
+    }
+
+    /// Every declaration registered under `name`; interfaces, namespaces and
+    /// classes that share a single name stay distinguishable.
+    pub fn declaration_kinds(&self, name: &str) -> Vec<DeclarationKind> {
+        self.declarations_by_name
+            .get(name)
+            .map(|entries| entries.iter().map(|&(kind, _, _)| kind).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn declaration_span_of_kind(&self, name: &str, kind: DeclarationKind) -> Option<tsp::Span> {
+        self.declarations_by_name
+            .get(name)?
             .iter()
-            .find(|declaration| declaration.name == name)
-            .map(|declaration| declaration.kind)
+            .find(|&&(candidate, _, _)| candidate == kind)
+            .map(|&(_, span, _)| span)
+    }
+
+    /// Name spans of every declaration registered under `name`.
+    pub fn declaration_spans_of(&self, name: &str) -> Vec<tsp::Span> {
+        self.declarations_by_name
+            .get(name)
+            .map(|entries| entries.iter().map(|&(_, span, _)| span).collect())
+            .unwrap_or_default()
+    }
+
+    pub fn has_declaration_of_kind(&self, name: &str, kind: DeclarationKind) -> bool {
+        self.declaration_span_of_kind(name, kind).is_some()
+    }
+
+    /// Members exported by `namespace`, in declaration order.
+    pub fn namespace_members(&self, namespace: &str) -> &[StdNamespaceMember] {
+        self.namespace_members_by_namespace
+            .get(namespace)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn type_members(&self, owner: &str) -> &[StdTypeMember] {
+        self.type_members_by_owner
+            .get(owner)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn type_member(&self, owner: &str, name: &str, is_static: bool) -> Option<&StdTypeMember> {
+        self.type_members(owner)
+            .iter()
+            .find(|member| member.name == name && member.is_static == is_static)
+    }
+
+    pub fn type_bases(&self, owner: &str) -> &[String] {
+        self.type_bases_by_owner
+            .get(owner)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+
+    pub fn namespace_member(&self, namespace: &str, name: &str) -> Option<&StdNamespaceMember> {
+        self.namespace_members_by_name
+            .get(&(namespace.to_owned(), name.to_owned()))
+    }
+
+    pub fn namespace_member_span(&self, namespace: &str, name: &str) -> Option<tsp::Span> {
+        self.namespace_member(namespace, name)
+            .map(|member| member.span)
+    }
+
+    pub fn line_at(&self, offset: usize) -> &str {
+        let start = self.source[..offset.min(self.source.len())]
+            .rfind('\n')
+            .map_or(0, |index| index + 1);
+        let end = self.source[offset.min(self.source.len())..]
+            .find('\n')
+            .map_or(self.source.len(), |index| {
+                offset.min(self.source.len()) + index
+            });
+        self.source[start..end].trim()
+    }
+
+    pub fn documentation_at(&self, offset: usize) -> Option<String> {
+        declaration_markdown(self.source, offset)
     }
 
     pub fn enum_member_span(&self, enum_name: &str, member_name: &str) -> Option<tsp::Span> {
-        self.members.iter().find_map(|member| {
-            (member.kind == MemberKind::EnumMember
-                && member.owner == enum_name
-                && member.name == member_name)
-                .then_some(member.name_span)
-        })
+        self.enum_members_by_name
+            .get(&(enum_name.to_owned(), member_name.to_owned()))
+            .copied()
     }
 
     pub fn member_span(&self, owner: &str, member_name: &str) -> Option<tsp::Span> {
-        self.members.iter().find_map(|member| {
-            (member.owner == owner && member.name == member_name).then_some(member.name_span)
-        })
+        self.members_by_name
+            .get(&(owner.to_owned(), member_name.to_owned()))
+            .copied()
     }
 
     pub fn declaration_span_is_valid(&self, span: tsp::Span) -> bool {
-        self.declarations
-            .iter()
-            .any(|declaration| declaration.name_span == span)
+        self.declaration_spans.contains(&(span.start, span.end))
     }
 
     pub fn member_span_is_valid(&self, span: tsp::Span) -> bool {
-        self.members.iter().any(|member| member.name_span == span)
+        self.member_spans.contains(&(span.start, span.end))
     }
 }
 
@@ -246,10 +438,19 @@ static STDLIB_FILES: std::sync::LazyLock<Vec<StdFile>> = std::sync::LazyLock::ne
         .collect()
 });
 
+#[derive(Default)]
+struct CollectOutput {
+    declarations: Vec<Declaration>,
+    members: Vec<Member>,
+    namespace_members: Vec<StdNamespaceMember>,
+    type_members: Vec<StdTypeMember>,
+    type_bases: Vec<(String, Vec<String>)>,
+}
+
 fn collect_declarations(
     statements: &[tsp::ast::Statement],
-    declarations: &mut Vec<Declaration>,
-    members: &mut Vec<Member>,
+    source: &str,
+    output: &mut CollectOutput,
     owner: Option<&str>,
 ) {
     for statement in statements {
@@ -261,37 +462,70 @@ fn collect_declarations(
             },
             _ => statement,
         };
+        let mut push_declaration = |declaration: Declaration| {
+            if let Some(namespace) = owner {
+                output.namespace_members.push(StdNamespaceMember {
+                    namespace: namespace.to_owned(),
+                    name: declaration.name.clone(),
+                    kind: declaration.kind,
+                    span: declaration.name_span,
+                    full_span: declaration.full_span,
+                });
+            } else if !matches!(declaration.kind, DeclarationKind::Namespace) {
+                output.declarations.push(declaration);
+            }
+        };
         match &inner.kind {
             tsp::ast::StatementKind::Class(class) => {
                 let name = class.name.name.clone();
-                declarations.push(Declaration {
+                push_declaration(Declaration {
                     kind: DeclarationKind::Class,
                     name: name.clone(),
                     name_span: class.name.span,
                     full_span: class.span,
                 });
-                collect_class_members(&class.members, &name, members);
+                collect_class_members(&class.members, &name, &mut output.members);
+                collect_class_type_members(source, &class.members, &name, &mut output.type_members);
+                let bases = match class.extends.as_ref() {
+                    Some(tsp::ast::ClassHeritage::Type(node)) => {
+                        type_node_name(node).into_iter().collect()
+                    }
+                    _ => Vec::new(),
+                };
+                output.type_bases.push((name.clone(), bases));
             }
             tsp::ast::StatementKind::Interface(interface) => {
                 let name = interface.name.name.clone();
-                declarations.push(Declaration {
+                push_declaration(Declaration {
                     kind: DeclarationKind::Interface,
                     name: name.clone(),
                     name_span: interface.name.span,
                     full_span: interface.span,
                 });
-                collect_interface_members(&interface.members, &name, members);
+                collect_interface_members(&interface.members, &name, &mut output.members);
+                collect_interface_type_members(
+                    source,
+                    &interface.members,
+                    &name,
+                    &mut output.type_members,
+                );
+                let bases = interface
+                    .extends
+                    .iter()
+                    .filter_map(type_node_name)
+                    .collect();
+                output.type_bases.push((name.clone(), bases));
             }
             tsp::ast::StatementKind::Enum(enumeration) => {
                 let name = enumeration.name.name.clone();
-                declarations.push(Declaration {
+                push_declaration(Declaration {
                     kind: DeclarationKind::Enum,
                     name: name.clone(),
                     name_span: enumeration.name.span,
                     full_span: enumeration.span,
                 });
                 for member in enumeration.value_members() {
-                    members.push(Member {
+                    output.members.push(Member {
                         kind: MemberKind::EnumMember,
                         owner: name.clone(),
                         name: member.name.name.clone(),
@@ -299,20 +533,20 @@ fn collect_declarations(
                     });
                 }
             }
-            tsp::ast::StatementKind::TypeAlias(alias) => declarations.push(Declaration {
+            tsp::ast::StatementKind::TypeAlias(alias) => push_declaration(Declaration {
                 kind: DeclarationKind::TypeAlias,
                 name: alias.name.name.clone(),
                 name_span: alias.name.span,
                 full_span: alias.span,
             }),
-            tsp::ast::StatementKind::Annotation(annotation) => declarations.push(Declaration {
+            tsp::ast::StatementKind::Annotation(annotation) => push_declaration(Declaration {
                 kind: DeclarationKind::Annotation,
                 name: annotation.name.name.clone(),
                 name_span: annotation.name.span,
                 full_span: annotation.span,
             }),
             tsp::ast::StatementKind::Macro(macro_declaration) => {
-                declarations.push(Declaration {
+                push_declaration(Declaration {
                     kind: DeclarationKind::Macro,
                     name: macro_declaration.name.name.clone(),
                     name_span: macro_declaration.name.span,
@@ -320,7 +554,7 @@ fn collect_declarations(
                 });
             }
             tsp::ast::StatementKind::Function(function) => {
-                declarations.push(Declaration {
+                push_declaration(Declaration {
                     kind: DeclarationKind::Function,
                     name: function.name.name.clone(),
                     name_span: function.name.span,
@@ -330,7 +564,7 @@ fn collect_declarations(
             tsp::ast::StatementKind::Variable(variable) => {
                 for declaration in &variable.declarations {
                     if let tsp::ast::BindingPattern::Identifier(identifier) = &declaration.pattern {
-                        declarations.push(Declaration {
+                        push_declaration(Declaration {
                             kind: match variable.kind {
                                 tsp::ast::VariableKind::Const => DeclarationKind::Const,
                                 tsp::ast::VariableKind::Let => DeclarationKind::Let,
@@ -343,19 +577,99 @@ fn collect_declarations(
                 }
             }
             tsp::ast::StatementKind::Namespace(namespace) => {
-                let prefix = namespace
+                let namespace_name = namespace
                     .name
                     .segments
                     .iter()
                     .map(|segment| segment.name.as_str())
                     .collect::<Vec<_>>()
                     .join(".");
-                collect_declarations(&namespace.body, declarations, members, Some(&prefix));
+                let prefix = match owner {
+                    Some(parent) => format!("{parent}.{namespace_name}"),
+                    None => namespace_name,
+                };
+                if let Some(parent) = owner {
+                    for segment in &namespace.name.segments {
+                        output.namespace_members.push(StdNamespaceMember {
+                            namespace: parent.to_owned(),
+                            name: segment.name.clone(),
+                            kind: DeclarationKind::Namespace,
+                            span: segment.span,
+                            full_span: namespace.span,
+                        });
+                    }
+                } else {
+                    let segment = namespace
+                        .name
+                        .segments
+                        .last()
+                        .expect("namespace name has a segment");
+                    output.declarations.push(Declaration {
+                        kind: DeclarationKind::Namespace,
+                        name: segment.name.clone(),
+                        name_span: segment.span,
+                        full_span: namespace.span,
+                    });
+                }
+                collect_declarations(&namespace.body, source, output, Some(&prefix));
             }
             _ => {}
         }
-        let _ = owner;
     }
+}
+
+pub fn declaration_markdown(source: &str, start: usize) -> Option<String> {
+    let start = start.min(source.len());
+    let prefix = &source[..start];
+    let close = prefix.rfind("*/")?;
+    let gap = &prefix[close + 2..];
+    if !gap.split_whitespace().all(is_declaration_gap_token) {
+        return None;
+    }
+    let open = prefix[..close].rfind("/*")?;
+    if !prefix[open..].starts_with("/**") {
+        return None;
+    }
+    let documentation = prefix[open + 3..close]
+        .lines()
+        .map(|line| {
+            let trimmed = line.trim_start_matches([' ', '\t']);
+            let trimmed = trimmed.strip_prefix('*').unwrap_or(trimmed);
+            trimmed.strip_prefix(' ').unwrap_or(trimmed)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let trimmed = documentation.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+fn is_declaration_gap_token(token: &str) -> bool {
+    matches!(
+        token,
+        "export"
+            | "default"
+            | "declare"
+            | "abstract"
+            | "static"
+            | "public"
+            | "private"
+            | "protected"
+            | "readonly"
+            | "override"
+            | "async"
+            | "class"
+            | "interface"
+            | "enum"
+            | "type"
+            | "function"
+            | "let"
+            | "const"
+            | "macro"
+            | "annotation"
+            | "namespace"
+            | "get"
+            | "set"
+    ) || (token.starts_with('@') && token.len() > 1)
 }
 
 fn collect_class_members(members: &[tsp::ast::ClassMember], owner: &str, output: &mut Vec<Member>) {
@@ -395,6 +709,117 @@ fn collect_interface_members(
             }
             _ => {}
         }
+    }
+}
+
+fn type_node_name(node: &tsp::ast::TypeNode) -> Option<String> {
+    match &node.kind {
+        tsp::ast::TypeNodeKind::Named { name, .. } => Some(name.name.clone()),
+        _ => None,
+    }
+}
+
+fn collect_interface_type_members(
+    source: &str,
+    members: &[tsp::ast::InterfaceMember],
+    owner: &str,
+    output: &mut Vec<StdTypeMember>,
+) {
+    for member in members {
+        let (kind, name) = match &member.kind {
+            tsp::ast::InterfaceMemberKind::Field(field) => {
+                (StdTypeMemberKind::Property, &field.name)
+            }
+            tsp::ast::InterfaceMemberKind::Method(method) => {
+                (StdTypeMemberKind::Method, &method.name)
+            }
+            tsp::ast::InterfaceMemberKind::Getter(accessor)
+            | tsp::ast::InterfaceMemberKind::Setter(accessor) => {
+                (StdTypeMemberKind::Method, &accessor.name)
+            }
+            _ => continue,
+        };
+        let Some(identifier) = name.as_identifier() else {
+            continue;
+        };
+        output.push(StdTypeMember {
+            owner: owner.to_owned(),
+            name: identifier.name.clone(),
+            kind,
+            span: identifier.span,
+            full_span: member.span,
+            is_static: false,
+            readonly: matches!(
+                &member.kind,
+                tsp::ast::InterfaceMemberKind::Field(field) if field.modifiers.is_readonly
+            ),
+            signature: member_signature(source, member.span),
+            return_type: member_return_type(source, member.span, kind),
+        });
+    }
+}
+
+fn collect_class_type_members(
+    source: &str,
+    members: &[tsp::ast::ClassMember],
+    owner: &str,
+    output: &mut Vec<StdTypeMember>,
+) {
+    for member in members {
+        let (kind, name) = match &member.kind {
+            tsp::ast::ClassMemberKind::Field(field) => (StdTypeMemberKind::Property, &field.name),
+            tsp::ast::ClassMemberKind::Method(method) => (StdTypeMemberKind::Method, &method.name),
+            tsp::ast::ClassMemberKind::Getter(accessor)
+            | tsp::ast::ClassMemberKind::Setter(accessor) => {
+                (StdTypeMemberKind::Method, &accessor.name)
+            }
+            _ => continue,
+        };
+        let Some(identifier) = name.as_identifier() else {
+            continue;
+        };
+        output.push(StdTypeMember {
+            owner: owner.to_owned(),
+            name: identifier.name.clone(),
+            kind,
+            span: identifier.span,
+            full_span: member.span,
+            is_static: match &member.kind {
+                tsp::ast::ClassMemberKind::Field(field) => field.modifiers.is_static,
+                tsp::ast::ClassMemberKind::Method(method) => method.modifiers.is_static,
+                tsp::ast::ClassMemberKind::Getter(accessor)
+                | tsp::ast::ClassMemberKind::Setter(accessor) => accessor.modifiers.is_static,
+                _ => false,
+            },
+            readonly: match &member.kind {
+                tsp::ast::ClassMemberKind::Field(field) => field.modifiers.is_readonly,
+                _ => false,
+            },
+            signature: member_signature(source, member.span),
+            return_type: member_return_type(source, member.span, kind),
+        });
+    }
+}
+
+fn member_signature(source: &str, span: tsp::Span) -> String {
+    source
+        .get(span.start.min(source.len())..span.end.min(source.len()))
+        .unwrap_or_default()
+        .trim()
+        .trim_end_matches(';')
+        .trim()
+        .to_owned()
+}
+
+fn member_return_type(source: &str, span: tsp::Span, kind: StdTypeMemberKind) -> Option<String> {
+    let signature = member_signature(source, span);
+    match kind {
+        StdTypeMemberKind::Method => signature
+            .rsplit_once("):")
+            .map(|(_, return_type)| return_type.trim().to_owned()),
+        StdTypeMemberKind::Property => signature
+            .split_once(':')
+            .map(|(_, return_type)| return_type.trim().to_owned()),
     }
 }
 

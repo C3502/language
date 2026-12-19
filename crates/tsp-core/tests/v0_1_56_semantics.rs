@@ -53,14 +53,14 @@ fn removes_synchronous_exception_and_operator_syntax() {
 import { Error } from "std"
 import { Promise } from "std/async"
 
-async function run(): Promise<Number, Error> {
+async function run(): Promise<Int, Error> {
   try {
     await Promise.reject(new Error("boom"))
     return await Promise.resolve(1)
   } catch (error: Error) {
     return await Promise.resolve(2)
   } finally {
-    Number("0")
+    0
   }
 }
 "#,
@@ -113,7 +113,7 @@ fn resolves_names_without_legacy_type_aliases_or_annotations() {
 
     resolve_ok(
         r#"
-type number = Number
+type number = Int
 const value: number = 1
 annotation Throws {}
 @Throws
@@ -136,14 +136,14 @@ fn enforces_readonly_fields_and_parameter_properties() {
     resolve_ok(
         r#"
 class Box {
-  readonly value: Number = 1
+  readonly value: Int = 1
 
   constructor(public readonly label: String) {
     this.value = 2
     this.label = "box"
   }
 
-  withValue(value: Number): Box {
+  withValue(value: Int): Box {
     return new Box(String(value))
   }
 }
@@ -152,7 +152,7 @@ const box: Box = new Box("one")
 const label = box.label
 
 class Config {
-  static readonly version: Number = 1
+  static readonly version: Int = 1
 }
 "#,
     );
@@ -160,7 +160,7 @@ class Config {
     assert_code(
         r#"
 class Box {
-  readonly value: Number = 1
+  readonly value: Int = 1
 }
 
 const box: Box = new Box()
@@ -171,7 +171,7 @@ box.value = 2
     assert_code(
         r#"
 class Config {
-  static readonly version: Number = 1
+  static readonly version: Int = 1
 }
 
 Config.version = 2
@@ -181,7 +181,7 @@ Config.version = 2
     assert_code(
         r#"
 class Box {
-  readonly value: Number = 1
+  readonly value: Int = 1
 }
 
 const box: Box = new Box()
@@ -192,7 +192,7 @@ box["value"] = 2
     assert_code(
         r#"
 class Box {
-  readonly value: Number = 1
+  readonly value: Int = 1
 
   update(): void {
     this.value = 2
@@ -204,7 +204,7 @@ class Box {
     assert_code(
         r#"
 class Base {
-  readonly value: Number = 1
+  readonly value: Int = 1
 }
 
 class Derived extends Base {
@@ -218,7 +218,7 @@ class Derived extends Base {
     assert_code(
         r#"
 class Base {
-  readonly value: Number = 1
+  readonly value: Int = 1
 }
 
 class Derived extends Base {
@@ -236,14 +236,14 @@ class Derived extends Base {
 fn reports_static_tuple_index_out_of_bounds() {
     assert_code(
         r#"
-const tuple: [Number, String] = [1, "two"]
+const tuple: [Int, String] = [1, "two"]
 const invalid = tuple[2]
 "#,
         "tuple-index-out-of-bounds",
     );
     assert_code(
         r#"
-const tuple: [Number] = [1]
+const tuple: [Int] = [1]
 const invalid = tuple[-1]
 "#,
         "tuple-index-out-of-bounds",
@@ -251,10 +251,10 @@ const invalid = tuple[-1]
 
     resolve_ok(
         r#"
-const tuple: [Number, String] = [1, "two"]
+const tuple: [Int, String] = [1, "two"]
 const first = tuple[0]
 const second = tuple[1]
-const dynamic = tuple[Number("0")]
+const dynamic = tuple[0]
 "#,
     );
 }

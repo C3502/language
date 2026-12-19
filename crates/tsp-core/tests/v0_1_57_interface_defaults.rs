@@ -37,7 +37,7 @@ interface Equatable<Operand> {
 }
 
 class User implements Equatable<User> {
-  constructor(public id: Number) {}
+  constructor(public id: Int) {}
 
   equals(operand: User): Boolean {
     return this.id == operand.id
@@ -63,7 +63,7 @@ interface Base<T> {
 
 interface Child<T> extends Base<T> {}
 
-class Value implements Child<Number> {}
+class Value implements Child<Int> {}
 
 const accepted: Boolean = new Value().accept(1)
 "#,
@@ -75,18 +75,18 @@ fn class_methods_override_interface_defaults() {
     resolve_ok(
         r#"
 interface Defaulted {
-  value(): Number {
+  value(): Int {
     return 1
   }
 }
 
 class Custom implements Defaulted {
-  value(): Number {
+  value(): Int {
     return 2
   }
 }
 
-const value: Number = new Custom().value()
+const value: Int = new Custom().value()
 "#,
     );
 }
@@ -96,7 +96,7 @@ fn merges_distinct_default_method_overloads() {
     resolve_ok(
         r#"
 interface NumberFormatter {
-  format(value: Number): String {
+  format(value: Int): String {
     return String(value)
   }
 }
@@ -120,13 +120,13 @@ fn requires_class_implementation_for_conflicting_default_methods() {
     assert_code(
         r#"
 interface Left {
-  value(): Number {
+  value(): Int {
     return 1
   }
 }
 
 interface Right {
-  value(): Number {
+  value(): Int {
     return 2
   }
 }
@@ -139,24 +139,24 @@ class Combined implements Left, Right {}
     resolve_ok(
         r#"
 interface Left {
-  value(): Number {
+  value(): Int {
     return 1
   }
 }
 
 interface Right {
-  value(): Number {
+  value(): Int {
     return 2
   }
 }
 
 class Combined implements Left, Right {
-  value(): Number {
+  value(): Int {
     return 3
   }
 }
 
-const value: Number = new Combined().value()
+const value: Int = new Combined().value()
 "#,
     );
 }
@@ -171,8 +171,8 @@ interface Base<T> {
   }
 }
 
-interface Left extends Base<Number> {}
-interface Right extends Base<Number> {}
+interface Left extends Base<Int> {}
+interface Right extends Base<Int> {}
 
 class Combined implements Left, Right {}
 

@@ -86,12 +86,12 @@ fn resolves_spread_arguments() {
     resolve_ok(
         r#"
 const values = [1, 2]
-function consume(...items: Number[]): void {
+function consume(...items: Int[]): void {
   items
 }
 
 class User {
-  constructor(...items: Number[]) {}
+  constructor(...items: Int[]) {}
 }
 
 consume(...values, 3)
@@ -104,7 +104,7 @@ new User(...values)
         "cannot find name `missing`",
     );
     assert_resolve_error_contains(
-        "function consume(...items: Number[]): void {}\nconsume(...missing)",
+        "function consume(...items: Int[]): void {}\nconsume(...missing)",
         "cannot find name `missing`",
     );
 }

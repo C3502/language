@@ -28,23 +28,23 @@ fn assert_code(source: &str, expected: &str) {
 fn checks_function_declarations_and_arrows_against_function_types() {
     resolve_ok(
         r#"
-function format(value: Number): String {
+function format(value: Int): String {
   return String(value)
 }
 
-const fromDeclaration: (value: Number) => String = format
-const fromArrow: (value: Number) => String = (value: Number) => String(value)
+const fromDeclaration: (value: Int) => String = format
+const fromArrow: (value: Int) => String = (value: Int) => String(value)
 const identity: (value: String) => String = (value: String) => value
 "#,
     );
 
     assert_code(
         r#"
-function invalid(value: Number): Number {
+function invalid(value: Int): Int {
   return value
 }
 
-const formatter: (value: Number) => String = invalid
+const formatter: (value: Int) => String = invalid
 "#,
         "initializer-type-mismatch",
     );
@@ -54,8 +54,8 @@ const formatter: (value: Number) => String = invalid
 fn checks_calls_through_function_typed_variables() {
     resolve_ok(
         r#"
-const parse: (text: String) => Number = (text: String) => Number(text)
-const parsed: Number = parse("1")
+const parse: (text: String) => Int = (text: String) => 1
+const parsed: Int = parse("1")
 "#,
     );
 }
@@ -64,14 +64,14 @@ const parsed: Number = parse("1")
 fn checks_function_typed_call_arity() {
     assert_code(
         r#"
-const parse: (text: String) => Number = (text: String) => Number(text)
+const parse: (text: String) => Int = (text: String) => 1
 parse()
 "#,
         "argument-count",
     );
     assert_code(
         r#"
-const parse: (text: String) => Number = (text: String) => Number(text)
+const parse: (text: String) => Int = (text: String) => 1
 parse("1", "2")
 "#,
         "argument-count",
@@ -82,7 +82,7 @@ parse("1", "2")
 fn checks_function_typed_call_argument_types() {
     assert_code(
         r#"
-const parse: (text: String) => Number = (text: String) => Number(text)
+const parse: (text: String) => Int = (text: String) => 1
 parse(1)
 "#,
         "argument-type",
@@ -93,8 +93,8 @@ parse(1)
 fn checks_functions_returning_function_values() {
     resolve_ok(
         r#"
-function createFormatter(): (value: Number) => String {
-  return (value: Number) => String(value)
+function createFormatter(): (value: Int) => String {
+  return (value: Int) => String(value)
 }
 
 const formatter = createFormatter()
@@ -104,8 +104,8 @@ const text: String = formatter(1)
 
     assert_code(
         r#"
-function createFormatter(): (value: Number) => String {
-  return (value: Number) => value
+function createFormatter(): (value: Int) => String {
+  return (value: Int) => value
 }
 "#,
         "return-type-mismatch",
@@ -118,11 +118,11 @@ fn checks_async_function_values_as_promises() {
         r#"
 import { Promise } from "std/async"
 
-async function loadNumber(): Promise<Number> {
+async function loadNumber(): Promise<Int> {
   return 1
 }
 
-const fromDeclaration: () => Promise<Number> = loadNumber
+const fromDeclaration: () => Promise<Int> = loadNumber
 "#,
     );
 
@@ -130,7 +130,7 @@ const fromDeclaration: () => Promise<Number> = loadNumber
         r#"
 import { Promise } from "std/async"
 
-async function loadNumber(): Promise<Number> {
+async function loadNumber(): Promise<Int> {
   return 1
 }
 
@@ -146,7 +146,7 @@ fn checks_async_arrow_values_as_promises() {
         r#"
 import { Promise } from "std/async"
 
-const loadNumber: () => Promise<Number> = async () => 1
+const loadNumber: () => Promise<Int> = async () => 1
 "#,
     );
 
@@ -154,7 +154,7 @@ const loadNumber: () => Promise<Number> = async () => 1
         r#"
 import { Promise } from "std/async"
 
-const loadNumber: () => Promise<Number> = async () => "one"
+const loadNumber: () => Promise<Int> = async () => "one"
 "#,
         "return-type-mismatch",
     );
@@ -164,15 +164,15 @@ const loadNumber: () => Promise<Number> = async () => "one"
 fn checks_explicit_contextual_callback_parameter_types() {
     resolve_ok(
         r#"
-function visit(callback: (value: Number) => String): void {}
+function visit(callback: (value: Int) => String): void {}
 
-visit((value: Number) => String(value))
+visit((value: Int) => String(value))
 "#,
     );
 
     assert_code(
         r#"
-function visit(callback: (value: Number) => String): void {}
+function visit(callback: (value: Int) => String): void {}
 
 visit((value: String) => value)
 "#,
@@ -184,7 +184,7 @@ visit((value: String) => value)
 fn infers_contextual_callback_parameter_types() {
     assert_code(
         r#"
-function visit(callback: (value: Number) => String): void {}
+function visit(callback: (value: Int) => String): void {}
 
 visit((value) => {
   const text: String = value

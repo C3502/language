@@ -34,7 +34,7 @@ assert.ok(declaration)
 assert.deepEqual(declaration.span, { start: 6, end: 11 })
 assert.equal(typeof tsp.version(), 'string')
 
-const factory = 'export class Box { count: Number = 0 }\nexport function box() { return new Box() }'
+const factory = 'export class Box { count: Int = 0 }\nexport function box() { return new Box() }'
 const consumer = 'import { box, Box as Result } from "./factory"\nconst value = box()\nconst count = value.count\nconst invalid: String = count'
 assert.deepEqual(tsp.indexExports(factory).map(symbol => symbol.label), ['Box', 'box'])
 assert.equal(tsp.indexExports('export * from "./factory"'), null)
@@ -42,10 +42,10 @@ const checked = tsp.analyzeEditorProject(JSON.stringify([{ path: 'app.tsp', sour
 assert.ok(checked.diagnostics.some(issue => issue.code === 'initializer-type-mismatch'))
 const bindings = checked.analyses[0].analysis.declarations
 assert.equal(bindings.find(decl => decl.name === 'value').typeName, 'Result')
-assert.equal(bindings.find(decl => decl.name === 'count').typeName, 'Number')
+assert.equal(bindings.find(decl => decl.name === 'count').typeName, 'Int')
 
 const semanticTokens = tsp.semanticTokens(source, 'linux', 'x64')
-assert.equal(semanticTokens[0].tokenType, 'keyword')
+assert.equal(semanticTokens[0].tokenType, 'variable')
 const copyStart = source.indexOf('copy')
 assert.ok(
   semanticTokens.some(
@@ -74,6 +74,52 @@ assert.deepEqual(tsp.semanticTokenTypes(), [
   'annotation',
   'macro',
 ])
+
+const stdNamespaceSource = [
+  'import { Console } from "std/process"',
+  'import { Math, JSON } from "std/utils"',
+  'Console.log("hi")',
+  'const pi = Math.PI',
+  'const value = JSON',
+  '',
+].join('\n')
+const stdNamespaceTokens = tsp.semanticTokens(stdNamespaceSource, 'linux', 'x64')
+for (const name of ['Console', 'Math', 'JSON']) {
+  const starts = [...stdNamespaceSource.matchAll(new RegExp(`\\b${name}\\b`, 'g'))]
+    .map(match => match.index)
+  assert.equal(starts.length, 2, `expected import and use for ${name}`)
+  for (const start of starts) {
+    assert.ok(
+      stdNamespaceTokens.some(
+        token =>
+          token.span.start === start
+          && token.tokenType === 'namespace',
+      ),
+      `missing namespace token for ${name}`,
+    )
+  }
+}
+
+const quoteSource = [
+  'class Interpolated {}',
+  'const members = []',
+  `const node: ClassDeclaration = quote { class \${Interpolated} { \${...members} } }`,
+  '',
+].join('\n')
+const quoteAnalysis = tsp.analyze(quoteSource)
+assert.equal(quoteAnalysis.ok, true)
+assert.equal(quoteAnalysis.quoteScopes.length, 1)
+const quoteScope = quoteAnalysis.quoteScopes[0]
+assert.ok(
+  quoteSource.slice(quoteScope.span.start, quoteScope.span.end)
+    .includes(`class \${Interpolated} { \${...members} }`),
+)
+assert.deepEqual(
+  quoteScope.interpolations.map(span =>
+    quoteSource.slice(span.start, span.end),
+  ),
+  [`\${Interpolated}`, `\${...members}`],
+)
 
 const projectDiagnostics = tsp.checkProject(
   JSON.stringify([

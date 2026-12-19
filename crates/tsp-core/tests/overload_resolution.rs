@@ -17,7 +17,7 @@ fn assert_ok(source: &str) {
 fn rejects_overloads_that_differ_only_by_non_generic_return_type() {
     let result = check(
         r#"
-function convert(): Number {
+function convert(): Int {
   return 1
 }
 
@@ -46,8 +46,8 @@ fn chooses_the_most_specific_overload_by_argument_type() {
 class Base {}
 class Derived extends Base {}
 
-function pick(value: Base): Number { return 1 }
-function pick(value: Derived): Number { return 2 }
+function pick(value: Base): Int { return 1 }
+function pick(value: Derived): Int { return 2 }
 
 const value = pick(new Derived())
 "#,
@@ -68,9 +68,9 @@ const value = pick(new Derived())
 fn prefers_fixed_non_generic_parameters_over_optional_and_rest_overloads() {
     assert_ok(
         r#"
-function pick<T>(value: T = 1): Number { return 1 }
-function pick(...values: Number[]): Number { return 2 }
-function pick(): Number { return 3 }
+function pick<T>(value: T = 1): Int { return 1 }
+function pick(...values: Int[]): Int { return 2 }
+function pick(): Int { return 3 }
 
 const selected = pick()
 "#,
@@ -80,7 +80,7 @@ const selected = pick()
 #[test]
 fn overloads_select_by_the_inferred_default_parameter_type() {
     let source = r#"
-function pick(x = 1): Number { return x }
+function pick(x = 1): Int { return x }
 function pick(x = "s"): String { return x }
 function visit(x = 1): void {}
 function visit(x = "s"): void {}
@@ -90,13 +90,13 @@ visit("text")
 class Picker {
   constructor(x = 1) {}
   constructor(x = "s") {}
-  pick(x = 1): Number { return x }
+  pick(x = 1): Int { return x }
   pick(x = "s"): String { return x }
 }
-const number: Number = pick(42)
+const number: Int = pick(42)
 const text: String = pick("text")
 const instance = new Picker(42)
-const methodNumber: Number = instance.pick(42)
+const methodNumber: Int = instance.pick(42)
 const methodText: String = new Picker("text").pick("text")
 "#;
     assert_ok(source);
@@ -106,8 +106,8 @@ const methodText: String = new Picker("text").pick("text")
     for (call, wrong_type) in [
         ("pick(42)", "String"),
         ("instance.pick(42)", "String"),
-        (r#"pick("text")"#, "Number"),
-        (r#"instance.pick("text")"#, "Number"),
+        (r#"pick("text")"#, "Int"),
+        (r#"instance.pick("text")"#, "Int"),
     ] {
         let result = check(&format!("{source}\nconst wrong: {wrong_type} = {call}"));
         assert_eq!(
@@ -128,11 +128,11 @@ const methodText: String = new Picker("text").pick("text")
 fn overloads_reject_equivalent_inferred_and_annotated_parameter_types() {
     for (source, message) in [
         (
-            "function f(x = 1) {}\nfunction f(x: Number = 2) {}",
+            "function f(x = 1) {}\nfunction f(x: Int = 2) {}",
             "duplicate function overload `f`",
         ),
         (
-            "function f(x: Number = 2) {}\nfunction f(x = 1) {}",
+            "function f(x: Int = 2) {}\nfunction f(x = 1) {}",
             "duplicate function overload `f`",
         ),
         (
@@ -140,11 +140,11 @@ fn overloads_reject_equivalent_inferred_and_annotated_parameter_types() {
             "duplicate function overload `f`",
         ),
         (
-            "class C { f(x = 1) {}\nf(x: Number = 2) {} }",
+            "class C { f(x = 1) {}\nf(x: Int = 2) {} }",
             "duplicate method overload `C.f`",
         ),
         (
-            "class C { constructor(x = 1) {}\nconstructor(x: Number = 2) {} }",
+            "class C { constructor(x = 1) {}\nconstructor(x: Int = 2) {} }",
             "duplicate constructor",
         ),
     ] {
@@ -167,7 +167,7 @@ fn overloads_reject_equivalent_inferred_and_annotated_parameter_types() {
 fn aliases_and_their_targets_have_the_same_overload_signature() {
     for (decl, message) in [
         (
-            "function f(x: N): Number { return x }\nfunction f(x: Number): String { return \"s\" }",
+            "function f(x: N): Int { return x }\nfunction f(x: Int): String { return \"s\" }",
             "duplicate function overload `f`",
         ),
         (
@@ -175,19 +175,19 @@ fn aliases_and_their_targets_have_the_same_overload_signature() {
             "duplicate function overload `f`",
         ),
         (
-            "interface I { f(x: N): Number\nf(x: Number): String }",
+            "interface I { f(x: N): Int\nf(x: Int): String }",
             "duplicate interface overload `f`",
         ),
         (
-            "interface I { (x: N): Number\n(x: Number): String }",
+            "interface I { (x: N): Int\n(x: Int): String }",
             "duplicate interface call signature",
         ),
         (
-            "interface I { new (x: N): I\nnew (x: Number): I }",
+            "interface I { new (x: N): I\nnew (x: Int): I }",
             "duplicate interface construct signature",
         ),
     ] {
-        let source = format!("{decl}\ntype N = Number");
+        let source = format!("{decl}\ntype N = Int");
         let diagnostics = check(&source).diagnostics;
         assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
         assert_eq!(diagnostics[0].code(), "duplicate-overload");
@@ -198,14 +198,14 @@ fn aliases_and_their_targets_have_the_same_overload_signature() {
     }
 
     assert_ok(
-        r#"type N = Number
-interface I { f(x: N): Number
+        r#"type N = Int
+interface I { f(x: N): Int
               f(x: String): String }
-interface Shadow<N> { f(x: N): Number
-                      f(x: Number): Number }
-function f(x: N): Number { return x }
+interface Shadow<N> { f(x: N): Int
+                      f(x: Int): Int }
+function f(x: N): Int { return x }
 function f(x: String): String { return x }
-const n: Number = f(42)
+const n: Int = f(42)
 const text: String = f("ok")"#,
     );
 }

@@ -37,9 +37,9 @@ enum Result<T, E> {
   Empty(),
 }
 
-const ok: Result<Number, NetworkError> = Result.Ok(1)
-const err: Result<Number, NetworkError> = Result.Err(new NetworkError())
-const empty: Result<Number, NetworkError> = Result.Empty()
+const ok: Result<Int, NetworkError> = Result.Ok(1)
+const err: Result<Int, NetworkError> = Result.Err(new NetworkError())
+const empty: Result<Int, NetworkError> = Result.Empty()
 "#,
     );
 
@@ -53,7 +53,7 @@ enum Result<T, E> {
   Err(error: E),
 }
 
-const bad: Result<Number, NetworkError> = Result.Ok("one")
+const bad: Result<Int, NetworkError> = Result.Ok("one")
 "#,
         "initializer-type-mismatch",
     );
@@ -65,8 +65,8 @@ fn checks_std_iterator_result_payloads() {
         r#"
 import { IteratorResult } from "std/collections"
 
-const yielded: IteratorResult<Number> = IteratorResult.Yield(1)
-const done: IteratorResult<Number> = IteratorResult.Done(undefined)
+const yielded: IteratorResult<Int> = IteratorResult.Yield(1)
+const done: IteratorResult<Int> = IteratorResult.Done(undefined)
 "#,
     );
 
@@ -74,7 +74,7 @@ const done: IteratorResult<Number> = IteratorResult.Done(undefined)
         r#"
 import { IteratorResult } from "std/collections"
 
-const bad: IteratorResult<Number> = IteratorResult.Yield("one")
+const bad: IteratorResult<Int> = IteratorResult.Yield("one")
 "#,
         "initializer-type-mismatch",
     );
@@ -90,7 +90,7 @@ enum Result<T, E> {
 }
 
 const inferred = Result.Ok(1)
-const copy: Result<Number, unknown> = inferred
+const copy: Result<Int, unknown> = inferred
 "#,
     );
 }

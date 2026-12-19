@@ -6,7 +6,7 @@ fn sources(main: &str) -> Vec<ProjectSource> {
         ProjectSource::new("main.tsp", main),
         ProjectSource::new(
             "dep.tsp",
-            "export let n: Number = 1\nexport interface TypeOnly {}",
+            "export let n: Int = 1\nexport interface TypeOnly {}",
         ),
         ProjectSource::new("paths.tsp", r#"export const path = "./dep""#),
     ]
@@ -22,7 +22,7 @@ const choose = (1 + 2 == 3) && true
 const a = await import(choose ? choices[1] : "./unused")
 const b = await import(match (false) { true => "./missing", false => `./${"dep"}` })
 const c = await import(path)
-const ok: Number = a.n
+const ok: Int = a.n
 const wrongA: String = a.n
 const wrongB: String = b.n
 const wrongC: String = c.n
@@ -85,8 +85,8 @@ const missing = "absent"
 const wide: String = key + ""
 const alias = M
 const loaded = await import("./dep")
-const ok: Number = {receiver}[wide]
-const alsoOk: Number = {receiver}["" + key]
+const ok: Int = {receiver}[wide]
+const alsoOk: Int = {receiver}["" + key]
 const wrong: String = {receiver}[key]
 const absent = {receiver}[missing]
 "#
@@ -161,7 +161,7 @@ import { Evaluation, EvaluationTarget } from "std"
 @Evaluation(EvaluationTarget.CompileTime)
 function select(stem: String): String { return "./" + stem }
 const m = await import(select("dep"))
-const ok: Number = m.n
+const ok: Int = m.n
 "#,
     );
     let ds = check_project_sources(&files);
@@ -213,7 +213,7 @@ import { Box } from "./dep"
     );
     files[1] = ProjectSource::new(
         "dep.tsp",
-        "export class Box { n: Number = 0 }\nexport const box = new Box()",
+        "export class Box { n: Int = 0 }\nexport const box = new Box()",
     );
     let ds = check_project_sources(&files);
     assert!(ds.is_empty(), "{ds:#?}");
@@ -248,7 +248,7 @@ fn named_namespace_reexport_keeps_its_identity_through_an_alias() {
 import { child } from "./root"
 const key = "n"
 const alias = child
-const ok: Number = alias[key]
+const ok: Int = alias[key]
 const bad: String = alias[key]
 alias[key]++
 "#,

@@ -9,7 +9,7 @@ fn string_growth_source(assignment: &str, iterations: usize) -> ProjectSource {
 import {{ Evaluation, EvaluationTarget }} from "std"
 
 @Evaluation(EvaluationTarget.CompileTime)
-function amplify(iterations: Number): Number {{
+function amplify(iterations: Int): Int {{
   let text = "é"
   let index = 0
   while (index < iterations) {{
@@ -21,7 +21,7 @@ function amplify(iterations: Number): Number {{
 }}
 
 annotation Marker {{
-  constructor(public value: Number) {{}}
+  constructor(public value: Int) {{}}
 }}
 
 @Marker(amplify({iterations}))

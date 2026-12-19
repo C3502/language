@@ -11,7 +11,7 @@ fn quoted_references_use_the_defining_module() {
 import type { ClassDeclaration } from "std/ast"
 import { number as imported } from "./helpers"
 
-type Result = Number
+type Result = Int
 function helper(): Result { return 1 }
 
 export macro Generate(target: ClassDeclaration): ClassDeclaration {
@@ -24,10 +24,7 @@ export macro Generate(target: ClassDeclaration): ClassDeclaration {
 }
 "#,
         ),
-        ProjectSource::new(
-            "helpers.tsp",
-            "export function number(): Number { return 1 }",
-        ),
+        ProjectSource::new("helpers.tsp", "export function number(): Int { return 1 }"),
         ProjectSource::new(
             "main.tsp",
             r#"
@@ -38,14 +35,14 @@ function imported(): String { return "caller" }
 @Generate
 export class Generated {}
 
-const result: Number = new Generated().fromLocal()
+const result: Int = new Generated().fromLocal()
 "#,
         ),
         ProjectSource::new(
             "consumer.tsp",
             r#"
 import { Generated } from "./main"
-const result: Number = new Generated().fromLocal()
+const result: Int = new Generated().fromLocal()
 const wrong: String = new Generated().fromLocal()
 "#,
         ),
@@ -67,10 +64,10 @@ fn quote_names_from_a_macro_helper_use_the_helpers_module() {
             "helper.tsp",
             r#"
 import type { ClassDeclaration } from "std/ast"
-const value: Number = 1
+const value: Int = 1
 
 export function generate(): ClassDeclaration {
-  return quote { class Generated { read(): Number { return value } } }
+  return quote { class Generated { read(): Int { return value } } }
 }
 "#,
         ),
@@ -109,7 +106,7 @@ fn a_quoted_macro_annotation_uses_the_defining_module() {
 import type { ClassDeclaration } from "std/ast"
 
 macro Finish(target: ClassDeclaration): ClassDeclaration {
-  return quote { class Finished { value: Number = 1 } }
+  return quote { class Finished { value: Int = 1 } }
 }
 
 export macro Generate(target: ClassDeclaration): ClassDeclaration {
@@ -130,7 +127,7 @@ macro Finish(target: ClassDeclaration): ClassDeclaration {
 @Generate
 class Original {}
 
-const result: Number = new Finished().value
+const result: Int = new Finished().value
 "#,
         ),
     ]);
@@ -145,8 +142,8 @@ fn quoted_annotations_and_constants_use_the_defining_module() {
             "macros.tsp",
             r#"
 import type { ClassDeclaration } from "std/ast"
-annotation Label { constructor(value: Number) {} }
-const label: Number = 42
+annotation Label { constructor(value: Int) {} }
+const label: Int = 42
 
 export macro Generate(target: ClassDeclaration): ClassDeclaration {
   return quote { @Label(label) class Generated {} }
@@ -190,7 +187,7 @@ export macro Generate(target: ClassDeclaration): ClassDeclaration {
             "main.tsp",
             r#"
 import { Generate } from "./macros"
-type CallerType = Number
+type CallerType = Int
 const callerValue = 1
 @Generate
 class Original {}
@@ -217,16 +214,16 @@ fn interpolation_explicitly_uses_the_callers_binding() {
             "macros.tsp",
             r#"
 import type { ClassDeclaration, Expression } from "std/ast"
-import { createIdentifier } from "std/ast"
+import { Identifier } from "std/ast"
 
-function read(): Number { return 1 }
+function read(): Int { return 1 }
 
 export macro Generate(target: ClassDeclaration): ClassDeclaration {
-  const name = createIdentifier("read")
+  const name = Identifier.create("read")
   const expression: Expression = quote { read() }
   return quote {
     class Generated {
-      original(): Number { return ${expression} }
+      original(): Int { return ${expression} }
       injected(): String { return ${name}() }
     }
   }
@@ -252,19 +249,19 @@ fn same_module_quotes_ignore_local_shadows_and_keep_generated_names() {
     let source = r#"
 import type { ClassDeclaration } from "std/ast"
 
-const value: Number = 1
+const value: Int = 1
 macro Generate(target: ClassDeclaration): ClassDeclaration {
   return quote {
     class Generated {
-      read(): Number {
-        function useValue(): Number { return value }
+      read(): Int {
+        function useValue(): Int { return value }
         return useValue()
       }
     }
   }
 }
 
-function caller(value: String): Number {
+function caller(value: String): Int {
   @Generate
   class Original {}
   return new Generated().read()
@@ -290,10 +287,10 @@ fn a_macro_local_cannot_accidentally_reference_a_runtime_namesake() {
         r#"
 import type { ClassDeclaration } from "std/ast"
 
-const value: Number = 1
+const value: Int = 1
 macro Generate(target: ClassDeclaration): ClassDeclaration {
   const value = 2
-  return quote { class Generated { read(): Number { return value } } }
+  return quote { class Generated { read(): Int { return value } } }
 }
 
 @Generate

@@ -3,7 +3,6 @@
 mod annotations;
 pub mod ast;
 mod ast_parse_api;
-mod bigint;
 pub mod check;
 mod compile_time;
 mod control_flow;
@@ -22,6 +21,7 @@ mod static_module_path;
 pub mod stdlib;
 pub mod stdlib_sources;
 pub mod target;
+pub mod tree_shake;
 mod validation;
 
 use std::path::{Path, PathBuf};
@@ -32,11 +32,11 @@ pub use check::{
     check_with_modules, check_with_modules_and_target, CheckDiagnostic, CheckPhase, CheckResult,
     ProjectCheckDiagnostic,
 };
-pub use diagnostic::Diagnostic;
+pub use diagnostic::{Diagnostic, DiagnosticSeverity};
 pub use macros::{MacroExpansion, MacroModule};
 pub use parser::{
-    parse, parse_for_path, parse_syntax, parse_syntax_for_path, parse_syntax_with_kind,
-    parse_with_kind, validate_source,
+    parse, parse_for_path, parse_syntax, parse_syntax_for_path, parse_syntax_recovering_for_path,
+    parse_syntax_recovering_with_kind, parse_syntax_with_kind, parse_with_kind, validate_source,
 };
 /// Resolves an AST that has already been macro-expanded.
 ///
@@ -50,6 +50,7 @@ pub use span::Span;
 pub use target::{
     filter_source_file, Architecture, CompilationTarget, EvaluationPhase, FilteredSource, Platform,
 };
+pub use tree_shake::{tree_shake_file, tree_shake_project, TreeShakeRoots};
 
 /// Parses and macro-expands an in-memory source file.
 ///
@@ -161,8 +162,14 @@ fn validate_expansion(
         return Err(diagnostics);
     }
     let expanded = expand();
-    if !expanded.diagnostics.is_empty() {
-        return Err(expanded.diagnostics);
+    let fatal = expanded
+        .diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.severity.is_error())
+        .cloned()
+        .collect::<Vec<_>>();
+    if !fatal.is_empty() {
+        return Err(fatal);
     }
     validate(&expanded.source_file)?;
     Ok(expanded.source_file)

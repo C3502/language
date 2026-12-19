@@ -30,12 +30,12 @@ fn namespace_named_source_reexports_alias_types_and_values() {
             "model.tsp",
             r#"
 export interface Shape {
-  value: Number
+  value: Int
 }
 export class Model implements Shape {
-  value: Number = 1
+  value: Int = 1
 }
-export const count: Number = 1
+export const count: Int = 1
 "#,
         ),
         (
@@ -47,9 +47,9 @@ export namespace Api {
 }
 
 const item: Api.Item = new Api.Item()
-const value: Number = item.value
+const value: Int = item.value
 const shape: Api.Contract = item
-const total: Number = Api.total
+const total: Int = Api.total
 "#,
         ),
     ]);
@@ -62,12 +62,12 @@ fn namespace_star_reexports_publish_values_and_types_but_not_default() {
             "model.tsp",
             r#"
 export interface Shape {
-  value: Number
+  value: Int
 }
 export class Box implements Shape {
-  value: Number = 1
+  value: Int = 1
 }
-export const count: Number = 1
+export const count: Int = 1
 export default class Hidden {}
 "#,
         ),
@@ -79,7 +79,7 @@ export namespace Api {
 }
 
 const box: Api.Box = new Api.Box()
-const count: Number = Api.count
+const count: Int = Api.count
 const shape: Api.Shape = box
 "#,
         ),
@@ -108,7 +108,7 @@ const defaultExport = Api.default
 #[test]
 fn namespace_type_only_source_reexports_do_not_publish_values() {
     let diagnostics = diagnostics(&[
-        ("model.tsp", "export class Model { value: Number = 1 }"),
+        ("model.tsp", "export class Model { value: Int = 1 }"),
         (
             "api.tsp",
             r#"
@@ -156,7 +156,7 @@ fn namespace_reexports_reject_conflicts_and_ambiguous_stars() {
             "api.tsp",
             r#"
 export namespace Api {
-  export const Item: Number = 1
+  export const Item: Int = 1
   export { Model as Item } from "./model"
 }
 "#,
@@ -172,8 +172,8 @@ export namespace Api {
     );
 
     let ambiguous = diagnostics(&[
-        ("left.tsp", "export const value: Number = 1"),
-        ("right.tsp", "export const value: Number = 2"),
+        ("left.tsp", "export const value: Int = 1"),
+        ("right.tsp", "export const value: Int = 2"),
         (
             "api.tsp",
             r#"

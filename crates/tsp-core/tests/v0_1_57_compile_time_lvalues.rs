@@ -51,7 +51,7 @@ fn marker_main(imports: &str, calls: &[(&str, &str)]) -> String {
 import {{ {imports} }} from "./lib"
 
 annotation Marker {{
-  constructor(public value: Number) {{}}
+  constructor(public value: Int) {{}}
 }}
 
 {markers}
@@ -66,7 +66,7 @@ fn writes_array_index_assignments_during_compile_time_evaluation() {
             r#"
 {IMPL}
 {CT}
-export function indexWrite(): Number {{
+export function indexWrite(): Int {{
   let values = [1, 2, 3]
   values[1] = 40
   if (values[1] != 40) {{ return 1 / 0 }}
@@ -88,7 +88,7 @@ fn writes_compound_and_update_array_lvalues() {
             r#"
 {IMPL}
 {CT}
-export function compoundAndUpdate(): Number {{
+export function compoundAndUpdate(): Int {{
   let values = [1, 2, 3]
   values[2] += 1
   let postIncrement = values[0]++
@@ -114,21 +114,21 @@ fn reports_stable_compile_time_errors_for_invalid_write_indices() {
             r#"
 {IMPL}
 {CT}
-export function outOfBounds(): Number {{
+export function outOfBounds(): Int {{
   let values = [1]
   values[2] = 3
   return 0
 }}
 
 {CT}
-export function negative(): Number {{
+export function negative(): Int {{
   let values = [1]
   values[-1] = 3
   return 0
 }}
 
 {CT}
-export function fractional(): Number {{
+export function fractional(): Int {{
   let values = [1]
   values[0.5] = 3
   return 0
@@ -161,7 +161,7 @@ export function fractional(): Number {{
     assert_eq!(
         found
             .iter()
-            .filter(|(_, message)| message.contains("non-negative integer"))
+            .filter(|(_, message)| message.contains("non-negative Int"))
             .count(),
         2,
         "expected negative and fractional index diagnostics: {found:#?}"
@@ -175,21 +175,21 @@ fn reports_clear_errors_for_read_only_write_targets() {
             r#"
 {IMPL}
 {CT}
-export function writeString(): Number {{
+export function writeString(): Int {{
   let text = "abc"
   text[0] = "z"
   return 0
 }}
 
 {CT}
-export function writeNonArray(): Number {{
+export function writeNonArray(): Int {{
   let value = 1
   value[0] = 2
   return 0
 }}
 
 {CT}
-export function writeMember(): Number {{
+export function writeMember(): Int {{
   let value = 1
   value.field = 2
   return 0
@@ -222,7 +222,7 @@ export function writeMember(): Number {{
     assert!(
         found
             .iter()
-            .any(|(_, message)| message.contains("Number") && message.contains("index")),
+            .any(|(_, message)| message.contains("Int") && message.contains("index")),
         "missing non-array index diagnostic: {found:#?}"
     );
     assert!(
@@ -238,13 +238,13 @@ fn writes_nested_array_indices_and_shares_array_arguments() {
             r#"
 {IMPL}
 {CT}
-function replaceFirst(values: Array<Number>): Array<Number> {{
+function replaceFirst(values: Array<Int>): Array<Int> {{
   values[0] = 99
   return values
 }}
 
 {CT}
-export function nestedWrite(): Number {{
+export function nestedWrite(): Int {{
   let matrix = [[1, 2], [3, 4]]
   matrix[0][1] = 9
   if (matrix[0][1] != 9) {{ return 1 / 0 }}
@@ -255,7 +255,7 @@ export function nestedWrite(): Number {{
 }}
 
 {CT}
-export function argumentReferenceSemantics(): Number {{
+export function argumentReferenceSemantics(): Int {{
   let original = [1, 2, 3]
   let updated = replaceFirst(original)
   if (original[0] != 99) {{ return 1 / 0 }}
@@ -283,7 +283,7 @@ fn keeps_identifier_assignment_short_circuits_and_budgets_intact() {
             r#"
 {IMPL}
 {CT}
-export function identifierWrite(): Number {{
+export function identifierWrite(): Int {{
   let value = 1
   value = value + 41
   if (value != 42) {{ return 1 / 0 }}
@@ -291,7 +291,7 @@ export function identifierWrite(): Number {{
 }}
 
 {CT}
-export function logicalShortCircuits(): Number {{
+export function logicalShortCircuits(): Int {{
   let values = [0, 1]
   values[0] ||= 2
   values[1] &&= 3
@@ -322,7 +322,7 @@ fn index_writes_still_respect_instruction_and_result_size_budgets() {
             r#"
 {IMPL}
 {CT}
-export function endlessWrite(): Number {{
+export function endlessWrite(): Int {{
   let values = [0]
   let index = 0
   while (true) {{
@@ -348,7 +348,7 @@ fn index_writes_still_respect_result_size_budget() {
             r#"
 {IMPL}
 {CT}
-export function oversizedResult(): Array<Number> {{
+export function oversizedResult(): Array<Int> {{
   let values = [{oversized}]
   values[0] = 1
   return values

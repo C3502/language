@@ -44,11 +44,11 @@ class Service {
     assert_resolve_code(
         r#"
 class Service {
-  static convert(value: Number): Number {
+  static convert(value: Int): Int {
     return value
   }
 
-  static convert(value: Number): String {
+  static convert(value: Int): String {
     return "value"
   }
 }
@@ -59,8 +59,8 @@ class Service {
     assert_resolve_code(
         r#"
 class Service {
-  convert<T extends Number>(value: Array<T>): void {}
-  convert<U extends Number>(value: Array<U>): void {}
+  convert<T extends Int>(value: Array<T>): void {}
+  convert<U extends Int>(value: Array<U>): void {}
 }
 "#,
         "duplicate-method-overload",
@@ -72,11 +72,11 @@ fn keeps_distinct_method_overloads() {
     resolve_ok(
         r#"
 class Service {
-  convert(value?: Number): void {}
-  convert(value: Number): void {}
+  convert(value?: Int): void {}
+  convert(value: Int): void {}
 
-  collect(...values: Number[]): void {}
-  collect(values: Number[]): void {}
+  collect(...values: Int[]): void {}
+  collect(values: Int[]): void {}
 
   parse<T>(value: T): T {
     return value
@@ -86,10 +86,10 @@ class Service {
     return value
   }
 
-  constrained<T extends Number>(value: T): void {}
+  constrained<T extends Int>(value: T): void {}
   constrained<U extends String>(value: U): void {}
 
-  static convert(value: Number): Number {
+  static convert(value: Int): Int {
     return value
   }
 
@@ -114,16 +114,16 @@ class Animal {
 class Dog extends Animal {}
 
 class Base {
-  value: Number = 1
-  optional?: Number
-  readonly fixed: Number = 1
+  value: Int = 1
+  optional?: Int
+  readonly fixed: Int = 1
   pet: Animal = new Animal()
 
-  run(value: Number): Animal {
+  run(value: Int): Animal {
     return new Animal()
   }
 
-  protected convert(value: String): Number {
+  protected convert(value: String): Int {
     return 1
   }
 
@@ -133,14 +133,14 @@ class Base {
 }
 
 class Derived extends Base {
-  override value: Number = 2
-  override optional: Number = 1
-  override fixed: Number = 2
+  override value: Int = 2
+  override optional: Int = 1
+  override fixed: Int = 2
   override pet: Dog = new Dog()
-  override run(value: Number | String): Dog {
+  override run(value: Int | String): Dog {
     return new Dog()
   }
-  override convert(value: String): Number {
+  override convert(value: String): Int {
     return 2
   }
   override map<U>(value: U): U {
@@ -160,7 +160,7 @@ class Base {
 }
 
 class Derived extends Base {
-  override run: Number = 1
+  override run: Int = 1
 }
 "#,
         "override-member-kind",
@@ -169,7 +169,7 @@ class Derived extends Base {
     assert_resolve_code(
         r#"
 class Base {
-  value: Number = 1
+  value: Int = 1
 }
 
 class Derived extends Base {
@@ -211,7 +211,7 @@ fn rejects_incompatible_override_properties_and_methods() {
     assert_resolve_code(
         r#"
 class Base {
-  value: Number = 1
+  value: Int = 1
 }
 
 class Derived extends Base {
@@ -224,7 +224,7 @@ class Derived extends Base {
     assert_resolve_code(
         r#"
 class Base {
-  static value: Number = 1
+  static value: Int = 1
 }
 
 class Derived extends Base {
@@ -237,11 +237,11 @@ class Derived extends Base {
     assert_resolve_code(
         r#"
 class Base {
-  value: Number = 1
+  value: Int = 1
 }
 
 class Derived extends Base {
-  override value?: Number
+  override value?: Int
 }
 "#,
         "override-property-optionality",
@@ -250,11 +250,11 @@ class Derived extends Base {
     assert_resolve_code(
         r#"
 class Base {
-  value: Number = 1
+  value: Int = 1
 }
 
 class Derived extends Base {
-  override readonly value: Number = 2
+  override readonly value: Int = 2
 }
 "#,
         "override-property-readonly",
@@ -263,13 +263,13 @@ class Derived extends Base {
     assert_resolve_code(
         r#"
 class Base {
-  run(value: Number): Number {
+  run(value: Int): Int {
     return value
   }
 }
 
 class Derived extends Base {
-  override run(value: String): Number {
+  override run(value: String): Int {
     return 1
   }
 }
@@ -280,7 +280,7 @@ class Derived extends Base {
     assert_resolve_code(
         r#"
 class Base {
-  run(): Number {
+  run(): Int {
     return 1
   }
 }
@@ -300,7 +300,7 @@ fn rejects_incompatible_override_generics() {
     assert_resolve_code(
         r#"
 class Base {
-  convert<T extends Number>(value: T): T {
+  convert<T extends Int>(value: T): T {
     return value
   }
 }

@@ -11,6 +11,9 @@ use crate::{js_string, reserved_word, unbindable_name, PROCESS_MODULE};
 pub(crate) struct BundleContext {
     pub module_var: String,
     pub imports: HashMap<String, String>,
+    /// The exports of every relative module this module depends on, keyed by
+    /// the module specifier as it is written in the source.
+    pub import_exports: HashMap<String, crate::modules::ModuleExports>,
     pub exports: Vec<BundleExport>,
 }
 
@@ -36,6 +39,7 @@ pub(crate) struct Emitter {
     class_names: BTreeSet<String>,
     enums: HashMap<String, bool>,
     existing_values: BTreeSet<String>,
+    compile_time_names: BTreeSet<String>,
     declared_namespaces: BTreeSet<String>,
     namespace_members: HashMap<String, BTreeSet<String>>,
     namespace_scopes: Vec<NamespaceScope>,
@@ -48,6 +52,7 @@ pub(crate) struct Emitter {
     needed_interfaces: BTreeSet<String>,
     fn_type_params: Vec<Vec<String>>,
     class_type_params: Vec<Vec<String>>,
+    return_types: Vec<Option<TypeNode>>,
 }
 
 struct CompiledPattern {
@@ -80,6 +85,7 @@ impl Emitter {
         class_names: BTreeSet<String>,
         enums: HashMap<String, bool>,
         existing_values: BTreeSet<String>,
+        compile_time_names: BTreeSet<String>,
         operators_enabled: bool,
         bundle: Option<BundleContext>,
     ) -> Self {
@@ -99,6 +105,7 @@ impl Emitter {
             class_names,
             enums,
             existing_values,
+            compile_time_names,
             declared_namespaces: BTreeSet::new(),
             namespace_members: HashMap::new(),
             namespace_scopes: Vec::new(),
@@ -111,6 +118,7 @@ impl Emitter {
             needed_interfaces: BTreeSet::new(),
             fn_type_params: Vec::new(),
             class_type_params: Vec::new(),
+            return_types: Vec::new(),
         }
     }
 
@@ -212,10 +220,10 @@ impl Emitter {
                     return found;
                 }
                 match text {
-                    "Number" | "number" => self.descriptor_call("prim", "\"Number\""),
+                    "Int" | "int" => self.descriptor_call("prim", "\"Int\""),
+                    "Float" | "float" => self.descriptor_call("prim", "\"Float\""),
                     "String" | "string" => self.descriptor_call("prim", "\"String\""),
                     "Boolean" | "boolean" => self.descriptor_call("prim", "\"Boolean\""),
-                    "BigInt" | "bigint" => self.descriptor_call("prim", "\"BigInt\""),
                     "Symbol" | "symbol" => self.descriptor_call("prim", "\"Symbol\""),
                     "undefined" | "void" => self.descriptor_call("prim", "\"Undefined\""),
                     "null" => self.descriptor_call("prim", "\"Null\""),
@@ -257,6 +265,20 @@ impl Emitter {
                     .map(|segment| segment.name.clone())
                     .collect::<Vec<_>>()
                     .join(".");
+                if matches!(
+                    path.as_str(),
+                    "Int.Int8"
+                        | "Int.Int16"
+                        | "Int.Int32"
+                        | "Int.UInt8"
+                        | "Int.UInt16"
+                        | "Int.UInt32"
+                        | "Int.UInt64"
+                        | "Float.Float32"
+                ) && arguments.is_empty()
+                {
+                    return self.descriptor_call("prim", &js_string(&path));
+                }
                 let args: Vec<String> = arguments
                     .iter()
                     .map(|argument| self.emit_type_descriptor(argument))
@@ -551,6 +573,11 @@ impl Emitter {
             return;
         }
         let source = declaration.source.value.as_str();
+        if crate::is_compile_time_module(source) {
+            // `std/ast` and `std/types` only exist while the compiler runs.
+            // Importing them must not emit any runtime import statement.
+            return;
+        }
         if source.starts_with('.') && self.bundle.is_some() {
             self.emit_local_module_binding(source, declaration);
             return;
@@ -598,6 +625,20 @@ impl Emitter {
     }
 
     fn emit_local_module_binding(&mut self, source: &str, declaration: &ImportDeclaration) {
+        let exports = self
+            .bundle
+            .as_ref()
+            .and_then(|bundle| bundle.import_exports.get(source))
+            .cloned();
+        if exports
+            .as_ref()
+            .is_some_and(|exports| exports.body_is_compile_time_only)
+        {
+            // The imported module only declares macros, types and other
+            // compile-time entities, so the whole import statement is erased
+            // and the module is never initialized at runtime.
+            return;
+        }
         let Some(module_var) = self
             .bundle
             .as_ref()
@@ -607,10 +648,12 @@ impl Emitter {
             return;
         };
         if let Some(default) = &declaration.default_import {
-            self.check_binding_name(default);
-            let expression = format!("{module_var}[\"default\"]");
-            self.line(&format!("const {} = {expression};", default.name));
-            self.live_bindings.insert(default.name.clone(), expression);
+            if !self.target_export_is_compile_time(source, "default") {
+                self.check_binding_name(default);
+                let expression = format!("{module_var}[\"default\"]");
+                self.line(&format!("const {} = {expression};", default.name));
+                self.live_bindings.insert(default.name.clone(), expression);
+            }
         }
         if let Some(namespace) = &declaration.namespace_import {
             self.check_binding_name(namespace);
@@ -626,6 +669,11 @@ impl Emitter {
                 self.unsupported(specifier.span, "以字符串命名的导入项");
                 continue;
             };
+            if self.target_export_is_compile_time(source, &imported.name) {
+                // Macros, types, interfaces and annotations have no runtime
+                // representation, so the binding is dropped.
+                continue;
+            }
             let local = specifier.local.as_ref().unwrap_or(imported);
             self.check_binding_name(local);
             if self.is_interface_name(&imported.name) {
@@ -636,6 +684,23 @@ impl Emitter {
             self.line(&format!("const {} = {expression};", local.name));
             self.live_bindings.insert(local.name.clone(), expression);
         }
+    }
+
+    /// Whether the named export of a relative module only exists at compile
+    /// time.
+    fn target_export_is_compile_time(&self, source: &str, name: &str) -> bool {
+        self.bundle
+            .as_ref()
+            .and_then(|bundle| bundle.import_exports.get(source))
+            .is_some_and(|exports| exports.is_compile_time(name))
+    }
+
+    /// Whether a relative module only declares compile-time entities.
+    fn target_module_is_compile_time_only(&self, source: &str) -> bool {
+        self.bundle
+            .as_ref()
+            .and_then(|bundle| bundle.import_exports.get(source))
+            .is_some_and(|exports| exports.body_is_compile_time_only)
     }
 
     fn emit_std_import(&mut self, declaration: &ImportDeclaration, source: &str) {
@@ -650,6 +715,20 @@ impl Emitter {
                 return;
             }
         };
+        if module == "std/operator"
+            && !declaration.named_imports.is_empty()
+            && declaration.named_imports.iter().all(|specifier| {
+                specifier.is_type_only
+                    || specifier
+                        .imported
+                        .as_identifier()
+                        .is_some_and(|imported| self.is_interface_name(&imported.name))
+            })
+        {
+            // Every export of `std/operator` is a protocol interface, so the
+            // import carries no runtime value and is erased.
+            return;
+        }
         for specifier in &declaration.named_imports {
             if specifier.is_type_only {
                 continue;
@@ -817,10 +896,22 @@ impl Emitter {
                     };
                     let expr = match source {
                         Some(source) => {
+                            if self.target_export_is_compile_time(&source.value, &local.name) {
+                                // The re-exported binding only exists at compile
+                                // time, so it has no runtime export.
+                                continue;
+                            }
                             let module_var = self.relative_module_var(&source.value);
                             format!("{module_var}[{}]", js_string(&local.name))
                         }
-                        None => self.render_identifier(&local.name),
+                        None => {
+                            if self.compile_time_names.contains(&local.name) {
+                                // A local macro, type, interface or annotation
+                                // has no runtime export.
+                                continue;
+                            }
+                            self.render_identifier(&local.name)
+                        }
                     };
                     self.register_export(&exported, expr);
                 }
@@ -828,17 +919,19 @@ impl Emitter {
             ExportKind::All {
                 namespace, source, ..
             } => {
-                let module_var = self.relative_module_var(&source.value);
-                match namespace {
-                    Some(ModuleExportName::Identifier(identifier)) => {
-                        self.register_export(&identifier.name, module_var);
-                    }
-                    Some(ModuleExportName::String(string)) => {
-                        self.register_export(&string.value, module_var);
-                    }
-                    None => {
-                        if let Some(bundle) = &mut self.bundle {
-                            bundle.exports.push(BundleExport::Star(module_var));
+                if !self.target_module_is_compile_time_only(&source.value) {
+                    let module_var = self.relative_module_var(&source.value);
+                    match namespace {
+                        Some(ModuleExportName::Identifier(identifier)) => {
+                            self.register_export(&identifier.name, module_var);
+                        }
+                        Some(ModuleExportName::String(string)) => {
+                            self.register_export(&string.value, module_var);
+                        }
+                        None => {
+                            if let Some(bundle) = &mut self.bundle {
+                                bundle.exports.push(BundleExport::Star(module_var));
+                            }
                         }
                     }
                 }
@@ -952,6 +1045,11 @@ impl Emitter {
                         self.unsupported(declaration.span, "以字符串命名的导出项");
                         continue;
                     };
+                    if self.compile_time_names.contains(&local.name) {
+                        // A local macro, type, interface or annotation has no
+                        // runtime export.
+                        continue;
+                    }
                     if reserved_word(&local.name) {
                         self.reserved_reference(local.span, &local.name);
                     }
@@ -993,6 +1091,7 @@ impl Emitter {
         if has_type_params {
             self.fn_type_params.push(type_params);
         }
+        self.return_types.push(declaration.return_type.clone());
         let parameters = self.emit_parameters(&declaration.parameters, false);
         let mut function_scope = BTreeSet::new();
         collect_parameter_names(&declaration.parameters, &mut function_scope);
@@ -1029,6 +1128,7 @@ impl Emitter {
             if has_type_params {
                 self.fn_type_params.pop();
             }
+            self.return_types.pop();
             return;
         }
         let async_prefix = if declaration.is_async { "async " } else { "" };
@@ -1048,6 +1148,7 @@ impl Emitter {
         if has_type_params {
             self.fn_type_params.pop();
         }
+        self.return_types.pop();
     }
 
     fn emit_parameters(&mut self, parameters: &[Parameter], allow_modifiers: bool) -> String {
@@ -1063,7 +1164,10 @@ impl Emitter {
             }
             let mut item = pattern;
             if let Some(default_value) = &parameter.default_value {
-                let value = self.emit_expression(default_value);
+                let value = match parameter.type_node.as_ref() {
+                    Some(type_node) => self.emit_expression_for_type(default_value, type_node),
+                    None => self.emit_expression(default_value),
+                };
                 item.push_str(&format!(" = {value}"));
             }
             rendered.push(item);
@@ -1126,7 +1230,10 @@ impl Emitter {
             let pattern = self.emit_binding_pattern(&declarator.pattern);
             match &declarator.initializer {
                 Some(initializer) => {
-                    let value = self.emit_expression(initializer);
+                    let value = match declarator.type_node.as_ref() {
+                        Some(type_node) => self.emit_expression_for_type(initializer, type_node),
+                        None => self.emit_expression(initializer),
+                    };
                     self.line(&format!("{prefix}{keyword} {pattern} = {value};"));
                 }
                 None => {
@@ -1152,7 +1259,10 @@ impl Emitter {
             let pattern = self.emit_binding_pattern(&declarator.pattern);
             match &declarator.initializer {
                 Some(initializer) => {
-                    let value = self.emit_expression(initializer);
+                    let value = match declarator.type_node.as_ref() {
+                        Some(type_node) => self.emit_expression_for_type(initializer, type_node),
+                        None => self.emit_expression(initializer),
+                    };
                     parts.push(format!("{pattern} = {value}"));
                 }
                 None => parts.push(pattern),
@@ -1164,11 +1274,49 @@ impl Emitter {
     fn emit_return(&mut self, statement: &ReturnStatement) {
         match &statement.argument {
             Some(argument) => {
-                let value = self.emit_expression(argument);
+                let return_type = self
+                    .return_types
+                    .last()
+                    .and_then(|type_node| type_node.as_ref())
+                    .cloned();
+                let value = match return_type.as_ref() {
+                    Some(type_node) => self.emit_expression_for_type(argument, type_node),
+                    None => self.emit_expression(argument),
+                };
                 self.line(&format!("return {value};"));
             }
             None => self.line("return;"),
         }
+    }
+
+    fn emit_expression_for_type(
+        &mut self,
+        expression: &Expression,
+        type_node: &TypeNode,
+    ) -> String {
+        let target = match &type_node.kind {
+            TypeNodeKind::Named { name, .. } => name.name.clone(),
+            TypeNodeKind::Qualified { name, .. } => name
+                .segments
+                .iter()
+                .map(|segment| segment.name.as_str())
+                .collect::<Vec<_>>()
+                .join("."),
+            _ => String::new(),
+        };
+        let ExpressionKind::IntLiteral(text) = &expression.kind else {
+            return self.emit_expression(expression);
+        };
+        let literal = text.replace('_', "");
+        let global = self.need(GLOBAL);
+        if matches!(target.as_str(), "Float" | "float") {
+            return format!("{global}.Number({literal})");
+        }
+        if target == "Float.Float32" {
+            let std = self.need(STD);
+            return format!("{std}.Math.fround({global}.Number({literal}))");
+        }
+        self.emit_expression(expression)
     }
 
     fn emit_if(&mut self, statement: &IfStatement) {
@@ -1532,7 +1680,12 @@ impl Emitter {
                     let name = self.emit_member_name(&field.name);
                     match &field.initializer {
                         Some(initializer) => {
-                            let value = self.emit_expression(initializer);
+                            let value = match field.type_node.as_ref() {
+                                Some(type_node) => {
+                                    self.emit_expression_for_type(initializer, type_node)
+                                }
+                                None => self.emit_expression(initializer),
+                            };
                             self.line(&format!("{static_prefix}{name} = {value};"));
                         }
                         None => self.line(&format!("{static_prefix}{name};")),
@@ -1555,10 +1708,12 @@ impl Emitter {
                         "{static_prefix}{async_prefix}{generator_prefix}{name}({parameters}) {{"
                     ));
                     self.indent += 1;
+                    self.return_types.push(method.return_type.clone());
                     let saved = self.match_yield;
                     self.match_yield = false;
                     self.emit_statement_list(&method.body.statements, false);
                     self.match_yield = saved;
+                    self.return_types.pop();
                     self.indent -= 1;
                     self.line("}");
                 }
@@ -1572,10 +1727,12 @@ impl Emitter {
                         let name = self.emit_member_name(&accessor.name);
                         self.line(&format!("{static_prefix}get {name}() {{"));
                         self.indent += 1;
+                        self.return_types.push(accessor.return_type.clone());
                         let saved = self.match_yield;
                         self.match_yield = false;
                         self.emit_statement_list(&body.statements, false);
                         self.match_yield = saved;
+                        self.return_types.pop();
                         self.indent -= 1;
                         self.line("}");
                     }
@@ -1591,10 +1748,12 @@ impl Emitter {
                         let parameters = self.emit_parameters(&accessor.parameters, false);
                         self.line(&format!("{static_prefix}set {name}({parameters}) {{"));
                         self.indent += 1;
+                        self.return_types.push(accessor.return_type.clone());
                         let saved = self.match_yield;
                         self.match_yield = false;
                         self.emit_statement_list(&body.statements, false);
                         self.match_yield = saved;
+                        self.return_types.pop();
                         self.indent -= 1;
                         self.line("}");
                     }
@@ -1708,9 +1867,12 @@ impl Emitter {
             self.indent += 1;
             let saved = self.match_yield;
             self.match_yield = false;
+            self.return_types
+                .push(member.declaration.return_type.clone());
             if let Some(body) = &member.declaration.body {
                 self.emit_statement_list(&body.statements, false);
             }
+            self.return_types.pop();
             self.match_yield = saved;
             self.indent -= 1;
             self.line("} });");
@@ -1762,20 +1924,25 @@ impl Emitter {
                 ));
                 self.indent += 1;
                 self.line(&format!("const {enum_object} = {{}};"));
-                self.line(&format!("let {next} = 0;"));
+                self.line(&format!("let {next} = 0n;"));
                 for member in &declaration.members {
                     match &member.initializer {
                         Some(initializer) => {
                             let value = self.emit_expression(initializer);
                             self.line(&format!("{enum_object}.{} = {value};", member.name.name));
                             self.line(&format!(
-                                "{next} = typeof {enum_object}.{} === \"number\" ? {enum_object}.{} + 1 : void 0;",
-                                member.name.name, member.name.name
+                                "{next} = typeof {enum_object}.{} === \"bigint\" ? {enum_object}.{} + 1n : typeof {enum_object}.{} === \"number\" ? {enum_object}.{} + 1 : void 0;",
+                                member.name.name,
+                                member.name.name,
+                                member.name.name,
+                                member.name.name
                             ));
                         }
                         None => {
                             self.line(&format!("{enum_object}.{} = {next};", member.name.name));
-                            self.line(&format!("{next} = {next} + 1;"));
+                            self.line(&format!(
+                                "{next} = typeof {next} === \"bigint\" ? {next} + 1n : {next} + 1;"
+                            ));
                         }
                     }
                 }
@@ -2000,16 +2167,17 @@ impl Emitter {
                 if reserved_word(&identifier.name) {
                     self.reserved_reference(identifier.span, &identifier.name);
                 }
+                if matches!(identifier.name.as_str(), "Int" | "Float" | "RegExp")
+                    && !self.existing_values.contains(&identifier.name)
+                    && !self.is_locally_bound(&identifier.name)
+                {
+                    let std = self.need(STD);
+                    return format!("{std}.{}", identifier.name);
+                }
                 self.render_identifier(&identifier.name)
             }
-            ExpressionKind::NumberLiteral(text) => text.clone(),
-            ExpressionKind::BigIntLiteral(text) => {
-                if text.ends_with('n') || text.ends_with('N') {
-                    text.clone()
-                } else {
-                    format!("{text}n")
-                }
-            }
+            ExpressionKind::IntLiteral(text) => int_literal_text(text),
+            ExpressionKind::FloatLiteral(text) => float_literal_text(text),
             ExpressionKind::StringLiteral(literal) => js_string(&literal.value),
             ExpressionKind::BooleanLiteral(value) => value.to_string(),
             ExpressionKind::NullLiteral => "null".to_owned(),
@@ -2038,23 +2206,14 @@ impl Emitter {
             }
             ExpressionKind::Unary { operator, operand } => {
                 let operand = self.emit_expression(operand);
-                if self.operators_enabled {
-                    let unop = self.need(UNOP);
-                    let op = match operator {
-                        UnaryOperator::Negate => "-",
-                        UnaryOperator::Positive => "+",
-                        UnaryOperator::Not => "!",
-                        UnaryOperator::BitwiseNot => "~",
-                    };
-                    format!("{unop}({}, {operand})", js_string(op))
-                } else {
-                    match operator {
-                        UnaryOperator::Negate => format!("(-{operand})"),
-                        UnaryOperator::Positive => format!("(+{operand})"),
-                        UnaryOperator::Not => format!("(!{operand})"),
-                        UnaryOperator::BitwiseNot => format!("(~{operand})"),
-                    }
-                }
+                let unop = self.need(UNOP);
+                let op = match operator {
+                    UnaryOperator::Negate => "-",
+                    UnaryOperator::Positive => "+",
+                    UnaryOperator::Not => "!",
+                    UnaryOperator::BitwiseNot => "~",
+                };
+                format!("{unop}({}, {operand})", js_string(op))
             }
             ExpressionKind::Update {
                 operator,
@@ -2062,15 +2221,16 @@ impl Emitter {
                 operand,
             } => {
                 let target = self.emit_assignment_target(operand);
-                let op = match operator {
-                    UpdateOperator::Increment => "++",
-                    UpdateOperator::Decrement => "--",
+                let delta = match operator {
+                    UpdateOperator::Increment => "1n",
+                    UpdateOperator::Decrement => "-1n",
                 };
-                if *prefix {
-                    format!("({op}{target})")
-                } else {
-                    format!("({target}{op})")
-                }
+                let int = self.need(INT);
+                let old = self.fresh("__tsp_update_old");
+                let result = if *prefix { target.clone() } else { old.clone() };
+                format!(
+                    "(() => {{ const {old} = {target}; {target} = {int}.update({target}, {delta}); return {result}; }})()"
+                )
             }
             ExpressionKind::Binary {
                 left,
@@ -2085,7 +2245,7 @@ impl Emitter {
                         | BinaryOperator::LogicalOr
                         | BinaryOperator::NullishCoalescing
                 );
-                if self.operators_enabled && !is_short_circuit {
+                if !is_short_circuit {
                     let binop = self.need(BINOP);
                     let op = binary_operator_text(*operator);
                     format!("{binop}({}, {left}, {right})", js_string(op))
@@ -2130,7 +2290,9 @@ impl Emitter {
                         if *operator == AssignmentOperator::Assign {
                             return format!("{index_set}({object_text}, {index_text}, {value})");
                         }
-                        if self.operators_enabled {
+                        if self.operators_enabled
+                            || *operator == AssignmentOperator::UnsignedShiftRightAssign
+                        {
                             let binop = self.need(BINOP);
                             let op = compound_operator_text(*operator);
                             return format!(
@@ -2140,7 +2302,10 @@ impl Emitter {
                         }
                     }
                 }
-                if self.operators_enabled && !is_logical && *operator != AssignmentOperator::Assign
+                if (self.operators_enabled
+                    || *operator == AssignmentOperator::UnsignedShiftRightAssign)
+                    && !is_logical
+                    && *operator != AssignmentOperator::Assign
                 {
                     let binop = self.need(BINOP);
                     let op = compound_operator_text(*operator);
@@ -2222,8 +2387,45 @@ impl Emitter {
                         | "get"
                         | "set"
                         | "sumPrecise"
+                        | "charAt"
+                        | "charCodeAt"
+                        | "codePointAt"
+                        | "startsWith"
+                        | "endsWith"
+                        | "includes"
+                        | "indexOf"
+                        | "lastIndexOf"
+                        | "padStart"
+                        | "padEnd"
+                        | "search"
+                        | "split"
+                        | "slice"
+                        | "substring"
+                        | "repeat"
+                        | "at"
+                        | "toFloat"
+                        | "toString"
+                        | "toInt"
+                        | "toFloat32"
+                        | "toInt8"
+                        | "toInt16"
+                        | "toInt32"
+                        | "toUInt8"
+                        | "toUInt16"
+                        | "toUInt32"
+                        | "toUInt64"
+                        | "isFinite"
+                        | "isNaN"
+                        | "isInteger"
+                        | "toExponential"
+                        | "toFixed"
+                        | "toPrecision"
                 ) {
                     self.need(STD);
+                }
+                if property.name == "length" {
+                    let global = self.need(GLOBAL);
+                    return format!("{global}.BigInt({object}.length)");
                 }
                 if *optional {
                     format!("{object}?.{}", property.name)
@@ -2326,7 +2528,7 @@ impl Emitter {
                 expression: inner,
                 type_node,
             } => {
-                let value = self.emit_expression(inner);
+                let value = self.emit_expression_for_type(inner, type_node);
                 let parameter = self.fresh("__tsp_cast_value");
                 let check = self.emit_type_check(type_node, &parameter);
                 let cast = self.need(CAST);
@@ -2459,7 +2661,7 @@ impl Emitter {
                     bindings: Vec::new(),
                 }
             }
-            PatternKind::SpecialConstant(identifier) => {
+            PatternKind::FloatConstant(identifier) => {
                 let condition = match identifier.name.as_str() {
                     "NaN" => format!("(({path}) !== ({path}))"),
                     "Infinity" => format!("(({path}) === (1 / 0))"),
@@ -2656,14 +2858,14 @@ impl Emitter {
                 }
                 let builtin_primitive = matches!(
                     text,
-                    "Number"
-                        | "number"
+                    "Int"
+                        | "int"
+                        | "Float"
+                        | "float"
                         | "String"
                         | "string"
                         | "Boolean"
                         | "boolean"
-                        | "BigInt"
-                        | "bigint"
                         | "Symbol"
                         | "symbol"
                         | "undefined"
@@ -2696,10 +2898,10 @@ impl Emitter {
                     return check;
                 }
                 match text {
-                    "Number" | "number" => format!("typeof {v} === \"number\""),
+                    "Int" | "int" => format!("typeof {v} === \"bigint\""),
+                    "Float" | "float" => format!("typeof {v} === \"number\""),
                     "String" | "string" => format!("typeof {v} === \"string\""),
                     "Boolean" | "boolean" => format!("typeof {v} === \"boolean\""),
-                    "BigInt" | "bigint" => format!("typeof {v} === \"bigint\""),
                     "Symbol" | "symbol" => format!("typeof {v} === \"symbol\""),
                     "undefined" | "void" => format!("{v} === void 0"),
                     "null" => format!("{v} === null"),
@@ -2733,6 +2935,22 @@ impl Emitter {
                     .map(|segment| segment.name.clone())
                     .collect::<Vec<_>>()
                     .join(".");
+                let range = match path.as_str() {
+                    "Int.Int8" => Some(("-128n", "127n")),
+                    "Int.Int16" => Some(("-32768n", "32767n")),
+                    "Int.Int32" => Some(("-(1n << 31n)", "((1n << 31n) - 1n)")),
+                    "Int.UInt8" => Some(("0n", "255n")),
+                    "Int.UInt16" => Some(("0n", "65535n")),
+                    "Int.UInt32" => Some(("0n", "((1n << 32n) - 1n)")),
+                    "Int.UInt64" => Some(("0n", "((1n << 64n) - 1n)")),
+                    _ => None,
+                };
+                if let Some((min, max)) = range {
+                    return format!("(typeof {v} === \"bigint\" && {v} >= {min} && {v} <= {max})");
+                }
+                if path == "Float.Float32" {
+                    return format!("typeof {v} === \"number\"");
+                }
                 format!("({v} instanceof {path})")
             }
             TypeNodeKind::Literal(literal) => {
@@ -2898,14 +3116,8 @@ fn collect_exported_names(statements: &[Statement], out: &mut BTreeSet<String>) 
 
 fn pattern_literal_text(literal: &PatternLiteral) -> String {
     match literal {
-        PatternLiteral::Number(text) => text.clone(),
-        PatternLiteral::BigInt(text) => {
-            if text.ends_with('n') || text.ends_with('N') {
-                text.clone()
-            } else {
-                format!("{text}n")
-            }
-        }
+        PatternLiteral::Int(text) => int_literal_text(text),
+        PatternLiteral::Float(text) => float_literal_text(text),
         PatternLiteral::String(string) => js_string(&string.value),
         PatternLiteral::Boolean(value) => value.to_string(),
         PatternLiteral::Null => "null".to_owned(),
@@ -2916,18 +3128,25 @@ fn pattern_literal_text(literal: &PatternLiteral) -> String {
 fn type_literal_text(literal: &TypeLiteral) -> String {
     match literal {
         TypeLiteral::String(string) => js_string(&string.value),
-        TypeLiteral::Number(text) => text.clone(),
-        TypeLiteral::BigInt(text) => {
-            if text.ends_with('n') || text.ends_with('N') {
-                text.clone()
-            } else {
-                format!("{text}n")
-            }
-        }
+        TypeLiteral::Int(text) => int_literal_text(text),
+        TypeLiteral::Float(text) => float_literal_text(text),
         TypeLiteral::Boolean(value) => value.to_string(),
         TypeLiteral::Null => "null".to_owned(),
         TypeLiteral::Undefined => "void 0".to_owned(),
     }
+}
+
+fn int_literal_text(text: &str) -> String {
+    let normalized = text.replace('_', "");
+    if normalized.ends_with('n') || normalized.ends_with('N') {
+        normalized
+    } else {
+        format!("{normalized}n")
+    }
+}
+
+fn float_literal_text(text: &str) -> String {
+    text.replace('_', "")
 }
 
 fn describe_type(type_node: &TypeNode) -> String {

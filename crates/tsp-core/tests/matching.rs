@@ -20,7 +20,7 @@ fn parses_match_patterns_guards_and_blocks() {
         r#"
 const result = match (value) {
   200 => "ok",
-  (name: Number) if (name > 0) => name,
+  (name: Int) if (name > 0) => name,
   ((value: Error) || (value: String)) => value,
   [first, second, ...rest] => first,
   Result.Ok(value) => value,
@@ -70,7 +70,7 @@ const result = match (value) {
 fn parses_catch_patterns_guards_and_catch_all() {
     let source_file = parse_ok(
         r#"
-function run(): Number {
+function run(): Int {
   try {
     execute()
   } catch (error: IOError) {
@@ -110,7 +110,7 @@ function run(): Number {
 fn parses_generators_yield_and_yield_delegate() {
     let source_file = parse_ok(
         r#"
-function* values(): Generator<Number> {
+function* values(): Generator<Int> {
   yield 1
   yield* [2, 3]
   yield match (value) {
@@ -119,7 +119,7 @@ function* values(): Generator<Number> {
   }
 }
 
-async function* asyncValues(): Generator<Number> {
+async function* asyncValues(): Generator<Int> {
   yield await load()
 }
 

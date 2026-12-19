@@ -29,29 +29,29 @@ fn reads_interface_class_and_object_literal_index_signatures() {
     resolve_ok(
         r#"
 interface Dict {
-  [key: String]: Number
+  [key: String]: Int
 }
 
 class Store {
-  [key: String]: Number
+  [key: String]: Int
 }
 
 type DictValue = Dict["x"]
 const dictValue: DictValue = 1
 
-function readInterface(dict: Dict): Number {
+function readInterface(dict: Dict): Int {
   return dict["x"]
 }
 
-function readInterfaceDynamic(dict: Dict, key: String): Number {
+function readInterfaceDynamic(dict: Dict, key: String): Int {
   return dict[key]
 }
 
-function readClass(store: Store): Number {
+function readClass(store: Store): Int {
   return store["x"]
 }
 
-function readLiteral(dict: { [key: String]: Number }): Number {
+function readLiteral(dict: { [key: String]: Int }): Int {
   return dict["x"]
 }
 "#,
@@ -60,7 +60,7 @@ function readLiteral(dict: { [key: String]: Number }): Number {
     assert_code(
         r#"
 interface Dict {
-  [key: String]: Number
+  [key: String]: Int
 }
 
 function invalid(dict: Dict): void {
@@ -72,7 +72,7 @@ function invalid(dict: Dict): void {
 
     assert_code(
         r#"
-function invalid(dict: { [key: String]: Number }): void {
+function invalid(dict: { [key: String]: Int }): void {
   const value: String = dict["x"]
 }
 "#,
@@ -85,11 +85,11 @@ fn checks_index_signature_writes_and_readonly_signatures() {
     resolve_ok(
         r#"
 interface Dict {
-  [key: String]: Number
+  [key: String]: Int
 }
 
 class Store {
-  [key: String]: Number
+  [key: String]: Int
 }
 
 function writeInterface(dict: Dict): void {
@@ -110,7 +110,7 @@ function writeClass(store: Store): void {
     assert_code(
         r#"
 interface Dict {
-  [key: String]: Number
+  [key: String]: Int
 }
 
 function invalidValue(dict: Dict): void {
@@ -123,7 +123,7 @@ function invalidValue(dict: Dict): void {
     assert_code(
         r#"
 class Store {
-  [key: String]: Number
+  [key: String]: Int
 }
 
 function invalidValue(store: Store): void {
@@ -136,7 +136,7 @@ function invalidValue(store: Store): void {
     assert_code(
         r#"
 interface ReadonlyDict {
-  readonly [key: String]: Number
+  readonly [key: String]: Int
 }
 
 function invalidWrite(dict: ReadonlyDict): void {
@@ -149,7 +149,7 @@ function invalidWrite(dict: ReadonlyDict): void {
     assert_code(
         r#"
 class ReadonlyStore {
-  readonly [key: String]: Number
+  readonly [key: String]: Int
 }
 
 function invalidWrite(store: ReadonlyStore): void {
@@ -165,18 +165,18 @@ fn selects_matching_index_signature_and_keeps_missing_member_diagnostics() {
     resolve_ok(
         r#"
 interface Mixed {
-  [key: String]: Number
-  [index: Number]: String
+  [key: String]: Int
+  [index: Int]: String
 }
 
 type ByName = Mixed["name"]
-type ByIndex = Mixed[Number]
+type ByIndex = Mixed[Int]
 
 const byName: ByName = 1
 const byIndex: ByIndex = "value"
 
-function read(mixed: Mixed, key: Number): void {
-  const name: Number = mixed["name"]
+function read(mixed: Mixed, key: Int): void {
+  const name: Int = mixed["name"]
   const indexed: String = mixed[key]
 }
 "#,
@@ -199,7 +199,7 @@ const value: Missing = 1
 fn evaluates_mapped_types_over_finite_key_unions() {
     resolve_ok(
         r#"
-import { Optional } from "std"
+import { Optional } from "std/types"
 
 type Keys = "a" | "b"
 type Flags = { [K in Keys]?: Boolean }
@@ -276,14 +276,14 @@ fn instantiates_mapped_value_types_that_reference_the_key_parameter() {
 
 interface Source {
   name: String
-  count: Number
+  count: Int
 }
 
 type Selected = { [K in "name" | "count"]: Source[K] }
 
 function readSelected(selected: Selected): void {
   const name: String = selected["name"]
-  const count: Number = selected.count
+  const count: Int = selected.count
 }
 "#,
     );
@@ -294,13 +294,13 @@ function readSelected(selected: Selected): void {
 
 interface Source {
   name: String
-  count: Number
+  count: Int
 }
 
 type Selected = { [K in "name" | "count"]: Source[K] }
 
 function invalidRead(selected: Selected): void {
-  const name: Number = selected["name"]
+  const name: Int = selected["name"]
 }
 "#,
         "initializer-type-mismatch",
@@ -312,7 +312,7 @@ function invalidRead(selected: Selected): void {
 
 interface Source {
   name: String
-  count: Number
+  count: Int
 }
 
 type Selected = { [K in "name" | "count"]: Source[K] }

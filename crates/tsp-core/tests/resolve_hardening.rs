@@ -46,7 +46,7 @@ fn rejects_prototype_access_at_the_value_level() {
     resolve_ok(
         r#"
 interface Constructor<T> {
-  new (value: Number): T
+  new (value: Int): T
   readonly prototype: T
 }
 "#,
@@ -57,7 +57,7 @@ interface Constructor<T> {
 fn tracks_constructible_values_without_rejecting_unknowns() {
     assert_resolve_error_contains(
         r#"
-function ordinary(): Number {
+function ordinary(): Int {
   return 1
 }
 new ordinary()
@@ -66,7 +66,7 @@ new ordinary()
     );
     assert_resolve_error_contains(
         r#"
-function ordinary(): Number {
+function ordinary(): Int {
   return 1
 }
 new ordinary
@@ -78,7 +78,7 @@ new ordinary
         r#"
 import { Error } from "std"
 
-function ordinary(): Number {
+function ordinary(): Int {
   return 1
 }
 ordinary()
@@ -96,7 +96,7 @@ new Error("boom")
     assert_resolve_error_contains(
         r#"
 interface Factory {
-  new (): Number
+  new (): Int
 }
 new Factory()
 "#,
@@ -117,7 +117,7 @@ fn checks_constructibility_for_parenthesized_and_conditional_callees() {
     resolve_ok(
         r#"
 class Box {
-  constructor(value: Number) {}
+  constructor(value: Int) {}
 }
 function pick(): typeof Box { return Box }
 const Callable = Box
@@ -165,8 +165,8 @@ function identity<T>(value: T): T {
   return value
 }
 
-new Box<Number>(1)
-identity<Number>(1)
+new Box<Int>(1)
+identity<Int>(1)
 "#,
     );
 }
@@ -190,7 +190,7 @@ async function run() {
   } catch ((error: ErrB) || (error: ErrC)) {
     error
   } finally {
-    Number("2")
+    2
   }
 }
 "#,
@@ -225,7 +225,7 @@ fn enforces_declaration_before_access_while_preserving_function_hoisting() {
         "Direction\nenum Direction { A = 0 }",
         "Imported\nimport { Imported } from \"./module\"",
         "{\n  value\n  let value = 1\n}",
-        "function read(): Number {\n  value\n  let value = 1\n  return value\n}",
+        "function read(): Int {\n  value\n  let value = 1\n  return value\n}",
         "let value = 1\n{\n  value\n  let value = 2\n}",
     ] {
         assert_resolve_error_contains(source, "before its declaration");
@@ -235,11 +235,11 @@ fn enforces_declaration_before_access_while_preserving_function_hoisting() {
         r#"
 readLater()
 
-function readLater(): Number {
+function readLater(): Int {
   return helper()
 }
 
-function helper(): Number {
+function helper(): Int {
   return value
 }
 
@@ -252,11 +252,11 @@ let value = 1
 fn detects_equivalent_function_and_constructor_overloads() {
     assert_resolve_error_contains(
         r#"
-function convert(value: Number): Number {
+function convert(value: Int): Int {
   return value
 }
 
-function convert(value: Number): String {
+function convert(value: Int): String {
   return ""
 }
 "#,
@@ -265,11 +265,11 @@ function convert(value: Number): String {
 
     assert_resolve_error_contains(
         r#"
-function convert(value: (Number)): Number {
+function convert(value: (Int)): Int {
   return value
 }
 
-function convert(value: Number): String {
+function convert(value: Int): String {
   return ""
 }
 "#,
@@ -279,8 +279,8 @@ function convert(value: Number): String {
     assert_resolve_error_contains(
         r#"
 class Box {
-  constructor(value: Number) {}
-  constructor(value: Number) {}
+  constructor(value: Int) {}
+  constructor(value: Int) {}
 }
 "#,
         "duplicate constructor",
@@ -288,7 +288,7 @@ class Box {
 
     resolve_ok(
         r#"
-function convert(value: Number): Number {
+function convert(value: Int): Int {
   return value
 }
 
@@ -296,17 +296,17 @@ function convert(value: String): String {
   return value
 }
 
-function optional(value?: Number): void {}
-function optional(value: Number): void {}
+function optional(value?: Int): void {}
+function optional(value: Int): void {}
 
-function rest(...values: Number[]): void {}
-function rest(values: Number[]): void {}
+function rest(...values: Int[]): void {}
+function rest(values: Int[]): void {}
 
 class Box {
-  constructor(value: Number) {}
+  constructor(value: Int) {}
   constructor(value: String) {}
 
-  convert(value: Number): Number {
+  convert(value: Int): Int {
     return value
   }
 
@@ -316,7 +316,7 @@ class Box {
 }
 
 {
-  function convert(value: Number): Number {
+  function convert(value: Int): Int {
     return value
   }
 }

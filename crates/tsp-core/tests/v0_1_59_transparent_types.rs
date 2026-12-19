@@ -12,9 +12,9 @@ const STD: &str = "";
 fn union_alternatives_with_a_shared_type_name_keep_their_arguments() {
     let source = r#"
 class Box<T> { constructor(public readonly value: T) {} }
-type Boxes = Box<String> | Box<Number> | Box<String>
+type Boxes = Box<String> | Box<Int> | Box<String>
 const text: Boxes = new Box<String>("ok")
-const number: Boxes = new Box<Number>(2)
+const number: Boxes = new Box<Int>(2)
 "#;
     expect(source, &[]);
     expect(
@@ -25,14 +25,14 @@ const number: Boxes = new Box<Number>(2)
 
 #[test]
 fn union_type_values_use_their_member_types() {
-    let unions = "type Scalar = Number | String;\ntype Wrapped<T> = T | Boolean;";
+    let unions = "type Scalar = Int | String;\ntype Wrapped<T> = T | Boolean;";
     expect(
         &format!(
             "{STD} {unions}
         const s: Scalar = 's'
-        function wrap(n: Number): Wrapped<Scalar> {{ return n }}
-        function unwrap(x: Scalar): String | Number {{ return x }}
-        function rewrap(x: String | Number): Scalar {{ return x }}"
+        function wrap(n: Int): Wrapped<Scalar> {{ return n }}
+        function unwrap(x: Scalar): String | Int {{ return x }}
+        function rewrap(x: String | Int): Scalar {{ return x }}"
         ),
         &[],
     );
@@ -56,9 +56,9 @@ fn union_type_values_use_their_member_types() {
 fn local_alias_captures_the_type_before_distribution() {
     let defs = format!(
         "{STD}
-        type Both = Number | String
-        type Keep<T> {{ type All = T; return match (T) {{ Number => All, _ => never }} }}
-        type Narrow<T> {{ return match (T) {{ Number => T, _ => never }} }}"
+        type Both = Int | String
+        type Keep<T> {{ type All = T; return match (T) {{ Int => All, _ => never }} }}
+        type Narrow<T> {{ return match (T) {{ Int => T, _ => never }} }}"
     );
     expect(
         &format!("{defs} const s: Keep<Both> = 's'; const n: Narrow<Both> = 1"),
@@ -77,30 +77,30 @@ fn local_alias_captures_the_type_before_distribution() {
 #[test]
 fn generic_local_alias_distinguishes_captured_and_explicit_arguments() {
     let defs = format!(
-        "{STD} type Both = Number | String
+        "{STD} type Both = Int | String
         type Select<T> {{ type Pair<U = T> = readonly [T,U]
-          return match (T) {{ Number => Pair<T>, _ => never }} }}"
+          return match (T) {{ Int => Pair<T>, _ => never }} }}"
     );
     expect(
         &format!(
             "{defs} function first(x: Select<Both>): Both {{ return x[0] }}
-        function second(x: Select<Both>): Number {{ return x[1] }}"
+        function second(x: Select<Both>): Int {{ return x[1] }}"
         ),
         &[],
     );
     expect(
-        &format!("{defs} function first(x: Select<Both>): Number {{ return x[0] }}"),
+        &format!("{defs} function first(x: Select<Both>): Int {{ return x[0] }}"),
         &["return-type-mismatch"],
     );
 }
 
 #[test]
 fn intersection_distributes_through_unions() {
-    let defs = format!("{STD} type Scalar = Number | String;");
+    let defs = format!("{STD} type Scalar = Int | String;");
     for operands in [
         "Boolean & Scalar",
-        "(Number | String) & Boolean",
-        "Boolean & (Number | String)",
+        "(Int | String) & Boolean",
+        "Boolean & (Int | String)",
     ] {
         expect(
             &format!("{defs} function empty(x: {operands}): never {{ return x }}"),
@@ -120,14 +120,14 @@ fn intersection_distributes_through_unions() {
 #[test]
 fn tuple_intersections_combine_reads_and_preserve_writes() {
     let defs = format!(
-        "{STD} interface A {{ a: Number }} interface B {{ b: Number }}
+        "{STD} interface A {{ a: Int }} interface B {{ b: Int }}
         type Both = readonly [A] & readonly [B];"
     );
     expect(
         &format!(
-            "{defs} function read(x: Both): Number {{ return x[0].a + x[0].b }}
-        function empty(x: [] & [Number]): never {{ return x }}
-        function write(x: [Number] & readonly [unknown]): void {{ x[0] = 2 }}"
+            "{defs} function read(x: Both): Int {{ return x[0].a + x[0].b }}
+        function empty(x: [] & [Int]): never {{ return x }}
+        function write(x: [Int] & readonly [unknown]): void {{ x[0] = 2 }}"
         ),
         &[],
     );
@@ -136,11 +136,11 @@ fn tuple_intersections_combine_reads_and_preserve_writes() {
         &["operator-protocol"],
     );
     expect(
-        &format!("{defs} function bad(x: [Number]): [Number] & [1] {{ return x }}"),
+        &format!("{defs} function bad(x: [Int]): [Int] & [1] {{ return x }}"),
         &["return-type-mismatch"],
     );
     expect(
-        &format!("{defs} function bad(x: [Number]): [Number] & readonly [1] {{ return x }}"),
+        &format!("{defs} function bad(x: [Int]): [Int] & readonly [1] {{ return x }}"),
         &["return-type-mismatch"],
     );
 }
@@ -164,7 +164,7 @@ fn validates_substituted_parents_at_instantiation_sites() {
         );
     }
     expect(
-        &format!("{defs} function f(x: Parent<Number>): void {{}}"),
+        &format!("{defs} function f(x: Parent<Int>): void {{}}"),
         &["invalid-heritage"],
     );
     for (declaration, message) in [
@@ -235,7 +235,7 @@ fn intersection_constraints_expand_before_checking_sibling_parents() {
         &["duplicate-inherited-type"],
     );
     expect(
-        &format!("{defs} type Bad = Parent<Both<X,Number>>"),
+        &format!("{defs} type Bad = Parent<Both<X,Int>>"),
         &["invalid-heritage"],
     );
 }
@@ -243,7 +243,7 @@ fn intersection_constraints_expand_before_checking_sibling_parents() {
 #[test]
 fn inherited_member_conflicts_are_checked_in_parameter_annotations() {
     let defs = "interface Pair<A,B> extends A,B {} interface Slot<T> { value: T }
-        interface Text extends Slot<String> {} interface Count extends Slot<Number> {}";
+        interface Text extends Slot<String> {} interface Count extends Slot<Int> {}";
     expect(
         &format!("{defs} function bad(x: Pair<Text,Count>): void {{}}"),
         &["inherited-member-conflict"],
@@ -252,7 +252,7 @@ fn inherited_member_conflicts_are_checked_in_parameter_annotations() {
 
 #[test]
 fn ordinary_interfaces_only_extend_intersection_object_constraints() {
-    let defs = "interface A { a: Number }
+    let defs = "interface A { a: Int }
         class C {}
         type ObjectBoth<X, Y> = X & Y;
         type WithClass<X> = X & C;
@@ -295,9 +295,9 @@ fn defaulted_and_forwarded_parents_use_the_instantiation_bindings() {
 #[test]
 fn alias_defaults_and_alias_references_capture_the_declaration_scope() {
     let defs = format!(
-        "{STD} type Both = String | Number
+        "{STD} type Both = String | Int
         type Keep<T> {{ type All = T; type Pick<U = All> = U
-          return match (T) {{ Number => Pick, _ => never }} }}"
+          return match (T) {{ Int => Pick, _ => never }} }}"
     );
     expect(&format!("{defs} const s: Keep<Both> = 's'"), &[]);
     expect(

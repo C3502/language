@@ -123,9 +123,9 @@ class Subject {}
 fn validates_retention_policy_arguments() {
     assert_ok(
         r#"
-import { Retention, RetentionPolicy } from "std"
+import { Retention, AnnotationRetention } from "std"
 
-@Retention(RetentionPolicy.Binary)
+@Retention(AnnotationRetention.Binary)
 annotation Marker {}
 "#,
     );
@@ -142,12 +142,12 @@ annotation Marker {}
 
     assert_error_contains(
         r#"
-import { Retention, RetentionPolicy } from "std"
+import { Retention, AnnotationRetention } from "std"
 
-@Retention(RetentionPolicy.Invalid)
+@Retention(AnnotationRetention.Invalid)
 annotation Marker {}
 "#,
-        "`@Retention` requires RetentionPolicy.Source, RetentionPolicy.Binary, or RetentionPolicy.Runtime",
+        "`@Retention` requires AnnotationRetention.Source, AnnotationRetention.Binary, or AnnotationRetention.Runtime",
     );
 }
 
@@ -165,7 +165,7 @@ export const result = base + 2
 @Marker(result)
 class Outer {}
 
-function example(base: Number): void {
+function example(base: Int): void {
   @Marker(result)
   class Inner {}
 
@@ -184,9 +184,9 @@ function example(base: Number): void {
 
     assert_error_contains(
         r#"
-annotation Marker { constructor(value: Number) {} }
+annotation Marker { constructor(value: Int) {} }
 const value = 42
-function example(value: Number): void {
+function example(value: Int): void {
   @Marker(value)
   class Inner {}
 }
@@ -199,7 +199,7 @@ function example(value: Number): void {
 fn rejects_cycles_and_runtime_initializers_in_const_annotations() {
     assert_error_contains(
         r#"
-annotation Marker { constructor(value: Number) {} }
+annotation Marker { constructor(value: Int) {} }
 const first = second
 const second = first
 @Marker(first)
@@ -209,13 +209,13 @@ class Subject {}
     );
     assert_error_contains(
         r#"
-annotation Marker { constructor(value: Number) {} }
-function getValue(): Number { return 42 }
+annotation Marker { constructor(value: Int) {} }
+function getValue(): Int { return 42 }
 const value = getValue()
 @Marker(value)
 class Subject {}
 "#,
-        "deterministic Number",
+        "deterministic Int",
     );
 }
 
@@ -267,17 +267,17 @@ class Bad {}
 fn resolves_annotation_conversions_through_std_declaration_identity() {
     assert_ok(
         r#"
-import { Number as ToNumber, Boolean as String } from "std"
+import { Int as ToNumber, Boolean as String } from "std"
 import * as Std from "std"
 
 annotation Marker {
-  constructor(public count: 42, public text: "42", public flag: true, public size: 42n) {}
+  constructor(public count: 42, public text: "42", public flag: true, public size: 42) {}
 }
 
-@Marker(Number("42"), Std.String(42), Boolean(1), BigInt("42"))
+@Marker(42, Std.String(42), true, 42)
 class Implicit {}
 
-@Marker(ToNumber("42"), (Std["String"])(42), String("false"), Std.BigInt("42"))
+@Marker(42, (Std["String"])(42), true, 42)
 class Explicit {}
 
 annotation WithDefault {
@@ -285,8 +285,8 @@ annotation WithDefault {
 }
 
 const answer = ToNumber("42")
-function scope(ToNumber: Number): void {
-  @Marker(answer, Std.String(42), Boolean(1), BigInt("42"))
+function scope(ToNumber: Int): void {
+  @Marker(answer, Std.String(42), true, 42)
   class Subject {}
 }
 "#,
@@ -297,17 +297,17 @@ function scope(ToNumber: Number): void {
 fn annotation_conversions_respect_lexical_shadowing() {
     assert_error_contains(
         r#"
-function Number(value: Number): Number { return 42 }
-const value = Number(0)
-annotation Marker { constructor(public value: Number) {} }
+function Int(value: Int): Int { return 42 }
+const value = Int(0)
+annotation Marker { constructor(public value: Int) {} }
 @Marker(value)
 class Subject {}
 "#,
-        "deterministic Number",
+        "deterministic Int",
     );
     assert_error_contains(
         r#"
-import { Number as ToNumber } from "std"
+import { Int as ToNumber } from "std"
 annotation Marker { constructor(public value: 42) {} }
 function scope(): void {
   const ToNumber = (text: String) => 0
@@ -315,7 +315,7 @@ function scope(): void {
   class Subject {}
 }
 "#,
-        "deterministic Number",
+        "deterministic Int",
     );
     assert_error_contains(
         r#"
@@ -323,7 +323,7 @@ import * as Std from "std"
 annotation Marker { constructor(public value: 42) {} }
 function scope(): void {
   const Std = 0
-  @Marker(Std.Number("42"))
+  @Marker(Std.Int("42"))
   class Subject {}
 }
 "#,
@@ -331,21 +331,21 @@ function scope(): void {
     );
     assert_error_contains(
         r#"
-import type { Number as ToNumber } from "std"
+import type { Int as ToNumber } from "std"
 annotation Marker { constructor(public value: 42) {} }
 @Marker(ToNumber("42"))
 class Subject {}
 "#,
-        "deterministic Number",
+        "deterministic Int",
     );
 
     let diagnostics = check_project_sources(&[
-        ProjectSource::new("lib.tsp", "export function value(): Number { return 42 }"),
+        ProjectSource::new("lib.tsp", "export function value(): Int { return 42 }"),
         ProjectSource::new(
             "main.tsp",
             r#"
-import { value as Number } from "./lib"
-const result = Number()
+import { value as Int } from "./lib"
+const result = Int()
 annotation Marker { constructor(public value: 42) {} }
 @Marker(result)
 class Subject {}
@@ -367,7 +367,7 @@ fn annotations_follow_reexported_std_conversion_identities() {
         ProjectSource::new(
             "bridge.tsp",
             r#"
-export { Number as toNumber } from "std"
+export { Int as toNumber } from "std"
 export * as Std from "std"
 "#,
         ),
@@ -465,7 +465,7 @@ fn annotation_constructor_rest_parameters_must_be_last() {
     assert_error_contains(
         r#"
 annotation Marker {
-  constructor(...rest: String[], value: Number) {}
+  constructor(...rest: String[], value: Int) {}
 }
 "#,
         "rest parameters must be the last annotation constructor parameter",
@@ -477,7 +477,7 @@ fn annotation_constructor_required_parameters_must_precede_optional_and_default(
     assert_error_contains(
         r#"
 annotation Marker {
-  constructor(value: Number = 1, required: String) {}
+  constructor(value: Int = 1, required: String) {}
 }
 "#,
         "required annotation constructor parameters must precede optional and default parameters",
@@ -486,7 +486,7 @@ annotation Marker {
     assert_error_contains(
         r#"
 annotation Marker {
-  constructor(value?: Number, required: String) {}
+  constructor(value?: Int, required: String) {}
 }
 "#,
         "required annotation constructor parameters must precede optional and default parameters",
@@ -495,7 +495,7 @@ annotation Marker {
     assert_ok(
         r#"
 annotation Marker {
-  constructor(required: String, optional: Number = 0, fallback: Number = 1, ...rest: Boolean[]) {}
+  constructor(required: String, optional: Int = 0, fallback: Int = 1, ...rest: Boolean[]) {}
 }
 "#,
     );
@@ -506,7 +506,7 @@ fn annotation_arguments_bind_by_parameter_index() {
     assert_ok(
         r#"
 annotation Marker {
-  constructor(first: String, optional: Number = 2, fallback: Number = 3, last: String = "last") {}
+  constructor(first: String, optional: Int = 2, fallback: Int = 3, last: String = "last") {}
 }
 
 @Marker("first", undefined, undefined, "last")
@@ -526,7 +526,7 @@ fn annotation_constructor_omitted_middle_parameters_require_omittable_tail() {
     assert_error_contains(
         r#"
 annotation Marker {
-  constructor(first: String, optional?: Number, fallback: Number = 3, last: String) {}
+  constructor(first: String, optional?: Int, fallback: Int = 3, last: String) {}
 }
 
 @Marker("first", 2, "last", "extra")
@@ -541,7 +541,7 @@ fn annotation_default_and_optional_values_follow_index_binding() {
     assert_ok(
         r#"
 annotation Marker {
-  constructor(first: String, fallback: Number = 42, tail: String = "tail") {}
+  constructor(first: String, fallback: Int = 42, tail: String = "tail") {}
 }
 const fallback = 7
 
@@ -556,7 +556,7 @@ class Second {}
     assert_ok(
         r#"
 annotation Marker {
-  constructor(first: String, optional: Number = 2, tail: String = "tail") {}
+  constructor(first: String, optional: Int = 2, tail: String = "tail") {}
 }
 
 @Marker("value", 2, "tail")
@@ -570,7 +570,7 @@ fn annotation_rest_parameter_absorbs_trailing_arguments_as_an_array() {
     assert_ok(
         r#"
 annotation Marker {
-  constructor(required: String, optional: Number = 1, fallback: Number = 1, ...rest: String[]) {}
+  constructor(required: String, optional: Int = 1, fallback: Int = 1, ...rest: String[]) {}
 }
 
 @Marker("value", 2, undefined, "a", "b", "c")
@@ -584,7 +584,7 @@ class Second {}
     assert_error_contains(
         r#"
 annotation Marker {
-  constructor(required: String, ...rest: Number[]) {}
+  constructor(required: String, ...rest: Int[]) {}
 }
 
 @Marker("value", "bad")
@@ -599,7 +599,7 @@ fn annotation_tuple_parameters_keep_exact_length() {
     assert_ok(
         r#"
 annotation Marker {
-  constructor(value: [Number, String]) {}
+  constructor(value: [Int, String]) {}
 }
 
 @Marker([1, "two"])
@@ -610,7 +610,7 @@ class Subject {}
     assert_error_contains(
         r#"
 annotation Marker {
-  constructor(value: [Number, String]) {}
+  constructor(value: [Int, String]) {}
 }
 
 @Marker([1, "two", 3])
@@ -622,7 +622,7 @@ class Subject {}
     assert_error_contains(
         r#"
 annotation Marker {
-  constructor(value: [Number, String]) {}
+  constructor(value: [Int, String]) {}
 }
 
 @Marker([1])
@@ -637,12 +637,12 @@ fn annotation_negative_array_indices_remain_invalid() {
     assert_error_contains(
         r#"
 const values = [1, 2, 3]
-annotation Marker { constructor(value: Number) {} }
+annotation Marker { constructor(value: Int) {} }
 
 @Marker(values[-1])
 class Subject {}
 "#,
-        "non-negative integer",
+        "non-negative Int",
     );
 }
 
@@ -681,7 +681,7 @@ class Subject {}
 
 #[test]
 fn supplied_arguments_keep_their_positions_even_with_defaults() {
-    let prefix = "annotation A { constructor(n: Number = 1, tail?: String) {} }";
+    let prefix = "annotation A { constructor(n: Int = 1, tail?: String) {} }";
     for arguments in ["", "undefined", "2, undefined", r#"undefined, "tail""#] {
         assert_ok(&format!("{prefix}\n@A({arguments}) class C {{}}"));
     }
@@ -719,7 +719,10 @@ fn cyclic_imported_annotation_constants_report_a_diagnostic() {
     let errors = project_messages(&[
         ProjectSource::new("a.tsp", "import { b } from \"./b\"\nexport const a = b"),
         ProjectSource::new("b.tsp", "import { a } from \"./a\"\nexport const b = a"),
-        ProjectSource::new("main.tsp", "import { a } from \"./a\"\nannotation A { constructor(x: Number) {} }\n@A(a) class C {}"),
+        ProjectSource::new(
+            "main.tsp",
+            "import { a } from \"./a\"\nannotation A { constructor(x: Int) {} }\n@A(a) class C {}",
+        ),
     ]);
     assert!(
         errors

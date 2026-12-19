@@ -445,7 +445,9 @@ fn check_build_project(entry: &str, path: &Path, source: &str) -> Result<(), Exi
     for file in &files {
         for diagnostic in &file.diagnostics {
             print_check_diagnostic(&file.path, &file.source, diagnostic);
-            failed = true;
+            if diagnostic.diagnostic.severity.is_error() {
+                failed = true;
+            }
         }
     }
 
@@ -665,8 +667,9 @@ fn print_check_diagnostic(path: &Path, source: &str, check_diagnostic: &CheckDia
     let (line, column) = diagnostic.line_column(source);
     let code = check_diagnostic.code();
     eprintln!(
-        "{}:{line}:{column}: error[{code}]: {}",
+        "{}:{line}:{column}: {}[{code}]: {}",
         path.display(),
+        diagnostic.severity.as_str(),
         diagnostic.message
     );
 

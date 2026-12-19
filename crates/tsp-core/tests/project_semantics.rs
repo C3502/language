@@ -158,7 +158,7 @@ import type { Same as SameType } from "./types"
         ProjectSource::new(
             "src/types.tsp",
             r#"
-export type Same = Number
+export type Same = Int
 export const Same = 1
 "#,
         ),

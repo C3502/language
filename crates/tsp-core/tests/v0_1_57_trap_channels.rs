@@ -27,7 +27,7 @@ function narrow(value: Child): void {
 
 #[test]
 fn static_tuple_index_out_of_bounds_remains_a_compile_diagnostic() {
-    let result = check("const tuple: [Number, String] = [1, \"two\"]\nconst bad = tuple[2]");
+    let result = check("const tuple: [Int, String] = [1, \"two\"]\nconst bad = tuple[2]");
     assert!(
         result.diagnostics.iter().any(|item| {
             matches!(
@@ -41,11 +41,10 @@ fn static_tuple_index_out_of_bounds_remains_a_compile_diagnostic() {
 
 #[test]
 fn array_string_and_tuple_trap_indices_have_stable_static_channels() {
-    let source = "function read(text: String, index: Number): void { const value = text[index] }";
+    let source = "function read(text: String, index: Int): void { const value = text[index] }";
     assert_codes(source, &[]);
-    let result = check(
-        "function read(values: [Number], index: Number): void { const value = values[index] }",
-    );
+    let result =
+        check("function read(values: [Int], index: Int): void { const value = values[index] }");
     assert!(
         result.diagnostics.is_empty(),
         "dynamic tuple reads are legal: {result:?}"

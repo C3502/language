@@ -3,12 +3,13 @@
 //! Import these utilities explicitly. The declarations describe runtime
 //! contracts adapted from ECMAScript.
 
-import type { Error, Nullable, Optional } from "std"
+import type { Error } from "std"
+import type { Nullable, Optional } from "std/types"
 import type { Promise } from "std/async"
 import type { Array, Iterable, ReadonlyArray } from "std/collections"
 
 /**
- * Mathematical constants and operations on primitive `Number` values.
+ * Mathematical constants and operations on primitive `Float` values.
  * Transcendental functions are approximate. Individual operations define how
  * they handle `NaN`, signed zero, and infinities. Import `Math` from `std/utils`.
  */
@@ -16,89 +17,89 @@ export namespace Math {
   /**
    * Euler's number, the base of the natural logarithm, approximately 2.71828.
    */
-  export const E: Number
+  export const E: Float
 
   /**
    * Natural logarithm of 10, approximately 2.30259.
    */
-  export const LN10: Number
+  export const LN10: Float
 
   /**
    * Natural logarithm of 2, approximately 0.69315.
    */
-  export const LN2: Number
+  export const LN2: Float
 
   /**
    * Base-2 logarithm of `E`, approximately 1.44270.
    */
-  export const LOG2E: Number
+  export const LOG2E: Float
 
   /**
    * Base-10 logarithm of `E`, approximately 0.43429.
    */
-  export const LOG10E: Number
+  export const LOG10E: Float
 
   /**
    * Ratio of a circle's circumference to its diameter, approximately 3.14159.
    */
-  export const PI: Number
+  export const PI: Float
 
   /**
    * Square root of one half, approximately 0.70711.
    */
-  export const SQRT1_2: Number
+  export const SQRT1_2: Float
 
   /**
    * Square root of 2, approximately 1.41421.
    */
-  export const SQRT2: Number
+  export const SQRT2: Float
 
   /**
    * @param value The number whose magnitude to compute.
    * @returns The magnitude, with `-0` becoming `+0` and either infinity becoming
    * positive infinity. `NaN` propagates.
    */
-  export function abs(value: Number): Number
+  export function abs(value: Float): Float
 
   /**
    * @param value A cosine in the interval `[-1, 1]`.
    * @returns The angle in radians in `[0, π]`, or `NaN` outside the domain.
    */
-  export function acos(value: Number): Number
+  export function acos(value: Float): Float
 
   /**
    * @param value A hyperbolic cosine at least `1`.
    * @returns The nonnegative inverse hyperbolic cosine. `1` gives `+0`, positive
    * infinity gives positive infinity, and values below `1` give `NaN`.
    */
-  export function acosh(value: Number): Number
+  export function acosh(value: Float): Float
 
   /**
    * @param value A sine in the interval `[-1, 1]`.
    * @returns The angle in radians in `[-π/2, π/2]`, or `NaN` outside the domain.
    * The sign of zero is preserved.
    */
-  export function asin(value: Number): Number
+  export function asin(value: Float): Float
 
   /**
    * @param value A hyperbolic sine.
    * @returns The inverse hyperbolic sine, preserving signed zero and infinities.
    */
-  export function asinh(value: Number): Number
+  export function asinh(value: Float): Float
 
   /**
    * @param value A tangent.
    * @returns The angle in radians in `[-π/2, π/2]`. The endpoints correspond to
    * infinities. Signed zero is preserved.
    */
-  export function atan(value: Number): Number
+  export function atan(value: Float): Float
 
   /**
    * @param value A hyperbolic tangent in the interval `[-1, 1]`.
    * @returns The inverse hyperbolic tangent. At `±1` the result is the
    * corresponding infinity. Values outside the domain produce `NaN`.
    */
-  export function atanh(value: Number): Number
+  export function atanh(value: Float): Float
 
   /**
    * Computes the angle from the positive x-axis to the point `(x, y)`.
@@ -110,7 +111,7 @@ export namespace Math {
    * Math.atan2(1, 0) // π/2
    * Math.atan2(-0, -1) // -π
    */
-  export function atan2(y: Number, x: Number): Number
+  export function atan2(y: Float, x: Float): Float
 
   /**
    * @param value The radicand, including negative numbers.
@@ -118,45 +119,44 @@ export namespace Math {
    * @example
    * Math.cbrt(-8) // -2
    */
-  export function cbrt(value: Number): Number
+  export function cbrt(value: Float): Float
 
   /**
    * @param value The number to round toward positive infinity.
    * @returns The least integer at least `value`. Inputs between `-1` and `0`
    * give `-0`. Infinities and `NaN` pass through.
    */
-  export function ceil(value: Number): Number
+  export function ceil(value: Float): Float
 
   /**
    * Counts the leading zero bits in an unsigned 32-bit integer.
-   * @param value Truncated toward zero and reduced modulo 2^32. Non-finite
-   * inputs are treated as zero.
+   * @param value Integer whose low 32 bits are inspected.
    * @returns A count from `0` to `32`, with `32` for an all-zero bit pattern.
    * @example
    * Math.clz32(1) // 31
    */
-  export function clz32(value: Number): Number
+  export function clz32(value: Int): Int
 
   /**
    * @param value An angle in radians.
    * @returns Its cosine in `[-1, 1]`. Either signed zero gives `1` and infinities
    * give `NaN`.
    */
-  export function cos(value: Number): Number
+  export function cos(value: Float): Float
 
   /**
    * @param value The argument of the hyperbolic cosine.
    * @returns The hyperbolic cosine, at least `1` for finite inputs. Either
    * infinity gives positive infinity.
    */
-  export function cosh(value: Number): Number
+  export function cosh(value: Float): Float
 
   /**
    * @param value The exponent applied to Euler's number `E`.
    * @returns `E` raised to `value`. Negative infinity gives `+0` and positive
    * infinity gives positive infinity.
    */
-  export function exp(value: Number): Number
+  export function exp(value: Float): Float
 
   /**
    * Computes `E` raised to `value` minus one, with better accuracy near zero
@@ -166,34 +166,34 @@ export namespace Math {
    * @example
    * Math.expm1(1e-16) // Approximately 1e-16
    */
-  export function expm1(value: Number): Number
+  export function expm1(value: Float): Float
 
   /**
    * @param value The number to round toward negative infinity.
    * @returns The greatest integer at most `value`. Signed zeros, infinities,
    * and `NaN` pass through.
    */
-  export function floor(value: Number): Number
+  export function floor(value: Float): Float
 
   /**
    * Rounds to IEEE 754 binary16, with ties rounded to even.
    * @param value The number to round.
-   * @returns The rounded value as a `Number`. Very small magnitudes can
+   * @returns The rounded value as a `Float`. Very small magnitudes can
    * underflow to signed zero and large magnitudes can overflow to infinity.
    * @example
    * Math.f16round(1.00048828125) // 1, the even endpoint of the tie
    */
-  export function f16round(value: Number): Number
+  export function f16round(value: Float): Float
 
   /**
    * Rounds to IEEE 754 binary32, with ties rounded to even.
    * @param value The number to round.
-   * @returns The rounded value as a `Number`, preserving signed zero, infinities,
+   * @returns The rounded value as a `Float`, preserving signed zero, infinities,
    * and `NaN`.
    * @example
    * Math.fround(16777217) // 16777216
    */
-  export function fround(value: Number): Number
+  export function fround(value: Float): Float
 
   /**
    * Computes the Euclidean length of a vector while avoiding unnecessary
@@ -204,25 +204,24 @@ export namespace Math {
    * @example
    * Math.hypot(3, 4) // 5
    */
-  export function hypot(...values: Array<Number>): Number
+  export function hypot(...values: Array<Float>): Float
 
   /**
    * Multiplies the low 32 bits of two integers.
-   * @param left The first operand, truncated and reduced modulo 2^32.
-   * @param right The second operand, converted the same way.
+   * @param left The first operand; only its low 32 bits are used.
+   * @param right The second operand; only its low 32 bits are used.
    * @returns The low 32 bits of the product interpreted as a signed integer.
-   * Non-finite operands contribute zero.
    * @example
    * Math.imul(0xffffffff, 5) // -5
    */
-  export function imul(left: Number, right: Number): Number
+  export function imul(left: Int, right: Int): Int
 
   /**
    * @param value A positive number.
    * @returns Its natural logarithm. Either signed zero gives negative infinity,
    * negative values give `NaN`, and `1` gives `+0`.
    */
-  export function log(value: Number): Number
+  export function log(value: Float): Float
 
   /**
    * Computes the natural logarithm of `1 + value`, retaining precision when
@@ -233,35 +232,35 @@ export namespace Math {
    * @example
    * Math.log1p(1e-16) // Approximately 1e-16
    */
-  export function log1p(value: Number): Number
+  export function log1p(value: Float): Float
 
   /**
    * @param value A positive number.
    * @returns Its base-10 logarithm. Either signed zero gives negative infinity
    * and negative values give `NaN`.
    */
-  export function log10(value: Number): Number
+  export function log10(value: Float): Float
 
   /**
    * @param value A positive number.
    * @returns Its base-2 logarithm. Either signed zero gives negative infinity
    * and negative values give `NaN`.
    */
-  export function log2(value: Number): Number
+  export function log2(value: Float): Float
 
   /**
    * @param values Zero or more candidate numbers.
    * @returns The greatest input, preferring `+0` over `-0`. An empty list gives
    * negative infinity and any `NaN` input gives `NaN`.
    */
-  export function max(...values: Array<Number>): Number
+  export function max(...values: Array<Float>): Float
 
   /**
    * @param values Zero or more candidate numbers.
    * @returns The least input, preferring `-0` over `+0`. An empty list gives
    * positive infinity and any `NaN` input gives `NaN`.
    */
-  export function min(...values: Array<Number>): Number
+  export function min(...values: Array<Float>): Float
 
   /**
    * Raises a base to a power.
@@ -273,16 +272,16 @@ export namespace Math {
    * @example
    * Math.pow(2, -3) // 0.125
    */
-  export function pow(base: Number, exponent: Number): Number
+  export function pow(base: Float, exponent: Float): Float
 
   /**
    * Draws from the host's implementation-defined random number source.
-   * @returns An approximately uniform `Number` in `[0, 1)`, suitable for
+   * @returns An approximately uniform `Float` in `[0, 1)`, suitable for
    * non-cryptographic sampling.
    * @example
    * Math.floor(Math.random() * 6) + 1 // An integer from 1 to 6
    */
-  export function random(): Number
+  export function random(): Float
 
   /**
    * @param value The number to round to the nearest integer.
@@ -291,33 +290,33 @@ export namespace Math {
    * @example
    * Math.round(-1.5) // -1
    */
-  export function round(value: Number): Number
+  export function round(value: Float): Float
 
   /**
    * @param value The number whose sign to inspect.
    * @returns `-1` for negative inputs and `1` for positive inputs. Signed zeros
    * and `NaN` pass through.
    */
-  export function sign(value: Number): Number
+  export function sign(value: Float): Float
 
   /**
    * @param value An angle in radians.
    * @returns Its sine in `[-1, 1]`, preserving signed zero. Infinities give `NaN`.
    */
-  export function sin(value: Number): Number
+  export function sin(value: Float): Float
 
   /**
    * @param value The argument of the hyperbolic sine.
    * @returns The hyperbolic sine, preserving signed zero and infinities.
    */
-  export function sinh(value: Number): Number
+  export function sinh(value: Float): Float
 
   /**
    * @param value A nonnegative radicand.
    * @returns Its nonnegative square root. Negative inputs give `NaN`, and `-0`
    * gives `-0`.
    */
-  export function sqrt(value: Number): Number
+  export function sqrt(value: Float): Float
 
   /**
    * Consumes numbers in iteration order and rounds their exact finite sum once.
@@ -329,20 +328,20 @@ export namespace Math {
    * @example
    * Math.sumPrecise([1e20, 1, -1e20]) // 1
    */
-  export function sumPrecise(items: ReadonlyArray<Number> | Iterable<Number>): Number
+  export function sumPrecise(items: ReadonlyArray<Float> | Iterable<Float>): Float
 
   /**
    * @param value An angle in radians.
    * @returns Its tangent, preserving signed zero. Infinities give `NaN`.
    */
-  export function tan(value: Number): Number
+  export function tan(value: Float): Float
 
   /**
    * @param value The argument of the hyperbolic tangent.
    * @returns The hyperbolic tangent in `[-1, 1]`, preserving signed zero.
    * Infinities give the endpoint of the same sign.
    */
-  export function tanh(value: Number): Number
+  export function tanh(value: Float): Float
 
   /**
    * @param value The number whose fractional part to discard.
@@ -351,31 +350,31 @@ export namespace Math {
    * @example
    * Math.trunc(-1.9) // -1
    */
-  export function trunc(value: Number): Number
+  export function trunc(value: Float): Float
 }
 
 /**
  * A timestamp in epoch milliseconds, text accepted by `Date.parse`, or a date to copy.
  */
-type DateInput = Number | String | Date
+type DateInput = Int | String | Date
 
 /**
  * A mutable instant stored as whole milliseconds since `1970-01-01T00:00:00Z`.
  * The valid range is ±8,640,000,000,000,000 milliseconds, inclusive. An invalid
- * date stores `NaN`. Setters update the instance, so aliases see the change.
+ * date is represented by an implementation-defined invalid marker. Setters
+ * update the instance, so aliases see the change.
  *
  * Local methods use the host time zone. When local components describe an
  * ambiguous time in a clock overlap, the earlier instant is used. For a time
  * in a clock gap, the local time is advanced by the size of the gap.
  *
  * Component setters normalize overflow into adjacent days, months, or years.
- * Fractional components are truncated toward zero. Non-finite inputs, an
- * explicit `undefined` for an optional component, and out-of-range results
- * produce `NaN`. An omitted component uses the default described by the method.
+ * An explicit `undefined` for an optional component and out-of-range results
+ * produce an invalid date. An omitted component uses the default described by
+ * the method.
  *
- * Construction with or without `new` yields a `Date` instance. Locale
- * formatting uses host defaults. Selecting locales and formatting options
- * requires a separate ECMA-402 contract.
+ * Construction with or without `new` yields a `Date` instance. Localized
+ * formatting is left to the future `std/intl` module.
  */
 export declare class Date {
   /**
@@ -387,7 +386,7 @@ export declare class Date {
    * Creates a date from an epoch timestamp, text, or a snapshot of another date.
    * @param value A millisecond timestamp, a string interpreted by `Date.parse`,
    * or a `Date` whose stored time is copied. Fractional milliseconds are
-   * truncated toward zero. An invalid input creates a date storing `NaN`.
+   * truncated toward zero. An invalid input creates an invalid date.
    * @example
    * const epoch = new Date("1970-01-01T00:00:00Z")
    * const copy = new Date(epoch)
@@ -407,13 +406,13 @@ export declare class Date {
    * @example
    * const localMidnight = new Date(2024, 1, 29)
    */
-  constructor(year: Number, monthIndex: Number, day?: Number, hours?: Number, minutes?: Number, seconds?: Number, milliseconds?: Number)
+  constructor(year: Int, monthIndex: Int, day?: Int, hours?: Int, minutes?: Int, seconds?: Int, milliseconds?: Int)
 
   /**
    * Reads the host's current wall clock, which may be adjusted between calls.
    * @returns The current UTC time in epoch milliseconds.
    */
-  static now(): Number
+  static now(): Int
 
   /**
    * Parses the ECMAScript date-time string format, including expanded years.
@@ -422,12 +421,12 @@ export declare class Date {
    * should round-trip through the same host's `toString` and `toUTCString`
    * output. Other formats are host dependent.
    * @param text The date or date-time string.
-   * @returns UTC epoch milliseconds, or `NaN` for an unrecognized or
-   * out-of-range date.
+   * @returns UTC epoch milliseconds, or the implementation-defined invalid
+   * marker for an unrecognized or out-of-range date.
    * @example
    * Date.parse("1970-01-01") // 0
    */
-  static parse(text: String): Number
+  static parse(text: String): Int
 
   /**
    * Computes a timestamp from civil time components interpreted in UTC.
@@ -439,113 +438,113 @@ export declare class Date {
    * @param minutes The minute, defaulting to `0`.
    * @param seconds The second, defaulting to `0`.
    * @param milliseconds The millisecond, defaulting to `0`.
-   * @returns UTC epoch milliseconds, or `NaN` for invalid component input or a
-   * result outside the representable time range.
+   * @returns UTC epoch milliseconds, or the implementation-defined invalid
+   * marker for invalid component input or a result outside the representable time range.
    * @example
    * Date.UTC(1970) // 0
    * Date.UTC(1970, 0, 2) // 86400000
    */
-  static UTC(year: Number, monthIndex?: Number, day?: Number, hours?: Number, minutes?: Number, seconds?: Number, milliseconds?: Number): Number
+  static UTC(year: Int, monthIndex?: Int, day?: Int, hours?: Int, minutes?: Int, seconds?: Int, milliseconds?: Int): Int
 
   /**
-   * Returns the local day of the month, `1` through `31`, or `NaN` if invalid.
+   * Returns the local day of the month, `1` through `31`, or the implementation-defined invalid marker if invalid.
    */
-  getDate(): Number
+  getDate(): Int
 
   /**
-   * Returns the local day of the week, `0` for Sunday through `6` for Saturday, or `NaN` if invalid.
+   * Returns the local day of the week, `0` for Sunday through `6` for Saturday, or the implementation-defined invalid marker if invalid.
    */
-  getDay(): Number
+  getDay(): Int
 
   /**
-   * Returns the full local year, including years before `0`, or `NaN` if invalid.
+   * Returns the full local year, including years before `0`, or the implementation-defined invalid marker if invalid.
    */
-  getFullYear(): Number
+  getFullYear(): Int
 
   /**
-   * Returns the local hour on a 24-hour clock, `0` through `23`, or `NaN` if invalid.
+   * Returns the local hour on a 24-hour clock, `0` through `23`, or the implementation-defined invalid marker if invalid.
    */
-  getHours(): Number
+  getHours(): Int
 
   /**
-   * Returns the local millisecond within the second, `0` through `999`, or `NaN` if invalid.
+   * Returns the local millisecond within the second, `0` through `999`, or the implementation-defined invalid marker if invalid.
    */
-  getMilliseconds(): Number
+  getMilliseconds(): Int
 
   /**
-   * Returns the local minute within the hour, `0` through `59`, or `NaN` if invalid.
+   * Returns the local minute within the hour, `0` through `59`, or the implementation-defined invalid marker if invalid.
    */
-  getMinutes(): Number
+  getMinutes(): Int
 
   /**
-   * Returns the local month, `0` for January through `11` for December, or `NaN` if invalid.
+   * Returns the local month, `0` for January through `11` for December, or the implementation-defined invalid marker if invalid.
    */
-  getMonth(): Number
+  getMonth(): Int
 
   /**
-   * Returns the local second within the minute, `0` through `59`, or `NaN` if invalid.
+   * Returns the local second within the minute, `0` through `59`, or the implementation-defined invalid marker if invalid.
    */
-  getSeconds(): Number
+  getSeconds(): Int
 
   /**
-   * Returns UTC epoch milliseconds, including negative values before the epoch, or `NaN` if invalid.
+   * Returns UTC epoch milliseconds, including negative values before the epoch, or the implementation-defined invalid marker if invalid.
    */
-  getTime(): Number
+  getTime(): Int
 
   /**
-   * @returns UTC minus local time in minutes at the stored instant, or `NaN`
-   * if invalid. The offset can vary across dates with daylight saving time.
+   * @returns UTC minus local time in minutes at the stored instant, or the
+   * implementation-defined invalid marker if invalid. The offset can vary across dates with daylight saving time.
    * @example
    * new Date(0).getTimezoneOffset() // 300 in a zone at UTC−05:00 at the epoch
    */
-  getTimezoneOffset(): Number
+  getTimezoneOffset(): Int
 
   /**
-   * Returns the UTC day of the month, `1` through `31`, or `NaN` if invalid.
+   * Returns the UTC day of the month, `1` through `31`, or the implementation-defined invalid marker if invalid.
    */
-  getUTCDate(): Number
+  getUTCDate(): Int
 
   /**
-   * Returns the UTC day of the week, `0` for Sunday through `6` for Saturday, or `NaN` if invalid.
+   * Returns the UTC day of the week, `0` for Sunday through `6` for Saturday, or the implementation-defined invalid marker if invalid.
    */
-  getUTCDay(): Number
+  getUTCDay(): Int
 
   /**
-   * Returns the full UTC year, including years before `0`, or `NaN` if invalid.
+   * Returns the full UTC year, including years before `0`, or the implementation-defined invalid marker if invalid.
    */
-  getUTCFullYear(): Number
+  getUTCFullYear(): Int
 
   /**
-   * Returns the UTC hour on a 24-hour clock, `0` through `23`, or `NaN` if invalid.
+   * Returns the UTC hour on a 24-hour clock, `0` through `23`, or the implementation-defined invalid marker if invalid.
    */
-  getUTCHours(): Number
+  getUTCHours(): Int
 
   /**
-   * Returns the UTC millisecond within the second, `0` through `999`, or `NaN` if invalid.
+   * Returns the UTC millisecond within the second, `0` through `999`, or the implementation-defined invalid marker if invalid.
    */
-  getUTCMilliseconds(): Number
+  getUTCMilliseconds(): Int
 
   /**
-   * Returns the UTC minute within the hour, `0` through `59`, or `NaN` if invalid.
+   * Returns the UTC minute within the hour, `0` through `59`, or the implementation-defined invalid marker if invalid.
    */
-  getUTCMinutes(): Number
+  getUTCMinutes(): Int
 
   /**
-   * Returns the UTC month, `0` for January through `11` for December, or `NaN` if invalid.
+   * Returns the UTC month, `0` for January through `11` for December, or the implementation-defined invalid marker if invalid.
    */
-  getUTCMonth(): Number
+  getUTCMonth(): Int
 
   /**
-   * Returns the UTC second within the minute, `0` through `59`, or `NaN` if invalid.
+   * Returns the UTC second within the minute, `0` through `59`, or the implementation-defined invalid marker if invalid.
    */
-  getUTCSeconds(): Number
+  getUTCSeconds(): Int
 
   /**
    * Updates the day of the month in local time, retaining the time of day.
    * @param day The one-based day. `0` selects the last day of the previous month.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setDate(day: Number): Number
+  setDate(day: Int): Int
 
   /**
    * Updates the year and optional month and day in local time. An invalid
@@ -553,9 +552,9 @@ export declare class Date {
    * @param year The full year, used literally even in the range `0` through `99`.
    * @param monthIndex The zero-based month, defaulting to the current month.
    * @param day The one-based day, defaulting to the current day of the month.
-   * @returns The updated UTC timestamp, or `NaN` if the result is invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setFullYear(year: Number, monthIndex?: Number, day?: Number): Number
+  setFullYear(year: Int, monthIndex?: Int, day?: Int): Int
 
   /**
    * Updates the local time of day, normalizing hours outside `0` through `23`
@@ -564,17 +563,17 @@ export declare class Date {
    * @param minutes The minute, defaulting to the current minute.
    * @param seconds The second, defaulting to the current second.
    * @param milliseconds The millisecond, defaulting to the current millisecond.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setHours(hours: Number, minutes?: Number, seconds?: Number, milliseconds?: Number): Number
+  setHours(hours: Int, minutes?: Int, seconds?: Int, milliseconds?: Int): Int
 
   /**
    * Updates the local millisecond component.
    * @param milliseconds The millisecond within the second. A value of `1000`
    * advances to the next second at millisecond `0`.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setMilliseconds(milliseconds: Number): Number
+  setMilliseconds(milliseconds: Int): Int
 
   /**
    * Updates the local minute and optional subcomponents. Overflow carries
@@ -582,9 +581,9 @@ export declare class Date {
    * @param minutes The minute within the hour.
    * @param seconds The second, defaulting to the current second.
    * @param milliseconds The millisecond, defaulting to the current millisecond.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setMinutes(minutes: Number, seconds?: Number, milliseconds?: Number): Number
+  setMinutes(minutes: Int, seconds?: Int, milliseconds?: Int): Int
 
   /**
    * Updates the local month and optional day, retaining the time of day.
@@ -592,35 +591,35 @@ export declare class Date {
    * roll into adjacent years.
    * @param day The one-based day, defaulting to the current day of the month.
    * A day past the end of the selected month carries into the next month.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setMonth(monthIndex: Number, day?: Number): Number
+  setMonth(monthIndex: Int, day?: Int): Int
 
   /**
    * Updates the local second and optional millisecond.
    * @param seconds The second within the minute. A value of `60` advances into
    * the next minute.
    * @param milliseconds The millisecond, defaulting to the current millisecond.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setSeconds(seconds: Number, milliseconds?: Number): Number
+  setSeconds(seconds: Int, milliseconds?: Int): Int
 
   /**
    * Replaces the stored time, including on a previously invalid date.
    * @param time UTC milliseconds since the epoch, truncated toward zero.
-   * @returns The stored timestamp, or `NaN` if `time` is non-finite or outside
-   * the representable time range.
+   * @returns The stored timestamp, or the implementation-defined invalid marker
+   * if `time` is outside the representable time range.
    */
-  setTime(time: Number): Number
+  setTime(time: Int): Int
 
   /**
    * Updates the day of the month in UTC, retaining the UTC time of day.
    * @param day The one-based day. `0` selects the last day of the previous month.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    * @example
    * new Date(0).setUTCDate(2) // 86400000
    */
-  setUTCDate(day: Number): Number
+  setUTCDate(day: Int): Int
 
   /**
    * Updates the year and optional month and day in UTC. An invalid date uses
@@ -628,9 +627,9 @@ export declare class Date {
    * @param year The full year, used literally even in the range `0` through `99`.
    * @param monthIndex The zero-based month, defaulting to the current UTC month.
    * @param day The one-based day, defaulting to the current UTC day of the month.
-   * @returns The updated UTC timestamp, or `NaN` if the result is invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setUTCFullYear(year: Number, monthIndex?: Number, day?: Number): Number
+  setUTCFullYear(year: Int, monthIndex?: Int, day?: Int): Int
 
   /**
    * Updates the UTC time of day, normalizing hours outside `0` through `23`
@@ -639,17 +638,17 @@ export declare class Date {
    * @param minutes The minute, defaulting to the current UTC minute.
    * @param seconds The second, defaulting to the current UTC second.
    * @param milliseconds The millisecond, defaulting to the current UTC millisecond.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setUTCHours(hours: Number, minutes?: Number, seconds?: Number, milliseconds?: Number): Number
+  setUTCHours(hours: Int, minutes?: Int, seconds?: Int, milliseconds?: Int): Int
 
   /**
    * Updates the UTC millisecond component.
    * @param milliseconds The millisecond within the second. A value of `1000`
    * advances to the next second at millisecond `0`.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setUTCMilliseconds(milliseconds: Number): Number
+  setUTCMilliseconds(milliseconds: Int): Int
 
   /**
    * Updates the UTC minute and optional subcomponents. Overflow carries into
@@ -657,9 +656,9 @@ export declare class Date {
    * @param minutes The minute within the hour.
    * @param seconds The second, defaulting to the current UTC second.
    * @param milliseconds The millisecond, defaulting to the current UTC millisecond.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setUTCMinutes(minutes: Number, seconds?: Number, milliseconds?: Number): Number
+  setUTCMinutes(minutes: Int, seconds?: Int, milliseconds?: Int): Int
 
   /**
    * Updates the UTC month and optional day, retaining the UTC time of day.
@@ -667,18 +666,18 @@ export declare class Date {
    * roll into adjacent years.
    * @param day The one-based day, defaulting to the current UTC day of the month.
    * A day past the end of the selected month carries into the next month.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setUTCMonth(monthIndex: Number, day?: Number): Number
+  setUTCMonth(monthIndex: Int, day?: Int): Int
 
   /**
    * Updates the UTC second and optional millisecond.
    * @param seconds The second within the minute. A value of `60` advances into
    * the next minute.
    * @param milliseconds The millisecond, defaulting to the current UTC millisecond.
-   * @returns The updated UTC timestamp, or `NaN` if invalid.
+   * @returns The updated UTC timestamp, or the implementation-defined invalid marker if invalid.
    */
-  setUTCSeconds(seconds: Number, milliseconds?: Number): Number
+  setUTCSeconds(seconds: Int, milliseconds?: Int): Int
 
   /**
    * Formats the local weekday, month, day, and year in English, or returns `"Invalid Date"`.
@@ -707,21 +706,6 @@ export declare class Date {
   toJSON(key?: unknown): Nullable<String>
 
   /**
-   * Formats the local calendar date in the host's current locale. Output is host dependent.
-   */
-  toLocaleDateString(): String
-
-  /**
-   * Formats the local date and time in the host's current locale. Output is host dependent.
-   */
-  toLocaleString(): String
-
-  /**
-   * Formats the local time of day in the host's current locale. Output is host dependent.
-   */
-  toLocaleTimeString(): String
-
-  /**
    * Formats the local weekday, date, and time with a GMT offset, or returns
    * `"Invalid Date"`. Use `toISOString` for a time-zone-independent format.
    */
@@ -743,9 +727,9 @@ export declare class Date {
   toUTCString(): String
 
   /**
-   * Returns the stored UTC timestamp in milliseconds, or `NaN` if invalid.
+   * Returns the stored UTC timestamp in milliseconds, or the implementation-defined invalid marker if invalid.
    */
-  valueOf(): Number
+  valueOf(): Int
 }
 
 /**
@@ -759,14 +743,14 @@ export namespace JSON {
   /**
    * Parses one complete JSON value. Spaces, tabs, carriage returns, and line
    * feeds are allowed around the value. Arrays become `Array<unknown>`.
-   * Numbers may round or overflow. For a repeated object key, the last value wins.
+   * Numbers are decoded as `Float` values and may round or overflow. For a repeated object key, the last value wins.
    * @param text JSON text to decode.
    * @returns A promise that fulfills with an `unknown` value for the caller to
    * narrow or rejects with `Error` for malformed JSON.
    * @example
    * const value: unknown = await JSON.parse("42")
    * const incremented = match (value) {
-   *   (numeric: Number) => numeric + 1,
+   *   (numeric: Float) => numeric + 1,
    *   _ => 0,
    * }
    */
@@ -784,16 +768,16 @@ export namespace JSON {
    * output order. Numeric keys are converted to strings and duplicates are
    * discarded. Array elements are serialized independently of the key list.
    * Omission or `null` includes all JSON object members.
-   * @param space Indentation per level. A number is truncated toward zero and
-   * clamped to zero through ten spaces, with `NaN` giving zero. A string
-   * contributes its first ten UTF-16 code units. Use JSON whitespace for a
-   * result that can be parsed again. Omission produces compact output.
+   * @param space Indentation per level. An `Int` is truncated toward zero and
+   * clamped to zero through ten spaces. A `String` contributes its first ten
+   * UTF-16 code units. Use JSON whitespace for a result that can be parsed
+   * again. Omission produces compact output.
    * @returns A promise that fulfills with the text or `undefined` as described
-   * above. Cyclic data and `BigInt` values reject with `Error`.
+   * above. Cyclic data rejects with `Error`.
    * @example
    * await JSON.stringify([1, true, null]) // "[1,true,null]"
    * const parsed = await JSON.parse('{"keep":1,"omit":2}')
    * await JSON.stringify(parsed, ["keep"]) // '{"keep":1}'
    */
-  export function stringify(value: unknown, replacer?: Nullable<ReadonlyArray<String | Number>>, space?: Number | String): Promise<Optional<String>, Error>
+  export function stringify(value: unknown, replacer?: Nullable<ReadonlyArray<String | Int | Float>>, space?: Int | String): Promise<Optional<String>, Error>
 }

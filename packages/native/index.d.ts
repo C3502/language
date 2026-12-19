@@ -50,6 +50,7 @@ export interface Declaration {
   importSource: string | null;
   importedName: string | null;
   importKind: "default" | "named" | "namespace" | null;
+  quoteScope?: SourceSpan | null;
 }
 
 export interface ExportBinding {
@@ -82,6 +83,7 @@ export interface Word {
   span: SourceSpan;
   member: boolean;
   receiver: string | null;
+  quoteScope?: SourceSpan | null;
 }
 
 export interface SemanticToken {
@@ -100,8 +102,14 @@ export interface ModuleReference {
   isDynamic: boolean;
 }
 
+export interface QuoteScope {
+  span: SourceSpan;
+  interpolations: SourceSpan[];
+}
+
 export interface AnalyzeResult {
   ok: boolean;
+  recovered: boolean;
   diagnostics: Diagnostic[];
   declarations: Declaration[];
   exports: ExportBinding[];
@@ -109,6 +117,7 @@ export interface AnalyzeResult {
   outline: OutlineSymbol[];
   foldingRanges: FoldingRange[];
   moduleReferences: ModuleReference[];
+  quoteScopes?: QuoteScope[];
   words: Word[];
   operators?: { span: SourceSpan; protocol: string }[];
   memberReceivers?: { span: SourceSpan; expression: SourceSpan; type: string | null; isPath?: boolean }[];

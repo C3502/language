@@ -147,7 +147,7 @@ const afterClass = ready"#,
 fn static_calls_evaluate_arguments_before_the_callee_body() {
     assert_cycle_reads(
         r#"
-function read(value: Number): Number { return ready }
+function read(value: Int): Int { return ready }
 class Example { static field = read(await ready) }
 const afterClass = ready"#,
         &["await ready"],
@@ -201,7 +201,7 @@ const afterLoop = ready"#,
 fn a_return_from_a_match_arm_runs_finally_and_leaves_the_callee() {
     assert_cycle_reads(
         r#"
-function run(): Number {
+function run(): Int {
   try {
     const value = match (true) { true => { return 0 }, _ => ready }
     const skipped = ready
@@ -321,7 +321,7 @@ new Box(0)"#,
         &["class Box { field = ready"],
     );
     assert_cycle_reads(
-        "class Box { constructor(value: Number) { const inBody = ready } }
+        "class Box { constructor(value: Int) { const inBody = ready } }
          new Box(await ready)",
         &["await ready"],
     );
@@ -349,10 +349,10 @@ new Target(0)"#,
 fn derived_construction_executes_fields_after_the_actual_super_call() {
     assert_cycle_reads(
         r#"
-class Base { constructor(value: Number) { const baseRead = ready } }
+class Base { constructor(value: Int) { const baseRead = ready } }
 class Child extends Base {
   field = ready
-  constructor(ready: Number) { super(ready); const local = ready }
+  constructor(ready: Int) { super(ready); const local = ready }
 }
 class Grandchild extends Child {}
 class Deferred extends Base {
@@ -422,9 +422,9 @@ const afterPossibleAwait = ready"#,
 fn global_conflicts_span_static_and_type_only_edges_and_exclude_dynamic_targets() {
     let graph = build_module_graph(&sources(&[
         ("main.tsp", "import \"./left\"\nimport type { Marker } from \"./right\"\nconst later = import(\"./lazy\")"),
-        ("left.tsp", "declare global { interface Number { field: Number; convert(x: Number): Number } }"),
-        ("right.tsp", "export interface Marker {}\ndeclare global { interface Number { convert(x: String): Number; field: String } }"),
-        ("lazy.tsp", "declare global { interface Number { field: Boolean } }"),
+        ("left.tsp", "declare global { interface Int { field: Int; convert(x: Int): Int } }"),
+        ("right.tsp", "export interface Marker {}\ndeclare global { interface Int { convert(x: String): Int; field: String } }"),
+        ("lazy.tsp", "declare global { interface Int { field: Boolean } }"),
     ]));
     assert!(
         graph.parse_failures().is_empty(),
@@ -450,8 +450,8 @@ fn global_conflicts_span_static_and_type_only_edges_and_exclude_dynamic_targets(
 #[test]
 fn direct_exports_mask_only_their_own_kind_in_both_graph_and_checker() {
     for (direct, star) in [
-        ("export interface Same {}", "export const Same: Number = 1"),
-        ("export const Same: Number = 1", "export interface Same {}"),
+        ("export interface Same {}", "export const Same: Int = 1"),
+        ("export const Same: Int = 1", "export interface Same {}"),
     ] {
         let barrel = format!("{direct}\nexport * from \"./dep\"");
         let files = sources(&[
@@ -516,7 +516,7 @@ fn an_earlier_async_dependency_does_not_mask_a_separate_synchronous_cycle() {
 fn cyclic_star_reexports_preserve_each_kind_for_every_importer() {
     let files = sources(&[
         ("a.tsp", "export interface Same {}\nexport * from \"./b\""),
-        ("b.tsp", "export const Same: Number = 1\nexport * from \"./a\""),
+        ("b.tsp", "export const Same: Int = 1\nexport * from \"./a\""),
         ("main.tsp", "import type { Same as Shape } from \"./b\"\nimport { Same } from \"./a\"\nconst badValue: String = Same\nconst badType: Shape = 1"),
     ]);
     let graph = build_module_graph(&files);
@@ -541,7 +541,7 @@ fn cyclic_star_reexports_preserve_each_kind_for_every_importer() {
 fn links_namespace_named_and_star_reexports_for_project_consumers() {
     let files = sources(&[
         ("model.tsp", "export class Model {}"),
-        ("values.tsp", "export const count: Number = 1"),
+        ("values.tsp", "export const count: Int = 1"),
         ("api.tsp", "export namespace Api { export { Model as Item } from \"./model\"; export * from \"./values\" }"),
         ("main.tsp", "import { Api } from \"./api\"\nconst ok: Api.Item = new Api.Item()\nconst badValue: String = Api.count\nconst badType: Api.Item = 1"),
     ]);
@@ -565,7 +565,7 @@ fn links_namespace_named_and_star_reexports_for_project_consumers() {
 fn immediate_calls_check_uninitialized_module_bindings_before_suspension() {
     for source in [
         "const x = (() => x)()",
-        "function read(): Number { return x }; const y = read(); const x = 1",
+        "function read(): Int { return x }; const y = read(); const x = 1",
         "const result = ((n = x) => n)(); const x = 1",
     ] {
         let graph = build_module_graph(&sources(&[("main.tsp", source)]));
@@ -578,7 +578,7 @@ fn immediate_calls_check_uninitialized_module_bindings_before_suspension() {
     }
     for source in [
         "const x = () => x",
-        "const x = ((x: Number) => x)(1)",
+        "const x = ((x: Int) => x)(1)",
         "const x = (() => { const x = 1; return x })()",
         "const wait = (async () => { await 1; return x })(); const x = 1",
     ] {

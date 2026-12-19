@@ -21,6 +21,7 @@ pub(crate) const WITH_TARGS: &str = "with_targs";
 pub(crate) const GET_TARGS: &str = "get_targs";
 pub(crate) const ORDERING: &str = "ordering";
 pub(crate) const DESC: &str = "desc";
+pub(crate) const INT: &str = "int";
 pub(crate) const BINOP: &str = "binop";
 pub(crate) const UNOP: &str = "unop";
 pub(crate) const INDEX_GET: &str = "index_get";
@@ -51,6 +52,7 @@ const ORDER: &[(&str, &str)] = &[
     (GET_TARGS, "__tsp_get_targs"),
     (ORDERING, "__tsp_Ordering"),
     (DESC, "__tsp_desc"),
+    (INT, "__tsp_int"),
     (BINOP, "__tsp_binop"),
     (UNOP, "__tsp_unop"),
     (INDEX_GET, "__tsp_index_get"),
@@ -73,10 +75,11 @@ fn dependencies(key: &str) -> &'static [&'static str] {
         TRAP | IS_TRAP => &[TRAP_CLASS],
         IFACE => &[GLOBAL, IFACES, IFACE_HAS],
         ORDERING => &[GLOBAL],
+        INT => &[GLOBAL, TRAP],
         WITH_TARGS | GET_TARGS => &[TARGS_STACK],
         DESC => &[GLOBAL, IFACES, IFACE_HAS, TARGS_SYM, GET_TARGS],
-        BINOP => &[TRAP, IFACE_HAS],
-        UNOP => &[TRAP, IFACE_HAS],
+        BINOP => &[TRAP, IFACE_HAS, INT],
+        UNOP => &[TRAP, IFACE_HAS, INT],
         INDEX_GET => &[TRAP, IFACE_HAS, GLOBAL],
         INDEX_SET => &[TRAP, IFACE_HAS],
         VARIANT => &[TRAP, GLOBAL],
@@ -92,6 +95,7 @@ fn dependencies(key: &str) -> &'static [&'static str] {
             ITERATOR_RESULT,
             ITER,
             TRAP,
+            INT,
             ORDERING,
         ],
         _ => &[],
@@ -224,6 +228,80 @@ impl Runtime {
                 ORDERING => {
                     r#"const %ordering% = %global%.Object.freeze({ Less: 0, Equal: 1, Greater: 2, Unordered: 3 });"#
                 }
+                INT => {
+                    r#"const %int% = (() => {
+  const MIN = -(1n << 63n);
+  const MAX = (1n << 63n) - 1n;
+  const WIDTH = 1n << 64n;
+  const MASK = WIDTH - 1n;
+  const checked = (value, message) => {
+    if (value < MIN || value > MAX) %trap%(message);
+    return value;
+  };
+  const normalize = (value) => {
+    let result = value & MASK;
+    if (result >= (1n << 63n)) result -= WIDTH;
+    return result;
+  };
+  const shift = (value) => Number(value & 63n);
+  const binary = (op, left, right) => {
+    if (typeof right !== "bigint") %trap%("integer operation requires an Int operand");
+    switch (op) {
+      case "+": return checked(left + right, "integer overflow");
+      case "-": return checked(left - right, "integer overflow");
+      case "*": return checked(left * right, "integer overflow");
+      case "/":
+        if (right === 0n) %trap%("division by zero");
+        if (left === MIN && right === -1n) %trap%("integer overflow");
+        return left / right;
+      case "%":
+        if (right === 0n) %trap%("remainder by zero");
+        if (left === MIN && right === -1n) %trap%("integer overflow");
+        return left % right;
+      case "**":
+        if (right < 0n) %trap%("negative integer exponent");
+        return checked(left ** right, "integer overflow");
+      case "&": return normalize(left & right);
+      case "|": return normalize(left | right);
+      case "^": return normalize(left ^ right);
+      case "<<": return normalize(left << BigInt(shift(right)));
+      case ">>": return left >> BigInt(shift(right));
+      case ">>>": {
+        const unsigned = left < 0n ? left + WIDTH : left;
+        return normalize(unsigned >> BigInt(shift(right)));
+      }
+      case "==":
+      case "===": return left === right;
+      case "!=":
+      case "!==": return left !== right;
+      case "<": return left < right;
+      case "<=": return left <= right;
+      case ">": return left > right;
+      case ">=": return left >= right;
+      default: return void 0;
+    }
+  };
+  return {
+    MIN,
+    MAX,
+    WIDTH,
+    checked,
+    normalize,
+    binary,
+    negate(value) {
+      if (value === MIN) %trap%("integer overflow");
+      return -value;
+    },
+    update(value, delta) {
+      return checked(value + delta, "integer overflow");
+    },
+    convert(value, min, max, name) {
+      if (value < min || value > max) %trap%("integer conversion out of range: " + name);
+      return value;
+    },
+  };
+})();"#
+                }
                 DESC => {
                     r#"function %desc_prim_d%(name) { return { kind: "prim", name }; }
 function %desc_class_d%(ctor, name, args) { return { kind: "class", ctor, name, args: args || [] }; }
@@ -291,10 +369,18 @@ function %instanceof_desc_d%(value, desc) {
     case "any": return true;
     case "prim": {
       switch (desc.name) {
-        case "Number": return typeof value === "number";
+        case "Int": return typeof value === "bigint" && value >= -(1n << 63n) && value <= (1n << 63n) - 1n;
+        case "Float": return typeof value === "number";
+        case "Float.Float32": return typeof value === "number";
+        case "Int.Int8": return typeof value === "bigint" && value >= -128n && value <= 127n;
+        case "Int.Int16": return typeof value === "bigint" && value >= -32768n && value <= 32767n;
+        case "Int.Int32": return typeof value === "bigint" && value >= -(1n << 31n) && value <= (1n << 31n) - 1n;
+        case "Int.UInt8": return typeof value === "bigint" && value >= 0n && value <= 255n;
+        case "Int.UInt16": return typeof value === "bigint" && value >= 0n && value <= 65535n;
+        case "Int.UInt32": return typeof value === "bigint" && value >= 0n && value <= (1n << 32n) - 1n;
+        case "Int.UInt64": return typeof value === "bigint" && value >= 0n && value <= (1n << 64n) - 1n;
         case "String": return typeof value === "string";
         case "Boolean": return typeof value === "boolean";
-        case "BigInt": return typeof value === "bigint";
         case "Symbol": return typeof value === "symbol";
         case "Undefined": return value === void 0;
         case "Null": return value === null;
@@ -334,12 +420,17 @@ function %current_fn_targ_d%(index) {
     if (%iface_has%(left, iface) && typeof left[method] === "function") return left[method].bind(left);
     return null;
   };
+  if (typeof left === "bigint") {
+    if (op === "+" && typeof right === "string") return String(left) + right;
+    return %int%.binary(op, left, right);
+  }
   switch (op) {
     case "+": {
       const f = invoke("Addition", "add");
       if (f) return f(right);
       const concat = invoke("Concatenable", "concat");
       if (concat) return concat(right);
+      if (typeof left === "string" || typeof right === "string") return String(left) + String(right);
       return left + right;
     }
     case "-": {
@@ -355,13 +446,11 @@ function %current_fn_targ_d%(index) {
     case "/": {
       const f = invoke("Division", "divide");
       if (f) return f(right);
-      if (typeof left === "bigint" && right === 0n) %trap%("division by zero");
       return left / right;
     }
     case "%": {
       const f = invoke("Remainder", "remainder");
       if (f) return f(right);
-      if (typeof left === "bigint" && right === 0n) %trap%("remainder by zero");
       return left % right;
     }
     case "**": {
@@ -435,6 +524,12 @@ function %current_fn_targ_d%(index) {
                 }
                 UNOP => {
                     r#"function %unop%(op, value) {
+  if (typeof value === "bigint") {
+    if (op === "-") return %int%.negate(value);
+    if (op === "~") return %int%.normalize(~value);
+    if (op === "+") return value;
+    if (op === "!") return !value;
+  }
   const kind = typeof value;
   const has = kind === "object" || kind === "function" ? (iface, method) => value !== null && value !== undefined && %iface_has%(value, iface) && typeof value[method] === "function" : () => false;
   switch (op) {
@@ -458,10 +553,11 @@ function %current_fn_targ_d%(index) {
                 INDEX_GET => {
                     r#"function %index_get%(object, key) {
   if (%global%.Array.isArray(object) || typeof object === "string") {
-    if (typeof key !== "number" || key < 0 || key % 1 !== 0 || key >= object.length) {
+    const index = typeof key === "bigint" ? Number(key) : key;
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index >= object.length) {
       %trap%("index out of bounds: " + key);
     }
-    return object[key];
+    return object[index];
   }
   if (object === null || object === undefined) {
     %trap%("cannot read an index of nullish value");
@@ -472,7 +568,7 @@ function %current_fn_targ_d%(index) {
   if (typeof object.get === "function" && !(object instanceof %global%.ArrayBufferView || object instanceof %global%.DataView)) {
     return object.get(key);
   }
-  return object[key];
+  return object[typeof key === "bigint" ? Number(key) : key];
 }"#
                 }
                 INDEX_SET => {
@@ -488,7 +584,7 @@ function %current_fn_targ_d%(index) {
     object.set(key, value);
     return value;
   }
-  object[key] = value;
+  object[typeof key === "bigint" ? Number(key) : key] = value;
   return value;
 }"#
                 }
@@ -718,6 +814,224 @@ function %current_fn_targ_d%(index) {
       g.Object.defineProperty(target, name, { value, configurable: true, writable: true });
     }
   };
+  const replace = (target, name, value) => {
+    if (target) {
+      g.Object.defineProperty(target, name, { value, configurable: true, writable: true });
+    }
+  };
+  const asNumber = (value) => typeof value === "bigint" ? Number(value) : value;
+  const parseIntText = (text, radix) => {
+    const source = g.String(text).trim();
+    if (source.length === 0) return null;
+    let sign = 1n;
+    let index = 0;
+    if (source[index] === "+" || source[index] === "-") {
+      if (source[index] === "-") sign = -1n;
+      index += 1;
+    }
+    let base = asNumber(radix);
+    if (base === void 0) base = 10;
+    if (!Number.isInteger(base) || base < 2 || base > 36) %trap%("radix must be between 2 and 36");
+    if (base === 16 && (source.slice(index, index + 2) === "0x" || source.slice(index, index + 2) === "0X")) index += 2;
+    if (base === 8 && (source.slice(index, index + 2) === "0o" || source.slice(index, index + 2) === "0O")) index += 2;
+    if (base === 2 && (source.slice(index, index + 2) === "0b" || source.slice(index, index + 2) === "0B")) index += 2;
+    if (index >= source.length) return null;
+    let result = 0n;
+    let digits = 0;
+    const limit = sign < 0n ? -%int%.MIN : %int%.MAX;
+    for (; index < source.length; index += 1) {
+      const code = Number(source.charCodeAt(index));
+      const digit = code >= 48 && code <= 57 ? code - 48 :
+        code >= 65 && code <= 90 ? code - 55 :
+        code >= 97 && code <= 122 ? code - 87 : -1;
+      if (digit < 0 || digit >= base) break;
+      result = result * BigInt(base) + BigInt(digit);
+      digits += 1;
+      if (result > limit) return null;
+    }
+    if (digits === 0) return null;
+    result *= sign;
+    if (result < %int%.MIN || result > %int%.MAX) return null;
+    return result;
+  };
+  const parseIntPromise = (text, radix) => {
+    const value = parseIntText(text, radix);
+    return value === null ? TSPPromise.reject(new g.Error("invalid Int")) : TSPPromise.resolve(value);
+  };
+  const parseFloatPromise = (text, transform) => {
+    const source = g.String(text).trim();
+    if (source.length === 0) return TSPPromise.reject(new g.Error("invalid Float"));
+    const isNaNSpelling = /^[+-]?NaN/.test(source);
+    const value = isNaNSpelling ? g.Number.NaN : g.Number.parseFloat(source);
+    if (g.Number.isNaN(value) && !isNaNSpelling) return TSPPromise.reject(new g.Error("invalid Float"));
+    return TSPPromise.resolve(transform ? transform(value) : value);
+  };
+  const intType = (min, max, name) => ({
+    getMinValue() { return min; },
+    getMaxValue() { return max; },
+    parse(text, radix) {
+      return parseIntPromise(text, radix).then((value) => {
+        if (value < min || value > max) {
+          return TSPPromise.reject(new g.Error("integer out of range: " + name));
+        }
+        return value;
+      });
+    },
+  });
+  const Int = {
+    getMinValue() { return %int%.MIN; },
+    getMaxValue() { return %int%.MAX; },
+    parse: parseIntPromise,
+    Int8: intType(-128n, 127n, "Int8"),
+    Int16: intType(-32768n, 32767n, "Int16"),
+    Int32: intType(-(1n << 31n), (1n << 31n) - 1n, "Int32"),
+    UInt8: intType(0n, 255n, "UInt8"),
+    UInt16: intType(0n, 65535n, "UInt16"),
+    UInt32: intType(0n, (1n << 32n) - 1n, "UInt32"),
+    UInt64: intType(0n, (1n << 64n) - 1n, "UInt64"),
+  };
+  const Float = {
+    getEpsilon() { return g.Number.EPSILON; },
+    getMinValue() { return g.Number.MIN_VALUE; },
+    getMaxValue() { return g.Number.MAX_VALUE; },
+    getNaN() { return g.Number.NaN; },
+    getPositiveInfinity() { return g.Number.POSITIVE_INFINITY; },
+    getNegativeInfinity() { return g.Number.NEGATIVE_INFINITY; },
+    parse(text) { return parseFloatPromise(text); },
+    Float32: {
+      getEpsilon() { return 2 ** -23; },
+      getMinValue() { return 2 ** -149; },
+      getMaxValue() { return 3.4028234663852886e38; },
+      getNaN() { return g.Number.NaN; },
+      getPositiveInfinity() { return g.Number.POSITIVE_INFINITY; },
+      getNegativeInfinity() { return g.Number.NEGATIVE_INFINITY; },
+      parse(text) { return parseFloatPromise(text, g.Math.fround); },
+    },
+  };
+  const nativeBigIntToString = g.BigInt.prototype.toString;
+  const nativeNumberToExponential = g.Number.prototype.toExponential;
+  const nativeNumberToFixed = g.Number.prototype.toFixed;
+  const nativeNumberToPrecision = g.Number.prototype.toPrecision;
+  const nativeNumberToString = g.Number.prototype.toString;
+  const nativeStringFromCharCode = g.String.fromCharCode;
+  const nativeStringFromCodePoint = g.String.fromCodePoint;
+  const nativeStringCharAt = g.String.prototype.charAt;
+  const nativeStringCharCodeAt = g.String.prototype.charCodeAt;
+  const nativeStringCodePointAt = g.String.prototype.codePointAt;
+  const nativeStringStartsWith = g.String.prototype.startsWith;
+  const nativeStringEndsWith = g.String.prototype.endsWith;
+  const nativeStringIncludes = g.String.prototype.includes;
+  const nativeStringIndexOf = g.String.prototype.indexOf;
+  const nativeStringLastIndexOf = g.String.prototype.lastIndexOf;
+  const nativeStringPadStart = g.String.prototype.padStart;
+  const nativeStringPadEnd = g.String.prototype.padEnd;
+  const nativeStringSearch = g.String.prototype.search;
+  const nativeStringSplit = g.String.prototype.split;
+  const nativeStringSlice = g.String.prototype.slice;
+  const nativeStringSubstring = g.String.prototype.substring;
+  const nativeStringAt = g.String.prototype.at;
+  const nativeStringRepeat = g.String.prototype.repeat;
+  const nativeArrayAt = g.Array.prototype.at;
+  const nativeArraySlice = g.Array.prototype.slice;
+  const nativeArrayFlat = g.Array.prototype.flat;
+  const nativeArraySort = g.Array.prototype.sort;
+  const nativeArrayCopyWithin = g.Array.prototype.copyWithin;
+  const nativeArrayFill = g.Array.prototype.fill;
+  const nativeArrayIncludes = g.Array.prototype.includes;
+  const nativeArrayIndexOf = g.Array.prototype.indexOf;
+  const nativeArrayLastIndexOf = g.Array.prototype.lastIndexOf;
+  const nativeArraySplice = g.Array.prototype.splice;
+  const nativeMathImul = g.Math.imul;
+  const nativeMathClz32 = g.Math.clz32;
+  const nativeRegExpEscape = g.RegExp.escape;
+  replace(g.BigInt.prototype, "toString", function (radix) {
+    return nativeBigIntToString.call(this, radix === void 0 ? void 0 : asNumber(radix));
+  });
+  replace(g.BigInt.prototype, "toFloat", function () { return g.Number(this); });
+  replace(g.BigInt.prototype, "toInt", function () { return %int%.convert(this, %int%.MIN, %int%.MAX, "Int"); });
+  replace(g.BigInt.prototype, "toInt8", function () { return %int%.convert(this, -128n, 127n, "Int8"); });
+  replace(g.BigInt.prototype, "toInt16", function () { return %int%.convert(this, -32768n, 32767n, "Int16"); });
+  replace(g.BigInt.prototype, "toInt32", function () { return %int%.convert(this, -(1n << 31n), (1n << 31n) - 1n, "Int32"); });
+  replace(g.BigInt.prototype, "toUInt8", function () { return %int%.convert(this, 0n, 255n, "UInt8"); });
+  replace(g.BigInt.prototype, "toUInt16", function () { return %int%.convert(this, 0n, 65535n, "UInt16"); });
+  replace(g.BigInt.prototype, "toUInt32", function () { return %int%.convert(this, 0n, (1n << 32n) - 1n, "UInt32"); });
+  replace(g.BigInt.prototype, "toUInt64", function () { return %int%.convert(this, 0n, (1n << 64n) - 1n, "UInt64"); });
+  replace(g.Number.prototype, "isFinite", function () { return g.Number.isFinite(this); });
+  replace(g.Number.prototype, "isNaN", function () { return g.Number.isNaN(this); });
+  replace(g.Number.prototype, "isInteger", function () { return g.Number.isInteger(this); });
+  replace(g.Number.prototype, "toExponential", function (digits) { return nativeNumberToExponential.call(this, digits === void 0 ? void 0 : asNumber(digits)); });
+  replace(g.Number.prototype, "toFixed", function (digits) { return nativeNumberToFixed.call(this, digits === void 0 ? void 0 : asNumber(digits)); });
+  replace(g.Number.prototype, "toPrecision", function (digits) { return nativeNumberToPrecision.call(this, digits === void 0 ? void 0 : asNumber(digits)); });
+  replace(g.Number.prototype, "toString", function (radix) { return nativeNumberToString.call(this, radix === void 0 ? void 0 : asNumber(radix)); });
+  replace(g.Number.prototype, "toInt", function () {
+    if (!g.Number.isFinite(this) || this < -9223372036854775808 || this >= 9223372036854775808) %trap%("Float is outside the Int range");
+    return g.BigInt(g.Math.trunc(this));
+  });
+  replace(g.Number.prototype, "toFloat32", function () { return g.Math.fround(this); });
+  replace(g.String, "fromCharCode", function (...values) { return nativeStringFromCharCode(...values.map(asNumber)); });
+  replace(g.String, "fromCodePoint", function (...values) { return nativeStringFromCodePoint(...values.map(asNumber)); });
+  replace(g.String.prototype, "charAt", function (index) {
+    return nativeStringCharAt.call(this, index === void 0 ? void 0 : asNumber(index));
+  });
+  replace(g.String.prototype, "charCodeAt", function (index) {
+    const value = nativeStringCharCodeAt.call(this, asNumber(index));
+    return g.Number.isNaN(value) ? void 0 : g.BigInt(value);
+  });
+  replace(g.String.prototype, "codePointAt", function (index) {
+    const value = nativeStringCodePointAt.call(this, asNumber(index));
+    return value === void 0 ? void 0 : g.BigInt(value);
+  });
+  replace(g.String.prototype, "startsWith", function (searchString, position) {
+    return nativeStringStartsWith.call(this, searchString, position === void 0 ? void 0 : asNumber(position));
+  });
+  replace(g.String.prototype, "endsWith", function (searchString, endPosition) {
+    return nativeStringEndsWith.call(this, searchString, endPosition === void 0 ? void 0 : asNumber(endPosition));
+  });
+  replace(g.String.prototype, "includes", function (searchString, position) {
+    return nativeStringIncludes.call(this, searchString, position === void 0 ? void 0 : asNumber(position));
+  });
+  replace(g.String.prototype, "indexOf", function (searchString, position) {
+    return g.BigInt(nativeStringIndexOf.call(this, searchString, position === void 0 ? void 0 : asNumber(position)));
+  });
+  replace(g.String.prototype, "lastIndexOf", function (searchString, position) {
+    return g.BigInt(nativeStringLastIndexOf.call(this, searchString, position === void 0 ? void 0 : asNumber(position)));
+  });
+  replace(g.String.prototype, "padStart", function (targetLength, padString) {
+    return nativeStringPadStart.call(this, asNumber(targetLength), padString);
+  });
+  replace(g.String.prototype, "padEnd", function (targetLength, padString) {
+    return nativeStringPadEnd.call(this, asNumber(targetLength), padString);
+  });
+  replace(g.String.prototype, "search", function (pattern) {
+    return g.BigInt(nativeStringSearch.call(this, pattern));
+  });
+  replace(g.String.prototype, "split", function (separator, limit) {
+    return nativeStringSplit.call(this, separator, limit === void 0 ? void 0 : asNumber(limit));
+  });
+  replace(g.String.prototype, "slice", function (start, end) {
+    return nativeStringSlice.call(this, asNumber(start), end === void 0 ? void 0 : asNumber(end));
+  });
+  replace(g.String.prototype, "substring", function (start, end) {
+    return nativeStringSubstring.call(this, asNumber(start), end === void 0 ? void 0 : asNumber(end));
+  });
+  replace(g.String.prototype, "at", function (index) {
+    return nativeStringAt.call(this, asNumber(index));
+  });
+  replace(g.String.prototype, "repeat", function (count) {
+    return nativeStringRepeat.call(this, asNumber(count));
+  });
+  replace(g.RegExp, "parse", function (pattern, flags) {
+    try {
+      return TSPPromise.resolve(new g.RegExp(pattern, flags));
+    } catch (error) {
+      return TSPPromise.reject(new g.Error("" + error.message));
+    }
+  });
+  replace(g.RegExp, "escape", function (text) {
+    const value = g.String(text);
+    if (typeof nativeRegExpEscape === "function") return nativeRegExpEscape(value);
+    return value.replace(/[\\^$.*+?()[\]{}|/]/g, "\\$&");
+  });
   patch(g.String.prototype, "codeUnits", function () {
     let index = 0;
     const text = this;
@@ -756,17 +1070,86 @@ function %current_fn_targ_d%(index) {
   patch(g.String.prototype, "iterator", function () {
     return this.codePoints();
   });
+  replace(g.Array.prototype, "at", function (index) {
+    return nativeArrayAt.call(this, asNumber(index));
+  });
+  replace(g.Array.prototype, "slice", function (start, end) {
+    return nativeArraySlice.call(
+      this,
+      start === void 0 ? void 0 : asNumber(start),
+      end === void 0 ? void 0 : asNumber(end)
+    );
+  });
+  replace(g.Array.prototype, "flat", function (depth) {
+    return nativeArrayFlat.call(this, depth === void 0 ? void 0 : asNumber(depth));
+  });
+  replace(g.Array.prototype, "sort", function (compareFn) {
+    if (typeof compareFn !== "function") return nativeArraySort.call(this);
+    return nativeArraySort.call(this, (left, right) => asNumber(compareFn(left, right)));
+  });
+  replace(g.Array.prototype, "copyWithin", function (target, start, end) {
+    return nativeArrayCopyWithin.call(
+      this,
+      asNumber(target),
+      asNumber(start),
+      end === void 0 ? void 0 : asNumber(end)
+    );
+  });
+  replace(g.Array.prototype, "fill", function (value, start, end) {
+    return nativeArrayFill.call(
+      this,
+      value,
+      start === void 0 ? void 0 : asNumber(start),
+      end === void 0 ? void 0 : asNumber(end)
+    );
+  });
+  replace(g.Array.prototype, "includes", function (value, fromIndex) {
+    return nativeArrayIncludes.call(
+      this,
+      value,
+      fromIndex === void 0 ? void 0 : asNumber(fromIndex)
+    );
+  });
+  replace(g.Array.prototype, "indexOf", function (value, fromIndex) {
+    return g.BigInt(nativeArrayIndexOf.call(
+      this,
+      value,
+      fromIndex === void 0 ? void 0 : asNumber(fromIndex)
+    ));
+  });
+  replace(g.Array.prototype, "lastIndexOf", function (value, fromIndex) {
+    const index = fromIndex === void 0
+      ? nativeArrayLastIndexOf.call(this, value)
+      : nativeArrayLastIndexOf.call(this, value, asNumber(fromIndex));
+    return g.BigInt(index);
+  });
+  replace(g.Array.prototype, "splice", function (start, deleteCount, ...items) {
+    return nativeArraySplice.call(
+      this,
+      asNumber(start),
+      deleteCount === void 0 ? void 0 : asNumber(deleteCount),
+      ...items
+    );
+  });
   patch(g.Array.prototype, "get", function (index) {
-    if (typeof index !== "number" || index < 0 || index % 1 !== 0 || index >= this.length) {
+    index = asNumber(index);
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index >= this.length) {
       %trap%("index out of bounds: " + index);
     }
     return this[index];
   });
   patch(g.Array.prototype, "set", function (index, value) {
-    if (typeof index !== "number" || index < 0 || index % 1 !== 0 || index >= this.length) {
+    index = asNumber(index);
+    if (typeof index !== "number" || !Number.isSafeInteger(index) || index < 0 || index >= this.length) {
       %trap%("index out of bounds: " + index);
     }
     this[index] = value;
+  });
+  replace(g.Math, "imul", function (left, right) {
+    return g.BigInt(nativeMathImul(asNumber(left), asNumber(right)));
+  });
+  replace(g.Math, "clz32", function (value) {
+    return g.BigInt(nativeMathClz32(asNumber(value)));
   });
   const array_iterator = g.Array.prototype[g.Symbol.iterator];
   patch(g.Array.prototype, "iterator", function () {
@@ -806,7 +1189,7 @@ function %current_fn_targ_d%(index) {
   tag(g.Date.prototype, ["Comparable", "Equatable"]);
   patch(g.Math, "sumPrecise", function (items) {
     let total = 0;
-    for (const value of %iter%(items)) total += value;
+    for (const value of %iter%(items)) total += typeof value === "bigint" ? Number(value) : value;
     return total;
   });
   const SRS = g.Object.freeze({
@@ -853,32 +1236,79 @@ function %current_fn_targ_d%(index) {
       return { promise, resolve, reject };
     }
   }
+  const numericArray = (Base) => class extends Base {
+    constructor(value, byteOffset, length) {
+      if (typeof value === "bigint") {
+        super(Number(value));
+      } else if (g.Array.isArray(value)) {
+        super(value.map(asNumber));
+      } else {
+        super(value, byteOffset === void 0 ? void 0 : asNumber(byteOffset), length === void 0 ? void 0 : asNumber(length));
+      }
+    }
+  };
+  class TSPArrayBuffer extends g.ArrayBuffer {
+    constructor(length) {
+      super(asNumber(length));
+    }
+  }
+  class TSPDataView extends g.DataView {
+    constructor(buffer, byteOffset, byteLength) {
+      super(
+        buffer,
+        byteOffset === void 0 ? void 0 : asNumber(byteOffset),
+        byteLength === void 0 ? void 0 : asNumber(byteLength)
+      );
+    }
+  }
+  const TSPInt8Array = numericArray(g.Int8Array);
+  const TSPUint8Array = numericArray(g.Uint8Array);
+  const TSPUint8ClampedArray = numericArray(g.Uint8ClampedArray);
+  const TSPInt16Array = numericArray(g.Int16Array);
+  const TSPUint16Array = numericArray(g.Uint16Array);
+  const TSPInt32Array = numericArray(g.Int32Array);
+  const TSPUint32Array = numericArray(g.Uint32Array);
+  const TSPFloat16Array = numericArray(g.Float16Array || g.Float32Array);
+  const TSPFloat32Array = numericArray(g.Float32Array);
+  const TSPFloat64Array = numericArray(g.Float64Array);
+  const dataViewMethods = [
+    "getInt8", "getUint8", "getInt16", "getUint16", "getInt32", "getUint32",
+    "getFloat16", "getFloat32", "getFloat64", "getBigInt64", "getBigUint64",
+    "setInt8", "setUint8", "setInt16", "setUint16", "setInt32", "setUint32",
+    "setFloat16", "setFloat32", "setFloat64", "setBigInt64", "setBigUint64",
+  ];
+  for (const name of dataViewMethods) {
+    const native = g.DataView.prototype[name];
+    if (typeof native === "function") {
+      replace(g.DataView.prototype, name, function (...args) {
+        return native.apply(this, args.map(asNumber));
+      });
+    }
+  }
   const TSPJSON = {
     parse(text) { return g.JSON.parse(text); },
-    stringify(value, replacer, space) { return g.JSON.stringify(value, replacer, space); },
+    stringify(value, replacer, space) {
+      if (replacer !== void 0 && typeof replacer !== "function") {
+        return g.JSON.stringify(value, replacer, space);
+      }
+      const convert = function (key, item) {
+        const normalized = typeof item === "bigint" ? Number(item) : item;
+        return typeof replacer === "function" ? replacer.call(this, key, normalized) : normalized;
+      };
+      return g.JSON.stringify(value, convert, space);
+    },
     rawJSON(text) { return g.JSON.rawJSON ? g.JSON.rawJSON(text) : text; },
     isRawJSON(value) { return g.JSON.isRawJSON ? g.JSON.isRawJSON(value) : false; },
   };
-  class TSPWeakRef {
-    constructor(target) {
-      if (target !== null && (typeof target === "object" || typeof target === "function")) {
-        this.ref = new g.WeakRef(target);
-      } else {
-        this.value = target;
-      }
-    }
-    deref() { return this.ref ? this.ref.deref() : this.value; }
-  }
   return {
     Object: g.Object,
-    Number: g.Number,
+    Int,
+    Float,
     String: g.String,
     Boolean: g.Boolean,
-    BigInt: g.BigInt,
     Symbol: g.Symbol,
     Error: g.Error,
     RegExp: g.RegExp,
-    WeakRef: TSPWeakRef,
     Array: g.Array,
     Map: g.Map,
     Set: g.Set,
@@ -891,27 +1321,25 @@ function %current_fn_targ_d%(index) {
     Math: g.Math,
     JSON: TSPJSON,
     Date: g.Date,
-    ArrayBuffer: g.ArrayBuffer,
+    ArrayBuffer: TSPArrayBuffer,
     SharedArrayBuffer: g.SharedArrayBuffer,
-    DataView: g.DataView,
-    Int8Array: g.Int8Array,
-    Uint8Array: g.Uint8Array,
-    Uint8ClampedArray: g.Uint8ClampedArray,
-    Int16Array: g.Int16Array,
-    Uint16Array: g.Uint16Array,
-    Int32Array: g.Int32Array,
-    Uint32Array: g.Uint32Array,
-    Float16Array: g.Float16Array || g.Float32Array,
-    Float32Array: g.Float32Array,
-    Float64Array: g.Float64Array,
-    BigInt64Array: g.BigInt64Array,
-    BigUint64Array: g.BigUint64Array,
+    DataView: TSPDataView,
+    Int8Array: TSPInt8Array,
+    Uint8Array: TSPUint8Array,
+    Uint8ClampedArray: TSPUint8ClampedArray,
+    Int16Array: TSPInt16Array,
+    Uint16Array: TSPUint16Array,
+    Int32Array: TSPInt32Array,
+    Uint32Array: TSPUint32Array,
+    Float16Array: TSPFloat16Array,
+    Float32Array: TSPFloat32Array,
+    Float64Array: TSPFloat64Array,
     Atomics: g.Atomics,
     TextEncoder: g.TextEncoder,
     TextDecoder: g.TextDecoder,
     AbortController: g.AbortController,
     AbortSignal: g.AbortSignal,
-    setTimeout: g.setTimeout,
+    setTimeout(callback, delay, ...args) { return g.setTimeout(callback, asNumber(delay), ...args); },
     clearTimeout: g.clearTimeout,
     setInterval: g.setInterval,
     clearInterval: g.clearInterval,

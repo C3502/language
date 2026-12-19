@@ -41,9 +41,9 @@ interface Source<T> {
 
 interface DeeperSource<T> extends Source<T> {}
 
-function first(source: DeeperSource<Number>): Number {
+function first(source: DeeperSource<Int>): Int {
   for (const value of source) {
-    const number: Number = value
+    const number: Int = value
     return number
   }
   return 0
@@ -61,7 +61,7 @@ import { IteratorResult } from "std/collections"
 import { createIterator } from "./external"
 
 interface Walker {
-  next(): IteratorResult<Number>
+  next(): IteratorResult<Int>
 }
 
 interface SourceWithWalker {
@@ -69,32 +69,32 @@ interface SourceWithWalker {
 }
 
 class Source {
-  iterator(): Iterator<Number> {
+  iterator(): Iterator<Int> {
     return createIterator()
   }
 }
 
 class DirectIterator {
-  next(): IteratorResult<Number> {
+  next(): IteratorResult<Int> {
     return IteratorResult.Done(undefined)
   }
 }
 
 function readSource(source: Source): void {
   for (const value of source) {
-    const number: Number = value
+    const number: Int = value
   }
 }
 
 function readIterator(iterator: DirectIterator): void {
   for (const value of iterator) {
-    const number: Number = value
+    const number: Int = value
   }
 }
 
 function readNextInterface(source: SourceWithWalker): void {
   for (const value of source) {
-    const number: Number = value
+    const number: Int = value
   }
 }
 "#,
@@ -107,38 +107,38 @@ fn accepts_async_and_mixed_iteration_only_with_for_await_of() {
         r#"
 import type { Iterator, Iterable } from "std/collections"
 import type { IteratorResult } from "std/collections"
-import type { Awaitable } from "std/async"
+import type { Awaitable } from "std/types"
 import type { Promise } from "std/async"
 
 interface AsyncSource {
-  iterator(): Iterator<Number, void, Promise<IteratorResult<Number>>>
+  iterator(): Iterator<Int, void, Promise<IteratorResult<Int>>>
 }
 
 interface MixedSource {
-  iterator(): Iterator<Number, void, Awaitable<IteratorResult<Number>>>
+  iterator(): Iterator<Int, void, Awaitable<IteratorResult<Int>>>
 }
 
 interface SyncSource {
-  iterator(): Iterator<Number>
+  iterator(): Iterator<Int>
 }
 
 async function readAsync(source: AsyncSource): Promise<void> {
   for await (const value of source) {
-    const number: Number = value
+    const number: Int = value
   }
 }
 
 async function readMixed(
-  source: Iterable<Number, void, Awaitable<IteratorResult<Number>>>,
+  source: Iterable<Int, void, Awaitable<IteratorResult<Int>>>,
 ): Promise<void> {
   for await (const value of source) {
-    const number: Number = value
+    const number: Int = value
   }
 }
 
-async function readSync(source: Iterable<Number>): Promise<void> {
+async function readSync(source: Iterable<Int>): Promise<void> {
   for await (const value of source) {
-    const number: Number = value
+    const number: Int = value
   }
 }
 "#,
@@ -154,7 +154,7 @@ import type { IteratorResult } from "std/collections"
 import type { Promise } from "std/async"
 
 interface AsyncSource {
-  iterator(): Iterator<Number, void, Promise<IteratorResult<Number>>>
+  iterator(): Iterator<Int, void, Promise<IteratorResult<Int>>>
 }
 
 function read(source: AsyncSource): void {
@@ -168,11 +168,11 @@ function read(source: AsyncSource): void {
         r#"
 import type { Iterator, Iterable } from "std/collections"
 import type { IteratorResult } from "std/collections"
-import type { Awaitable } from "std/async"
+import type { Awaitable } from "std/types"
 import type { Promise } from "std/async"
 
 interface MixedSource {
-  iterator(): Iterator<Number, void, Awaitable<IteratorResult<Number>>>
+  iterator(): Iterator<Int, void, Awaitable<IteratorResult<Int>>>
 }
 
 function read(source: MixedSource): void {
@@ -185,7 +185,7 @@ function read(source: MixedSource): void {
     assert_code(
         r#"
 interface NotIterable {
-  iterator(): Number
+  iterator(): Int
 }
 
 function read(source: NotIterable): void {
@@ -200,9 +200,9 @@ function read(source: NotIterable): void {
 fn applies_disposable_type_arguments_to_using_and_await_using() {
     resolve_ok(
         r#"
-import type { Disposable } from "std"
+import type { Disposable } from "std/types"
 import type { Error } from "std"
-import type { Awaitable } from "std/async"
+import type { Awaitable } from "std/types"
 import { Promise } from "std/async"
 
 class SyncResource {
@@ -261,7 +261,7 @@ async function closeMixed(
 
     assert_code(
         r#"
-import type { Disposable } from "std"
+import type { Disposable } from "std/types"
 import { Promise } from "std/async"
 
 function useAsync(value: Disposable<Promise<void>>): void {
@@ -273,8 +273,8 @@ function useAsync(value: Disposable<Promise<void>>): void {
 
     assert_code(
         r#"
-import type { Disposable } from "std"
-import type { Awaitable } from "std/async"
+import type { Disposable } from "std/types"
+import type { Awaitable } from "std/types"
 
 function useMixed(value: Disposable<Awaitable<void>>): void {
   using mixed: Disposable<Awaitable<void>> = value
@@ -285,7 +285,7 @@ function useMixed(value: Disposable<Awaitable<void>>): void {
 
     assert_code(
         r#"
-import type { Disposable } from "std"
+import type { Disposable } from "std/types"
 
 function useDefaulted(value: Disposable): void {
   using defaulted: Disposable = value
@@ -296,7 +296,7 @@ function useDefaulted(value: Disposable): void {
 
     assert_code(
         r#"
-import type { Awaitable } from "std/async"
+import type { Awaitable } from "std/types"
 
 interface MixedContract {
   dispose(): Awaitable<void>
@@ -322,7 +322,7 @@ using resource = unknownValue
 
     assert_code(
         r#"
-import type { Disposable } from "std"
+import type { Disposable } from "std/types"
 
 const unknownValue: unknown = undefined
 using resource: Disposable<void> = unknownValue
@@ -345,9 +345,9 @@ fn treats_standard_and_inherited_generators_as_disposable() {
         r#"
 import type { Generator } from "std/collections"
 
-interface GeneratorResource extends Generator<Number> {}
+interface GeneratorResource extends Generator<Int> {}
 
-function* values(): Generator<Number> {
+function* values(): Generator<Int> {
   yield 1
 }
 
@@ -370,28 +370,28 @@ import { IteratorResult } from "std/collections"
 import { Promise } from "std/async"
 
 interface ResultIterator {
-  next(): IteratorResult<Number, String>
+  next(): IteratorResult<Int, String>
 }
 
 interface ResultSource {
   iterator(): ResultIterator
 }
 
-function read(source: ResultSource): Number {
+function read(source: ResultSource): Int {
   for (const value of source) {
     return value
   }
   return 0
 }
 
-async function readStandard(source: Iterable<Number, String, IteratorResult<Number, String>>): Promise<Number> {
+async function readStandard(source: Iterable<Int, String, IteratorResult<Int, String>>): Promise<Int> {
   for await (const value of source) {
     return value
   }
   return 0
 }
 
-async function readIterator(iterator: Iterator<Number, String, IteratorResult<Number, String>>): Promise<Number> {
+async function readIterator(iterator: Iterator<Int, String, IteratorResult<Int, String>>): Promise<Int> {
   for await (const value of iterator) {
     return value
   }

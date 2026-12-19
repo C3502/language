@@ -38,7 +38,7 @@ fn type_computation(
 #[test]
 fn parses_the_confirmed_one_line_type_level_if() {
     let source =
-        "type Select<T> { if (T instanceof String) { return Number } else { return String } }";
+        "type Select<T> { if (T instanceof String) { return Int } else { return String } }";
     parse_ok(source);
     let result = check(source);
     assert!(
@@ -54,7 +54,7 @@ fn full_check_accepts_branch_local_types_and_match_yield() {
 import { Promise } from "std/async"
 
 type Unwrap<T> {
-  if (T instanceof Promise<Number>) {
+  if (T instanceof Promise<Int>) {
     type P = T
     return match (P) {
       Promise<infer V> => {
@@ -82,7 +82,7 @@ fn parses_type_computation_if_else_and_comparisons() {
         r#"
 type Select<T> {
   if (T instanceof String) {
-    return Number
+    return Int
   } else {
     return String
   }
@@ -92,7 +92,7 @@ type Equal<T, U> {
   if (T == U) {
     type Same = T
     return Same
-  } else if (T instanceof Number) {
+  } else if (T instanceof Int) {
     return U
   } else {
     return never
@@ -157,7 +157,7 @@ fn parses_comparison_conditions_with_composite_type_nodes() {
     let source_file = parse_ok(
         r#"
 type CompareObject<T> {
-  if (T == { value: Number }) {
+  if (T == { value: Int }) {
     return T
   } else {
     return Array<T>
@@ -184,9 +184,9 @@ type Resolve<T> {
   if (T instanceof String) {
     type Result = String
     return Result
-  } else if (T instanceof Number) {
-    type Result = Number
-    if (Result == Number) {
+  } else if (T instanceof Int) {
+    type Result = Int
+    if (Result == Int) {
       return Result
     } else {
       return T
@@ -234,7 +234,7 @@ fn allows_if_with_a_trailing_type_return() {
         r#"
 type Select<T> {
   if (T instanceof String) {
-    return Number
+    return Int
   }
   type Fallback = String
   return Fallback
@@ -248,7 +248,7 @@ fn supports_type_match_and_yield_inside_type_computation_branches() {
     let source_file = parse_ok(
         r#"
 type Unwrap<T> {
-  if (T instanceof Promise<Number>) {
+  if (T instanceof Promise<Int>) {
     return match (T) {
       Promise<infer V> => {
         yield V
@@ -290,7 +290,7 @@ interface ContractField {
 }
 
 interface ContractMethod {
-  if(value: Number): Number
+  if(value: Int): Int
 }
 
 interface ContractDefaultMethod {
@@ -323,8 +323,8 @@ type MissingElse<T> {
 type MissingNestedElse<T> {
   if (T instanceof String) {
     return String
-  } else if (T instanceof Number) {
-    return Number
+  } else if (T instanceof Int) {
+    return Int
   }
 }
 "#,
@@ -374,7 +374,7 @@ type Nested<T> {
     return never
     return String
   } else {
-    return Number
+    return Int
   }
 }
 "#,
@@ -438,7 +438,7 @@ interface Bad<T> {
         r#"
 interface Bad<T> {
   type Hidden = T
-  value: Number
+  value: Int
 }
 "#,
         r#"
@@ -446,7 +446,7 @@ interface Bad<T> {
   if (T instanceof String) {
     return String
   } else {
-    return Number
+    return Int
   }
 }
 "#,
@@ -476,7 +476,7 @@ type InvalidVariable<T> {
     const Hidden = T
     return Hidden
   } else {
-    return Number
+    return Int
   }
 }
 "#,
@@ -486,10 +486,10 @@ type InvalidVariable<T> {
             r#"
 type InvalidMember<T> {
   if (T instanceof String) {
-    value: Number
+    value: Int
     return String
   } else {
-    return Number
+    return Int
   }
 }
 "#,

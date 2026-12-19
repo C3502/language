@@ -56,7 +56,7 @@ fn assert_resolve_error_contains(source: &str, expected: &str) {
 fn parses_loops_and_loop_control() {
     let source_file = parse_ok(
         r#"
-function run(items: Number[]): void {
+function run(items: Int[]): void {
   let total = 0
 
   while (total < 10) {
@@ -123,7 +123,7 @@ function run(items: Number[]): void {
 fn parses_for_await_of() {
     let source_file = parse_ok(
         r#"
-async function run(items: Promise<Number>[]): Promise<void> {
+async function run(items: Promise<Int>[]): Promise<void> {
   for await (const value of items) {
     value
   }
@@ -144,7 +144,7 @@ async function run(items: Promise<Number>[]): Promise<void> {
 fn parses_try_catch_and_finally() {
     let source_file = parse_ok(
         r#"
-function run(): Number {
+function run(): Int {
   try {
     execute()
   } catch (error: Error) {
@@ -177,7 +177,7 @@ fn parses_using_and_await_using() {
     let source_file = parse_ok(
         r#"
 async function run(): Promise<void> {
-  using first = Number("1"), second: Number = Number("2")
+  using first = 1, second: Int = 2
   await using resource = Promise.resolve(1)
 }
 "#,
@@ -272,7 +272,7 @@ async function run(): Promise<void> { for await (const value of [1]) {} }
     assert_resolve_error_contains(
         r#"
 class Box {}
-function call(): Number { return 1 }
+function call(): Int { return 1 }
 const object = new Box()
 for (call() in object) {}
 "#,
@@ -308,7 +308,7 @@ try {
 } catch (error: Error) {
   error
 } finally {
-  Number("1")
+  1
 }
 "#,
     );
@@ -334,9 +334,9 @@ import { Promise } from "std/async"
 try {
   await Promise.reject(new Error())
 } catch {
-  Number("2")
+  2
 } catch (error) {
-  Number("3")
+  3
 }
 "#,
         "must be the last catch clause",
@@ -365,15 +365,12 @@ await using asyncResource = new AsyncResource()
     );
 
     assert_resolve_error_contains(
-        "using resource = Number(\"1\")\nresource = Number(\"2\")",
+        "using resource = Int(\"1\")\nresource = Int(\"2\")",
         "cannot assign to `resource`",
     );
     assert_resolve_error_contains(
         "class Resource { dispose(): void {} }\nfunction run(): void { await using resource = new Resource() }",
         "`await using` is only allowed",
     );
-    assert_resolve_error_contains(
-        "using resource = Number(\"1\")",
-        "using resource type `Number`",
-    );
+    assert_resolve_error_contains("using resource = Int(\"1\")", "using resource type `Int`");
 }

@@ -38,16 +38,16 @@ fn parses_union_and_intersection_types_with_full_type_node_surface() {
     let file = parse_syntax(
         r#"
 type Values =
-  | Types.Promise<Box<[Number, String]>>
+  | Types.Promise<Box<[Int, String]>>
   | "literal"
-  | [Number, String]
-  | Number[]
+  | [Int, String]
+  | Int[]
   | null
   | undefined
-  | Box<Box<Number>>
+  | Box<Box<Int>>
   | true
   | 42
-  | 3n
+  | 3
 
 type Combined = Left & Right | Fallback
 "#,
@@ -102,9 +102,9 @@ fn bare_members_are_constant_enum_members() {
         );
     }
 
-    let declaration = enum_declaration("enum Named { Number, String }", "Named");
+    let declaration = enum_declaration("enum Named { Int, String }", "Named");
     assert_eq!(declaration.category(), EnumCategory::Constant);
-    assert!(codes("enum Named { Number, String }").is_empty());
+    assert!(codes("enum Named { Int, String }").is_empty());
 }
 
 #[test]
@@ -112,15 +112,15 @@ fn rejects_removed_transparent_import_and_mixed_enum_members() {
     let removed = codes(r#"import { Transparent } from "std""#);
     assert!(!removed.is_empty());
 
-    let mixed = codes("enum Invalid { A = 1, Some(value: Number) }");
+    let mixed = codes("enum Invalid { A = 1, Some(value: Int) }");
     assert!(!mixed.is_empty());
 }
 
 #[test]
 fn exported_enum_and_type_alias_values_follow_their_declaration_kind() {
-    let declarations = r#"export type Scalar = Number | String
+    let declarations = r#"export type Scalar = Int | String
 export enum Code { First, Second }
-export enum Maybe { Some(n: Number), None() }"#;
+export enum Maybe { Some(n: Int), None() }"#;
     for (use_site, allowed) in [
         ("import type { Scalar } from './api'\nconst scalar: Scalar = 1", true),
         (
@@ -128,7 +128,7 @@ export enum Maybe { Some(n: Number), None() }"#;
             true,
         ),
         ("import { Scalar } from './api'\nconst fake = Scalar", false),
-        ("import * as Api from './api'\nconst fake = Api.Scalar.Number", false),
+        ("import * as Api from './api'\nconst fake = Api.Scalar.Int", false),
         ("import * as Api from './api'\nconst fake = Api.Maybe.Some", false),
         ("import { Code } from './api'\nconst fake = Code.First()", false),
     ] {
@@ -145,7 +145,7 @@ export enum Maybe { Some(n: Number), None() }"#;
 fn tagged_enum_members_require_call_and_constant_members_are_values() {
     let found = codes(
         r#"
-enum Maybe { Some(value: Number), None() }
+enum Maybe { Some(value: Int), None() }
 const fake = Maybe.Some
 const good = Maybe.Some(1)
 "#,

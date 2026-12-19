@@ -19,10 +19,10 @@ describe('std definitions over LSP', () => {
     const source = [
       'import { Array as List } from "std/collections"',
       'import * as Std from "std"',
-      'const list: List<Number> = new List()',
+      'const list: List<Int> = new List()',
       'const target = Std.PlatformTarget.Windows',
       'const length = list.length',
-      'const report = Std.Object.is(1, 1)',
+      'const minimum = Std.Int.getMinValue()',
     ].join('\n')
     const output = await runSession([
       request(1, 'initialize', { capabilities: {} }),
@@ -30,7 +30,7 @@ describe('std definitions over LSP', () => {
       ...openDocuments([[URI, source]]),
       request(2, 'textDocument/definition', {
         textDocument: { uri: URI },
-        position: positionOf(source, 'List<Number'),
+        position: positionOf(source, 'List<Int'),
       }),
       request(3, 'textDocument/definition', {
         textDocument: { uri: URI },
@@ -42,7 +42,7 @@ describe('std definitions over LSP', () => {
       }),
       request(5, 'textDocument/definition', {
         textDocument: { uri: URI },
-        position: positionEndOf(source, 'Object.is'),
+        position: positionEndOf(source, 'Int.getMinValue'),
       }),
       request(6, 'textDocument/definition', {
         textDocument: { uri: URI },
@@ -76,8 +76,8 @@ describe('std definitions over LSP', () => {
       uri: fileUri('index.d.tsp'),
       range: rangeWithin(
         fs.readFileSync(file('index.d.tsp'), 'utf8'),
-        'static is(',
-        'is',
+        'static getMinValue()',
+        'getMinValue',
       ),
     })
     expect(result(output, 6)).toEqual({
@@ -90,42 +90,39 @@ describe('std definitions over LSP', () => {
   }, 15_000)
 
   it('resolves implicit prelude names to the same classes as explicit std exports', async () => {
-    const barrelUri = 'file:///stdlib-prelude-barrel.tsp'
     const emptyUri = 'file:///stdlib-prelude-empty.tsp'
     const source = [
       'import { String as Text } from "std";',
       'import * as Std from "std";',
-      'import { Numeric } from "./stdlib-prelude-barrel";',
       'const text: String = String("abc");',
-      'const number: Number = Numeric(1);',
+      'const integer: Int = 1;',
+      'const floating: Float = 1.25;',
       'const bool: Boolean = true;',
-      'const integer: BigInt = 42n;',
-      'const token: Symbol = Symbol("token");',
+      'const expression: RegExp = null as RegExp;',
       'let record: Object;',
       'const alias: Text = text;',
-      'const qualified: Std.Number = number;',
+      'const qualified: Std.Int = integer;',
       'function useLocal(): void {',
       '  class String {}',
-      '  class Number {}',
+      '  class Int {}',
+      '  class Float {}',
       '  class Boolean {}',
-      '  class BigInt {}',
-      '  class Symbol {}',
+      '  class RegExp {}',
       '  class Object {}',
       '  const localString: String = new String();',
-      '  const localNumber: Number = new Number();',
+      '  const localInt: Int = new Int();',
+      '  const localFloat: Float = new Float();',
       '  const localBoolean: Boolean = new Boolean();',
-      '  const localBigInt: BigInt = new BigInt();',
-      '  const localSymbol: Symbol = new Symbol();',
+      '  const localRegExp: RegExp = new RegExp();',
       '  const localObject: Object = new Object();',
       '}',
     ].join('\n')
-    const names = ['String', 'Number', 'Boolean', 'BigInt', 'Symbol', 'Object']
+    const names = ['String', 'Int', 'Float', 'Boolean', 'RegExp', 'Object']
     const references = [
       ...names.map(name => [`: ${name}`, name, name] as const),
       ['= String("abc")', 'String', 'String'],
-      ['= Numeric(1)', 'Numeric', 'Number'],
       [': Text = text', 'Text', 'String'],
-      ['Std.Number = number', 'Number', 'Number'],
+      ['Std.Int = integer', 'Int', 'Int'],
       ...names.map(name => [`new ${name}()`, name, name] as const),
     ] as const
     const textDocument = { uri: URI }
@@ -133,7 +130,6 @@ describe('std definitions over LSP', () => {
       request(1, 'initialize', { capabilities: {} }),
       notification('initialized', {}),
       ...openDocuments([
-        [barrelUri, 'export { Number as Numeric } from "std";'],
         [emptyUri, ''],
         [URI, source],
       ]),
@@ -169,7 +165,7 @@ describe('std definitions over LSP', () => {
         ? { uri: URI, range: rangeWithin(source, `class ${className} {}`, className) }
         : {
             uri: fileUri('index.d.tsp'),
-            range: rangeWithin(stdSource, `export declare class ${className}`, className),
+            range: rangeForClass(stdSource, className),
           }
       expect(result(output, id), context).toEqual(target)
       expect(result(output, id + 1), context).toEqual(target)
@@ -191,33 +187,29 @@ describe('std definitions over LSP', () => {
       'const fromAlias = Text.fromCharCode(65);',
       'const fromPrelude = String.fromCharCode(66);',
       'const formatted = amount.toFixed(2);',
-      'const finite = Number.isFinite(amount);',
-      'const epsilon = Std.Number.EPSILON;',
+      'const finite = amount.isFinite();',
+      'const epsilon = Std.Float.getEpsilon();',
       'const enabled: Boolean = true;',
       'const booleanText = enabled.toString();',
-      'const integer: BigInt = 42n;',
-      'const integerText = integer.toLocaleString("en-US");',
-      'const wrapped = Std.BigInt.asUintN(8, integer);',
-      'const identity: Symbol = Symbol("registry");',
-      'const description = identity.description;',
-      'const key = Symbol.keyFor(identity);',
-      'const same = Object.is(identity, identity);',
+      'const integer: Int = 42;',
+      'const integerText = integer.toString();',
+      'const minimum = Std.Int.getMinValue();',
+      'const expression: RegExp = null as RegExp;',
+      'const escaped = RegExp.escape("x");',
     ].join('\n')
     const members = [
-      ['text.charAt', 'String', 'charAt(index?: Number): String', 2],
-      ['text.length', 'String', 'readonly length: Number', 5],
-      ['text.codeUnits', 'String', 'codeUnits(): Iterable<Number>', 2],
-      ['Text.fromCharCode', 'String', 'static fromCharCode(...codeUnits: Number[]): String', 2],
-      ['String.fromCharCode', 'String', 'static fromCharCode(...codeUnits: Number[]): String', 2],
-      ['amount.toFixed', 'Number', 'toFixed(fractionDigits?: Number): String', 2],
-      ['Number.isFinite', 'Number', 'static isFinite(value: unknown): Boolean', 2],
-      ['Std.Number.EPSILON', 'Number', 'static readonly EPSILON: Number', 5],
+      ['text.charAt', 'String', 'charAt(index?: Int): String', 2],
+      ['text.length', 'String', 'readonly length: Int', 5],
+      ['text.codeUnits', 'String', 'codeUnits(): Iterable<Int>', 2],
+      ['Text.fromCharCode', 'String', 'static fromCharCode(...codeUnits: Int[]): String', 2],
+      ['String.fromCharCode', 'String', 'static fromCharCode(...codeUnits: Int[]): String', 2],
+      ['amount.toFixed', 'Float', 'toFixed(fractionDigits?: Int): String', 2],
+      ['amount.isFinite', 'Float', 'isFinite(): Boolean', 2],
+      ['Std.Float.getEpsilon', 'Float', 'static getEpsilon(): Float', 2],
       ['enabled.toString', 'Boolean', 'toString(): String', 2],
-      ['integer.toLocaleString', 'BigInt', 'toLocaleString(locales?: Locales, options?: NumberFormatOptions): String', 2],
-      ['Std.BigInt.asUintN', 'BigInt', 'static asUintN(bits: Number, value: BigInt): BigInt', 2],
-      ['identity.description', 'Symbol', 'readonly description: Optional<String>', 5],
-      ['Symbol.keyFor', 'Symbol', 'static keyFor(symbol: Symbol): Optional<String>', 2],
-      ['Object.is', 'Object', 'static is(a: unknown, b: unknown): Boolean', 2],
+      ['integer.toString', 'Int', 'toString(radix?: Int): String', 2],
+      ['Std.Int.getMinValue', 'Int', 'static getMinValue(): Int', 2],
+      ['RegExp.escape', 'RegExp', 'static escape(text: String): String', 2],
     ] as const
     const memberRequests = members.flatMap(([expression], index) => {
       const memberStart = source.indexOf(expression) + expression.lastIndexOf('.') + 1
@@ -269,14 +261,14 @@ describe('std definitions over LSP', () => {
     }
     expect(result(output, 99)).toEqual({
       uri: fileUri('index.d.tsp'),
-      range: rangeWithin(stdSource, 'export declare class Number', 'Number'),
+      range: rangeWithin(stdSource, 'export declare class Float', 'Float'),
     })
 
     for (const [index, forbidden] of [
-      [0, ['fromCharCode', 'constructor']],
-      [3, ['charAt', 'constructor']],
-      [5, ['isFinite', 'EPSILON', 'constructor']],
-      [6, ['toFixed', 'constructor']],
+      [0, ['constructor']],
+      [3, ['constructor']],
+      [5, ['constructor']],
+      [6, ['constructor']],
     ] as const) {
       const completion = result(output, 2 + index * 3) as { items: Array<{ label: string }> }
       for (const label of forbidden) {
@@ -284,7 +276,201 @@ describe('std definitions over LSP', () => {
       }
     }
   }, 15_000)
+
+  it('resolves merged AST factory members by owner without duplicate JSDoc', async () => {
+    const source = [
+      'import { CallExpression, Diagnostic, FunctionDeclaration, Identifier } from "std/ast"',
+      'export macro Test(node: FunctionDeclaration) {',
+      '  const id: Identifier = Identifier.create("test")',
+      '  const diagnostic: Diagnostic = Diagnostic.create("msg")',
+      '  const call: CallExpression = CallExpression.create(id)',
+      '  return node',
+      '}',
+      '',
+    ].join('\n')
+    const textDocument = { uri: URI }
+    const createPosition = (receiver: string) => positionAtOffset(
+      source,
+      source.indexOf(`${receiver}.create`) + receiver.length + 1 + 2,
+    )
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, source]]),
+      request(2, 'textDocument/hover', { textDocument, position: createPosition('Identifier') }),
+      request(3, 'textDocument/hover', { textDocument, position: createPosition('Diagnostic') }),
+      request(4, 'textDocument/hover', { textDocument, position: createPosition('CallExpression') }),
+      request(5, 'textDocument/definition', { textDocument, position: createPosition('Identifier') }),
+      request(6, 'textDocument/definition', { textDocument, position: createPosition('Diagnostic') }),
+      request(7, 'textDocument/definition', { textDocument, position: createPosition('CallExpression') }),
+      request(8, 'shutdown'),
+      notification('exit', {}),
+    ], STDLIB_ROOT)
+
+    const astSource = fs.readFileSync(file('std/ast.d.tsp'), 'utf8')
+    const cases = [
+      {
+        hoverId: 2,
+        definitionId: 5,
+        signature: 'export function create(name: String, unique?: Boolean): Identifier',
+        hoverSignature: 'function Identifier.create(name: String, unique?: Boolean): Identifier',
+        jsdoc: 'Creates an identifier node.',
+        forbidden: 'Creates a diagnostic value.',
+      },
+      {
+        hoverId: 3,
+        definitionId: 6,
+        signature: 'export function create(message: String, severity?: DiagnosticSeverity, code?: String, node?: Node): Diagnostic',
+        hoverSignature: 'function Diagnostic.create(message: String, severity?: DiagnosticSeverity, code?: String, node?: Node): Diagnostic',
+        jsdoc: 'Creates a diagnostic value.',
+        forbidden: 'Creates an identifier node.',
+      },
+      {
+        hoverId: 4,
+        definitionId: 7,
+        signature: 'export function create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[]): CallExpression',
+        hoverSignature: 'function CallExpression.create(callee: Expression, arguments?: Expression[], typeArguments?: TypeNode[]): CallExpression',
+        jsdoc: 'Creates a call expression node.',
+        forbidden: 'Creates an identifier node.',
+      },
+    ] as const
+    for (const testCase of cases) {
+      const hover = hoverText(output, testCase.hoverId)
+      expect(hover).toContain(`\`\`\`tsp\n${testCase.hoverSignature}\n\`\`\``)
+      expect(hover.split(testCase.jsdoc), testCase.signature).toHaveLength(2)
+      expect(hover).not.toContain(testCase.forbidden)
+      expect(result(output, testCase.definitionId), testCase.signature).toEqual({
+        uri: fileUri('std/ast.d.tsp'),
+        range: rangeWithin(astSource, testCase.signature, 'create'),
+      })
+    }
+  }, 15_000)
+
+  it('resolves Node, Readonly nodes, and async macro declarations', async () => {
+    const source = [
+      'import { Identifier, Node, ReadonlyIdentifier } from "std/ast"',
+      '',
+      'export async macro Rewrite(node: Node) {',
+      '  const id: ReadonlyIdentifier = Identifier.create("renamed")',
+      '  return node',
+      '}',
+      '',
+      '@Rewrite',
+      'export function target(): void {}',
+      '',
+    ].join('\n')
+    const textDocument = { uri: URI }
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, source]]),
+      request(2, 'textDocument/hover', {
+        textDocument,
+        position: positionAtOffset(source, source.indexOf('node: Node') + 'node: '.length),
+      }),
+      request(3, 'textDocument/definition', {
+        textDocument,
+        position: positionAtOffset(source, source.indexOf('node: Node') + 'node: '.length),
+      }),
+      request(4, 'textDocument/hover', {
+        textDocument,
+        position: positionAtOffset(source, source.indexOf(': ReadonlyIdentifier') + ': '.length),
+      }),
+      request(5, 'textDocument/definition', {
+        textDocument,
+        position: positionAtOffset(source, source.indexOf(': ReadonlyIdentifier') + ': '.length),
+      }),
+      request(6, 'textDocument/hover', {
+        textDocument,
+        position: positionAtOffset(source, source.indexOf('macro Rewrite') + 'macro '.length),
+      }),
+      request(7, 'textDocument/definition', {
+        textDocument,
+        position: positionAtOffset(source, source.indexOf('@Rewrite') + 1),
+      }),
+      request(8, 'shutdown'),
+      notification('exit', {}),
+    ], STDLIB_ROOT)
+
+    const astSource = fs.readFileSync(file('std/ast.d.tsp'), 'utf8')
+    const nodeHover = hoverText(output, 2)
+    expect(nodeHover).toContain('```tsp\ninterface Node\n```')
+    expect(result(output, 3)).toEqual({
+      uri: fileUri('std/ast.d.tsp'),
+      range: rangeWithin(astSource, 'export interface Node extends Cloneable, ReadonlyNode', 'Node'),
+    })
+    const readonlyHover = hoverText(output, 4)
+    expect(readonlyHover).toContain('```tsp\ninterface ReadonlyIdentifier\n```')
+    expect(result(output, 5)).toEqual({
+      uri: fileUri('std/ast.d.tsp'),
+      range: rangeWithin(astSource, 'export interface ReadonlyIdentifier extends ReadonlyExpression', 'ReadonlyIdentifier'),
+    })
+    expect(hoverText(output, 6)).toContain('Rewrite')
+    expect(result(output, 7)).toEqual({
+      uri: URI,
+      range: rangeWithin(source, 'export async macro Rewrite', 'Rewrite'),
+    })
+  }, 15_000)
+
+  it('stays responsive on the large std/ast declaration file', async () => {
+    const astSource = fs.readFileSync(file('std/ast.d.tsp'), 'utf8')
+    expect(astSource.split('\n').length).toBeGreaterThan(5000)
+    const astUri = fileUri('std/ast.d.tsp')
+    const createLineOffset = astSource.indexOf('export function create(name: String, unique?: Boolean): Identifier')
+    const createPosition = positionAtOffset(
+      astSource,
+      createLineOffset + 'export function '.length + 2,
+    )
+    const returnTypePosition = positionAtOffset(
+      astSource,
+      createLineOffset + 'export function create(name: String, unique?: Boolean): '.length,
+    )
+    const lastLine = astSource.split('\n').length - 1
+    const started = Date.now()
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[astUri, astSource]]),
+      request(2, 'textDocument/hover', {
+        textDocument: { uri: astUri },
+        position: createPosition,
+      }),
+      request(3, 'textDocument/definition', {
+        textDocument: { uri: astUri },
+        position: returnTypePosition,
+      }),
+      request(4, 'textDocument/inlayHint', {
+        textDocument: { uri: astUri },
+        range: {
+          start: { line: 0, character: 0 },
+          end: { line: lastLine, character: 0 },
+        },
+      }),
+      request(5, 'textDocument/semanticTokens/full', {
+        textDocument: { uri: astUri },
+      }),
+      request(6, 'shutdown'),
+      notification('exit', {}),
+    ], STDLIB_ROOT, 30_000)
+    const elapsed = Date.now() - started
+
+    expect(hoverText(output, 2)).toContain('function create(name: String, unique?: Boolean): Identifier')
+    expect(result(output, 3)).toEqual({
+      uri: astUri,
+      range: rangeWithin(astSource, 'export namespace Identifier {', 'Identifier'),
+    })
+    expect(Array.isArray(result(output, 4))).toBe(true)
+    const semanticTokens = result(output, 5) as { data?: number[] } | null
+    expect(semanticTokens?.data?.length).toBeGreaterThan(0)
+    expect(elapsed).toBeLessThan(10_000)
+  }, 30_000)
 })
+
+function hoverText(output: JsonRpcMessage[], id: number): string {
+  const message = output.find(candidate => candidate.id === id)
+  const contents = (message?.result as { contents?: { value?: string } } | null)?.contents
+  return contents?.value ?? ''
+}
 
 function file(relative: string): string {
   if (relative.startsWith('std/')) {
@@ -342,6 +528,15 @@ function rangeWithin(source: string, context: string, text: string): unknown {
   return rangeAtOffset(source, offset, text.length)
 }
 
+function rangeForClass(source: string, className: string): unknown {
+  const match = new RegExp(`^export declare class ${className}(?![\\w$])`, 'm').exec(source)
+  if (!match) {
+    throw new Error(`Missing class ${className}`)
+  }
+  const offset = match.index + match[0].lastIndexOf(className)
+  return rangeAtOffset(source, offset, className.length)
+}
+
 function rangeAtOffset(source: string, offset: number, length: number): unknown {
   const start = positionAtOffset(source, offset)
   return {
@@ -367,6 +562,7 @@ function openDocuments(documents: Array<[string, string]>): JsonRpcMessage[] {
 async function runSession(
   messages: JsonRpcMessage[],
   stdlibRoot: string,
+  timeoutMs = 10_000,
 ): Promise<JsonRpcMessage[]> {
   const child = child_process.spawn(
     process.execPath,
@@ -405,7 +601,7 @@ async function runSession(
     const timeout = setTimeout(() => {
       child.kill('SIGKILL')
       reject(new Error(`language server timed out: ${stderr}`))
-    }, 10_000)
+    }, timeoutMs)
     child.on('error', reject)
     child.on('close', (value) => {
       clearTimeout(timeout)

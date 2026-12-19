@@ -37,7 +37,7 @@ fn promise_source(body: &str) -> String {
 import {{ Promise }} from "std/async"
 {PROMISE_ERRORS}
 
-function request(): Promise<Number, NetworkError> {{
+function request(): Promise<Int, NetworkError> {{
   return Promise.reject(new NetworkError())
 }}
 
@@ -50,7 +50,7 @@ function request(): Promise<Number, NetworkError> {{
 fn only_matching_unconditional_catches_handle_awaited_rejections() {
     resolve_ok(&promise_source(
         r#"
-async function untypedCatch(): Promise<Number, never> {
+async function untypedCatch(): Promise<Int, never> {
   try {
     return await request()
   } catch (error) {
@@ -58,7 +58,7 @@ async function untypedCatch(): Promise<Number, never> {
   }
 }
 
-async function baseClassCatch(): Promise<Number, never> {
+async function baseClassCatch(): Promise<Int, never> {
   try {
     return await request()
   } catch (error: Error) {
@@ -71,7 +71,7 @@ async function baseClassCatch(): Promise<Number, never> {
     assert_code(
         &promise_source(
             r#"
-async function incompatibleCatch(): Promise<Number, never> {
+async function incompatibleCatch(): Promise<Int, never> {
   try {
     return await request()
   } catch (error: ProtocolError) {
@@ -86,7 +86,7 @@ async function incompatibleCatch(): Promise<Number, never> {
     assert_code(
         &promise_source(
             r#"
-async function guardedCatch(): Promise<Number, never> {
+async function guardedCatch(): Promise<Int, never> {
   try {
     return await request()
   } catch (error: NetworkError) if (false) {
@@ -108,14 +108,14 @@ interface Named {
 }
 
 interface Aged {
-  age: Number
+  age: Int
 }
 
 interface Combined<A, B> extends A, B {}
 
 class User implements Combined<Named, Aged> {
   name: String = ""
-  age: Number = 1
+  age: Int = 1
 }
 "#,
     );
@@ -127,7 +127,7 @@ interface Named {
 }
 
 interface Aged {
-  age: Number
+  age: Int
 }
 
 interface Combined<A, B> extends A, B {}
@@ -145,7 +145,7 @@ fn rejects_non_object_contracts_inside_intersection_implements() {
     assert_code(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Named {
@@ -191,7 +191,7 @@ interface A {
 }
 
 interface B {
-  value: Number
+  value: Int
 }
 
 function accept(value: A & B): void {}
@@ -232,9 +232,9 @@ import type { Iterable } from "std/collections"
 interface Seq<T> extends Iterable<T> {}
 interface DeeperSeq<T> extends Seq<T> {}
 
-function first(values: DeeperSeq<Number>): Number {
+function first(values: DeeperSeq<Int>): Int {
   for (const value of values) {
-    const number: Number = value
+    const number: Int = value
     return number
   }
   return 0
@@ -247,15 +247,15 @@ function first(values: DeeperSeq<Number>): Number {
 fn promise_resolve_preserves_nested_rejection_types() {
     resolve_ok(&promise_source(
         r#"
-const preserved: Promise<Number, NetworkError> = Promise.resolve(request())
-const widened: Promise<Number, Error> = Promise.resolve(request())
+const preserved: Promise<Int, NetworkError> = Promise.resolve(request())
+const widened: Promise<Int, Error> = Promise.resolve(request())
 "#,
     ));
 
     assert_code(
         &promise_source(
             r#"
-const lost: Promise<Number, never> = Promise.resolve(request())
+const lost: Promise<Int, never> = Promise.resolve(request())
 "#,
         ),
         "initializer-type-mismatch",

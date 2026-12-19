@@ -35,9 +35,9 @@ fn variable_type(source_file: &SourceFile, index: usize) -> &TypeNode {
 fn parses_index_signatures_in_object_interfaces_and_classes() {
     let source_file = parse_ok(
         r#"
-const value: { readonly [key: String]: Number; [index: Number]: String } = input
-interface MapLike { readonly [key: String]: Number; [index: Number]: String }
-class MapLikeClass { readonly [key: String]: Number; [index: Number]: String }
+const value: { readonly [key: String]: Int; [index: Int]: String } = input
+interface MapLike { readonly [key: String]: Int; [index: Int]: String }
+class MapLikeClass { readonly [key: String]: Int; [index: Int]: String }
 "#,
     );
 
@@ -150,7 +150,7 @@ const nested: (Box<T>)[Key][Subkey] = input
 fn parses_mapped_type_key_remapping() {
     let source_file = parse_ok(
         r#"
-const getters: { [K in Keys as `get${K}`]: Number } = input
+const getters: { [K in Keys as `get${K}`]: Int } = input
 const plain: { readonly [K in Keys]?: Box<K> } = input
 "#,
     );
@@ -182,11 +182,11 @@ function initialize(): void {}
 class Base { static { initialize() } }
 class C extends Base {
   static { this.initialize(); super.initialize() }
-  value: Number
+  value: Int
   override method(): void {}
-  override get current(): Number { return 1 }
-  override set current(value: Number) {}
-  override static count: Number = 0
+  override get current(): Int { return 1 }
+  override set current(value: Int) {}
+  override static count: Int = 0
 }
 "#,
     );
@@ -264,7 +264,7 @@ class GenericMethodC {
   override<T>(value: T): T { return value }
 }
 class FieldC {
-  override: Number = 0
+  override: Int = 0
 }
 class OptionalFieldC {
   override?: String
@@ -320,16 +320,16 @@ class StaticFieldC {
 #[test]
 fn validates_structural_baseline_constraints() {
     for source in [
-        "class C { static [key: String]: Number }",
-        "interface I { static [key: String]: Number }",
-        "class C { value?!: Number }",
-        "class C { value!: Number }",
-        "class C { value!: Number = 1 }",
-        "abstract class C { abstract value!: Number }",
+        "class C { static [key: String]: Int }",
+        "interface I { static [key: String]: Int }",
+        "class C { value?!: Int }",
+        "class C { value!: Int }",
+        "class C { value!: Int = 1 }",
+        "abstract class C { abstract value!: Int }",
         "class C { override method(): void {} }",
         "class C { override constructor() {} }",
-        "class C { async [key: String]: Number }",
-        "const value: { [key?: String]: Number } = input",
+        "class C { async [key: String]: Int }",
+        "const value: { [key?: String]: Int } = input",
     ] {
         assert_rejected(source);
     }
@@ -341,10 +341,10 @@ fn resolves_static_block_contexts() {
         r#"
 function initialize(): void {}
 class Base {
-  static value: Number = 0
+  static value: Int = 0
 }
 class C extends Base {
-  static value: Number = 1
+  static value: Int = 1
   static { initialize(); this.value; super.value }
 }
 "#,

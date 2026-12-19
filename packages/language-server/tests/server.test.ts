@@ -38,10 +38,10 @@ describe('tsp language server', () => {
 
   it('uses checker types for generic calls, callback parameters, destructuring and branch returns', () => {
     const source = [
-      'class Box { count: Number = 0 }',
+      'class Box { count: Int = 0 }',
       'function choose(flag: Boolean) { if (flag) { return new Box() } return new Box() }',
       'function identity<T>(value: T): T { return value }',
-      'function read(visitor: (item: Box) => Number): void {}',
+      'function read(visitor: (item: Box) => Int): void {}',
       'read(item => item.count)',
       'const boxCount = identity(choose(true)).count',
       'declare const pair: [Box, String]',
@@ -52,15 +52,15 @@ describe('tsp language server', () => {
     expect(analysis.diagnostics).toEqual([])
     const typeOf = (name: string) => analysis.declarations.find(item => item.name === name)?.typeName
     expect(analysis.declarations.find(item => item.name === 'choose')?.detail).toContain('): Box')
-    expect([typeOf('item'), typeOf('boxCount'), typeOf('first'), typeOf('second')]).toEqual(['Box', 'Number', 'Box', 'String'])
-    expect(typeOf('mixed')).toMatch(/^Array<(?:Number \| String|String \| Number)>$/)
+    expect([typeOf('item'), typeOf('boxCount'), typeOf('first'), typeOf('second')]).toEqual(['Box', 'Int', 'Box', 'String'])
+    expect(typeOf('mixed')).toMatch(/^Array<(?:Int \| String|String \| Int)>$/)
   })
 
   it('completes an unfinished member and offers usable named, default and type-only imports', async () => {
     const libraryUri = 'file:///parts.tsp'
-    const library = 'export interface Port {}\nexport default class Portal {}\nexport class Point { x: Number = 0 }\nexport function makePoint() { return new Point() }'
+    const library = 'export interface Port {}\nexport default class Portal {}\nexport class Point { x: Int = 0 }\nexport function makePoint() { return new Point() }'
     const queries = [
-      ['file:///incomplete.tsp', 'class Box { count: Number = 0 }\nfunction box() { return new Box() }\nbox().', 'box().'],
+      ['file:///incomplete.tsp', 'class Box { count: Int = 0 }\nfunction box() { return new Box() }\nbox().', 'box().'],
       ['file:///types.tsp', 'type Alias = Por', '= Por'],
       ['file:///values.tsp', 'const instance = new Por()', 'new Por'],
       ['file:///named.tsp', 'import { Poi } from "./parts"', '{ Poi'],
@@ -123,12 +123,12 @@ describe('tsp language server', () => {
       'class Base {',
       '  /** The **common** field. */',
       '  shared: String = ""',
-      '  protected guard: Number = 1',
-      '  private secret: Number = 2',
+      '  protected guard: Int = 1',
+      '  private secret: Int = 2',
       '  static build(): Base { return new Base() }',
       '}',
-      'class Left extends Base { left: Number = 3; inside() { return this.guard } parent() { return super.guard } }',
-      'class Right extends Base { right: Number = 4 }',
+      'class Left extends Base { left: Int = 3; inside() { return this.guard } parent() { return super.guard } }',
+      'class Right extends Base { right: Int = 4 }',
       'function make() { return new Left() }',
       'const tuple: [Left, Right] = [new Left(), new Right()]',
       'function inspect(value: Left | Right) {',
@@ -185,7 +185,7 @@ describe('tsp language server', () => {
   it('preserves the defining module of inferred generic results and contextual callback parameters', async () => {
     const libUri = 'file:///project-points.tsp'
     const library = [
-      'export class Point { axis: Number = 1 }',
+      'export class Point { axis: Int = 1 }',
       'export function make() { return new Point() }',
       'export function map<T, U>(item: T, callback: (input: T) => U): U { return callback(item) }',
     ].join('\n')
@@ -212,7 +212,7 @@ describe('tsp language server', () => {
     expect(names).toContain('axis')
     expect(names).not.toContain('unrelated')
     expect(output.find(message => message.id === 3)?.result).toEqual({ uri: libUri, range: rangeOf(library, 'axis') })
-    expect(hoverValue(output, 4)).toContain('Number')
+    expect(hoverValue(output, 4)).toContain('Int')
     expect(output.find(message => message.id === 5)?.result).toEqual({ uri: libUri, range: rangeOf(library, 'Point') })
     expect(output.filter(message => message.params?.uri === URI).at(-1)?.params.diagnostics).toContainEqual(expect.objectContaining({ code: 'initializer-type-mismatch' }))
   })
@@ -229,7 +229,11 @@ describe('tsp language server', () => {
         request(1, 'initialize', { capabilities: {} }),
         notification('initialized', {}),
         ...openDocuments([[uri('main.tsp'), text], [uri('unsaved.tsp'), 'export class New {}']]),
-        ...['"./di', '"./un', '"./nested/'].map((needle, index) => request(index + 2, 'textDocument/completion', { textDocument: { uri: uri('main.tsp') }, position: afterText(text, needle) })),
+        ...['"./di', '"./un', '"./nested/'].map((needle, index) => request(index + 2, 'textDocument/completion', {
+          textDocument: { uri: uri('main.tsp') },
+          position: afterText(text, needle),
+          ...(needle.endsWith('/') ? { context: { triggerKind: 2, triggerCharacter: '/' } } : {}),
+        })),
         request(5, 'shutdown'),
         notification('exit', {}),
       ])
@@ -243,6 +247,23 @@ describe('tsp language server', () => {
     finally {
       fs.rmSync(root, { recursive: true, force: true })
     }
+  })
+
+  it('does not show code completions when typing the slash that starts a documentation comment', async () => {
+    const text = '/\nexport function example() {}'
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, text]]),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: { line: 0, character: 1 },
+        context: { triggerKind: 2, triggerCharacter: '/' },
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+    expect(output.find(message => message.id === 2)?.result).toEqual({ isIncomplete: false, items: [] })
   })
 
   it('resolves constrained parameters and unfinished cross-file method chains at the cursor', async () => {
@@ -268,7 +289,7 @@ describe('tsp language server', () => {
 
   it('answers from the newest edit and publishes only the settled diagnostic version', async () => {
     const uri = 'untitled:burst.tsp'
-    const source = 'class Latest { current: Number = 1 }\nconst use = new Latest().current\nconst bad: String = 1'
+    const source = 'class Latest { current: Int = 1 }\nconst use = new Latest().current\nconst bad: String = 1'
     const change = (version: number, text: string) => notification('textDocument/didChange', {
       textDocument: { uri, version },
       contentChanges: [{ text }],
@@ -284,7 +305,7 @@ describe('tsp language server', () => {
         change(9, source),
         request(2, 'textDocument/completion', { textDocument: { uri }, position: afterText(source, 'new Latest().') }),
       ] },
-      { report: { uri, version: 10 }, messages: [change(10, source.replace('bad: String', 'bad: Number'))] },
+      { report: { uri, version: 10 }, messages: [change(10, source.replace('bad: String', 'bad: Int'))] },
       { messages: [request(3, 'shutdown'), notification('exit', {})] },
     ])
     expect(completionItems(output, 2).map(item => item.label)).toContain('current')
@@ -299,7 +320,7 @@ describe('tsp language server', () => {
     const libraryUri = 'file:///widgets.tsp'
     const source = [
       'import { Widget } from "./widgets"',
-      'class Box { count: Number = 0 }',
+      'class Box { count: Int = 0 }',
       'function box() { return new Box() }',
       'const use = box().count',
       'const widget = new Widget()',
@@ -434,7 +455,7 @@ describe('tsp language server', () => {
     const source = [
       'import { helper as invoke, Worker } from "./helpers"',
       'function caller(worker: Worker): void {',
-      '  invoke<String>(); worker.run(); invoke<Number>(); new Worker()',
+      '  invoke<String>(); worker.run(); invoke<Int>(); new Worker()',
       '}',
       'class Other { run(): void { invoke<String>() } }',
     ].join('\n')
@@ -471,7 +492,7 @@ describe('tsp language server', () => {
     expect(result(3)).toEqual(result(2))
     expect(result(5)).toMatchObject([{ name: 'run', uri: libUri, kind: 6 }])
     expect(result(6)).toMatchObject([{ name: 'constructor', uri: libUri, kind: 9 }])
-    const repeated = [rangeOf(source, 'invoke<String>()'), rangeOf(source, 'invoke<Number>()')]
+    const repeated = [rangeOf(source, 'invoke<String>()'), rangeOf(source, 'invoke<Int>()')]
     expect(result(7)).toMatchObject([
       { from: result(4)[0], fromRanges: repeated },
       { from: { name: 'run', uri: URI }, fromRanges: [rangeOf(source, 'invoke<String>()', 1)] },
@@ -627,7 +648,7 @@ describe('tsp language server', () => {
       '  const context = useMacroContext()',
       '  const checker = context.getTypeChecker()',
       '  context.report(diagnostic)',
-      '  checker.getTypeOf(declaration)',
+      '  checker.typeOf(declaration)',
       '  return declaration',
       '}',
       '',
@@ -670,17 +691,19 @@ describe('tsp language server', () => {
       }),
       request(7, 'textDocument/hover', {
         textDocument: { uri: URI },
-        position: afterText(source, 'checker.getTypeOf'),
+        position: afterText(source, 'checker.typeOf'),
       }),
       request(8, 'textDocument/signatureHelp', {
         textDocument: { uri: URI },
-        position: afterText(source, 'checker.getTypeOf('),
+        position: afterText(source, 'checker.typeOf('),
       }),
       request(9, 'shutdown'),
       notification('exit', {}),
     ])
 
     expect(completionItems(output, 2).map(item => item.label)).toEqual([
+      'getArchitectureTarget',
+      'getPlatformTarget',
       'getSourceFile',
       'getTypeChecker',
       'report',
@@ -699,17 +722,19 @@ describe('tsp language server', () => {
       'MacroContext.report(diagnostic: Diagnostic): void',
     )
     expect(completionItems(output, 6).map(item => item.label)).toEqual([
-      'getTypeOf',
-      'getTypeOfName',
+      'getAnnotations',
+      'getImportedSourceFile',
+      'resolveDeclaration',
+      'typeOf',
     ])
     expect(hoverValue(output, 7)).toContain(
-      'TypeChecker.getTypeOf(value: unknown): Type',
+      'TypeChecker.typeOf(expression: ReadonlyExpression): Optional<Type>',
     )
     const typeOfSignature = output.find(
       message => message.id === 8,
     )?.result?.signatures?.[0]?.label
     expect(typeOfSignature).toBe(
-      'TypeChecker.getTypeOf(value: unknown): Type',
+      'typeOf(expression: ReadonlyExpression): Optional<Type>',
     )
   }, 15_000)
 
@@ -719,12 +744,14 @@ describe('tsp language server', () => {
       'import { Array } from "std/collections"',
       'import { Platform } from "std"',
       'import { PlatformTarget } from "std"',
-      'const pending: Promise<Number> = Promise.resolve(1)',
-      'const items: Array<Number> = [1]',
+      'import { Console } from "std/process"',
+      'const pending: Promise<Int> = Promise.resolve(1)',
+      'const items: Array<Int> = [1]',
       'const first = items.at(0)',
       'const next = pending.then(value => value + 1)',
+      'Console.log("ready")',
       '@Platform(PlatformTarget.MacOS)',
-      'function current(): Number { return 1 }',
+      'function current(): Int { return 1 }',
       '',
     ].join('\n')
     const output = await runSession([
@@ -760,7 +787,7 @@ describe('tsp language server', () => {
     ])
 
     expect(hoverValue(output, 2)).toContain(
-      'Array.at(index: Number): Optional<T>',
+      'Array.at(index: Int): Optional<T>',
     )
     expect(hoverValue(output, 3)).toContain(
       'Promise.then<U = T',
@@ -790,6 +817,10 @@ describe('tsp language server', () => {
     expect(
       tokenAtOffset(text.indexOf('Array', text.indexOf('Array') + 1)),
     ).toMatchObject({ tokenType: 'class' })
+    expect(tokenAt('Console')).toMatchObject({ tokenType: 'namespace' })
+    expect(
+      tokenAtOffset(text.indexOf('Console', text.indexOf('Console') + 1)),
+    ).toMatchObject({ tokenType: 'namespace' })
     expect(
       tokenAt('Platform(PlatformTarget.MacOS)'),
     ).toMatchObject({ tokenType: 'macro', length: 'Platform'.length })
@@ -873,7 +904,7 @@ describe('tsp language server', () => {
   }, 15_000)
 
   it('accepts an optional source path through the native facade', () => {
-    const declaration = 'export function create(value: Number): Number'
+    const declaration = 'export function create(value: Int): Int'
     const implementation = `${declaration} { return value }`
     const sourcePath = 'types.d.tsp'
 
@@ -894,7 +925,7 @@ describe('tsp language server', () => {
 
     const call = `${implementation}\ncreate(`
     expect(nativeSignatureHelp(call, call.length)?.signatures[0]?.label).toBe(
-      'function create(value: Number): Number',
+      'function create(value: Int): Int',
     )
     expect(nativeSignatureHelp(call, call.length, sourcePath)).toBeNull()
   })
@@ -903,7 +934,7 @@ describe('tsp language server', () => {
     const directory = os.tmpdir()
     const validUri = url.pathToFileURL(path.join(directory, 'types.d.tsp')).href.replace('types.d.tsp', 'types%2Ed.tsp')
     const invalidUri = url.pathToFileURL(path.join(directory, 'implementation.d.tsp')).href
-    const signature = 'function create(value: Number): String'
+    const signature = 'function create(value: Int): String'
     const validSource = `export ${signature}`
     const invalidSource = `export ${signature} { return "value" }`
     const output = await runDiagnosticSession([
@@ -944,8 +975,8 @@ describe('tsp language server', () => {
     try {
       const typesPath = path.join(temporary, 'types.d.tsp')
       const factoryPath = path.join(temporary, 'factory', 'index.d.tsp')
-      const typesSource = 'export const defaultValue: Number'
-      const factorySource = 'export function create(value: Number): String'
+      const typesSource = 'export const defaultValue: Int'
+      const factorySource = 'export function create(value: Int): String'
       fs.mkdirSync(path.dirname(factoryPath))
       fs.writeFileSync(typesPath, typesSource)
       fs.writeFileSync(factoryPath, factorySource)
@@ -1080,11 +1111,11 @@ describe('tsp language server', () => {
     expect(output.find(message => message.id === 5)?.result).toBeNull()
   }, 15_000)
 
-  it('clears every symbol query after recoverable parse failures', async () => {
+  it('keeps symbol queries for valid declarations after parse failures', async () => {
     const validText = [
       'const marker = 1;',
       'class Box {',
-      '  value: Number = marker;',
+      '  value: Int = marker;',
       '}',
       '',
     ].join('\n')
@@ -1162,22 +1193,66 @@ describe('tsp language server', () => {
 
     messages.push(request(999, 'shutdown'), notification('exit', {}))
     const output = await runSession(messages)
+    const markerRange = rangeOf(validText, 'marker')
 
     for (const [firstId, ...remaining] of requestGroups) {
-      expect(output.find(message => message.id === firstId)?.result).toBeNull()
-      expect(output.find(message => message.id === remaining[0])?.result).toBeNull()
-      expect(output.find(message => message.id === remaining[1])?.result).toBeNull()
-      expect(output.find(message => message.id === remaining[2])?.result).toBeNull()
-      expect(output.find(message => message.id === remaining[3])?.result).toEqual([])
-      expect(output.find(message => message.id === remaining[4])?.result).toBeNull()
-      expect(output.find(message => message.id === remaining[5])?.result).toEqual([])
+      expect(output.find(message => message.id === firstId)?.result).toMatchObject({
+        contents: { value: expect.stringContaining('constant `marker`') },
+        range: markerRange,
+      })
+      expect(output.find(message => message.id === remaining[0])?.result).toEqual({
+        uri: URI,
+        range: markerRange,
+      })
+      expect(output.find(message => message.id === remaining[1])?.result).toContainEqual({
+        uri: URI,
+        range: markerRange,
+      })
+      expect(output.find(message => message.id === remaining[2])?.result).toContainEqual({
+        range: markerRange,
+        kind: 3,
+      })
+      expect(output.find(message => message.id === remaining[3])?.result).toContainEqual(
+        expect.objectContaining({ name: 'marker', selectionRange: markerRange }),
+      )
+      expect(output.find(message => message.id === remaining[4])?.result).toMatchObject({
+        changes: {
+          [URI]: [{ range: markerRange, newText: 'renamed' }],
+        },
+      })
+      expect(output.find(message => message.id === remaining[5])?.result).toContainEqual(
+        expect.objectContaining({ name: 'marker', location: { uri: URI, range: markerRange } }),
+      )
     }
+  }, 15_000)
+
+  it('keeps ordinary completions clean after a recovered parse failure', async () => {
+    const text = [
+      'function format(value: Int): String { return "" }',
+      'const broken = ;',
+      'const after = for',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, text]]),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: positionAtOffset(text, text.length),
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const labels = completionItems(output, 2).map(item => item.label)
+    expect(labels).toContain('format')
+    expect(labels.some(label => label.includes('__tspCompletion'))).toBe(false)
   }, 15_000)
 
   it('keeps analysis available for validation errors', async () => {
     const text = [
       'class Box {',
-      '  value: Number;',
+      '  value: Int;',
       '  value: String;',
       '}',
       'const box = new Box();',
@@ -1229,7 +1304,7 @@ describe('tsp language server', () => {
 
   it('resolves type aliases and document highlights', async () => {
     const text = [
-      'type Value = Number;',
+      'type Value = Int;',
       'const first: Value = 1;',
       'const copy: Value = first;',
       '',
@@ -1371,9 +1446,9 @@ describe('tsp language server', () => {
   it('serves type definitions for values, members, parameters, and annotations', async () => {
     const text = [
       'interface Named { name: String; }',
-      'class Model { value: Number = 1; }',
+      'class Model { value: Int = 1; }',
       'enum Mode { On = 0, Off }',
-      'type Alias = Number;',
+      'type Alias = Int;',
       'class Holder {',
       '  field: Model = new Model();',
       '  method(value: Named, alias: Alias, mode: Mode): void {',
@@ -1734,7 +1809,7 @@ describe('tsp language server', () => {
       '  }',
       '}',
       'export class Widget {',
-      '  value: Number = 1',
+      '  value: Int = 1',
       '}',
       'export type Identifier = String',
       '',
@@ -1850,7 +1925,7 @@ describe('tsp language server', () => {
     const consumerUri = url.pathToFileURL(consumerPath).href
     const modelsText = [
       'export interface Entity {',
-      '  readonly id: Number;',
+      '  readonly id: Int;',
       '  describe(prefix: String): String;',
       '}',
       'export interface Named extends Entity {',
@@ -1858,12 +1933,12 @@ describe('tsp language server', () => {
       '  rename(next: String): void;',
       '}',
       'export class User implements Named {',
-      '  id: Number = 0;',
-      '  constructor(id: Number) { this.id = id; }',
+      '  id: Int = 0;',
+      '  constructor(id: Int) { this.id = id; }',
       '  name: String = "Zero";',
       '  describe(prefix: String): String { return prefix; }',
       '  rename(next: String): void { this.name = next; }',
-      '  static create(id: Number): User { return new User(id); }',
+      '  static create(id: Int): User { return new User(id); }',
       '}',
       'export enum Role { Admin = 0, Member }',
       'export namespace Space {',
@@ -1871,7 +1946,7 @@ describe('tsp language server', () => {
       '    title: String = "widget";',
       '    static build(title: String): Widget { return new Widget(); }',
       '  }',
-      '  export function open(id: Number): Boolean { return id > 0; }',
+      '  export function open(id: Int): Boolean { return id > 0; }',
       '}',
       '',
     ].join('\n')
@@ -2139,14 +2214,14 @@ describe('tsp language server', () => {
     const mainUri = url.pathToFileURL(mainPath).href
     const modelsText = [
       'export function format(value: String): String { return value }',
-      'export function format(value: String, width: Number): String { return value }',
+      'export function format(value: String, width: Int): String { return value }',
       'export class User {',
-      '  constructor(public id: Number) {}',
+      '  constructor(public id: Int) {}',
       '  rename(next: String, enabled?: Boolean): void {}',
-      '  static create(id: Number): User { return new User(id); }',
+      '  static create(id: Int): User { return new User(id); }',
       '}',
       'export namespace Tools {',
-      '  export function parse(text: String, strict: Boolean): Number { return 1; }',
+      '  export function parse(text: String, strict: Boolean): Int { return 1; }',
       '}',
       '',
     ].join('\n')
@@ -2202,13 +2277,13 @@ describe('tsp language server', () => {
       expect(overloads?.activeSignature).toBe(1)
       expect(overloads?.activeParameter).toBe(1)
       expect(overloads?.signatures?.[1]?.label).toContain(
-        'format(value: String, width: Number)',
+        'format(value: String, width: Int)',
       )
 
       const constructor = output.find(message => message.id === 3)?.result
       expect(constructor?.activeParameter).toBe(0)
       expect(constructor?.signatures?.[0]?.label).toContain(
-        'new User(public id: Number)',
+        'new User(public id: Int)',
       )
 
       const method = output.find(message => message.id === 4)?.result
@@ -2220,7 +2295,7 @@ describe('tsp language server', () => {
       const staticMethod = output.find(message => message.id === 5)?.result
       expect(staticMethod?.activeParameter).toBe(0)
       expect(staticMethod?.signatures?.[0]?.label).toContain(
-        'static create(id: Number)',
+        'static create(id: Int)',
       )
 
       const namespaceFunction = output.find(message => message.id === 6)?.result
@@ -2253,7 +2328,7 @@ describe('tsp language server', () => {
     ].join('\n')
     fs.writeFileSync(
       basePath,
-      'export const answer = 42;\nexport default function create(): Number { return answer; }\n',
+      'export const answer = 42;\nexport default function create(): Int { return answer; }\n',
     )
     fs.writeFileSync(
       barrelPath,
@@ -2339,7 +2414,7 @@ describe('tsp language server', () => {
     ].join('\n')
     fs.writeFileSync(
       firstPath,
-      'export const shared = 1;\nexport default function first(): Number { return shared; }\n',
+      'export const shared = 1;\nexport default function first(): Int { return shared; }\n',
     )
     fs.writeFileSync(secondPath, 'export const shared = 2;\n')
     fs.writeFileSync(starPath, 'export * from "./first";\n')
@@ -2409,7 +2484,7 @@ describe('tsp language server', () => {
     const consumerUri = url.pathToFileURL(consumerPath).href
     const baseText = [
       'const banner = "😀"; export const answer = 42;',
-      'export default function create(): Number { return answer; }',
+      'export default function create(): Int { return answer; }',
       '',
     ].join('\n')
     const barrelText = [
@@ -2580,7 +2655,7 @@ describe('tsp language server', () => {
     const consumerUri = url.pathToFileURL(consumerPath).href
     const baseText = [
       'const banner = "😀"; export const answer = 42;',
-      'export default function create(): Number { return answer; }',
+      'export default function create(): Int { return answer; }',
       '',
     ].join('\n')
     const barrelText = [
@@ -2685,7 +2760,7 @@ describe('tsp language server', () => {
     const otherUri = url.pathToFileURL(otherPath).href
     const baseText = [
       'export const answer = 42;',
-      'export default function create(): Number { return 1; }',
+      'export default function create(): Int { return 1; }',
       '',
     ].join('\n')
     const mainText = [
@@ -2925,7 +3000,7 @@ describe('tsp language server', () => {
       'export const amount = 1;',
       'export class User {',
       '  name: String;',
-      '  age: Number;',
+      '  age: Int;',
       '}',
       'function read(user: User): String {',
       '  return user.name;',
@@ -2939,7 +3014,7 @@ describe('tsp language server', () => {
       'import { User } from "./base";',
       'const user = new User();',
       'const value = models.answer;',
-      'function compute(limit: Number) {',
+      'function compute(limit: Int) {',
       '  const total = 1;',
       '}',
       '',
@@ -3127,7 +3202,7 @@ describe('tsp language server', () => {
     const diskModelsText = 'export const answer = "stale";\n'
     const unsavedModelsText = [
       'export const unrelated = 0;',
-      'export function answer(): Number { return 42; }',
+      'export function answer(): Int { return 42; }',
       '',
     ].join('\n')
     const unsavedScratchText = 'export const scratch = "memory";\n'
@@ -3292,7 +3367,7 @@ describe('tsp language server', () => {
       'import { value } from "./module";',
       '',
       'class Box {',
-      '  method(): Number {',
+      '  method(): Int {',
       '    return value;',
       '  }',
       '}',
@@ -3477,7 +3552,7 @@ describe('tsp language server', () => {
       '}',
       '',
       'class InvalidResource {',
-      '  dispose(): Number {',
+      '  dispose(): Int {',
       '    return 1',
       '  }',
       '}',
@@ -3522,7 +3597,7 @@ describe('tsp language server', () => {
       '  }',
       '}',
       '',
-      'async function matchAsync(value: Number): Promise<void> {',
+      'async function matchAsync(value: Int): Promise<void> {',
       '  match (value) {',
       '    _ => {',
       '      using matchResource = new AsyncResource()',
@@ -3530,7 +3605,7 @@ describe('tsp language server', () => {
       '  }',
       '}',
       '',
-      'function matchSync(value: Number): void {',
+      'function matchSync(value: Int): void {',
       '  match (value) {',
       '    _ => {',
       '      using matchSyncOnlyResource = new AsyncResource()',
@@ -3645,18 +3720,18 @@ describe('tsp language server', () => {
       '  missing(): void {}',
       '}',
       'enum Direction { Up = 0, Down = 1 }',
-      'function choose(value: Direction): Number {',
+      'function choose(value: Direction): Int {',
       '  return match (value) {',
       '    Direction.Up => 1',
       '  }',
       '}',
-      'function chooseFlag(flag: Boolean): Number {',
+      'function chooseFlag(flag: Boolean): Int {',
       '  return match (flag) {',
       '    true => 1',
       '  }',
       '}',
       'import { AnnotationTarget } from "std"',
-      'function chooseTarget(target: AnnotationTarget): Number {',
+      'function chooseTarget(target: AnnotationTarget): Int {',
       '  return match (target) {',
       '    AnnotationTarget.ClassDeclaration => 1',
       '  }',
@@ -3770,7 +3845,7 @@ describe('tsp language server', () => {
       [
         'export interface Plain {}',
         'export const runtimeValue = 1',
-        'export function calculate(): Number { return 1 }',
+        'export function calculate(): Int { return 1 }',
         '',
       ].join('\n'),
     )
@@ -3962,7 +4037,7 @@ describe('tsp language server', () => {
     const mainUri = url.pathToFileURL(mainPath).href
     const text = [
       'import { value } from "./module"',
-      'const result: Number = value',
+      'const result: Int = value',
       '',
     ].join('\n')
     const invalid = '/* 🌲 */ export const value = {}\n'
@@ -3997,7 +4072,7 @@ describe('tsp language server', () => {
           after() {
             fs.writeFileSync(
               modulePath,
-              'export const value: Number = 1\n',
+              'export const value: Int = 1\n',
             )
           },
         },
@@ -4099,7 +4174,7 @@ describe('tsp language server', () => {
 
   it('provides signature help for unfinished calls', async () => {
     const text = [
-      'function greet(name: String, times?: Number): void {}',
+      'function greet(name: String, times?: Int): void {}',
       'greet(',
     ].join('\n')
     const output = await runSession([
@@ -4143,7 +4218,7 @@ describe('tsp language server', () => {
   it('selects the overload that accepts the active parameter', async () => {
     const text = [
       'function format(value: String): String { return value }',
-      'function format(value: String, width: Number): String { return value }',
+      'function format(value: String, width: Int): String { return value }',
       'format("x", ',
     ].join('\n')
     const output = await runSession([
@@ -4178,7 +4253,7 @@ describe('tsp language server', () => {
 
   it('publishes interface contract diagnostics', async () => {
     const text = [
-      'interface Entity { id: Number }',
+      'interface Entity { id: Int }',
       'class User implements Entity {}',
       '',
     ].join('\n')
@@ -4214,12 +4289,12 @@ describe('tsp language server', () => {
   it('publishes access-control and exhaustiveness diagnostics', async () => {
     const text = [
       'class Vault {',
-      '  private secret: Number = 1',
+      '  private secret: Int = 1',
       '}',
       'const vault = new Vault()',
       'vault.secret',
       'enum Direction { Up, Down }',
-      'function pick(direction: Direction): Number {',
+      'function pick(direction: Direction): Int {',
       '  return match (direction) { Direction.Up => 1 }',
       '}',
       '',
@@ -4395,10 +4470,10 @@ describe('tsp language server', () => {
     }
 
     const typeAliasExports = [
-      ['std', 'Optional', [1, 1]],
-      ['std', 'Nullable', [1, 1]],
-      ['std', 'Nullish', [1, 1]],
-      ['std/async', 'Awaitable', [1, 2]],
+      ['std/types', 'Optional', [1, 1]],
+      ['std/types', 'Nullable', [1, 1]],
+      ['std/types', 'Nullish', [1, 1]],
+      ['std/types', 'Awaitable', [1, 2]],
     ] as const
 
     for (const [specifier, name, typeParameters] of typeAliasExports) {
@@ -4412,6 +4487,8 @@ describe('tsp language server', () => {
     }
 
     expect(stdExport('std', 'Awaitable')).toBeUndefined()
+    expect(stdExport('std/types', 'Awaitable')).toBeDefined()
+    expect(stdExport('std', 'Optional')).toBeUndefined()
     expect(stdExport('std', 'Union')).toBeUndefined()
     expect(stdExport('std', 'Intersection')).toBeUndefined()
     expect(stdExport('std/async', 'Union')).toBeUndefined()
@@ -4464,7 +4541,7 @@ describe('tsp language server', () => {
       { name: 'WASM32', kind: 'constant', value: 'wasm32' },
       { name: 'WASM64', kind: 'constant', value: 'wasm64' },
     ])
-    expect(stdEnumMembers('std/async', 'Awaitable')).toBeUndefined()
+    expect(stdEnumMembers('std/types', 'Awaitable')).toBeUndefined()
     expect(stdEnumMembers('std', 'Union')).toBeUndefined()
     expect(stdEnumMembers('std', 'Intersection')).toBeUndefined()
     expect(stdEnumMembers('std/collections', 'IteratorResult')).toEqual([
@@ -4483,10 +4560,10 @@ describe('tsp language server', () => {
     expect(stdHasEnumMember('std/operator', 'Ordering', 'Less')).toBe(true)
     expect(stdHasEnumMember('std/operator', 'Ordering', 'Ascending')).toBe(false)
     expect(stdEnumMember('std/operator', 'Ordering', 'Ascending')).toBeUndefined()
-    expect(stdEnumMembers('std', 'Optional')).toBeUndefined()
+    expect(stdEnumMembers('std/types', 'Optional')).toBeUndefined()
 
-    expect(stdExportHasValue('std', 'Optional')).toBe(true)
-    expect(stdExportHasType('std', 'Optional')).toBe(true)
+    expect(stdExportHasValue('std/types', 'Optional')).toBe(true)
+    expect(stdExportHasType('std/types', 'Optional')).toBe(true)
     expect(stdExportHasValue('std/async', 'setTimeout')).toBe(true)
     expect(stdExportHasType('std/async', 'setTimeout')).toBe(false)
     expect(stdExportHasValue('std', 'Missing')).toBeUndefined()
@@ -4526,13 +4603,13 @@ describe('tsp language server', () => {
     expect(stdExportHasType('std', 'Platform')).toBe(false)
 
     for (const name of ['Awaited', 'AwaitedError'] as const) {
-      expect(stdExport('std/async', name)).toMatchObject({
+      expect(stdExport('std/types', name)).toMatchObject({
         name,
         kind: 'type',
         typeParameters: [1, 1],
       })
-      expect(stdExportHasType('std/async', name)).toBe(true)
-      expect(stdExportHasValue('std/async', name)).toBe(false)
+      expect(stdExportHasType('std/types', name)).toBe(true)
+      expect(stdExportHasValue('std/types', name)).toBe(false)
     }
   })
 
@@ -4570,7 +4647,7 @@ describe('tsp language server', () => {
       {
         specifier: 'std',
         expected: {
-          label: 'Number',
+          label: 'Int',
           kind: 7,
           detail: 'type and value export from "std"',
         },
@@ -4770,6 +4847,7 @@ describe('tsp language server', () => {
       'std/collections',
       'std/operator',
       'std/process',
+      'std/types',
       'std/utils',
     ])
     const collectionsModule = moduleItems.find(
@@ -4784,12 +4862,12 @@ describe('tsp language server', () => {
     expect(
       preludeItems.filter(item => item.kind !== 14).map(item => item.label),
     ).toEqual([
-      'BigInt',
       'Boolean',
-      'Number',
+      'Float',
+      'Int',
       'Object',
+      'RegExp',
       'String',
-      'Symbol',
     ])
   }, 15_000)
 
@@ -4798,8 +4876,8 @@ describe('tsp language server', () => {
       {
         text: 'import { type  } from "std/async";\n',
         position: afterText('import { type  } from "std/async";\n', 'type '),
-        present: ['Awaited', 'Promise'],
-        absent: ['setTimeout'],
+        present: ['Promise', 'PromiseResolve'],
+        absent: ['setTimeout', 'Awaited'],
       },
       {
         text: 'import { type Promise,  } from "std/async";\n',
@@ -4810,19 +4888,19 @@ describe('tsp language server', () => {
       {
         text: 'import { setTimeout, type  } from "std/async";\n',
         position: afterText('import { setTimeout, type  } from "std/async";\n', 'type '),
-        present: ['Awaited', 'Promise'],
-        absent: ['setTimeout'],
+        present: ['Promise', 'PromiseResolve'],
+        absent: ['setTimeout', 'Awaited'],
       },
       {
         text: 'export { type  } from "std/ast";\n',
         position: afterText('export { type  } from "std/ast";\n', 'type '),
         present: ['TypeNode'],
-        absent: ['createIdentifier'],
+        absent: ['useMacroContext'],
       },
       {
         text: 'import {  } from "std/ast";\n',
         position: afterText('import {  } from "std/ast";\n', '{ '),
-        present: ['createIdentifier'],
+        present: ['useMacroContext'],
         absent: ['TypeNode'],
       },
     ]
@@ -4919,11 +4997,11 @@ describe('tsp language server', () => {
     expect(labels).toContain('log')
     const namespaceHover = hoverValue(output, 3)
     expect(namespaceHover).toContain('Standard output')
-    expect(namespaceHover).toContain('std/process')
+    expect(namespaceHover).toContain('namespace Console')
     const memberHover = hoverValue(output, 5)
     expect(memberHover).toContain('log(message: String): void')
     expect(memberHover).toContain('Writes one line of text to standard output.')
-    expect(memberHover).toContain('std/process')
+    expect(memberHover).toContain('function Console.log(message: String): void')
     const consoleExport = completionItems(output, 6).find(
       (item: { label: string }) => item.label === 'Console',
     )
@@ -5042,21 +5120,17 @@ describe('tsp language server', () => {
     ])
 
     const imported = hoverValue(output, 2)
-    expect(imported).toContain('standard type and value export `Array`')
-    expect(imported).toContain('Module: `std/collections`')
+    expect(imported).toContain('```tsp')
+    expect(imported).toContain('Array')
+    expect(imported).not.toContain('standard type and value export')
 
     const namespace = hoverValue(output, 3)
-    expect(namespace).toContain('standard library module `std/ast`')
-    expect(namespace).toContain('`TypeNode` (type)')
-    expect(namespace).toContain('`useMacroContext` (value)')
+    expect(namespace).toContain('module "std/ast"')
 
     const member = hoverValue(output, 4)
-    expect(member).toContain('standard type export `TypeNode`')
-    expect(member).toContain('Module: `std/ast`')
+    expect(member).toContain('interface TypeNode')
 
-    const specifier = hoverValue(output, 5)
-    expect(specifier).toContain('standard library module `std/ast`')
-    expect(specifier).toContain('`useMacroContext` (value)')
+    expect(hoverValue(output, 5)).toBeUndefined()
   }, 15_000)
 
   it('completes and hovers standard enum members', async () => {
@@ -5096,8 +5170,7 @@ describe('tsp language server', () => {
       'Less',
     ])
     const hover = hoverValue(output, 4)
-    expect(hover).toContain('standard enum member `Ordering.Less = 0`')
-    expect(hover).toContain('Module: `std/operator`')
+    expect(hover).toContain('(enum member) Ordering.Less = 0')
   }, 15_000)
 
   it('exposes only value-bearing enum members in completions, definitions and workspace symbols', async () => {
@@ -5107,13 +5180,13 @@ describe('tsp language server', () => {
       'import * as Async from "std/async"',
       'import { IteratorResult } from "std/collections"',
       'import { Ordering } from "std/operator"',
-      'type Scalar = Number | String',
+      'type Scalar = Int | String',
       'enum Code { Ready = 1 }',
-      'enum Reply { Ok(value: Number), Empty() }',
+      'enum Reply { Ok(value: Int), Empty() }',
       'const a = Optional.Undefined',
       'const b = Core.Optional.T',
       'const c = Async.Awaitable.Promise',
-      'const d = Scalar.Number',
+      'const d = Scalar.Int',
       'const e = Code.Ready',
       'const f = Reply.Empty()',
       'const g = IteratorResult.Yield(1)',
@@ -5125,7 +5198,7 @@ describe('tsp language server', () => {
       ['Optional', 'Undefined', null],
       ['Core.Optional', 'T', null],
       ['Async.Awaitable', 'Promise', null],
-      ['Scalar', 'Number', null],
+      ['Scalar', 'Int', null],
       ['Code', 'Ready', URI],
       ['Reply', 'Empty', URI],
       ['IteratorResult', 'Yield', stdFile('collections.d.tsp')],
@@ -5236,7 +5309,7 @@ describe('tsp language server', () => {
     const text = [
       'namespace Models {',
       '  export enum Kind { User = 0, Admin }',
-      '  export type Id = Number',
+      '  export type Id = Int',
       '  export interface Person<T> {',
       '    id: T',
       '    name: String',
@@ -5365,9 +5438,10 @@ describe('tsp language server', () => {
     expect(tokenAt('displayName')).toMatchObject({
       tokenType: 'variable',
     })
-    expect(tokenAt('namespace')).toMatchObject({
-      tokenType: 'keyword',
-    })
+    expect(tokenAt('namespace')).toBeUndefined()
+    expect(tokenAt('function')).toBeUndefined()
+    expect(tokenAt('return')).toBeUndefined()
+    expect(tokenAt('const')).toBeUndefined()
 
     for (let index = 1; index < tokens.length; index += 1) {
       const previous = tokens[index - 1]!
@@ -5396,7 +5470,7 @@ describe('tsp language server', () => {
       }
     })
     expectedTokens.push(
-      { ...positionOf(text, 'Number'), length: 'Number'.length, tokenType: 'class' },
+      { ...positionOf(text, 'Int'), length: 'Int'.length, tokenType: 'class' },
       ...[0, 1, 2].map(occurrence => ({
         ...positionOf(text, 'String', occurrence),
         length: 'String'.length,
@@ -5469,8 +5543,8 @@ describe('tsp language server', () => {
   it('classifies removed statement words as properties and methods when used as member names', async () => {
     const text = [
       'class Box {',
-      '  switch: Number = 1;',
-      '  delete(): Number { return this.switch }',
+      '  switch: Int = 1;',
+      '  delete(): Int { return this.switch }',
       '}',
       'const box = new Box();',
       'const selected = box.switch;',
@@ -5526,7 +5600,7 @@ describe('tsp language server', () => {
     })
   }, 15_000)
 
-  it('returns no semantic tokens when parsing fails', async () => {
+  it('keeps semantic tokens available when parsing can recover', async () => {
     const output = await runSessionPhases([
       {
         messages: [
@@ -5575,9 +5649,9 @@ describe('tsp language server', () => {
     expect(
       output.find(message => message.id === 2)?.result?.data?.length,
     ).toBeGreaterThan(0)
-    expect(output.find(message => message.id === 3)?.result).toEqual({
-      data: [],
-    })
+    expect(
+      output.find(message => message.id === 3)?.result?.data?.length,
+    ).toBeGreaterThan(0)
   }, 15_000)
 
   it('serves type-aware bindings and std signature help', async () => {
@@ -5590,7 +5664,7 @@ describe('tsp language server', () => {
       '  name: String;',
       '}',
       'interface Aged {',
-      '  age: Number;',
+      '  age: Int;',
       '}',
       'interface Payload {',
       '  label: String;',
@@ -5622,7 +5696,7 @@ describe('tsp language server', () => {
       '    const message = error',
       '  }',
       '}',
-      'const numeric: Result<Number, String> = Result.Ok(1)',
+      'const numeric: Result<Int, String> = Result.Ok(1)',
       'match (numeric) {',
       '  Result.Ok(numberValue) => {',
       '    const amount = numberValue',
@@ -5786,7 +5860,7 @@ describe('tsp language server', () => {
       completionItems(output, 6).map(item => item.label),
     ).toContain('label')
     expect(hoverValue(output, 7)).toContain('Payload')
-    expect(hoverValue(output, 8)).toContain('Number')
+    expect(hoverValue(output, 8)).toContain('Int')
 
     expect(
       completionItems(output, 9).map(item => item.label),
@@ -5820,7 +5894,8 @@ describe('tsp language server', () => {
       item => item.label,
     )
     expect(typeImportLabels).toContain('Promise')
-    expect(typeImportLabels).toContain('Awaited')
+    expect(typeImportLabels).toContain('PromiseResolve')
+    expect(typeImportLabels).not.toContain('Awaited')
     expect(typeImportLabels).not.toContain('setTimeout')
     const valueImportLabels = completionItems(output, 18).map(
       item => item.label,
@@ -6114,12 +6189,12 @@ describe('tsp language server', () => {
       'import { missing } from "./missing"',
       '',
       '@Platform(PlatformTarget.Windows)',
-      'function platformName(): Number {',
+      'function platformName(): Int {',
       '  return "windows"',
       '}',
       '',
       '@Platform(PlatformTarget.Linux)',
-      'function platformName(): Number {',
+      'function platformName(): Int {',
       '  return 1',
       '}',
       '',
@@ -6207,10 +6282,10 @@ describe('tsp language server', () => {
       'import { missing } from "./missing"',
       '',
       '@Platform(PlatformTarget.Windows)',
-      'function windowsOnly(): Number { return 1 }',
+      'function windowsOnly(): Int { return 1 }',
       '',
       '@Platform(PlatformTarget.Linux)',
-      'function linuxOnly(): Number { return 2 }',
+      'function linuxOnly(): Int { return 2 }',
       '',
       '// win',
       '// lin',
@@ -6328,13 +6403,13 @@ describe('tsp language server', () => {
       'import { compileOnly } from "./compile-only"',
       '',
       '@Platform(PlatformTarget.Windows)',
-      'function native(): Number {',
+      'function native(): Int {',
       '  const windowsOnly = 1',
       '  return windowsOnly',
       '}',
       '',
       '@Platform(PlatformTarget.Linux)',
-      'function native(): Number {',
+      'function native(): Int {',
       '  const linuxOnly = 2',
       '  return linuxOnly',
       '}',
@@ -6482,7 +6557,7 @@ describe('tsp language server', () => {
       '}',
       '',
       '@Platform',
-      'function customAnnotated(): Number {',
+      'function customAnnotated(): Int {',
       '  return 1',
       '}',
       '',
@@ -6529,6 +6604,134 @@ describe('tsp language server', () => {
       (output.find(message => message.id === 2)?.result ?? [])
         .map((symbol: { name: string }) => symbol.name),
     ).toContain('customAnnotated')
+  }, 15_000)
+
+  it('serves navigation, completion and signature help inside quote bodies', async () => {
+    const source = [
+      'import { Console } from "std/process"',
+      'class User { name: String = "" }',
+      'function helper(): void {}',
+      'macro Test(): ExportDeclaration {',
+      '  return quote {',
+      '    class User { age: Int = 0 }',
+      '    function helper(x: String): void {}',
+      '    function test(text: String) {',
+      '      const u: User = new User()',
+      '      helper(text)',
+      '      u.',
+      '    }',
+      '  }',
+      '}',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, source]]),
+      request(2, 'textDocument/hover', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'helper(', 2),
+      }),
+      request(3, 'textDocument/definition', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'new '),
+      }),
+      request(4, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'u.'),
+      }),
+      request(5, 'textDocument/signatureHelp', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'helper(', 2),
+      }),
+      request(6, 'textDocument/documentSymbol', {
+        textDocument: { uri: URI },
+      }),
+      request(7, 'textDocument/references', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'class User'),
+        context: { includeDeclaration: true },
+      }),
+      request(8, 'textDocument/references', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'new '),
+        context: { includeDeclaration: true },
+      }),
+      request(9, 'textDocument/semanticTokens/full', {
+        textDocument: { uri: URI },
+      }),
+      request(10, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    expect(hoverValue(output, 2)).toContain('parameter `text`')
+    const definition = output.find(message => message.id === 3)?.result
+    expect(definition?.uri).toBe(URI)
+    expect(definition?.range?.start).toEqual({ line: 5, character: 10 })
+
+    const completionLabels = completionItems(output, 4).map(item => item.label)
+    expect(completionLabels).toContain('age')
+    expect(completionLabels).not.toContain('name')
+
+    const signature = output.find(message => message.id === 5)?.result
+    expect(signature?.signatures?.[0]?.label).toBe('function helper(x: String): void')
+    expect(signature?.signatures?.[0]?.parameters?.[0]?.label).toBe('x: String')
+
+    const symbols = output.find(message => message.id === 6)?.result ?? []
+    const symbolNames = symbols.map((symbol: { name: string }) => symbol.name)
+    expect(symbolNames).toContain('Test')
+    expect(symbolNames).not.toContain('test')
+    expect(symbolNames).not.toContain('age')
+    expect(symbolNames).toContain('User')
+
+    const moduleReferences = referencesResult(output, 7)
+      .map((location: any) => location.range.start.line)
+    expect(moduleReferences).toEqual([1])
+    const quoteReferences = referencesResult(output, 8)
+      .map((location: any) => location.range.start.line)
+    expect(quoteReferences).toEqual([5, 8, 8])
+
+    const tokenTypes = output.find(
+      message => message.id === 1,
+    )?.result?.capabilities?.semanticTokensProvider?.legend?.tokenTypes ?? []
+    const tokens = decodedSemanticTokens(output, 9, tokenTypes)
+    const tokenAt = (needle: string, occurrence = 0) => {
+      const position = positionOf(source, needle, occurrence)
+      return tokens.find(
+        token => token.line === position.line && token.character === position.character,
+      )
+    }
+    expect(tokenAt('test')?.tokenType).toBe('function')
+    expect(tokenAt('text')?.tokenType).toBe('parameter')
+    const offset = source.indexOf('const u:') + 'const '.length
+    const position = positionAtOffset(source, offset)
+    expect(
+      tokens.find(
+        token => token.line === position.line && token.character === position.character,
+      )?.tokenType,
+    ).toBe('variable')
+  }, 15_000)
+
+  it('recovers unfinished quote bodies for member completion', async () => {
+    const source = [
+      'import { Console } from "std/process"',
+      'macro Test(): ExportDeclaration {',
+      '  return quote {',
+      '    Console.',
+      '  }',
+      '}',
+    ].join('\n')
+    const output = await runSession([
+      request(1, 'initialize', { capabilities: {} }),
+      notification('initialized', {}),
+      ...openDocuments([[URI, source]]),
+      request(2, 'textDocument/completion', {
+        textDocument: { uri: URI },
+        position: afterText(source, 'Console.'),
+      }),
+      request(3, 'shutdown'),
+      notification('exit', {}),
+    ])
+    expect(completionItems(output, 2).map(item => item.label)).toContain('log')
   }, 15_000)
 })
 
@@ -6633,11 +6836,21 @@ function rustEnumMembers(
 function rustAstExports(
   source: string,
   canonicalSource: string,
-): Array<{ name: string, kind: 'type' | 'value' | 'builtin-macro' }> {
+): Array<{ name: string, kind: 'type' | 'type-and-value' | 'value' | 'builtin-macro' }> {
   const canonicalBody = /const AST_NODE_TYPE_NAMES: &\[&str\] = &\[([\s\S]*?)\n\];/
     .exec(canonicalSource)?.[1]
   if (canonicalBody === undefined) {
     throw new Error('missing Rust canonical AST type table')
+  }
+  const readonlyBody = /const AST_READONLY_NODE_TYPE_NAMES: &\[&str\] = &\[([\s\S]*?)\n\];/
+    .exec(canonicalSource)?.[1]
+  if (readonlyBody === undefined) {
+    throw new Error('missing Rust canonical readonly AST type table')
+  }
+  const abstractBody = /const AST_ABSTRACT_NODE_NAMES: &\[&str\] = &\[([\s\S]*?)\n\];/
+    .exec(source)?.[1]
+  if (abstractBody === undefined) {
+    throw new Error('missing Rust abstract AST node table')
   }
   const body = /const AST_AUXILIARY_EXPORTS: &\[StdExport\] = &\[([\s\S]*?)\n\];/
     .exec(source)?.[1]
@@ -6645,18 +6858,29 @@ function rustAstExports(
     throw new Error('missing Rust AST auxiliary export table')
   }
 
-  const exports: Array<{ name: string, kind: 'type' | 'value' | 'builtin-macro' }>
-    = canonicalBody
+  const namesFromTable = (table: string, label: string): string[] =>
+    table
       .split('\n')
       .map(rawLine => rawLine.trim())
       .filter(Boolean)
       .map((line) => {
         const name = /^"([^"]+)",?$/.exec(line)?.[1]
         if (name === undefined) {
-          throw new Error(`unrecognized Rust canonical AST type: ${line}`)
+          throw new Error(`unrecognized Rust ${label}: ${line}`)
         }
-        return { name, kind: 'type' as const }
+        return name
       })
+
+  const abstractNames = new Set(namesFromTable(abstractBody, 'abstract AST node'))
+  const exports: Array<{ name: string, kind: 'type' | 'type-and-value' | 'value' | 'builtin-macro' }>
+    = namesFromTable(canonicalBody, 'canonical AST type')
+      .map(name => ({
+        name,
+        kind: abstractNames.has(name) ? 'type' as const : 'type-and-value' as const,
+      }))
+  for (const name of namesFromTable(readonlyBody, 'canonical readonly AST type')) {
+    exports.push({ name, kind: 'type' })
+  }
   for (const rawLine of body.split('\n')) {
     const line = rawLine.trim()
     if (!line) {
@@ -6666,6 +6890,12 @@ function rustAstExports(
     const type = /^StdExport::type_only\("([^"]+)"\),?$/.exec(line)
     if (type) {
       exports.push({ name: type[1]!, kind: 'type' })
+      continue
+    }
+
+    const typeAndValue = /^StdExport::type_and_value\("([^"]+)"\),?$/.exec(line)
+    if (typeAndValue) {
+      exports.push({ name: typeAndValue[1]!, kind: 'type-and-value' })
       continue
     }
 

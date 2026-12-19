@@ -43,13 +43,13 @@ fn rejects_unknown_receivers_including_optional_access_and_writes() {
 fn narrows_each_branch_and_preserves_the_other_nullish_member() {
     assert_codes(
         r#"
-import type { Nullish } from "std"
-class Box { n: Number = 1 }
-function read(b?: Box): Number {
+import type { Nullish } from "std/types"
+class Box { n: Int = 1 }
+function read(b?: Box): Int {
   if (b !== undefined) { return b.n }
   return 0
 }
-function reversed(b: Nullish<Box>): Number {
+function reversed(b: Nullish<Box>): Int {
   if ((null) == b || undefined === b) { return 0 }
   return b.n
 }
@@ -113,10 +113,10 @@ function booleans(value: Boolean): void {
 fn assignments_use_the_declared_type_and_invalidate_only_the_written_binding() {
     assert_codes(
         r#"
-class Box { n: Number = 1 }
+class Box { n: Int = 1 }
 function mutate(flag: Boolean, b?: Box): void {
   if (b === undefined) { return }
-  { let b: Number = 1; b = 2 }
+  { let b: Int = 1; b = 2 }
   b.n
   if (flag) { b = undefined }
   else { b.n }
@@ -148,10 +148,10 @@ fn guards_work_for_indices_calls_and_short_circuit_reads() {
     assert_codes(
         r#"
 interface Predicate { (): Boolean }
-function first(items?: Number[]): Number {
+function first(items?: Int[]): Int {
   return items === undefined ? 0 : items[0]
 }
-function pick(value?: Number): Number {
+function pick(value?: Int): Int {
   return value === undefined ? 0 : value
 }
 function test(predicate?: Predicate): Boolean {
@@ -168,11 +168,11 @@ function optional(x: unknown): void {
 #[test]
 fn instanceof_exposes_only_members_of_the_guarded_type() {
     assert_codes(
-        "class C { n: Number = 1 }; function f(x: unknown): Number { if (x instanceof C) { return x.n }; return 0 }",
+        "class C { n: Int = 1 }; function f(x: unknown): Int { if (x instanceof C) { return x.n }; return 0 }",
         &[],
     );
     assert_codes(
-        "class C { n: Number = 1 }; function f(x: unknown) { if (!(x instanceof C)) { x.n } }",
+        "class C { n: Int = 1 }; function f(x: unknown) { if (!(x instanceof C)) { x.n } }",
         &["unknown-access"],
     );
 }
@@ -185,7 +185,7 @@ fn definite_optional_writes_reach_only_their_continuing_paths() {
         "while (c === undefined) { c = new C() }; return c.n",
     ] {
         assert_codes(
-            &format!("class C {{ n: Number = 1 }}; function f(c?: C): Number {{ {body} }}"),
+            &format!("class C {{ n: Int = 1 }}; function f(c?: C): Int {{ {body} }}"),
             &[],
         );
     }
@@ -194,7 +194,9 @@ fn definite_optional_writes_reach_only_their_continuing_paths() {
         "while (c === undefined) { if (flag) { break }; c = new C() }; return c.n",
     ] {
         assert_codes(
-            &format!("class C {{ n: Number = 1 }}; function f(flag: Boolean, c?: C): Number {{ {body} }}"),
+            &format!(
+                "class C {{ n: Int = 1 }}; function f(flag: Boolean, c?: C): Int {{ {body} }}"
+            ),
             &["nullish-access"],
         );
     }

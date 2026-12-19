@@ -26,8 +26,8 @@ fn directory_check_uses_project_linked_types() {
     fs::write(
         root.join("lib.tsp"),
         r#"
-export const count: Number = 1
-export function make(value: Number): String {
+export const count: Int = 1
+export function make(value: Int): String {
   return "ok"
 }
 "#,
@@ -134,12 +134,12 @@ fn check_loads_transitive_files_outside_the_requested_directory_once() {
     fs::create_dir(root.join("shared")).unwrap();
     fs::write(
         root.join("app/main.tsp"),
-        "import { n } from \"../shared/lib\"\nconst value: Number = n",
+        "import { n } from \"../shared/lib\"\nconst value: Int = n",
     )
     .unwrap();
     fs::write(root.join("shared/lib.tsp"), "export { n } from \"./value\"").unwrap();
     let leaf = root.join("shared/value.tsp");
-    fs::write(&leaf, "export const n: Number = 1").unwrap();
+    fs::write(&leaf, "export const n: Int = 1").unwrap();
 
     for entry in ["app/main.tsp", "app"] {
         let output = Command::new(env!("CARGO_BIN_EXE_tsp"))
@@ -154,7 +154,7 @@ fn check_loads_transitive_files_outside_the_requested_directory_once() {
         assert_eq!(report["ioErrors"], serde_json::json!([]));
     }
 
-    fs::write(&leaf, "\nexport const n: Number = \"invalid\"").unwrap();
+    fs::write(&leaf, "\nexport const n: Int = \"invalid\"").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_tsp"))
         .current_dir(&root)
         .args(["check", "--json", "app", "app/main.tsp"])
@@ -179,15 +179,15 @@ fn check_loads_transitive_files_outside_the_requested_directory_once() {
     assert_eq!(error["code"], "initializer-type-mismatch", "{report}");
     assert_eq!(error["phase"], "resolve");
     assert_eq!(error["range"]["start"]["line"], 2);
-    assert_eq!(error["range"]["start"]["column"], 26);
+    assert_eq!(error["range"]["start"]["column"], 23);
 }
 
 #[test]
 fn single_file_check_discovers_computed_dynamic_imports_from_disk() {
     let root = temporary_project();
     fs::write(root.join("paths.tsp"), r#"export const stem = "dep""#).unwrap();
-    fs::write(root.join("dep.tsp"), "export const n: Number = 1").unwrap();
-    fs::write(root.join("unused.tsp"), "export const n: Number = false").unwrap();
+    fs::write(root.join("dep.tsp"), "export const n: Int = 1").unwrap();
+    fs::write(root.join("unused.tsp"), "export const n: Int = false").unwrap();
 
     for (source, expected) in [
         (
@@ -201,7 +201,7 @@ fn single_file_check_discovers_computed_dynamic_imports_from_disk() {
     ] {
         fs::write(
             root.join("main.tsp"),
-            format!("{source}\nconst n: Number = m.n"),
+            format!("{source}\nconst n: Int = m.n"),
         )
         .unwrap();
         let output = Command::new(env!("CARGO_BIN_EXE_tsp"))
@@ -234,7 +234,7 @@ fn resolve_observes_the_declaration_file_suffix() {
     let root = temporary_project();
     let declaration = root.join("api.d.tsp");
     let ordinary = root.join("api.tsp");
-    let signature = "export function count(): Number";
+    let signature = "export function count(): Int";
     fs::write(&declaration, signature).unwrap();
     fs::write(&ordinary, signature).unwrap();
     let resolve = |path: &std::path::Path| {
@@ -253,7 +253,7 @@ fn resolve_observes_the_declaration_file_suffix() {
     );
     assert!(!resolve(&ordinary).status.success());
 
-    fs::write(&declaration, "export function count(): Number { return 1 }").unwrap();
+    fs::write(&declaration, "export function count(): Int { return 1 }").unwrap();
     let result = resolve(&declaration);
     fs::remove_dir_all(&root).unwrap();
     assert!(!result.status.success());

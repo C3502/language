@@ -80,11 +80,10 @@
       ]
     },
     {
-      "open": "/*",
-      "close": "*/",
+      "open": "/**",
+      "close": " */",
       "notIn": [
-        "string",
-        "comment"
+        "string"
       ]
     }
   ],
@@ -120,13 +119,22 @@
   ],
   "indentationRules": {
     "increaseIndentPattern": "^((?!//).)*(\\{[^}\"'`]*|\\([^)\"'`]*|\\[[^\\]\"'`]*)$",
-    "decreaseIndentPattern": "^\\s*(?:\\}|\\]|\\))"
+    "decreaseIndentPattern": "^\\s*(?:\\}|\\]|\\))",
+    "unIndentedLinePattern": "^[\\t ]*(?: \\*(?:[^/]*\\*)?/\\s*|\\*(?: (?:[^*]|\\*(?!/))*)?)$"
   },
   "onEnterRules": [
     {
-      "beforeText": "^\\s*/\\*\\*(?!/)(?:(?!\\*/).)*$",
+      "beforeText": "^\\s*/\\*\\*(?!/)(?:[^*]|\\*(?!/))*$",
+      "afterText": "^\\s*\\*/\\s*$",
       "action": {
-        "indent": "indent",
+        "indent": "indentOutdent",
+        "appendText": " * "
+      }
+    },
+    {
+      "beforeText": "^\\s*/\\*\\*(?!/)(?:[^*]|\\*(?!/))*$",
+      "action": {
+        "indent": "none",
         "appendText": " * "
       }
     },
@@ -138,17 +146,18 @@
       }
     },
     {
-      "beforeText": "^\\s*\\*\\s*$",
-      "previousLineText": "^\\s*(?:/\\*\\*|\\*)",
+      "beforeText": "^[\\t ]*\\*(?: (?:[^*]|\\*(?!/))*)?$",
+      "previousLineText": "^\\s*(?:/\\*\\*|\\*(?!/))",
       "action": {
-        "indent": "none"
+        "indent": "none",
+        "appendText": "* "
       }
     },
     {
-      "beforeText": "^\\s*\\*/\\s*$",
-      "previousLineText": "^\\s*(?:/\\*\\*|\\*)",
+      "beforeText": "^[\\t ]* \\*(?:[^/]*\\*)?/\\s*$",
       "action": {
-        "indent": "none"
+        "indent": "none",
+        "removeText": 1
       }
     }
   ],

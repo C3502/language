@@ -192,7 +192,7 @@ asstr:
   %p = inttoptr i64 %v to ptr
   ret ptr %p
 asnum:
-  %s = call ptr @tsp_number_to_string_heap(i64 %v)
+  %s = call ptr @tsp_int_to_string_heap(i64 %v)
   ret ptr %s
 }
 

@@ -1,7 +1,6 @@
 use crate::annotations::AnnotationSemantics;
 use crate::ast::*;
 use crate::diagnostic::Diagnostic;
-use crate::pattern_values::canonical_bigint;
 use crate::project::{
     core_std_origin, global_interface_declarations, linked_origin, std_prelude_class_name,
     GlobalInterfaceExtension, LinkedExport, LinkedExportSemantic, LinkedImport,
@@ -106,10 +105,9 @@ fn internal_std_type_name(canonical: &str) -> Option<&'static str> {
     let specifier = std_export_specifier(export.name)?;
     match (specifier, export.name) {
         ("std/collections", "Array" | "ReadonlyArray")
-        | ("std/async", "Promise" | "Awaitable")
-        | ("std", "Optional" | "Nullable" | "Nullish" | "Union" | "Intersection") => {
-            Some(export.name)
-        }
+        | ("std/async", "Promise")
+        | ("std/types", "Optional" | "Nullable" | "Nullish" | "Awaitable")
+        | ("std", "Union" | "Intersection") => Some(export.name),
         _ => None,
     }
 }
@@ -117,6 +115,7 @@ fn internal_std_type_name(canonical: &str) -> Option<&'static str> {
 fn std_export_specifier(name: &str) -> Option<&'static str> {
     [
         "std",
+        "std/types",
         "std/operator",
         "std/collections",
         "std/async",
@@ -485,6 +484,8 @@ fn type_declarations_merge(existing: TypeBindingKind, incoming: TypeBindingKind)
             | (TypeBindingKind::Namespace, TypeBindingKind::Namespace)
             | (TypeBindingKind::Namespace, TypeBindingKind::Class)
             | (TypeBindingKind::Class, TypeBindingKind::Namespace)
+            | (TypeBindingKind::Namespace, TypeBindingKind::Interface)
+            | (TypeBindingKind::Interface, TypeBindingKind::Namespace)
             | (TypeBindingKind::Annotation, TypeBindingKind::Annotation)
             | (TypeBindingKind::Namespace, TypeBindingKind::Enum)
             | (TypeBindingKind::Enum, TypeBindingKind::Namespace)
@@ -569,9 +570,9 @@ enum StaticType {
     Intersection(Vec<usize>),
     Union(Vec<usize>),
     Boolean,
-    Number,
+    Int,
     String,
-    BigInt,
+    Float,
     Symbol,
     Null,
     Undefined,
@@ -641,28 +642,28 @@ struct StaticFunctionParameter {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum StaticLiteral {
-    Number(String),
+    Int(String),
     String(String),
     Boolean(bool),
-    BigInt(String),
+    Float(String),
 }
 
 impl StaticLiteral {
     fn primitive(&self) -> StaticType {
         match self {
-            Self::Number(_) => StaticType::Number,
+            Self::Int(_) => StaticType::Int,
             Self::String(_) => StaticType::String,
             Self::Boolean(_) => StaticType::Boolean,
-            Self::BigInt(_) => StaticType::BigInt,
+            Self::Float(_) => StaticType::Float,
         }
     }
 
     fn key(&self) -> String {
         match self {
-            Self::Number(value) => format!("number-literal({value})"),
+            Self::Int(value) => format!("int-literal({value})"),
             Self::String(value) => format!("string-literal({value:?})"),
             Self::Boolean(value) => format!("boolean-literal({value})"),
-            Self::BigInt(value) => format!("bigint-literal({value})"),
+            Self::Float(value) => format!("float-literal({value})"),
         }
     }
 }
@@ -670,10 +671,10 @@ impl StaticLiteral {
 fn std_instance_class_name(static_type: &StaticType) -> Option<&'static str> {
     match static_type {
         StaticType::Object => Some("Object"),
-        StaticType::Number | StaticType::Literal(StaticLiteral::Number(_)) => Some("Number"),
+        StaticType::Int | StaticType::Literal(StaticLiteral::Int(_)) => Some("Int"),
         StaticType::String | StaticType::Literal(StaticLiteral::String(_)) => Some("String"),
         StaticType::Boolean | StaticType::Literal(StaticLiteral::Boolean(_)) => Some("Boolean"),
-        StaticType::BigInt | StaticType::Literal(StaticLiteral::BigInt(_)) => Some("BigInt"),
+        StaticType::Float | StaticType::Literal(StaticLiteral::Float(_)) => Some("Float"),
         StaticType::Symbol => Some("Symbol"),
         _ => None,
     }
@@ -681,29 +682,66 @@ fn std_instance_class_name(static_type: &StaticType) -> Option<&'static str> {
 
 fn std_prelude_instance_type(canonical: &str) -> Option<StaticType> {
     Some(match std_prelude_class_name(canonical)? {
-        "Number" => StaticType::Number,
+        "Int" => StaticType::Int,
+        "Float" => StaticType::Float,
         "String" => StaticType::String,
         "Boolean" => StaticType::Boolean,
-        "BigInt" => StaticType::BigInt,
         "Symbol" => StaticType::Symbol,
         "Object" => StaticType::Object,
         _ => return None,
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NumericKind {
+    Int,
+    Float,
+    FixedInt,
+    FixedFloat,
+}
+
+fn fixed_width_numeric_kind(name: &str) -> Option<NumericKind> {
+    let suffix = name
+        .rsplit("::")
+        .next()
+        .unwrap_or(name)
+        .rsplit('.')
+        .next()
+        .unwrap_or(name);
+    match suffix {
+        "Int8" | "Int16" | "Int32" | "UInt8" | "UInt16" | "UInt32" | "UInt64"
+            if name.contains("::Int::") || name.contains("::Int.") || name.starts_with("Int.") =>
+        {
+            Some(NumericKind::FixedInt)
+        }
+        "Float32"
+            if name.contains("::Float::")
+                || name.contains("::Float.")
+                || name.starts_with("Float.") =>
+        {
+            Some(NumericKind::FixedFloat)
+        }
+        _ => None,
+    }
+}
+
 fn normalized_number_literal(value: &str) -> String {
+    canonical_int(value)
+}
+
+fn canonical_int(value: &str) -> String {
     let normalized = value.replace('_', "");
     normalized
-        .parse::<f64>()
+        .parse::<i64>()
         .ok()
-        .filter(|value| value.is_finite())
-        .map(|value| {
-            if value == 0.0 {
-                "0.0".to_owned()
-            } else {
-                format!("{value:?}")
-            }
-        })
+        .map(|value| value.to_string())
+        .unwrap_or(normalized)
+}
+
+fn canonical_float(value: &str) -> String {
+    let normalized = value.replace('_', "");
+    crate::annotations::parse_float_literal(&normalized)
+        .map(|value| format!("{value:?}"))
         .unwrap_or(normalized)
 }
 
@@ -726,8 +764,11 @@ fn string_match_value(value: &str) -> String {
     format!("string:{value:?}")
 }
 
-fn bigint_match_value(value: &str) -> String {
-    format!("bigint:{}", canonical_bigint(value))
+fn float_match_value(value: &str) -> String {
+    let normalized = crate::annotations::parse_float_literal(value)
+        .map(|value| format!("{value:?}"))
+        .unwrap_or_else(|| value.replace('_', ""));
+    format!("float:{normalized}")
 }
 
 fn boolean_match_value(value: bool) -> String {
@@ -736,19 +777,29 @@ fn boolean_match_value(value: bool) -> String {
 
 fn static_literal_match_value(literal: &StaticLiteral) -> String {
     match literal {
-        StaticLiteral::Number(value) => number_match_value(value),
+        StaticLiteral::Int(value) => {
+            let normalized = crate::annotations::parse_int_literal(value)
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| value.replace('_', ""));
+            format!("int:{normalized}")
+        }
         StaticLiteral::String(value) => string_match_value(value),
         StaticLiteral::Boolean(value) => boolean_match_value(*value),
-        StaticLiteral::BigInt(value) => bigint_match_value(value),
+        StaticLiteral::Float(value) => float_match_value(value),
     }
 }
 
 fn pattern_literal_match_value(literal: &PatternLiteral) -> String {
     match literal {
-        PatternLiteral::Number(value) => number_match_value(value),
+        PatternLiteral::Int(value) => {
+            let normalized = crate::annotations::parse_int_literal(value)
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| value.replace('_', ""));
+            format!("int:{normalized}")
+        }
         PatternLiteral::String(value) => string_match_value(&value.value),
         PatternLiteral::Boolean(value) => boolean_match_value(*value),
-        PatternLiteral::BigInt(value) => bigint_match_value(value),
+        PatternLiteral::Float(value) => float_match_value(value),
         PatternLiteral::Null => "null".to_owned(),
         PatternLiteral::Undefined => "undefined".to_owned(),
     }
@@ -764,9 +815,9 @@ fn match_value_key_covers(signature: &str, value: &str) -> bool {
 
 fn open_scalar_match_key(static_type: &StaticType) -> Option<&'static str> {
     match static_type {
-        StaticType::Number => Some("number:*"),
+        StaticType::Int => Some("int:*"),
         StaticType::String => Some("string:*"),
-        StaticType::BigInt => Some("bigint:*"),
+        StaticType::Float => Some("float:*"),
         StaticType::Symbol => Some("symbol:*"),
         _ => None,
     }
@@ -775,10 +826,10 @@ fn open_scalar_match_key(static_type: &StaticType) -> Option<&'static str> {
 fn prelude_type_match_label(static_type: &StaticType) -> Option<&'static str> {
     match static_type {
         StaticType::Object => Some("Object"),
-        StaticType::Number => Some("Number"),
+        StaticType::Int => Some("Int"),
         StaticType::String => Some("String"),
         StaticType::Boolean => Some("Boolean"),
-        StaticType::BigInt => Some("BigInt"),
+        StaticType::Float => Some("Float"),
         StaticType::Symbol => Some("Symbol"),
         _ => None,
     }
@@ -786,9 +837,9 @@ fn prelude_type_match_label(static_type: &StaticType) -> Option<&'static str> {
 
 fn open_match_value(label: &str) -> String {
     match label {
-        "Number" => "number:*".to_owned(),
+        "Int" => "int:*".to_owned(),
         "String" => "string:*".to_owned(),
-        "BigInt" => "bigint:*".to_owned(),
+        "Float" => "float:*".to_owned(),
         "Boolean" => "bool:*".to_owned(),
         "null" => "null".to_owned(),
         "undefined" => "undefined".to_owned(),
@@ -799,15 +850,15 @@ fn open_match_value(label: &str) -> String {
 fn display_match_value(value: &str) -> String {
     match value {
         "*" => "_".to_owned(),
-        "number:*" => "Number".to_owned(),
+        "int:*" => "Int".to_owned(),
         "string:*" => "String".to_owned(),
-        "bigint:*" => "BigInt".to_owned(),
+        "float:*" => "Float".to_owned(),
         "symbol:*" => "Symbol".to_owned(),
         "bool:*" => "Boolean".to_owned(),
         _ => value
-            .strip_prefix("number:")
+            .strip_prefix("int:")
             .or_else(|| value.strip_prefix("string:"))
-            .or_else(|| value.strip_prefix("bigint:"))
+            .or_else(|| value.strip_prefix("float:"))
             .or_else(|| value.strip_prefix("bool:"))
             .or_else(|| value.strip_prefix("open:"))
             .unwrap_or(value)
@@ -824,12 +875,16 @@ fn static_literal_from_type_literal(literal: &TypeLiteral) -> Option<StaticType>
         TypeLiteral::String(value) => {
             StaticType::Literal(StaticLiteral::String(value.value.clone()))
         }
-        TypeLiteral::Number(value) => {
-            StaticType::Literal(StaticLiteral::Number(normalized_number_literal(value)))
-        }
-        TypeLiteral::BigInt(value) => {
-            StaticType::Literal(StaticLiteral::BigInt(canonical_bigint(value)))
-        }
+        TypeLiteral::Int(value) => StaticType::Literal(StaticLiteral::Int(
+            crate::annotations::parse_int_literal(value)
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| value.replace('_', "")),
+        )),
+        TypeLiteral::Float(value) => StaticType::Literal(StaticLiteral::Float(
+            crate::annotations::parse_float_literal(value)
+                .map(|value| format!("{value:?}"))
+                .unwrap_or_else(|| value.replace('_', "")),
+        )),
         TypeLiteral::Boolean(value) => StaticType::Literal(StaticLiteral::Boolean(*value)),
         TypeLiteral::Null => StaticType::Null,
         TypeLiteral::Undefined => StaticType::Undefined,
@@ -1201,10 +1256,10 @@ impl PartialEq for ParameterSignature {
 enum ParameterTypeKind {
     Any,
     Named(String),
-    Number,
+    Int,
     String,
     Boolean,
-    BigInt,
+    Float,
     Symbol,
     Array(Box<ParameterTypeKind>),
     ReadonlyArray(Box<ParameterTypeKind>),
@@ -1450,6 +1505,7 @@ struct Resolver {
     class_definitions: HashSet<String>,
     enums: HashMap<String, EnumInfo>,
     interfaces: HashMap<String, InterfaceContract>,
+    registered_interface_declarations: HashSet<(String, Span)>,
     heritage_instances: Option<Vec<usize>>,
     annotation_semantics: AnnotationSemantics,
     qualified_types: HashMap<String, TypeBinding>,
@@ -1507,6 +1563,7 @@ struct Resolver {
     target: CompilationTarget,
     ambient_spans: HashSet<(usize, usize)>,
     declaration_file: bool,
+    standard_library: bool,
 }
 
 impl Resolver {
@@ -1544,6 +1601,7 @@ impl Resolver {
             class_definitions: HashSet::new(),
             enums: HashMap::new(),
             interfaces: HashMap::new(),
+            registered_interface_declarations: HashSet::new(),
             heritage_instances: None,
             annotation_semantics: AnnotationSemantics::default(),
             qualified_types: HashMap::new(),
@@ -1600,11 +1658,13 @@ impl Resolver {
             target,
             ambient_spans: HashSet::new(),
             declaration_file: false,
+            standard_library: false,
         }
     }
 
     fn resolve_source_file(&mut self, source_file: &SourceFile) {
         self.declaration_file = source_file.is_declaration_file();
+        self.standard_library = source_file.is_standard_library();
         self.ambient_spans = source_file
             .ambient_spans
             .iter()
@@ -1617,7 +1677,7 @@ impl Resolver {
             self.begin_promise_effects(None, Span::empty(0), true);
         }
         self.push_scope();
-        self.install_prelude();
+        self.install_prelude(!source_file.is_standard_library());
         self.install_global_extensions(source_file);
         self.push_scope();
 
@@ -1834,7 +1894,7 @@ impl Resolver {
         self.nullish_refinements = parent;
     }
 
-    fn install_prelude(&mut self) {
+    fn install_prelude(&mut self, include_core_std: bool) {
         for &name in stdlib::LANGUAGE_TYPES {
             let scope = self.scopes.last_mut().expect("scope exists");
             scope.types.insert(
@@ -1854,6 +1914,9 @@ impl Resolver {
         if let Some(operators) = crate::project::standard_declaration_module("std/operator") {
             self.register_linked_module_types(&operators);
         }
+        if !include_core_std {
+            return;
+        }
         let Some(module) = crate::project::standard_declaration_module("std") else {
             return;
         };
@@ -1862,6 +1925,8 @@ impl Resolver {
             let Some(export) = module.exports.get(name).cloned() else {
                 continue;
             };
+            let constructible =
+                stdlib::export("std", name).is_some_and(|export| export.constructible);
             self.predeclare_linked_named_import(
                 &Identifier::new(Span::empty(0), name),
                 LinkedImport {
@@ -1870,6 +1935,9 @@ impl Resolver {
                     type_only: false,
                 },
             );
+            if constructible {
+                self.mark_binding_constructible(name);
+            }
         }
     }
 
@@ -2718,6 +2786,19 @@ impl Resolver {
             .and_then(|members| members.get(&name))
             .cloned();
         if let Some(mut existing) = existing {
+            if let (
+                Some(NamespaceValueDeclaration::Class {
+                    canonical: existing_canonical,
+                }),
+                Some(NamespaceValueDeclaration::Class {
+                    canonical: incoming_canonical,
+                }),
+            ) = (&existing.declaration, &value.declaration)
+            {
+                if existing.kind == value.kind && existing_canonical == incoming_canonical {
+                    return;
+                }
+            }
             if existing.kind == BindingKind::Namespace && value.kind != BindingKind::Namespace {
                 existing.kind = value.kind;
                 existing.namespace = true;
@@ -3322,7 +3403,10 @@ impl Resolver {
             }
             Some(LinkedValue::Class { canonical, .. }) => {
                 self.declare(local, BindingKind::Import, true);
-                if std_prelude_class_name(&canonical).is_none() {
+                let constructible = std_prelude_class_name(&canonical).is_none_or(|name| {
+                    stdlib::export("std", name).is_some_and(|export| export.constructible)
+                });
+                if constructible {
                     self.mark_binding_constructible(&local.name);
                 }
                 let constructor = self.constructor_static_type(&canonical);
@@ -4090,9 +4174,9 @@ impl Resolver {
             StaticType::Void => name("void".to_owned(), Vec::new()),
             StaticType::Object => name(core_std_origin("Object"), Vec::new()),
             StaticType::Boolean => name(core_std_origin("Boolean"), Vec::new()),
-            StaticType::Number => name(core_std_origin("Number"), Vec::new()),
+            StaticType::Int => name(core_std_origin("Int"), Vec::new()),
             StaticType::String => name(core_std_origin("String"), Vec::new()),
-            StaticType::BigInt => name(core_std_origin("BigInt"), Vec::new()),
+            StaticType::Float => name(core_std_origin("Float"), Vec::new()),
             StaticType::Symbol => name(core_std_origin("Symbol"), Vec::new()),
             StaticType::Null => name("null".to_owned(), Vec::new()),
             StaticType::Undefined => name("undefined".to_owned(), Vec::new()),
@@ -4163,8 +4247,8 @@ impl Resolver {
                         span: Span::empty(0),
                         value,
                     }),
-                    StaticLiteral::Number(value) => TypeLiteral::Number(value),
-                    StaticLiteral::BigInt(value) => TypeLiteral::BigInt(value),
+                    StaticLiteral::Int(value) => TypeLiteral::Int(value),
+                    StaticLiteral::Float(value) => TypeLiteral::Float(value),
                     StaticLiteral::Boolean(value) => TypeLiteral::Boolean(value),
                 }),
             },
@@ -5230,9 +5314,9 @@ impl Resolver {
 
     fn rewrite_linked_expression(&self, expression: &Expression) -> Option<Expression> {
         let kind = match &expression.kind {
-            ExpressionKind::NumberLiteral(value) => ExpressionKind::NumberLiteral(value.clone()),
+            ExpressionKind::IntLiteral(value) => ExpressionKind::IntLiteral(value.clone()),
             ExpressionKind::StringLiteral(value) => ExpressionKind::StringLiteral(value.clone()),
-            ExpressionKind::BigIntLiteral(value) => ExpressionKind::BigIntLiteral(value.clone()),
+            ExpressionKind::FloatLiteral(value) => ExpressionKind::FloatLiteral(value.clone()),
             ExpressionKind::BooleanLiteral(value) => ExpressionKind::BooleanLiteral(*value),
             ExpressionKind::NullLiteral => ExpressionKind::NullLiteral,
             ExpressionKind::UndefinedLiteral => ExpressionKind::UndefinedLiteral,
@@ -5375,8 +5459,8 @@ impl Resolver {
                         .types
                         .get_mut(&name.name)
                         .expect("type binding exists");
-                    if kind == TypeBindingKind::Class {
-                        binding.kind = TypeBindingKind::Class;
+                    if kind == TypeBindingKind::Class || kind == TypeBindingKind::Interface {
+                        binding.kind = kind;
                     }
                     if binding.arity.is_some() && arity.is_some() && binding.arity != arity {
                         self.diagnostics.push(Diagnostic::error_with_code(
@@ -5629,8 +5713,14 @@ impl Resolver {
                 .qualified_types
                 .get_mut(canonical)
                 .expect("qualified type binding exists");
-            if kind == TypeBindingKind::Class || existing.kind != TypeBindingKind::Class {
-                if kind == TypeBindingKind::Class || existing.kind == TypeBindingKind::Namespace {
+            if kind == TypeBindingKind::Class
+                || kind == TypeBindingKind::Interface
+                || existing.kind != TypeBindingKind::Class
+            {
+                if kind == TypeBindingKind::Class
+                    || kind == TypeBindingKind::Interface
+                    || existing.kind == TypeBindingKind::Namespace
+                {
                     binding.kind = kind;
                     binding.span = span;
                 }
@@ -5662,6 +5752,12 @@ impl Resolver {
     }
 
     fn declaration_canonical_name(&self, name: &str) -> String {
+        if self.current_namespace_block().is_none()
+            && self.standard_library
+            && stdlib::PRELUDE_VALUES.contains(&name)
+        {
+            return core_std_origin(name);
+        }
         self.current_namespace_block().map_or_else(
             || name.to_owned(),
             |block| self.namespace_type_member_path(&block.path, name),
@@ -6049,9 +6145,7 @@ impl Resolver {
                 .filter_map(|member| {
                     use crate::annotations::ConstantValue;
                     let key = match known_values.get(member.name.name.as_str()) {
-                        Some(ConstantValue::Number(number)) => {
-                            number_match_value(&number.to_string())
-                        }
+                        Some(ConstantValue::Int(number)) => number_match_value(&number.to_string()),
                         Some(ConstantValue::String(string)) => string_match_value(string),
                         _ => {
                             let id = self
@@ -6156,6 +6250,12 @@ impl Resolver {
         interface: &InterfaceDeclaration,
         _module: Option<&LinkedModule>,
     ) {
+        if !self
+            .registered_interface_declarations
+            .insert((interface.name.name.clone(), interface.span))
+        {
+            return;
+        }
         let mut readonly_fields = HashSet::new();
         let mut instance_members = HashSet::new();
         let mut instance_access = HashMap::new();
@@ -7846,9 +7946,9 @@ impl Resolver {
             | StaticType::ReadonlyArray(_)
             | StaticType::Promise { .. }
             | StaticType::Boolean
-            | StaticType::Number
+            | StaticType::Int
             | StaticType::String
-            | StaticType::BigInt
+            | StaticType::Float
             | StaticType::Symbol
             | StaticType::Enum(_)
             | StaticType::GenericEnum { .. }
@@ -8185,9 +8285,9 @@ impl Resolver {
             | StaticType::ReadonlyArray(_)
             | StaticType::Promise { .. }
             | StaticType::Boolean
-            | StaticType::Number
+            | StaticType::Int
             | StaticType::String
-            | StaticType::BigInt
+            | StaticType::Float
             | StaticType::Symbol
             | StaticType::Enum(_)
             | StaticType::GenericEnum { .. }
@@ -8799,22 +8899,22 @@ impl Resolver {
             }
             StaticType::Union(_) | StaticType::Structural(_) => None,
             StaticType::Boolean => Some(named(&core_std_origin("Boolean"), Vec::new())),
-            StaticType::Number => Some(named(&core_std_origin("Number"), Vec::new())),
+            StaticType::Int => Some(named(&core_std_origin("Int"), Vec::new())),
             StaticType::String => Some(named(&core_std_origin("String"), Vec::new())),
-            StaticType::BigInt => Some(named(&core_std_origin("BigInt"), Vec::new())),
+            StaticType::Float => Some(named(&core_std_origin("Float"), Vec::new())),
             StaticType::Symbol => Some(named(&core_std_origin("Symbol"), Vec::new())),
             StaticType::Null => Some(named("null", Vec::new())),
             StaticType::Undefined => Some(named("undefined", Vec::new())),
             StaticType::Literal(literal) => Some(TypeNode {
                 span,
                 kind: TypeNodeKind::Literal(match literal {
-                    StaticLiteral::Number(value) => TypeLiteral::Number(value.clone()),
+                    StaticLiteral::Int(value) => TypeLiteral::Int(value.clone()),
                     StaticLiteral::String(value) => TypeLiteral::String(StringLiteral {
                         span,
                         value: value.clone(),
                     }),
                     StaticLiteral::Boolean(value) => TypeLiteral::Boolean(*value),
-                    StaticLiteral::BigInt(value) => TypeLiteral::BigInt(value.clone()),
+                    StaticLiteral::Float(value) => TypeLiteral::Float(value.clone()),
                 }),
             }),
         };
@@ -9009,10 +9109,10 @@ impl Resolver {
             StaticType::Void => "void".to_owned(),
             StaticType::Object => core_std_origin("Object"),
             StaticType::Namespace(path) => format!("typeof {path}"),
-            StaticType::Number => core_std_origin("Number"),
+            StaticType::Int => core_std_origin("Int"),
             StaticType::String => core_std_origin("String"),
             StaticType::Boolean => core_std_origin("Boolean"),
-            StaticType::BigInt => core_std_origin("BigInt"),
+            StaticType::Float => core_std_origin("Float"),
             StaticType::Symbol => core_std_origin("Symbol"),
             StaticType::Null => "null".to_owned(),
             StaticType::Undefined => "undefined".to_owned(),
@@ -9122,8 +9222,8 @@ impl Resolver {
                 .and_then(|type_id| self.receiver_from_static_type(type_id)),
             ExpressionKind::Member { .. }
             | ExpressionKind::Index { .. }
-            | ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
+            | ExpressionKind::IntLiteral(_)
+            | ExpressionKind::FloatLiteral(_)
             | ExpressionKind::BooleanLiteral(_)
             | ExpressionKind::StringLiteral(_)
             | ExpressionKind::Template(_) => self
@@ -10016,7 +10116,7 @@ impl Resolver {
                     (matched, remaining)
                 }
                 StaticType::Literal(
-                    StaticLiteral::String(_) | StaticLiteral::Number(_) | StaticLiteral::BigInt(_),
+                    StaticLiteral::String(_) | StaticLiteral::Int(_) | StaticLiteral::Float(_),
                 ) => (literal, current),
                 _ => return (positive, negative),
             },
@@ -10042,13 +10142,13 @@ impl Resolver {
             {
                 (literal, current)
             }
-            Some(StaticType::Number)
-                if matches!(literal_type, StaticType::Literal(StaticLiteral::Number(_))) =>
+            Some(StaticType::Int)
+                if matches!(literal_type, StaticType::Literal(StaticLiteral::Int(_))) =>
             {
                 (literal, current)
             }
-            Some(StaticType::BigInt)
-                if matches!(literal_type, StaticType::Literal(StaticLiteral::BigInt(_))) =>
+            Some(StaticType::Float)
+                if matches!(literal_type, StaticType::Literal(StaticLiteral::Float(_))) =>
             {
                 (literal, current)
             }
@@ -10691,8 +10791,9 @@ impl Resolver {
             StaticType::Boolean => Some(MatchDomain::Boolean),
             StaticType::Literal(
                 literal @ (StaticLiteral::Boolean(_)
-                | StaticLiteral::Number(_)
-                | StaticLiteral::String(_)),
+                | StaticLiteral::Int(_)
+                | StaticLiteral::String(_)
+                | StaticLiteral::Float(_)),
             ) if !open_unsupported => Some(MatchDomain::Values(HashSet::from([
                 static_literal_match_value(literal),
             ]))),
@@ -11984,17 +12085,17 @@ impl Resolver {
                     .collect::<Option<Vec<_>>>()?,
             ),
             StaticType::Boolean => LinkedSemanticType::Boolean,
-            StaticType::Number => LinkedSemanticType::Number,
+            StaticType::Int => LinkedSemanticType::Int,
             StaticType::String => LinkedSemanticType::String,
-            StaticType::BigInt => LinkedSemanticType::BigInt,
+            StaticType::Float => LinkedSemanticType::Float,
             StaticType::Symbol => LinkedSemanticType::Symbol,
             StaticType::Null => LinkedSemanticType::Null,
             StaticType::Undefined => LinkedSemanticType::Undefined,
             StaticType::Literal(literal) => LinkedSemanticType::Literal(match literal {
-                StaticLiteral::Number(value) => LinkedSemanticLiteral::Number(value),
+                StaticLiteral::Int(value) => LinkedSemanticLiteral::Int(value),
                 StaticLiteral::String(value) => LinkedSemanticLiteral::String(value),
                 StaticLiteral::Boolean(value) => LinkedSemanticLiteral::Boolean(value),
-                StaticLiteral::BigInt(value) => LinkedSemanticLiteral::BigInt(value),
+                StaticLiteral::Float(value) => LinkedSemanticLiteral::Float(value),
             }),
             StaticType::Enum(name) => LinkedSemanticType::Enum(self.linked_semantic_name(name)),
             StaticType::GenericEnum { name, arguments } => LinkedSemanticType::GenericEnum {
@@ -12156,18 +12257,18 @@ impl Resolver {
                 self.intern_union(members)
             }
             LinkedSemanticType::Boolean => self.intern_type(StaticType::Boolean),
-            LinkedSemanticType::Number => self.intern_type(StaticType::Number),
+            LinkedSemanticType::Int => self.intern_type(StaticType::Int),
             LinkedSemanticType::String => self.intern_type(StaticType::String),
-            LinkedSemanticType::BigInt => self.intern_type(StaticType::BigInt),
+            LinkedSemanticType::Float => self.intern_type(StaticType::Float),
             LinkedSemanticType::Symbol => self.intern_type(StaticType::Symbol),
             LinkedSemanticType::Null => self.intern_type(StaticType::Null),
             LinkedSemanticType::Undefined => self.intern_type(StaticType::Undefined),
             LinkedSemanticType::Literal(literal) => {
                 let literal = match literal {
-                    LinkedSemanticLiteral::Number(value) => StaticLiteral::Number(value.clone()),
+                    LinkedSemanticLiteral::Int(value) => StaticLiteral::Int(value.clone()),
                     LinkedSemanticLiteral::String(value) => StaticLiteral::String(value.clone()),
                     LinkedSemanticLiteral::Boolean(value) => StaticLiteral::Boolean(*value),
-                    LinkedSemanticLiteral::BigInt(value) => StaticLiteral::BigInt(value.clone()),
+                    LinkedSemanticLiteral::Float(value) => StaticLiteral::Float(value.clone()),
                 };
                 self.intern_type(StaticType::Literal(literal))
             }
@@ -12374,10 +12475,10 @@ impl Resolver {
         let primitive = |static_type: &StaticType| {
             matches!(
                 static_type,
-                StaticType::Number
+                StaticType::Int
                     | StaticType::String
                     | StaticType::Boolean
-                    | StaticType::BigInt
+                    | StaticType::Float
                     | StaticType::Symbol
                     | StaticType::Null
                     | StaticType::Undefined
@@ -13366,12 +13467,9 @@ impl Resolver {
         let prelude = std_prelude_class_name(&expected_name);
         match actual {
             StaticType::Object => true,
-            StaticType::Number | StaticType::Literal(StaticLiteral::Number(_)) => {
-                prelude == Some("Number")
-                    || matches!(
-                        &expected.kind,
-                        TypeNodeKind::Literal(TypeLiteral::Number(_))
-                    )
+            StaticType::Int | StaticType::Literal(StaticLiteral::Int(_)) => {
+                matches!(prelude, Some("Int" | "Float"))
+                    || matches!(&expected.kind, TypeNodeKind::Literal(TypeLiteral::Int(_)))
             }
             StaticType::String | StaticType::Literal(StaticLiteral::String(_)) => {
                 prelude == Some("String")
@@ -13387,12 +13485,9 @@ impl Resolver {
                         TypeNodeKind::Literal(TypeLiteral::Boolean(_))
                     )
             }
-            StaticType::BigInt | StaticType::Literal(StaticLiteral::BigInt(_)) => {
-                prelude == Some("BigInt")
-                    || matches!(
-                        &expected.kind,
-                        TypeNodeKind::Literal(TypeLiteral::BigInt(_))
-                    )
+            StaticType::Float | StaticType::Literal(StaticLiteral::Float(_)) => {
+                prelude == Some("Float")
+                    || matches!(&expected.kind, TypeNodeKind::Literal(TypeLiteral::Float(_)))
             }
             StaticType::Symbol => prelude == Some("Symbol"),
             StaticType::Null => expected_name == "null",
@@ -13650,9 +13745,9 @@ impl Resolver {
                     .join("|")
             ),
             StaticType::Boolean => "boolean".to_owned(),
-            StaticType::Number => "number".to_owned(),
+            StaticType::Int => "Int".to_owned(),
             StaticType::String => "string".to_owned(),
-            StaticType::BigInt => "bigint".to_owned(),
+            StaticType::Float => "Float".to_owned(),
             StaticType::Symbol => "symbol".to_owned(),
             StaticType::Null => "null".to_owned(),
             StaticType::Undefined => "undefined".to_owned(),
@@ -14437,17 +14532,6 @@ impl Resolver {
                     expanding_aliases,
                 );
             }
-            if let Some(type_alias) = canonical
-                .as_deref()
-                .and_then(|canonical| self.lookup_type_alias(canonical))
-            {
-                return self.static_type_for_alias_annotation(
-                    &type_alias,
-                    arguments,
-                    substitutions,
-                    expanding_aliases,
-                );
-            }
             if let Some(utility) = binding
                 .as_ref()
                 .filter(|binding| {
@@ -14461,6 +14545,17 @@ impl Resolver {
             {
                 return self.compute_standard_type_utility_type(
                     utility,
+                    arguments,
+                    substitutions,
+                    expanding_aliases,
+                );
+            }
+            if let Some(type_alias) = canonical
+                .as_deref()
+                .and_then(|canonical| self.lookup_type_alias(canonical))
+            {
+                return self.static_type_for_alias_annotation(
+                    &type_alias,
                     arguments,
                     substitutions,
                     expanding_aliases,
@@ -15218,9 +15313,9 @@ impl Resolver {
                     self.intern_type(StaticType::Literal(StaticLiteral::String(value.clone())));
                 keys.push((value.clone(), type_id));
             }
-            StaticType::Literal(StaticLiteral::Number(value)) => {
+            StaticType::Literal(StaticLiteral::Int(value)) => {
                 let type_id =
-                    self.intern_type(StaticType::Literal(StaticLiteral::Number(value.clone())));
+                    self.intern_type(StaticType::Literal(StaticLiteral::Int(value.clone())));
                 keys.push((value.clone(), type_id));
             }
             StaticType::Enum(name) => {
@@ -15373,8 +15468,8 @@ impl Resolver {
         span: Span,
     ) -> Option<usize> {
         match index {
-            StaticType::Number => Some(self.intern_union(elements.iter().copied())),
-            StaticType::Literal(StaticLiteral::Number(value)) => {
+            StaticType::Int => Some(self.intern_union(elements.iter().copied())),
+            StaticType::Literal(StaticLiteral::Int(value)) => {
                 let Some(index) = literal_number_index(value) else {
                     self.report_indexed_access_error(
                         span,
@@ -15400,7 +15495,7 @@ impl Resolver {
                 self.report_indexed_access_error(
                     span,
                     "indexed-access-invalid-index",
-                    "tuple indexed access only supports a Number or integer literal index",
+                    "tuple indexed access only supports an Int or integer literal index",
                 );
                 None
             }
@@ -15414,8 +15509,8 @@ impl Resolver {
         span: Span,
     ) -> Option<usize> {
         match index {
-            StaticType::Number => Some(self.intern_type(StaticType::String)),
-            StaticType::Literal(StaticLiteral::Number(value)) => {
+            StaticType::Int => Some(self.intern_type(StaticType::String)),
+            StaticType::Literal(StaticLiteral::Int(value)) => {
                 let Some(index) = literal_number_index(value) else {
                     self.report_indexed_access_error(
                         span,
@@ -15452,7 +15547,7 @@ impl Resolver {
                 self.report_indexed_access_error(
                     span,
                     "indexed-access-invalid-index",
-                    "string indexed access only supports a Number index",
+                    "string indexed access only supports a Int index",
                 );
                 None
             }
@@ -15466,8 +15561,8 @@ impl Resolver {
         span: Span,
     ) -> Option<usize> {
         match index {
-            StaticType::Number => Some(element),
-            StaticType::Literal(StaticLiteral::Number(value)) => {
+            StaticType::Int => Some(element),
+            StaticType::Literal(StaticLiteral::Int(value)) => {
                 let Some(index) = literal_number_index(value) else {
                     self.report_indexed_access_error(
                         span,
@@ -15490,7 +15585,7 @@ impl Resolver {
                 self.report_indexed_access_error(
                     span,
                     "indexed-access-invalid-index",
-                    "array indexed access only supports a Number or integer literal index",
+                    "array indexed access only supports an Int or integer literal index",
                 );
                 None
             }
@@ -19045,7 +19140,7 @@ impl Resolver {
                     type_parameters: Vec::new(),
                     parameters: vec![StaticFunctionParameter {
                         type_id: parameter_type,
-                        optional: name != "BigInt",
+                        optional: name != "Float",
                         is_rest: false,
                     }],
                     return_type: instance_type,
@@ -19980,8 +20075,8 @@ impl Resolver {
             ExpressionKind::Parenthesized(inner) => {
                 return self.static_literal_type_for_expression(inner);
             }
-            ExpressionKind::NumberLiteral(value) => {
-                return Some(self.intern_type(StaticType::Literal(StaticLiteral::Number(
+            ExpressionKind::IntLiteral(value) => {
+                return Some(self.intern_type(StaticType::Literal(StaticLiteral::Int(
                     normalized_number_literal(value),
                 ))));
             }
@@ -19990,9 +20085,9 @@ impl Resolver {
                     value.value.clone(),
                 ))));
             }
-            ExpressionKind::BigIntLiteral(value) => {
-                return Some(self.intern_type(StaticType::Literal(StaticLiteral::BigInt(
-                    canonical_bigint(value),
+            ExpressionKind::FloatLiteral(value) => {
+                return Some(self.intern_type(StaticType::Literal(StaticLiteral::Float(
+                    canonical_float(value),
                 ))));
             }
             ExpressionKind::BooleanLiteral(value) => {
@@ -20011,28 +20106,28 @@ impl Resolver {
                 operand,
             } => {
                 return match &operand.kind {
-                    ExpressionKind::NumberLiteral(value) => {
-                        Some(self.intern_type(StaticType::Literal(StaticLiteral::Number(
+                    ExpressionKind::IntLiteral(value) => {
+                        Some(self.intern_type(StaticType::Literal(StaticLiteral::Int(
                             normalized_number_literal(&format!("-{value}")),
                         ))))
                     }
-                    ExpressionKind::BigIntLiteral(value) => {
-                        Some(self.intern_type(StaticType::Literal(StaticLiteral::BigInt(
-                            canonical_bigint(&format!("-{value}")),
+                    ExpressionKind::FloatLiteral(value) => {
+                        Some(self.intern_type(StaticType::Literal(StaticLiteral::Float(
+                            canonical_float(&format!("-{value}")),
                         ))))
                     }
                     ExpressionKind::Parenthesized(inner) => self
                         .static_literal_type_for_expression(inner)
                         .and_then(|type_id| match self.types.get(type_id).cloned() {
-                            Some(StaticType::Literal(StaticLiteral::Number(value))) => {
-                                Some(self.intern_type(StaticType::Literal(StaticLiteral::Number(
+                            Some(StaticType::Literal(StaticLiteral::Int(value))) => {
+                                Some(self.intern_type(StaticType::Literal(StaticLiteral::Int(
                                     normalized_number_literal(&format!("-{value}")),
                                 ))))
                             }
-                            Some(StaticType::Literal(StaticLiteral::BigInt(value))) => {
-                                Some(self.intern_type(StaticType::Literal(StaticLiteral::BigInt(
+                            Some(StaticType::Literal(StaticLiteral::Float(value))) => {
+                                Some(self.intern_type(StaticType::Literal(StaticLiteral::Float(
                                     value.strip_prefix('-').map_or_else(
-                                        || canonical_bigint(&format!("-{value}")),
+                                        || canonical_float(&format!("-{value}")),
                                         str::to_owned,
                                     ),
                                 ))))
@@ -20143,6 +20238,9 @@ impl Resolver {
                         return Some(self.module_namespace_type(&import.module));
                     }
                 }
+                if matches!(identifier.name.as_str(), "Int" | "Float" | "RegExp") {
+                    return Some(self.constructor_static_type(&core_std_origin(&identifier.name)));
+                }
                 if binding.kind == BindingKind::Namespace
                     && self.namespace_identifier_path(&identifier.name).is_some()
                 {
@@ -20158,8 +20256,8 @@ impl Resolver {
                 }
                 return None;
             }
-            ExpressionKind::NumberLiteral(value) => {
-                return Some(self.intern_type(StaticType::Literal(StaticLiteral::Number(
+            ExpressionKind::IntLiteral(value) => {
+                return Some(self.intern_type(StaticType::Literal(StaticLiteral::Int(
                     normalized_number_literal(value),
                 ))));
             }
@@ -20171,9 +20269,9 @@ impl Resolver {
             ExpressionKind::Template(_) => {
                 return Some(self.intern_type(StaticType::String));
             }
-            ExpressionKind::BigIntLiteral(value) => {
-                return Some(self.intern_type(StaticType::Literal(StaticLiteral::BigInt(
-                    canonical_bigint(value),
+            ExpressionKind::FloatLiteral(value) => {
+                return Some(self.intern_type(StaticType::Literal(StaticLiteral::Float(
+                    canonical_float(value),
                 ))));
             }
             ExpressionKind::BooleanLiteral(value) => {
@@ -20271,7 +20369,7 @@ impl Resolver {
                 optional: _,
             } => {
                 if property.name == "length" && self.is_tuple_receiver(object) {
-                    return Some(self.intern_type(StaticType::Number));
+                    return Some(self.intern_type(StaticType::Int));
                 }
                 if let Some(module) = self
                     .static_type_for_expression(object)
@@ -20321,7 +20419,7 @@ impl Resolver {
             ExpressionKind::Index { object, index, .. } => {
                 if let ExpressionKind::StringLiteral(property) = &index.kind {
                     if property.value == "length" && self.is_tuple_receiver(object) {
-                        return Some(self.intern_type(StaticType::Number));
+                        return Some(self.intern_type(StaticType::Int));
                     }
                     if let Some(module) =
                         self.static_type_for_expression(object)
@@ -20485,6 +20583,7 @@ impl Resolver {
     }
 
     fn primitive_unary_result(&mut self, operand: usize, operator: UnaryOperator) -> Option<usize> {
+        let original = operand;
         let operand = self.widened_primitive_type(operand)?;
         match (operator, operand) {
             (UnaryOperator::Not, StaticType::Boolean) => {
@@ -20492,12 +20591,36 @@ impl Resolver {
             }
             (
                 UnaryOperator::Positive | UnaryOperator::Negate | UnaryOperator::BitwiseNot,
-                StaticType::Number,
-            ) => Some(self.intern_type(StaticType::Number)),
-            (
-                UnaryOperator::Positive | UnaryOperator::Negate | UnaryOperator::BitwiseNot,
-                StaticType::BigInt,
-            ) => Some(self.intern_type(StaticType::BigInt)),
+                StaticType::Int,
+            ) => Some(self.intern_type(StaticType::Int)),
+            (UnaryOperator::Positive | UnaryOperator::Negate, StaticType::Float) => {
+                Some(self.intern_type(StaticType::Float))
+            }
+            _ => None,
+        }
+        .or_else(|| {
+            let kind = self.numeric_kind(original)?;
+            match (kind, operator) {
+                (NumericKind::FixedInt, UnaryOperator::Positive)
+                | (NumericKind::FixedInt, UnaryOperator::Negate)
+                | (NumericKind::FixedInt, UnaryOperator::BitwiseNot)
+                | (NumericKind::FixedFloat, UnaryOperator::Positive)
+                | (NumericKind::FixedFloat, UnaryOperator::Negate) => Some(original),
+                _ => None,
+            }
+        })
+    }
+
+    fn numeric_kind(&self, type_id: usize) -> Option<NumericKind> {
+        match self.types.get(type_id)? {
+            StaticType::Int | StaticType::Literal(StaticLiteral::Int(_)) => Some(NumericKind::Int),
+            StaticType::Float | StaticType::Literal(StaticLiteral::Float(_)) => {
+                Some(NumericKind::Float)
+            }
+            StaticType::Class(name) | StaticType::GenericClass { name, .. } => {
+                fixed_width_numeric_kind(name)
+            }
+            StaticType::This(Some(bound)) => self.numeric_kind(*bound),
             _ => None,
         }
     }
@@ -20513,9 +20636,9 @@ impl Resolver {
                     if !matches!(
                         widened,
                         StaticType::Boolean
-                            | StaticType::Number
+                            | StaticType::Int
                             | StaticType::String
-                            | StaticType::BigInt
+                            | StaticType::Float
                             | StaticType::Symbol
                     ) {
                         return None;
@@ -20574,6 +20697,15 @@ impl Resolver {
         let (Some(left_type), Some(right_type)) = (left_type, right_type) else {
             return OperatorTypeResolution::Unknown;
         };
+
+        if self.numeric_kind(left_type).is_some() && self.numeric_kind(right_type).is_some() {
+            return self
+                .primitive_binary_result(left_type, right_type, operator)
+                .map_or(
+                    OperatorTypeResolution::Unsupported,
+                    OperatorTypeResolution::Known,
+                );
+        }
 
         if matches!(
             operator,
@@ -20655,6 +20787,50 @@ impl Resolver {
                 }
             }
         }
+        if let (Some(left_kind), Some(right_kind)) =
+            (self.numeric_kind(left), self.numeric_kind(right))
+        {
+            let same_numeric_type = match (left_kind, right_kind) {
+                (NumericKind::Int, NumericKind::Int) | (NumericKind::Float, NumericKind::Float) => {
+                    true
+                }
+                (NumericKind::FixedInt, NumericKind::FixedInt)
+                | (NumericKind::FixedFloat, NumericKind::FixedFloat) => left == right,
+                _ => false,
+            };
+            let comparison = matches!(
+                operator,
+                BinaryOperator::Equal
+                    | BinaryOperator::StrictEqual
+                    | BinaryOperator::NotEqual
+                    | BinaryOperator::Less
+                    | BinaryOperator::LessEqual
+                    | BinaryOperator::Greater
+                    | BinaryOperator::GreaterEqual
+            );
+            let bitwise = matches!(
+                operator,
+                BinaryOperator::BitwiseAnd
+                    | BinaryOperator::BitwiseOr
+                    | BinaryOperator::BitwiseXor
+                    | BinaryOperator::ShiftLeft
+                    | BinaryOperator::ShiftRight
+                    | BinaryOperator::UnsignedShiftRight
+            );
+            if !same_numeric_type
+                || (bitwise && matches!(left_kind, NumericKind::Float | NumericKind::FixedFloat))
+            {
+                return None;
+            }
+            if comparison {
+                return Some(self.intern_type(StaticType::Boolean));
+            }
+            return Some(match left_kind {
+                NumericKind::Int => self.intern_type(StaticType::Int),
+                NumericKind::Float => self.intern_type(StaticType::Float),
+                NumericKind::FixedInt | NumericKind::FixedFloat => left,
+            });
+        }
         let left = self.widened_primitive_type(left)?;
         let right = self.widened_primitive_type(right)?;
         let same = |primitive: StaticType| {
@@ -20677,20 +20853,19 @@ impl Resolver {
             | BinaryOperator::LessEqual
             | BinaryOperator::Greater
             | BinaryOperator::GreaterEqual => {
-                if same(StaticType::Number) || same(StaticType::String) || same(StaticType::BigInt)
-                {
+                if same(StaticType::Int) || same(StaticType::String) || same(StaticType::Float) {
                     Some(self.intern_type(StaticType::Boolean))
                 } else {
                     None
                 }
             }
             BinaryOperator::Add => {
-                if same(StaticType::Number) {
-                    Some(self.intern_type(StaticType::Number))
+                if same(StaticType::Int) {
+                    Some(self.intern_type(StaticType::Int))
                 } else if same(StaticType::String) {
                     Some(self.intern_type(StaticType::String))
-                } else if same(StaticType::BigInt) {
-                    Some(self.intern_type(StaticType::BigInt))
+                } else if same(StaticType::Float) {
+                    Some(self.intern_type(StaticType::Float))
                 } else {
                     None
                 }
@@ -20700,10 +20875,10 @@ impl Resolver {
             | BinaryOperator::Divide
             | BinaryOperator::Remainder
             | BinaryOperator::Exponent => {
-                if same(StaticType::Number) {
-                    Some(self.intern_type(StaticType::Number))
-                } else if same(StaticType::BigInt) {
-                    Some(self.intern_type(StaticType::BigInt))
+                if same(StaticType::Int) {
+                    Some(self.intern_type(StaticType::Int))
+                } else if same(StaticType::Float) {
+                    Some(self.intern_type(StaticType::Float))
                 } else {
                     None
                 }
@@ -20714,10 +20889,8 @@ impl Resolver {
             | BinaryOperator::ShiftLeft
             | BinaryOperator::ShiftRight
             | BinaryOperator::UnsignedShiftRight => {
-                if same(StaticType::Number) {
-                    Some(self.intern_type(StaticType::Number))
-                } else if same(StaticType::BigInt) {
-                    Some(self.intern_type(StaticType::BigInt))
+                if same(StaticType::Int) {
+                    Some(self.intern_type(StaticType::Int))
                 } else {
                     None
                 }
@@ -21023,7 +21196,7 @@ impl Resolver {
         let void = self.intern_type(StaticType::Void);
         let ordering =
             self.intern_type(StaticType::Enum("<std:std/operator>::Ordering".to_owned()));
-        let number = self.intern_type(StaticType::Number);
+        let number = self.intern_type(StaticType::Int);
         match protocol {
             "Addition" | "Subtraction" | "Multiplication" | "Division" | "Remainder"
             | "Exponentiation" | "BitwiseAnd" | "BitwiseOr" | "BitwiseXor" => {
@@ -22108,7 +22281,7 @@ impl Resolver {
     ) -> OperatorTypeResolution {
         let one = Expression {
             span: operand.span,
-            kind: ExpressionKind::NumberLiteral("1".to_owned()),
+            kind: ExpressionKind::IntLiteral("1".to_owned()),
         };
         let binary = match operator {
             UpdateOperator::Increment => BinaryOperator::Add,
@@ -25863,9 +26036,9 @@ impl Resolver {
     ) -> Option<bool> {
         match parameter {
             ParameterTypeKind::Any => None,
-            ParameterTypeKind::Number => Some(matches!(
+            ParameterTypeKind::Int => Some(matches!(
                 argument,
-                StaticType::Number | StaticType::Literal(StaticLiteral::Number(_))
+                StaticType::Int | StaticType::Literal(StaticLiteral::Int(_))
             )),
             ParameterTypeKind::String => Some(matches!(
                 argument,
@@ -25875,9 +26048,9 @@ impl Resolver {
                 argument,
                 StaticType::Boolean | StaticType::Literal(StaticLiteral::Boolean(_))
             )),
-            ParameterTypeKind::BigInt => Some(matches!(
+            ParameterTypeKind::Float => Some(matches!(
                 argument,
-                StaticType::BigInt | StaticType::Literal(StaticLiteral::BigInt(_))
+                StaticType::Float | StaticType::Literal(StaticLiteral::Float(_))
             )),
             ParameterTypeKind::Symbol => Some(matches!(argument, StaticType::Symbol)),
             ParameterTypeKind::Array(element) => {
@@ -26010,6 +26183,28 @@ impl Resolver {
         else {
             return true;
         };
+        if !matches!(expected, StaticType::Literal(_)) {
+            if let (Some(expected_kind), Some(actual_kind)) =
+                (self.numeric_kind(expected_id), self.numeric_kind(actual_id))
+            {
+                let actual_literal = matches!(actual, StaticType::Literal(_));
+                return match expected_kind {
+                    NumericKind::Int => {
+                        actual_kind == NumericKind::Int
+                            && (actual_literal || matches!(actual, StaticType::Int))
+                    }
+                    NumericKind::Float => {
+                        actual_kind == NumericKind::Float
+                            || (actual_kind == NumericKind::Int && actual_literal)
+                    }
+                    NumericKind::FixedInt => actual_kind == NumericKind::Int && actual_literal,
+                    NumericKind::FixedFloat => {
+                        actual_literal
+                            && matches!(actual_kind, NumericKind::Int | NumericKind::Float)
+                    }
+                };
+            }
+        }
         if let (
             StaticType::GenericClass {
                 name: expected_name,
@@ -26066,18 +26261,18 @@ impl Resolver {
             (StaticType::Void, StaticType::Void | StaticType::Undefined) => true,
             (StaticType::Null, StaticType::Null)
             | (StaticType::Undefined, StaticType::Undefined)
-            | (StaticType::Number, StaticType::Number)
+            | (StaticType::Int, StaticType::Int)
             | (StaticType::String, StaticType::String)
             | (StaticType::Boolean, StaticType::Boolean)
-            | (StaticType::BigInt, StaticType::BigInt)
+            | (StaticType::Float, StaticType::Float)
             | (StaticType::Symbol, StaticType::Symbol)
             | (StaticType::Object, StaticType::Object) => true,
             (StaticType::Namespace(expected), StaticType::Namespace(actual)) => expected == actual,
             (StaticType::Literal(expected), StaticType::Literal(actual)) => expected == actual,
-            (StaticType::Number, StaticType::Literal(StaticLiteral::Number(_)))
+            (StaticType::Int, StaticType::Literal(StaticLiteral::Int(_)))
             | (StaticType::String, StaticType::Literal(StaticLiteral::String(_)))
             | (StaticType::Boolean, StaticType::Literal(StaticLiteral::Boolean(_)))
-            | (StaticType::BigInt, StaticType::Literal(StaticLiteral::BigInt(_))) => true,
+            | (StaticType::Float, StaticType::Literal(StaticLiteral::Float(_))) => true,
             (StaticType::Object, _) if is_reference_type(actual) => true,
             (StaticType::Structural(_), StaticType::Structural(_)) => {
                 self.structural_types_compatible(expected_id, actual_id)
@@ -28276,16 +28471,16 @@ impl Resolver {
                     .join(if union { " | " } else { " & " })
             }
             StaticType::Boolean => "Boolean".to_owned(),
-            StaticType::Number => "Number".to_owned(),
+            StaticType::Int => "Int".to_owned(),
             StaticType::String => "String".to_owned(),
-            StaticType::BigInt => "BigInt".to_owned(),
+            StaticType::Float => "Float".to_owned(),
             StaticType::Symbol => "Symbol".to_owned(),
             StaticType::Null => "null".to_owned(),
             StaticType::Undefined => "undefined".to_owned(),
-            StaticType::Literal(StaticLiteral::Number(value)) => value.clone(),
+            StaticType::Literal(StaticLiteral::Int(value)) => value.clone(),
             StaticType::Literal(StaticLiteral::String(value)) => format!("{value:?}"),
             StaticType::Literal(StaticLiteral::Boolean(value)) => value.to_string(),
-            StaticType::Literal(StaticLiteral::BigInt(value)) => value.clone(),
+            StaticType::Literal(StaticLiteral::Float(value)) => value.clone(),
         }
     }
 
@@ -29353,20 +29548,27 @@ impl Resolver {
                     (!ambient)
                         .then_some((macro_declaration.span, &macro_declaration.body.statements)),
                     false,
-                    false,
+                    macro_declaration.is_async,
                     None,
                     None,
                 );
                 self.in_macro_declaration = previous;
                 if let Some(inferred) = inferred {
                     if !self.valid_inferred_macro_return(inferred, true, &mut HashSet::new()) {
+                        let display = self.format_static_type(inferred, true);
+                        let message = if macro_declaration.is_async {
+                            format!(
+                                "inferred async macro return type `{display}` must be a Promise of an AST node, an AST node sequence, or void"
+                            )
+                        } else {
+                            format!(
+                                "inferred macro return type `{display}` must be an AST node, an AST node sequence, or void"
+                            )
+                        };
                         self.diagnostics.push(Diagnostic::error_with_code(
                             macro_declaration.name.span,
                             "macro-return-type",
-                            format!(
-                                "inferred macro return type `{}` must be an AST node, an AST node sequence, or void",
-                                self.format_static_type(inferred, true)
-                            ),
+                            message,
                         ));
                     } else if let Some(sites) = &mut self.editor_types {
                         sites.insert(EditorTypeSite::Return(macro_declaration.span), inferred);
@@ -31119,7 +31321,7 @@ impl Resolver {
             PatternKind::Wildcard
             | PatternKind::Hole
             | PatternKind::Literal(_)
-            | PatternKind::SpecialConstant(_)
+            | PatternKind::FloatConstant(_)
             | PatternKind::Type { binding: None, .. } => {}
         }
     }
@@ -31151,7 +31353,7 @@ impl Resolver {
             | PatternKind::Hole
             | PatternKind::Binding(_)
             | PatternKind::Literal(_)
-            | PatternKind::SpecialConstant(_)
+            | PatternKind::FloatConstant(_)
             | PatternKind::Array(_)
             | PatternKind::Enum { .. }
             | PatternKind::Rest(_) => subject_type,
@@ -31243,7 +31445,7 @@ impl Resolver {
             | PatternKind::Wildcard
             | PatternKind::Hole
             | PatternKind::Literal(_)
-            | PatternKind::SpecialConstant(_) => {}
+            | PatternKind::FloatConstant(_) => {}
             PatternKind::Or(alternatives) => {
                 for alternative in alternatives {
                     self.apply_match_pattern_types(alternative, subject_type);
@@ -31648,6 +31850,9 @@ impl Resolver {
         }
         let valid = match self.types.get(ty).cloned() {
             Some(StaticType::Void) => allow_sequence_or_void,
+            Some(StaticType::Promise { value, .. }) => {
+                allow_sequence_or_void && self.valid_inferred_macro_return(value, true, visiting)
+            }
             Some(StaticType::Never) => !allow_sequence_or_void,
             Some(StaticType::Interface(name) | StaticType::GenericInterface { name, .. }) => {
                 is_std_ast_node(&name)
@@ -34052,11 +34257,11 @@ impl Resolver {
         }
         let key_type = self.static_type_for_expression(index);
         let keys = match key_type.and_then(|key| self.types.get(key)) {
-            Some(StaticType::Literal(StaticLiteral::Number(value))) => {
+            Some(StaticType::Literal(StaticLiteral::Int(value))) => {
                 return Some(vec![element_at(literal_number_index(value)?)?]);
             }
             Some(StaticType::Union(members)) => members.clone(),
-            None | Some(StaticType::Number) => {
+            None | Some(StaticType::Int) => {
                 return Some(elements.to_vec());
             }
             _ => return None,
@@ -34064,8 +34269,8 @@ impl Resolver {
         let mut selected = Vec::new();
         for key in keys {
             match self.types.get(key)? {
-                StaticType::Number => return Some(elements.to_vec()),
-                StaticType::Literal(StaticLiteral::Number(value)) => {
+                StaticType::Int => return Some(elements.to_vec()),
+                StaticType::Literal(StaticLiteral::Int(value)) => {
                     selected.push(element_at(literal_number_index(value)?)?)
                 }
                 _ => return None,
@@ -34076,8 +34281,8 @@ impl Resolver {
 
     fn check_sequence_key_type(&mut self, key: usize, length: Option<usize>, span: Span) {
         match self.types.get(key) {
-            Some(StaticType::Number | StaticType::Never) => {}
-            Some(StaticType::Literal(StaticLiteral::Number(value))) => {
+            Some(StaticType::Int | StaticType::Never) => {}
+            Some(StaticType::Literal(StaticLiteral::Int(value))) => {
                 self.check_sequence_literal_index(literal_number_index(value), length, span);
             }
             Some(StaticType::Union(members)) => {
@@ -34954,7 +35159,9 @@ impl Resolver {
                 trailing_closure,
             } => {
                 let contextual_return_type = self.expected_type_for_expression(expression);
-                if let Some(name) = self.prelude_value_name(callee) {
+                if let Some(name) = self.prelude_value_name(callee).filter(|name| {
+                    !stdlib::export("std", name).is_some_and(|export| export.constructible)
+                }) {
                     self.resolve_expression(callee);
                     let qualified = member_access_callee(callee).and_then(|(object, member, _)| {
                         Some(join_namespace_path(
@@ -34966,8 +35173,8 @@ impl Resolver {
                         (Some(qualified), _) => {
                             format!("value `{qualified}` does not have a construct signature")
                         }
-                        (None, "Number" | "String" | "Boolean") => format!(
-                            "`new {name}` is not allowed; use the `{name}` conversion function without `new`"
+                        (None, "Int" | "String" | "Boolean" | "Float") => format!(
+                            "`new {name}` is not allowed; primitive values cannot be constructed"
                         ),
                         _ => format!("value `{name}` does not have a construct signature"),
                     };
@@ -35266,8 +35473,8 @@ impl Resolver {
                     ));
                 }
             }
-            ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
+            ExpressionKind::IntLiteral(_)
+            | ExpressionKind::FloatLiteral(_)
             | ExpressionKind::StringLiteral(_)
             | ExpressionKind::BooleanLiteral(_)
             | ExpressionKind::NullLiteral
@@ -35353,6 +35560,16 @@ impl Resolver {
             ExpressionKind::Parenthesized(inner) => inner.as_ref(),
             _ => callee,
         };
+        if let Some(identifier) = direct_identifier(callee) {
+            if matches!(identifier.name.as_str(), "Int" | "Float") {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    identifier.span,
+                    "not-callable",
+                    format!("value `{}` is not callable", identifier.name),
+                ));
+                return;
+            }
+        }
         if matches!(callee.kind, ExpressionKind::Super) {
             return;
         }
@@ -35387,14 +35604,14 @@ impl Resolver {
                 | StaticType::Class(_)
                 | StaticType::GenericClass { .. }
                 | StaticType::Boolean
-                | StaticType::Number
+                | StaticType::Int
                 | StaticType::String
-                | StaticType::BigInt
+                | StaticType::Float
                 | StaticType::Symbol
                 | StaticType::Literal(_)
                 | StaticType::Enum(_)
                 | StaticType::GenericEnum { .. }
-        );
+        ) || matches!(static_type, StaticType::Function { signatures } if signatures.is_empty());
         if non_callable {
             self.diagnostics.push(Diagnostic::error_with_code(
                 callee.span,
@@ -35413,6 +35630,11 @@ impl Resolver {
         member: &str,
         span: Span,
     ) -> bool {
+        if direct_identifier(object).is_some_and(|identifier| {
+            matches!(identifier.name.as_str(), "Int" | "Float" | "RegExp")
+        }) {
+            return false;
+        }
         let Some(base) = self.namespace_path_key(object) else {
             return false;
         };
@@ -35675,7 +35897,7 @@ impl Resolver {
             | PatternKind::Hole
             | PatternKind::Binding(_)
             | PatternKind::Literal(_)
-            | PatternKind::SpecialConstant(_) => {}
+            | PatternKind::FloatConstant(_) => {}
         }
     }
 
@@ -35847,7 +36069,7 @@ fn match_pattern_binding_types(
         PatternKind::Wildcard
         | PatternKind::Hole
         | PatternKind::Literal(_)
-        | PatternKind::SpecialConstant(_)
+        | PatternKind::FloatConstant(_)
         | PatternKind::Type { binding: None, .. }
         | PatternKind::Enum { payload: None, .. } => {}
     }
@@ -36141,8 +36363,8 @@ fn pattern_is_irrefutable(pattern: &Pattern) -> bool {
 fn match_expression_is_simple_read(expression: &Expression) -> bool {
     match &expression.kind {
         ExpressionKind::Identifier(_)
-        | ExpressionKind::NumberLiteral(_)
-        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::IntLiteral(_)
+        | ExpressionKind::FloatLiteral(_)
         | ExpressionKind::StringLiteral(_)
         | ExpressionKind::BooleanLiteral(_)
         | ExpressionKind::NullLiteral
@@ -36222,7 +36444,7 @@ fn collect_runtime_pattern_coverage(
         PatternKind::Literal(literal) if matches!(domain, MatchDomain::Values(_)) => {
             covered.insert(pattern_literal_match_value(literal));
         }
-        PatternKind::SpecialConstant(identifier)
+        PatternKind::FloatConstant(identifier)
             if matches!(domain, MatchDomain::Values(_))
                 && matches!(identifier.name.as_str(), "NaN" | "Infinity" | "-Infinity") =>
         {
@@ -36274,7 +36496,7 @@ fn collect_runtime_pattern_coverage(
             }
         }
         PatternKind::Literal(_)
-        | PatternKind::SpecialConstant(_)
+        | PatternKind::FloatConstant(_)
         | PatternKind::Hole
         | PatternKind::Rest(_) => *uncertain = true,
         PatternKind::Array(array) => {
@@ -36494,7 +36716,7 @@ fn match_pattern_binds_name(pattern: &Pattern, name: &str) -> bool {
         PatternKind::Wildcard
         | PatternKind::Hole
         | PatternKind::Literal(_)
-        | PatternKind::SpecialConstant(_)
+        | PatternKind::FloatConstant(_)
         | PatternKind::Type { binding: None, .. } => false,
     }
 }
@@ -36536,7 +36758,7 @@ fn collect_match_pattern_binding_names<'a>(pattern: &'a Pattern, names: &mut Vec
         PatternKind::Wildcard
         | PatternKind::Hole
         | PatternKind::Literal(_)
-        | PatternKind::SpecialConstant(_)
+        | PatternKind::FloatConstant(_)
         | PatternKind::Type { binding: None, .. } => {}
     }
 }
@@ -37247,7 +37469,7 @@ fn rest_element_type_node(type_node: &TypeNode) -> Option<&TypeNode> {
 
 fn sequence_index_literal(expression: &Expression) -> Option<Option<i128>> {
     match &expression.kind {
-        ExpressionKind::NumberLiteral(text) => Some(literal_number_index(text)),
+        ExpressionKind::IntLiteral(text) => Some(literal_number_index(text)),
         ExpressionKind::Unary {
             operator: UnaryOperator::Negate,
             operand,
@@ -37300,12 +37522,12 @@ fn direct_identifier(expression: &Expression) -> Option<&Identifier> {
 fn comparison_literal(condition: &Expression) -> Option<(&str, StaticType, bool)> {
     fn literal(expression: &Expression) -> Option<StaticType> {
         match &expression.kind {
-            ExpressionKind::NumberLiteral(value) => Some(StaticType::Literal(
-                StaticLiteral::Number(normalized_number_literal(value)),
-            )),
-            ExpressionKind::BigIntLiteral(value) => Some(StaticType::Literal(
-                StaticLiteral::BigInt(canonical_bigint(value)),
-            )),
+            ExpressionKind::IntLiteral(value) => Some(StaticType::Literal(StaticLiteral::Int(
+                normalized_number_literal(value),
+            ))),
+            ExpressionKind::FloatLiteral(value) => Some(StaticType::Literal(StaticLiteral::Float(
+                canonical_float(value),
+            ))),
             ExpressionKind::StringLiteral(value) => Some(StaticType::Literal(
                 StaticLiteral::String(value.value.clone()),
             )),
@@ -37679,10 +37901,10 @@ fn update_callable_return_type(contracts: &mut [CallableContract], span: Span, i
 fn parameter_type_kind(type_node: &TypeNode) -> ParameterTypeKind {
     match &type_node.kind {
         TypeNodeKind::Named { name, arguments } => match name.name.as_str() {
-            "Number" if arguments.is_empty() => ParameterTypeKind::Number,
+            "Int" if arguments.is_empty() => ParameterTypeKind::Int,
             "String" if arguments.is_empty() => ParameterTypeKind::String,
             "Boolean" if arguments.is_empty() => ParameterTypeKind::Boolean,
-            "BigInt" if arguments.is_empty() => ParameterTypeKind::BigInt,
+            "Float" if arguments.is_empty() => ParameterTypeKind::Float,
             "Symbol" if arguments.is_empty() => ParameterTypeKind::Symbol,
             "Array" if arguments.len() == 1 => {
                 ParameterTypeKind::Array(Box::new(parameter_type_kind(&arguments[0])))

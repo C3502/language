@@ -62,7 +62,7 @@ fn assert_validation_code_at(source: &str, code: &str, span: Span) {
 #[test]
 fn parses_generic_call_signature_after_previous_member_return_type() {
     let source = r#"interface Callable {
-  (value: Number): String
+  (value: Int): String
   <T>(value: T): T
 }"#;
     let source_file = parse_ok(source);
@@ -81,7 +81,7 @@ fn parses_generic_call_signature_after_previous_member_return_type() {
     ));
     assert_eq!(
         interface.members[0].span,
-        span_of(source, "(value: Number): String")
+        span_of(source, "(value: Int): String")
     );
     assert_eq!(
         interface.members[1].span,
@@ -108,8 +108,8 @@ function convert<U>(item: U): U {
 
 #[test]
 fn requires_an_independent_body_for_each_function_overload() {
-    let source = r#"function convert(value: Number): String
-function convert(value: String): Number"#;
+    let source = r#"function convert(value: Int): String
+function convert(value: String): Int"#;
     let diagnostics = parse_syntax(source).expect_err("expected a missing implementation body");
 
     assert_eq!(diagnostics.len(), 1);
@@ -145,25 +145,25 @@ fn rejects_alpha_equivalent_interface_signatures() {
     );
 
     let call_source = r#"interface Callable {
-  (value: Number): String
-  (item: (Number)): Boolean
+  (value: Int): String
+  (item: (Int)): Boolean
 }"#;
     assert_validation_code_at(
         call_source,
         "duplicate-overload",
-        span_of(call_source, "(item: (Number)): Boolean"),
+        span_of(call_source, "(item: (Int)): Boolean"),
     );
 
     let construct_source = r#"class Value {}
 
 interface Constructable {
-  new (value: Number): Value
-  new (item: (Number)): Value
+  new (value: Int): Value
+  new (item: (Int)): Value
 }"#;
     assert_validation_code_at(
         construct_source,
         "duplicate-overload",
-        span_of(construct_source, "new (item: (Number)): Value"),
+        span_of(construct_source, "new (item: (Int)): Value"),
     );
 }
 
@@ -172,7 +172,7 @@ fn rejects_index_signatures_in_constructor_signature_interfaces() {
     let source = r#"class Value {}
 
 interface Constructable {
-  new (value: Number): Value
+  new (value: Int): Value
   [key: String]: unknown
 }"#;
 
@@ -185,7 +185,7 @@ interface Constructable {
 
 #[test]
 fn keeps_distinct_generic_signatures() {
-    let source = r#"function constrained<T extends Number>(value: T): T {
+    let source = r#"function constrained<T extends Int>(value: T): T {
   return value
 }
 
@@ -278,11 +278,11 @@ fn rejects_statements_after_any_terminating_type_return() {
 fn deduplicates_intersection_constraints() {
     let source = r#"type Both<A, B> = A & B
 
-const both: Both<Number, Number> = 1
-const number: Number = both"#;
+const both: Both<Int, Int> = 1
+const number: Int = both"#;
     let diagnostics = tsp::check(source).diagnostics;
     assert!(
         diagnostics.is_empty(),
-        "duplicate intersection constraints must normalize to Number: {diagnostics:?}"
+        "duplicate intersection constraints must normalize to Int: {diagnostics:?}"
     );
 }

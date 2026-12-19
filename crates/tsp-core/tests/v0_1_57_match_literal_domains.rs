@@ -36,19 +36,19 @@ fn assert_no_domain_mismatch(source: &str) {
 fn rejects_literal_patterns_outside_explicit_number_string_and_boolean_domains() {
     assert_domain_mismatch(
         r#"
-function parse(value: Number): Number {
+function parse(value: Int): Int {
   return match (value) {
     "not a number" => 0,
     _ => 1,
   }
 }
 "#,
-        "Number",
+        "Int",
     );
 
     assert_domain_mismatch(
         r#"
-function choose(flag: Boolean): Number {
+function choose(flag: Boolean): Int {
   return match (flag) {
     1 => 1,
     _ => 0,
@@ -60,7 +60,7 @@ function choose(flag: Boolean): Number {
 
     assert_domain_mismatch(
         r#"
-function choose(value: String): Number {
+function choose(value: String): Int {
   return match (value) {
     true => 1,
     _ => 0,
@@ -80,7 +80,7 @@ enum Direction {
   Down,
 }
 
-function choose(value: Direction): Number {
+function choose(value: Direction): Int {
   return match (value) {
     "Up" => 1,
     _ => 0,
@@ -97,7 +97,7 @@ enum Label {
   Secondary = "secondary",
 }
 
-function choose(value: Label): Number {
+function choose(value: Label): Int {
   return match (value) {
     1 => 1,
     _ => 0,
@@ -112,17 +112,17 @@ function choose(value: Label): Number {
 fn tracks_function_arrow_variable_method_and_shadowed_subject_types() {
     assert_domain_mismatch(
         r#"
-const parse = (value: Number): Number => match (value) {
+const parse = (value: Int): Int => match (value) {
   "not a number" => 0,
   _ => 1,
 }
 "#,
-        "Number",
+        "Int",
     );
 
     assert_domain_mismatch(
         r#"
-function parse(): Number {
+function parse(): Int {
   const value: Boolean = false
   return match (value) {
     0 => 0,
@@ -136,7 +136,7 @@ function parse(): Number {
     assert_domain_mismatch(
         r#"
 class Parser {
-  parse(value: Number): Number {
+  parse(value: Int): Int {
     return match (value) {
       "not a number" => 0,
       _ => 1,
@@ -144,12 +144,12 @@ class Parser {
   }
 }
 "#,
-        "Number",
+        "Int",
     );
 
     assert_domain_mismatch(
         r#"
-function parse(value: Number): Number {
+function parse(value: Int): Int {
   {
     const value: String = "shadowed"
     return match (value) {
@@ -177,7 +177,7 @@ enum Label {
   Secondary = "secondary",
 }
 
-function number(value: Number): Number {
+function number(value: Int): Int {
   return match (value) {
     1 => 1,
     NaN => 2,
@@ -185,21 +185,21 @@ function number(value: Number): Number {
   }
 }
 
-function text(value: String): Number {
+function text(value: String): Int {
   return match (value) {
     "value" => 1,
     _ => 0,
   }
 }
 
-function boolean(value: Boolean): Number {
+function boolean(value: Boolean): Int {
   return match (value) {
     true => 1,
     false => 0,
   }
 }
 
-function direction(value: Direction): Number {
+function direction(value: Direction): Int {
   return match (value) {
     Direction.Up => 1,
     0 => 2,
@@ -207,7 +207,7 @@ function direction(value: Direction): Number {
   }
 }
 
-function label(value: Label): Number {
+function label(value: Label): Int {
   return match (value) {
     "primary" => 1,
     _ => 0,
@@ -223,7 +223,7 @@ enum Maybe {
   None(),
 }
 
-function choose(value: Maybe): Number {
+function choose(value: Maybe): Int {
   return match (value) {
     Maybe.Some(true) => 1,
     Maybe.Some(false) => 0,
@@ -242,42 +242,42 @@ fn keeps_unknown_union_open_guarded_and_dynamic_subjects_conservative() {
 
 class Open {}
 
-function unknownValue(value: unknown): Number {
+function unknownValue(value: unknown): Int {
   return match (value) {
     "value" => 1,
     _ => 0,
   }
 }
 
-function unionValue(value: Number | String): Number {
+function unionValue(value: Int | String): Int {
   return match (value) {
     "value" => 1,
     _ => 0,
   }
 }
 
-function openValue(value: Open): Number {
+function openValue(value: Open): Int {
   return match (value) {
     "value" => 1,
     _ => 0,
   }
 }
 
-function optionalValue(value?: Number): Number {
+function optionalValue(value?: Int): Int {
   return match (value) {
     "value" => 1,
     _ => 0,
   }
 }
 
-function guarded(value: Number, ready: Boolean): Number {
+function guarded(value: Int, ready: Boolean): Int {
   return match (value) {
     "not a number" if (ready) => 1,
     _ => 0,
   }
 }
 
-function dynamic(value: Number): Number {
+function dynamic(value: Int): Int {
   return match (value) {
     (candidate: String) => 1,
     _ => 0,

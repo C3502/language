@@ -28,8 +28,8 @@ fn parses_all_confirmed_variable_and_pattern_forms() {
         "let [first, , second = 2, ...rest] = values",
         "let [first, [nested, ...nestedRest], ...rest] = values",
         "let [value]",
-        "function f([first, ...rest]: [Number, ...String[]]): void {}",
-        "const arrow = ([first, , ...rest]: Number[]) => first",
+        "function f([first, ...rest]: [Int, ...String[]]): void {}",
+        "const arrow = ([first, , ...rest]: Int[]) => first",
         "const matched = match (value) { ([first, , second, ...rest]) => first, _ => 0 }",
     ] {
         assert_parses(source);
@@ -43,10 +43,10 @@ fn parses_all_confirmed_variable_and_pattern_forms() {
 #[test]
 fn parses_all_confirmed_type_forms() {
     for source in [
-        "const value: Number = input",
+        "const value: Int = input",
         "const value: String = input",
         "const value: Boolean = input",
-        "const value: BigInt = 1n",
+        "const value: Float = 1.0",
         "const value: unknown = input",
         "const value: never = input",
         "const value: void = input",
@@ -55,29 +55,29 @@ fn parses_all_confirmed_type_forms() {
         "const value: \"literal\" = \"literal\"",
         "const value: 42 = 42",
         "const value: -42 = -42",
-        "const value: 42n = 42n",
-        "const value: -42n = -42n",
+        "const value: 42.0 = 42.0",
+        "const value: -42.0 = -42.0",
         "const value: true = true",
         "const value: Namespace.Type = input",
-        "const value: Box<Number, String> = input",
-        "const value: Number[] = input",
-        "const value: readonly Number[] = input",
-        "const value: readonly [first: Number, second?: String, ...rest: Boolean[]] = input",
-        "const value: [Number, String?] = input",
-        "const value: (Number) = input",
-        "const value: (value: Number, optional?: String, ...rest: Boolean[]) => Number = input",
-        "const value: <T extends Number = Number>(value: T) => T = input",
-        "interface BoxConstructor { new <T extends Number = Number>(value: T): Box<T> }\nconst value: BoxConstructor = input",
+        "const value: Box<Int, String> = input",
+        "const value: Int[] = input",
+        "const value: readonly Int[] = input",
+        "const value: readonly [first: Int, second?: String, ...rest: Boolean[]] = input",
+        "const value: [Int, String?] = input",
+        "const value: (Int) = input",
+        "const value: (value: Int, optional?: String, ...rest: Boolean[]) => Int = input",
+        "const value: <T extends Int = Int>(value: T) => T = input",
+        "interface BoxConstructor { new <T extends Int = Int>(value: T): Box<T> }\nconst value: BoxConstructor = input",
         "const value: typeof Namespace.Type = input",
         "const value: typeof import(\"./types\") = input",
         "const value: T extends U ? X : Y = input",
-        "const value: { readonly name?: String; method<T>(value: T): T; (value: Number): String; get current(): Number; set current(value: Number) } = input",
+        "const value: { readonly name?: String; method<T>(value: T): T; (value: Int): String; get current(): Int; set current(value: Int) } = input",
         "type FactoryLabel = { new: String }",
         "type OptionalMethod = { new?<T>(value: T): T }",
-        r#"type QuotedMethod = { "new"(value: Number): Number }"#,
+        r#"type QuotedMethod = { "new"(value: Int): Int }"#,
         "const value: { readonly [K in Keys]?: Box<K> } = input",
         "const value: { -readonly [K in Keys]-?: Box<K> } = input",
-        "const value: `item-${Number}-${Namespace.Type}` = input",
+        "const value: `item-${Int}-${Namespace.Type}` = input",
         "const value: match (T) { Array<infer V> => V, _ => never } = input",
         "const value: A | B = input",
         "const value: A & B = input",
@@ -88,10 +88,10 @@ fn parses_all_confirmed_type_forms() {
     for source in [
         "const value: any = input",
         "const value: keyof Type = input",
-        "const value: new <T extends Number = Number>(value: T) => Box<T> = input",
+        "const value: new <T extends Int = Int>(value: T) => Box<T> = input",
         "const value: { new <T>(value: T): Box<T> } = input",
-        "interface Alias = Number",
-        "interface Alias = Number",
+        "interface Alias = Int",
+        "interface Alias = Int",
     ] {
         assert_rejected(source);
     }
@@ -101,20 +101,20 @@ fn parses_all_confirmed_type_forms() {
 fn parses_all_confirmed_class_and_interface_forms() {
     for source in [
         "class C<T extends Base = Base> extends Parent<T> implements A<T>, B {}",
-        "abstract class C { abstract field: Number; abstract method(value: Number): String; abstract get current(): Number; abstract set current(value: Number) }",
-        "class C { public static readonly value?: Number = 0; protected field: String; private hidden(): void {} }",
-        "class C { \"quoted\"(): void {}; 0 = 1; [computed]: Number; [computed](): void {} }",
+        "abstract class C { abstract field: Int; abstract method(value: Int): String; abstract get current(): Int; abstract set current(value: Int) }",
+        "class C { public static readonly value?: Int = 0; protected field: String; private hidden(): void {} }",
+        "class C { \"quoted\"(): void {}; 0 = 1; [computed]: Int; [computed](): void {} }",
         "class C { constructor<T>(public readonly value: T) {}; public constructor() {} }",
-        "class C { async *values(): Generator<Number> { yield 1 } }",
-        "class C { get value(): Number { return 1 }; set value(value: Number) {} }",
+        "class C { async *values(): Generator<Int> { yield 1 } }",
+        "class C { get value(): Int { return 1 }; set value(value: Int) {} }",
         "class C { static value = 1 }",
         "const C = class Named<T> extends Base<T> implements A<T> {}",
         "const C = abstract class { abstract run(): void }",
         "interface I<T extends Base = Base> extends A<T>, B {}",
-        "interface I { readonly value?: Number; method<T extends Number = Number>(value: T): T; optional?(): void; get current(): Number; set current(value: Number) }",
-        "interface I { method(value: Number): Number { return value } }",
-        "interface I { (value: Number): String; <T>(value: T): T }",
-        "interface I { new <T>(value: T): Box<T>; readonly prototype: Box<unknown>; create(): Box<Number>; get current(): Number; set current(value: Number) }",
+        "interface I { readonly value?: Int; method<T extends Int = Int>(value: T): T; optional?(): void; get current(): Int; set current(value: Int) }",
+        "interface I { method(value: Int): Int { return value } }",
+        "interface I { (value: Int): String; <T>(value: T): T }",
+        "interface I { new <T>(value: T): Box<T>; readonly prototype: Box<unknown>; create(): Box<Int>; get current(): Int; set current(value: Int) }",
         "type I<A, B> = A & B",
         "type I<T> { return match (T) { Array<infer V> => { yield V }, (Other) if (Other == T) => Other, _ => never } }",
     ] {
@@ -125,9 +125,9 @@ fn parses_all_confirmed_class_and_interface_forms() {
         "const value = {}",
         "const { value } = input",
         "interface I { value: () => void }",
-        "interface I { new (); (value: Number): String }",
-        "interface I { (value: Number): String; value: Number }",
-        "interface I { return Number; value: Number }",
+        "interface I { new (); (value: Int): String }",
+        "interface I { (value: Int): String; value: Int }",
+        "interface I { return Int; value: Int }",
         "class C { #value = 1 }",
         "class C { readonly constructor() {} }",
     ] {
@@ -138,15 +138,15 @@ fn parses_all_confirmed_class_and_interface_forms() {
 #[test]
 fn parses_all_confirmed_function_and_control_flow_forms() {
     for source in [
-        "function convert(value: String): Number { return Number(value) } function convert(value: Number): String { return String(value) }",
+        "function convert(value: String): Int { return Int(value) } function convert(value: Int): String { return String(value) }",
         "function* values<T>(...items: T[]): Generator<T> { yield* items }",
-        "async function* values(): Generator<Number> { yield await load() }",
+        "async function* values(): Generator<Int> { yield await load() }",
         "const identity = value => value",
-        "const identity = (value: Number): Number => value",
+        "const identity = (value: Int): Int => value",
         "const identity = <T extends unknown = unknown>(value: T): T => value",
         "const identity = async <T>(value: T): Promise<T> => value",
         "const generator = function* () { yield* values() }",
-        "function f(value: Number = 1, optional?: Number, ...rest: Number[]): void {}",
+        "function f(value: Int = 1, optional?: Int, ...rest: Int[]): void {}",
         "if (ready) run(); else if (fallback) recover(); else stop()",
         "while (ready) { break } do { continue } while (ready)",
         "for (let i = 0; i < 10; i++) {} for (;;) {}",
@@ -187,22 +187,22 @@ fn parses_all_confirmed_expression_and_operator_forms() {
     for source in [
         "const value = [1, 2, ...items]",
         "const value = `Hello ${name}`",
-        "const value = Namespace.call<Number>(argument)",
+        "const value = Namespace.call<Int>(argument)",
         "const value = object?.property",
         "const value = object?.[key]",
         "const value = callable?.(argument)",
-        "const value = new Box<Number>(value)",
-        "const value = new Box<Number>",
-        "const value = Box<Number>(value)",
+        "const value = new Box<Int>(value)",
+        "const value = new Box<Int>",
+        "const value = Box<Int>(value)",
         "const value = new Namespace.Box(value)",
-        "const value = value as Box<Number>",
-        "const value = input instanceof Box<Number>",
+        "const value = value as Box<Int>",
+        "const value = input instanceof Box<Int>",
         "const value = await load()",
         "const value = condition ? first : second",
         "let value = 1; value = 2; value += 3; value -= 4; value *= 5; value /= 6; value %= 7; value **= 8; value <<= 1; value >>= 1; value >>>= 1; value &= 1; value |= 1; value ^= 1; value &&= 2; value ||= 3; value ??= 4",
         "value++; ++value; value--; --value",
         "const value = a == b || a === b || a != b || a !== b",
-        "const value = match (input) { 0 => \"zero\", -1 => \"negative\", 1n => \"bigint\", \"text\" => \"string\", true => \"boolean\", null => null, undefined => undefined, NaN => NaN, Infinity => Infinity, -Infinity => -Infinity, (n: Number) if (n > 0) => n, ((n: Number) || (n: String)) => n, [first, , ...rest] => first, Result.Ok(value) => value, Result.None() => 0, binding => { yield fallback } }",
+        "const value = match (input) { 0 => \"zero\", -1 => \"negative\", 1.0 => \"float\", \"text\" => \"string\", true => \"boolean\", null => null, undefined => undefined, NaN => NaN, Infinity => Infinity, -Infinity => -Infinity, (n: Int) if (n > 0) => n, ((n: Int) || (n: String)) => n, [first, , ...rest] => first, Result.Ok(value) => value, Result.None() => 0, binding => { yield fallback } }",
         "Column { Text(\"Hello\"); Button(\"Continue\").onClick { navigate() }.width(200) }.padding(24)",
         "execute(async () => { await sleep(1000) })",
     ] {
@@ -211,8 +211,8 @@ fn parses_all_confirmed_expression_and_operator_forms() {
 
     for source in [
         "const value = { name: \"value\" }",
-        "const value = value as? Number",
-        "const value = value is Number",
+        "const value = value as? Int",
+        "const value = value is Int",
         "const value = value instanceof getType()",
         "const value = execute { await work() }",
         "const value = execute async { work() }",
@@ -253,11 +253,11 @@ fn parses_all_confirmed_module_annotation_and_namespace_forms() {
         "export default 1 + 2",
         "namespace A.B.C { export const value = 1 }",
         "namespace A { export namespace B { export interface C {} } }",
-        "declare global { interface Number { isEven(): Boolean { return this % 2 == 0 } } }",
-        "import { AnnotationTarget, Inherited, Repeatable, Retention, RetentionPolicy, Target } from \"std\"\n@Target(AnnotationTarget.ClassDeclaration) @Target(AnnotationTarget.ClassMethodDeclaration) @Retention(RetentionPolicy.Runtime) @Repeatable @Inherited annotation Route { constructor(public readonly path: String = \"/\", ...rest: String[]) {} }",
+        "declare global { interface Int { isEven(): Boolean { return this % 2 == 0 } } }",
+        "import { AnnotationTarget, Inherited, Repeatable, Retention, AnnotationRetention, Target } from \"std\"\n@Target(AnnotationTarget.ClassDeclaration) @Target(AnnotationTarget.ClassMethodDeclaration) @Retention(AnnotationRetention.Runtime) @Repeatable @Inherited annotation Route { constructor(public readonly path: String = \"/\", ...rest: String[]) {} }",
         r#"enum Result { Ok = 0 }
 annotation Header { constructor(value: String) {} }
-annotation Route { constructor(path?: String, values?: Number[], result?: Result, header?: Header) {} }
+annotation Route { constructor(path?: String, values?: Int[], result?: Result, header?: Header) {} }
 @Route("/users", [1, 2], Result.Ok, @Header("content-type")) class User { @Route method(): void {} }"#,
         "async function risky<E extends Error>(): Promise<void, E> { await work() }",
         "import { Architecture, Platform, ArchitectureTarget, PlatformTarget } from \"std\"\n@Platform(PlatformTarget.Windows) @Architecture(ArchitectureTarget.X64) import { open } from \"./native/windows\"",
@@ -281,7 +281,7 @@ annotation Route { constructor(path?: String, values?: Number[], result?: Result
         "const value = quote<TypeNode> { Array<String> }",
         "const value = import(path)",
         "const value = import(`./${name}`)",
-        "annotation A { value: Number }",
+        "annotation A { value: Int }",
         "annotation A { constructor() { return } }",
         "try {} catch () {}",
         "try {} catch (_) {}",
@@ -319,33 +319,33 @@ annotation Marker {}
 @Marker
 class C {
   @Marker
-  field: Number
+  field: Int
   @Marker
-  method(@Marker value: Number): void {}
+  method(@Marker value: Int): void {}
   @Marker
-  get current(): Number { return this.field }
+  get current(): Int { return this.field }
   @Marker
-  set current(value: Number) {}
-  constructor(value: Number) {}
+  set current(value: Int) {}
+  constructor(value: Int) {}
 }
 
 @Marker
 interface I {
   @Marker
-  field: Number
+  field: Int
   @Marker
-  method(@Marker value: Number): void
+  method(@Marker value: Int): void
   @Marker
-  get current(): Number
+  get current(): Int
   @Marker
-  set current(value: Number)
+  set current(value: Int)
 }
 
 @Marker
 enum E { A = 0, B }
 
 @Marker
-function f(@Marker value: Number): void {}
+function f(@Marker value: Int): void {}
 
 @Marker @Marker
 class Repeated {}
@@ -389,11 +389,11 @@ class C {}
 "#,
         r#"
 annotation Marker {}
-class C { constructor(@Marker value: Number) {} }
+class C { constructor(@Marker value: Int) {} }
 "#,
         r#"
 annotation Marker {}
-const arrow = (@Marker value: Number) => value
+const arrow = (@Marker value: Int) => value
 "#,
         r#"
 annotation Marker {}
@@ -417,9 +417,9 @@ import { Target } from "std"
 annotation Invalid {}
 "#,
         r#"
-import { Retention, RetentionPolicy } from "std"
+import { Retention, AnnotationRetention } from "std"
 
-@Retention(RetentionPolicy.Runtime)
+@Retention(AnnotationRetention.Runtime)
 class C {}
 "#,
         r#"

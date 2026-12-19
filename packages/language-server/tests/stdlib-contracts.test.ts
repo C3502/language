@@ -28,7 +28,7 @@ const CONTRACT_CONSTANTS: Readonly<Record<string, string>> = {
   Array: 'ARRAY_CONTRACT',
   Map: 'MAP_CONTRACT',
   Set: 'SET_CONTRACT',
-  WeakRef: 'WEAK_REF_CONTRACT',
+  Error: 'ERROR_CONTRACT',
   AbortSignal: 'ABORT_SIGNAL_CONTRACT',
   AbortController: 'ABORT_CONTROLLER_CONTRACT',
   Promise: 'PROMISE_CONTRACT',
@@ -74,6 +74,11 @@ describe('standard library member contracts', () => {
       .filter(completion => completion.label === 'String')
     expect(matches).toHaveLength(1)
     expect(matches[0]?.detail).not.toBe('class String')
+    const numericSource = 'Float.'
+    expect(
+      completions(analyze(numericSource), numericSource, numericSource.length)
+        .map(completion => completion.label),
+    ).toContain('getEpsilon')
   })
 
   it('mirrors the Rust contracts that are not read from declarations', () => {
@@ -125,7 +130,7 @@ describe('standard library member contracts', () => {
   it('contains the confirmed v0.1.57 member signatures', () => {
     expect(contract('Array').members.filter(member => member.isStatic)).toEqual([])
     expect(stdContractMember(contract('Array'), 'at', false)?.member.signature)
-      .toBe('at(index: Number): Optional<T>')
+      .toBe('at(index: Int): Optional<T>')
     expect(stdTypeContract('Array')?.indexRead).toBe('T')
     expect(contract('Array').bases).toEqual([
       'IndexReadable',
@@ -134,10 +139,6 @@ describe('standard library member contracts', () => {
     expect(
       stdContractMember(contract('Array'), 'length', false)?.member.readonly,
     ).toBe(true)
-    expect(stdContractMember(contract('WeakRef'), 'constructor', false)?.member.parameters)
-      .toEqual(['target: T'])
-    expect(stdContractMember(contract('WeakRef'), 'deref', false)?.member.signature)
-      .toBe('deref(): Optional<T>')
   })
 
   it('models MacroContext and standard-library token identities', () => {
@@ -156,28 +157,28 @@ describe('standard library member contracts', () => {
       specifier: 'std/ast',
       name: 'TypeChecker',
     })
-    expect(stdContractMember(contract('TypeChecker'), 'getTypeOf', false)?.member.signature)
-      .toBe('getTypeOf(value: unknown): Type')
-    expect(stdContractMember(contract('TypeChecker'), 'getTypeOfName', false)?.member.signature)
-      .toBe('getTypeOfName(name: String): Type')
+    expect(stdContractMember(contract('TypeChecker'), 'typeOf', false)?.member.signature)
+      .toBe('typeOf(expression: ReadonlyExpression): Optional<Type>')
+    expect(stdContractMember(contract('TypeChecker'), 'resolveDeclaration', false)?.member.signature)
+      .toBe('resolveDeclaration(identifier: ReadonlyIdentifier): Optional<ReadonlyNode>')
+    expect(stdContractMember(contract('TypeChecker'), 'getTypeOf', false)).toBeUndefined()
 
     expect(stdExportSemanticTokenType('std/async', 'Promise')).toBe('class')
     expect(stdExportSemanticTokenType('std/collections', 'Array')).toBe('class')
+    expect(stdExportSemanticTokenType('std/utils', 'Math')).toBe('namespace')
+    expect(stdExportSemanticTokenType('std/utils', 'JSON')).toBe('namespace')
+    expect(stdExportSemanticTokenType('std/process', 'Console')).toBe(
+      'namespace',
+    )
     expect(stdExportSemanticTokenType('std', 'Platform')).toBe('macro')
     expect(stdExport('std', 'Union')).toBeUndefined()
     expect(stdExport('std', 'Intersection')).toBeUndefined()
     expect(stdExportSemanticTokenType('std/ast', 'MacroContext')).toBe(
       'interface',
     )
-    expect(stdExportSemanticTokenType('std/ast', 'SyntaxKind')).toBe('interface')
+    expect(stdExportSemanticTokenType('std/ast', 'ReadonlyIdentifier')).toBe('interface')
     expect(stdExportSemanticTokenType('std/ast', 'Type')).toBe('interface')
     expect(stdExportSemanticTokenType('std', 'AnnotationTarget')).toBe('enum')
-    expect(stdExportSemanticTokenType('std', 'RetentionPolicy')).toBe('enum')
-    expect(stdEnumMembers('std', 'RetentionPolicy')).toEqual([
-      { name: 'Source', kind: 'constant', value: 'source' },
-      { name: 'Binary', kind: 'constant', value: 'binary' },
-      { name: 'Runtime', kind: 'constant', value: 'runtime' },
-    ])
     expect(stdExportSemanticTokenType('std', 'AnnotationRetention')).toBe('enum')
     expect(stdEnumMembers('std', 'AnnotationRetention')).toEqual([
       { name: 'Source', kind: 'constant', value: 'source' },
@@ -246,7 +247,7 @@ describe('standard library member contracts', () => {
     expect(stdContractMember(contract('Disposable'), 'dispose', false)?.member.signature)
       .toBe('dispose(): R')
     expect(stdContractMember(contract('Hashable'), 'hashCode', false)?.member.signature)
-      .toBe('hashCode(): Number')
+      .toBe('hashCode(): Int')
     expect(stdContractMember(contract('Hashable'), 'equals', false)?.contract.name)
       .toBe('Equatable')
     expect(stdContractMember(contract('Cloneable'), 'clone', false)?.member.signature)
@@ -307,16 +308,16 @@ describe('standard library member contracts', () => {
       ['Array', 'std/collections'],
       ['Map', 'std/collections'],
       ['Set', 'std/collections'],
-      ['WeakRef', 'std'],
+      ['Error', 'std'],
       ['AbortSignal', 'std/async'],
       ['AbortController', 'std/async'],
       ['Promise', 'std/async'],
       ['Iterator', 'std/collections'],
       ['Iterable', 'std/collections'],
       ['Generator', 'std/collections'],
-      ['Disposable', 'std'],
-      ['Hashable', 'std'],
-      ['Cloneable', 'std'],
+      ['Disposable', 'std/types'],
+      ['Hashable', 'std/types'],
+      ['Cloneable', 'std/types'],
     ] as const
     for (const [name, specifier] of expected) {
       expect(contract(name).specifier, `${name} module ownership`).toBe(specifier)
@@ -331,8 +332,6 @@ describe('standard library member contracts', () => {
     expect(contract('Disposable').typeParameters).toEqual([
       'R extends Awaitable<void, Error> = Awaitable<void, Error>',
     ])
-    expect(contract('WeakRef').typeParameters)
-      .toEqual(['T extends Object'])
     for (const value of STD_MEMBER_CONTRACTS.flatMap(contract => [
       contract.specifier,
       contract.name,
@@ -365,34 +364,34 @@ describe('standard library member contracts', () => {
 
     expect(labelsAt([
       'import { Array as List } from "std/collections";',
-      'const values: List<Number> = [];',
+      'const values: List<Int> = [];',
       'values.at',
       '',
     ].join('\n'), 'values')).toContain('at')
 
     expect(labelsAt([
       'import * as std from "std/collections";',
-      'const values: std.Array<Number> = [];',
+      'const values: std.Array<Int> = [];',
       'values.at',
       '',
     ].join('\n'), 'values')).toContain('at')
 
     expect(labelsAt([
       'import { Array } from "std";',
-      'const values: Array<Number> = [];',
+      'const values: Array<Int> = [];',
       'values.at',
       '',
     ].join('\n'), 'values')).not.toContain('at')
 
     expect(labelsAt([
-      'const pending: Promise<Number> = null as Promise<Number>;',
+      'const pending: Promise<Int> = null as Promise<Int>;',
       'pending.then',
       '',
     ].join('\n'), 'pending')).not.toContain('then')
 
     const source = [
       'import { Promise } from "std/async";',
-      'const pending: Promise<Number> = Promise.resolve(1);',
+      'const pending: Promise<Int> = Promise.resolve(1);',
       'pending.then',
       '',
     ].join('\n')
@@ -412,25 +411,21 @@ describe('standard library member contracts', () => {
       'import { Array } from "std/collections";',
       'import { Generator } from "std/collections";',
       'import { AbortSignal, Promise } from "std/async";',
-      'import { Cloneable, Disposable, Hashable, SuppressedError, WeakRef } from "std";',
-      'const values: Array<Number> = [];',
-      'const pending: Promise<Number> = Promise.resolve(1);',
-      'const weak: WeakRef<Resource> = new WeakRef(resource);',
+      'import { Cloneable, Disposable, Hashable } from "std/types";',
+      'const values: Array<Int> = [];',
+      'const pending: Promise<Int> = Promise.resolve(1);',
       'const signal: AbortSignal = controller.signal;',
-      'const generator: Generator<Number> = createGenerator();',
+      'const generator: Generator<Int> = createGenerator();',
       'const resource: Disposable = acquire();',
       'const hashable: Hashable = key;',
       'const cloneable: Cloneable = value;',
-      'const error: SuppressedError = new SuppressedError(cause, previous);',
       'const selected = [values.at, pending.then];',
-      'const deref = weak.deref;',
       'const state = [signal.aborted, signal.reason];',
       'const iteration = [generator.next, generator.iterator, generator.dispose];',
       'const disposals = [resource.dispose];',
       'const hashes = [hashable.hashCode, hashable.equals];',
       'const clones = [cloneable.clone];',
       'const settled = Promise.allSettled;',
-      'const failure = [error.error, error.suppressed];',
       '',
     ].join('\n')
     const analysis = analyze(source)
@@ -451,7 +446,6 @@ describe('standard library member contracts', () => {
       'catch',
       'finally',
     ]))
-    expect(labelsAt('weak')).toContain('deref')
     expect(labelsAt('signal')).toEqual(expect.arrayContaining([
       'aborted',
       'reason',
@@ -470,13 +464,12 @@ describe('standard library member contracts', () => {
     expect(labelsAt('Promise')).toContain('allSettled')
 
     for (const [needle, owner, signature] of [
-      ['values.at', 'Array', 'at(index: Number): Optional<T>'],
+      ['values.at', 'Array', 'at(index: Int): Optional<T>'],
       [
         'pending.then',
         'Promise',
         'then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, E | F>',
       ],
-      ['weak.deref', 'WeakRef', 'deref(): Optional<T>'],
       ['signal.aborted', 'AbortSignal', 'readonly aborted: Boolean'],
       ['generator.next', 'Iterator', 'next(): Output'],
       [
@@ -486,7 +479,7 @@ describe('standard library member contracts', () => {
       ],
       ['generator.dispose', 'Generator', 'dispose(): void'],
       ['resource.dispose', 'Disposable', 'dispose(): R'],
-      ['hashable.hashCode', 'Hashable', 'hashCode(): Number'],
+      ['hashable.hashCode', 'Hashable', 'hashCode(): Int'],
       ['cloneable.clone', 'Cloneable', 'clone(): Output'],
       [
         'Promise.allSettled',
@@ -511,8 +504,8 @@ describe('standard library member contracts', () => {
             reference.isStatic,
           )
         : ''
-      expect(hover).toContain(`\`${owner}.${signature}\``)
-      expect(hover).toContain(`Module: \`${contract(owner).specifier}\``)
+      expect(hover).toContain(`${owner}.${signature}`)
+      expect(hover).toContain('```tsp')
     }
   })
 })

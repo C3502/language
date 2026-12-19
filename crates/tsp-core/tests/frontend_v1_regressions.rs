@@ -31,9 +31,9 @@ fn parse_error_contains(source: &str, expected: &str) {
 fn parses_class_heritage_types_and_expressions() {
     let source_file = parse_ok(
         r#"
-class Typed extends Base<Number> implements A, B {}
+class Typed extends Base<Int> implements A, B {}
 class Expression extends mixin(Base) {}
-const First = class extends factory<Number>(Base) {}
+const First = class extends factory<Int>(Base) {}
 const Second = class extends new Factory() {}
 "#,
     );
@@ -222,7 +222,7 @@ const nested: Statement = quote {
 fn allows_match_yield_inside_match_finally_but_not_delegated_yield() {
     parse_ok(
         r#"
-function* valid(value: Number): Generator<Number> {
+function* valid(value: Int): Generator<Int> {
   yield match (value) {
     _ => {
       try {
@@ -238,7 +238,7 @@ function* valid(value: Number): Generator<Number> {
 
     parse_error_contains(
         r#"
-function* invalid(value: Number): Generator<Number> {
+function* invalid(value: Int): Generator<Int> {
   yield match (value) {
     _ => {
       try {
@@ -257,12 +257,12 @@ function* invalid(value: Number): Generator<Number> {
 #[test]
 fn rejects_invalid_accessors_abstract_members_and_object_type_accessors() {
     for source in [
-        "class C { *get value(): Number { return 1 } }",
-        "class C { *set value(value: Number) {} }",
-        "abstract class C { static abstract value: Number }",
+        "class C { *get value(): Int { return 1 } }",
+        "class C { *set value(value: Int) {} }",
+        "abstract class C { static abstract value: Int }",
         "abstract class C { private abstract run(): void }",
         "abstract class C { abstract async run(): Promise<void> }",
-        "abstract class C { abstract *values(): Iterator<Number> }",
+        "abstract class C { abstract *values(): Iterator<Int> }",
     ] {
         assert!(
             parse(source).is_err(),
@@ -271,12 +271,12 @@ fn rejects_invalid_accessors_abstract_members_and_object_type_accessors() {
     }
 
     for source in [
-        "const value: { get current(value: Number): Number } = input",
+        "const value: { get current(value: Int): Int } = input",
         "const value: { set current() } = input",
-        "const value: { set current(value?: Number) } = input",
-        "const value: { set current(...value: Number[]) } = input",
-        "const value: { set current(value: Number): void } = input",
-        "const value: { readonly get current(): Number } = input",
+        "const value: { set current(value?: Int) } = input",
+        "const value: { set current(...value: Int[]) } = input",
+        "const value: { set current(value: Int): void } = input",
+        "const value: { readonly get current(): Int } = input",
     ] {
         assert!(
             parse(source).is_err(),
@@ -287,10 +287,10 @@ fn rejects_invalid_accessors_abstract_members_and_object_type_accessors() {
     parse_ok(
         r#"
 abstract class C {
-  protected abstract readonly value: Number
+  protected abstract readonly value: Int
   protected abstract run(): void
-  protected abstract get current(): Number
-  protected abstract set current(value: Number)
+  protected abstract get current(): Int
+  protected abstract set current(value: Int)
 }
 "#,
     );
@@ -300,8 +300,8 @@ abstract class C {
 fn validates_readonly_types_and_infer_contexts() {
     parse_ok(
         r#"
-const array: readonly Number[] = values
-const tuple: readonly [Number, String] = values
+const array: readonly Int[] = values
+const tuple: readonly [Int, String] = values
 const conditional: T extends Array<infer V> ? V : never = value
 type Select<T> {
   return match (T) {
@@ -313,7 +313,7 @@ type Select<T> {
     );
 
     for source in [
-        "const value: readonly Number = input",
+        "const value: readonly Int = input",
         "const value: infer T = input",
         "const value: _ = input",
         "const value: Array<infer T> = input",
@@ -413,8 +413,8 @@ macro Typed(declaration: ClassDeclaration): ClassDeclaration {
         "@Operator(\"+\") class C { run(): void {} }",
         "@OperatorPosition(\"infix\") class C {}",
         "@OperatorFixity(Additive) interface Addition {}",
-        "@OperatorReceiver(Left) interface Addition { add(value: Number): Number }",
-        "@OperatorEvaluation(\"deferred\") interface Addition { add(value: Number): Number }",
+        "@OperatorReceiver(Left) interface Addition { add(value: Int): Int }",
+        "@OperatorEvaluation(\"deferred\") interface Addition { add(value: Int): Int }",
         "@MacroPhase(MacroPhase.Syntax) macro M(declaration: ClassDeclaration): ClassDeclaration { return declaration }",
         "@MacroPhase(MacroPhase.Syntax) class C {}",
         "@MacroPhase(MacroPhase.Unknown) macro M(declaration: ClassDeclaration): ClassDeclaration { return declaration }",
@@ -435,7 +435,7 @@ import { Repeatable } from "std"
 
 @Repeatable
 annotation Required {
-  constructor(value: Number, optional?: String, ...rest: Boolean[]) {}
+  constructor(value: Int, optional?: String, ...rest: Boolean[]) {}
 }
 
 @Required(1)
@@ -449,7 +449,7 @@ class Many {}
 
     for source in [
         "annotation A {} @A(1) class C {}",
-        "annotation A { constructor(value: Number) {} } @A() class C {}",
+        "annotation A { constructor(value: Int) {} } @A() class C {}",
         "annotation A {} const value = @A",
         "annotation A {} const value = call(@A(1))",
     ] {
@@ -464,21 +464,21 @@ class Many {}
 fn validates_type_parameter_tuple_and_parenthesized_parameter_order() {
     parse_ok(
         r#"
-interface Box<T = Number, U = String> {}
-const tuple: [first: Number, second?: String, ...rest: Boolean[]] = value
-const callable: (first: Number, second?: String, ...rest: Boolean[]) => void = value
+interface Box<T = Int, U = String> {}
+const tuple: [first: Int, second?: String, ...rest: Boolean[]] = value
+const callable: (first: Int, second?: String, ...rest: Boolean[]) => void = value
 "#,
     );
 
     for source in [
-        "interface Box<T = Number, U> {}",
-        "function run<T = Number, U>(): void {}",
-        "const value: [first?: Number, second: String] = input",
-        "const value: [...items: Number[], last: String] = input",
-        "const value: [...items?: Number[]] = input",
-        "const value: [...first: Number[], ...second: String[]] = input",
-        "const value: (first?: Number, second: String) => void = input",
-        "const value: (...first: Number[], second: String) => void = input",
+        "interface Box<T = Int, U> {}",
+        "function run<T = Int, U>(): void {}",
+        "const value: [first?: Int, second: String] = input",
+        "const value: [...items: Int[], last: String] = input",
+        "const value: [...items?: Int[]] = input",
+        "const value: [...first: Int[], ...second: String[]] = input",
+        "const value: (first?: Int, second: String) => void = input",
+        "const value: (...first: Int[], second: String) => void = input",
         "const value = match (input) { [...rest,] => rest, _ => [] }",
     ] {
         assert!(
@@ -548,9 +548,9 @@ type Discarded<T> {
 #[test]
 fn parses_interface_member_names_without_confusing_signatures() {
     for source in [
-        "interface I { return: Number; new: Number }",
-        "interface I { return<T>(value: T): T; new(value: Number): Box<Number> }",
-        "interface I { return: Number, new: Number, run(): void }",
+        "interface I { return: Int; new: Int }",
+        "interface I { return<T>(value: T): T; new(value: Int): Box<Int> }",
+        "interface I { return: Int, new: Int, run(): void }",
     ] {
         parse_ok(source);
     }
@@ -587,11 +587,11 @@ macro KeepQualifiedType(value: Compiler.TypeNode): TypeNode {
   return value
 }
 
-@KeepQualifiedType(Box<Number>)
+@KeepQualifiedType(Box<Int>)
 class Qualified {}
 
 annotation Throws {
-  constructor(value: Number) {}
+  constructor(value: Int) {}
 }
 
 @Throws(1)
@@ -607,7 +607,7 @@ fn validates_module_export_and_declare_global_placement() {
 export { type default as DefaultType } from "./types"
 export * as "namespace" from "./module"
 declare global {
-  interface Number {
+  interface Int {
     isEven(): Boolean { return this % 2 == 0 }
   }
 }
@@ -619,8 +619,8 @@ declare global {
         "export default 1; export * as default from \"./module\"",
         "function run(): void { import { value } from \"./module\" }",
         "if (ready) { export { value } }",
-        "function run(): void { declare global { interface Number {} } }",
-        "namespace N { declare global { interface Number {} } }",
+        "function run(): void { declare global { interface Int {} } }",
+        "namespace N { declare global { interface Int {} } }",
         "declare global { export default 1 }",
     ] {
         assert!(
@@ -660,11 +660,11 @@ fn parses_async_and_generator_interface_default_methods() {
     let source_file = parse_ok(
         r#"
 interface AsyncValues {
-  async load(): Promise<Number> {
+  async load(): Promise<Int> {
     return await loadNumber()
   }
 
-  *values(): Generator<Number> {
+  *values(): Generator<Int> {
     yield 1
   }
 }
@@ -687,9 +687,9 @@ interface AsyncValues {
     assert!(values.is_generator);
 
     for source in [
-        "interface I { async load(): Promise<Number> }",
-        "interface I { *values(): Generator<Number> }",
-        "interface I { async *values(): Generator<Number> }",
+        "interface I { async load(): Promise<Int> }",
+        "interface I { *values(): Generator<Int> }",
+        "interface I { async *values(): Generator<Int> }",
     ] {
         parse_error_contains(source, "interface method body");
     }
@@ -714,7 +714,7 @@ const Generated = class {
 "#,
         r#"
 annotation Inner {
-  constructor(value: Number) {}
+  constructor(value: Int) {}
 }
 annotation Outer {
   constructor(inner: Inner) {}
@@ -748,7 +748,7 @@ macro Keep(declaration: ClassDeclaration, base: TypeNode, name: String): ClassDe
   return declaration
 }
 
-@Keep(Number, createName())
+@Keep(Int, createName())
 class Generated {}
 
 import { Imported } from "./macros"
@@ -843,12 +843,12 @@ fn covers_retention_and_conditional_macro_enum_arguments() {
     parse_ok(
         r#"
 import { Architecture, Evaluation, Platform } from "std"
-import { ArchitectureTarget, EvaluationTarget, PlatformTarget, Retention, RetentionPolicy } from "std"
+import { ArchitectureTarget, EvaluationTarget, PlatformTarget, Retention, AnnotationRetention } from "std"
 
-@Retention(RetentionPolicy.Source)
+@Retention(AnnotationRetention.Source)
 annotation SourceOnly {}
 
-@Retention(RetentionPolicy.Binary)
+@Retention(AnnotationRetention.Binary)
 annotation BinaryOnly {}
 
 @Evaluation(EvaluationTarget.CompileTime, EvaluationTarget.Runtime)
@@ -884,8 +884,8 @@ import { openFile } from "./native/windows"
 
     for source in [
         "@Marker import { value } from \"./module\"; annotation Marker {}",
-        "import { Retention, RetentionPolicy } from \"std\"\n@Retention(RetentionPolicy.Source) class Invalid {}",
-        "import { Retention, RetentionPolicy } from \"std\"\n@Retention(RetentionPolicy.Binary) interface Invalid {}",
+        "import { Retention, AnnotationRetention } from \"std\"\n@Retention(AnnotationRetention.Source) class Invalid {}",
+        "import { Retention, AnnotationRetention } from \"std\"\n@Retention(AnnotationRetention.Binary) interface Invalid {}",
     ] {
         assert!(
             parse(source).is_err(),

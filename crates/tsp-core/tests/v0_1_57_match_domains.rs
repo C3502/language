@@ -51,7 +51,7 @@ fn assert_non_exhaustive_containing(source: &str, expected: &str) {
 fn requires_exhaustive_number_matches() {
     assert_code(
         r#"
-function choose(value: Number): Number {
+function choose(value: Int): Int {
   return match (value) {
     0 => 0,
   }
@@ -65,7 +65,7 @@ function choose(value: Number): Number {
 fn requires_exhaustive_string_matches() {
     assert_code(
         r#"
-function choose(value: String): Number {
+function choose(value: String): Int {
   return match (value) {
     "zero" => 0,
   }
@@ -79,7 +79,7 @@ function choose(value: String): Number {
 fn requires_exhaustive_unknown_matches() {
     assert_code(
         r#"
-function choose(value: unknown): Number {
+function choose(value: unknown): Int {
   return match (value) {
     0 => 0,
   }
@@ -93,19 +93,19 @@ function choose(value: unknown): Number {
 fn accepts_catch_all_arms_for_number_string_and_unknown_matches() {
     resolve_ok(
         r#"
-function number(value: Number): Number {
+function number(value: Int): Int {
   return match (value) {
     _ => 0,
   }
 }
 
-function text(value: String): Number {
+function text(value: String): Int {
   return match (value) {
     _ => 0,
   }
 }
 
-function anything(value: unknown): Number {
+function anything(value: unknown): Int {
   return match (value) {
     _ => 0,
   }
@@ -118,7 +118,7 @@ function anything(value: unknown): Number {
 fn guards_never_establish_exhaustiveness() {
     assert_code(
         r#"
-function choose(value: Number, ready: Boolean): Number {
+function choose(value: Int, ready: Boolean): Int {
   return match (value) {
     _ if (ready) => 0,
   }
@@ -132,7 +132,7 @@ function choose(value: Number, ready: Boolean): Number {
 fn reports_unreachable_arms_after_an_unguarded_catch_all() {
     assert_validate_code(
         r#"
-function choose(value: Number): Number {
+function choose(value: Int): Int {
   return match (value) {
     _ => 0,
     1 => 1,
@@ -152,7 +152,7 @@ enum Maybe {
   None(),
 }
 
-function choose(value: Maybe): Number {
+function choose(value: Maybe): Int {
   return match (value) {
     Maybe.Some(true) => 1,
     Maybe.Some(false) => 2,
@@ -174,7 +174,7 @@ enum Maybe {
   None(),
 }
 
-function choose(value: Maybe, ready: Boolean): Number {
+function choose(value: Maybe, ready: Boolean): Int {
   return match (value) {
     Maybe.Some(flag) if (ready) => 1,
     Maybe.None() => 0,
@@ -199,7 +199,7 @@ enum Outer {
   Empty(),
 }
 
-function choose(value: Outer): Number {
+function choose(value: Outer): Int {
   return match (value) {
     Outer.Wrapped(Inner.A) => 1,
     Outer.Wrapped(Inner.B) => 2,
@@ -221,7 +221,7 @@ enum Outer {
   Empty(),
 }
 
-function choose(value: Outer): Number {
+function choose(value: Outer): Int {
   return match (value) {
     Outer.Wrapped(Inner.A) => 1,
     Outer.Empty() => 0,

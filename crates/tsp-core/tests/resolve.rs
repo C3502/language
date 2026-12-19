@@ -35,11 +35,11 @@ fn hoists_function_declarations_within_their_block() {
         r#"
 callLater()
 
-function callLater(): Number {
+function callLater(): Int {
   return helper()
 }
 
-function helper(): Number {
+function helper(): Int {
   return 1
 }
 "#,
@@ -50,11 +50,11 @@ function helper(): Number {
 fn allows_overload_declarations_to_share_a_name() {
     resolve_ok(
         r#"
-function convert(value: String): Number {
-  return Number(value)
+function convert(value: String): Int {
+  return 1
 }
 
-function convert(value: Number): String {
+function convert(value: Int): String {
   return String(value)
 }
 "#,
@@ -81,7 +81,7 @@ value = 2
 fn reports_undefined_names() {
     assert_resolve_error_contains("missing", "cannot find name `missing`");
     assert_resolve_error_contains(
-        "function read(): Number { return missing }",
+        "function read(): Int { return missing }",
         "cannot find name `missing`",
     );
 }
@@ -129,7 +129,7 @@ fn rejects_immutable_targets_inside_destructuring_assignments() {
     assert_resolve_error_contains(
         r#"
 class Box {
-  readonly value: Number = 1
+  readonly value: Int = 1
 }
 const box = new Box();
 [box.value] = [2]
@@ -141,7 +141,7 @@ const box = new Box();
         r#"
 import { Array } from "std/collections"
 let value = 1
-let rest: Array<Number> = [];
+let rest: Array<Int> = [];
 [value, ...rest] = [2, 3]
 "#,
     );
@@ -164,7 +164,7 @@ value++
 fn allows_parameter_reassignment() {
     resolve_ok(
         r#"
-function increment(value: Number): Number {
+function increment(value: Int): Int {
   value = value + 1
   return value
 }
@@ -216,9 +216,9 @@ fn allows_this_in_methods_and_capturing_arrows() {
     resolve_ok(
         r#"
 class Box {
-  value: Number = 1
+  value: Int = 1
 
-  read(): Number {
+  read(): Int {
     const readValue = () => this.value
     return readValue()
   }
@@ -229,8 +229,8 @@ class Box {
     assert_resolve_error_contains(
         r#"
 class Box {
-  read(): Number {
-    function readValue(): Number {
+  read(): Int {
+    function readValue(): Int {
       return this.value
     }
 
@@ -274,7 +274,7 @@ import { Promise } from "std/async"
 
 await Promise.resolve(1)
 
-async function load(): Promise<Number> {
+async function load(): Promise<Int> {
   return await Promise.resolve(1)
 }
 "#,
@@ -283,7 +283,7 @@ async function load(): Promise<Number> {
     assert_resolve_error_contains(
         r#"
 import { Promise } from "std/async"
-function load(): Number { return await Promise.resolve(1) }
+function load(): Int { return await Promise.resolve(1) }
 "#,
         "`await` is only allowed",
     );
@@ -292,11 +292,11 @@ function load(): Number { return await Promise.resolve(1) }
 #[test]
 fn validates_parameter_order_and_rest_position() {
     assert_resolve_error_contains(
-        "function read(first?: Number, second: Number): Number { return 1 }",
+        "function read(first?: Int, second: Int): Int { return 1 }",
         "a required parameter cannot follow an optional parameter",
     );
     assert_resolve_error_contains(
-        "function read(...values: Number[], extra: Number): Number { return 1 }",
+        "function read(...values: Int[], extra: Int): Int { return 1 }",
         "a rest parameter must be the last parameter",
     );
 }
@@ -304,7 +304,7 @@ fn validates_parameter_order_and_rest_position() {
 #[test]
 fn requires_const_initializers() {
     assert_resolve_error_contains(
-        "const value: Number",
+        "const value: Int",
         "`const` declarations require an initializer",
     );
 }

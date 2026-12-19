@@ -31,7 +31,7 @@ import { Error } from "std"
 class NetworkError extends Error {}
 class ProtocolError extends Error {}
 
-function request(): Promise<Number, NetworkError> {
+function request(): Promise<Int, NetworkError> {
   return Promise.reject(new NetworkError())
 }
 "#;
@@ -48,7 +48,7 @@ async function load() {
   return await request()
 }
 
-const pending: Promise<Number, NetworkError> = load()
+const pending: Promise<Int, NetworkError> = load()
 "#,
     ));
 
@@ -59,7 +59,7 @@ async function load() {
   return await request()
 }
 
-const lost: Promise<Number, never> = load()
+const lost: Promise<Int, never> = load()
 "#,
         ),
         "initializer-type-mismatch",
@@ -74,7 +74,7 @@ async function forward() {
   return request()
 }
 
-const pending: Promise<Number, NetworkError> = forward()
+const pending: Promise<Int, NetworkError> = forward()
 "#,
     ));
 }
@@ -85,7 +85,7 @@ fn propagates_rejections_from_async_closure_implicit_returns() {
         r#"
 const forward = async () => request()
 
-const pending: Promise<Number, NetworkError> = forward()
+const pending: Promise<Int, NetworkError> = forward()
 "#,
     ));
 
@@ -95,7 +95,7 @@ const forwardBlock = async () => {
   request()
 }
 
-const pendingBlock: Promise<Number, NetworkError> = forwardBlock()
+const pendingBlock: Promise<Int, NetworkError> = forwardBlock()
 "#,
     ));
 
@@ -104,7 +104,7 @@ const pendingBlock: Promise<Number, NetworkError> = forwardBlock()
             r#"
 const lost = async () => request()
 
-const pending: Promise<Number, never> = lost()
+const pending: Promise<Int, never> = lost()
 "#,
         ),
         "initializer-type-mismatch",
@@ -115,7 +115,7 @@ const pending: Promise<Number, never> = lost()
 fn infers_catch_bindings_from_awaited_rejections() {
     assert_ok(&source(
         r#"
-async function recover(): Promise<Number, never> {
+async function recover(): Promise<Int, never> {
   try {
     return await request()
   } catch (error) {
@@ -129,7 +129,7 @@ async function recover(): Promise<Number, never> {
     assert_code(
         &source(
             r#"
-async function recover(): Promise<Number, never> {
+async function recover(): Promise<Int, never> {
   try {
     return await request()
   } catch (error) {
@@ -147,7 +147,7 @@ async function recover(): Promise<Number, never> {
 fn keeps_explicit_catch_pattern_types() {
     assert_ok(&source(
         r#"
-async function recover(): Promise<Number, never> {
+async function recover(): Promise<Int, never> {
   try {
     return await request()
   } catch (error: NetworkError) {
@@ -164,11 +164,11 @@ fn checks_then_callbacks_and_propagates_their_rejections() {
     assert_ok(&source(
         r#"
 const mapped: Promise<String, NetworkError> = request().then((value) => {
-  const number: Number = value
+  const number: Int = value
   return String(number)
 })
 
-const rejected: Promise<Number, ProtocolError> = request().catch((error) => {
+const rejected: Promise<Int, ProtocolError> = request().catch((error) => {
   const network: NetworkError = error
   return Promise.reject(new ProtocolError())
 })
@@ -204,13 +204,13 @@ fn checks_finally_and_promise_combinators() {
 import type { PromiseSettledResult } from "std/async"
 import type { Array } from "std/collections"
 
-const cleaned: Promise<Number, Error> = request().finally(() => {
+const cleaned: Promise<Int, Error> = request().finally(() => {
   return Promise.reject(new ProtocolError())
 })
 
-const all: Promise<Array<Number>, NetworkError> = Promise.all([request(), request()])
-const raced: Promise<Number, NetworkError> = Promise.race([request(), request()])
-const settled: Promise<Array<PromiseSettledResult<Number, NetworkError>>, never> =
+const all: Promise<Array<Int>, NetworkError> = Promise.all([request(), request()])
+const raced: Promise<Int, NetworkError> = Promise.race([request(), request()])
+const settled: Promise<Array<PromiseSettledResult<Int, NetworkError>>, never> =
   Promise.allSettled([request(), request()])
 "#,
     ));
@@ -230,7 +230,7 @@ fn rejects_catch_without_a_rejection_source() {
     assert_code(
         &source(
             r#"
-async function noSource(): Promise<Number, never> {
+async function noSource(): Promise<Int, never> {
   try {
     return 1
   } catch {
@@ -247,7 +247,7 @@ async function noSource(): Promise<Number, never> {
 fn propagates_await_using_release_rejections() {
     assert_ok(&source(
         r#"
-import type { Disposable } from "std"
+import type { Disposable } from "std/types"
 
 class AsyncResource implements Disposable<Promise<void, ProtocolError>> {
   dispose(): Promise<void, ProtocolError> {
@@ -259,12 +259,12 @@ function openAsync(): AsyncResource {
   return new AsyncResource()
 }
 
-async function useAsync(): Promise<Number, ProtocolError> {
+async function useAsync(): Promise<Int, ProtocolError> {
   await using resource = openAsync()
   return 1
 }
 
-async function recoverAsync(): Promise<Number, never> {
+async function recoverAsync(): Promise<Int, never> {
   try {
     await using resource = openAsync()
     return 1
@@ -278,7 +278,7 @@ async function recoverAsync(): Promise<Number, never> {
     assert_code(
         &source(
             r#"
-import type { Disposable } from "std"
+import type { Disposable } from "std/types"
 
 class AsyncResource implements Disposable<Promise<void, ProtocolError>> {
   dispose(): Promise<void, ProtocolError> {
@@ -290,7 +290,7 @@ function openAsync(): AsyncResource {
   return new AsyncResource()
 }
 
-async function lostAsync(): Promise<Number, never> {
+async function lostAsync(): Promise<Int, never> {
   await using resource = openAsync()
   return 1
 }
@@ -304,7 +304,8 @@ async function lostAsync(): Promise<Number, never> {
 fn respects_disposal_constraints_on_generic_resources() {
     assert_ok(
         r#"
-import { type Disposable, Error } from "std"
+import { Error } from "std"
+import { type Disposable } from "std/types"
 import { Promise } from "std/async"
 
 class CloseError extends Error {}
@@ -323,7 +324,7 @@ async function closeLater<Resource extends Disposable<Promise<void, CloseError>>
 
     assert_code(
         r#"
-import type { Disposable } from "std"
+import type { Disposable } from "std/types"
 import { Promise } from "std/async"
 
 function closeTooSoon<Resource extends Disposable<Promise<void>>>(value: Resource): void {
@@ -335,7 +336,8 @@ function closeTooSoon<Resource extends Disposable<Promise<void>>>(value: Resourc
 
     assert_code(
         r#"
-import { type Disposable, Error } from "std"
+import { Error } from "std"
+import { type Disposable } from "std/types"
 import { Promise } from "std/async"
 
 class CloseError extends Error {}
@@ -354,19 +356,19 @@ async function closeWithoutEffect<Resource extends Disposable<Promise<void, Clos
 fn flattens_nested_promises_and_awaitable_unions() {
     assert_ok(&source(
         r#"
-import { Awaitable } from "std/async"
+import { Awaitable } from "std/types"
 
-function pick(flag: Boolean): Awaitable<Number, Error> {
+function pick(flag: Boolean): Awaitable<Int, Error> {
   if (flag) return 1
   return Promise.resolve(1)
 }
 
-const resolved: Promise<Number, Error> = Promise.resolve(pick(true))
+const resolved: Promise<Int, Error> = Promise.resolve(pick(true))
 
 async function read(
-  nested: Promise<Promise<Number, Error>, Error>,
-): Promise<Number, Error> {
-  const value: Number = await nested
+  nested: Promise<Promise<Int, Error>, Error>,
+): Promise<Int, Error> {
+  const value: Int = await nested
   return value
 }
 
@@ -374,7 +376,7 @@ async function load(flag: Boolean) {
   return pick(flag)
 }
 
-const exact: Promise<Number, Error> = load(true)
+const exact: Promise<Int, Error> = load(true)
 "#,
     ));
 }
@@ -386,12 +388,12 @@ fn propagates_for_await_rejections() {
 import type { Iterator, IteratorResult } from "std/collections"
 
 interface AsyncSource {
-  iterator(): Iterator<Number, void, Promise<IteratorResult<Number>, ProtocolError>>
+  iterator(): Iterator<Int, void, Promise<IteratorResult<Int>, ProtocolError>>
 }
 
 async function read(source: AsyncSource): Promise<void, ProtocolError> {
   for await (const value of source) {
-    const number: Number = value
+    const number: Int = value
   }
 }
 "#,
@@ -403,7 +405,7 @@ async function read(source: AsyncSource): Promise<void, ProtocolError> {
 import type { Iterator, IteratorResult } from "std/collections"
 
 interface AsyncSource {
-  iterator(): Iterator<Number, void, Promise<IteratorResult<Number>, ProtocolError>>
+  iterator(): Iterator<Int, void, Promise<IteratorResult<Int>, ProtocolError>>
 }
 
 async function lost(source: AsyncSource): Promise<void, never> {
@@ -439,9 +441,9 @@ fn typed_catches_filter_members_of_an_awaited_rejection_union() {
         r#"
 
 
-declare function requestEither(): Promise<Number, NetworkError | ProtocolError>
+declare function requestEither(): Promise<Int, NetworkError | ProtocolError>
 
-async function partiallyRecover(): Promise<Number, ProtocolError> {
+async function partiallyRecover(): Promise<Int, ProtocolError> {
   try {
     return await requestEither()
   } catch (error: NetworkError) {
@@ -449,7 +451,7 @@ async function partiallyRecover(): Promise<Number, ProtocolError> {
   }
 }
 
-async function fullyRecover(): Promise<Number, never> {
+async function fullyRecover(): Promise<Int, never> {
   try {
     return await requestEither()
   } catch (error: NetworkError) {
@@ -467,7 +469,7 @@ async function fullyRecover(): Promise<Number, never> {
 fn accepts_disposable_intersections_and_intersection_alias_resources() {
     assert_ok(&source(
         r#"
-import type { Disposable } from "std"
+import type { Disposable } from "std/types"
 
 interface Named {
   name: String
@@ -496,7 +498,7 @@ fn types_promise_static_calls_through_namespaces() {
         r#"
 import * as stdAsync from "std/async"
 
-const resolved: Promise<Number, never> = stdAsync.Promise.resolve(1)
+const resolved: Promise<Int, never> = stdAsync.Promise.resolve(1)
 "#,
     ));
 
@@ -505,7 +507,7 @@ const resolved: Promise<Number, never> = stdAsync.Promise.resolve(1)
             r#"
 import * as stdAsync from "std/async"
 
-const wrong: Number = stdAsync.Promise.resolve(1)
+const wrong: Int = stdAsync.Promise.resolve(1)
 "#,
         ),
         "initializer-type-mismatch",

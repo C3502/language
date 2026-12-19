@@ -31,7 +31,7 @@ import type {
 } from 'vscode-languageserver/node'
 import type { Completion, ParsedTypeReference } from './analysis'
 import type { CompilationTargetOptions } from './diagnostics'
-import type { StdDefinitionResolver } from './stdlib-definitions'
+import type { StdDeclarationRecord, StdDefinitionResolver } from './stdlib-definitions'
 import fs from 'node:fs'
 import path from 'node:path'
 import process from 'node:process'
@@ -40,6 +40,7 @@ import { TextDocument } from 'vscode-languageserver-textdocument'
 import {
   CodeActionKind,
   CompletionItemKind,
+  CompletionTriggerKind,
   createConnection,
   DocumentHighlightKind,
   MarkupKind,
@@ -54,6 +55,7 @@ import {
   completionReceiver,
   completions,
   declarationForWord,
+  declarationsEndingInRange,
   declaredTypeFor,
   flattenOutline,
   isIdentifier,
@@ -64,12 +66,14 @@ import {
   namedSpecifierSourceAt,
   offsetInsideStringOrComment,
   parseTypeReference,
+  quoteScopeAt,
   references,
   renderTypeReference,
   resolveName,
   resolveWord,
   splitTopLevelTypeParts,
   stdContractMemberReferenceAtWord,
+  stdDefinitionMemberReferenceAtWord,
   stdEnumMemberReferenceAtWord,
   stdMemberReferenceAtWord,
   stdValueAtReceiver,
@@ -77,6 +81,7 @@ import {
   targetAt,
   wordAt,
   wordPrefixStart,
+  wordsWithText,
 } from './analysis'
 import { loadBinding } from './binding'
 import { diagnosticScheduler } from './diagnostics'
@@ -92,10 +97,8 @@ import {
   stdExportCompletions,
   stdExportHasType,
   stdExportHasValue,
-  stdExportHoverMarkdown,
   stdExportSemanticTokenType,
   stdModule,
-  stdModuleHoverMarkdown,
   usesStdMemberDeclarations,
 } from './stdlib'
 import {
@@ -164,6 +167,16 @@ export function startServer(): void {
     semanticTokenTypes.map((type, index) => [type, index]),
   )
   const documentAnalyses = new Map<string, AnalyzeResult>()
+  const inlayHintCache = new Map<string, { analysis: AnalyzeResult, hints: InlayHint[] }>()
+  const inlayReturnsCache = new WeakMap<AnalyzeResult, Array<{ offset: number, type: string }>>()
+  const semanticTokensCache = new Map<string, {
+    version: number
+    analysis: AnalyzeResult | undefined
+    platform: string | undefined
+    architecture: string | undefined
+    evaluation: string | undefined
+    tokens: NativeSemanticToken[]
+  }>()
   let projectAnalyses = new Map<string, AnalyzeResult>()
   const exportIndex = new Map<string, { text: string, symbols: ImportableSymbol[] | null }>()
   let publishedDiagnosticUris = new Set<string>()
@@ -172,6 +185,7 @@ export function startServer(): void {
   let supportsFolderChanges = false
   let compilationTarget: CompilationTargetOptions = {}
   const stdDefinitions: StdDefinitionResolver = createStdDefinitionResolver()
+  const hoversWithDocumentation = new WeakSet<object>()
   const symbols = createCrossFileSymbols(
     documents,
     analysisForUri,
@@ -301,6 +315,9 @@ export function startServer(): void {
     compilationTarget = nextTarget
     externalDocuments.clear()
     documentAnalyses.clear()
+    projectAnalyses.clear()
+    semanticTokensCache.clear()
+    inlayHintCache.clear()
     exportIndex.clear()
     symbols.clearOccurrenceCache()
     scheduleDiagnostics()
@@ -308,12 +325,16 @@ export function startServer(): void {
 
   documents.onDidChangeContent(({ document }) => {
     documentAnalyses.delete(document.uri)
+    projectAnalyses.delete(document.uri)
+    inlayHintCache.clear()
     exportIndex.delete(document.uri)
     symbols.clearOccurrenceCache()
     scheduleDiagnostics()
   })
 
   documents.onDidOpen(({ document }) => {
+    projectAnalyses.delete(document.uri)
+    inlayHintCache.clear()
     externalDocuments.delete(document.uri)
     symbols.clearOccurrenceCache()
   })
@@ -322,6 +343,9 @@ export function startServer(): void {
 
   documents.onDidClose(({ document }) => {
     documentAnalyses.delete(document.uri)
+    projectAnalyses.delete(document.uri)
+    semanticTokensCache.delete(document.uri)
+    inlayHintCache.clear()
     exportIndex.delete(document.uri)
     externalDocuments.delete(document.uri)
     symbols.clearOccurrenceCache()
@@ -334,19 +358,21 @@ export function startServer(): void {
     symbols.clearWorkspaceFiles()
     exportIndex.clear()
     externalDocuments.clear()
+    projectAnalyses.clear()
+    semanticTokensCache.clear()
+    inlayHintCache.clear()
     symbols.clearOccurrenceCache()
     scheduleDiagnostics()
   })
   connection.onShutdown(() => diagnostics.dispose())
 
   connection.onHover((params): Hover | null => {
-    const hover = symbolHover(params)
     const document = documents.get(params.textDocument.uri)
-    const analysis = document && analysisAt(document, document.offsetAt(params.position))
     if (!document) {
-      return hover
+      return null
     }
     const offset = document.offsetAt(params.position)
+    const analysis = analysisAt(document, offset)
     const text = document.getText()
     if (!analysis) {
       const start = wordPrefixStart(text, offset)
@@ -355,6 +381,16 @@ export function startServer(): void {
       return docs ? { contents: { kind: MarkupKind.Markdown, value: `\`${label}\`\n\n${docs}` }, range: spanRange(document, { start, end: start + label.length }) } : null
     }
     const word = wordAt(analysis, offset)
+    const crossDeclaration = word
+      ? symbols.declarationAt({ document, analysis }, offset)
+      : undefined
+    const hover = symbolHoverAt(
+      document,
+      analysis,
+      offset,
+      word,
+      crossDeclaration,
+    )
     if (!word || word.span.start > offset || offset >= word.span.end) {
       return hover
     }
@@ -364,45 +400,24 @@ export function startServer(): void {
     }
     if (!Array.isArray(hover.contents) && typeof hover.contents === 'object' && 'kind' in hover.contents) {
       const target = symbols.stdDefinitionAt(analysis, word, offset, document)
-      const cross = target ? undefined : symbols.declarationAt({ document, analysis }, offset)
+      const cross = target ? undefined : crossDeclaration
       const origin = target ? stdDefinitions.documentForUri(target.uri) : cross?.document ?? document
       const start = target && origin ? origin.offsetAt(target.range.start) : (cross?.declaration ?? declarationForWord(analysis, word))?.fullSpan.start
       const docs = origin && start !== undefined ? declarationMarkdown(origin.getText(), start) : undefined
-      if (docs) {
+      if (docs && !hoversWithDocumentation.has(hover.contents) && !hover.contents.value.includes(docs)) {
         hover.contents.value += `\n\n${docs}`
       }
     }
     return hover
   })
 
-  function symbolHover(params: TextDocumentPositionParams): Hover | null {
-    const document = documents.get(params.textDocument.uri)
-    const analysis = document && analysisAt(document, document.offsetAt(params.position))
-    if (!document || !analysis) {
-      return null
-    }
-    const offset = document.offsetAt(params.position)
-    const moduleContext = moduleSpecifierContextAt(
-      document.getText(),
-      offset,
-    )
-    if (moduleContext && stdModule(moduleContext.specifier)) {
-      return {
-        contents: {
-          kind: MarkupKind.Markdown,
-          value: stdModuleHoverMarkdown(moduleContext.specifier),
-        },
-        range: spanRange(document, {
-          start: moduleContext.start,
-          end: moduleContext.end,
-        }),
-      }
-    }
-
-    const word = wordAt(analysis, offset)
-    const crossDeclaration = word
-      ? symbols.declarationAt({ document, analysis }, offset)
-      : undefined
+  function symbolHoverAt(
+    document: TextDocument,
+    analysis: AnalyzeResult,
+    offset: number,
+    word: Word | undefined,
+    crossDeclaration: { document: TextDocument, declaration: Declaration, detail: string, isStdPreludeClass: boolean } | undefined,
+  ): Hover | null {
     if (word && crossDeclaration?.isStdPreludeClass) {
       return hoverForDeclaration(
         document,
@@ -415,73 +430,67 @@ export function startServer(): void {
       ? stdEnumMemberReferenceAtWord(analysis, word)
       : undefined
     if (word && standardEnumMember) {
-      return {
-        contents: {
-          kind: MarkupKind.Markdown,
-          value: stdEnumMemberHoverMarkdown(
-            standardEnumMember.specifier,
-            standardEnumMember.enumName,
-            standardEnumMember.memberName,
-          ),
-        },
-        range: spanRange(document, word.span),
-      }
+      return hoverResult(
+        document,
+        word,
+        stdEnumMemberHoverMarkdown(
+          standardEnumMember.specifier,
+          standardEnumMember.enumName,
+          standardEnumMember.memberName,
+        ),
+      )
     }
     const standardMember = word
       ? stdMemberReferenceAtWord(analysis, word)
       : undefined
     if (word && standardMember) {
-      const exportInfo = stdExport(
+      const value = stdSymbolHoverMarkdown(
         standardMember.specifier,
         standardMember.exportName,
+        'value',
       )
-      if (exportInfo) {
-        return {
-          contents: {
-            kind: MarkupKind.Markdown,
-            value: stdExportHoverMarkdown(
-              standardMember.specifier,
-              exportInfo,
-            ),
-          },
-          range: spanRange(document, word.span),
-        }
+      if (value) {
+        return hoverResult(document, word, value)
       }
     }
     const contractMember = word
       ? stdContractMemberReferenceAtWord(analysis, word)
       : undefined
     if (word && contractMember) {
-      return {
-        contents: {
-          kind: MarkupKind.Markdown,
-          value: stdContractMemberHoverMarkdown(
-            contractMember.contract,
-            contractMember.member,
-            contractMember.isStatic,
-          ),
-        },
-        range: spanRange(document, word.span),
+      return hoverResult(
+        document,
+        word,
+        stdContractMemberHoverMarkdown(
+          contractMember.contract,
+          contractMember.member,
+          contractMember.isStatic,
+        ),
+      )
+    }
+    const stdDefinitionMember = word
+      ? stdDefinitionMemberReferenceAtWord(analysis, word)
+      : undefined
+    if (word && stdDefinitionMember) {
+      const value = stdMemberHoverMarkdown(
+        stdDefinitionMember.specifier,
+        stdDefinitionMember.owner,
+        stdDefinitionMember.member,
+      )
+      if (value) {
+        return hoverResult(document, word, value)
       }
     }
     const stdValueMember = word?.member && word.receiver
       ? stdValueAtReceiver(analysis, word.receiver, offset)
       : undefined
     if (word && stdValueMember) {
-      const value = stdTargetMarkdown(
-        stdDefinitions,
+      const value = stdMemberHoverMarkdown(
         stdValueMember.specifier,
         stdValueMember.exportName,
         word.text,
       )
       if (value) {
-        return {
-          contents: {
-            kind: MarkupKind.Markdown,
-            value,
-          },
-          range: spanRange(document, word.span),
-        }
+        return hoverResult(document, word, value)
       }
     }
 
@@ -517,25 +526,27 @@ export function startServer(): void {
     if (declaration.importSource) {
       const module = stdModule(declaration.importSource)
       if (module) {
-        const exportInfo
-          = declaration.importKind === 'namespace'
-            ? undefined
-            : stdExport(
-                module.specifier,
-                declaration.importedName ?? declaration.name,
-              )
-        return {
-          contents: {
-            kind: MarkupKind.Markdown,
-            value: exportInfo
-              ? exportInfo.namespace
-                ? stdTargetMarkdown(stdDefinitions, module.specifier, exportInfo.name)
-                ?? stdExportHoverMarkdown(module.specifier, exportInfo)
-                : stdExportHoverMarkdown(module.specifier, exportInfo)
-              : stdModuleHoverMarkdown(module.specifier),
-          },
-          range: spanRange(document, word.span),
+        if (declaration.importKind === 'namespace') {
+          return hoverResult(
+            document,
+            word,
+            stdHoverMarkdown(
+              [`module "${module.specifier}"`],
+              [],
+            ),
+          )
         }
+        const importedName = declaration.importedName ?? declaration.name
+        const value = stdSymbolHoverMarkdown(
+          module.specifier,
+          importedName,
+          stdSymbolPositionAt(document, analysis, word),
+        )
+        return hoverResult(
+          document,
+          word,
+          value ?? stdHoverMarkdown([`module "${module.specifier}"`], []),
+        )
       }
     }
     const external = declaration.importSource
@@ -587,16 +598,17 @@ export function startServer(): void {
           }
         : null
     }
+    const word = wordAt(analysis, offset)
+    const stdTarget = symbols.stdDefinitionAt(analysis, word, offset, document)
+    if (stdTarget) {
+      return stdTarget
+    }
     const crossFile = symbols.definitionAt(
       { document, analysis },
       offset,
     )
     if (crossFile) {
       return crossFile
-    }
-    const stdTarget = symbols.stdDefinitionAt(analysis, wordAt(analysis, offset), offset, document)
-    if (stdTarget) {
-      return stdTarget
     }
     const namespaceMember = symbols.namespaceMemberAt(
       { document, analysis },
@@ -611,7 +623,6 @@ export function startServer(): void {
         ),
       }
     }
-    const word = wordAt(analysis, offset)
     const declaration = word
       ? declarationForWord(analysis, word)
       : undefined
@@ -645,6 +656,7 @@ export function startServer(): void {
       return null
     }
     const offset = document.offsetAt(params.position)
+    const word = wordAt(analysis, offset)
     const crossFile = symbols.typeDefinitionAt(
       { document, analysis },
       offset,
@@ -652,11 +664,10 @@ export function startServer(): void {
     if (crossFile) {
       return crossFile
     }
-    const stdTarget = symbols.stdDefinitionAt(analysis, wordAt(analysis, offset), offset, document)
+    const stdTarget = symbols.stdDefinitionAt(analysis, word, offset, document)
     if (stdTarget) {
       return stdTarget
     }
-    const word = wordAt(analysis, offset)
     const declaration = word
       ? declarationForWord(analysis, word)
       : undefined
@@ -753,50 +764,74 @@ export function startServer(): void {
       start: document.offsetAt(range.start),
       end: document.offsetAt(range.end),
     }
-    const nativeTokens = binding.semanticTokens(
-      document.getText(),
-      compilationTarget.platform,
-      compilationTarget.architecture,
-      compilationTarget.evaluation,
-      fileUriPath(uri),
-    )
-    if (!analysis || !isUsableAnalysis(analysis)) {
-      return semanticTokens(
-        document,
-        nativeTokens,
-        semanticTokenTypeIndex,
-        bounds,
-      )
+    const cached = semanticTokensCache.get(uri)
+    let tokens: NativeSemanticToken[]
+    if (
+      cached
+      && cached.version === document.version
+      && cached.analysis === analysis
+      && cached.platform === compilationTarget.platform
+      && cached.architecture === compilationTarget.architecture
+      && cached.evaluation === compilationTarget.evaluation
+    ) {
+      tokens = cached.tokens
     }
-    const nativeTypes = new Map(
-      nativeTokens.map(token => [
-        semanticTokenSpanKey(token.span),
-        token.tokenType,
-      ]),
-    )
-    const crossFileTokens = analysis.words.flatMap((word) => {
-      const nativeType = nativeTypes.get(
-        semanticTokenSpanKey(word.span),
+    else {
+      const nativeTokens = binding.semanticTokens(
+        document.getText(),
+        compilationTarget.platform,
+        compilationTarget.architecture,
+        compilationTarget.evaluation,
+        fileUriPath(uri),
       )
-      if (nativeType !== undefined && nativeType !== 'variable') {
-        return []
+      if (!analysis || !isUsableAnalysis(analysis)) {
+        tokens = nativeTokens
       }
-      const standardType = standardSemanticTokenType(analysis, word)
-      if (standardType) {
-        return [{ span: word.span, tokenType: standardType }]
+      else {
+        const nativeTypes = new Map(
+          nativeTokens.map(token => [
+            semanticTokenSpanKey(token.span),
+            token.tokenType,
+          ]),
+        )
+        const crossFileTokens: NativeSemanticToken[] = []
+        for (const word of analysis.words) {
+          const nativeType = nativeTypes.get(
+            semanticTokenSpanKey(word.span),
+          )
+          if (nativeType !== undefined && nativeType !== 'variable') {
+            continue
+          }
+          const standardType = standardSemanticTokenType(analysis, word)
+          if (standardType) {
+            crossFileTokens.push({ span: word.span, tokenType: standardType })
+            continue
+          }
+          const tokenType = symbols.crossFileSemanticTokenType(
+            { document, analysis },
+            word,
+          )
+          if (tokenType) {
+            crossFileTokens.push({ span: word.span, tokenType })
+          }
+        }
+        tokens = mergeSemanticTokens(
+          nativeTokens,
+          crossFileTokens,
+        )
       }
-      const tokenType = symbols.crossFileSemanticTokenType(
-        { document, analysis },
-        word,
-      )
-      return tokenType ? [{ span: word.span, tokenType }] : []
-    })
+      semanticTokensCache.set(uri, {
+        version: document.version,
+        analysis,
+        platform: compilationTarget.platform,
+        architecture: compilationTarget.architecture,
+        evaluation: compilationTarget.evaluation,
+        tokens,
+      })
+    }
     return semanticTokens(
       document,
-      mergeSemanticTokens(
-        nativeTokens,
-        crossFileTokens,
-      ),
+      tokens,
       semanticTokenTypeIndex,
       bounds,
     )
@@ -906,6 +941,354 @@ export function startServer(): void {
     ]
   })
 
+  function stdNamespaceReferenceAt(
+    analysis: AnalyzeResult,
+    source: string,
+    offset: number,
+    receiver: string,
+  ): { specifier: string, owner: string } | undefined {
+    const segments = receiver.split('.').filter(Boolean)
+    const first = segments[0]
+    if (!first) {
+      return undefined
+    }
+    if (STD_PRELUDE.includes(first)) {
+      if (segments.length === 1) {
+        return { specifier: 'std', owner: receiver }
+      }
+      const parent = segments.slice(0, -1).join('.')
+      const member = segments.at(-1)!
+      return stdDefinitions.resolve('std', parent, member)
+        ? { specifier: 'std', owner: receiver }
+        : undefined
+    }
+    const index = resolveName(analysis, first, offset, false)
+    const declaration = index === undefined ? undefined : analysis.declarations[index]
+    if (
+      !declaration?.importSource
+      || !isStdSpecifier(declaration.importSource)
+    ) {
+      return undefined
+    }
+    const specifier = declaration.importSource
+    if (declaration.importKind === 'namespace') {
+      if (segments.length !== 2) {
+        return undefined
+      }
+      const owner = segments[1]!
+      return stdDefinitions.hasNamespace(specifier, owner)
+        ? { specifier, owner }
+        : undefined
+    }
+    if (declaration.importKind !== 'named' || segments.length !== 1) {
+      return undefined
+    }
+    const owner = declaration.importedName ?? declaration.name
+    return stdDefinitions.hasNamespace(specifier, owner)
+      ? { specifier, owner }
+      : undefined
+  }
+
+  function isStdPreludeOwner(receiver: string): boolean {
+    const segments = receiver.split('.').filter(Boolean)
+    const first = segments[0]
+    if (!first || !STD_PRELUDE.includes(first)) {
+      return false
+    }
+    if (segments.length === 1) {
+      return true
+    }
+    const parent = segments.slice(0, -1).join('.')
+    const member = segments.at(-1)!
+    return Boolean(stdDefinitions.resolve('std', parent, member))
+  }
+
+  function stdNamespaceMemberCompletions(
+    specifier: string,
+    owner: string,
+    prefix: string,
+    typePosition: boolean,
+  ): Completion[] {
+    const typeKinds = new Set(['interface', 'type', 'enum', 'class', 'annotation'])
+    const valueKinds = new Set(['function', 'const', 'let', 'var', 'class', 'enum', 'namespace', 'macro', 'method'])
+    const allowed = typePosition ? typeKinds : valueKinds
+    return stdDefinitions.namespaceMembers(specifier, owner)
+      .filter(member =>
+        member.name.startsWith(prefix)
+        && allowed.has(member.kind)
+        && member.isStatic !== false,
+      )
+      .map(member => ({
+        label: member.name,
+        kind: stdNamespaceMemberCompletionKind(member.kind),
+        detail: stdNamespaceMemberHeader(specifier, owner, member.name, member.kind, member.start),
+      }))
+      .sort((left, right) => compareText(left.label, right.label))
+  }
+
+  function stdNamespaceMemberCompletionKind(kind: string): number {
+    switch (kind) {
+      case 'function':
+      case 'macro':
+        return 3
+      case 'method':
+        return 2
+      case 'class':
+        return 7
+      case 'interface':
+      case 'type':
+        return 8
+      case 'namespace':
+        return 9
+      case 'enum':
+        return 13
+      default:
+        return 6
+    }
+  }
+
+  function stdSourceText(specifier: string): { source: string, uri: string } | undefined {
+    const uri = stdDefinitions.resolveModuleUri(specifier)
+    const document = uri ? stdDefinitions.documentForUri(uri) : undefined
+    return uri && document ? { source: document.getText(), uri } : undefined
+  }
+
+  function stdDeclarationLine(source: string, offset: number): { line: string, lineStart: number } {
+    const lineStart = source.lastIndexOf('\n', offset - 1) + 1
+    const lineEnd = source.indexOf('\n', offset)
+    return { line: source.slice(lineStart, lineEnd < 0 ? undefined : lineEnd).trim(), lineStart }
+  }
+
+  function stdStripDeclarationPrefix(line: string): string {
+    return line.replace(/^(?:export\s+)?(?:declare\s+)?(?:abstract\s+)?/, '').replace(/\s*\{$/, '').trim()
+  }
+
+  function stdTypeParameters(source: string, name: string): string {
+    const match = new RegExp(`(?:interface|class|type|enum)\s+${escapeRegExp(name)}(<[^>{]*>)`).exec(source)
+    return match?.[1] ?? ''
+  }
+
+  function stdDeclarationHeader(specifier: string, name: string, kind: string, offset: number): string {
+    const sourceInfo = stdSourceText(specifier)
+    if (!sourceInfo) {
+      return `${kind} ${name}`
+    }
+    const { source } = sourceInfo
+    const { line } = stdDeclarationLine(source, offset)
+    if (kind === 'namespace') {
+      return `namespace ${name}`
+    }
+    if (kind === 'interface' || kind === 'class') {
+      const params = stdTypeParameters(line, name)
+      return `${kind} ${name}${params}`
+    }
+    if (kind === 'enum') {
+      return `enum ${name}`
+    }
+    if (kind === 'annotation') {
+      return `annotation ${name}`
+    }
+    if (kind === 'type') {
+      const stripped = stdStripDeclarationPrefix(line).replace(/\s*\{$/, '').trim()
+      const equals = stripped.indexOf('=')
+      if (equals >= 0) {
+        return stripped.slice(0, stripped.includes('{', equals) ? stripped.indexOf('{', equals) : undefined).trim()
+      }
+      return stripped
+    }
+    const stripped = stdStripDeclarationPrefix(line).replace(/\s*\{$/, '').trim()
+    if (/^(?:async\s+)?(?:function|macro|annotation|const|let|var|class|interface|enum|type|namespace)\b/.test(stripped)) {
+      return stripped
+    }
+    return `${kind} ${name}`
+  }
+
+  function stdNamespaceMemberHeader(
+    specifier: string,
+    owner: string,
+    member: string,
+    kind: string,
+    offset: number,
+  ): string {
+    const sourceInfo = stdSourceText(specifier)
+    if (!sourceInfo) {
+      return `${kind} ${owner}.${member}`
+    }
+    const { source } = sourceInfo
+    const { line } = stdDeclarationLine(source, offset)
+    if (kind === 'interface' || kind === 'type' || kind === 'class' || kind === 'enum' || kind === 'annotation') {
+      return stdDeclarationHeader(specifier, member, kind, offset)
+    }
+    const stripped = stdStripDeclarationPrefix(line).replace(/\s*\{$/, '').trim()
+    if (kind === 'function') {
+      return stripped.replace(/^(async\s+)?function\s+[\w$]+/, `$1function ${owner}.${member}`)
+    }
+    if (kind === 'const' || kind === 'let' || kind === 'var') {
+      return stripped.replace(/^(const|let|var)\s+[\w$]+/, `$1 ${owner}.${member}`)
+    }
+    return stripped
+  }
+
+  function stdCodeBlock(text: string): string {
+    return `\`\`\`tsp\n${text}\n\`\`\``
+  }
+
+  function stdHoverMarkdown(texts: readonly string[], docs: readonly (string | undefined)[]): string {
+    const uniqueDocs = [...new Set(docs.filter((doc): doc is string => Boolean(doc)))]
+    const block = stdCodeBlock(texts.join('\n'))
+    return uniqueDocs.length ? `${block}\n\n${uniqueDocs.join('\n\n')}` : block
+  }
+
+  type StdSymbolPosition = 'value' | 'type' | 'declaration'
+
+  const STD_VALUE_DECLARATION_KINDS = [
+    'namespace',
+    'function',
+    'class',
+    'enum',
+    'macro',
+    'annotation',
+    'const',
+    'let',
+    'var',
+  ] as const
+  const STD_TYPE_DECLARATION_KINDS = [
+    'interface',
+    'class',
+    'enum',
+    'type',
+    'namespace',
+  ] as const
+
+  function stdDeclarationKindPriority(
+    kind: string,
+    position: StdSymbolPosition,
+  ): number {
+    const order = position === 'type'
+      ? STD_TYPE_DECLARATION_KINDS
+      : STD_VALUE_DECLARATION_KINDS
+    const index = (order as readonly string[]).indexOf(kind)
+    return index === -1 ? order.length : index
+  }
+
+  function stdDeclarationText(
+    specifier: string,
+    record: StdDeclarationRecord,
+  ): string {
+    const kind = record.kind
+    if (kind === 'interface' || kind === 'class' || kind === 'enum' || kind === 'namespace') {
+      return `${kind} ${record.name}`
+    }
+    const sourceInfo = stdSourceText(specifier)
+    if (!sourceInfo) {
+      return `${kind} ${record.name}`
+    }
+    const { line } = stdDeclarationLine(sourceInfo.source, record.start)
+    const stripped = stdStripDeclarationPrefix(line).replace(/\s*\{$/, '').trim()
+    if (kind === 'type') {
+      return stripped || `type ${record.name}`
+    }
+    if (kind === 'function' || kind === 'macro' || kind === 'annotation') {
+      return stripped || `${kind} ${record.name}`
+    }
+    return `${kind} ${record.name}`
+  }
+
+  function hoverResult(
+    document: TextDocument,
+    word: Word,
+    value: string,
+  ): Hover {
+    const contents = { kind: MarkupKind.Markdown, value }
+    hoversWithDocumentation.add(contents)
+    return {
+      contents,
+      range: spanRange(document, word.span),
+    }
+  }
+
+  function stdMemberDeclarationText(
+    specifier: string,
+    owner: string,
+    member: string,
+    span: SourceSpan,
+  ): string {
+    const sourceInfo = stdSourceText(specifier)
+    if (!sourceInfo) {
+      return `${owner}.${member}`
+    }
+    const { line } = stdDeclarationLine(sourceInfo.source, span.start)
+    const stripped = stdStripDeclarationPrefix(line).replace(/\s*\{$/, '').trim()
+    return stripped.replace(
+      /^(async\s+)?(function|macro|annotation|const|let|var)\s+([\w$]+)/,
+      (_match, async: string | undefined, keyword: string, name: string) =>
+        `${async ?? ''}${keyword} ${owner}.${name}`,
+    )
+  }
+
+  function stdMemberHoverMarkdown(
+    specifier: string,
+    owner: string,
+    member: string,
+  ): string | undefined {
+    const target = stdDefinitions.resolve(specifier, owner, member)
+    const sourceInfo = stdSourceText(specifier)
+    if (!target || !sourceInfo) {
+      return undefined
+    }
+    const text = stdMemberDeclarationText(
+      specifier,
+      owner,
+      member,
+      target.span,
+    )
+    const { lineStart } = stdDeclarationLine(sourceInfo.source, target.span.start)
+    const docs = declarationMarkdown(sourceInfo.source, lineStart)
+    return stdHoverMarkdown([text], [docs])
+  }
+
+  /**
+   * TypeScript-style quick info for a standard library symbol: the exact
+   * declaration is rendered inside a ```tsp``` code block and the matching
+   * JSDoc is attached exactly once.
+   */
+  function stdSymbolHoverMarkdown(
+    specifier: string,
+    name: string,
+    position: StdSymbolPosition,
+  ): string | undefined {
+    const records = stdDefinitions.declarations(specifier, name)
+    if (!records.length) {
+      return undefined
+    }
+    const source = stdSourceText(specifier)?.source
+    const views = records.map(record => ({
+      kind: record.kind,
+      text: stdDeclarationText(specifier, record),
+      docs: source ? declarationMarkdown(source, record.start) : undefined,
+    }))
+    let selected = views
+    if (position !== 'declaration') {
+      const allowed = position === 'type'
+        ? (STD_TYPE_DECLARATION_KINDS as readonly string[])
+        : (STD_VALUE_DECLARATION_KINDS as readonly string[])
+      const filtered = views.filter(view => allowed.includes(view.kind))
+      const pool = filtered.length ? filtered : views
+      selected = [
+        pool.reduce((best, view) =>
+          stdDeclarationKindPriority(view.kind, position)
+          < stdDeclarationKindPriority(best.kind, position)
+            ? view
+            : best,
+        ),
+      ]
+    }
+    const texts = selected.map(view =>
+      position === 'declaration' ? `(alias) ${view.text}` : view.text,
+    )
+    return stdHoverMarkdown(texts, selected.slice(0, 1).map(view => view.docs))
+  }
+
   connection.onCompletion((params) => {
     const document = documents.get(params.textDocument.uri)
     if (!document) {
@@ -914,6 +1297,13 @@ export function startServer(): void {
     const offset = document.offsetAt(params.position)
     const text = document.getText()
     const moduleContext = moduleSpecifierContextAt(text, offset)
+    if (
+      !moduleContext
+      && params.context?.triggerKind === CompletionTriggerKind.TriggerCharacter
+      && params.context.triggerCharacter === '/'
+    ) {
+      return { isIncomplete: false, items: [] }
+    }
     if (moduleContext) {
       const relative = moduleContext.prefix.startsWith('.')
       const candidates = relative
@@ -930,7 +1320,7 @@ export function startServer(): void {
       }
     }
     let analysis = analysisForUri(params.textDocument.uri)
-    if (!analysis || analysis.declarations.length === 0) {
+    if (!analysis || analysis.recovered || analysis.declarations.length === 0) {
       analysis = analyzeForCompletion(text, document.uri, offset) ?? analysis
     }
     const namedClause = namedSpecifierSourceAt(text, offset)
@@ -939,17 +1329,63 @@ export function startServer(): void {
       : undefined
     const start = wordPrefixStart(text, offset)
     const prefix = text.slice(start, offset)
-    const memberContext = completionReceiver(text, start)[0]
+    const [memberContext, receiverContext] = completionReceiver(text, start)
     const lexicalContext = !namedClause && !memberContext
       && !offsetInsideStringOrComment(text, start)
-    const crossFile = sourceUri && namedClause
+    let crossFile = sourceUri && namedClause
       ? workspaceExports(sourceUri, prefix, false)
           .filter(item => namedClause.isTypeOnly ? item.hasType : !item.typeOnly)
           .map(item => ({ label: item.label, kind: item.kind, detail: item.detail }))
       : analysis
         ? symbols.memberCompletions({ document, analysis }, text, offset)
         : undefined
+    if (memberContext && receiverContext && isStdPreludeOwner(receiverContext)) {
+      const receiverStart = text.lastIndexOf(receiverContext, start)
+      const lineStart = text.lastIndexOf('\n', receiverStart - 1) + 1
+      const typeContext = /\b(?:type|interface|class|extends|implements)\b[^=\n]*=\s*$/u.test(
+        text.slice(lineStart, start),
+      )
+      const preludeCompletions = stdNamespaceMemberCompletions(
+        'std',
+        receiverContext,
+        prefix,
+        typeContext || (
+          receiverStart >= 0
+          && Boolean(analysis)
+          && isTypePosition(analysis!, text, receiverStart)
+        ),
+      )
+      if (preludeCompletions.length) {
+        crossFile = preludeCompletions
+      }
+    }
+    if (
+      analysis
+      && memberContext
+      && receiverContext
+      && !isStdPreludeOwner(receiverContext)
+      && !(sourceUri && namedClause)
+    ) {
+      const stdNamespace = stdNamespaceReferenceAt(analysis, text, start, receiverContext)
+      if (stdNamespace) {
+        const receiverStart = text.lastIndexOf(receiverContext, start)
+        const typePosition = receiverStart >= 0
+          && !STD_PRELUDE.includes(receiverContext.split('.')[0] as typeof STD_PRELUDE[number])
+          && isTypePosition(analysis, text, receiverStart)
+        const namespaceCompletions = stdNamespaceMemberCompletions(stdNamespace.specifier, stdNamespace.owner, prefix, typePosition)
+        // A merged class/namespace keeps its static members reachable through the
+        // class value, so only replace the receiver completions when the
+        // namespace actually exports something for this position.
+        const hasClassValue = stdDefinitions
+          .declarations(stdNamespace.specifier, stdNamespace.owner)
+          .some(record => record.kind === 'class' || record.kind === 'enum')
+        if (namespaceCompletions.length || !hasClassValue) {
+          crossFile = namespaceCompletions
+        }
+      }
+    }
     let candidates: Completion[] = crossFile ?? completions(analysis, text, offset, symbols.preludeCompletions)
+    candidates = candidates.filter(item => !item.label.includes('__tspCompletion'))
     if (lexicalContext && analysis && isTypePosition(analysis, text, start)) {
       const scope = analysis
       candidates = candidates.filter((item) => {
@@ -1166,28 +1602,51 @@ export function startServer(): void {
     if (!document || !analysis) {
       return []
     }
-    const text = document.getText()
     const start = document.offsetAt(params.range.start)
     const end = document.offsetAt(params.range.end)
     if (end < start) {
       return []
     }
+    const cacheKey = `${params.textDocument.uri}\u0000${document.version}\u0000${start}:${end}`
+    const cached = inlayHintCache.get(cacheKey)
+    if (cached && cached.analysis === analysis) {
+      return cached.hints
+    }
+    const text = document.getText()
     const seenPositions = new Set<number>()
     const hints: InlayHint[] = []
-    for (const returns of [analysis.arrowReturns, analysis.macroReturns]) {
-      for (const item of returns ?? []) {
-        if (start <= item.offset && item.offset <= end && !seenPositions.has(item.offset)) {
-          seenPositions.add(item.offset)
-          hints.push({ position: document.positionAt(item.offset), label: `: ${item.type}`, kind: 1 })
-        }
+    let returns = inlayReturnsCache.get(analysis)
+    if (!returns) {
+      returns = [
+        ...analysis.arrowReturns ?? [],
+        ...analysis.macroReturns ?? [],
+      ].sort((left, right) => left.offset - right.offset)
+      inlayReturnsCache.set(analysis, returns)
+    }
+    let low = 0
+    let high = returns.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (returns[middle]!.offset < start) {
+        low = middle + 1
+      }
+      else {
+        high = middle
       }
     }
-    for (const declaration of analysis.declarations) {
-      if (
-        start > declaration.span.end
-        || declaration.span.end > end
-        || !isUnannotatedLetOrConst(text, declaration)
-      ) {
+    for (let position = low; position < returns.length; position += 1) {
+      const item = returns[position]!
+      if (item.offset > end) {
+        break
+      }
+      if (seenPositions.has(item.offset)) {
+        continue
+      }
+      seenPositions.add(item.offset)
+      hints.push({ position: document.positionAt(item.offset), label: `: ${item.type}`, kind: 1 })
+    }
+    for (const declaration of declarationsEndingInRange(analysis, start, end)) {
+      if (!isUnannotatedLetOrConst(text, declaration)) {
         continue
       }
       const typeName = declaration.typeName?.trim()
@@ -1202,51 +1661,60 @@ export function startServer(): void {
       })
     }
 
-    for (const call of callSitesIn(text, analysis)) {
-      if (!call.arguments.length) {
-        continue
-      }
-      const help = callSignatureHelp(
-        document,
-        analysis,
-        text,
-        call,
-      )
-      if (!help) {
-        continue
-      }
-      const signature
-        = help.signatures[help.activeSignature]
-          ?? help.signatures[0]
-      if (!signature) {
-        continue
-      }
-      for (const argument of call.arguments) {
-        if (
-          argument.isSpread
-          || argument.span.start < start
-          || argument.span.end > end
-          || argumentHasExplicitName(text, argument.span.start)
-        ) {
+    if (!params.textDocument.uri.endsWith('.d.tsp')) {
+      for (const call of callSitesInRange(text, analysis, start, end)) {
+        if (!call.arguments.length) {
           continue
         }
-        const name = signatureArgumentName(signature, argument.index)
-        if (!name || seenPositions.has(argument.span.start)) {
+        const argumentsInRange = call.arguments.filter(
+          argument =>
+            !argument.isSpread
+            && argument.span.start >= start
+            && argument.span.end <= end
+            && !argumentHasExplicitName(text, argument.span.start),
+        )
+        if (argumentsInRange.length === 0) {
           continue
         }
-        seenPositions.add(argument.span.start)
-        hints.push({
-          position: document.positionAt(argument.span.start),
-          label: `${name}:`,
-          kind: 2,
-          paddingRight: true,
-        })
+        const help = callSignatureHelp(
+          document,
+          analysis,
+          text,
+          call,
+        )
+        if (!help) {
+          continue
+        }
+        const signature
+          = help.signatures[help.activeSignature]
+            ?? help.signatures[0]
+        if (!signature) {
+          continue
+        }
+        for (const argument of argumentsInRange) {
+          const name = signatureArgumentName(signature, argument.index)
+          if (!name || seenPositions.has(argument.span.start)) {
+            continue
+          }
+          seenPositions.add(argument.span.start)
+          hints.push({
+            position: document.positionAt(argument.span.start),
+            label: `${name}:`,
+            kind: 2,
+            paddingRight: true,
+          })
+        }
       }
     }
-    return hints.sort((left, right) =>
+    const sorted = hints.sort((left, right) =>
       left.position.line - right.position.line
       || left.position.character - right.position.character,
     )
+    if (inlayHintCache.size >= 256) {
+      inlayHintCache.clear()
+    }
+    inlayHintCache.set(cacheKey, { analysis, hints: sorted })
+    return sorted
   })
 
   function callSignatureHelp(
@@ -1263,6 +1731,14 @@ export function startServer(): void {
           .reverse(),
       ]
       for (const offset of offsets) {
+        const native = binding.signatureHelp(
+          text,
+          offset,
+          fileUriPath(document.uri),
+        ) ?? undefined
+        if (native?.signatures.length) {
+          return native
+        }
         const help = symbols.signatureHelp(
           { document, analysis },
           text,
@@ -1481,7 +1957,6 @@ export function startServer(): void {
   }
 
   function scheduleDiagnostics() {
-    projectAnalyses.clear()
     diagnostics.schedule()
   }
 
@@ -1520,7 +1995,7 @@ export function startServer(): void {
       }
     }
     const analysis = documentAnalyses.get(uri) ?? analyzeSource(text, uri)
-    if (analysis.ok || analysis.declarations.length > 0) {
+    if (!analysis.recovered && (analysis.ok || analysis.declarations.length > 0)) {
       return analysis
     }
     const marker = '__tspCompletion'
@@ -1778,26 +2253,8 @@ interface SignaturePlan {
   declarations: Declaration[]
 }
 
-function stdTargetMarkdown(
-  stdDefinitions: StdDefinitionResolver,
-  specifier: string,
-  name: string,
-  member?: string,
-): string | undefined {
-  const target = stdDefinitions.resolve(specifier, name, member)
-  const stdDocument = target
-    ? stdDefinitions.documentForUri(target.uri)
-    : undefined
-  if (!target || !stdDocument) {
-    return undefined
-  }
-  const source = stdDocument.getText()
-  const lineStart = source.lastIndexOf('\n', target.span.start - 1) + 1
-  const lineEnd = source.indexOf('\n', target.span.start)
-  const line = source.slice(lineStart, lineEnd < 0 ? undefined : lineEnd).trim()
-  const documentation = declarationMarkdown(source, target.span.start)
-  const description = documentation ? `${documentation}\n\n` : ''
-  return `${description}\`\`\`tsp\n${line}\n\`\`\`\n\nModule: \`${specifier}\``
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function createCrossFileSymbols(
@@ -1948,9 +2405,26 @@ function createCrossFileSymbols(
         return locationFromStdTarget(target)
       }
     }
+    const stdDefinitionMember = stdDefinitionMemberReferenceAtWord(analysis, word)
+    if (stdDefinitionMember) {
+      const target = stdDefinitions.resolve(
+        stdDefinitionMember.specifier,
+        stdDefinitionMember.owner,
+        stdDefinitionMember.member,
+      )
+      if (target) {
+        return locationFromStdTarget(target)
+      }
+    }
     const localImport = importSpecifiersForStdDefinition(analysis, word)
     if (localImport) {
-      const target = stdDefinitions.resolve(
+      const target = stdDefinitions.resolveDeclaration(
+        localImport.specifier,
+        localImport.name,
+        stdDeclarationKindsForPosition(
+          stdSymbolPositionAt(document, analysis, word),
+        ),
+      ) ?? stdDefinitions.resolve(
         localImport.specifier,
         localImport.name,
       )
@@ -1973,10 +2447,14 @@ function createCrossFileSymbols(
       ? declarationForWord(analysis, word)
       : undefined
     if (declaration?.importSource && isStdSpecifier(declaration.importSource)) {
-      const target = stdDefinitions.resolve(
+      const importedName = declaration.importedName ?? declaration.name
+      const target = stdDefinitions.resolveDeclaration(
         declaration.importSource,
-        declaration.importedName ?? declaration.name,
-      )
+        importedName,
+        stdDeclarationKindsForPosition(
+          stdSymbolPositionAt(document, analysis, word),
+        ),
+      ) ?? stdDefinitions.resolve(declaration.importSource, importedName)
       if (target) {
         return locationFromStdTarget(target)
       }
@@ -2060,22 +2538,34 @@ function createCrossFileSymbols(
     }
   }
 
-  function allKnownSnapshots(): OpenDocument[] {
+  function allKnownSnapshots(requiredText?: string): OpenDocument[] {
     const snapshots = new Map<string, OpenDocument>()
     const openUris = new Set<string>()
+    const maybeContainsReferences = (text: string): boolean =>
+      !requiredText
+      || text.includes(requiredText)
+      || text.includes('import')
+      || text.includes('export')
     for (const document of documents.all()) {
       openUris.add(document.uri)
+      if (!maybeContainsReferences(document.getText())) {
+        continue
+      }
       const analysis = analysisForUri(document.uri)
       if (analysis) {
         snapshots.set(document.uri, { document, analysis })
       }
     }
-    for (const uri of [...externalDocuments.keys()]) {
-      if (!openUris.has(uri)) {
-        const snapshot = documentForUri(uri)
-        if (snapshot) {
-          snapshots.set(uri, snapshot)
-        }
+    for (const [uri, known] of [...externalDocuments.entries()]) {
+      if (openUris.has(uri)) {
+        continue
+      }
+      if (!maybeContainsReferences(known.document.getText())) {
+        continue
+      }
+      const snapshot = documentForUri(uri)
+      if (snapshot) {
+        snapshots.set(uri, snapshot)
       }
     }
     return [...snapshots.values()]
@@ -2414,7 +2904,10 @@ function createCrossFileSymbols(
       && (!preferLogical || occurrence.role === 'namespace-alias')
     ) {
       const key = occurrence.binding.key
-      return snapshot.analysis.words.flatMap((word) => {
+      const words = occurrence.binding.name
+        ? wordsWithText(snapshot.analysis, occurrence.binding.name)
+        : snapshot.analysis.words
+      return words.flatMap((word) => {
         const candidate = occurrenceForWord(snapshot, word)
         return candidate?.binding?.key === key ? [candidate] : []
       })
@@ -2423,10 +2916,12 @@ function createCrossFileSymbols(
       return undefined
     }
     const key = occurrence.logical.key
+    const logicalName = occurrence.logical.name
+    const filterName = logicalName && logicalName !== '*' ? logicalName : undefined
     const result: SemanticOccurrence[] = []
     const processed = new Set<string>()
     while (true) {
-      const pending = allKnownSnapshots().filter(
+      const pending = allKnownSnapshots(filterName).filter(
         candidate => !processed.has(candidate.document.uri),
       )
       if (pending.length === 0) {
@@ -2434,10 +2929,69 @@ function createCrossFileSymbols(
       }
       for (const known of pending) {
         processed.add(known.document.uri)
-        for (const word of known.analysis.words) {
-          const candidate = occurrenceForWord(known, word)
-          if (candidate?.logical?.key === key) {
-            result.push(candidate)
+        if (!filterName) {
+          for (const word of known.analysis.words) {
+            const candidate = occurrenceForWord(known, word)
+            if (candidate?.logical?.key === key) {
+              result.push(candidate)
+            }
+          }
+          continue
+        }
+        const text = known.document.getText()
+        if (
+          !text.includes(filterName)
+          && !text.includes('import')
+          && !text.includes('export')
+        ) {
+          continue
+        }
+        const names = new Set<string>([filterName])
+        for (const declaration of known.analysis.declarations) {
+          if (!declaration.importSource) {
+            continue
+          }
+          const stdImport = isStdSpecifier(declaration.importSource)
+          if (
+            declaration.name === filterName
+            || declaration.importedName === filterName
+            || !stdImport
+          ) {
+            names.add(declaration.name)
+          }
+          if (declaration.importKind === 'namespace' && !stdImport) {
+            const moduleUri = resolveDocumentUri(
+              known.document.uri,
+              declaration.importSource,
+            )
+            if (moduleUri) {
+              for (const name of moduleExportNames(moduleUri, new Set())) {
+                names.add(name)
+              }
+            }
+          }
+        }
+        for (const binding of known.analysis.exports) {
+          if (
+            binding.name === filterName
+            || binding.importedName === filterName
+            || (
+              binding.moduleSource
+              && !isStdSpecifier(binding.moduleSource)
+            )
+          ) {
+            names.add(binding.name)
+            if (binding.importedName) {
+              names.add(binding.importedName)
+            }
+          }
+        }
+        for (const name of names) {
+          for (const word of wordsWithText(known.analysis, name)) {
+            const candidate = occurrenceForWord(known, word)
+            if (candidate?.logical?.key === key) {
+              result.push(candidate)
+            }
           }
         }
       }
@@ -2873,9 +3427,28 @@ function createCrossFileSymbols(
     if (braceEnd < 0 || braceEnd > bounds.end) {
       return []
     }
-    const words = snapshot.analysis.words.filter(
-      word => word.span.start > braceStart && word.span.end < braceEnd,
-    )
+    const allWords = snapshot.analysis.words
+    let low = 0
+    let high = allWords.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (allWords[middle]!.span.start <= braceStart) {
+        low = middle + 1
+      }
+      else {
+        high = middle
+      }
+    }
+    const words: Word[] = []
+    for (let position = low; position < allWords.length; position += 1) {
+      const word = allWords[position]!
+      if (word.span.end >= braceEnd) {
+        break
+      }
+      if (word.span.start > braceStart) {
+        words.push(word)
+      }
+    }
     const segments: Array<{ start: number, end: number }> = []
     let segmentStart = braceStart + 1
     for (let index = braceStart + 1; index < braceEnd; index += 1) {
@@ -2916,14 +3489,26 @@ function createCrossFileSymbols(
     marker: SourceSpan,
   ): SourceSpan {
     const text = snapshot.document.getText()
-    const exportWord = [...snapshot.analysis.words]
-      .reverse()
-      .find(
-        word =>
-          word.text === 'export'
-          && word.span.end <= marker.start
-          && !text.slice(word.span.end, marker.start).includes(';'),
-      )
+    const exports = wordsWithText(snapshot.analysis, 'export')
+    let low = 0
+    let high = exports.length
+    while (low < high) {
+      const middle = (low + high) >> 1
+      if (exports[middle]!.span.end <= marker.start) {
+        low = middle + 1
+      }
+      else {
+        high = middle
+      }
+    }
+    let exportWord: Word | undefined
+    for (let position = low - 1; position >= 0; position -= 1) {
+      const candidate = exports[position]!
+      if (!text.slice(candidate.span.end, marker.start).includes(';')) {
+        exportWord = candidate
+        break
+      }
+    }
     const start = exportWord?.span.start ?? Math.max(0, marker.start - 200)
     const semicolon = text.indexOf(';', marker.end)
     return {
@@ -4644,18 +5229,13 @@ function createCrossFileSymbols(
   }
 
   function preludeCompletions(prefix: string): Completion[] {
-    return STD_PRELUDE.flatMap((name) => {
-      const declaration = name.startsWith(prefix)
-        ? stdPreludeDeclaration(name)?.declaration
-        : undefined
-      return declaration
-        ? [{
-            label: declaration.name,
-            kind: declaration.completionKind,
-            detail: declaration.detail,
-          }]
-        : []
-    })
+    return STD_PRELUDE
+      .filter(name => name.startsWith(prefix))
+      .map(name => ({
+        label: name,
+        kind: CompletionItemKind.Class,
+        detail: `class ${name}`,
+      }))
   }
 
   function resolveNamespaceRelativeDeclaration(
@@ -4977,11 +5557,14 @@ function createCrossFileSymbols(
     if (!plan) {
       return undefined
     }
-    const synthetic = syntheticSignatureHelp(plan, call)
-    if (synthetic) {
-      return synthetic
+    const fallback = fallbackSignatureHelp(plan, call)
+    if (fallback) {
+      return fallback
     }
-    return fallbackSignatureHelp(plan, call)
+    if (quoteScopeAt(snapshot.analysis, offset)) {
+      return undefined
+    }
+    return syntheticSignatureHelp(plan, call)
   }
 
   function signaturePlan(
@@ -5160,6 +5743,7 @@ function createCrossFileSymbols(
       }
       return undefined
     }
+    const declarationScope = declaration.quoteScope ?? undefined
     if (declaration.kind === 'class') {
       const name = qualifiedDeclarationName(declaration)
       return {
@@ -5168,7 +5752,8 @@ function createCrossFileSymbols(
         declarations: snapshot.analysis.declarations.filter(
           candidate =>
             candidate.kind === 'constructor'
-            && candidate.container === declaration.name,
+            && candidate.container === declaration.name
+            && sameOptionalSpan(candidate.quoteScope, declarationScope),
         ),
       }
     }
@@ -5181,6 +5766,7 @@ function createCrossFileSymbols(
           candidate =>
             candidate.member
             && candidate.container === declaration.name
+            && sameOptionalSpan(candidate.quoteScope, declarationScope)
             && (constructor ? candidate.name === 'new' : candidate.name === 'call'),
         ),
       }
@@ -5193,7 +5779,8 @@ function createCrossFileSymbols(
         declarations: snapshot.analysis.declarations.filter(
           candidate =>
             candidate.member
-            && candidate.container === declaration.name,
+            && candidate.container === declaration.name
+            && sameOptionalSpan(candidate.quoteScope, declarationScope),
         ),
       }
     }
@@ -5206,7 +5793,8 @@ function createCrossFileSymbols(
           candidate =>
             candidate.kind === 'function'
             && candidate.name === declaration.name
-            && candidate.container === declaration.container,
+            && candidate.container === declaration.container
+            && sameOptionalSpan(candidate.quoteScope, declarationScope),
         ),
       }
     }
@@ -5239,8 +5827,8 @@ function createCrossFileSymbols(
     const expression = plan.instanceType
       ? `const __tsp_signature_receiver: ${plan.instanceType} = null as ${plan.instanceType}; __tsp_signature_receiver.${call.name}`
       : plan.expression
-    const synthetic = `${source}\n${expression}(${call.argumentsText}`
-    const help = nativeSignatureHelp(synthetic, synthetic.length)
+    const synthetic = `${source}\n${expression}(${call.argumentsText})`
+    const help = nativeSignatureHelp(synthetic, synthetic.length - 1)
     return help ?? undefined
   }
 
@@ -5625,6 +6213,48 @@ function hoverForDeclaration(
   }
 }
 
+type StdSymbolPosition = 'value' | 'type' | 'declaration'
+
+const STD_VALUE_DECLARATION_KINDS = [
+  'namespace',
+  'function',
+  'class',
+  'enum',
+  'macro',
+  'annotation',
+  'const',
+  'let',
+  'var',
+] as const
+const STD_TYPE_DECLARATION_KINDS = [
+  'interface',
+  'class',
+  'enum',
+  'type',
+  'namespace',
+] as const
+
+function stdDeclarationKindsForPosition(
+  position: StdSymbolPosition,
+): readonly string[] {
+  return position === 'value'
+    ? STD_VALUE_DECLARATION_KINDS
+    : STD_TYPE_DECLARATION_KINDS
+}
+
+function stdSymbolPositionAt(
+  document: TextDocument,
+  analysis: AnalyzeResult,
+  word: Word,
+): StdSymbolPosition {
+  const text = document.getText()
+  const named = namedSpecifierSourceAt(text, word.span.start)
+  if (named && isStdSpecifier(named.specifier)) {
+    return 'declaration'
+  }
+  return isTypePosition(analysis, text, word.span.start) ? 'type' : 'value'
+}
+
 function isTypePosition(analysis: AnalyzeResult, source: string, offset: number): boolean {
   const before = source.slice(0, offset)
   if (/\b(?:new|instanceof|class\s+[\w$]+(?:\s*<[^>{}]*>)?\s+extends)\s*$/u.test(before)) {
@@ -5720,6 +6350,16 @@ function compareHierarchyTargets(left: DeclarationTarget, right: DeclarationTarg
 
 function sameSpan(left: SourceSpan, right: SourceSpan): boolean {
   return left.start === right.start && left.end === right.end
+}
+
+function sameOptionalSpan(
+  left: SourceSpan | null | undefined,
+  right: SourceSpan | null | undefined,
+): boolean {
+  if (!left || !right) {
+    return !left && !right
+  }
+  return sameSpan(left, right)
 }
 
 function memberDeclarationSignature(document: TextDocument, declaration: Declaration): string {
@@ -5963,6 +6603,24 @@ interface InlayCallSite {
   trailingClosure?: SourceSpan
 }
 
+const TRAILING_CALL_TYPE_PREFIXES = new Set([
+  ':',
+  'as',
+  'annotation',
+  'class',
+  'const',
+  'enum',
+  'extends',
+  'function',
+  'implements',
+  'interface',
+  'let',
+  'macro',
+  'namespace',
+  'type',
+  'var',
+])
+
 const NON_CALL_KEYWORDS = new Set([
   'annotation',
   'case',
@@ -6081,6 +6739,7 @@ function callSitesIn(
       || trailingStarts.has(token.start)
       || !braces.has(index + 1)
       || allDeclarationNames.has(tokenSpanKey(token.start, token.end))
+      || TRAILING_CALL_TYPE_PREFIXES.has(tokens[index - 1]?.text ?? '')
       || isAnnotationCallee(tokens, index + 1)
     ) {
       continue
@@ -6117,6 +6776,71 @@ function callSitesIn(
     const isNew = tokens[start - 1]?.text === 'new'
     return { isNew, span: { start: tokens[isNew ? start - 1 : start]!.start, end } }
   }
+}
+
+interface InlayCallSiteIndex {
+  calls: InlayCallSite[]
+  order: number[]
+  prefixMaxEnd: number[]
+}
+
+const inlayCallSiteIndexes = new WeakMap<AnalyzeResult, InlayCallSiteIndex>()
+
+function callSitesInRange(
+  source: string,
+  analysis: AnalyzeResult,
+  start: number,
+  end: number,
+): InlayCallSite[] {
+  let index = inlayCallSiteIndexes.get(analysis)
+  if (!index) {
+    const calls = callSitesIn(source, analysis)
+    const order = [...calls.keys()].sort(
+      (left, right) =>
+        calls[left]!.span.start - calls[right]!.span.start
+        || calls[left]!.span.end - calls[right]!.span.end,
+    )
+    const prefixMaxEnd = Array.from<number>({ length: order.length }).fill(0)
+    let maxEnd = 0
+    for (let position = 0; position < order.length; position += 1) {
+      const callEnd = calls[order[position]!]!.span.end
+      if (callEnd > maxEnd) {
+        maxEnd = callEnd
+      }
+      prefixMaxEnd[position] = maxEnd
+    }
+    index = { calls, order, prefixMaxEnd }
+    inlayCallSiteIndexes.set(analysis, index)
+  }
+  const { calls, order, prefixMaxEnd } = index
+  let low = 0
+  let high = order.length - 1
+  let rightmost = -1
+  while (low <= high) {
+    const middle = (low + high) >> 1
+    if (calls[order[middle]!]!.span.start <= end) {
+      rightmost = middle
+      low = middle + 1
+    }
+    else {
+      high = middle - 1
+    }
+  }
+  if (rightmost < 0) {
+    return []
+  }
+  const result: InlayCallSite[] = []
+  for (
+    let cursor = rightmost;
+    cursor >= 0 && prefixMaxEnd[cursor]! >= start;
+    cursor -= 1
+  ) {
+    const call = calls[order[cursor]!]!
+    if (call.span.end >= start && call.span.start <= end) {
+      result.push(call)
+    }
+  }
+  return result.sort((left, right) => left.span.start - right.span.start)
 }
 
 function isCallParen(

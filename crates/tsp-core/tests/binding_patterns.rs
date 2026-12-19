@@ -65,11 +65,11 @@ fn parses_array_destructuring_in_variables_parameters_and_arrows() {
         r#"
 const [first, , [second = first], ...rest] = [1, undefined, [3], 4, 5]
 
-function sum([left, right]: [Number, Number]): Number {
+function sum([left, right]: [Int, Int]): Int {
   return left + right
 }
 
-const pair = ([left, right = left]: [Number, Number]) => left + right
+const pair = ([left, right = left]: [Int, Int]) => left + right
 "#,
     );
 
@@ -151,7 +151,7 @@ fn rejects_object_destructuring_and_invalid_rest_patterns() {
     assert!(parse_error_message("const [...rest, last] = value")
         .contains("rest binding element must be last"));
     assert!(
-        parse_error_message("class User { constructor(public [value]: [Number]) {} }")
+        parse_error_message("class User { constructor(public [value]: [Int]) {} }")
             .contains("parameter properties require an identifier")
     );
 }
@@ -165,7 +165,7 @@ first
 second
 rest
 
-function sum([left, right]: [Number, Number]): Number {
+function sum([left, right]: [Int, Int]): Int {
   return left + right
 }
 
@@ -183,7 +183,7 @@ for (const [key, value] of [["a", 1]]) {
         "cannot find name `missing`",
     );
     assert_resolve_error_contains(
-        "let [value]: Number[]",
+        "let [value]: Int[]",
         "array destructuring declarations require an initializer",
     );
 }

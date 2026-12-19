@@ -33,16 +33,16 @@ fn infers_for_of_elements_from_arrays_tuples_strings_and_iterables() {
 import { Array } from "std/collections"
 import type { Iterable } from "std/collections"
 
-function fromArray(values: Array<Number>): Number {
+function fromArray(values: Array<Int>): Int {
   for (const value of values) {
     return value
   }
   return 0
 }
 
-function fromTuple(values: [Number, Number]): void {
+function fromTuple(values: [Int, Int]): void {
   for (const value of values) {
-    const number: Number = value
+    const number: Int = value
   }
 }
 
@@ -52,7 +52,7 @@ function fromString(value: String): void {
   }
 }
 
-function fromIterable(values: Iterable<Number>): Number {
+function fromIterable(values: Iterable<Int>): Int {
   for (const value of values) {
     return value
   }
@@ -66,7 +66,7 @@ function fromIterable(values: Iterable<Number>): Number {
 fn rejects_known_non_iterable_sources_and_wrong_element_uses() {
     assert_message(
         r#"
-const value: Number = 1
+const value: Int = 1
 for (const item of value) {}
 "#,
         "for...of requires a value implementing Iterable or Iterator",
@@ -76,13 +76,13 @@ for (const item of value) {}
         r#"
 import { Array } from "std/collections"
 
-function read(values: Array<Number>): void {
+function read(values: Array<Int>): void {
   for (const value of values) {
     const wrong: String = value
   }
 }
 "#,
-        "initializer expects `String`, but received `Number`",
+        "initializer expects `String`, but received `Int`",
     );
 }
 
@@ -93,7 +93,7 @@ fn awaits_promises_produced_by_for_await_of() {
 import { Array } from "std/collections"
 import { Promise } from "std/async"
 
-async function sum(values: Array<Promise<Number>>): Promise<Number> {
+async function sum(values: Array<Promise<Int>>): Promise<Int> {
   let total = 0
   for await (const value of values) {
     total += value
@@ -110,7 +110,7 @@ fn rejects_direct_iterators_without_iterable_contract() {
         r#"
 import type { Iterator } from "std/collections"
 
-function read(iterator: Iterator<Number>): void {
+function read(iterator: Iterator<Int>): void {
   for (const value of iterator) {}
 }
 "#,

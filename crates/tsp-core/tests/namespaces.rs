@@ -20,7 +20,7 @@ fn parses_nested_and_dotted_namespaces() {
         r#"
 export namespace Geometry {
   export class Circle {
-    constructor(public radius: Number) {}
+    constructor(public radius: Int) {}
   }
 
   export namespace Http {
@@ -66,7 +66,7 @@ fn parses_declare_global_and_namespace_merged_types() {
     let source_file = parse_ok(
         r#"
 declare global {
-  interface Number {
+  interface Int {
     isEven(): Boolean {
       return this % 2 == 0
     }
@@ -79,7 +79,7 @@ class HttpClient {
 
 namespace HttpClient {
   export class Config {
-    timeout: Number = 5000
+    timeout: Int = 5000
   }
 }
 
@@ -151,7 +151,7 @@ import { openFile } from "./native/windows"
 
 @Architecture(ArchitectureTarget.X64)
 @Evaluation(EvaluationTarget.CompileTime)
-function calculate(): Number {
+function calculate(): Int {
   return 100
 }
 "#,
@@ -277,15 +277,15 @@ namespace Generic {
     return [first, second]
   }
 
-  export function bounded<T extends Number>(value: T): T {
+  export function bounded<T extends Int>(value: T): T {
     return value
   }
 }
 
 const explicit: String = Generic.identity<String>("value")
-const inferred: Number = Generic.identity(1)
-const paired: [Number, String] = Generic.pair(1, "value")
-const bounded: Number = Generic.bounded<Number>(1)
+const inferred: Int = Generic.identity(1)
+const paired: [Int, String] = Generic.pair(1, "value")
+const bounded: Int = Generic.bounded<Int>(1)
 "#,
     );
 }
@@ -295,36 +295,36 @@ fn reports_namespace_generic_call_argument_and_constraint_errors() {
     assert_resolve_code(
         r#"
 namespace Generic {
-  export function constrained<T extends Number>(value: T): T {
+  export function constrained<T extends Int>(value: T): T {
     return value
   }
 }
 
-const value: Number = Generic.constrained<String>("value")
+const value: Int = Generic.constrained<String>("value")
 "#,
         "type-argument-constraint",
     );
     assert_resolve_code(
         r#"
 namespace Generic {
-  export function constrained<T extends Number>(value: T): T {
+  export function constrained<T extends Int>(value: T): T {
     return value
   }
 }
 
-const value = Generic.constrained<Number, Number>(1)
+const value = Generic.constrained<Int, Int>(1)
 "#,
         "type-argument-count",
     );
     assert_resolve_code(
         r#"
 namespace Generic {
-  export function constrained<T extends Number>(value: T): T {
+  export function constrained<T extends Int>(value: T): T {
     return value
   }
 }
 
-const value = Generic.constrained<Number>("value")
+const value = Generic.constrained<Int>("value")
 "#,
         "argument-type",
     );
@@ -342,7 +342,7 @@ namespace Picker {
     return value
   }
 
-  export function select(value: Base): Number {
+  export function select(value: Base): Int {
     return 1
   }
 
@@ -352,8 +352,8 @@ namespace Picker {
 }
 
 const specific: String = Picker.select(new Derived())
-const base: Number = Picker.select(new Base())
-const generic: Number = Picker.select<Number>(1)
+const base: Int = Picker.select(new Base())
+const generic: Int = Picker.select<Int>(1)
 "#,
     );
 }
@@ -363,19 +363,19 @@ fn merges_namespace_function_overloads_across_declarations() {
     resolve_ok(
         r#"
 namespace Converter {
-  export function convert(value: Number): String {
+  export function convert(value: Int): String {
     return "number"
   }
 }
 
 namespace Converter {
-  export function convert(value: String): Number {
+  export function convert(value: String): Int {
     return 1
   }
 }
 
 const text: String = Converter.convert(1)
-const count: Number = Converter.convert("value")
+const count: Int = Converter.convert("value")
 "#,
     );
 }
@@ -385,8 +385,8 @@ fn supports_typeof_namespace_aliases_and_values() {
     resolve_ok(
         r#"
 namespace Models {
-  export const version: Number = 1
-  export let current: Number = 1
+  export const version: Int = 1
+  export let current: Int = 1
 
   export function make<T>(value: T): T {
     return value
@@ -395,7 +395,7 @@ namespace Models {
   export namespace Admin {
     export const name: String = "admin"
 
-    export function id(value: Number): String {
+    export function id(value: Int): String {
       return "id"
     }
   }
@@ -409,9 +409,9 @@ const direct: typeof Models = Models
 const copy: typeof models = direct
 const admin: AdminValue = models.Admin
 
-const version: Number = models.version
+const version: Int = models.version
 const made: String = models.make<String>("value")
-const inferred: Number = models.make(1)
+const inferred: Int = models.make(1)
 const adminName: String = admin.name
 const adminId: String = admin.id(1)
 
@@ -422,7 +422,7 @@ models.current = 2
     assert_resolve_code(
         r#"
 namespace Models {
-  export const version: Number = 1
+  export const version: Int = 1
 }
 
 const models: typeof Models = Models
@@ -454,8 +454,8 @@ fn merges_nested_and_dotted_namespaces_with_generic_and_readonly_members() {
         r#"
 namespace Network {
   export namespace Http {
-    export let attempts: Number = 1
-    export const timeout: Number = 5
+    export let attempts: Int = 1
+    export const timeout: Int = 5
 
     export function request<T>(value: T): T {
       return value
@@ -469,9 +469,9 @@ namespace Network.Http {
   }
 }
 
-const attempts: Number = Network.Http.attempts
+const attempts: Int = Network.Http.attempts
 Network.Http.attempts = 2
-const timeout: Number = Network.Http.timeout
+const timeout: Int = Network.Http.timeout
 const requested: String = Network.Http.request<String>("value")
 const pinged: String = Network.Http.ping()
 const snapshot: typeof Network.Http = Network.Http
@@ -482,7 +482,7 @@ const snapshot: typeof Network.Http = Network.Http
         r#"
 namespace Network {
   export namespace Http {
-    export const timeout: Number = 5
+    export const timeout: Int = 5
   }
 }
 

@@ -11,24 +11,47 @@ export interface StdDefinitionTarget {
   span: SourceSpan
 }
 
+export interface StdDeclarationRecord {
+  name: string
+  kind: string
+  span: SourceSpan
+  start: number
+}
+
+export interface StdNamespaceMemberRecord {
+  name: string
+  kind: string
+  exported: boolean
+  isStatic?: boolean
+  span: SourceSpan
+  start: number
+}
+
 interface StdDefinitionModule {
   uri: string
   document: TextDocument
   source: string
   declarations: Map<string, SourceSpan>
   declarationKinds: Map<string, string>
+  declarationsByName: Map<string, StdDeclarationRecord[]>
   exportedClasses: ReadonlySet<string>
   members: Map<string, SourceSpan>
+  namespaceMembers: Map<string, SourceSpan>
+  namespaceMemberLists: Map<string, StdNamespaceMemberRecord[]>
 }
 
+// Only top-level declarations start at column 0. Nested declarations inside
+// namespaces/interfaces are always indented and must not enter the module
+// declaration table (otherwise a namespace member such as `create` would
+// overwrite unrelated top-level lookups and cut namespace regions short).
 const DECLARATION_PATTERN
-  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(class|interface|enum|function|macro|annotation|type|namespace)\s+([A-Za-z_$][\w$]*)/gm
-const DECLARATION_START_PATTERN
-  = /^[ \t]*export\s+(?:declare\s+)?(?:abstract\s+)?(?:class|interface|enum|function|macro|annotation|type|namespace)\b/gm
+  = /^export\s+(?:declare\s+)?(?:abstract\s+)?(class|interface|enum|function|macro|annotation|type|namespace)\s+([A-Za-z_$][\w$]*)/gm
 const ENUM_MEMBER_PATTERN
   = /^([ \t]*)([A-Z_$][\w$]*)(?:\s*\([^)]*\))?\s*(?:[=,:]|$)/i
 const RE_EXPORT_PATTERN = /^export\s+\{\s*([A-Za-z_$][\w$]*)\s*\}\s*(?:;\s*)?$/gm
-const CONSTANT_PATTERN = /^[ \t]*(?:export\s+)?declare\s+const\s+([A-Za-z_$][\w$]*)\b/gm
+const CONSTANT_PATTERN = /^declare\s+const\s+([A-Za-z_$][\w$]*)\b/gm
+const TYPE_MEMBER_PATTERN = /^([ \t]*)(?:(?:public|private|protected|static|abstract|readonly|get|set)\s+)*([A-Za-z_$][\w$]*)\??\s*(?:[(:<=]|$)/
+const NAMESPACE_MEMBER_PATTERN = /^([ \t]*)(?:(?:export|declare)\s+)*(?:abstract\s+)?(?:function|const|let|var|class|interface|enum|type|namespace)\s+([A-Za-z_$][\w$]*)/
 
 interface DeclarationRegion {
   name: string
@@ -78,76 +101,140 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
     ? nestedDirectory
     : rootDirectory
   const modules = new Map<string, StdDefinitionModule | null>()
+  const moduleFiles = new Map<string, { filePath: string, uri: string } | null>()
+  const modulesByUri = new Map<string, StdDefinitionModule>()
 
   return {
     rootDirectory,
     documentForUri(uri: string): TextDocument | undefined {
-      for (const module of modules.values()) {
-        if (module?.uri === uri) {
-          return module.document
-        }
-      }
-      return undefined
+      return modulesByUri.get(uri)?.document
     },
     resolveModuleUri(specifier: string): string | undefined {
-      return loadModule(specifier)?.uri
+      return moduleFile(specifier)?.uri
     },
     exportedClasses(specifier: string): ReadonlySet<string> | undefined {
       return loadModule(specifier)?.exportedClasses
+    },
+    resolveMember(specifier: string, owner: string, member: string): StdDefinitionTarget | undefined {
+      const module = loadModule(specifier)
+      const span = module ? resolveMemberSpan(module, specifier, owner, member) : undefined
+      return span && module ? { uri: module.uri, span } : undefined
     },
     resolve(specifier: string, name: string, member?: string): StdDefinitionTarget | undefined {
       const module = loadModule(specifier)
       if (!module) {
         return undefined
       }
-      let span = member
-        ? module.members.get(`${name}.${member}`)
+      const span = member
+        ? resolveMemberSpan(module, specifier, name, member)
+        ?? (name === member ? module.declarations.get(name) : undefined)
         : module.declarations.get(name) ?? module.members.get(name)
-      if (!span && member) {
-        if (name === member) {
-          span = module.declarations.get(name)
-        }
-        else if (!stdEnumMembers(specifier, name) && module.declarationKinds.get(name) !== 'type') {
-          span = module.declarations.get(`${name}.${member}`)
-            ?? module.declarations.get(member) ?? module.declarations.get(name)
-        }
-      }
       return span ? { uri: module.uri, span } : undefined
     },
+    declarations(specifier: string, name: string): readonly StdDeclarationRecord[] {
+      return loadModule(specifier)?.declarationsByName.get(name) ?? []
+    },
+    hasNamespace(specifier: string, name: string): boolean {
+      return Boolean(loadModule(specifier)?.declarationsByName.get(name)?.some(record => record.kind === 'namespace'))
+    },
+    resolveDeclaration(
+      specifier: string,
+      name: string,
+      kinds?: readonly string[],
+    ): StdDefinitionTarget | undefined {
+      const module = loadModule(specifier)
+      const records = module?.declarationsByName.get(name) ?? []
+      const record = kinds?.length
+        ? records.find(candidate => kinds.includes(candidate.kind))
+        : records[0]
+      return record && module ? { uri: module.uri, span: record.span } : undefined
+    },
+    namespaceMembers(specifier: string, owner: string): readonly StdNamespaceMemberRecord[] {
+      return loadModule(specifier)?.namespaceMemberLists.get(owner) ?? []
+    },
+    namespaceMember(
+      specifier: string,
+      owner: string,
+      member: string,
+    ): StdNamespaceMemberRecord | undefined {
+      return loadModule(specifier)?.namespaceMemberLists.get(owner)?.find(candidate => candidate.name === member)
+    },
+    declarationRecord(specifier: string, name: string, member?: string): StdDeclarationRecord | undefined {
+      const module = loadModule(specifier)
+      if (!module) {
+        return undefined
+      }
+      if (member) {
+        const namespaceRecord = module.namespaceMemberLists.get(name)?.find(candidate => candidate.name === member)
+        if (namespaceRecord) {
+          return namespaceRecord
+        }
+      }
+      return module.declarationsByName.get(name)?.find(record => record.kind !== 'namespace')
+        ?? module.declarationsByName.get(name)?.[0]
+    },
+  }
+
+  function moduleFile(specifier: string): { filePath: string, uri: string } | undefined {
+    if (moduleFiles.has(specifier)) {
+      return moduleFiles.get(specifier) ?? undefined
+    }
+    const relativeFile = resolveStdlibSpecifier(specifier)
+    if (!relativeFile) {
+      moduleFiles.set(specifier, null)
+      return undefined
+    }
+    const filePath = path.join(directory, relativeFile)
+    try {
+      if (!fs.statSync(filePath).isFile()) {
+        moduleFiles.set(specifier, null)
+        return undefined
+      }
+    }
+    catch {
+      moduleFiles.set(specifier, null)
+      return undefined
+    }
+    const info = { filePath, uri: url.pathToFileURL(filePath).href }
+    moduleFiles.set(specifier, info)
+    return info
   }
 
   function loadModule(specifier: string): StdDefinitionModule | undefined {
     if (modules.has(specifier)) {
       return modules.get(specifier) ?? undefined
     }
-    const relativeFile = resolveStdlibSpecifier(specifier)
-    if (!relativeFile) {
+    const file = moduleFile(specifier)
+    if (!file) {
       modules.set(specifier, null)
       return undefined
     }
-    const filePath = path.join(directory, relativeFile)
     let source: string
     try {
-      source = fs.readFileSync(filePath, 'utf8')
+      source = fs.readFileSync(file.filePath, 'utf8')
     }
     catch {
       modules.set(specifier, null)
       return undefined
     }
-    const uri = url.pathToFileURL(filePath).href
+    const uri = file.uri
     const document = TextDocument.create(uri, 'tsp', 0, source)
-    const { declarations, declarationKinds, exportedClasses } = indexDeclarations(source)
-    const members = indexMembers(specifier, source, declarations)
+    const { declarations, declarationKinds, declarationsByName, exportedClasses, regions } = indexDeclarations(source)
+    const { members, namespaceMembers, namespaceMemberLists } = indexMembers(specifier, source, declarations, regions)
     const module: StdDefinitionModule = {
       uri,
       document,
       source,
       declarations,
       declarationKinds,
+      declarationsByName,
       exportedClasses,
       members,
+      namespaceMembers,
+      namespaceMemberLists,
     }
     modules.set(specifier, module)
+    modulesByUri.set(uri, module)
     return module
   }
 }
@@ -157,15 +244,27 @@ export type StdDefinitionResolver = ReturnType<typeof createStdDefinitionResolve
 function indexDeclarations(source: string) {
   const declarations = new Map<string, SourceSpan>()
   const declarationKinds = new Map<string, string>()
+  const declarationsByName = new Map<string, StdDeclarationRecord[]>()
   const exportedClasses = new Set<string>()
+  const regions: DeclarationRegion[] = []
+  const addRecord = (name: string, kind: string, start: number, declarationStart: number) => {
+    const list = declarationsByName.get(name) ?? []
+    list.push({ name, kind, span: { start, end: start + name.length }, start: declarationStart })
+    declarationsByName.set(name, list)
+  }
   for (const match of source.matchAll(DECLARATION_PATTERN)) {
     const [, kind, name] = match
     if (!name || !kind) {
       continue
     }
     const start = match.index + match[0].lastIndexOf(name)
-    declarations.set(name, { start, end: start + name.length })
-    declarationKinds.set(name, kind)
+    addRecord(name, kind, start, match.index)
+    const previousKind = declarationKinds.get(name)
+    if (!declarations.has(name) || (previousKind === 'namespace' && kind !== 'namespace')) {
+      declarations.set(name, { start, end: start + name.length })
+      declarationKinds.set(name, kind)
+    }
+    regions.push({ name, start: match.index })
     if (kind === 'class') {
       exportedClasses.add(name)
     }
@@ -185,60 +284,258 @@ function indexDeclarations(source: string) {
       continue
     }
     const start = match.index + match[0].indexOf(name)
+    addRecord(name, 'const', start, match.index)
     declarations.set(name, { start, end: start + name.length })
   }
-  return { declarations, declarationKinds, exportedClasses }
+  return { declarations, declarationKinds, declarationsByName, exportedClasses, regions }
+}
+
+function resolveMemberSpan(
+  module: StdDefinitionModule,
+  specifier: string,
+  owner: string,
+  member: string,
+): SourceSpan | undefined {
+  const key = `${owner}.${member}`
+  const span = module.namespaceMembers.get(key) ?? module.members.get(key)
+  if (span) {
+    return span
+  }
+  if (owner === member) {
+    return module.declarations.get(owner)
+  }
+  if (stdEnumMembers(specifier, owner) || module.declarationKinds.get(owner) === 'type') {
+    return undefined
+  }
+  return undefined
 }
 
 function indexMembers(
   specifier: string,
   source: string,
   declarations: ReadonlyMap<string, SourceSpan>,
-): Map<string, SourceSpan> {
+  regions: DeclarationRegion[],
+): {
+  members: Map<string, SourceSpan>
+  namespaceMembers: Map<string, SourceSpan>
+  namespaceMemberLists: Map<string, StdNamespaceMemberRecord[]>
+} {
   const result = new Map<string, SourceSpan>()
-  const regions = declarationRegions(source, declarations)
+  const namespaceMembers = new Map<string, SourceSpan>()
+  const namespaceMemberLists = new Map<string, StdNamespaceMemberRecord[]>()
+
+  const addMember = (
+    owner: string,
+    name: string,
+    kind: string,
+    exported: boolean,
+    start: number,
+    isStatic?: boolean,
+  ): void => {
+    const span = { start, end: start + name.length }
+    result.set(`${owner}.${name}`, span)
+    namespaceMembers.set(`${owner}.${name}`, span)
+    const list = namespaceMemberLists.get(owner) ?? []
+    const existing = list.find(member => member.name === name && member.isStatic === isStatic)
+    if (!existing) {
+      list.push({
+        name,
+        kind,
+        exported,
+        isStatic,
+        span,
+        start,
+      })
+      namespaceMemberLists.set(owner, list)
+    }
+  }
+
   for (let index = 0; index < regions.length; index += 1) {
     const region = regions[index]!
     const next = regions[index + 1]?.start ?? source.length
-    const body = source.slice(region.start, next)
-    const isEnum = /^export\s+(?:declare\s+)?enum\b/.test(body)
-    const isNamespace = /^export\s+(?:declare\s+)?namespace\b/.test(body)
-    const valueMembers = isEnum ? stdValueEnumMembers(specifier, region.name) : undefined
-    const braceStart = body.indexOf('{')
-    const braceEnd = body.lastIndexOf('}')
-    const memberBody = braceStart >= 0 && braceEnd > braceStart
-      ? body.slice(braceStart + 1, braceEnd)
-      : ''
+    const declaration = source.slice(region.start, next)
+    const kind = declarationKindAt(declaration)
+    indexRegion(
+      region.name,
+      region.start,
+      next,
+      kind,
+      true,
+    )
+  }
+
+  function indexRegion(
+    owner: string,
+    declarationStart: number,
+    limit: number,
+    kind: string,
+    exported: boolean,
+  ): void {
+    const braceStart = findOpeningBrace(source, declarationStart, limit)
+    if (braceStart < 0) {
+      return
+    }
+    const braceEnd = findMatchingBrace(source, braceStart, limit)
+    if (braceEnd < 0) {
+      return
+    }
+    const memberBody = source.slice(braceStart + 1, braceEnd)
     let lineOffset = 0
     for (const line of memberBody.split('\n')) {
+      const absoluteLineStart = braceStart + 1 + lineOffset
       const trimmed = line.trim()
-      if (trimmed === '' || trimmed.startsWith('//') || trimmed.startsWith('/*') || trimmed.startsWith('*')) {
+      if (
+        trimmed === ''
+        || trimmed.startsWith('//')
+        || trimmed.startsWith('/*')
+        || trimmed.startsWith('*')
+      ) {
         lineOffset += line.length + 1
         continue
       }
+
+      const isEnum = kind === 'enum'
+      const isNamespace = kind === 'namespace'
       const match = isEnum
         ? enumMemberMatch(line)
         : isNamespace
           ? namespaceMemberMatch(line)
           : typeMemberMatch(line)
       const member = match?.name
-      if (
-        !member
-        || member === 'constructor'
-        || (valueMembers && !valueMembers.some(value => value.name === member))
-      ) {
+      if (!member || member === 'constructor') {
         lineOffset += line.length + 1
         continue
       }
-      const start = region.start + braceStart + 1 + lineOffset + match.index
-      result.set(`${region.name}.${member}`, {
-        start,
-        end: start + member.length,
-      })
+
+      const memberStart = absoluteLineStart + match.index
+      const memberKind = isEnum
+        ? 'const'
+        : /\b(function|const|let|var|class|interface|enum|type|namespace)\b/.exec(trimmed)?.[1]
+          ?? (kind === 'class' || kind === 'interface' ? 'method' : 'const')
+      const nested = isNamespace
+        ? namespaceMemberMatch(line)
+        : undefined
+      const nestedKind = nested
+        ? /\b(class|interface|enum|type|namespace)\b/.exec(trimmed)?.[1]
+        : undefined
+      const memberExported = isNamespace
+        ? /^\s*export\b/.test(line)
+        : exported
+      const memberIsStatic = kind === 'class' || kind === 'interface'
+        ? /\bstatic\b/.test(trimmed)
+        : undefined
+
+      if (isEnum) {
+        const valueMemberList = stdValueEnumMembers(specifier, owner)
+        if (valueMemberList && !valueMemberList.some(value => value.name === member)) {
+          lineOffset += line.length + 1
+          continue
+        }
+      }
+
+      addMember(
+        owner,
+        member,
+        memberKind,
+        memberExported,
+        memberStart,
+        memberIsStatic,
+      )
+
+      if (nestedKind) {
+        const nestedLimit = findMatchingBrace(
+          source,
+          findOpeningBrace(source, memberStart, braceEnd),
+          braceEnd,
+        )
+        if (nestedLimit >= 0) {
+          indexRegion(
+            `${owner}.${member}`,
+            memberStart,
+            nestedLimit + 1,
+            nestedKind,
+            memberExported,
+          )
+        }
+      }
       lineOffset += line.length + 1
     }
   }
-  return result
+
+  return { members: result, namespaceMembers, namespaceMemberLists }
+}
+
+function declarationKindAt(declaration: string): string {
+  return /^\s*export\s+(?:declare\s+)?(?:abstract\s+)?([a-z]+)/.exec(declaration)?.[1] ?? ''
+}
+
+function findOpeningBrace(source: string, start: number, limit: number): number {
+  for (let index = start; index < limit; index += 1) {
+    if (source[index] === '{') {
+      return index
+    }
+  }
+  return -1
+}
+
+function findMatchingBrace(source: string, start: number, limit: number): number {
+  if (start < 0 || start >= limit || source[start] !== '{') {
+    return -1
+  }
+  let depth = 0
+  let quote: '"' | '\'' | '`' | undefined
+  let lineComment = false
+  let blockComment = false
+  for (let index = start; index < limit; index += 1) {
+    const current = source[index]!
+    const next = source[index + 1]
+    if (lineComment) {
+      if (current === '\n') {
+        lineComment = false
+      }
+      continue
+    }
+    if (blockComment) {
+      if (current === '*' && next === '/') {
+        blockComment = false
+        index += 1
+      }
+      continue
+    }
+    if (quote) {
+      if (current === '\\') {
+        index += 1
+      }
+      else if (current === quote) {
+        quote = undefined
+      }
+      continue
+    }
+    if (current === '/' && next === '/') {
+      lineComment = true
+      index += 1
+      continue
+    }
+    if (current === '/' && next === '*') {
+      blockComment = true
+      index += 1
+      continue
+    }
+    if (current === '"' || current === '\'' || current === '`') {
+      quote = current
+      continue
+    }
+    if (current === '{') {
+      depth += 1
+    }
+    else if (current === '}') {
+      depth -= 1
+      if (depth === 0) {
+        return index
+      }
+    }
+  }
+  return -1
 }
 
 function enumMemberMatch(line: string): MemberMatch | null {
@@ -250,7 +547,7 @@ function enumMemberMatch(line: string): MemberMatch | null {
 }
 
 function typeMemberMatch(line: string): MemberMatch | null {
-  const match = /^([ \t]*)(?:(?:public|private|protected|static|abstract|readonly|get|set)\s+)*([A-Za-z_$][\w$]*)\??\s*(?:[(:<=]|$)/.exec(line)
+  const match = TYPE_MEMBER_PATTERN.exec(line)
   const indent = match?.[1]
   const name = match?.[2]
   if (!indent || !name) {
@@ -261,7 +558,7 @@ function typeMemberMatch(line: string): MemberMatch | null {
 }
 
 function namespaceMemberMatch(line: string): MemberMatch | null {
-  const match = /^([ \t]*)(?:(?:export|declare)\s+)*(?:abstract\s+)?(?:function|const|let|var|class|interface|enum|type|namespace)\s+([A-Za-z_$][\w$]*)/.exec(line)
+  const match = NAMESPACE_MEMBER_PATTERN.exec(line)
   const indent = match?.[1]
   const name = match?.[2]
   if (!indent || !name) {
@@ -269,22 +566,6 @@ function namespaceMemberMatch(line: string): MemberMatch | null {
   }
   const prefixEnd = indent.length + line.slice(indent.length).indexOf(name)
   return { indent, name, index: prefixEnd }
-}
-
-function declarationRegions(
-  source: string,
-  declarations: ReadonlyMap<string, SourceSpan>,
-): DeclarationRegion[] {
-  const regions: DeclarationRegion[] = []
-  for (const match of source.matchAll(DECLARATION_START_PATTERN)) {
-    const tail = source.slice(match.index + match[0].length)
-    const name = /^\s+([A-Z_$][\w$]*)/i.exec(tail)?.[1]
-    if (!name || !declarations.has(name)) {
-      continue
-    }
-    regions.push({ name, start: match.index })
-  }
-  return regions.sort((left, right) => left.start - right.start)
 }
 
 function discoverStdlibDirectory(): string | undefined {

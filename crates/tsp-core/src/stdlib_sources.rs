@@ -6,6 +6,7 @@
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const STD_INDEX: &str = include_str!("../../../stdlib/std/index.d.tsp");
+pub const STD_TYPES: &str = include_str!("../../../stdlib/std/types.d.tsp");
 pub const STD_OPERATOR: &str = include_str!("../../../stdlib/std/operator.d.tsp");
 pub const STD_COLLECTIONS: &str = include_str!("../../../stdlib/std/collections.d.tsp");
 pub const STD_ASYNC: &str = include_str!("../../../stdlib/std/async.d.tsp");
@@ -16,6 +17,7 @@ pub const STD_PROCESS: &str = include_str!("../../../stdlib/std/process.d.tsp");
 
 pub const STDLIB_SOURCES: &[(&str, &str)] = &[
     ("std", STD_INDEX),
+    ("std/types", STD_TYPES),
     ("std/operator", STD_OPERATOR),
     ("std/collections", STD_COLLECTIONS),
     ("std/async", STD_ASYNC),

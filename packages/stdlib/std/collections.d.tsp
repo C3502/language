@@ -3,11 +3,11 @@
 //! This file is an ambient declaration surface. Every exported entity is a
 //! signature only; runtime behavior is supplied by the compiler/runtime.
 
-import type { Disposable, Optional } from "std"
+import type { Optional } from "std/types"
 import type { IndexReadable, IndexWritable } from "std/operator"
-import type { Error, Nullable } from "std"
-import type { Awaitable } from "std/async"
-import type { Awaited, Promise } from "std/async"
+import type { Error } from "std"
+import type { Awaitable, Awaited, Disposable, Nullable } from "std/types"
+import type { Promise } from "std/async"
 
 /**
  * Mutable, invariant sequence. Aliases observe the same writes. Methods that
@@ -21,7 +21,7 @@ import type { Awaited, Promise } from "std/async"
  *
  * @typeParam T The type of elements stored in the sequence.
  */
-export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable<Number, T>, ReadonlyArray<T> {
+export declare class Array<T> implements IndexReadable<Int, T>, IndexWritable<Int, T>, ReadonlyArray<T> {
   /**
    * Creates a new empty sequence with length zero.
    */
@@ -166,7 +166,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
   /**
    * The current element count. Length changes through collection operations.
    */
-  readonly length: Number
+  readonly length: Int
 
   /**
    * Reads an element using the direct indexing rules.
@@ -174,7 +174,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @returns The stored element.
    * @trap If the index is negative, non-integral, non-finite, or out of bounds.
    */
-  get(index: Number): T
+  get(index: Int): T
 
   /**
    * Replaces an element through the index write protocol.
@@ -183,7 +183,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @returns No value.
    * @trap If the index does not identify an existing element.
    */
-  set(index: Number, value: T): void
+  set(index: Int, value: T): void
 
   /**
    * Looks up an element without trapping on an invalid index.
@@ -192,7 +192,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * an index outside the sequence.
    * @example `[10, 20].at(-1)` is `20` and `[10, 20].at(2)` is `undefined`.
    */
-  at(index: Number): Optional<T>
+  at(index: Int): Optional<T>
 
   /**
    * Copies this array and then appends the arguments in order. Each array
@@ -214,13 +214,13 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @returns This array, with its original length.
    * @example `Array.of(1, 2, 3, 4).copyWithin(1, 0, 3)` becomes `[1, 1, 2, 3]`.
    */
-  copyWithin(target: Number, start?: Number, end?: Number): Array<T>
+  copyWithin(target: Int, start?: Int, end?: Int): Array<T>
 
   /**
    * Creates a live forward iterator over index and element pairs.
    * @returns A fresh cursor yielding `[index, value]` tuples in ascending index order.
    */
-  entries(): IteratorObject<[Number, T]>
+  entries(): IteratorObject<[Int, T]>
 
   /**
    * Tests elements in ascending index order until the callback returns `false`.
@@ -238,7 +238,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param end The exclusive end, defaulting to `length`. Negative values count from the end.
    * @returns This array. Bounds are clamped and an empty range makes no writes.
    */
-  fill(value: T, start?: Number, end?: Number): Array<T>
+  fill(value: T, start?: Int, end?: Int): Array<T>
 
   /**
    * Selects elements whose callback returns `true`, in ascending index order.
@@ -265,7 +265,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param predicate Receives the element, index, and this array and returns whether it matches.
    * @returns The zero-based matching index or `-1` when none matches.
    */
-  findIndex(predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>): Number
+  findIndex(predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>): Int
 
   /**
    * Scans from the last initial index toward zero. A removed index is
@@ -281,7 +281,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param predicate Receives the element, index, and this array and returns whether it matches.
    * @returns The last zero-based matching index or `-1` when none matches.
    */
-  findLastIndex(predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>): Number
+  findLastIndex(predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>): Int
 
   /**
    * Copies the array, expanding nested arrays by one level in index order.
@@ -298,7 +298,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * without flattening. Positive infinity expands every nested level.
    * @returns A new array containing elements in encounter order.
    */
-  flat<Depth extends Optional<Number>>(depth: Depth): Array<FlattenArrayElementAtDepth<T, Depth>>
+  flat<Depth extends Optional<Int>>(depth: Depth): Array<FlattenArrayElementAtDepth<T, Depth>>
 
   /**
    * Maps each element and expands array results one level into the output.
@@ -326,7 +326,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * Negative values count from the end and clamp at zero.
    * @returns Whether a match exists. A start at or beyond `length` returns `false`.
    */
-  includes(searchElement: unknown, fromIndex?: Number): Boolean
+  includes(searchElement: unknown, fromIndex?: Int): Boolean
 
   /**
    * Searches forward using built-in strict equality, without coercion or
@@ -335,7 +335,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param fromIndex The inclusive start, defaulting to zero. Negative values count from the end.
    * @returns The first matching index or `-1` when none matches.
    */
-  indexOf(searchElement: unknown, fromIndex?: Number): Number
+  indexOf(searchElement: unknown, fromIndex?: Int): Int
 
   /**
    * Converts elements to strings, with empty text for `null` or `undefined`.
@@ -349,7 +349,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * Creates a live forward iterator over indices.
    * @returns A fresh cursor yielding numbers from zero until the current end.
    */
-  keys(): IteratorObject<Number>
+  keys(): IteratorObject<Int>
 
   /**
    * Searches backward using built-in strict equality, without coercion or
@@ -360,7 +360,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * from the end. Starts before the sequence cannot match.
    * @returns The last matching index at or before the start, or `-1`.
    */
-  lastIndexOf(searchElement: unknown, fromIndex?: Number): Number
+  lastIndexOf(searchElement: unknown, fromIndex?: Int): Int
 
   /**
    * Transforms elements in ascending index order up to the original length.
@@ -382,7 +382,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param items The elements to append.
    * @returns The new length. With no arguments it returns the current length.
    */
-  push(...items: T[]): Number
+  push(...items: T[]): Int
 
   /**
    * Folds toward the end of the array, using the first element as the seed.
@@ -440,7 +440,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @returns A new array. Bounds are clamped and a reversed or empty range gives an empty array.
    * @example `[1, 2, 3].slice(-2, -1)` produces `[2]`.
    */
-  slice(start?: Number, end?: Number): Array<T>
+  slice(start?: Int, end?: Int): Array<T>
 
   /**
    * Tests elements in ascending index order until the callback returns `true`.
@@ -467,7 +467,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * `undefined` explicitly to start at zero.
    * @returns A new array of removed elements, empty when nothing was removed.
    */
-  splice(start?: Number): Array<T>
+  splice(start?: Int): Array<T>
 
   /**
    * Removes a range and inserts replacement elements at its start in place.
@@ -478,14 +478,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @returns A new array of removed elements in their original order.
    * @example For `values = [1, 2, 3]`, `values.splice(1, 1, 7, 8)` returns `[2]` and leaves `[1, 7, 8, 3]`.
    */
-  splice(start: Optional<Number>, deleteCount: Optional<Number>, ...items: T[]): Array<T>
-
-  /**
-   * Formats elements using their locale-sensitive string conversions.
-   * @returns The strings joined by the host locale's list separator. Nullish
-   * elements contribute empty text and an empty array gives an empty string.
-   */
-  toLocaleString(): String
+  splice(start: Optional<Int>, deleteCount: Optional<Int>, ...items: T[]): Array<T>
 
   /**
    * Copies the elements in reverse index order.
@@ -507,7 +500,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * Omission copies the whole array. Explicit `undefined` means zero.
    * @returns A new shallow array containing the retained prefix.
    */
-  toSpliced(start?: Number): Array<T>
+  toSpliced(start?: Int): Array<T>
 
   /**
    * Copies the array with a range replaced, leaving the original length and
@@ -520,7 +513,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @returns A new array containing the prefix, replacements, and remaining suffix.
    * @example `[1, 2, 3].toSpliced(1, 1, 8)` produces `[1, 8, 3]`.
    */
-  toSpliced<U = never>(start: Optional<Number>, skipCount: Optional<Number>, ...items: U[]): Array<T | U>
+  toSpliced<U = never>(start: Optional<Int>, skipCount: Optional<Int>, ...items: U[]): Array<T | U>
 
   /**
    * Formats the array using its comma-separated `join` result.
@@ -533,7 +526,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @param items The elements to prepend. Existing elements move to higher indices.
    * @returns The new length. With no arguments it returns the current length.
    */
-  unshift(...items: T[]): Number
+  unshift(...items: T[]): Int
 
   /**
    * Creates a live forward iterator over elements. The current length and
@@ -551,7 +544,7 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
    * @trap If the converted index is outside the array.
    * @example `[1, 2, 3].with(-1, 9)` produces `[1, 2, 9]`.
    */
-  with<U>(index: Number, value: U): Array<T | U>
+  with<U>(index: Int, value: U): Array<T | U>
 
   /**
    * Implements the TSP iteration protocol with the same traversal as `values`.
@@ -565,12 +558,12 @@ export declare class Array<T> implements IndexReadable<Number, T>, IndexWritable
  * interface to expose its elements without implementing iteration.
  * @typeParam T The type returned by an indexed read.
  */
-export interface IndexedArraySource<T> extends IndexReadable<Number, T> {
+export interface IndexedArraySource<T> extends IndexReadable<Int, T> {
   /**
    * The element count as a nonnegative finite integer. The source must
    * provide readable values for each index from zero up to this count.
    */
-  readonly length: Number
+  readonly length: Int
 }
 
 /**
@@ -585,14 +578,14 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @returns The element at that index.
    * @trap If the index is negative, non-integral, non-finite, or out of bounds.
    */
-  get(index: Number): T
+  get(index: Int): T
 
   /**
    * Safely reads an element at an index.
    * @param index A finite integer. Negative indices count from the end.
    * @returns The element or `undefined` when the index is invalid or out of bounds.
    */
-  at(index: Number): Optional<T>
+  at(index: Int): Optional<T>
 
   /**
    * Copies this sequence and appends each argument, expanding array arguments one level.
@@ -607,7 +600,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * Creates a live forward iterator over index and element pairs.
    * @returns A fresh cursor yielding `[index, value]` tuples in ascending index order.
    */
-  entries(): IteratorObject<[Number, T]>
+  entries(): IteratorObject<[Int, T]>
 
   /**
    * Tests elements in ascending order and stops at the first failure.
@@ -637,7 +630,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * followed by the index and read-only source.
    * @returns The first matching index or `-1`.
    */
-  findIndex(predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>): Number
+  findIndex(predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>): Int
 
   /**
    * Searches backward for an element satisfying a test.
@@ -653,7 +646,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * followed by the index and read-only source.
    * @returns The last matching index or `-1`.
    */
-  findLastIndex(predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>): Number
+  findLastIndex(predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>): Int
 
   /**
    * Copies the sequence, expanding nested arrays one level in index order.
@@ -669,7 +662,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @returns A new array of the flattened elements.
    * @see Array.flat
    */
-  flat<Depth extends Optional<Number>>(depth: Depth): Array<FlattenArrayElementAtDepth<T, Depth>>
+  flat<Depth extends Optional<Int>>(depth: Depth): Array<FlattenArrayElementAtDepth<T, Depth>>
 
   /**
    * Maps elements in index order, expanding array results one level.
@@ -693,7 +686,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @returns Whether any element from the starting index matches.
    * @see Array.includes
    */
-  includes(searchElement: unknown, fromIndex?: Number): Boolean
+  includes(searchElement: unknown, fromIndex?: Int): Boolean
 
   /**
    * Searches forward using built-in strict equality. `NaN` never matches.
@@ -701,7 +694,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @param fromIndex The inclusive start, defaulting to zero. Negative values count from the end.
    * @returns The first matching index or `-1`.
    */
-  indexOf(searchElement: unknown, fromIndex?: Number): Number
+  indexOf(searchElement: unknown, fromIndex?: Int): Int
 
   /**
    * Joins the string representations of the elements, using empty text for
@@ -715,7 +708,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * Creates a live iterator over indices.
    * @returns A fresh cursor yielding indices in ascending order.
    */
-  keys(): IteratorObject<Number>
+  keys(): IteratorObject<Int>
 
   /**
    * Searches backward using built-in strict equality. `NaN` never matches.
@@ -724,7 +717,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * Explicit `undefined` starts at zero. Negative values count from the end.
    * @returns The last matching index at or before the start, or `-1`.
    */
-  lastIndexOf(searchElement: unknown, fromIndex?: Number): Number
+  lastIndexOf(searchElement: unknown, fromIndex?: Int): Int
 
   /**
    * Transforms elements in ascending index order up to the original length.
@@ -774,7 +767,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @param end The exclusive end, defaulting to `length`. Negative values count from the end.
    * @returns A new array of the elements in the clamped range.
    */
-  slice(start?: Number, end?: Number): Array<T>
+  slice(start?: Int, end?: Int): Array<T>
 
   /**
    * Tests elements in ascending order and stops at the first success.
@@ -782,13 +775,6 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @returns Whether any visited element passes. An empty sequence returns `false`.
    */
   some(callback: ArrayCallback<T, Boolean, ReadonlyArray<T>>): Boolean
-
-  /**
-   * Formats elements using their locale-sensitive string conversions.
-   * @returns The strings joined by the host locale's list separator.
-   * @see Array.toLocaleString
-   */
-  toLocaleString(): String
 
   /**
    * Copies the elements in reverse index order.
@@ -810,7 +796,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * Omission copies the entire sequence. Explicit `undefined` means zero.
    * @returns A new shallow array containing the retained prefix.
    */
-  toSpliced(start?: Number): Array<T>
+  toSpliced(start?: Int): Array<T>
 
   /**
    * Copies the sequence, omitting a range and inserting new elements in its place.
@@ -822,7 +808,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @returns A new array containing the prefix, replacements, and remaining suffix.
    * @see Array.toSpliced
    */
-  toSpliced<U = never>(start: Optional<Number>, skipCount: Optional<Number>, ...items: U[]): Array<T | U>
+  toSpliced<U = never>(start: Optional<Int>, skipCount: Optional<Int>, ...items: U[]): Array<T | U>
 
   /**
    * Formats the sequence using its comma-separated `join` result.
@@ -844,7 +830,7 @@ export interface ReadonlyArray<T> extends IndexedArraySource<T>, Iterable<T> {
    * @returns A new array of the same length.
    * @trap If the converted index is outside the sequence.
    */
-  with<U>(index: Number, value: U): Array<T | U>
+  with<U>(index: Int, value: U): Array<T | U>
 
   /**
    * Implements the TSP iteration protocol with the same traversal as `values`.
@@ -902,7 +888,7 @@ export declare class Map<K, V> implements ReadonlyMap<K, V> {
   /**
    * The current number of distinct keys, including keys mapped to `undefined`.
    */
-  readonly size: Number
+  readonly size: Int
 
   /**
    * Removes every entry. Existing cursors skip removed entries and may visit
@@ -1059,7 +1045,7 @@ export interface ReadonlySetLike<T> {
   /**
    * The number of distinct members, or positive infinity for an unbounded source.
    */
-  readonly size: Number
+  readonly size: Int
 
   /**
    * Checks membership without modifying the source.
@@ -1101,7 +1087,7 @@ export declare class Set<T> implements ReadonlySet<T> {
   /**
    * The current number of distinct members.
    */
-  readonly size: Number
+  readonly size: Int
 
   /**
    * Appends a value if no equal value is stored. A duplicate preserves the
@@ -1403,7 +1389,7 @@ interface IteratorHelpers<T, R> extends Iterable<T, R>, Disposable<void> {
    * @trap If `limit` is `NaN` or its integer conversion is negative.
    * @example `[1, 2, 3].values().drop(1).toArray()` produces `[2, 3]`.
    */
-  drop(limit: Number): IteratorObject<T>
+  drop(limit: Int): IteratorObject<T>
 
   /**
    * Tests elements until one fails, disposing the cursor on that early exit.
@@ -1495,7 +1481,7 @@ interface IteratorHelpers<T, R> extends Iterable<T, R>, Disposable<void> {
    * @trap If `limit` is `NaN` or its integer conversion is negative.
    * @example `[1, 2, 3].values().take(2).toArray()` produces `[1, 2]`.
    */
-  take(limit: Number): IteratorObject<T>
+  take(limit: Int): IteratorObject<T>
 
   /**
    * Consumes all remaining elements in order.
@@ -1535,7 +1521,7 @@ interface IteratorFactory {
    * @param source The iterable or cursor to adapt.
    * @returns The obtained cursor if it already supports iterator helpers,
    * otherwise a wrapper sharing its current traversal position.
-   * @example `Iterator.from<Number>(source).take(5).toArray()` collects at most five numbers.
+   * @example `Iterator.from<Int>(source).take(5).toArray()` collects at most five numbers.
    */
   from<T, R = void>(source: Iterable<T, R> | Iterator<T, R>): IteratorObject<T, R>
 
@@ -1618,7 +1604,7 @@ interface IndexedCallback<T, R> {
    * @param index The zero-based input position.
    * @returns The result consumed by the calling operation.
    */
-  (value: T, index: Number): R
+  (value: T, index: Int): R
 }
 
 /**
@@ -1635,7 +1621,7 @@ interface ArrayCallback<T, R, Source> {
    * @param array The source array or view.
    * @returns The result consumed by the calling operation.
    */
-  (value: T, index: Number, array: Source): R
+  (value: T, index: Int, array: Source): R
 }
 
 /**
@@ -1651,7 +1637,7 @@ interface ArrayComparator<T> {
    * @returns A negative number for `left` first, a positive number for
    * `right` first, or zero to treat the pair as equal. `NaN` is treated as zero.
    */
-  (left: T, right: T): Number
+  (left: T, right: T): Int
 }
 
 /**
@@ -1669,7 +1655,7 @@ interface ArrayReducer<T, A, Source> {
    * @param array The source array or view.
    * @returns The next accumulator.
    */
-  (accumulator: A, value: T, index: Number, array: Source): A
+  (accumulator: A, value: T, index: Int, array: Source): A
 }
 
 /**
@@ -1685,7 +1671,7 @@ interface IteratorReducer<T, A> {
    * @param index The zero-based index within this reduction's input.
    * @returns The next accumulator.
    */
-  (accumulator: A, value: T, index: Number): A
+  (accumulator: A, value: T, index: Int): A
 }
 
 /**

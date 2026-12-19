@@ -28,32 +28,32 @@ fn assert_code(source: &str, expected: &str) {
 fn checks_implicit_returns_against_callback_contexts() {
     assert_code(
         r#"
-function run(callback: () => Number): void {}
+function run(callback: () => Int): void {}
 run(() => "text")
 "#,
         "return-type-mismatch",
     );
     assert_code(
         r#"
-function run(callback: () => Number): void {}
+function run(callback: () => Int): void {}
 run { "text" }
 "#,
         "return-type-mismatch",
     );
     assert_code(
-        r#"const callback: () => Number = () => "text""#,
+        r#"const callback: () => Int = () => "text""#,
         "return-type-mismatch",
     );
     assert_code(
         r#"
-function run(callback: () => Number): void {}
+function run(callback: () => Int): void {}
 run(() => { "text" })
 "#,
         "return-type-mismatch",
     );
     assert_code(
         r#"
-function run(callback: () => Number): void {}
+function run(callback: () => Int): void {}
 run((): String => "text")
 "#,
         "return-type-mismatch",
@@ -64,15 +64,15 @@ run((): String => "text")
 fn accepts_compatible_and_void_discarding_callbacks() {
     resolve_ok(
         r#"
-function run(callback: () => Number): void {}
+function run(callback: () => Int): void {}
 run(() => 1)
 run(() => { 1 })
 run { 1 }
 
-const callback: () => Number = () => 1
-const blockCallback: () => Number = () => { 1 }
+const callback: () => Int = () => 1
+const blockCallback: () => Int = () => { 1 }
 const discard: () => void = () => 1
-const empty: () => Number = () => {
+const empty: () => Int = () => {
   return 1
 }
 "#,
@@ -83,22 +83,22 @@ const empty: () => Number = () => {
 fn validates_trailing_closure_as_a_regular_callback_argument() {
     assert_code(
         r#"
-function run(callback: () => Number): void {}
+function run(callback: () => Int): void {}
 run { "text" }
 "#,
         "return-type-mismatch",
     );
     assert_code(
         r#"
-function run(callback: () => Number): void {}
-run((value: Number) => 1)
+function run(callback: () => Int): void {}
+run((value: Int) => 1)
 "#,
         "argument-type",
     );
 
     resolve_ok(
         r#"
-function run(callback: () => Number): void {}
+function run(callback: () => Int): void {}
 run { 1 }
 "#,
     );

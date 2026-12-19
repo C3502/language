@@ -5,9 +5,9 @@ use tsp::{
 
 const EXT: &str = r#"
 export class Token {}
-function init(): Number { return 7 }
+function init(): Int { return 7 }
 let initial = init()
-declare global { interface Number { count(): Number { return initial } } }
+declare global { interface Int { count(): Int { return initial } } }
 "#;
 
 #[test]
@@ -40,7 +40,7 @@ import "./linked""#,
                 Some("global-extension-runtime-import")
             );
             assert!(
-                error.diagnostic.message.contains("Number.count")
+                error.diagnostic.message.contains("Int.count")
                     && error.diagnostic.message.contains("initial")
             );
             assert!(["\"./ext\"", "\"./linked\""]
@@ -69,15 +69,15 @@ const folded = base * 2 + 1
 const table = [1]
 table[0] = 2
 const captured = table[0]
-function pure(): Number {{ return folded }}
-declare global {{ interface Number {{ count(): Number {{ {body} }} }} }}"#
+function pure(): Int {{ return folded }}
+declare global {{ interface Int {{ count(): Int {{ {body} }} }} }}"#
         );
         let diagnostics = check_project_sources(&[
             ProjectSource::new("main.tsp", format!("{main}\n{extra_import}")),
             ProjectSource::new("ext.tsp", ext),
             ProjectSource::new(
                 "state.tsp",
-                "let n = 1\nexport function read(): Number { return n }",
+                "let n = 1\nexport function read(): Int { return n }",
             ),
         ]);
         if allowed {
@@ -104,16 +104,16 @@ fn runtime_edges_between_macro_providers_do_not_schedule_expansion() {
 @Keep class C {}"#;
     let mac = r#"import type { ClassDeclaration } from "std/ast"
 import { read } from "./lib"
-export function value(): Number { return 1 }
+export function value(): Int { return 1 }
 export macro Unused(n: ClassDeclaration): ClassDeclaration { read(); return n }
 export macro Keep(n: ClassDeclaration): ClassDeclaration { return n }"#;
     for lib in [
-        "export function read(): Number { return 1 }",
+        "export function read(): Int { return 1 }",
         r#"import { value } from "./mac"
-export function read(): Number { return value() }"#,
+export function read(): Int { return value() }"#,
         r#"import * as M from "./mac"
 import type { ClassDeclaration } from "std/ast"
-export function read(): Number { return M.value() }
+export function read(): Int { return M.value() }
 export macro Other(n: ClassDeclaration): ClassDeclaration { return n }
 @M.Keep class D {}"#,
     ] {
@@ -142,7 +142,7 @@ import { compute } from "./barrel"
 export macro Route(node: ImportDeclaration): ImportDeclaration { compute(); return node }"#;
     let consumer = r#"import * as Mac from "./mac"
 @Mac.Route import { leaf } from "./leaf"
-export function read(): Number { return leaf() }"#;
+export function read(): Int { return leaf() }"#;
     let files = [
         ProjectSource::new("consumer.tsp", consumer),
         ProjectSource::new("mac.tsp", mac),
@@ -150,7 +150,7 @@ export function read(): Number { return leaf() }"#;
             "barrel.tsp",
             r#"export { read as compute } from "./consumer""#,
         ),
-        ProjectSource::new("leaf.tsp", "export function leaf(): Number { return 1 }"),
+        ProjectSource::new("leaf.tsp", "export function leaf(): Int { return 1 }"),
     ];
     let graph = tsp::project::build_module_graph(&files);
     let cycles = graph

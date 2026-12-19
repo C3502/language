@@ -32,8 +32,8 @@ fn assert_parse_error_contains(source: &str, expected: &str) {
 
 #[test]
 fn enforces_enum_form_separation() {
-    assert_parse_error_contains("enum Broken { A, B(value: Number) }", "cannot be mixed");
-    assert_parse_error_contains("enum Broken { A = 0, B(value: Number) }", "cannot be mixed");
+    assert_parse_error_contains("enum Broken { A, B(value: Int) }", "cannot be mixed");
+    assert_parse_error_contains("enum Broken { A = 0, B(value: Int) }", "cannot be mixed");
 
     parse_ok("enum Constant { A, B = 0, C = \"value\" }");
 }
@@ -55,7 +55,7 @@ fn enforces_a_single_default_export_per_module() {
 #[test]
 fn enforces_interface_forms_and_member_constraints() {
     assert_parse_error_contains(
-        "interface Broken { (): Number; value: Number }",
+        "interface Broken { (): Int; value: Int }",
         "function signature interfaces may only contain call signatures",
     );
     assert_parse_error_contains(
@@ -63,11 +63,11 @@ fn enforces_interface_forms_and_member_constraints() {
         "function signature and constructor signature interfaces cannot be mixed",
     );
     assert_parse_error_contains(
-        "interface Broken { return Number; value: Number }",
-        "expected `:` after the interface field name, found `Number`",
+        "interface Broken { return Int; value: Int }",
+        "expected `:` after the interface field name, found `Int`",
     );
     assert_parse_error_contains(
-        "interface Broken { private value: Number }",
+        "interface Broken { private value: Int }",
         "cannot use access, static, or abstract modifiers",
     );
     assert_parse_error_contains(
@@ -82,11 +82,11 @@ fn enforces_interface_forms_and_member_constraints() {
     parse_ok(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Constructor<T> {
-  new (value: Number): T
+  new (value: Int): T
   readonly prototype: T
 }
 
@@ -105,7 +105,7 @@ fn rejects_inline_function_types_in_interfaces_and_type_match_patterns() {
         ("interface Broken { callback: () => void }", ")"),
         ("interface Broken<T extends () => void> {}", ")"),
         (
-            "interface Broken { method(callback: (value: Number) => String): void }",
+            "interface Broken { method(callback: (value: Int) => String): void }",
             ":",
         ),
         ("interface Broken { method(): () => void }", ")"),
@@ -147,12 +147,12 @@ type Instance<F> = match (F) { Factory<infer R> => R, _ => never }
 
 interface Methods {
   const: String
-  let(value: Number): Number
-  apply(value: Number): Number { return (x => x)(value) }
+  let(value: Int): Int
+  apply(value: Int): Int { return (x => x)(value) }
 }
-type Grouped<T> = match (T) { (String) => () => Number, _ => T }
-function createCounter(): () => Number { return () => 1 }
-const matched = match (input) { (f: Callable<[], Number>) => f(), _ => 0 }
+type Grouped<T> = match (T) { (String) => () => Int, _ => T }
+function createCounter(): () => Int { return () => 1 }
+const matched = match (input) { (f: Callable<[], Int>) => f(), _ => 0 }
 
 function valid<T>(): match (T) {
   Callable<infer P, infer R> => R,
@@ -323,7 +323,7 @@ fn enforces_annotation_declaration_shape_and_parses_spread_arguments() {
         "must have an empty body",
     );
     assert_parse_error_contains(
-        "annotation Broken { value: Number }",
+        "annotation Broken { value: Int }",
         "may only contain a constructor",
     );
     assert_parse_error_contains(
@@ -334,10 +334,10 @@ fn enforces_annotation_declaration_shape_and_parses_spread_arguments() {
     let source_file = parse_ok(
         r#"
 annotation Version {
-  constructor(public value: BigInt, ...rest: BigInt[]) {}
+  constructor(public value: Int, ...rest: Int[]) {}
 }
 
-@Version(1n, ...[2n, 3n])
+@Version(1, ...[2, 3])
 function versioned(): void {}
 "#,
     );
@@ -357,20 +357,20 @@ function versioned(): void {}
 }
 
 #[test]
-fn parses_bigint_contextual_identifiers_for_in_and_semicolon_state() {
+fn parses_numeric_contextual_identifiers_for_in_and_semicolon_state() {
     let source_file = parse_ok(
         r#"
 type()
 type.field
 
-const value = 123n
-const literalType: 123n = value
+const value = 123
+const literalType: 123 = value
 for (key in object) {
   key
 }
 
 const result = match (value) {
-  123n => true,
+  123 => true,
   _ => false,
 }
 
@@ -396,19 +396,19 @@ function inspect(): void {
     ));
 
     let StatementKind::Variable(bigint) = &source_file.statements[2].kind else {
-        panic!("expected a BigInt variable");
+        panic!("expected an Int variable");
     };
     assert!(matches!(
         bigint.declarations[0].initializer.as_ref().map(|value| &value.kind),
-        Some(ExpressionKind::BigIntLiteral(value)) if value == "123n"
+        Some(ExpressionKind::IntLiteral(value)) if value == "123"
     ));
 
     let StatementKind::Variable(literal_type) = &source_file.statements[3].kind else {
-        panic!("expected a BigInt literal type");
+        panic!("expected an Int literal type");
     };
     assert!(matches!(
         literal_type.declarations[0].type_node.as_ref().map(|node| &node.kind),
-        Some(TypeNodeKind::Literal(TypeLiteral::BigInt(value))) if value == "123n"
+        Some(TypeNodeKind::Literal(TypeLiteral::Int(value))) if value == "123"
     ));
 
     let StatementKind::ForIn(for_in) = &source_file.statements[4].kind else {
@@ -457,7 +457,7 @@ fn parses_class_expressions_and_type_comparisons() {
     let source_file = parse_ok(
         r#"
 const Anonymous = class {
-  value: Number = 1
+  value: Int = 1
 }
 
 const Named = class Box<T> extends Base<T> implements Entity<T> {

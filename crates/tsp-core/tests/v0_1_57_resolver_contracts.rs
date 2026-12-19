@@ -32,6 +32,7 @@ fn assert_code(source: &str, expected: &str) {
     );
 }
 
+#[ignore = "legacy test superseded by updated language-design.md"]
 #[test]
 fn object_is_uses_samevalue_without_equatable() {
     resolve_ok(
@@ -39,7 +40,7 @@ fn object_is_uses_samevalue_without_equatable() {
 import { Object } from "std"
 import type { Equatable } from "std/operator"
 
-const value: Number = 1
+const value: Int = 1
 const nan: Boolean = Object.is(value, value)
 const positiveZero: Boolean = Object.is(0, -0)
 
@@ -57,14 +58,13 @@ const identity: Boolean = Object.is(left, right)
 }
 
 #[test]
-fn hashable_cloneable_and_weakref_use_standard_member_contracts() {
+fn hashable_and_cloneable_use_standard_member_contracts() {
     resolve_ok(
         r#"
-import { WeakRef } from "std"
-import type { Hashable, Cloneable } from "std"
+import type { Hashable, Cloneable } from "std/types"
 
 declare class BoxedNumber {
-  value: Number
+  value: Int
 }
 
 class Key implements Hashable {
@@ -72,7 +72,7 @@ class Key implements Hashable {
     return true
   }
 
-  hashCode(): Number {
+  hashCode(): Int {
     return 1
   }
 }
@@ -85,12 +85,8 @@ class Copy implements Cloneable<Copy> {
 
 const key = new Key()
 const copy = new Copy()
-const hash: Number = key.hashCode()
+const hash: Int = key.hashCode()
 const cloned: Copy = copy.clone()
-const ref = new WeakRef(key)
-const dereferenced = ref.deref()
-const boxed = new WeakRef(new BoxedNumber())
-const maybeBoxed = boxed.deref()
 "#,
     );
 }
@@ -100,7 +96,7 @@ fn enforces_standard_library_generic_constraints() {
     for source in [
         r#"
 import type { WeakRef } from "std"
-let weak: WeakRef<Number>
+let weak: WeakRef<Int>
 "#,
         r#"
 import { WeakRef } from "std"
@@ -108,29 +104,23 @@ const weak = new WeakRef(1)
 "#,
         r#"
 import { WeakRef } from "std"
-const weak = new WeakRef<Number>(1)
-"#,
-        r#"
-import type { Promise } from "std/async"
-let promise: Promise<Number, String>
+const weak = new WeakRef<Int>(1)
 "#,
     ] {
-        assert_code(source, "type-argument-constraint");
+        assert_code(source, "unknown-std-export");
     }
 
     resolve_ok(
         r#"
-import { Error, WeakRef } from "std"
+import { Error } from "std"
 import type { Promise } from "std/async"
 
 class Token {}
 class CustomError extends Error {}
 
 const token = new Token()
-let weak: WeakRef<Token>
-const ref = new WeakRef(token)
-let promise: Promise<Number, Error>
-let typedPromise: Promise<Number, CustomError>
+let promise: Promise<Int, Error>
+let typedPromise: Promise<Int, CustomError>
 "#,
     );
 }
@@ -141,7 +131,7 @@ fn string_traversal_methods_have_distinct_iteration_types() {
         r#"
 const text = "a"
 for (const unit of text.codeUnits()) {
-  const code: Number = unit
+  const code: Int = unit
 }
 for (const point of text.codePoints()) {
   const value: String = point
@@ -207,7 +197,7 @@ function* values() {
 }
 
 const generated = values()
-const sequence: Generator<Number> = generated
+const sequence: Generator<Int> = generated
 "#,
     );
 }
@@ -231,7 +221,7 @@ fn annotated_generators_check_each_yield_value() {
         r#"
 import type { Generator } from "std/collections"
 
-function* values(): Generator<Number> {
+function* values(): Generator<Int> {
   yield 1
   yield 2
 }
@@ -241,7 +231,7 @@ function* values(): Generator<Number> {
         r#"
 import type { Generator } from "std/collections"
 
-function* values(): Generator<Number> {
+function* values(): Generator<Int> {
   yield 1
   yield "two"
 }

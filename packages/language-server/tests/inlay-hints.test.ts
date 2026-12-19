@@ -69,8 +69,8 @@ describe('tsp language server inlay hints', () => {
       ['Drop(target: FunctionDeclaration)', 'void'],
       ['Pick(target: FunctionDeclaration, keep: Boolean)', 'Declaration'],
       ['Nested(target: FunctionDeclaration)', 'FunctionDeclaration'],
-      ['const make = ()', 'ClassExpression'],
-      ['const block = ()', 'ClassExpression'],
+      ['const make = ()', 'Expression'],
+      ['const block = ()', 'Expression'],
     ] as const) {
       expect(hints).toContainEqual({ position: endOf(source, signature), label: `: ${type}`, kind: 1 })
     }
@@ -84,7 +84,7 @@ describe('tsp language server inlay hints', () => {
       'const empty = new Promise().then((value) => {})',
       'const mapped = Promise.resolve(1).then((number) => { return "text" })',
       'const chained = mapped.then(text => text.length)',
-      'const explicit = mapped.then((text): Number => text.length)',
+      'const explicit = mapped.then((text): Int => text.length)',
       'function map<T, U>(item: T, callback: (arg: T) => U): U { return callback(item) }',
       'const lifted = map(1, async (item) => { return item })',
     ].join('\n')
@@ -100,12 +100,12 @@ describe('tsp language server inlay hints', () => {
     for (const [needle, type] of [
       ['(value)', 'void'],
       ['(number)', 'String'],
-      ['mapped.then(text', 'Number'],
+      ['mapped.then(text', 'Int'],
       ['const empty', 'Promise<void, never>'],
       ['const mapped', 'Promise<String, never>'],
-      ['const chained', 'Promise<Number, never>'],
-      ['async (item)', 'Promise<Number, never>'],
-      ['const lifted', 'Promise<Number, never>'],
+      ['const chained', 'Promise<Int, never>'],
+      ['async (item)', 'Promise<Int, never>'],
+      ['const lifted', 'Promise<Int, never>'],
     ] as const) {
       expect(hints).toContainEqual({ position: endOf(source, needle), label: `: ${type}`, kind: 1 })
     }
@@ -115,7 +115,7 @@ describe('tsp language server inlay hints', () => {
   it('serves inferred let and const types with UTF-16 positions', async () => {
     const source = [
       'const count = 1; const emoji = "😀"; let after = count;',
-      'let explicit: Number = 1;',
+      'let explicit: Int = 1;',
       '',
     ].join('\n')
     const countEnd = endOf(source, 'count')
@@ -149,9 +149,9 @@ describe('tsp language server inlay hints', () => {
 
     const hints = result(output, 2) as InlayHint[]
     expect(hints.map(hint => hint.label)).toEqual([
-      ': Number',
+      ': Int',
       ': String',
-      ': Number',
+      ': Int',
     ])
     expect(hints.map(hint => hint.kind)).toEqual([1, 1, 1])
     expect(hints[0]?.position).toEqual(countEnd)
@@ -163,11 +163,11 @@ describe('tsp language server inlay hints', () => {
 
   it('serves parameter names for calls and skips spreads', async () => {
     const source = [
-      'function format(value: Number, prefix?: String, ...rest: Boolean[]): String { return "" }',
+      'function format(value: Int, prefix?: String, ...rest: Boolean[]): String { return "" }',
       'format(1, "x", true, false)',
       'class Box {',
-      '  constructor(value: Number = 1, label?: String) {}',
-      '  render(value: Number, suffix?: String) {}',
+      '  constructor(value: Int = 1, label?: String) {}',
+      '  render(value: Int, suffix?: String) {}',
       '}',
       'new Box(1, "x")',
       'const box: Box = new Box()',
@@ -176,8 +176,8 @@ describe('tsp language server inlay hints', () => {
       'execute(() => {})',
       'execute {',
       '}',
-      'function pair(first: Number, second: Number): void {}',
-      'const values: Number[] = [1, 2]',
+      'function pair(first: Int, second: Int): void {}',
+      'const values: Int[] = [1, 2]',
       'pair(...values)',
       'pair(1, 2)',
       'class Service {',
@@ -270,6 +270,39 @@ describe('tsp language server inlay hints', () => {
     expect(result(output, 2)).toEqual([])
     expect(result(output, 3)).toEqual([])
     expect(result(output, 4)).toEqual([])
+  }, 15_000)
+
+  it('keeps previous inlay hints while the current line is incomplete', async () => {
+    const source = [
+      'function format(value: Int): String { return "" }',
+      'const answer = format(1)',
+      '',
+    ].join('\n')
+    const incomplete = `${source}const`
+    const output = await runSession([
+      initialize(1),
+      notification('initialized', {}),
+      openDocument(URI, source),
+      request(2, 'textDocument/inlayHint', {
+        textDocument: { uri: URI },
+        range: fullRange(source),
+      }),
+      notification('textDocument/didChange', {
+        textDocument: { uri: URI, version: 2 },
+        contentChanges: [{ text: incomplete }],
+      }),
+      request(3, 'textDocument/inlayHint', {
+        textDocument: { uri: URI },
+        range: fullRange(incomplete),
+      }),
+      request(4, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const labels = (id: number) =>
+      (result(output, id) as InlayHint[]).map(hint => hint.label)
+    expect(labels(2)).toEqual([': String', 'value:'])
+    expect(labels(3)).toEqual([': String', 'value:'])
   }, 15_000)
 })
 

@@ -63,9 +63,9 @@ fn live_links_return_the_exact_constant_and_preserve_evaluation_order() {
     let source = format!(
         r#"{IMPORT}
 {CT}
-function pair(a: Number, b: Number): Number {{ return 10*a + b }}
+function pair(a: Int, b: Int): Int {{ return 10*a + b }}
 {CT}
-function run(): Number {{
+function run(): Int {{
   let count = 0
   const missing = [null]?.[count++]?.(count++, ...[count++])
   const value = pair?.(count++, ...[count++])
@@ -83,13 +83,13 @@ fn grouping_and_live_undefined_do_not_suppress_faults() {
     for (expression, message) in [
         ("(null?.name).length", "length requires"),
         ("(null?.name)[0]", "indexing is not supported"),
-        ("(null?.name)(1 / 0)", "divide by zero"),
+        ("(null?.name)(1 / 0)", "Int division by zero"),
         ("[undefined]?.[0].length", "length requires"),
         ("[1]?.[2]", "out of bounds"),
-        ("[1]?.[1 / 0]", "divide by zero"),
-        ("String?.(1 / 0)", "divide by zero"),
-        ("0?.(1 / 0)", "divide by zero"),
-        ("[undefined]?.[0](1 / 0)", "divide by zero"),
+        ("[1]?.[1 / 0]", "Int division by zero"),
+        ("String?.(1 / 0)", "Int division by zero"),
+        ("0?.(1 / 0)", "Int division by zero"),
+        ("[undefined]?.[0](1 / 0)", "Int division by zero"),
     ] {
         for in_helper in [false, true] {
             let diagnostics = check_expression(expression, "undefined", in_helper);
@@ -112,11 +112,11 @@ fn grouping_and_live_undefined_do_not_suppress_faults() {
 fn namespace_helpers_are_callable_through_live_optional_links() {
     let library = ProjectSource::new(
         "lib.tsp",
-        format!("{IMPORT}\n{CT}\nexport function id(n: Number): Number {{ return n }}"),
+        format!("{IMPORT}\n{CT}\nexport function id(n: Int): Int {{ return n }}"),
     );
     for expression in ["Lib?.id?.(7)", "(Lib?.id)(7)", r#"Lib?.["id"]?.(7)"#] {
         let main = ProjectSource::new("main.tsp", format!(
-            "{IMPORT}\nimport * as Lib from \"./lib\"\n{CT}\nfunction run(): Number {{ return {expression} }}\n{}",
+            "{IMPORT}\nimport * as Lib from \"./lib\"\n{CT}\nfunction run(): Int {{ return {expression} }}\n{}",
             marker(&format!("{expression} + run()"), "14")
         ));
         let diagnostics = check_project_sources(&[library.clone(), main]);

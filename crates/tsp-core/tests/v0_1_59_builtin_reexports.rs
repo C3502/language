@@ -75,7 +75,7 @@ import * as Standard from "std"
 @Keep
 class Subject {}
 
-function shadow(): Number {
+function shadow(): Int {
   const Keep = 1
   const Select = 2
   return Keep + Select
@@ -157,17 +157,17 @@ import { SelectPlatform as Select, OS, Platform, PlatformTarget } from "./public
 import * as API from "./public"
 
 @Select(OS.Windows)
-function named(): Number { return 1 }
-function named(): Number { return 0 }
+function named(): Int { return 1 }
+function named(): Int { return 0 }
 
 @Platform(PlatformTarget.Windows)
-function star(): Number { return 1 }
-function star(): Number { return 0 }
+function star(): Int { return 1 }
+function star(): Int { return 0 }
 
 @API.Std.Platform(API.Std.PlatformTarget.Windows)
 @API.Std.Architecture(API.Std.ArchitectureTarget.X64)
-function namespaced(): Number { return 1 }
-function namespaced(): Number { return 0 }
+function namespaced(): Int { return 1 }
+function namespaced(): Int { return 0 }
 "#,
         ),
     ];
@@ -192,7 +192,7 @@ function namespaced(): Number { return 0 }
                     panic!("expected return statement in {}", function.name.name);
                 };
                 let returned = return_statement.argument.as_ref().expect("return value");
-                let ExpressionKind::NumberLiteral(value) = &returned.kind else {
+                let ExpressionKind::IntLiteral(value) = &returned.kind else {
                     panic!("expected numeric return value");
                 };
                 Some((function.name.name.as_str(), value.as_str()))
@@ -223,7 +223,7 @@ fn preserves_meta_annotation_rules_in_defining_and_importing_modules() {
 import { Annotations as A } from "./barrel"
 
 @A.Target(A.AnnotationTarget.ClassDeclaration)
-@A.Retention(A.RetentionPolicy.Binary)
+@A.Retention(A.AnnotationRetention.Binary)
 @A.Repeatable
 @A.Inherited
 export annotation Label {}
@@ -266,10 +266,10 @@ fn reexported_evaluation_keeps_its_special_checks() {
 import { Std as S } from "./barrel"
 
 @S.Evaluation(S.EvaluationTarget.CompileTime)
-function value(): Number { return 3 }
+function value(): Int { return 3 }
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(value())
@@ -373,7 +373,7 @@ export enum PlatformTarget { Windows = "windows" }
             r#"
 import { Platform, UserPlatformTarget as PlatformTarget } from "./barrel"
 @Platform(PlatformTarget.Windows)
-function selected(): Number { return 1 }
+function selected(): Int { return 1 }
 "#,
         ),
         (
@@ -381,7 +381,7 @@ function selected(): Number { return 1 }
             r#"
 import { Platform, type PlatformTarget } from "./barrel"
 @Platform(PlatformTarget.Windows)
-function selected(): Number { return 1 }
+function selected(): Int { return 1 }
 "#,
         ),
         (

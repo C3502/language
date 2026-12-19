@@ -192,9 +192,20 @@ fn synthetic_identifier(span: Span, name: &str) -> Identifier {
 }
 
 fn categorize(name: &str) -> Result<AstParseCategory, String> {
-    let kind = if matches!(name, "SourceFile" | "SourceFileNode") {
+    let kind = if name == "SourceFile" {
         AstParseCategoryKind::SourceFile
-    } else if name == "Node" {
+    } else if matches!(
+        name,
+        "Node"
+            | "TypeParameter"
+            | "EnumMember"
+            | "ImportSpecifier"
+            | "ExportSpecifier"
+            | "TypeMatchArm"
+            | "MatchArm"
+            | "CatchClause"
+            | "TupleElement"
+    ) {
         AstParseCategoryKind::Generic
     } else if is_type_category(name) {
         AstParseCategoryKind::TypeNode
@@ -212,9 +223,9 @@ fn categorize(name: &str) -> Result<AstParseCategory, String> {
         AstParseCategoryKind::Literal
     } else if is_declaration_category(name) {
         AstParseCategoryKind::Declaration
-    } else if is_statement_category(name) {
+    } else if is_statement_category(name) || name == "IterationStatement" {
         AstParseCategoryKind::Statement
-    } else if is_expression_category(name) {
+    } else if is_expression_category(name) || name == "Interpolation" {
         AstParseCategoryKind::Expression
     } else if is_pattern_category(name) {
         AstParseCategoryKind::Pattern
@@ -238,7 +249,15 @@ fn parse_category(source: &str, category: &AstParseCategory) -> Result<MacroNode
             parse_top_level_node(source)
         }
         AstParseCategoryKind::Expression | AstParseCategoryKind::Literal => {
-            parse_expression_fragment(source)
+            let candidate = if category.expected == "Interpolation" {
+                source
+                    .strip_prefix('$')
+                    .map(|rest| rest.strip_prefix("...").unwrap_or(rest))
+                    .unwrap_or(source)
+            } else {
+                source
+            };
+            parse_expression_fragment(candidate)
                 .map(|expression| MacroNode::Expression(Box::new(expression)))
                 .map_err(AstParseFailure::Syntax)
         }
@@ -355,22 +374,19 @@ fn is_type_category(name: &str) -> bool {
         name,
         "TypeNode"
             | "TypeReference"
-            | "NamedType"
+            | "QualifiedName"
+            | "UnionType"
+            | "IntersectionType"
             | "ArrayType"
-            | "ArrayTypeNode"
             | "TupleType"
-            | "TupleTypeNode"
             | "LiteralType"
+            | "KeywordType"
             | "TypeQuery"
-            | "TypeofType"
-            | "ConditionalType"
-            | "MappedType"
-            | "TemplateLiteralType"
-            | "FunctionType"
-            | "ArrowFunctionType"
-            | "ObjectType"
             | "IndexedAccessType"
-            | "TypeMatchExpression"
+            | "InferType"
+            | "TypeMatch"
+            | "ConditionalType"
+            | "ParenthesizedType"
     )
 }
 
@@ -378,12 +394,11 @@ fn is_class_member_category(name: &str) -> bool {
     matches!(
         name,
         "ClassMember"
-            | "MethodDeclaration"
             | "ClassFieldDeclaration"
+            | "ClassMethodDeclaration"
             | "ClassGetterDeclaration"
             | "ClassSetterDeclaration"
             | "ClassConstructorDeclaration"
-            | "IndexSignatureDeclaration"
             | "StaticBlockDeclaration"
     )
 }
@@ -405,11 +420,11 @@ fn is_literal_category(name: &str) -> bool {
     matches!(
         name,
         "Literal"
-            | "NumberLiteral"
-            | "NumericLiteral"
-            | "BigIntLiteral"
+            | "IntLiteral"
+            | "FloatLiteral"
             | "StringLiteral"
             | "BooleanLiteral"
+            | "RegExpLiteral"
             | "NullLiteral"
             | "UndefinedLiteral"
     )
@@ -419,14 +434,14 @@ fn is_declaration_category(name: &str) -> bool {
     matches!(
         name,
         "Declaration"
-            | "DeclarationNode"
             | "ImportDeclaration"
             | "ExportDeclaration"
+            | "ExportDefaultDeclaration"
             | "FunctionDeclaration"
             | "ClassDeclaration"
             | "EnumDeclaration"
             | "InterfaceDeclaration"
-            | "TypeAliasDeclaration"
+            | "TypeDeclaration"
             | "NamespaceDeclaration"
             | "AnnotationDeclaration"
             | "MacroDeclaration"
@@ -438,9 +453,9 @@ fn is_statement_category(name: &str) -> bool {
     matches!(
         name,
         "Statement"
-            | "StatementNode"
             | "VariableStatement"
-            | "VariableDeclaration"
+            | "TypeStatement"
+            | "BlockStatement"
             | "ReturnStatement"
             | "IfStatement"
             | "WhileStatement"
@@ -451,45 +466,29 @@ fn is_statement_category(name: &str) -> bool {
             | "BreakStatement"
             | "ContinueStatement"
             | "TryStatement"
-            | "UsingStatement"
-            | "BlockStatement"
             | "ExpressionStatement"
-            | "EmptyStatement"
     )
 }
 
 fn is_expression_category(name: &str) -> bool {
     name == "Expression"
-        || name == "ExpressionNode"
         || name.ends_with("Expression")
-        || matches!(
-            name,
-            "IdentifierExpression"
-                | "ArrayLiteral"
-                | "ArrayLiteralExpression"
-                | "ArrayExpression"
-                | "TemplateLiteral"
-                | "TemplateExpression"
-        )
+        || matches!(name, "ArrayLiteral" | "TemplateLiteral")
 }
 
 fn is_pattern_category(name: &str) -> bool {
     matches!(
         name,
         "Pattern"
-            | "PatternNode"
             | "BindingPattern"
+            | "IdentifierPattern"
             | "TypePattern"
             | "OrPattern"
-            | "UnionPattern"
             | "ArrayPattern"
             | "EnumPattern"
-            | "EnumMemberPattern"
             | "WildcardPattern"
-            | "HolePattern"
-            | "RestPattern"
             | "LiteralPattern"
-            | "SpecialConstantPattern"
+            | "FloatConstantPattern"
     )
 }
 
@@ -545,7 +544,8 @@ mod tests {
             ("function parsed(): void {}", "FunctionDeclaration"),
             ("interface Parsed {}", "InterfaceDeclaration"),
             ("enum Parsed { Value = 0 }", "EnumDeclaration"),
-            ("type Parsed = Number", "TypeAliasDeclaration"),
+            ("type Parsed = Number", "TypeStatement"),
+            ("type Parsed { return Number }", "TypeDeclaration"),
             ("namespace Parsed {}", "NamespaceDeclaration"),
             (
                 "annotation Parsed { constructor() {} }",
@@ -556,7 +556,7 @@ mod tests {
                 "MacroDeclaration",
             ),
             ("declare global {}", "DeclareGlobalDeclaration"),
-            ("parsed(): void {}", "MethodDeclaration"),
+            ("parsed(): void {}", "ClassMethodDeclaration"),
             ("value: Number", "ClassFieldDeclaration"),
         ] {
             assert_kind(source, category, category);
@@ -580,11 +580,6 @@ mod tests {
                 "constructor(value: Number) {}",
                 "ClassConstructorDeclaration",
                 "ClassConstructorDeclaration",
-            ),
-            (
-                "[key: String]: Number",
-                "IndexSignatureDeclaration",
-                "IndexSignatureDeclaration",
             ),
             (
                 "static {}",
@@ -630,9 +625,8 @@ mod tests {
     #[test]
     fn maps_literal_categories_exactly() {
         for (source, category) in [
-            ("42", "NumberLiteral"),
-            ("42", "NumericLiteral"),
-            ("42n", "BigIntLiteral"),
+            ("42", "IntLiteral"),
+            ("1.5", "FloatLiteral"),
             (r#""text""#, "StringLiteral"),
             ("true", "BooleanLiteral"),
             ("null", "NullLiteral"),
@@ -642,8 +636,8 @@ mod tests {
             assert_kind(
                 source,
                 category,
-                if category == "Literal" || category == "NumericLiteral" {
-                    "NumberLiteral"
+                if category == "Literal" {
+                    "IntLiteral"
                 } else {
                     category
                 },
@@ -653,30 +647,21 @@ mod tests {
 
     #[test]
     fn maps_type_categories() {
-        for (source, category) in [
-            ("Namespace.Model", "TypeReference"),
-            ("Namespace.Model", "NamedType"),
-            ("Number[]", "ArrayType"),
-            ("[Number, String]", "TupleType"),
-            (r#""ok""#, "LiteralType"),
-            ("typeof Namespace.Model", "TypeQuery"),
-            ("T extends U ? X : Y", "ConditionalType"),
-            ("{ readonly [K in Key]?: Value }", "MappedType"),
-            ("`get${K}`", "TemplateLiteralType"),
-            ("(value: Number) => String", "FunctionType"),
-            ("(value: Number) => String", "ArrowFunctionType"),
-            ("{ value: Number }", "ObjectType"),
-            ("Foo[Key]", "IndexedAccessType"),
+        for (source, category, expected) in [
+            ("Namespace.Model", "TypeReference", "TypeReference"),
+            ("Namespace.Model", "QualifiedName", "TypeReference"),
+            ("Number | String", "UnionType", "UnionType"),
+            ("A & B", "IntersectionType", "IntersectionType"),
+            ("Number[]", "ArrayType", "ArrayType"),
+            ("[Number, String]", "TupleType", "TupleType"),
+            (r#""ok""#, "LiteralType", "LiteralType"),
+            ("unknown", "KeywordType", "KeywordType"),
+            ("typeof Namespace.Model", "TypeQuery", "TypeQuery"),
+            ("T extends U ? X : Y", "ConditionalType", "ConditionalType"),
+            ("Foo[Key]", "IndexedAccessType", "IndexedAccessType"),
+            ("(Number)", "ParenthesizedType", "ParenthesizedType"),
         ] {
-            assert_kind(
-                source,
-                category,
-                match category {
-                    "NamedType" => "TypeReference",
-                    "ArrowFunctionType" => "FunctionType",
-                    _ => category,
-                },
-            );
+            assert_kind(source, category, expected);
         }
     }
 
@@ -694,10 +679,11 @@ mod tests {
             ("break", "BreakStatement"),
             ("continue", "ContinueStatement"),
             ("try {} catch (error) {}", "TryStatement"),
-            ("using value = resource", "UsingStatement"),
+            ("using value = resource", "VariableStatement"),
+            ("type Parsed = Number", "TypeStatement"),
+            ("type Parsed { return Number }", "TypeDeclaration"),
             ("{}", "BlockStatement"),
             ("value", "ExpressionStatement"),
-            (";", "EmptyStatement"),
         ] {
             assert_kind(source, category, category);
         }
@@ -714,13 +700,12 @@ mod tests {
             ("1 + 2", "BinaryExpression"),
             ("flag ? 1 : 2", "ConditionalExpression"),
             ("value = 1", "AssignmentExpression"),
-            ("new Value()", "NewExpression"),
+            ("new Value()", "CallExpression"),
             ("await value", "AwaitExpression"),
             ("this", "ThisExpression"),
             ("import(\"module\")", "ImportExpression"),
             ("() => 1", "ArrowFunctionExpression"),
-            ("function* () {}", "FunctionExpression"),
-            ("class {}", "ClassExpression"),
+            ("function* () {}", "GeneratorFunctionExpression"),
             ("match (value) { 0 => 1 }", "MatchExpression"),
             ("quote { class Quoted {} }", "QuoteExpression"),
             ("`value: ${value}`", "TemplateLiteral"),
@@ -742,11 +727,20 @@ mod tests {
     fn maps_pattern_categories_to_their_concrete_node_kind() {
         for (source, category) in [
             ("value", "BindingPattern"),
+            ("value", "IdentifierPattern"),
             ("[value]", "ArrayPattern"),
             ("1", "LiteralPattern"),
             ("_", "WildcardPattern"),
+            ("Infinity", "FloatConstantPattern"),
         ] {
-            assert_kind(source, category, category);
+            assert_kind(
+                source,
+                category,
+                match category {
+                    "BindingPattern" => "IdentifierPattern",
+                    _ => category,
+                },
+            );
         }
     }
 
@@ -788,7 +782,7 @@ mod tests {
     fn validates_fragments_without_requiring_a_synthetic_outer_context() {
         for (source, category) in [
             ("abstract value: Number", "ClassFieldDeclaration"),
-            ("override run(): void {}", "MethodDeclaration"),
+            ("override run(): void {}", "ClassMethodDeclaration"),
             ("yield value", "Statement"),
             ("yield value", "Expression"),
             ("yield* value", "Expression"),
@@ -859,18 +853,18 @@ mod tests {
     #[test]
     fn maps_generic_categories_to_their_concrete_node_kind() {
         for (source, category, expected) in [
-            ("42", "Node", "NumberLiteral"),
-            ("class Parsed {}", "SourceFileNode", "SourceFile"),
+            ("42", "Node", "IntLiteral"),
+            ("class Parsed {}", "SourceFile", "SourceFile"),
             ("class Parsed {}", "Declaration", "ClassDeclaration"),
             ("return value", "Statement", "ReturnStatement"),
             ("[]", "Expression", "ArrayLiteral"),
             ("Number[]", "TypeNode", "ArrayType"),
-            ("42", "Literal", "NumberLiteral"),
+            ("42", "Literal", "IntLiteral"),
             ("value", "Identifier", "Identifier"),
-            ("value", "Pattern", "BindingPattern"),
+            ("value", "Pattern", "IdentifierPattern"),
             ("@Route", "Annotation", "Annotation"),
             ("value: Number", "Parameter", "Parameter"),
-            ("parsed(): void {}", "ClassMember", "MethodDeclaration"),
+            ("parsed(): void {}", "ClassMember", "ClassMethodDeclaration"),
             (
                 "value: Number",
                 "InterfaceMember",
@@ -885,7 +879,7 @@ mod tests {
     fn rejects_concrete_category_mismatches() {
         for (source, category) in [
             ("42", "CallExpression"),
-            (r#""text""#, "NumberLiteral"),
+            (r#""text""#, "IntLiteral"),
             ("1 + 2", "Literal"),
             ("42", "Declaration"),
             (r#"import "./module""#, "ExportDeclaration"),

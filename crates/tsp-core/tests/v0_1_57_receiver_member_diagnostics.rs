@@ -37,10 +37,10 @@ fn reports_missing_members_on_known_class_receivers() {
     assert_member_not_found_count(
         r#"
 class C {
-  value: Number = 1
-  static count: Number = 1
+  value: Int = 1
+  static count: Int = 1
 
-  method(): Number {
+  method(): Int {
     return this.value
   }
 }
@@ -63,7 +63,7 @@ fn reports_missing_members_on_known_interface_receivers() {
     assert_member_not_found_count(
         r#"
 interface I {
-  value: Number
+  value: Int
 }
 
 function read(i: I): void {
@@ -81,31 +81,31 @@ fn keeps_inherited_interface_and_index_signature_members_resolvable() {
     resolve_ok(
         r#"
 class Base {
-  inherited: Number = 1
+  inherited: Int = 1
 }
 
 class Child extends Base {
-  value: Number = 2
+  value: Int = 2
 
-  method(): Number {
+  method(): Int {
     return this.value
   }
 }
 
 interface BaseContract {
-  inherited: Number
+  inherited: Int
 }
 
 interface Contract extends BaseContract {
-  value: Number
+  value: Int
 
-  method(): Number {
+  method(): Int {
     return this.value
   }
 }
 
 class Dictionary {
-  [key: String]: Number
+  [key: String]: Int
 }
 
 interface Lookup {
@@ -113,13 +113,13 @@ interface Lookup {
 }
 
 interface Defaulted {
-  defaulted(): Number {
+  defaulted(): Int {
     return 1
   }
 }
 
 class UsesDefault implements Defaulted {
-  read(): Number {
+  read(): Int {
     return this.defaulted()
   }
 }
@@ -135,7 +135,7 @@ function readContract(contract: Contract): void {
   contract.method()
 }
 
-function readDictionary(dictionary: Dictionary): Number {
+function readDictionary(dictionary: Dictionary): Int {
   return dictionary["anything"]
 }
 
@@ -147,7 +147,7 @@ const defaulted = new UsesDefault()
 defaulted.defaulted()
 
 const text = "text"
-const length: Number = text.length
+const length: Int = text.length
 const units = text.codeUnits()
 "#,
     );
@@ -157,7 +157,7 @@ const units = text.codeUnits()
 fn keeps_structural_receivers_conservative() {
     resolve_ok(
         r#"
-function readStructural(value: { present: Number }): void {
+function readStructural(value: { present: Int }): void {
   value["missing"]
 }
 "#,

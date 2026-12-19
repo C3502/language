@@ -126,7 +126,7 @@ export type A = B
 #[test]
 fn leaves_non_cyclic_cross_module_aliases_usable() {
     let diagnostics = check(&[
-        ProjectSource::new("src/a.tsp", "export type Identifier = Number\n"),
+        ProjectSource::new("src/a.tsp", "export type Identifier = Int\n"),
         ProjectSource::new(
             "src/b.tsp",
             r#"
@@ -219,7 +219,7 @@ fn leaves_value_only_imports_out_of_the_alias_graph() {
             "src/a.tsp",
             r#"
 import { value } from "./b"
-export type A = Number
+export type A = Int
 const number: A = value
 "#,
         ),
@@ -227,7 +227,7 @@ const number: A = value
             "src/b.tsp",
             r#"
 export const value = 1
-export type B = Number
+export type B = Int
 "#,
         ),
     ]);

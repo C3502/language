@@ -57,6 +57,16 @@ impl<T> EvalArray<T> {
     pub(crate) fn len(&self) -> usize {
         self.0.read().unwrap().elements.len()
     }
+
+    fn mutable_elements(
+        &self,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, ArrayStorage<T>>, &'static str> {
+        let storage = self.0.write().unwrap();
+        if storage.frozen {
+            return Err("cannot mutate an external compile-time constant");
+        }
+        Ok(storage)
+    }
 }
 
 impl<T: Clone> EvalArray<T> {
@@ -69,6 +79,48 @@ impl<T: Clone> EvalArray<T> {
             return Err("array index is out of bounds");
         }
         Arc::make_mut(&mut storage.elements)[index] = value;
+        Ok(())
+    }
+
+    pub(crate) fn push(&self, value: T) -> Result<(), &'static str> {
+        let mut storage = self.mutable_elements()?;
+        let mut elements = storage.elements.to_vec();
+        elements.push(value);
+        storage.elements = elements.into();
+        Ok(())
+    }
+
+    pub(crate) fn pop(&self) -> Result<Option<T>, &'static str> {
+        let mut storage = self.mutable_elements()?;
+        let mut elements = storage.elements.to_vec();
+        let value = elements.pop();
+        storage.elements = elements.into();
+        Ok(value)
+    }
+
+    pub(crate) fn shift(&self) -> Result<Option<T>, &'static str> {
+        let mut storage = self.mutable_elements()?;
+        let mut elements = storage.elements.to_vec();
+        if elements.is_empty() {
+            return Ok(None);
+        }
+        let value = elements.remove(0);
+        storage.elements = elements.into();
+        Ok(Some(value))
+    }
+
+    pub(crate) fn unshift(&self, values: Vec<T>) -> Result<usize, &'static str> {
+        let mut storage = self.mutable_elements()?;
+        let mut elements = values;
+        elements.extend(storage.elements.iter().cloned());
+        let len = elements.len();
+        storage.elements = elements.into();
+        Ok(len)
+    }
+
+    pub(crate) fn replace_elements(&self, values: Vec<T>) -> Result<(), &'static str> {
+        let mut storage = self.mutable_elements()?;
+        storage.elements = values.into();
         Ok(())
     }
 
@@ -253,17 +305,13 @@ impl<T: Clone> IntoIterator for EvalArray<T> {
     }
 }
 
-pub(crate) const INVALID_ARRAY_INDEX: &str =
-    "array index must be a finite non-negative integer Number";
+pub(crate) const INVALID_ARRAY_INDEX: &str = "array index must be a non-negative Int";
 
-pub(crate) fn array_index(index: f64) -> Result<usize, &'static str> {
-    if !index.is_finite() || index < 0.0 || index.fract() != 0.0 {
+pub(crate) fn array_index(index: i64) -> Result<usize, &'static str> {
+    if index < 0 {
         return Err(INVALID_ARRAY_INDEX);
     }
-    if index >= usize::MAX as f64 {
-        return Err("array index is out of bounds");
-    }
-    Ok(index as usize)
+    usize::try_from(index).map_err(|_| "array index is out of bounds")
 }
 
 pub(crate) fn iteration_values<'a, T: Clone + 'a>(

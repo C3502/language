@@ -35,11 +35,11 @@ import type {
   IndexWritable,
 } from "std/operator"
 
-interface Count extends Addition<Number, Number> {}
+interface Count extends Addition<Int, Int> {}
 interface Key extends Equatable<String> {}
-interface Slot extends IndexReadable<Number, String>, IndexWritable<Number, String> {}
+interface Slot extends IndexReadable<Int, String>, IndexWritable<Int, String> {}
 
-function add(value: Count, step: Number): Number {
+function add(value: Count, step: Int): Int {
   return value + step
 }
 
@@ -64,12 +64,12 @@ fn requires_standard_index_writes_to_return_void() {
         r#"
 import type { IndexReadable, IndexWritable } from "std/operator"
 
-class Box implements IndexReadable<Number, String>, IndexWritable<Number, String> {
-  get(index: Number): String {
+class Box implements IndexReadable<Int, String>, IndexWritable<Int, String> {
+  get(index: Int): String {
     return ""
   }
 
-  set(index: Number, value: String): Number {
+  set(index: Int, value: String): Int {
     return 1
   }
 }
@@ -85,7 +85,7 @@ fn requires_standard_equality_to_return_boolean() {
 import type { Equatable } from "std/operator"
 
 class Token implements Equatable<Token> {
-  equals(other: Token): Number {
+  equals(other: Token): Int {
     return 1
   }
 }
@@ -133,12 +133,12 @@ class Token implements Equatable<Token>, Comparable<Token> {
   }
 }
 
-class Slot implements IndexReadable<Number, String>, IndexWritable<Number, String> {
-  get(index: Number): String {
+class Slot implements IndexReadable<Int, String>, IndexWritable<Int, String> {
+  get(index: Int): String {
     return ""
   }
 
-  set(index: Number, value: String): void {}
+  set(index: Int, value: String): void {}
 }
 
 const same: Boolean = new Token() == new Token()

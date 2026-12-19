@@ -23,14 +23,28 @@ pub fn parse_syntax_with_kind(
     source: &str,
     kind: SourceFileKind,
 ) -> Result<SourceFile, Vec<Diagnostic>> {
-    let std_index = crate::stdlib_sources::STD_INDEX;
-    let kind = if kind == SourceFileKind::Declaration
-        && (source == std_index || source.lines().eq(std_index.lines()))
-    {
-        SourceFileKind::StandardLibrary
-    } else {
-        kind
-    };
+    parse_syntax_with_options(source, kind, false)
+}
+
+pub fn parse_syntax_recovering_with_kind(
+    source: &str,
+    kind: SourceFileKind,
+) -> Result<SourceFile, Vec<Diagnostic>> {
+    parse_syntax_with_options(source, kind, true)
+}
+
+pub fn parse_syntax_recovering_for_path(
+    source: &str,
+    path: impl AsRef<Path>,
+) -> Result<SourceFile, Vec<Diagnostic>> {
+    parse_syntax_recovering_with_kind(source, SourceFileKind::detect(path))
+}
+
+fn parse_syntax_with_options(
+    source: &str,
+    kind: SourceFileKind,
+    recover_quotes: bool,
+) -> Result<SourceFile, Vec<Diagnostic>> {
     let tokens = lexer::tokenize_for_parser(source, 0);
     let quote_types = if tokens
         .tokens
@@ -45,6 +59,7 @@ pub fn parse_syntax_with_kind(
             true,
             kind,
         );
+        probe.recover_quotes = recover_quotes;
         match probe.parse_source_file() {
             Ok(file) => QuoteTypeEnvironment::from_source_file(&file),
             Err(error) => return probe.finish(Err(error)).map_err(|error| vec![error]),
@@ -61,6 +76,7 @@ pub fn parse_syntax_with_kind(
         false,
         kind,
     );
+    parser.recover_quotes = recover_quotes;
     let result = parser.parse_source_file();
     parser.finish(result).map_err(|error| vec![error])
 }
@@ -298,8 +314,13 @@ impl QuoteTypeEnvironment {
         visiting: &mut HashSet<String>,
     ) -> ResolvedQuoteType {
         match &type_node.kind {
-            TypeNodeKind::Named { name, .. } => self.resolve_name(&name.name, visiting),
-            TypeNodeKind::Qualified { name, .. } => {
+            TypeNodeKind::Named { name, arguments } => {
+                if name.name == "Promise" && !arguments.is_empty() {
+                    return self.resolve_inner(&arguments[0], visiting);
+                }
+                self.resolve_name(&name.name, visiting)
+            }
+            TypeNodeKind::Qualified { name, arguments } => {
                 let qualified = entity_name_path(name);
                 if let Some(alias) = self.aliases.get(&qualified) {
                     return self.resolve_alias(&qualified, alias, visiting);
@@ -308,6 +329,9 @@ impl QuoteTypeEnvironment {
                 let Some(last) = name.segments.last() else {
                     return ResolvedQuoteType::generic();
                 };
+                if last.name == "Promise" && !arguments.is_empty() {
+                    return self.resolve_inner(&arguments[0], visiting);
+                }
                 let Some(first) = name.segments.first() else {
                     return ResolvedQuoteType::generic();
                 };
@@ -425,6 +449,7 @@ struct Parser {
     quote_member_placeholders: HashSet<Span>,
     quote_spread_positions: HashMap<Span, bool>,
     quote_interpolation_depth: usize,
+    recover_quotes: bool,
     return_context: ReturnContext,
     in_ambient_declaration: bool,
     kind: SourceFileKind,
@@ -457,6 +482,7 @@ impl Parser {
             quote_member_placeholders: HashSet::new(),
             quote_spread_positions: HashMap::new(),
             quote_interpolation_depth: 0,
+            recover_quotes: false,
             return_context: ReturnContext::Callable(None),
             in_ambient_declaration: kind.is_declaration(),
             kind,
@@ -552,6 +578,12 @@ impl Parser {
             {
                 self.parse_function_statement(false)
             }
+            TokenKind::Keyword(Keyword::Async)
+                if self.peek(1).kind == TokenKind::Keyword(Keyword::Macro)
+                    && !self.peek(1).line_break_before =>
+            {
+                self.parse_macro_statement(true)
+            }
             TokenKind::Keyword(Keyword::Class) => self.parse_class_statement(false),
             TokenKind::Keyword(Keyword::Enum) => self.parse_enum_statement(),
             TokenKind::Keyword(Keyword::Abstract) => self.parse_class_statement(false),
@@ -560,7 +592,7 @@ impl Parser {
             }
             TokenKind::Keyword(Keyword::Namespace) => self.parse_namespace_statement(),
             TokenKind::Keyword(Keyword::Annotation) => self.parse_annotation_statement(),
-            TokenKind::Keyword(Keyword::Macro) => self.parse_macro_statement(),
+            TokenKind::Keyword(Keyword::Macro) => self.parse_macro_statement(false),
             TokenKind::Keyword(Keyword::Let | Keyword::Const) => self.parse_variable_statement(),
             TokenKind::Keyword(Keyword::Using) => self.parse_using_statement(false),
             TokenKind::Keyword(Keyword::Await)
@@ -827,7 +859,10 @@ impl Parser {
                     | Keyword::Const
             )
         ) || (self.check_keyword(Keyword::Async)
-            && self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
+            && matches!(
+                self.peek(1).kind,
+                TokenKind::Keyword(Keyword::Function | Keyword::Macro)
+            )
             && !self.peek(1).line_break_before);
         if starts_declaration {
             let previous_ambient = self.in_ambient_declaration;
@@ -961,11 +996,15 @@ impl Parser {
         })
     }
 
-    fn parse_macro_statement(&mut self) -> ParseResult<Statement> {
-        let start = self
-            .expect_keyword(Keyword::Macro, "expected `macro`")?
-            .span
-            .start;
+    fn parse_macro_statement(&mut self, is_async: bool) -> ParseResult<Statement> {
+        let start = if is_async {
+            self.expect_keyword(Keyword::Async, "expected `async`")?
+                .span
+                .start
+        } else {
+            self.current().span.start
+        };
+        self.expect_keyword(Keyword::Macro, "expected `macro`")?;
         let name = self.expect_identifier()?;
         let type_parameters = self.parse_type_parameters()?;
         let parameters = self.parse_parameter_list()?;
@@ -1009,6 +1048,7 @@ impl Parser {
                 span,
                 annotations: Vec::new(),
                 name,
+                is_async,
                 type_parameters,
                 parameters,
                 parameter_list_end,
@@ -1174,6 +1214,13 @@ impl Parser {
                 Some(self.parse_function_statement(true)?)
             } else if self.check_keyword(Keyword::Class) || self.check_keyword(Keyword::Abstract) {
                 Some(self.parse_class_statement(true)?)
+            } else if self.check_keyword(Keyword::Macro) {
+                Some(self.parse_macro_statement(false)?)
+            } else if self.check_keyword(Keyword::Async)
+                && self.peek(1).kind == TokenKind::Keyword(Keyword::Macro)
+                && !self.peek(1).line_break_before
+            {
+                Some(self.parse_macro_statement(true)?)
             } else {
                 None
             };
@@ -1300,7 +1347,10 @@ impl Parser {
                 )
             )
             || (self.check_keyword(Keyword::Async)
-                && self.peek(1).kind == TokenKind::Keyword(Keyword::Function)
+                && matches!(
+                    self.peek(1).kind,
+                    TokenKind::Keyword(Keyword::Function | Keyword::Macro)
+                )
                 && !self.peek(1).line_break_before)
         {
             let statement = self.parse_statement()?;
@@ -2762,7 +2812,7 @@ impl Parser {
     fn parse_member_name(&mut self) -> ParseResult<MemberName> {
         match self.current().kind {
             TokenKind::String => Ok(MemberName::String(self.parse_string_literal()?)),
-            TokenKind::Number => {
+            TokenKind::Int | TokenKind::Float => {
                 let token = self.bump();
                 Ok(MemberName::Number {
                     span: token.span,
@@ -3029,6 +3079,13 @@ impl Parser {
             {
                 self.apply_quote_category(argument, return_type)?;
             }
+            if let (Some(argument), ReturnContext::InferredMacro(category)) =
+                (argument.as_mut(), &self.return_context)
+            {
+                if category.is_statement_position() {
+                    self.promote_returned_expression_quotes(argument);
+                }
+            }
         }
 
         self.finish_statement()?;
@@ -3037,6 +3094,58 @@ impl Parser {
             span,
             kind: StatementKind::Return(ReturnStatement { span, argument }),
         })
+    }
+
+    /// A macro targeting a statement/declaration returns statements. Without a
+    /// type annotation, a quote body that is a single complete expression
+    /// (such as `quote { Console.log("x") }`) is otherwise parsed as an
+    /// expression node by the generic quote rules, which a macro statement
+    /// sequence cannot accept. At a statement return position it is an
+    /// expression statement.
+    fn promote_returned_expression_quotes(&self, expression: &mut Expression) {
+        match &mut expression.kind {
+            ExpressionKind::ArrayLiteral(elements) => {
+                for element in elements {
+                    if let ArrayElement::Expression(element) = element {
+                        self.promote_returned_expression_quotes(element);
+                    }
+                }
+            }
+            ExpressionKind::Parenthesized(inner)
+            | ExpressionKind::As {
+                expression: inner, ..
+            } => self.promote_returned_expression_quotes(inner),
+            ExpressionKind::Conditional {
+                when_true,
+                when_false,
+                ..
+            } => {
+                self.promote_returned_expression_quotes(when_true);
+                self.promote_returned_expression_quotes(when_false);
+            }
+            ExpressionKind::Quote(quote) => {
+                if quote.category != QuoteCategory::Generic
+                    || !matches!(quote.body.node.as_deref(), Some(QuoteNode::Expression(_)))
+                {
+                    return;
+                }
+                let Some(QuoteNode::Expression(inner)) = quote.body.node.take().map(|node| *node)
+                else {
+                    return;
+                };
+                let span = inner.span;
+                quote.category = QuoteCategory::Statement;
+                quote.body.node = Some(Box::new(QuoteNode::Statement(Box::new(Statement {
+                    span,
+                    kind: StatementKind::Expression(ExpressionStatement {
+                        span,
+                        has_semicolon: false,
+                        expression: *inner,
+                    }),
+                }))));
+            }
+            _ => {}
+        }
     }
 
     fn parse_if_statement(&mut self) -> ParseResult<Statement> {
@@ -3462,10 +3571,15 @@ impl Parser {
             statements.push(self.parse_statement()?);
         }
 
-        let end = self
-            .expect_punct(Punctuation::RightBrace, "expected `}` after block")?
-            .span
-            .end;
+        let end = if self.check_punct(Punctuation::RightBrace) {
+            self.bump().span.end
+        } else if self.recover_quotes && self.at_eof() {
+            self.source_length
+        } else {
+            self.expect_punct(Punctuation::RightBrace, "expected `}` after block")?
+                .span
+                .end
+        };
         let span = Span::new(start, end);
         Ok(BlockStatement { span, statements })
     }
@@ -4118,18 +4232,18 @@ impl Parser {
         let token = self.current().clone();
 
         match token.kind {
-            TokenKind::Number => {
+            TokenKind::Int => {
                 self.bump();
                 Ok(Expression {
                     span: token.span,
-                    kind: ExpressionKind::NumberLiteral(token.text),
+                    kind: ExpressionKind::IntLiteral(token.text),
                 })
             }
-            TokenKind::BigInt => {
+            TokenKind::Float => {
                 self.bump();
                 Ok(Expression {
                     span: token.span,
-                    kind: ExpressionKind::BigIntLiteral(token.text),
+                    kind: ExpressionKind::FloatLiteral(token.text),
                 })
             }
             TokenKind::String => {
@@ -4509,18 +4623,18 @@ impl Parser {
         }
 
         match self.current().kind {
-            TokenKind::Number => {
+            TokenKind::Int => {
                 let token = self.bump();
                 return Ok(Pattern {
                     span: token.span,
-                    kind: PatternKind::Literal(PatternLiteral::Number(token.text)),
+                    kind: PatternKind::Literal(PatternLiteral::Int(token.text)),
                 });
             }
-            TokenKind::BigInt => {
+            TokenKind::Float => {
                 let token = self.bump();
                 return Ok(Pattern {
                     span: token.span,
-                    kind: PatternKind::Literal(PatternLiteral::BigInt(token.text)),
+                    kind: PatternKind::Literal(PatternLiteral::Float(token.text)),
                 });
             }
             TokenKind::String => {
@@ -4555,23 +4669,23 @@ impl Parser {
             }
             TokenKind::Punctuation(Punctuation::Minus) => {
                 let minus = self.bump();
-                if self.check(TokenKind::Number) {
+                if self.check(TokenKind::Int) {
                     let number = self.bump();
                     let span = minus.span.cover(number.span);
                     return Ok(Pattern {
                         span,
-                        kind: PatternKind::Literal(PatternLiteral::Number(format!(
+                        kind: PatternKind::Literal(PatternLiteral::Int(format!(
                             "-{}",
                             number.text
                         ))),
                     });
                 }
-                if self.check(TokenKind::BigInt) {
+                if self.check(TokenKind::Float) {
                     let number = self.bump();
                     let span = minus.span.cover(number.span);
                     return Ok(Pattern {
                         span,
-                        kind: PatternKind::Literal(PatternLiteral::BigInt(format!(
+                        kind: PatternKind::Literal(PatternLiteral::Float(format!(
                             "-{}",
                             number.text
                         ))),
@@ -4582,7 +4696,7 @@ impl Parser {
                     let span = minus.span.cover(name.span);
                     return Ok(Pattern {
                         span,
-                        kind: PatternKind::SpecialConstant(Identifier::new(span, "-Infinity")),
+                        kind: PatternKind::FloatConstant(Identifier::new(span, "-Infinity")),
                     });
                 }
                 return Err(Diagnostic::error(
@@ -4608,7 +4722,7 @@ impl Parser {
                 let identifier = self.expect_word_identifier()?;
                 return Ok(Pattern {
                     span: identifier.span,
-                    kind: PatternKind::SpecialConstant(identifier),
+                    kind: PatternKind::FloatConstant(identifier),
                 });
             }
 
@@ -4734,6 +4848,16 @@ impl Parser {
 
         loop {
             if self.at_eof() {
+                if self.recover_quotes {
+                    let end = self.source_length;
+                    if segment_start < end {
+                        items.push(QuoteItem::Syntax(QuoteSyntax {
+                            span: Span::new(segment_start, end),
+                            text: self.source[segment_start..end].to_owned(),
+                        }));
+                    }
+                    return self.finish_quote_expression(start, body_open.span, items, end, false);
+                }
                 return Err(Diagnostic::error(
                     Span::new(start, self.current().span.end),
                     "unterminated quote body",
@@ -4748,45 +4872,7 @@ impl Parser {
                     }));
                 }
                 let end = self.bump().span.end;
-                let body_span = Span::new(body_open.span.end, end);
-                let span = Span::new(start, end);
-                let (category, node) = if self.defer_quote_validation {
-                    (QuoteCategory::Generic, None)
-                } else {
-                    let preferred = if self.quote_interpolation_depth > 0 {
-                        Some(QuoteCategory::Expression)
-                    } else if let ReturnContext::InferredMacro(category) = self.return_context {
-                        Some(category)
-                    } else {
-                        None
-                    };
-                    let preferred_node = preferred.and_then(|category| {
-                        let node = self
-                            .validate_quote_body(Some(category), None, &items, body_span)
-                            .ok()?;
-                        Some((category, node))
-                    });
-                    let (category, node) = match preferred_node {
-                        Some(result) => result,
-                        None => (
-                            QuoteCategory::Generic,
-                            self.validate_quote_body(None, None, &items, body_span)?,
-                        ),
-                    };
-                    (category, Some(Box::new(node)))
-                };
-                return Ok(Expression {
-                    span,
-                    kind: ExpressionKind::Quote(QuoteExpression {
-                        span,
-                        category,
-                        body: QuoteBody {
-                            span: body_span,
-                            items,
-                            node,
-                        },
-                    }),
-                });
+                return self.finish_quote_expression(start, body_open.span, items, end, true);
             }
 
             if self.check(TokenKind::Identifier)
@@ -4833,13 +4919,93 @@ impl Parser {
         }
     }
 
+    fn finish_quote_expression(
+        &mut self,
+        start: usize,
+        body_open: Span,
+        items: Vec<QuoteItem>,
+        end: usize,
+        has_closing_brace: bool,
+    ) -> ParseResult<Expression> {
+        let body_span = Span::new(body_open.end, end);
+        let span = Span::new(start, end);
+        let (category, node) = if self.defer_quote_validation {
+            (QuoteCategory::Generic, None)
+        } else {
+            let preferred = if self.quote_interpolation_depth > 0 {
+                Some(QuoteCategory::Expression)
+            } else if let ReturnContext::InferredMacro(category) = self.return_context {
+                Some(category)
+            } else {
+                None
+            };
+            let preferred_node = preferred.and_then(|category| {
+                let node = self
+                    .validate_quote_body(Some(category), None, &items, body_span, has_closing_brace)
+                    .ok()?;
+                Some((category, node))
+            });
+            let (category, node) = match preferred_node {
+                Some(result) => result,
+                None => (
+                    QuoteCategory::Generic,
+                    self.validate_quote_body(None, None, &items, body_span, has_closing_brace)?,
+                ),
+            };
+            (category, Some(Box::new(node)))
+        };
+        Ok(Expression {
+            span,
+            kind: ExpressionKind::Quote(QuoteExpression {
+                span,
+                category,
+                body: QuoteBody {
+                    span: body_span,
+                    items,
+                    node,
+                },
+            }),
+        })
+    }
+
     fn validate_quote_body(
         &self,
         category: Option<QuoteCategory>,
         expected_type_name: Option<&str>,
         items: &[QuoteItem],
         span: Span,
+        has_closing_brace: bool,
     ) -> ParseResult<QuoteNode> {
+        let normalized = self.normalize_quote_body(items, span, has_closing_brace)?;
+        match self.parse_quote_body_normalized(
+            category,
+            expected_type_name,
+            items,
+            span,
+            &normalized,
+            true,
+        ) {
+            Ok(node) => Ok(node),
+            Err(_error) if self.recover_quotes => Ok(self
+                .recover_quote_body(category, items, span, &normalized)
+                .unwrap_or_else(|_| {
+                    QuoteNode::SourceFile(Box::new(SourceFile::new(
+                        Span::empty(span.start),
+                        Vec::new(),
+                        SourceFileKind::Source,
+                        Vec::new(),
+                    )))
+                })),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn normalize_quote_body(
+        &self,
+        items: &[QuoteItem],
+        span: Span,
+        has_closing_brace: bool,
+    ) -> ParseResult<String> {
         let mut normalized = String::with_capacity(span.len());
         let mut interpolation_index = 0usize;
         for item in items {
@@ -4875,24 +5041,153 @@ impl Parser {
             }
         }
 
-        let quoted_body_length = span.len().saturating_sub(1);
+        let quoted_body_length = if has_closing_brace {
+            span.len().saturating_sub(1)
+        } else {
+            span.len()
+        };
         if normalized.len() != quoted_body_length {
             return Err(Diagnostic::error(
                 span,
                 "quote interpolation offsets do not match the quoted syntax",
             ));
         }
+        Ok(normalized)
+    }
 
+    fn parse_quote_body_normalized(
+        &self,
+        category: Option<QuoteCategory>,
+        expected_type_name: Option<&str>,
+        items: &[QuoteItem],
+        span: Span,
+        normalized: &str,
+        wrap_error_span: bool,
+    ) -> ParseResult<QuoteNode> {
         let mut parser = Parser::new(
-            lexer::tokenize_for_parser(&normalized, span.start),
+            lexer::tokenize_for_parser(normalized, span.start),
             self.source.clone(),
             self.source.len(),
             self.quote_types.clone(),
             self.defer_quote_validation,
             self.kind,
         );
-        let result = parser.parse_normalized_quote(category, expected_type_name, items, span);
+        parser.recover_quotes = self.recover_quotes;
+        let result = parser.parse_normalized_quote(
+            category,
+            expected_type_name,
+            items,
+            span,
+            wrap_error_span,
+        );
         parser.finish(result)
+    }
+
+    fn recover_quote_body(
+        &self,
+        category: Option<QuoteCategory>,
+        items: &[QuoteItem],
+        span: Span,
+        normalized: &str,
+    ) -> ParseResult<QuoteNode> {
+        if category != Some(QuoteCategory::Generic) {
+            if let Ok(node) = self.parse_quote_body_normalized(
+                Some(QuoteCategory::Generic),
+                None,
+                items,
+                span,
+                normalized,
+                false,
+            ) {
+                return Ok(node);
+            }
+        }
+        if !matches!(
+            category,
+            Some(QuoteCategory::SourceFile | QuoteCategory::SourceFileNode)
+        ) {
+            if let Ok(node) = self.parse_quote_body_normalized(
+                Some(QuoteCategory::SourceFile),
+                None,
+                items,
+                span,
+                normalized,
+                false,
+            ) {
+                return Ok(node);
+            }
+        }
+        let mut repaired = normalized.to_owned();
+        let max_attempts = repaired.lines().count().max(1) + 2;
+        for _ in 0..max_attempts {
+            let mut source_file_offset = None;
+            let mut fallback_offset = None;
+            for attempt_category in [QuoteCategory::SourceFile, QuoteCategory::Generic] {
+                match self.parse_quote_body_normalized(
+                    Some(attempt_category),
+                    None,
+                    items,
+                    span,
+                    &repaired,
+                    false,
+                ) {
+                    Ok(node) => return Ok(node),
+                    Err(error) => {
+                        let offset = error.span.start.saturating_sub(span.start);
+                        if attempt_category == QuoteCategory::SourceFile {
+                            source_file_offset = Some(offset);
+                        } else {
+                            fallback_offset = Some(offset);
+                        }
+                    }
+                }
+            }
+            let offset = source_file_offset.or(fallback_offset).unwrap_or(0);
+            let candidates = quote_recovery_line_ranges(&repaired, offset);
+            if candidates.is_empty() {
+                break;
+            }
+            // An error can be reported on a token after the real problem, such
+            // as a closing brace that follows an unfinished `u.` line. Mask
+            // nearby lines and keep the attempt that preserves the most
+            // top-level declarations instead of always discarding the
+            // reported line.
+            let mut best: Option<(QuoteNode, usize)> = None;
+            for (line_start, line_end) in &candidates {
+                let mut candidate = repaired.clone();
+                mask_quote_range(&mut candidate, *line_start, *line_end);
+                for attempt_category in [QuoteCategory::SourceFile, QuoteCategory::Generic] {
+                    if let Ok(node) = self.parse_quote_body_normalized(
+                        Some(attempt_category),
+                        None,
+                        items,
+                        span,
+                        &candidate,
+                        false,
+                    ) {
+                        let score = quote_recovery_score(&node);
+                        if best
+                            .as_ref()
+                            .is_none_or(|(_, best_score)| score > *best_score)
+                        {
+                            best = Some((node, score));
+                        }
+                        break;
+                    }
+                }
+            }
+            if let Some((node, _)) = best {
+                return Ok(node);
+            }
+            let (line_start, line_end) = candidates[0];
+            mask_quote_range(&mut repaired, line_start, line_end);
+        }
+        Ok(QuoteNode::SourceFile(Box::new(SourceFile::new(
+            Span::empty(span.start),
+            Vec::new(),
+            SourceFileKind::Source,
+            Vec::new(),
+        ))))
     }
 
     fn parse_normalized_quote(
@@ -4901,6 +5196,7 @@ impl Parser {
         expected_type_name: Option<&str>,
         items: &[QuoteItem],
         span: Span,
+        wrap_error_span: bool,
     ) -> ParseResult<QuoteNode> {
         let interpolation_items = items.iter().filter_map(|item| match item {
             QuoteItem::Interpolation(interpolation) => Some(interpolation),
@@ -4933,13 +5229,21 @@ impl Parser {
         }
         let node = node.map_err(|diagnostic| {
             Diagnostic::error(
-                span,
+                if wrap_error_span {
+                    span
+                } else {
+                    diagnostic.span
+                },
                 format!("invalid quoted syntax: {}", diagnostic.message),
             )
         })?;
         if !self.at_eof() {
             return Err(Diagnostic::error(
-                span,
+                if wrap_error_span {
+                    span
+                } else {
+                    self.current().span
+                },
                 "unexpected trailing token in the quoted syntax",
             ));
         }
@@ -4967,12 +5271,28 @@ impl Parser {
     ) -> ParseResult<()> {
         match &mut expression.kind {
             ExpressionKind::Quote(quote) => {
-                let node = self.validate_quote_body(
+                let node = match self.validate_quote_body(
                     Some(category),
                     expected_type_name,
                     &quote.body.items,
                     quote.body.span,
-                )?;
+                    true,
+                ) {
+                    Ok(node) => node,
+                    Err(_error) if self.recover_quotes => {
+                        match self.validate_quote_body(
+                            Some(category),
+                            expected_type_name,
+                            &quote.body.items,
+                            quote.body.span,
+                            false,
+                        ) {
+                            Ok(node) => node,
+                            Err(_) => return Ok(()),
+                        }
+                    }
+                    Err(error) => return Err(error),
+                };
                 quote.category = category;
                 quote.body.node = Some(Box::new(node));
                 Ok(())
@@ -5912,24 +6232,24 @@ impl Parser {
         if self.check_punct(Punctuation::Minus) {
             let minus = self.bump();
             let (kind, end) = match self.current().kind {
-                TokenKind::Number => {
+                TokenKind::Int => {
                     let number = self.bump();
                     (
-                        TypeLiteral::Number(format!("-{}", number.text)),
+                        TypeLiteral::Int(format!("-{}", number.text)),
                         number.span.end,
                     )
                 }
-                TokenKind::BigInt => {
-                    let bigint = self.bump();
+                TokenKind::Float => {
+                    let float = self.bump();
                     (
-                        TypeLiteral::BigInt(format!("-{}", bigint.text)),
-                        bigint.span.end,
+                        TypeLiteral::Float(format!("-{}", float.text)),
+                        float.span.end,
                     )
                 }
                 _ => {
                     return Err(Diagnostic::error(
                         minus.span,
-                        "a negative literal type must be a number or BigInt",
+                        "a negative literal type must be a numeric literal",
                     ))
                 }
             };
@@ -5940,8 +6260,8 @@ impl Parser {
         }
 
         let literal = match self.current().kind {
-            TokenKind::Number => Some(TypeLiteral::Number(self.bump().text)),
-            TokenKind::BigInt => Some(TypeLiteral::BigInt(self.bump().text)),
+            TokenKind::Int => Some(TypeLiteral::Int(self.bump().text)),
+            TokenKind::Float => Some(TypeLiteral::Float(self.bump().text)),
             TokenKind::String => Some(TypeLiteral::String(self.parse_string_literal()?)),
             TokenKind::Keyword(Keyword::True) => {
                 self.bump();
@@ -5964,7 +6284,7 @@ impl Parser {
         if let Some(literal) = literal {
             let span = match &literal {
                 TypeLiteral::String(value) => value.span,
-                TypeLiteral::Number(_) | TypeLiteral::BigInt(_) => self.previous().span,
+                TypeLiteral::Int(_) | TypeLiteral::Float(_) => self.previous().span,
                 TypeLiteral::Boolean(_) | TypeLiteral::Null | TypeLiteral::Undefined => {
                     self.previous().span
                 }
@@ -6330,7 +6650,7 @@ impl Parser {
     fn parse_type_member_name(&mut self) -> ParseResult<TypeMemberName> {
         match self.current().kind {
             TokenKind::String => Ok(TypeMemberName::String(self.parse_string_literal()?)),
-            TokenKind::Number => {
+            TokenKind::Int | TokenKind::Float => {
                 let token = self.bump();
                 Ok(TypeMemberName::Number {
                     span: token.span,
@@ -6902,7 +7222,7 @@ impl Parser {
 
         match self.peek(1).kind {
             TokenKind::Punctuation(Punctuation::Star) => true,
-            TokenKind::Identifier | TokenKind::String | TokenKind::Number => true,
+            TokenKind::Identifier | TokenKind::String | TokenKind::Int | TokenKind::Float => true,
             TokenKind::Keyword(_) => !matches!(
                 self.peek(1).kind,
                 TokenKind::Keyword(
@@ -7027,7 +7347,8 @@ impl Parser {
             self.peek(offset).kind,
             TokenKind::Identifier
                 | TokenKind::String
-                | TokenKind::Number
+                | TokenKind::Int
+                | TokenKind::Float
                 | TokenKind::Punctuation(Punctuation::LeftBracket)
                 | TokenKind::Keyword(_)
         )
@@ -7450,19 +7771,6 @@ fn quote_spread_is_in_list_position(tokens: &[Token], index: usize) -> bool {
         .and_then(|previous| tokens.get(previous));
     let next = tokens.get(index + 1);
 
-    let previous_is_list_delimiter = previous.is_some_and(|token| {
-        matches!(
-            token.kind,
-            TokenKind::Punctuation(
-                Punctuation::LeftBrace
-                    | Punctuation::LeftParen
-                    | Punctuation::LeftBracket
-                    | Punctuation::Comma
-                    | Punctuation::Semicolon
-                    | Punctuation::Less
-            )
-        )
-    });
     let next_is_list_delimiter = next.is_some_and(|token| {
         matches!(
             token.kind,
@@ -7476,16 +7784,158 @@ fn quote_spread_is_in_list_position(tokens: &[Token], index: usize) -> bool {
             )
         )
     });
+    let previous_is_list_delimiter = previous.is_some_and(|token| {
+        matches!(
+            token.kind,
+            TokenKind::Punctuation(
+                Punctuation::LeftBrace
+                    | Punctuation::LeftParen
+                    | Punctuation::LeftBracket
+                    | Punctuation::Comma
+                    | Punctuation::Semicolon
+            )
+        ) || (token.kind == TokenKind::Punctuation(Punctuation::Less) && next_is_list_delimiter)
+    });
 
     let token = tokens.get(index);
     let next_line_break = next.is_some_and(|token| token.line_break_before);
     let has_line_boundary = token.is_some_and(|token| token.line_break_before) || next_line_break;
+    let starts_line = token.is_some_and(|token| token.line_break_before);
+    let previous_expects_expression =
+        previous.is_some_and(quote_spread_previous_expects_expression);
 
-    previous_is_list_delimiter && (next_is_list_delimiter || has_line_boundary)
+    (previous_is_list_delimiter && (next_is_list_delimiter || has_line_boundary))
+        || (starts_line
+            && (next_is_list_delimiter || next_line_break)
+            && !previous_expects_expression)
+}
+
+fn quote_spread_previous_expects_expression(token: &Token) -> bool {
+    match token.kind {
+        TokenKind::Punctuation(punctuation) => matches!(
+            punctuation,
+            Punctuation::Dot
+                | Punctuation::QuestionDot
+                | Punctuation::Colon
+                | Punctuation::Question
+                | Punctuation::At
+                | Punctuation::Arrow
+                | Punctuation::Ellipsis
+                | Punctuation::Assign
+                | Punctuation::Plus
+                | Punctuation::Minus
+                | Punctuation::Star
+                | Punctuation::Slash
+                | Punctuation::Percent
+                | Punctuation::StarStar
+                | Punctuation::PlusAssign
+                | Punctuation::MinusAssign
+                | Punctuation::StarAssign
+                | Punctuation::SlashAssign
+                | Punctuation::PercentAssign
+                | Punctuation::StarStarAssign
+                | Punctuation::AmpersandAmpersandAssign
+                | Punctuation::PipePipeAssign
+                | Punctuation::QuestionQuestionAssign
+                | Punctuation::AmpersandAssign
+                | Punctuation::PipeAssign
+                | Punctuation::CaretAssign
+                | Punctuation::Equal
+                | Punctuation::StrictEqual
+                | Punctuation::NotEqual
+                | Punctuation::StrictNotEqual
+                | Punctuation::Less
+                | Punctuation::LessEqual
+                | Punctuation::LessLessAssign
+                | Punctuation::Greater
+                | Punctuation::GreaterEqual
+                | Punctuation::GreaterGreaterAssign
+                | Punctuation::GreaterGreaterGreaterAssign
+                | Punctuation::AmpersandAmpersand
+                | Punctuation::PipePipe
+                | Punctuation::QuestionQuestion
+                | Punctuation::Ampersand
+                | Punctuation::Pipe
+                | Punctuation::Caret
+                | Punctuation::Tilde
+                | Punctuation::Bang
+                | Punctuation::PlusPlus
+                | Punctuation::MinusMinus
+        ),
+        TokenKind::Keyword(keyword) => matches!(
+            keyword,
+            Keyword::Return
+                | Keyword::Yield
+                | Keyword::Await
+                | Keyword::Throw
+                | Keyword::Typeof
+                | Keyword::Void
+                | Keyword::Delete
+                | Keyword::New
+                | Keyword::As
+                | Keyword::In
+                | Keyword::InstanceOf
+                | Keyword::Of
+                | Keyword::Extends
+                | Keyword::Else
+                | Keyword::Case
+        ),
+        _ => false,
+    }
 }
 
 fn quote_placeholder(_index: usize, length: usize) -> String {
     "_".repeat(length)
+}
+
+fn quote_recovery_score(node: &QuoteNode) -> usize {
+    match node {
+        QuoteNode::SourceFile(file) => file.statements.len().max(1),
+        _ => 1,
+    }
+}
+
+fn quote_recovery_line_ranges(source: &str, offset: usize) -> Vec<(usize, usize)> {
+    let mut ranges = Vec::new();
+    let mut start = 0usize;
+    for (index, character) in source.char_indices() {
+        if character == '\n' {
+            ranges.push((start, index));
+            start = index + 1;
+        }
+    }
+    ranges.push((start, source.len()));
+    let offset = offset.min(source.len());
+    let containing = ranges
+        .iter()
+        .position(|(line_start, line_end)| *line_start <= offset && offset <= *line_end)
+        .unwrap_or(ranges.len().saturating_sub(1));
+    let mut candidates = Vec::new();
+    let mut order = vec![containing];
+    order.extend((0..containing).rev());
+    order.extend((containing + 1)..ranges.len());
+    for index in order {
+        let (line_start, line_end) = ranges[index];
+        if line_end > line_start
+            && !source[line_start..line_end]
+                .chars()
+                .all(char::is_whitespace)
+        {
+            candidates.push((line_start, line_end));
+            if candidates.len() >= 6 {
+                break;
+            }
+        }
+    }
+    candidates
+}
+
+fn mask_quote_range(source: &mut String, line_start: usize, line_end: usize) {
+    let replacement = source[line_start..line_end]
+        .chars()
+        .map(|character| " ".repeat(character.len_utf8()))
+        .collect::<String>();
+    source.replace_range(line_start..line_end, &replacement);
 }
 
 fn quote_spread_placeholder(index: usize, length: usize) -> String {
@@ -7521,7 +7971,7 @@ pub(crate) fn quote_category_for_name(name: &str) -> QuoteCategory {
         "FunctionDeclaration" => QuoteCategory::FunctionDeclaration,
         "InterfaceDeclaration" => QuoteCategory::InterfaceDeclaration,
         "EnumDeclaration" => QuoteCategory::EnumDeclaration,
-        "TypeAliasDeclaration" => QuoteCategory::TypeAliasDeclaration,
+        "TypeAliasDeclaration" | "TypeDeclaration" => QuoteCategory::TypeAliasDeclaration,
         "NamespaceDeclaration" => QuoteCategory::NamespaceDeclaration,
         "AnnotationDeclaration" => QuoteCategory::AnnotationDeclaration,
         "MacroDeclaration" => QuoteCategory::MacroDeclaration,
@@ -7531,6 +7981,7 @@ pub(crate) fn quote_category_for_name(name: &str) -> QuoteCategory {
         "Declaration" | "DeclarationNode" => QuoteCategory::Declaration,
         "ClassMember"
         | "MethodDeclaration"
+        | "ClassMethodDeclaration"
         | "ClassFieldDeclaration"
         | "ClassGetterDeclaration"
         | "ClassSetterDeclaration"
@@ -7549,10 +8000,8 @@ pub(crate) fn quote_category_for_name(name: &str) -> QuoteCategory {
         "Identifier" => QuoteCategory::Identifier,
         "Annotation" => QuoteCategory::Annotation,
         "Literal" => QuoteCategory::Expression,
-        "NumberLiteral" | "NumericLiteral" | "BigIntLiteral" | "StringLiteral"
-        | "BooleanLiteral" | "NullLiteral" | "UndefinedLiteral" | "TemplateLiteral" => {
-            QuoteCategory::Expression
-        }
+        "IntLiteral" | "FloatLiteral" | "StringLiteral" | "BooleanLiteral" | "NullLiteral"
+        | "UndefinedLiteral" | "TemplateLiteral" => QuoteCategory::Expression,
         value if value.ends_with("Expression") => QuoteCategory::Expression,
         value if value.ends_with("Statement") => QuoteCategory::Statement,
         value if value.ends_with("Declaration") => QuoteCategory::Declaration,
@@ -7611,10 +8060,8 @@ fn expression_matches_name(kind: &ExpressionKind, expected: Option<&str>) -> boo
     match expected {
         "Expression" | "ExpressionNode" => true,
         "Identifier" | "IdentifierExpression" => matches!(kind, ExpressionKind::Identifier(_)),
-        "NumberLiteral" | "NumericLiteral" => {
-            matches!(kind, ExpressionKind::NumberLiteral(_))
-        }
-        "BigIntLiteral" => matches!(kind, ExpressionKind::BigIntLiteral(_)),
+        "IntLiteral" => matches!(kind, ExpressionKind::IntLiteral(_)),
+        "FloatLiteral" => matches!(kind, ExpressionKind::FloatLiteral(_)),
         "StringLiteral" => matches!(kind, ExpressionKind::StringLiteral(_)),
         "BooleanLiteral" => matches!(kind, ExpressionKind::BooleanLiteral(_)),
         "NullLiteral" => matches!(kind, ExpressionKind::NullLiteral),
@@ -7733,7 +8180,7 @@ fn pattern_matches_name(kind: &PatternKind, expected: Option<&str>) -> bool {
         "HolePattern" => matches!(kind, PatternKind::Hole),
         "RestPattern" => matches!(kind, PatternKind::Rest(_)),
         "LiteralPattern" => matches!(kind, PatternKind::Literal(_)),
-        "SpecialConstantPattern" => matches!(kind, PatternKind::SpecialConstant(_)),
+        "FloatConstantPattern" => matches!(kind, PatternKind::FloatConstant(_)),
         name if name.ends_with("Pattern") => false,
         _ => true,
     }

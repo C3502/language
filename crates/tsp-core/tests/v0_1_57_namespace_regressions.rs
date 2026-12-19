@@ -21,11 +21,11 @@ fn assert_ok(source: &str) {
 fn namespace_types_only_merge_when_their_kinds_allow_it() {
     for source in [
         r#"
-namespace N { export type X = Number }
+namespace N { export type X = Int }
 namespace N { export type X = String }
 "#,
         r#"
-namespace N { export type X = Number }
+namespace N { export type X = Int }
 namespace N { export class X {} }
 "#,
     ] {
@@ -40,11 +40,11 @@ namespace N { export class X {} }
 
     assert_ok(
         r#"
-namespace N { export interface X { value: Number } }
+namespace N { export interface X { value: Int } }
 namespace N { export interface X { name: String } }
-namespace N { export class X { value: Number = 1; name: String = "" } }
+namespace N { export class X { value: Int = 1; name: String = "" } }
 const value: N.X = new N.X()
-const number: Number = value.value
+const number: Int = value.value
 const name: String = value.name
 "#,
     );
@@ -56,14 +56,14 @@ fn current_namespaces_can_resolve_nested_relative_paths() {
         r#"
 namespace Outer {
   export namespace Nested { export const value = 1 }
-  export function read(): Number { return Nested.value }
+  export function read(): Int { return Nested.value }
 }
 "#,
     );
 
     assert_ok(
         r#"
-function read(): Number {
+function read(): Int {
   namespace Local { export const value = 1 }
   return Local.value
 }
@@ -77,11 +77,11 @@ fn merged_namespaces_share_only_exported_members() {
         r#"
 namespace Models {
   export class User {}
-  export type Version = Number
+  export type Version = Int
   export const version: Version = 1
   class Hidden {}
-  function label(): Number { return 1 }
-  export const first: Number = Models.label()
+  function label(): Int { return 1 }
+  export const first: Int = Models.label()
   export const local = new Hidden()
 }
 
@@ -94,7 +94,7 @@ namespace Models {
 }
 
 const user = new Models.User()
-const version: Number = Models.readVersion()
+const version: Int = Models.readVersion()
 "#,
     );
 
@@ -158,7 +158,7 @@ fn namespace_private_members_are_visible_inside_their_original_block() {
         r#"
 namespace Models {
   class Hidden {}
-  interface Internal { value: Number }
+  interface Internal { value: Int }
   type Alias = Object
 
   export const hidden = new Hidden()
@@ -179,7 +179,7 @@ namespace Models.Admin {
   export const extra = 1
 }
 
-const extra: Number = Models.Admin.extra
+const extra: Int = Models.Admin.extra
 "#,
     );
 
@@ -212,12 +212,12 @@ namespace Models {
 fn merged_namespace_callable_uses_the_private_type_from_its_declaration() {
     let source = r#"
 namespace Models {
-  type Hidden = Number
+  type Hidden = Int
   export function read(value: Hidden): Hidden { return value }
 }
 namespace Models {
   type Hidden = String
-  const valid: Number = Models.read(1)
+  const valid: Int = Models.read(1)
 }
 "#;
     assert_ok(source);
@@ -229,7 +229,7 @@ namespace Models {
     assert!(
         diagnostics
             .iter()
-            .any(|message| message.contains("argument 1") && message.contains("expects `Number`")),
+            .any(|message| message.contains("argument 1") && message.contains("expects `Int`")),
         "{diagnostics:#?}"
     );
     assert!(
@@ -244,7 +244,7 @@ namespace Models {
 fn namespace_callable_keeps_qualified_and_generic_signature_types() {
     let source = r#"
 namespace Models {
-  type Hidden = Number
+  type Hidden = Int
   namespace Internal { export type Item = Hidden }
   export function read(value: Models.Hidden): Internal.Item { return value }
   export function keep<T extends Hidden = Hidden>(value: T): T { return value }
@@ -252,11 +252,11 @@ namespace Models {
 namespace Models {
   type Hidden = String
   namespace Internal { export type Item = Hidden }
-  const direct: Number = read(1)
-  const qualified: Number = Models["read"](1)
+  const direct: Int = read(1)
+  const qualified: Int = Models["read"](1)
   const reader: typeof Models.read = Models.read
-  const materialized: Number = reader(1)
-  const generic: Number = Models.keep<Number>(1)
+  const materialized: Int = reader(1)
+  const generic: Int = Models.keep<Int>(1)
 }
 "#;
     assert_ok(source);
@@ -264,7 +264,7 @@ namespace Models {
     let diagnostics = messages(&format!("{source}\nModels.read(\"wrong\")\n"));
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
     assert!(
-        diagnostics[0].contains("argument 1") && diagnostics[0].contains("expects `Number`"),
+        diagnostics[0].contains("argument 1") && diagnostics[0].contains("expects `Int`"),
         "{diagnostics:#?}"
     );
 }
@@ -273,8 +273,8 @@ namespace Models {
 fn namespace_aliases_resolve_in_their_declaration_blocks() {
     let source = r#"
 namespace Models {
-  type Hidden = Number
-  const exemplar: Number = 1
+  type Hidden = Int
+  const exemplar: Int = 1
   type PrivateValue = typeof exemplar
   namespace Internal { export type Item = Hidden }
   export type Public = Hidden
@@ -306,7 +306,7 @@ const genericCaller: Wrapper<String> = 1
     assert!(
         diagnostics
             .iter()
-            .all(|message| message.contains("initializer expects `Number`")),
+            .all(|message| message.contains("initializer expects `Int`")),
         "{diagnostics:#?}"
     );
 
@@ -324,17 +324,17 @@ fn namespace_export_lists_publish_only_the_named_members() {
     let source = r#"
 namespace Models {
   export { local, Hidden as PublicClass, type Internal as PublicType, Nested as PublicNamespace }
-  const local: Number = 1
+  const local: Int = 1
   class Hidden {}
-  type Internal = Number
+  type Internal = Int
   namespace Nested {
-    export type Count = Number
+    export type Count = Int
     export const count = 1
     const hidden = 2
   }
 }
 namespace Models {
-  const value: Number = Models["local"]
+  const value: Int = Models["local"]
   const instance: Models.PublicClass = new Models.PublicClass()
   const version: Models.PublicType = 1
   const count: Models.PublicNamespace.Count = Models.PublicNamespace.count
@@ -369,9 +369,9 @@ namespace Models {
 fn namespaces_in_separate_lexical_scopes_do_not_leak() {
     assert_ok(
         r#"
-function first(): Number {
+function first(): Int {
   namespace Local {
-    export type Value = Number
+    export type Value = Int
     export const value: Value = 1
   }
   const value: Local.Value = Local.value
@@ -432,13 +432,13 @@ namespace Local { export enum Value { Global = 0 } }
 
 function first() {
   namespace Local {
-    export type Value = Number
+    export type Value = Int
     export const value: Value = 1
   }
   const value: Local.Value = "wrong"
 }
 "#,
-            "initializer expects `Number`",
+            "initializer expects `Int`",
         ),
     ] {
         let messages = messages(source);
@@ -475,11 +475,11 @@ if (true) {
 fn project_merges_adjacent_exported_namespaces_and_checks_private_signature_types() {
     let library = r#"
 export namespace Models {
-  type Hidden = Number
+  type Hidden = Int
   namespace Internal { export type Item = Hidden }
   export type Public = Models.Hidden
   export { type Hidden as Renamed }
-  export const first: Number = 1
+  export const first: Int = 1
   export function read(value: Internal.Item): Hidden { return value }
 }
 export namespace Models {
@@ -497,8 +497,8 @@ import * as Module from "./{entry}"
 const first: Models.Public = Models.first
 const second: Module.Models.Label = Models.second
 const renamed: Models.Renamed = Models.first
-const read: Number = Models.read(1)
-const qualified: Number = Module.Models.read(1)
+const read: Int = Models.read(1)
+const qualified: Int = Module.Models.read(1)
 "#
         );
         let invalid = format!(
@@ -549,7 +549,7 @@ fn project_keeps_namespace_export_conflicts_as_errors() {
             "duplicate export name `Models`",
         ),
         (
-            "export namespace Models { export type Item = Number }\nconst boundary = 0\nexport namespace Models { export type Item = String }",
+            "export namespace Models { export type Item = Int }\nconst boundary = 0\nexport namespace Models { export type Item = String }",
             "duplicate type declaration `Item`",
         ),
     ] {
@@ -570,20 +570,20 @@ fn project_merges_exported_namespaces_across_intervening_declarations() {
         r#"
 export namespace Models {
   class Hidden {}
-  export const first: Number = 1
+  export const first: Int = 1
 }
 
 const boundary = 0
 
 export namespace Models {
-  export const second: Number = 2
-  export function total(): Number { return Models.first + Models.second }
+  export const second: Int = 2
+  export function total(): Int { return Models.first + Models.second }
 }
 
-const first: Number = Models.first
-const second: Number = Models.second
-const total: Number = Models.total()
-const boundaryValue: Number = boundary
+const first: Int = Models.first
+const second: Int = Models.second
+const total: Int = Models.total()
+const boundaryValue: Int = boundary
 "#,
     )]);
     assert!(diagnostics.is_empty(), "{diagnostics:#?}");
@@ -596,7 +596,7 @@ fn same_named_namespaces_from_different_modules_do_not_merge() {
             "src/first.tsp",
             r#"
 export namespace Shared {
-  export const first: Number = 1
+  export const first: Int = 1
 }
 "#,
         ),
@@ -604,7 +604,7 @@ export namespace Shared {
             "src/second.tsp",
             r#"
 export namespace Shared {
-  export const second: Number = 2
+  export const second: Int = 2
 }
 "#,
         ),
@@ -615,8 +615,8 @@ import { Shared as First } from "./first"
 import { Shared as Second } from "./second"
 import * as Module from "./first"
 
-const first: Number = First.first
-const second: Number = Second.second
+const first: Int = First.first
+const second: Int = Second.second
 const leaked = First.second
 
 function useLocal() {

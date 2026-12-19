@@ -2,448 +2,2645 @@
 //!
 //! This file is an ambient declaration surface. Every exported entity is a
 //! signature only: there are no function bodies, constructors with runtime
-//! statements or initialized variables. Implementations are
-//! supplied by the compiler/runtime and are not part of this source file.
+//! statements or initialized variables. Implementations are supplied by the
+//! compiler/runtime and are not part of this source file.
 //!
-//! `Number`, `String`, `Boolean`, `BigInt`, `Symbol`, and `Object` are also
-//! Prelude members. They are available without an import, but an explicit
-//! import aliases the same canonical declarations.
+//! `Int`, `Float`, `String`, `Boolean`, `Object`, and `RegExp` are Prelude
+//! members. They are available without an import, but an explicit import
+//! aliases the same canonical declarations.
 
 import type { Node } from "std/ast"
-import type { Equatable, IndexReadable } from "std/operator"
-import type { Awaitable } from "std/async"
-import type { Iterable, Iterator } from "std/collections"
-import type { Array, IndexedArraySource, IteratorObject, ReadonlyArray } from "std/collections"
+import type {
+  Addition,
+  BitwiseAnd,
+  BitwiseNot,
+  BitwiseOr,
+  BitwiseXor,
+  Comparable,
+  Division,
+  Equatable,
+  Exponentiation,
+  IndexReadable,
+  LeftShift,
+  LogicalNot,
+  Multiplication,
+  Negation,
+  Ordering,
+  Positive,
+  Remainder,
+  RightShift,
+  Subtraction,
+  UnsignedRightShift,
+} from "std/operator"
+import type { Hashable, Optional } from "std/types"
+import type { Array, IndexedArraySource, Iterable, Iterator, ReadonlyArray } from "std/collections"
+import type { Promise } from "std/async"
 
 /**
- * A primitive number with IEEE 754 binary64 semantics, including signed
- * zeros, infinities, and `NaN`. Methods operate directly on the value.
- *
- * Call `Number(value?)` for explicit conversion. Omission yields `+0`.
- * Conversion reads a numeric string in full and yields `NaN` for invalid
- * numeric text. Converting a large `BigInt` can lose precision.
- * @trap If the supplied value has no supported conversion to `Number`.
- * @example `Number("18") + 2` yields `20`.
- * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-number-objects
+ * Primitive 64-bit signed integer (`i64`). Arithmetic overflow, division by
+ * zero, and `MIN_VALUE / -1` trigger a Trap. Construction and functional
+ * conversion are intentionally unavailable; integer values remain primitive.
+ * Fixed-width integer types live in `namespace Int`.
+ * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-numbers-and-dates
  */
-export declare class Number {
+export declare class Int implements Addition<Int>, Subtraction<Int>, Multiplication<Int>, Division<Int>, Remainder<Int>, Exponentiation<Int>, BitwiseAnd<Int>, BitwiseOr<Int>, BitwiseXor<Int>, LeftShift<Int, Int>, RightShift<Int, Int>, UnsignedRightShift<Int, Int>, Positive<Int>, Negation<Int>, BitwiseNot<Int>, Equatable<Int>, Comparable<Int>, Hashable {
   /**
-   * Blocks construction with `new` and keeps numeric values primitive.
+   * Blocks construction with `new`; integer values remain primitive.
    */
   private constructor()
 
   /**
-   * The gap from `1` to the next representable value, exactly `2 ** -52`.
+   * Returns the minimum 64-bit signed integer value.
+   * @returns The minimum `Int` value, `-9223372036854775808`.
    */
-  static readonly EPSILON: Number
+  static getMinValue(): Int
 
   /**
-   * Upper bound for safe integers, `9007199254740991` (`2 ** 53 - 1`).
+   * Returns the maximum 64-bit signed integer value.
+   * @returns The maximum `Int` value, `9223372036854775807`.
    */
-  static readonly MAX_SAFE_INTEGER: Number
+  static getMaxValue(): Int
 
   /**
-   * Largest finite positive value, approximately `1.7976931348623157e308`.
+   * Parses integer text into an `Int`. Leading whitespace and an optional
+   * sign are accepted, and parsing stops at the first invalid digit.
+   * @param text Integer text to parse.
+   * @param radix Base from `2` through `36`. Defaults to `10`.
+   * @returns A promise fulfilled with the parsed value, or rejected with an
+   * `Error` when the text is invalid or the value is outside the `Int` range.
+   * @trap If a supplied radix is outside `2` through `36`.
+   * @example `await Int.parse("101", 2)` fulfills with `5`.
    */
-  static readonly MAX_VALUE: Number
+  static parse(text: String, radix?: Int): Promise<Int, Error>
 
   /**
-   * Lower bound for safe integers, `-9007199254740991` (`-(2 ** 53 - 1)`).
+   * Formats the integer in the selected positional base with lowercase digits.
+   * @param radix Base from `2` through `36`. Defaults to `10`.
+   * @returns The formatted signed integer text.
+   * @trap If `radix` is outside `2` through `36`.
+   * @example `(255).toString(16)` produces `"ff"`.
    */
-  static readonly MIN_SAFE_INTEGER: Number
+  toString(radix?: Int): String
 
   /**
-   * Smallest positive representable value. With binary64 subnormal values
-   * this is `2 ** -1074`, approximately `5e-324`.
+   * Converts this integer to an IEEE 754 binary64 floating-point value.
+   * Values beyond the exactly representable range round to the nearest `Float`.
+   * @returns The nearest `Float` representation.
    */
-  static readonly MIN_VALUE: Number
+  toFloat(): Float
 
   /**
-   * The numeric result of an invalid operation such as `0 / 0`. Test with `Number.isNaN`.
+   * Converts this value to a signed 8-bit integer.
+   * @returns The converted value.
+   * @trap If this value is outside the `Int.Int8` range.
    */
-  static readonly NaN: Number
+  toInt8(): Int.Int8
 
   /**
-   * Negative infinity, below every finite number. Negative overflow can produce it.
+   * Converts this value to a signed 16-bit integer.
+   * @returns The converted value.
+   * @trap If this value is outside the `Int.Int16` range.
    */
-  static readonly NEGATIVE_INFINITY: Number
+  toInt16(): Int.Int16
 
   /**
-   * Positive infinity, above every finite number. Positive overflow can produce it.
+   * Converts this value to a signed 32-bit integer.
+   * @returns The converted value.
+   * @trap If this value is outside the `Int.Int32` range.
    */
-  static readonly POSITIVE_INFINITY: Number
+  toInt32(): Int.Int32
 
   /**
-   * Tests finiteness without converting the input.
-   * @param value The value to inspect.
-   * @returns `true` for any finite `Number`, including both signed zeros.
-   * Non-numbers, infinities, and `NaN` return `false`.
-   * @example `Number.isFinite("42")` is `false`, while `Number.isFinite(42)` is `true`.
+   * Converts this value to an unsigned 8-bit integer.
+   * @returns The converted value.
+   * @trap If this value is outside the `Int.UInt8` range.
    */
-  static isFinite(value: unknown): Boolean
+  toUInt8(): Int.UInt8
 
   /**
-   * Tests whether the stored numeric value is integral, without conversion.
-   * @param value The value to inspect.
-   * @returns `true` for a finite `Number` with no fractional part, including
-   * either zero. Rounding before the call can make an input integral.
-   * @example `Number.isInteger(2.5)` is `false`, while `Number.isInteger(2)` is `true`.
+   * Converts this value to an unsigned 16-bit integer.
+   * @returns The converted value.
+   * @trap If this value is outside the `Int.UInt16` range.
    */
-  static isInteger(value: unknown): Boolean
+  toUInt16(): Int.UInt16
 
   /**
-   * Recognizes the `NaN` value without converting the input.
-   * @param value The value to inspect.
-   * @returns `true` only when `value` is numeric `NaN`.
-   * @example `Number.isNaN(Number.NaN)` is `true` and `Number.isNaN("NaN")` is `false`.
+   * Converts this value to an unsigned 32-bit integer.
+   * @returns The converted value.
+   * @trap If this value is outside the `Int.UInt32` range.
    */
-  static isNaN(value: unknown): Boolean
+  toUInt32(): Int.UInt32
 
   /**
-   * Tests whether a value is a `Number` that represents a distinct integer
-   * within the safe range. The input is used without conversion.
-   * @param value The value to inspect.
-   * @returns `true` for integral numbers from `MIN_SAFE_INTEGER` through
-   * `MAX_SAFE_INTEGER`, inclusive.
-   * @example `Number.isSafeInteger(Number.MAX_SAFE_INTEGER + 1)` is `false`.
+   * Converts this value to an unsigned 64-bit integer.
+   * @returns The converted value.
+   * @trap If this value is outside the `Int.UInt64` range.
    */
-  static isSafeInteger(value: unknown): Boolean
+  toUInt64(): Int.UInt64
 
   /**
-   * Reads the longest decimal numeric prefix after leading whitespace.
-   * The prefix may have a sign, decimal point, exponent, or the literal
-   * `Infinity`. Trailing text after the valid prefix is ignored.
-   * @param text The string to scan.
-   * @returns The parsed number, or `NaN` if no prefix is valid. Overflow
-   * can yield an infinity and underflow can yield signed zero.
-   * @example `Number.parseFloat(" -1.25e2ms")` yields `-125`.
-   * @see https://tc39.es/ecma262/2026/multipage/global-object.html#sec-parsefloat-string
+   * Implements `a + b`.
+   * @param operand The right operand.
+   * @returns The sum.
+   * @trap If the result overflows the signed 64-bit range.
    */
-  static parseFloat(text: String): Number
+  add(operand: Int): Int
 
   /**
-   * Reads integer digits after leading whitespace and an optional sign.
-   * Stops at the first digit or character outside the selected base.
-   * @param text The string to scan. Letter digits are case-insensitive.
-   * @param radix Converted to a signed 32-bit integer by truncating and
-   * wrapping modulo `2 ** 32`, with nonfinite inputs treated as zero.
-   * Omission or zero selects base 10 unless `0x` or `0X` follows the sign,
-   * in which case base 16 is selected. Base 16 also accepts that prefix
-   * when specified explicitly.
-   * @returns The parsed number, preserving the sign of zero. Large values
-   * can round or overflow. Bases other than `2`, `4`, `8`, `10`, `16`, and
-   * `32` may approximate the integer, and decimal inputs may discard
-   * precision beyond 20 significant digits. Returns `NaN` if no digits
-   * are read or a nonzero converted radix is outside `2` through `36`.
-   * @example `Number.parseInt(" -0x10")` yields `-16` and `Number.parseInt("101", 2)` yields `5`.
-   * @see https://tc39.es/ecma262/2026/multipage/global-object.html#sec-parseint-string-radix
+   * Implements `a - b`.
+   * @param operand The right operand.
+   * @returns The difference.
+   * @trap If the result overflows the signed 64-bit range.
    */
-  static parseInt(text: String, radix?: Number): Number
+  subtract(operand: Int): Int
 
   /**
-   * Formats a finite value with one leading digit and a signed `e` exponent.
-   * When digits are specified, rounds to the nearest result, choosing the
-   * larger magnitude on ties.
+   * Implements `a * b`.
+   * @param operand The right operand.
+   * @returns The product.
+   * @trap If the result overflows the signed 64-bit range.
+   */
+  multiply(operand: Int): Int
+
+  /**
+   * Implements `a / b` with truncation toward zero.
+   * @param operand The divisor.
+   * @returns The quotient.
+   * @trap If `operand` is zero or `MIN_VALUE / -1` overflows.
+   */
+  divide(operand: Int): Int
+
+  /**
+   * Implements `a % b`.
+   * @param operand The divisor.
+   * @returns The remainder with the sign of the dividend.
+   * @trap If `operand` is zero.
+   */
+  remainder(operand: Int): Int
+
+  /**
+   * Implements `a ** b`.
+   * @param operand The exponent.
+   * @returns The power.
+   * @trap If the exponent is negative or the result overflows the signed 64-bit range.
+   */
+  exponentiate(operand: Int): Int
+
+  /**
+   * Implements `a & b`.
+   * @param operand The right operand.
+   * @returns The bitwise-AND result.
+   */
+  bitwiseAnd(operand: Int): Int
+
+  /**
+   * Implements `a | b`.
+   * @param operand The right operand.
+   * @returns The bitwise-OR result.
+   */
+  bitwiseOr(operand: Int): Int
+
+  /**
+   * Implements `a ^ b`.
+   * @param operand The right operand.
+   * @returns The bitwise-XOR result.
+   */
+  bitwiseXor(operand: Int): Int
+
+  /**
+   * Implements `a << b`.
+   * @param operand The shift distance.
+   * @returns The left-shift result.
+   */
+  leftShift(operand: Int): Int
+
+  /**
+   * Implements `a >> b` with sign extension.
+   * @param operand The shift distance.
+   * @returns The right-shift result.
+   */
+  rightShift(operand: Int): Int
+
+  /**
+   * Implements `a >>> b`.
+   * @param operand The shift distance.
+   * @returns The unsigned right-shift result.
+   */
+  unsignedRightShift(operand: Int): Int
+
+  /**
+   * Implements unary `+a`.
+   * @returns This value.
+   */
+  positive(): Int
+
+  /**
+   * Implements unary `-a`.
+   * @returns The negated value.
+   * @trap If the value is the minimum signed 64-bit integer.
+   */
+  negate(): Int
+
+  /**
+   * Implements `~a`.
+   * @returns The bitwise complement.
+   */
+  bitwiseNot(): Int
+
+  /**
+   * Compares this value with `operand` for equality.
+   * @param operand The value to compare.
+   * @returns Whether both values are equal.
+   */
+  equals(operand: Int): Boolean
+
+  /**
+   * Orders this value relative to `operand`.
+   * @param operand The value to compare.
+   * @returns The ordering result.
+   */
+  compareTo(operand: Int): Ordering
+
+  /**
+   * Returns a hash code consistent with `equals`.
+   * @returns The hash code.
+   */
+  hashCode(): Int
+}
+
+/**
+ * Fixed-width integer types that share the `Int` value model and conversion
+ * rules. Each nested class provides the same arithmetic, bitwise, comparison,
+ * and conversion surface with a narrower or unsigned range.
+ */
+export namespace Int {
+  /**
+   * Fixed-width signed 8-bit integer in the range -128 through 127. Arithmetic, division,
+   * and conversions that fall outside this range trigger a Trap.
+   */
+  export declare class Int8 implements Addition<Int8>, Subtraction<Int8>, Multiplication<Int8>, Division<Int8>, Remainder<Int8>, Exponentiation<Int8>, BitwiseAnd<Int8>, BitwiseOr<Int8>, BitwiseXor<Int8>, LeftShift<Int, Int8>, RightShift<Int, Int8>, UnsignedRightShift<Int, Int8>, Positive<Int8>, Negation<Int8>, BitwiseNot<Int8>, Equatable<Int8>, Comparable<Int8>, Hashable {
+    /**
+     * Blocks construction with `new`; Int8 values remain primitive.
+     */
+    private constructor()
+
+    /**
+     * Returns the minimum value representable by Int8.
+     * @returns The minimum signed 8-bit integer value.
+     */
+    static getMinValue(): Int8
+
+    /**
+     * Returns the maximum value representable by Int8.
+     * @returns The maximum signed 8-bit integer value.
+     */
+    static getMaxValue(): Int8
+
+    /**
+     * Parses integer text into a Int8. Leading whitespace and an optional
+     * sign are accepted, and parsing stops at the first invalid digit.
+     * @param text Integer text to parse.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns A promise fulfilled with the parsed value, or rejected with an
+     * `Error` when the text is invalid, the radix is out of range, or the
+     * value is outside the Int8 range.
+     * @trap If a supplied radix is outside `2` through `36`.
+     */
+    static parse(text: String, radix?: Int): Promise<Int8, Error>
+
+    /**
+     * Formats the value as text in the selected base.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns The formatted integer text.
+     * @trap If `radix` is outside `2` through `36`.
+     */
+    toString(radix?: Int): String
+
+    /**
+     * Converts this value to a full-width signed 64-bit integer.
+     * @returns The equivalent `Int` value.
+     */
+    toInt(): Int
+
+    /**
+     * Converts this value to an IEEE 754 binary64 floating-point value.
+     * @returns The nearest `Float` representation.
+     */
+    toFloat(): Float
+
+    /**
+     * Converts this value to a signed 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int8` range.
+     */
+    toInt8(): Int.Int8
+
+    /**
+     * Converts this value to a signed 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int16` range.
+     */
+    toInt16(): Int.Int16
+
+    /**
+     * Converts this value to a signed 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int32` range.
+     */
+    toInt32(): Int.Int32
+
+    /**
+     * Converts this value to an unsigned 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt8` range.
+     */
+    toUInt8(): Int.UInt8
+
+    /**
+     * Converts this value to an unsigned 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt16` range.
+     */
+    toUInt16(): Int.UInt16
+
+    /**
+     * Converts this value to an unsigned 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt32` range.
+     */
+    toUInt32(): Int.UInt32
+
+    /**
+     * Converts this value to an unsigned 64-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt64` range.
+     */
+    toUInt64(): Int.UInt64
+
+    /**
+     * Implements `a + b` with wrapping disabled.
+     * @param operand The right operand.
+     * @returns The sum.
+     * @trap If the result is outside the Int8 range.
+     */
+    add(operand: Int8): Int8
+
+    /**
+     * Implements `a - b`.
+     * @param operand The right operand.
+     * @returns The difference.
+     * @trap If the result is outside the Int8 range.
+     */
+    subtract(operand: Int8): Int8
+
+    /**
+     * Implements `a * b`.
+     * @param operand The right operand.
+     * @returns The product.
+     * @trap If the result is outside the Int8 range.
+     */
+    multiply(operand: Int8): Int8
+
+    /**
+     * Implements `a / b` with truncation toward zero.
+     * @param operand The divisor.
+     * @returns The quotient.
+     * @trap If `operand` is zero or the result is outside the Int8 range.
+     */
+    divide(operand: Int8): Int8
+
+    /**
+     * Implements `a % b`.
+     * @param operand The divisor.
+     * @returns The remainder with the sign of the dividend.
+     * @trap If `operand` is zero.
+     */
+    remainder(operand: Int8): Int8
+
+    /**
+     * Implements `a ** b`.
+     * @param operand The exponent.
+     * @returns The power.
+     * @trap If the exponent is negative or the result overflows Int8.
+     */
+    exponentiate(operand: Int8): Int8
+
+    /**
+     * Implements `a & b`.
+     * @param operand The right operand.
+     * @returns The bitwise-AND result.
+     */
+    bitwiseAnd(operand: Int8): Int8
+
+    /**
+     * Implements `a | b`.
+     * @param operand The right operand.
+     * @returns The bitwise-OR result.
+     */
+    bitwiseOr(operand: Int8): Int8
+
+    /**
+     * Implements `a ^ b`.
+     * @param operand The right operand.
+     * @returns The bitwise-XOR result.
+     */
+    bitwiseXor(operand: Int8): Int8
+
+    /**
+     * Implements `a << b`.
+     * @param operand The shift distance.
+     * @returns The left-shift result.
+     */
+    leftShift(operand: Int): Int8
+
+    /**
+     * Implements `a >> b` with sign extension.
+     * @param operand The shift distance.
+     * @returns The right-shift result.
+     */
+    rightShift(operand: Int): Int8
+
+    /**
+     * Implements `a >>> b`.
+     * @param operand The shift distance.
+     * @returns The unsigned right-shift result.
+     */
+    unsignedRightShift(operand: Int): Int8
+
+    /**
+     * Implements unary `+a`.
+     * @returns This value.
+     */
+    positive(): Int8
+
+    /**
+     * Implements unary `-a`.
+     * @returns The negated value.
+     * @trap If the value cannot be negated in the Int8 range.
+     */
+    negate(): Int8
+
+    /**
+     * Implements `~a`.
+     * @returns The bitwise complement.
+     */
+    bitwiseNot(): Int8
+
+    /**
+     * Compares this value with `operand` for equality.
+     * @param operand The value to compare.
+     * @returns Whether both values are equal.
+     */
+    equals(operand: Int8): Boolean
+
+    /**
+     * Orders this value relative to `operand`.
+     * @param operand The value to compare.
+     * @returns The ordering result.
+     */
+    compareTo(operand: Int8): Ordering
+
+    /**
+     * Returns a hash code consistent with `equals`.
+     * @returns The hash code.
+     */
+    hashCode(): Int
+  }
+
+  /**
+   * Fixed-width signed 16-bit integer in the range -32768 through 32767. Arithmetic, division,
+   * and conversions that fall outside this range trigger a Trap.
+   */
+  export declare class Int16 implements Addition<Int16>, Subtraction<Int16>, Multiplication<Int16>, Division<Int16>, Remainder<Int16>, Exponentiation<Int16>, BitwiseAnd<Int16>, BitwiseOr<Int16>, BitwiseXor<Int16>, LeftShift<Int, Int16>, RightShift<Int, Int16>, UnsignedRightShift<Int, Int16>, Positive<Int16>, Negation<Int16>, BitwiseNot<Int16>, Equatable<Int16>, Comparable<Int16>, Hashable {
+    /**
+     * Blocks construction with `new`; Int16 values remain primitive.
+     */
+    private constructor()
+
+    /**
+     * Returns the minimum value representable by Int16.
+     * @returns The minimum signed 16-bit integer value.
+     */
+    static getMinValue(): Int16
+
+    /**
+     * Returns the maximum value representable by Int16.
+     * @returns The maximum signed 16-bit integer value.
+     */
+    static getMaxValue(): Int16
+
+    /**
+     * Parses integer text into a Int16. Leading whitespace and an optional
+     * sign are accepted, and parsing stops at the first invalid digit.
+     * @param text Integer text to parse.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns A promise fulfilled with the parsed value, or rejected with an
+     * `Error` when the text is invalid, the radix is out of range, or the
+     * value is outside the Int16 range.
+     * @trap If a supplied radix is outside `2` through `36`.
+     */
+    static parse(text: String, radix?: Int): Promise<Int16, Error>
+
+    /**
+     * Formats the value as text in the selected base.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns The formatted integer text.
+     * @trap If `radix` is outside `2` through `36`.
+     */
+    toString(radix?: Int): String
+
+    /**
+     * Converts this value to a full-width signed 64-bit integer.
+     * @returns The equivalent `Int` value.
+     */
+    toInt(): Int
+
+    /**
+     * Converts this value to an IEEE 754 binary64 floating-point value.
+     * @returns The nearest `Float` representation.
+     */
+    toFloat(): Float
+
+    /**
+     * Converts this value to a signed 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int8` range.
+     */
+    toInt8(): Int.Int8
+
+    /**
+     * Converts this value to a signed 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int16` range.
+     */
+    toInt16(): Int.Int16
+
+    /**
+     * Converts this value to a signed 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int32` range.
+     */
+    toInt32(): Int.Int32
+
+    /**
+     * Converts this value to an unsigned 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt8` range.
+     */
+    toUInt8(): Int.UInt8
+
+    /**
+     * Converts this value to an unsigned 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt16` range.
+     */
+    toUInt16(): Int.UInt16
+
+    /**
+     * Converts this value to an unsigned 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt32` range.
+     */
+    toUInt32(): Int.UInt32
+
+    /**
+     * Converts this value to an unsigned 64-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt64` range.
+     */
+    toUInt64(): Int.UInt64
+
+    /**
+     * Implements `a + b` with wrapping disabled.
+     * @param operand The right operand.
+     * @returns The sum.
+     * @trap If the result is outside the Int16 range.
+     */
+    add(operand: Int16): Int16
+
+    /**
+     * Implements `a - b`.
+     * @param operand The right operand.
+     * @returns The difference.
+     * @trap If the result is outside the Int16 range.
+     */
+    subtract(operand: Int16): Int16
+
+    /**
+     * Implements `a * b`.
+     * @param operand The right operand.
+     * @returns The product.
+     * @trap If the result is outside the Int16 range.
+     */
+    multiply(operand: Int16): Int16
+
+    /**
+     * Implements `a / b` with truncation toward zero.
+     * @param operand The divisor.
+     * @returns The quotient.
+     * @trap If `operand` is zero or the result is outside the Int16 range.
+     */
+    divide(operand: Int16): Int16
+
+    /**
+     * Implements `a % b`.
+     * @param operand The divisor.
+     * @returns The remainder with the sign of the dividend.
+     * @trap If `operand` is zero.
+     */
+    remainder(operand: Int16): Int16
+
+    /**
+     * Implements `a ** b`.
+     * @param operand The exponent.
+     * @returns The power.
+     * @trap If the exponent is negative or the result overflows Int16.
+     */
+    exponentiate(operand: Int16): Int16
+
+    /**
+     * Implements `a & b`.
+     * @param operand The right operand.
+     * @returns The bitwise-AND result.
+     */
+    bitwiseAnd(operand: Int16): Int16
+
+    /**
+     * Implements `a | b`.
+     * @param operand The right operand.
+     * @returns The bitwise-OR result.
+     */
+    bitwiseOr(operand: Int16): Int16
+
+    /**
+     * Implements `a ^ b`.
+     * @param operand The right operand.
+     * @returns The bitwise-XOR result.
+     */
+    bitwiseXor(operand: Int16): Int16
+
+    /**
+     * Implements `a << b`.
+     * @param operand The shift distance.
+     * @returns The left-shift result.
+     */
+    leftShift(operand: Int): Int16
+
+    /**
+     * Implements `a >> b` with sign extension.
+     * @param operand The shift distance.
+     * @returns The right-shift result.
+     */
+    rightShift(operand: Int): Int16
+
+    /**
+     * Implements `a >>> b`.
+     * @param operand The shift distance.
+     * @returns The unsigned right-shift result.
+     */
+    unsignedRightShift(operand: Int): Int16
+
+    /**
+     * Implements unary `+a`.
+     * @returns This value.
+     */
+    positive(): Int16
+
+    /**
+     * Implements unary `-a`.
+     * @returns The negated value.
+     * @trap If the value cannot be negated in the Int16 range.
+     */
+    negate(): Int16
+
+    /**
+     * Implements `~a`.
+     * @returns The bitwise complement.
+     */
+    bitwiseNot(): Int16
+
+    /**
+     * Compares this value with `operand` for equality.
+     * @param operand The value to compare.
+     * @returns Whether both values are equal.
+     */
+    equals(operand: Int16): Boolean
+
+    /**
+     * Orders this value relative to `operand`.
+     * @param operand The value to compare.
+     * @returns The ordering result.
+     */
+    compareTo(operand: Int16): Ordering
+
+    /**
+     * Returns a hash code consistent with `equals`.
+     * @returns The hash code.
+     */
+    hashCode(): Int
+  }
+
+  /**
+   * Fixed-width signed 32-bit integer in the range -2147483648 through 2147483647. Arithmetic, division,
+   * and conversions that fall outside this range trigger a Trap.
+   */
+  export declare class Int32 implements Addition<Int32>, Subtraction<Int32>, Multiplication<Int32>, Division<Int32>, Remainder<Int32>, Exponentiation<Int32>, BitwiseAnd<Int32>, BitwiseOr<Int32>, BitwiseXor<Int32>, LeftShift<Int, Int32>, RightShift<Int, Int32>, UnsignedRightShift<Int, Int32>, Positive<Int32>, Negation<Int32>, BitwiseNot<Int32>, Equatable<Int32>, Comparable<Int32>, Hashable {
+    /**
+     * Blocks construction with `new`; Int32 values remain primitive.
+     */
+    private constructor()
+
+    /**
+     * Returns the minimum value representable by Int32.
+     * @returns The minimum signed 32-bit integer value.
+     */
+    static getMinValue(): Int32
+
+    /**
+     * Returns the maximum value representable by Int32.
+     * @returns The maximum signed 32-bit integer value.
+     */
+    static getMaxValue(): Int32
+
+    /**
+     * Parses integer text into a Int32. Leading whitespace and an optional
+     * sign are accepted, and parsing stops at the first invalid digit.
+     * @param text Integer text to parse.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns A promise fulfilled with the parsed value, or rejected with an
+     * `Error` when the text is invalid, the radix is out of range, or the
+     * value is outside the Int32 range.
+     * @trap If a supplied radix is outside `2` through `36`.
+     */
+    static parse(text: String, radix?: Int): Promise<Int32, Error>
+
+    /**
+     * Formats the value as text in the selected base.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns The formatted integer text.
+     * @trap If `radix` is outside `2` through `36`.
+     */
+    toString(radix?: Int): String
+
+    /**
+     * Converts this value to a full-width signed 64-bit integer.
+     * @returns The equivalent `Int` value.
+     */
+    toInt(): Int
+
+    /**
+     * Converts this value to an IEEE 754 binary64 floating-point value.
+     * @returns The nearest `Float` representation.
+     */
+    toFloat(): Float
+
+    /**
+     * Converts this value to a signed 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int8` range.
+     */
+    toInt8(): Int.Int8
+
+    /**
+     * Converts this value to a signed 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int16` range.
+     */
+    toInt16(): Int.Int16
+
+    /**
+     * Converts this value to a signed 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int32` range.
+     */
+    toInt32(): Int.Int32
+
+    /**
+     * Converts this value to an unsigned 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt8` range.
+     */
+    toUInt8(): Int.UInt8
+
+    /**
+     * Converts this value to an unsigned 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt16` range.
+     */
+    toUInt16(): Int.UInt16
+
+    /**
+     * Converts this value to an unsigned 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt32` range.
+     */
+    toUInt32(): Int.UInt32
+
+    /**
+     * Converts this value to an unsigned 64-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt64` range.
+     */
+    toUInt64(): Int.UInt64
+
+    /**
+     * Implements `a + b` with wrapping disabled.
+     * @param operand The right operand.
+     * @returns The sum.
+     * @trap If the result is outside the Int32 range.
+     */
+    add(operand: Int32): Int32
+
+    /**
+     * Implements `a - b`.
+     * @param operand The right operand.
+     * @returns The difference.
+     * @trap If the result is outside the Int32 range.
+     */
+    subtract(operand: Int32): Int32
+
+    /**
+     * Implements `a * b`.
+     * @param operand The right operand.
+     * @returns The product.
+     * @trap If the result is outside the Int32 range.
+     */
+    multiply(operand: Int32): Int32
+
+    /**
+     * Implements `a / b` with truncation toward zero.
+     * @param operand The divisor.
+     * @returns The quotient.
+     * @trap If `operand` is zero or the result is outside the Int32 range.
+     */
+    divide(operand: Int32): Int32
+
+    /**
+     * Implements `a % b`.
+     * @param operand The divisor.
+     * @returns The remainder with the sign of the dividend.
+     * @trap If `operand` is zero.
+     */
+    remainder(operand: Int32): Int32
+
+    /**
+     * Implements `a ** b`.
+     * @param operand The exponent.
+     * @returns The power.
+     * @trap If the exponent is negative or the result overflows Int32.
+     */
+    exponentiate(operand: Int32): Int32
+
+    /**
+     * Implements `a & b`.
+     * @param operand The right operand.
+     * @returns The bitwise-AND result.
+     */
+    bitwiseAnd(operand: Int32): Int32
+
+    /**
+     * Implements `a | b`.
+     * @param operand The right operand.
+     * @returns The bitwise-OR result.
+     */
+    bitwiseOr(operand: Int32): Int32
+
+    /**
+     * Implements `a ^ b`.
+     * @param operand The right operand.
+     * @returns The bitwise-XOR result.
+     */
+    bitwiseXor(operand: Int32): Int32
+
+    /**
+     * Implements `a << b`.
+     * @param operand The shift distance.
+     * @returns The left-shift result.
+     */
+    leftShift(operand: Int): Int32
+
+    /**
+     * Implements `a >> b` with sign extension.
+     * @param operand The shift distance.
+     * @returns The right-shift result.
+     */
+    rightShift(operand: Int): Int32
+
+    /**
+     * Implements `a >>> b`.
+     * @param operand The shift distance.
+     * @returns The unsigned right-shift result.
+     */
+    unsignedRightShift(operand: Int): Int32
+
+    /**
+     * Implements unary `+a`.
+     * @returns This value.
+     */
+    positive(): Int32
+
+    /**
+     * Implements unary `-a`.
+     * @returns The negated value.
+     * @trap If the value cannot be negated in the Int32 range.
+     */
+    negate(): Int32
+
+    /**
+     * Implements `~a`.
+     * @returns The bitwise complement.
+     */
+    bitwiseNot(): Int32
+
+    /**
+     * Compares this value with `operand` for equality.
+     * @param operand The value to compare.
+     * @returns Whether both values are equal.
+     */
+    equals(operand: Int32): Boolean
+
+    /**
+     * Orders this value relative to `operand`.
+     * @param operand The value to compare.
+     * @returns The ordering result.
+     */
+    compareTo(operand: Int32): Ordering
+
+    /**
+     * Returns a hash code consistent with `equals`.
+     * @returns The hash code.
+     */
+    hashCode(): Int
+  }
+
+  /**
+   * Fixed-width unsigned 8-bit integer in the range 0 through 255. Arithmetic, division,
+   * and conversions that fall outside this range trigger a Trap.
+   */
+  export declare class UInt8 implements Addition<UInt8>, Subtraction<UInt8>, Multiplication<UInt8>, Division<UInt8>, Remainder<UInt8>, Exponentiation<UInt8>, BitwiseAnd<UInt8>, BitwiseOr<UInt8>, BitwiseXor<UInt8>, LeftShift<Int, UInt8>, RightShift<Int, UInt8>, UnsignedRightShift<Int, UInt8>, Positive<UInt8>, Negation<UInt8>, BitwiseNot<UInt8>, Equatable<UInt8>, Comparable<UInt8>, Hashable {
+    /**
+     * Blocks construction with `new`; UInt8 values remain primitive.
+     */
+    private constructor()
+
+    /**
+     * Returns the minimum value representable by UInt8.
+     * @returns The minimum unsigned 8-bit integer value.
+     */
+    static getMinValue(): UInt8
+
+    /**
+     * Returns the maximum value representable by UInt8.
+     * @returns The maximum unsigned 8-bit integer value.
+     */
+    static getMaxValue(): UInt8
+
+    /**
+     * Parses integer text into a UInt8. Leading whitespace and an optional
+     * sign are accepted, and parsing stops at the first invalid digit.
+     * @param text Integer text to parse.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns A promise fulfilled with the parsed value, or rejected with an
+     * `Error` when the text is invalid, the radix is out of range, or the
+     * value is outside the UInt8 range.
+     * @trap If a supplied radix is outside `2` through `36`.
+     */
+    static parse(text: String, radix?: Int): Promise<UInt8, Error>
+
+    /**
+     * Formats the value as text in the selected base.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns The formatted integer text.
+     * @trap If `radix` is outside `2` through `36`.
+     */
+    toString(radix?: Int): String
+
+    /**
+     * Converts this value to a full-width signed 64-bit integer.
+     * @returns The equivalent `Int` value.
+     */
+    toInt(): Int
+
+    /**
+     * Converts this value to an IEEE 754 binary64 floating-point value.
+     * @returns The nearest `Float` representation.
+     */
+    toFloat(): Float
+
+    /**
+     * Converts this value to a signed 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int8` range.
+     */
+    toInt8(): Int.Int8
+
+    /**
+     * Converts this value to a signed 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int16` range.
+     */
+    toInt16(): Int.Int16
+
+    /**
+     * Converts this value to a signed 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int32` range.
+     */
+    toInt32(): Int.Int32
+
+    /**
+     * Converts this value to an unsigned 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt8` range.
+     */
+    toUInt8(): Int.UInt8
+
+    /**
+     * Converts this value to an unsigned 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt16` range.
+     */
+    toUInt16(): Int.UInt16
+
+    /**
+     * Converts this value to an unsigned 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt32` range.
+     */
+    toUInt32(): Int.UInt32
+
+    /**
+     * Converts this value to an unsigned 64-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt64` range.
+     */
+    toUInt64(): Int.UInt64
+
+    /**
+     * Implements `a + b` with wrapping disabled.
+     * @param operand The right operand.
+     * @returns The sum.
+     * @trap If the result is outside the UInt8 range.
+     */
+    add(operand: UInt8): UInt8
+
+    /**
+     * Implements `a - b`.
+     * @param operand The right operand.
+     * @returns The difference.
+     * @trap If the result is outside the UInt8 range.
+     */
+    subtract(operand: UInt8): UInt8
+
+    /**
+     * Implements `a * b`.
+     * @param operand The right operand.
+     * @returns The product.
+     * @trap If the result is outside the UInt8 range.
+     */
+    multiply(operand: UInt8): UInt8
+
+    /**
+     * Implements `a / b` with truncation toward zero.
+     * @param operand The divisor.
+     * @returns The quotient.
+     * @trap If `operand` is zero or the result is outside the UInt8 range.
+     */
+    divide(operand: UInt8): UInt8
+
+    /**
+     * Implements `a % b`.
+     * @param operand The divisor.
+     * @returns The remainder with the sign of the dividend.
+     * @trap If `operand` is zero.
+     */
+    remainder(operand: UInt8): UInt8
+
+    /**
+     * Implements `a ** b`.
+     * @param operand The exponent.
+     * @returns The power.
+     * @trap If the exponent is negative or the result overflows UInt8.
+     */
+    exponentiate(operand: UInt8): UInt8
+
+    /**
+     * Implements `a & b`.
+     * @param operand The right operand.
+     * @returns The bitwise-AND result.
+     */
+    bitwiseAnd(operand: UInt8): UInt8
+
+    /**
+     * Implements `a | b`.
+     * @param operand The right operand.
+     * @returns The bitwise-OR result.
+     */
+    bitwiseOr(operand: UInt8): UInt8
+
+    /**
+     * Implements `a ^ b`.
+     * @param operand The right operand.
+     * @returns The bitwise-XOR result.
+     */
+    bitwiseXor(operand: UInt8): UInt8
+
+    /**
+     * Implements `a << b`.
+     * @param operand The shift distance.
+     * @returns The left-shift result.
+     */
+    leftShift(operand: Int): UInt8
+
+    /**
+     * Implements `a >> b` with sign extension.
+     * @param operand The shift distance.
+     * @returns The right-shift result.
+     */
+    rightShift(operand: Int): UInt8
+
+    /**
+     * Implements `a >>> b`.
+     * @param operand The shift distance.
+     * @returns The unsigned right-shift result.
+     */
+    unsignedRightShift(operand: Int): UInt8
+
+    /**
+     * Implements unary `+a`.
+     * @returns This value.
+     */
+    positive(): UInt8
+
+    /**
+     * Implements unary `-a`.
+     * @returns The negated value.
+     * @trap If the value cannot be negated in the UInt8 range.
+     */
+    negate(): UInt8
+
+    /**
+     * Implements `~a`.
+     * @returns The bitwise complement.
+     */
+    bitwiseNot(): UInt8
+
+    /**
+     * Compares this value with `operand` for equality.
+     * @param operand The value to compare.
+     * @returns Whether both values are equal.
+     */
+    equals(operand: UInt8): Boolean
+
+    /**
+     * Orders this value relative to `operand`.
+     * @param operand The value to compare.
+     * @returns The ordering result.
+     */
+    compareTo(operand: UInt8): Ordering
+
+    /**
+     * Returns a hash code consistent with `equals`.
+     * @returns The hash code.
+     */
+    hashCode(): Int
+  }
+
+  /**
+   * Fixed-width unsigned 16-bit integer in the range 0 through 65535. Arithmetic, division,
+   * and conversions that fall outside this range trigger a Trap.
+   */
+  export declare class UInt16 implements Addition<UInt16>, Subtraction<UInt16>, Multiplication<UInt16>, Division<UInt16>, Remainder<UInt16>, Exponentiation<UInt16>, BitwiseAnd<UInt16>, BitwiseOr<UInt16>, BitwiseXor<UInt16>, LeftShift<Int, UInt16>, RightShift<Int, UInt16>, UnsignedRightShift<Int, UInt16>, Positive<UInt16>, Negation<UInt16>, BitwiseNot<UInt16>, Equatable<UInt16>, Comparable<UInt16>, Hashable {
+    /**
+     * Blocks construction with `new`; UInt16 values remain primitive.
+     */
+    private constructor()
+
+    /**
+     * Returns the minimum value representable by UInt16.
+     * @returns The minimum unsigned 16-bit integer value.
+     */
+    static getMinValue(): UInt16
+
+    /**
+     * Returns the maximum value representable by UInt16.
+     * @returns The maximum unsigned 16-bit integer value.
+     */
+    static getMaxValue(): UInt16
+
+    /**
+     * Parses integer text into a UInt16. Leading whitespace and an optional
+     * sign are accepted, and parsing stops at the first invalid digit.
+     * @param text Integer text to parse.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns A promise fulfilled with the parsed value, or rejected with an
+     * `Error` when the text is invalid, the radix is out of range, or the
+     * value is outside the UInt16 range.
+     * @trap If a supplied radix is outside `2` through `36`.
+     */
+    static parse(text: String, radix?: Int): Promise<UInt16, Error>
+
+    /**
+     * Formats the value as text in the selected base.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns The formatted integer text.
+     * @trap If `radix` is outside `2` through `36`.
+     */
+    toString(radix?: Int): String
+
+    /**
+     * Converts this value to a full-width signed 64-bit integer.
+     * @returns The equivalent `Int` value.
+     */
+    toInt(): Int
+
+    /**
+     * Converts this value to an IEEE 754 binary64 floating-point value.
+     * @returns The nearest `Float` representation.
+     */
+    toFloat(): Float
+
+    /**
+     * Converts this value to a signed 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int8` range.
+     */
+    toInt8(): Int.Int8
+
+    /**
+     * Converts this value to a signed 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int16` range.
+     */
+    toInt16(): Int.Int16
+
+    /**
+     * Converts this value to a signed 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int32` range.
+     */
+    toInt32(): Int.Int32
+
+    /**
+     * Converts this value to an unsigned 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt8` range.
+     */
+    toUInt8(): Int.UInt8
+
+    /**
+     * Converts this value to an unsigned 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt16` range.
+     */
+    toUInt16(): Int.UInt16
+
+    /**
+     * Converts this value to an unsigned 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt32` range.
+     */
+    toUInt32(): Int.UInt32
+
+    /**
+     * Converts this value to an unsigned 64-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt64` range.
+     */
+    toUInt64(): Int.UInt64
+
+    /**
+     * Implements `a + b` with wrapping disabled.
+     * @param operand The right operand.
+     * @returns The sum.
+     * @trap If the result is outside the UInt16 range.
+     */
+    add(operand: UInt16): UInt16
+
+    /**
+     * Implements `a - b`.
+     * @param operand The right operand.
+     * @returns The difference.
+     * @trap If the result is outside the UInt16 range.
+     */
+    subtract(operand: UInt16): UInt16
+
+    /**
+     * Implements `a * b`.
+     * @param operand The right operand.
+     * @returns The product.
+     * @trap If the result is outside the UInt16 range.
+     */
+    multiply(operand: UInt16): UInt16
+
+    /**
+     * Implements `a / b` with truncation toward zero.
+     * @param operand The divisor.
+     * @returns The quotient.
+     * @trap If `operand` is zero or the result is outside the UInt16 range.
+     */
+    divide(operand: UInt16): UInt16
+
+    /**
+     * Implements `a % b`.
+     * @param operand The divisor.
+     * @returns The remainder with the sign of the dividend.
+     * @trap If `operand` is zero.
+     */
+    remainder(operand: UInt16): UInt16
+
+    /**
+     * Implements `a ** b`.
+     * @param operand The exponent.
+     * @returns The power.
+     * @trap If the exponent is negative or the result overflows UInt16.
+     */
+    exponentiate(operand: UInt16): UInt16
+
+    /**
+     * Implements `a & b`.
+     * @param operand The right operand.
+     * @returns The bitwise-AND result.
+     */
+    bitwiseAnd(operand: UInt16): UInt16
+
+    /**
+     * Implements `a | b`.
+     * @param operand The right operand.
+     * @returns The bitwise-OR result.
+     */
+    bitwiseOr(operand: UInt16): UInt16
+
+    /**
+     * Implements `a ^ b`.
+     * @param operand The right operand.
+     * @returns The bitwise-XOR result.
+     */
+    bitwiseXor(operand: UInt16): UInt16
+
+    /**
+     * Implements `a << b`.
+     * @param operand The shift distance.
+     * @returns The left-shift result.
+     */
+    leftShift(operand: Int): UInt16
+
+    /**
+     * Implements `a >> b` with sign extension.
+     * @param operand The shift distance.
+     * @returns The right-shift result.
+     */
+    rightShift(operand: Int): UInt16
+
+    /**
+     * Implements `a >>> b`.
+     * @param operand The shift distance.
+     * @returns The unsigned right-shift result.
+     */
+    unsignedRightShift(operand: Int): UInt16
+
+    /**
+     * Implements unary `+a`.
+     * @returns This value.
+     */
+    positive(): UInt16
+
+    /**
+     * Implements unary `-a`.
+     * @returns The negated value.
+     * @trap If the value cannot be negated in the UInt16 range.
+     */
+    negate(): UInt16
+
+    /**
+     * Implements `~a`.
+     * @returns The bitwise complement.
+     */
+    bitwiseNot(): UInt16
+
+    /**
+     * Compares this value with `operand` for equality.
+     * @param operand The value to compare.
+     * @returns Whether both values are equal.
+     */
+    equals(operand: UInt16): Boolean
+
+    /**
+     * Orders this value relative to `operand`.
+     * @param operand The value to compare.
+     * @returns The ordering result.
+     */
+    compareTo(operand: UInt16): Ordering
+
+    /**
+     * Returns a hash code consistent with `equals`.
+     * @returns The hash code.
+     */
+    hashCode(): Int
+  }
+
+  /**
+   * Fixed-width unsigned 32-bit integer in the range 0 through 4294967295. Arithmetic, division,
+   * and conversions that fall outside this range trigger a Trap.
+   */
+  export declare class UInt32 implements Addition<UInt32>, Subtraction<UInt32>, Multiplication<UInt32>, Division<UInt32>, Remainder<UInt32>, Exponentiation<UInt32>, BitwiseAnd<UInt32>, BitwiseOr<UInt32>, BitwiseXor<UInt32>, LeftShift<Int, UInt32>, RightShift<Int, UInt32>, UnsignedRightShift<Int, UInt32>, Positive<UInt32>, Negation<UInt32>, BitwiseNot<UInt32>, Equatable<UInt32>, Comparable<UInt32>, Hashable {
+    /**
+     * Blocks construction with `new`; UInt32 values remain primitive.
+     */
+    private constructor()
+
+    /**
+     * Returns the minimum value representable by UInt32.
+     * @returns The minimum unsigned 32-bit integer value.
+     */
+    static getMinValue(): UInt32
+
+    /**
+     * Returns the maximum value representable by UInt32.
+     * @returns The maximum unsigned 32-bit integer value.
+     */
+    static getMaxValue(): UInt32
+
+    /**
+     * Parses integer text into a UInt32. Leading whitespace and an optional
+     * sign are accepted, and parsing stops at the first invalid digit.
+     * @param text Integer text to parse.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns A promise fulfilled with the parsed value, or rejected with an
+     * `Error` when the text is invalid, the radix is out of range, or the
+     * value is outside the UInt32 range.
+     * @trap If a supplied radix is outside `2` through `36`.
+     */
+    static parse(text: String, radix?: Int): Promise<UInt32, Error>
+
+    /**
+     * Formats the value as text in the selected base.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns The formatted integer text.
+     * @trap If `radix` is outside `2` through `36`.
+     */
+    toString(radix?: Int): String
+
+    /**
+     * Converts this value to a full-width signed 64-bit integer.
+     * @returns The equivalent `Int` value.
+     */
+    toInt(): Int
+
+    /**
+     * Converts this value to an IEEE 754 binary64 floating-point value.
+     * @returns The nearest `Float` representation.
+     */
+    toFloat(): Float
+
+    /**
+     * Converts this value to a signed 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int8` range.
+     */
+    toInt8(): Int.Int8
+
+    /**
+     * Converts this value to a signed 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int16` range.
+     */
+    toInt16(): Int.Int16
+
+    /**
+     * Converts this value to a signed 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int32` range.
+     */
+    toInt32(): Int.Int32
+
+    /**
+     * Converts this value to an unsigned 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt8` range.
+     */
+    toUInt8(): Int.UInt8
+
+    /**
+     * Converts this value to an unsigned 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt16` range.
+     */
+    toUInt16(): Int.UInt16
+
+    /**
+     * Converts this value to an unsigned 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt32` range.
+     */
+    toUInt32(): Int.UInt32
+
+    /**
+     * Converts this value to an unsigned 64-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt64` range.
+     */
+    toUInt64(): Int.UInt64
+
+    /**
+     * Implements `a + b` with wrapping disabled.
+     * @param operand The right operand.
+     * @returns The sum.
+     * @trap If the result is outside the UInt32 range.
+     */
+    add(operand: UInt32): UInt32
+
+    /**
+     * Implements `a - b`.
+     * @param operand The right operand.
+     * @returns The difference.
+     * @trap If the result is outside the UInt32 range.
+     */
+    subtract(operand: UInt32): UInt32
+
+    /**
+     * Implements `a * b`.
+     * @param operand The right operand.
+     * @returns The product.
+     * @trap If the result is outside the UInt32 range.
+     */
+    multiply(operand: UInt32): UInt32
+
+    /**
+     * Implements `a / b` with truncation toward zero.
+     * @param operand The divisor.
+     * @returns The quotient.
+     * @trap If `operand` is zero or the result is outside the UInt32 range.
+     */
+    divide(operand: UInt32): UInt32
+
+    /**
+     * Implements `a % b`.
+     * @param operand The divisor.
+     * @returns The remainder with the sign of the dividend.
+     * @trap If `operand` is zero.
+     */
+    remainder(operand: UInt32): UInt32
+
+    /**
+     * Implements `a ** b`.
+     * @param operand The exponent.
+     * @returns The power.
+     * @trap If the exponent is negative or the result overflows UInt32.
+     */
+    exponentiate(operand: UInt32): UInt32
+
+    /**
+     * Implements `a & b`.
+     * @param operand The right operand.
+     * @returns The bitwise-AND result.
+     */
+    bitwiseAnd(operand: UInt32): UInt32
+
+    /**
+     * Implements `a | b`.
+     * @param operand The right operand.
+     * @returns The bitwise-OR result.
+     */
+    bitwiseOr(operand: UInt32): UInt32
+
+    /**
+     * Implements `a ^ b`.
+     * @param operand The right operand.
+     * @returns The bitwise-XOR result.
+     */
+    bitwiseXor(operand: UInt32): UInt32
+
+    /**
+     * Implements `a << b`.
+     * @param operand The shift distance.
+     * @returns The left-shift result.
+     */
+    leftShift(operand: Int): UInt32
+
+    /**
+     * Implements `a >> b` with sign extension.
+     * @param operand The shift distance.
+     * @returns The right-shift result.
+     */
+    rightShift(operand: Int): UInt32
+
+    /**
+     * Implements `a >>> b`.
+     * @param operand The shift distance.
+     * @returns The unsigned right-shift result.
+     */
+    unsignedRightShift(operand: Int): UInt32
+
+    /**
+     * Implements unary `+a`.
+     * @returns This value.
+     */
+    positive(): UInt32
+
+    /**
+     * Implements unary `-a`.
+     * @returns The negated value.
+     * @trap If the value cannot be negated in the UInt32 range.
+     */
+    negate(): UInt32
+
+    /**
+     * Implements `~a`.
+     * @returns The bitwise complement.
+     */
+    bitwiseNot(): UInt32
+
+    /**
+     * Compares this value with `operand` for equality.
+     * @param operand The value to compare.
+     * @returns Whether both values are equal.
+     */
+    equals(operand: UInt32): Boolean
+
+    /**
+     * Orders this value relative to `operand`.
+     * @param operand The value to compare.
+     * @returns The ordering result.
+     */
+    compareTo(operand: UInt32): Ordering
+
+    /**
+     * Returns a hash code consistent with `equals`.
+     * @returns The hash code.
+     */
+    hashCode(): Int
+  }
+
+  /**
+   * Fixed-width unsigned 64-bit integer in the range 0 through 18446744073709551615. Arithmetic, division,
+   * and conversions that fall outside this range trigger a Trap.
+   */
+  export declare class UInt64 implements Addition<UInt64>, Subtraction<UInt64>, Multiplication<UInt64>, Division<UInt64>, Remainder<UInt64>, Exponentiation<UInt64>, BitwiseAnd<UInt64>, BitwiseOr<UInt64>, BitwiseXor<UInt64>, LeftShift<Int, UInt64>, RightShift<Int, UInt64>, UnsignedRightShift<Int, UInt64>, Positive<UInt64>, Negation<UInt64>, BitwiseNot<UInt64>, Equatable<UInt64>, Comparable<UInt64>, Hashable {
+    /**
+     * Blocks construction with `new`; UInt64 values remain primitive.
+     */
+    private constructor()
+
+    /**
+     * Returns the minimum value representable by UInt64.
+     * @returns The minimum unsigned 64-bit integer value.
+     */
+    static getMinValue(): UInt64
+
+    /**
+     * Returns the maximum value representable by UInt64.
+     * @returns The maximum unsigned 64-bit integer value.
+     */
+    static getMaxValue(): UInt64
+
+    /**
+     * Parses integer text into a UInt64. Leading whitespace and an optional
+     * sign are accepted, and parsing stops at the first invalid digit.
+     * @param text Integer text to parse.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns A promise fulfilled with the parsed value, or rejected with an
+     * `Error` when the text is invalid, the radix is out of range, or the
+     * value is outside the UInt64 range.
+     * @trap If a supplied radix is outside `2` through `36`.
+     */
+    static parse(text: String, radix?: Int): Promise<UInt64, Error>
+
+    /**
+     * Formats the value as text in the selected base.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns The formatted integer text.
+     * @trap If `radix` is outside `2` through `36`.
+     */
+    toString(radix?: Int): String
+
+    /**
+     * Converts this value to a full-width signed 64-bit integer.
+     * @returns The equivalent `Int` value.
+     */
+    toInt(): Int
+
+    /**
+     * Converts this value to an IEEE 754 binary64 floating-point value.
+     * @returns The nearest `Float` representation.
+     */
+    toFloat(): Float
+
+    /**
+     * Converts this value to a signed 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int8` range.
+     */
+    toInt8(): Int.Int8
+
+    /**
+     * Converts this value to a signed 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int16` range.
+     */
+    toInt16(): Int.Int16
+
+    /**
+     * Converts this value to a signed 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.Int32` range.
+     */
+    toInt32(): Int.Int32
+
+    /**
+     * Converts this value to an unsigned 8-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt8` range.
+     */
+    toUInt8(): Int.UInt8
+
+    /**
+     * Converts this value to an unsigned 16-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt16` range.
+     */
+    toUInt16(): Int.UInt16
+
+    /**
+     * Converts this value to an unsigned 32-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt32` range.
+     */
+    toUInt32(): Int.UInt32
+
+    /**
+     * Converts this value to an unsigned 64-bit integer.
+     * @returns The converted value.
+     * @trap If this value is outside the `Int.UInt64` range.
+     */
+    toUInt64(): Int.UInt64
+
+    /**
+     * Implements `a + b` with wrapping disabled.
+     * @param operand The right operand.
+     * @returns The sum.
+     * @trap If the result is outside the UInt64 range.
+     */
+    add(operand: UInt64): UInt64
+
+    /**
+     * Implements `a - b`.
+     * @param operand The right operand.
+     * @returns The difference.
+     * @trap If the result is outside the UInt64 range.
+     */
+    subtract(operand: UInt64): UInt64
+
+    /**
+     * Implements `a * b`.
+     * @param operand The right operand.
+     * @returns The product.
+     * @trap If the result is outside the UInt64 range.
+     */
+    multiply(operand: UInt64): UInt64
+
+    /**
+     * Implements `a / b` with truncation toward zero.
+     * @param operand The divisor.
+     * @returns The quotient.
+     * @trap If `operand` is zero or the result is outside the UInt64 range.
+     */
+    divide(operand: UInt64): UInt64
+
+    /**
+     * Implements `a % b`.
+     * @param operand The divisor.
+     * @returns The remainder with the sign of the dividend.
+     * @trap If `operand` is zero.
+     */
+    remainder(operand: UInt64): UInt64
+
+    /**
+     * Implements `a ** b`.
+     * @param operand The exponent.
+     * @returns The power.
+     * @trap If the exponent is negative or the result overflows UInt64.
+     */
+    exponentiate(operand: UInt64): UInt64
+
+    /**
+     * Implements `a & b`.
+     * @param operand The right operand.
+     * @returns The bitwise-AND result.
+     */
+    bitwiseAnd(operand: UInt64): UInt64
+
+    /**
+     * Implements `a | b`.
+     * @param operand The right operand.
+     * @returns The bitwise-OR result.
+     */
+    bitwiseOr(operand: UInt64): UInt64
+
+    /**
+     * Implements `a ^ b`.
+     * @param operand The right operand.
+     * @returns The bitwise-XOR result.
+     */
+    bitwiseXor(operand: UInt64): UInt64
+
+    /**
+     * Implements `a << b`.
+     * @param operand The shift distance.
+     * @returns The left-shift result.
+     */
+    leftShift(operand: Int): UInt64
+
+    /**
+     * Implements `a >> b` with sign extension.
+     * @param operand The shift distance.
+     * @returns The right-shift result.
+     */
+    rightShift(operand: Int): UInt64
+
+    /**
+     * Implements `a >>> b`.
+     * @param operand The shift distance.
+     * @returns The unsigned right-shift result.
+     */
+    unsignedRightShift(operand: Int): UInt64
+
+    /**
+     * Implements unary `+a`.
+     * @returns This value.
+     */
+    positive(): UInt64
+
+    /**
+     * Implements unary `-a`.
+     * @returns The negated value.
+     * @trap If the value cannot be negated in the UInt64 range.
+     */
+    negate(): UInt64
+
+    /**
+     * Implements `~a`.
+     * @returns The bitwise complement.
+     */
+    bitwiseNot(): UInt64
+
+    /**
+     * Compares this value with `operand` for equality.
+     * @param operand The value to compare.
+     * @returns Whether both values are equal.
+     */
+    equals(operand: UInt64): Boolean
+
+    /**
+     * Orders this value relative to `operand`.
+     * @param operand The value to compare.
+     * @returns The ordering result.
+     */
+    compareTo(operand: UInt64): Ordering
+
+    /**
+     * Returns a hash code consistent with `equals`.
+     * @returns The hash code.
+     */
+    hashCode(): Int
+  }
+}
+
+/**
+ * Primitive IEEE 754 binary64 floating-point value, including signed zeros,
+ * infinities, and `NaN`. Construction and functional conversion are
+ * intentionally unavailable; floating-point values remain primitive.
+ * Fixed-width floating-point types live in `namespace Float`.
+ * @see https://tc39.es/ecma262/2026/multipage/numbers-and-dates.html#sec-number-objects
+ */
+export declare class Float implements Addition<Float>, Subtraction<Float>, Multiplication<Float>, Division<Float>, Remainder<Float>, Exponentiation<Float>, Positive<Float>, Negation<Float>, Equatable<Float>, Comparable<Float>, Hashable {
+  /**
+   * Blocks construction with `new`; floating-point values remain primitive.
+   */
+  private constructor()
+
+  /**
+   * Returns the gap from `1` to the next representable binary64 value.
+   * @returns Exactly `2 ** -52`.
+   */
+  static getEpsilon(): Float
+
+  /**
+   * Returns the smallest positive binary64 value, including subnormal values.
+   * @returns Approximately `5e-324`.
+   */
+  static getMinValue(): Float
+
+  /**
+   * Returns the largest finite positive binary64 value.
+   * @returns Approximately `1.7976931348623157e308`.
+   */
+  static getMaxValue(): Float
+
+  /**
+   * Returns the `NaN` value produced by invalid operations such as `0 / 0`.
+   * Test it with `isNaN`.
+   * @returns The canonical `NaN` value.
+   */
+  static getNaN(): Float
+
+  /**
+   * Returns positive infinity, above every finite value.
+   * @returns Positive infinity.
+   */
+  static getPositiveInfinity(): Float
+
+  /**
+   * Returns negative infinity, below every finite value.
+   * @returns Negative infinity.
+   */
+  static getNegativeInfinity(): Float
+
+  /**
+   * Parses floating-point text into a `Float`. Leading whitespace and an
+   * optional sign are accepted, and parsing stops at the first invalid
+   * character. `Infinity`, `-Infinity`, and `NaN` spellings are recognized.
+   * @param text Floating-point text to parse.
+   * @returns A promise fulfilled with the parsed value, or rejected with an
+   * `Error` when no valid prefix exists.
+   * @example `await Float.parse(" -1.25e2ms")` fulfills with `-125`.
+   */
+  static parse(text: String): Promise<Float, Error>
+
+  /**
+   * Tests whether this value is finite, including both signed zeros.
+   * @returns `true` for every finite value; `false` for infinities and `NaN`.
+   */
+  isFinite(): Boolean
+
+  /**
+   * Tests whether this value is `NaN`.
+   * @returns `true` only for `NaN`.
+   */
+  isNaN(): Boolean
+
+  /**
+   * Tests whether this value is finite and has no fractional part.
+   * @returns `true` for finite integral values, including either zero.
+   */
+  isInteger(): Boolean
+
+  /**
+   * Formats this value with one leading digit and a signed `e` exponent.
    * @param fractionDigits Digits after the decimal point, truncated toward
-   * zero. `NaN` counts as zero. Omission or explicit `undefined` uses the
-   * fewest digits needed to reproduce the original number.
+   * zero. Omission uses the fewest digits that reproduce the value.
    * @returns The exponential string. Nonfinite values use their ordinary
-   * `toString()` spellings and bypass the digit range check.
-   * @trap If the receiver is finite and the converted digit count is outside `0` through `100`.
-   * @example `(125).toExponential(1)` yields `"1.3e+2"`.
+   * `toString()` spellings.
+   * @trap If this value is finite and the converted digit count is outside
+   * `0` through `100`.
+   * @example `(125.0).toExponential(1)` produces `"1.3e+2"`.
    */
-  toExponential(fractionDigits?: Number): String
+  toExponential(fractionDigits?: Int): String
 
   /**
    * Formats decimal fixed-point text and pads with trailing zeros to the
-   * requested width. Rounds the stored value to the nearest result,
-   * choosing the larger magnitude on ties.
+   * requested width.
    * @param fractionDigits Digits after the decimal point, truncated toward
-   * zero. Omission and `NaN` use zero.
+   * zero. Defaults to zero.
    * @returns Fixed-point text. Values with magnitude at least `1e21` and
    * nonfinite values use ordinary `toString()` formatting.
-   * @trap If the converted digit count is outside `0` through `100`, including for nonfinite receivers.
-   * @example `(1.25).toFixed(1)` yields `"1.3"` and `(1.25).toFixed(3)` yields `"1.250"`.
+   * @trap If the converted digit count is outside `0` through `100`.
+   * @example `(1.25).toFixed(1)` produces `"1.3"`.
    */
-  toFixed(fractionDigits?: Number): String
+  toFixed(fractionDigits?: Int): String
 
   /**
-   * Formats this value with locale-dependent digits, separators, and rounding.
-   * @param locales Requested locale identifiers in preference order. Omit for the runtime default.
-   * @param options Formatting and rounding settings. Omit for decimal display.
-   * @returns Display text, including locale-dependent forms for infinities and `NaN`.
-   * @trap If a locale identifier is malformed or the options are invalid.
-   * @example `(1234.5).toLocaleString("en-US")` may yield `"1,234.5"`.
-   * @see https://tc39.es/ecma402/2026/#sec-number.prototype.tolocalestring
+   * Rounds to a specified number of significant digits.
+   * @param precision Significant digits, truncated toward zero. Omission uses
+   * ordinary `toString()` formatting.
+   * @returns The formatted string. Nonfinite values use ordinary `toString()`.
+   * @trap If a precision is supplied for a finite value and converts outside
+   * `1` through `100`.
+   * @example `(123.45).toPrecision(2)` produces `"1.2e+2"`.
    */
-  toLocaleString(locales?: Locales, options?: NumberFormatOptions): String
+  toPrecision(precision?: Int): String
 
   /**
-   * Rounds to a specified number of significant digits, choosing the
-   * larger magnitude on ties. Uses exponential notation when the rounded
-   * decimal exponent is below `-6` or at least `precision`.
-   * @param precision Significant digits, truncated toward zero.
-   * @returns The formatted string. Omission, explicit `undefined`, and
-   * nonfinite receivers use ordinary `toString()` formatting.
-   * @trap If a precision is supplied for a finite value and converts outside `1` through `100`.
-   * `NaN` converts to zero and therefore traps for a finite receiver.
-   * @example `(123.45).toPrecision(3)` yields `"123"` and `(123.45).toPrecision(2)` yields `"1.2e+2"`.
+   * Formats the value in a positional base with lowercase letter digits.
+   * @param radix Base from `2` through `36`. Defaults to `10`.
+   * @returns Text that identifies the value. Nonfinite values give `"NaN"`,
+   * `"Infinity"`, or `"-Infinity"`.
+   * @trap If `radix` is outside `2` through `36`.
    */
-  toPrecision(precision?: Number): String
+  toString(radix?: Int): String
 
   /**
-   * Formats the number in a positional base with lowercase letter digits.
-   * Base 10 uses exponential notation when the decimal exponent is below
-   * `-6` or at least `21`.
-   * @param radix The base, truncated toward zero, with omission and
-   * explicit `undefined` selecting base 10.
-   * @returns Text with enough digits to identify the numeric value. Both zeros
-   * give `"0"`. Nonfinite values give `"NaN"`, `"Infinity"`, or `"-Infinity"`.
-   * @trap If the converted base is outside `2` through `36`, including for nonfinite receivers.
-   * @example `(255).toString(16)` yields `"ff"`.
+   * Converts this value to an `Int` by truncating toward zero.
+   * @returns The truncated integer value.
+   * @trap If this value is nonfinite or outside the `Int` range.
    */
-  toString(radix?: Number): String
+  toInt(): Int
 
   /**
-   * Returns the receiver unchanged, preserving signed zero, infinities, and `NaN`.
+   * Converts this value to an IEEE 754 binary32 floating-point value.
+   * @returns The nearest `Float.Float32` representation, rounding ties to even.
    */
-  valueOf(): Number
+  toFloat32(): Float.Float32
+
+  /**
+   * Implements `a + b`.
+   * @param operand The right operand.
+   * @returns The sum.
+   */
+  add(operand: Float): Float
+
+  /**
+   * Implements `a - b`.
+   * @param operand The right operand.
+   * @returns The difference.
+   */
+  subtract(operand: Float): Float
+
+  /**
+   * Implements `a * b`.
+   * @param operand The right operand.
+   * @returns The product.
+   */
+  multiply(operand: Float): Float
+
+  /**
+   * Implements `a / b`.
+   * @param operand The divisor.
+   * @returns The quotient, including infinities and `NaN` according to IEEE 754.
+   */
+  divide(operand: Float): Float
+
+  /**
+   * Implements `a % b`.
+   * @param operand The divisor.
+   * @returns The IEEE 754 remainder.
+   */
+  remainder(operand: Float): Float
+
+  /**
+   * Implements `a ** b`.
+   * @param operand The exponent.
+   * @returns The power.
+   */
+  exponentiate(operand: Float): Float
+
+  /**
+   * Implements unary `+a`.
+   * @returns This value.
+   */
+  positive(): Float
+
+  /**
+   * Implements unary `-a`.
+   * @returns The negated value, including signed zero.
+   */
+  negate(): Float
+
+  /**
+   * Compares this value with `operand` for equality. `NaN` is unequal to every
+   * value, and `+0` equals `-0`.
+   * @param operand The value to compare.
+   * @returns Whether both values are equal under IEEE 754 semantics.
+   */
+  equals(operand: Float): Boolean
+
+  /**
+   * Orders this value relative to `operand`.
+   * @param operand The value to compare.
+   * @returns `Ordering.Unordered` when either operand is `NaN`.
+   */
+  compareTo(operand: Float): Ordering
+
+  /**
+   * Returns a hash code consistent with `equals`.
+   * @returns The hash code.
+   */
+  hashCode(): Int
 }
 
 /**
- * Strings read in order from an array or an indexed source.
+ * Fixed-width floating-point types that share the `Float` value model.
  */
-type StringSegments = ReadonlyArray<String> | IndexedArraySource<String>
-
-/**
- * A Unicode locale identifier or an indexed list of identifiers in preference order.
- */
-type Locales = String | StringSegments
-
-/**
- * Rounding rules for ties and for values between two increments.
- */
-type NumberRoundingMode = "ceil" | "floor" | "expand" | "trunc" | "halfCeil" | "halfFloor" | "halfExpand" | "halfTrunc" | "halfEven"
-
-/**
- * Locale and numeric display options shared by Number and BigInt.
- * Omitted fields use the ECMA-402 defaults for the requested format.
- * @see https://tc39.es/ecma402/2026/#sec-intl.numberformat
- */
-export interface NumberFormatOptions {
+export namespace Float {
   /**
-   * Uses lookup or implementation-defined best fit, the default.
+   * IEEE 754 binary32 floating-point value. Arithmetic rounds each result to
+   * binary32 precision, and conversion traps are reported through the same
+   * rules as `Float`.
    */
-  readonly localeMatcher?: "lookup" | "best fit"
+  export declare class Float32 implements Addition<Float32>, Subtraction<Float32>, Multiplication<Float32>, Division<Float32>, Remainder<Float32>, Exponentiation<Float32>, Positive<Float32>, Negation<Float32>, Equatable<Float32>, Comparable<Float32>, Hashable {
+    /**
+     * Blocks construction with `new`; Float32 values remain primitive.
+     */
+    private constructor()
 
-  /**
-   * Unicode numbering system identifier, overriding any `nu` locale extension.
-   */
-  readonly numberingSystem?: String
+    /**
+     * Returns the gap from `1` to the next representable binary32 value.
+     * @returns Approximately `1.1920929e-7`.
+     */
+    static getEpsilon(): Float32
 
-  /**
-   * Selects decimal, percentage, currency, or unit display.
-   */
-  readonly style?: "decimal" | "percent" | "currency" | "unit"
+    /**
+     * Returns the smallest positive binary32 value, including subnormals.
+     * @returns Approximately `1.4012985e-45`.
+     */
+    static getMinValue(): Float32
 
-  /**
-   * Three-letter currency code. Required for currency display.
-   */
-  readonly currency?: String
+    /**
+     * Returns the largest finite positive binary32 value.
+     * @returns Approximately `3.4028235e38`.
+     */
+    static getMaxValue(): Float32
 
-  /**
-   * Displays the currency as its code, symbol, narrow symbol, or localized name.
-   */
-  readonly currencyDisplay?: "code" | "symbol" | "narrowSymbol" | "name"
+    /**
+     * Returns the `NaN` value.
+     * @returns The canonical `NaN` value.
+     */
+    static getNaN(): Float32
 
-  /**
-   * Uses standard or accounting conventions for currency signs.
-   */
-  readonly currencySign?: "standard" | "accounting"
+    /**
+     * Returns positive infinity.
+     * @returns Positive infinity.
+     */
+    static getPositiveInfinity(): Float32
 
-  /**
-   * Sanctioned measure unit identifier. Required for unit display.
-   */
-  readonly unit?: String
+    /**
+     * Returns negative infinity.
+     * @returns Negative infinity.
+     */
+    static getNegativeInfinity(): Float32
 
-  /**
-   * Selects the width of the localized unit label.
-   */
-  readonly unitDisplay?: "short" | "narrow" | "long"
+    /**
+     * Parses floating-point text into a `Float32`.
+     * @param text Floating-point text to parse.
+     * @returns A promise fulfilled with the parsed value, or rejected with an
+     * `Error` when no valid prefix exists.
+     */
+    static parse(text: String): Promise<Float32, Error>
 
-  /**
-   * Controls standard, scientific, engineering, or compact notation.
-   */
-  readonly notation?: "standard" | "scientific" | "engineering" | "compact"
+    /**
+     * Tests whether this value is finite, including both signed zeros.
+     * @returns `true` for every finite value; `false` for infinities and `NaN`.
+     */
+    isFinite(): Boolean
 
-  /**
-   * Selects a short or long magnitude label in compact notation.
-   */
-  readonly compactDisplay?: "short" | "long"
+    /**
+     * Tests whether this value is `NaN`.
+     * @returns `true` only for `NaN`.
+     */
+    isNaN(): Boolean
 
-  /**
-   * Controls digit grouping. `false` disables grouping and `true` selects `"always"`.
-   */
-  readonly useGrouping?: Boolean | "auto" | "always" | "min2"
+    /**
+     * Tests whether this value is finite and has no fractional part.
+     * @returns `true` for finite integral values, including either zero.
+     */
+    isInteger(): Boolean
 
-  /**
-   * Controls when to display a sign. `"negative"` excludes negative zero.
-   */
-  readonly signDisplay?: "auto" | "never" | "always" | "exceptZero" | "negative"
+    /**
+     * Formats this value with one leading digit and a signed `e` exponent.
+     * @param fractionDigits Digits after the decimal point, truncated toward
+     * zero. Omission uses the fewest digits that reproduce the value.
+     * @returns The exponential string.
+     * @trap If this value is finite and the converted digit count is outside
+     * `0` through `100`.
+     */
+    toExponential(fractionDigits?: Int): String
 
-  /**
-   * Minimum integer digits, from 1 through 21. Smaller values are padded with zeros.
-   */
-  readonly minimumIntegerDigits?: Number
+    /**
+     * Formats decimal fixed-point text and pads with trailing zeros.
+     * @param fractionDigits Digits after the decimal point, truncated toward
+     * zero. Defaults to zero.
+     * @returns Fixed-point text.
+     * @trap If the converted digit count is outside `0` through `100`.
+     */
+    toFixed(fractionDigits?: Int): String
 
-  /**
-   * Minimum fraction digits, from 0 through 100. Trailing zeros fill the minimum.
-   */
-  readonly minimumFractionDigits?: Number
+    /**
+     * Rounds to a specified number of significant digits.
+     * @param precision Significant digits, truncated toward zero. Omission
+     * uses ordinary `toString()` formatting.
+     * @returns The formatted string.
+     * @trap If a precision is supplied for a finite value and converts outside
+     * `1` through `100`.
+     */
+    toPrecision(precision?: Int): String
 
-  /**
-   * Maximum fraction digits, from 0 through 100. Values are rounded to this precision.
-   */
-  readonly maximumFractionDigits?: Number
+    /**
+     * Formats the value in a positional base with lowercase letter digits.
+     * @param radix Base from `2` through `36`. Defaults to `10`.
+     * @returns The formatted text.
+     * @trap If `radix` is outside `2` through `36`.
+     */
+    toString(radix?: Int): String
 
-  /**
-   * Minimum significant digits, from 1 through 21.
-   */
-  readonly minimumSignificantDigits?: Number
+    /**
+     * Converts this value to an `Int` by truncating toward zero.
+     * @returns The truncated integer value.
+     * @trap If this value is nonfinite or outside the `Int` range.
+     */
+    toInt(): Int
 
-  /**
-   * Maximum significant digits, from 1 through 21.
-   */
-  readonly maximumSignificantDigits?: Number
+    /**
+     * Converts this value to a binary64 `Float`.
+     * @returns The exactly widened `Float` value.
+     */
+    toFloat(): Float
 
-  /**
-   * Rounds to a multiple of the selected precision. Supported increments are
-   * `1`, `2`, `5`, `10`, `20`, `25`, `50`, `100`, `200`, `250`, `500`,
-   * `1000`, `2000`, `2500`, and `5000`. A value other than `1` requires
-   * fraction-digit rounding and equal minimum and maximum fraction digits.
-   */
-  readonly roundingIncrement?: Number
+    /**
+     * Implements `a + b` with binary32 rounding.
+     * @param operand The right operand.
+     * @returns The rounded sum.
+     */
+    add(operand: Float32): Float32
 
-  /**
-   * Resolves rounding direction and ties. The default is `"halfExpand"`.
-   */
-  readonly roundingMode?: NumberRoundingMode
+    /**
+     * Implements `a - b` with binary32 rounding.
+     * @param operand The right operand.
+     * @returns The rounded difference.
+     */
+    subtract(operand: Float32): Float32
 
-  /**
-   * Chooses which of significant and fraction digit precision takes precedence.
-   */
-  readonly roundingPriority?: "auto" | "morePrecision" | "lessPrecision"
+    /**
+     * Implements `a * b` with binary32 rounding.
+     * @param operand The right operand.
+     * @returns The rounded product.
+     */
+    multiply(operand: Float32): Float32
 
-  /**
-   * Controls whether a formatted integer keeps its fraction zeros.
-   */
-  readonly trailingZeroDisplay?: "auto" | "stripIfInteger"
+    /**
+     * Implements `a / b` with binary32 rounding.
+     * @param operand The divisor.
+     * @returns The rounded quotient.
+     */
+    divide(operand: Float32): Float32
+
+    /**
+     * Implements `a % b` with binary32 rounding.
+     * @param operand The divisor.
+     * @returns The rounded remainder.
+     */
+    remainder(operand: Float32): Float32
+
+    /**
+     * Implements `a ** b` with binary32 rounding.
+     * @param operand The exponent.
+     * @returns The rounded power.
+     */
+    exponentiate(operand: Float32): Float32
+
+    /**
+     * Implements unary `+a`.
+     * @returns This value.
+     */
+    positive(): Float32
+
+    /**
+     * Implements unary `-a`.
+     * @returns The negated value, including signed zero.
+     */
+    negate(): Float32
+
+    /**
+     * Compares this value with `operand` for equality.
+     * @param operand The value to compare.
+     * @returns Whether both values are equal under IEEE 754 semantics.
+     */
+    equals(operand: Float32): Boolean
+
+    /**
+     * Orders this value relative to `operand`.
+     * @param operand The value to compare.
+     * @returns `Ordering.Unordered` when either operand is `NaN`.
+     */
+    compareTo(operand: Float32): Ordering
+
+    /**
+     * Returns a hash code consistent with `equals`.
+     * @returns The hash code.
+     */
+    hashCode(): Int
+  }
 }
 
 /**
- * Locale resolution and collation options for `String.localeCompare`.
- * Omitted fields use ECMA-402 locale and collation defaults.
- * @see https://tc39.es/ecma402/2026/#sec-intl.collator
+ * The primitive boolean type. Construction and functional conversion are
+ * intentionally unavailable; boolean values remain primitive.
  */
-export interface StringCollationOptions {
+export declare class Boolean implements LogicalNot, Equatable<Boolean>, Hashable {
   /**
-   * Selects prefix lookup or implementation-defined best fit, which is the default.
+   * Blocks construction with `new`; boolean values remain primitive.
    */
-  readonly localeMatcher?: "lookup" | "best fit"
+  private constructor()
 
   /**
-   * Selects sorting (the default) or matching, for which only equality is useful.
+   * Formats this primitive boolean value as text.
+   * @returns `"true"` or `"false"`.
+   * @example `true.toString()` produces `"true"`.
    */
-  readonly usage?: "sort" | "search"
+  toString(): String
 
   /**
-   * Controls which differences are significant. `base` distinguishes base
-   * letters, `accent` also distinguishes accents, `case` also distinguishes
-   * case while ignoring accents, and `variant` distinguishes all of these
-   * and possibly other differences. Sorting defaults to `variant`. Search
-   * uses a locale-dependent default.
+   * Implements logical negation `!a`.
+   * @returns The opposite boolean value.
    */
-  readonly sensitivity?: "base" | "accent" | "case" | "variant"
+  not(): Boolean
 
   /**
-   * Controls whether punctuation affects the comparison. The default depends on the locale.
+   * Compares this value with `operand` for equality.
+   * @param operand The value to compare.
+   * @returns Whether both values are equal.
    */
-  readonly ignorePunctuation?: Boolean
+  equals(operand: Boolean): Boolean
 
   /**
-   * Requests a Unicode collation type such as `phonebk`, overriding the
-   * locale's `co` extension. Resolution falls back when the type is
-   * unsupported. A malformed type traps when the options are used.
+   * Returns a hash code consistent with `equals`.
+   * @returns The hash code.
    */
-  readonly collation?: String
-
-  /**
-   * Compares digit sequences numerically when true. Overrides the locale's `kn` extension.
-   */
-  readonly numeric?: Boolean
-
-  /**
-   * Sorts upper or lower case first, or uses the default case order with `"false"`. Overrides `kf`.
-   */
-  readonly caseFirst?: "upper" | "lower" | "false"
+  hashCode(): Int
 }
 
 /**
- * Supplies the literal segments that `String.raw` interleaves with substitutions.
+ * The common object type. Base values carry reference identity; the type
+ * currently exposes no static or instance methods. Method planning is deferred
+ * to a future standard-library revision.
  */
-export interface StringRawTemplate {
+export declare class Object {}
+
+/**
+ * Object describing a failure. Pass it to `Promise.reject` to report a
+ * recoverable failure. Unrecoverable runtime faults terminate the runtime
+ * instance through a Trap.
+ * @see https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-error-objects
+ */
+export declare class Error {
   /**
-   * Segments in source order, with one more segment than substitution for a complete template.
+   * Display name, initially the name of the built-in error class.
    */
-  readonly raw: StringSegments
+  name: String
+
+  /**
+   * Human-readable description, initially empty when no message is given.
+   */
+  message: String
+
+  /**
+   * Underlying error supplied at construction, initially `undefined` when omitted.
+   * Chained failures link earlier errors through this field.
+   */
+  cause?: Optional<Error>
+
+  /**
+   * Implementation-defined stack trace text, initially `undefined` when unavailable.
+   */
+  stack?: Optional<String>
+
+  /**
+   * Creates an error value.
+   * @param message Human-readable description. Omit for an empty string.
+   * @param cause Underlying error, stored unchanged and chained through `cause`.
+   * @example `new Error("Could not load settings", new Error("Invalid JSON"))`
+   * preserves the original parsing failure as `cause`.
+   */
+  constructor(message?: String, cause?: Error)
+
+  /**
+   * Formats the current name and message. An empty component is omitted.
+   * @returns The nonempty component, an empty string if both are empty,
+   * or the name followed by `": "` and the message if both are nonempty.
+   * @example `new Error("Invalid size").toString()` gives `"Error: Invalid size"`.
+   */
+  toString(): String
 }
 
 /**
- * A capture, offset, input, or named-capture table in a RegExp replacement callback's argument tail.
+ * A compiled ECMAScript regular expression. The source and flags remain
+ * fixed after construction. Global and sticky expressions keep a mutable
+ * UTF-16 code-unit cursor in `lastIndex`.
+ * @see https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-regexp-regular-expression-objects
  */
-export type RegExpReplacementArgument = Optional<String> | Number | RegExpGroups<String>
+export declare class RegExp {
+  /**
+   * Blocks direct construction; use `RegExp.parse` to compile a pattern.
+   */
+  private constructor()
+
+  /**
+   * Compiles a pattern into a regular expression.
+   * @param pattern Source text for the expression.
+   * @param flags A sequence of `d`, `g`, `i`, `m`, `s`, `u`, `v`, and `y`.
+   * Defaults to no flags.
+   * @returns A promise fulfilled with the compiled expression, or rejected
+   * with an `Error` when the pattern or flags are invalid.
+   * @example `await RegExp.parse("\\d+", "g")` compiles a global match for digits.
+   */
+  static parse(pattern: String, flags?: String): Promise<RegExp, Error>
+
+  /**
+   * Produces pattern text that matches the input literally. Characters
+   * requiring escaping include syntax characters, certain punctuators,
+   * whitespace, and lone surrogates.
+   * @param text Literal text to embed in a regular-expression pattern.
+   * @returns The escaped pattern fragment.
+   * @example `(await RegExp.parse("^" + RegExp.escape("a.b") + "$")).test("a.b")` is `true`.
+   */
+  static escape(text: String): String
+
+  /**
+   * Whether `s` allows the dot atom to match line terminators.
+   */
+  readonly dotAll: Boolean
+
+  /**
+   * Enabled flags in `dgimsuvy` order, or `""` when none are enabled.
+   */
+  readonly flags: String
+
+  /**
+   * Whether `g` makes repeated matching use and update `lastIndex`.
+   */
+  readonly global: Boolean
+
+  /**
+   * Whether `d` adds code-unit ranges to each match result's `indices`.
+   */
+  readonly hasIndices: Boolean
+
+  /**
+   * Whether `i` enables case-insensitive matching under the chosen Unicode mode.
+   */
+  readonly ignoreCase: Boolean
+
+  /**
+   * Whether `m` allows `^` and `$` to match at line boundaries inside the input.
+   */
+  readonly multiline: Boolean
+
+  /**
+   * Pattern text, escaped as needed for a regular-expression literal. Empty patterns produce `(?:)`.
+   */
+  readonly source: String
+
+  /**
+   * Whether `y` requires a match at `lastIndex` without searching later positions.
+   */
+  readonly sticky: Boolean
+
+  /**
+   * Whether the `u` Unicode flag is set, enabling code-point matching and Unicode syntax.
+   */
+  readonly unicode: Boolean
+
+  /**
+   * Whether the `v` flag enables Unicode matching with extended character-set syntax.
+   */
+  readonly unicodeSets: Boolean
+
+  /**
+   * Cursor used by `exec` and `test` in `g` or `y` mode. Assign a code-unit
+   * offset to start there. Success stores the exclusive end of the match;
+   * failure resets the cursor to zero. Other expressions leave this property intact.
+   */
+  lastIndex: Int
+
+  /**
+   * Finds one match and builds its capture array. With `g` or `y`, starts at
+   * the current `lastIndex` and updates it to the match end, or resets it to
+   * zero on failure. Without those flags the search starts at zero.
+   * @param text The complete input text.
+   * @returns The match with its capture metadata, or `undefined` when there is no match.
+   * @example `(await RegExp.parse("(a)?b", "d")).exec("b")` has `"b"` at index zero
+   * and `undefined` for capture one and its range.
+   */
+  exec(text: String): Optional<RegExp.Match>
+
+  /**
+   * Checks whether matching succeeds. It follows the same `lastIndex` rules
+   * as `exec`, including for empty matches and failures.
+   * @param text The complete input text.
+   * @returns `true` when a match exists.
+   */
+  test(text: String): Boolean
+
+  /**
+   * Returns a literal-style representation containing `/`, `source`, `/`, and `flags`, in that order.
+   */
+  toString(): String
+}
 
 /**
- * Computes literal replacement text for a regular-expression search.
+ * Helper types and callbacks used by regular-expression matching.
  */
-export interface RegExpReplacementCallback {
+export namespace RegExp {
   /**
-   * Runs synchronously for each selected match.
-   * @param matched The entire matched substring.
-   * @param argumentsAfterMatch Captures in group-number order, including
-   * `undefined` for groups that did not participate, followed by the
-   * starting UTF-16 code-unit index and the entire original string. The
-   * final argument is the `groups` table when the pattern has named groups.
-   * @returns Text to insert verbatim.
+   * Half-open UTF-16 code-unit range in the original input. `start` is
+   * inclusive and `end` is exclusive. The positions coincide for an empty match.
    */
-  (matched: String, ...argumentsAfterMatch: RegExpReplacementArgument[]): String
+  export type MatchRange = [start: Int, end: Int]
+
+  /**
+   * Readable table of the named groups in a regular-expression match.
+   * `get(name)` yields `undefined` for an unknown name or a group that did
+   * not participate. A matched empty group has a value.
+   * @typeParam Capture `String` for matched text or `RegExp.MatchRange` for indices.
+   */
+  export interface Groups<Capture> extends IndexReadable<String, Optional<Capture>> {}
+
+  /**
+   * The ranges produced for a successful match of an expression with `d`.
+   * Entry zero covers the entire match. Later entries follow capture-number
+   * order. An unmatched capture has an `undefined` entry.
+   */
+  export interface MatchIndices extends ReadonlyArray<Optional<MatchRange>> {
+    /**
+     * Reads or replaces a range by capture number.
+     * @param index Capture number. Access outside the array bounds traps.
+     */
+    [index: Int]: Optional<MatchRange>
+
+    /**
+     * The ranges keyed by group name, or `undefined` when there are no named groups.
+     */
+    groups: Optional<Groups<MatchRange>>
+  }
+
+  /**
+   * Captures and metadata for one successful regular-expression match.
+   * Initially entry zero holds the entire matched substring. Capture `n`
+   * is at index `n` and is `undefined` if it did not participate. A group
+   * that matches without consuming input contributes an empty string.
+   */
+  export interface Match extends ReadonlyArray<Optional<String>> {
+    /**
+     * Reads or replaces captured text by capture number.
+     * @param index Capture number. Access outside the array bounds traps.
+     */
+    [index: Int]: Optional<String>
+
+    /**
+     * Zero-based UTF-16 code-unit position where the entire match starts.
+     */
+    index: Int
+
+    /**
+     * The complete original input string.
+     */
+    input: String
+
+    /**
+     * Captured text keyed by group name, or `undefined` when there are no named groups.
+     */
+    groups: Optional<Groups<String>>
+
+    /**
+     * The matching code-unit ranges when `d` is set, otherwise `undefined`.
+     */
+    indices: Optional<MatchIndices>
+  }
+
+  /**
+   * Computes replacement text for a regular-expression match.
+   */
+  export interface ReplacementCallback {
+    /**
+     * Runs synchronously for each selected match.
+     * @param matched The entire matched substring.
+     * @param argumentsAfterMatch Captures in group-number order, including
+     * `undefined` for groups that did not participate, followed by the
+     * starting UTF-16 code-unit index and the entire original string. The
+     * final argument is the `groups` table when the pattern has named groups.
+     * @returns Text to insert verbatim.
+     */
+    (matched: String, ...argumentsAfterMatch: (Optional<String> | Int | Groups<String>)[]): String
+  }
 }
 
 /**
  * Immutable primitive UTF-16 text. A direct `text[index]` read returns one
- * code unit and traps unless the index is a nonnegative finite integer
- * within the string. Default iteration walks code points.
+ * code unit and traps unless the index is a nonnegative integer within the
+ * string. Default iteration walks code points.
  *
- * Unless documented otherwise, methods truncate fractional positions
- * toward zero and treat `NaN` as zero.
+ * Unless documented otherwise, methods truncate fractional positions toward
+ * zero.
  *
- * Call `String(value?)` to convert a value to text. Omission yields `""`
- * and explicit `undefined` yields `"undefined"`. Unsupported conversions trap.
+ * Construction and functional conversion are intentionally unavailable;
+ * string values remain primitive and methods operate directly on them.
  * @see https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-string-objects
  */
-export declare class String {
+export declare class String implements Addition<String, String>, Equatable<String>, Comparable<String>, Hashable, IndexReadable<Int, String>, Iterable<String> {
+  /**
+   * Blocks construction with `new`; string values remain primitive.
+   */
   private constructor()
 
   /**
-   * Number of UTF-16 code units. A supplementary code point contributes two units.
+   * Count of UTF-16 code units. A supplementary code point contributes two units.
    */
-  readonly length: Number
+  readonly length: Int
 
   /**
    * Exposes the underlying code units, including the individual halves of surrogate pairs.
-   * @returns A sequence of numbers in `0x0000` through `0xFFFF` in source order.
+   * @returns A sequence of integers in `0x0000` through `0xFFFF` in source order.
    */
-  codeUnits(): Iterable<Number>
+  codeUnits(): Iterable<Int>
 
   /**
    * Groups each surrogate pair into a single string and preserves any unpaired unit.
@@ -471,21 +2668,21 @@ export declare class String {
    * @returns A one-code-unit string or `undefined` when the position is outside the string.
    * @example `"abc".at(-1)` is `"c"` and `"abc".at(3)` is `undefined`.
    */
-  at(index?: Number): Optional<String>
+  at(index?: Int): Optional<String>
 
   /**
    * Reads one code unit as text.
    * @param index The position from the start. Defaults to zero.
    * @returns A one-code-unit string or `""` when the position is outside the string.
    */
-  charAt(index?: Number): String
+  charAt(index?: Int): String
 
   /**
    * Reads the numeric value of one code unit.
    * @param index The position from the start. Defaults to zero.
-   * @returns An integer in `0x0000` through `0xFFFF`, or `NaN` outside the string.
+   * @returns An integer in `0x0000` through `0xFFFF`, or `undefined` outside the string.
    */
-  charCodeAt(index?: Number): Number
+  charCodeAt(index?: Int): Optional<Int>
 
   /**
    * Decodes the code point beginning at a code-unit position. A trailing
@@ -495,7 +2692,7 @@ export declare class String {
    * @returns A numeric code point or `undefined` outside the string.
    * @example `"😀".codePointAt(0)` is `0x1F600` and `"😀".codePointAt(1)` is `0xDE00`.
    */
-  codePointAt(index?: Number): Optional<Number>
+  codePointAt(index?: Int): Optional<Int>
 
   /**
    * Appends strings in argument order.
@@ -510,7 +2707,7 @@ export declare class String {
    * @param endPosition The exclusive boundary, clamped to the string and defaulting to its length.
    * @returns Whether the case-sensitive suffix matches exactly.
    */
-  endsWith(searchString: String, endPosition?: Number): Boolean
+  endsWith(searchString: String, endPosition?: Int): Boolean
 
   /**
    * Checks for a case-sensitive literal substring.
@@ -518,7 +2715,7 @@ export declare class String {
    * @param position The earliest starting position, defaulting to zero and clamped to the string.
    * @returns Whether the substring occurs at or after that position.
    */
-  includes(searchString: String, position?: Number): Boolean
+  includes(searchString: String, position?: Int): Boolean
 
   /**
    * Finds the first occurrence of a case-sensitive literal substring.
@@ -526,107 +2723,80 @@ export declare class String {
    * @param position The earliest starting position, defaulting to zero and clamped to the string.
    * @returns The starting code-unit index or `-1` when absent.
    */
-  indexOf(searchString: String, position?: Number): Number
+  indexOf(searchString: String, position?: Int): Int
 
   /**
    * Tests whether every surrogate is paired. The empty string is well formed.
+   * @returns Whether the text is well-formed UTF-16.
    */
   isWellFormed(): Boolean
 
   /**
    * Finds the last occurrence of a case-sensitive literal substring.
    * @param searchString The text to find. The empty string matches at the clamped starting position.
-   * @param position The latest permitted starting position. Omitted or
-   * `NaN` starts at the end. Other positions are clamped to the string.
+   * @param position The latest permitted starting position. Omitted starts at the end.
+   * Other positions are clamped to the string.
    * @returns The starting code-unit index or `-1` when absent.
    */
-  lastIndexOf(searchString: String, position?: Number): Number
-
-  /**
-   * Compares text using locale-sensitive collation.
-   * @param that The text to compare against.
-   * @param locales Requested Unicode locale identifiers. Omission or an
-   * empty list uses the runtime's default locale.
-   * @param options Overrides for locale selection and collation.
-   * @returns A negative number, zero, or a positive number according to
-   * collation order. The magnitude of a nonzero result is implementation-defined.
-   * @trap If a locale identifier or collation option is malformed.
-   * @see https://tc39.es/ecma402/2026/#sec-string.prototype.localecompare
-   */
-  localeCompare(that: String, locales?: Locales, options?: StringCollationOptions): Number
+  lastIndexOf(searchString: String, position?: Int): Int
 
   /**
    * Compiles a pattern with no flags and finds its first match.
    * @param pattern Regular-expression source, defaulting to the empty pattern.
-   * @returns The full match and its captures, or `null` if there is no match.
+   * @returns The full match and its captures, or `undefined` if there is no match.
    * @trap If `pattern` is invalid regular-expression source.
    */
-  match(pattern?: String): Nullable<RegExpMatch>
-
-  /**
-   * Applies a regular expression to this string. A global expression starts
-   * at zero and walks successive matches, advancing after empty matches.
-   * Its `lastIndex` is reset to zero when the operation finishes. A
-   * non-global expression follows the state rules of `RegExp.exec`.
-   * @param pattern A RegExp or source text for a new expression with no flags.
-   * Omission is equivalent to supplying empty source text.
-   * @returns `null` when no match exists. A global match returns full-match
-   * strings without capture metadata. A non-global match returns a `RegExpMatch`.
-   * @trap If a string pattern is invalid.
-   */
-  match(pattern?: String | RegExp): Nullable<Array<String> | RegExpMatch>
+  match(pattern: RegExp): Optional<Array<String> | RegExp.Match>
 
   /**
    * Walks all matches and captures lazily. A supplied RegExp is copied with
    * its current `lastIndex`, leaving the original expression's state intact.
    * After an empty match the cursor advances by a code point in `u` or `v`
    * mode and a code unit otherwise.
-   * @param pattern A global RegExp or source text compiled with `g`.
-   * Omission uses the empty pattern.
+   * @param pattern A global RegExp.
    * @returns A single-pass synchronous cursor. An unmatched input yields no elements.
-   * @trap If a supplied RegExp lacks `g` or the source text is invalid.
+   * @trap If the supplied RegExp lacks `g`.
    * @example For `"aba"` and pattern `"a"`, the matches start at offsets `0` and `2`.
    */
-  matchAll(pattern?: String | RegExp): IteratorObject<RegExpMatch>
+  matchAll(pattern: RegExp): Iterator<RegExp.Match>
 
   /**
    * Transforms text into a Unicode normalization form.
    * @param form `NFC` for canonical composition (the default), `NFD` for
    * canonical decomposition, or `NFKC`/`NFKD` for the compatibility forms.
    * @returns The normalized text.
-   * @trap If `form` is outside those four case-sensitive names.
    * @example `"e\u0301".normalize("NFC")` produces `"\u00E9"`.
    */
-  normalize(form?: String): String
+  normalize(form?: "NFC" | "NFD" | "NFKC" | "NFKD"): String
 
   /**
    * Pads the end to a target length by repeating and truncating the filler
    * in code units. Truncation can split a surrogate pair.
-   * @param targetLength Desired code-unit length, truncated and clamped to a nonnegative length.
+   * @param targetLength Desired code-unit length, clamped to a nonnegative length.
    * @param padString The filler, defaulting to one space.
    * @returns The padded string, or the receiver's value if long enough or the filler is empty.
    * @trap If the resulting string exceeds the maximum supported length.
    */
-  padEnd(targetLength: Number, padString?: String): String
+  padEnd(targetLength: Int, padString?: String): String
 
   /**
    * Pads the start to a target length by repeating and truncating the filler
    * in code units. The receiver is preserved in full.
-   * @param targetLength Desired code-unit length, truncated and clamped to a nonnegative length.
+   * @param targetLength Desired code-unit length, clamped to a nonnegative length.
    * @param padString The filler, defaulting to one space.
    * @returns The padded string, or the receiver's value if long enough or the filler is empty.
    * @trap If the resulting string exceeds the maximum supported length.
    * @example `"7".padStart(4, "ab")` produces `"aba7"`.
    */
-  padStart(targetLength: Number, padString?: String): String
+  padStart(targetLength: Int, padString?: String): String
 
   /**
    * Concatenates repeated copies of the receiver.
-   * @param count The copy count, truncated toward zero, with `NaN` treated as zero.
+   * @param count The copy count, truncated toward zero.
    * @returns The repeated text, empty for a zero count or an empty receiver.
-   * @trap If the converted count is negative or infinite, or the result is too long.
+   * @trap If the count is negative or the result is too long.
    */
-  repeat(count: Number): String
+  repeat(count: Int): String
 
   /**
    * Replaces the first literal match or the matches selected by a RegExp.
@@ -662,7 +2832,7 @@ export declare class String {
    * named-capture table. Its result is inserted verbatim.
    * @returns The substituted text. A missing match leaves the text unchanged and skips the callback.
    */
-  replace(searchValue: RegExp, replacer: RegExpReplacementCallback): String
+  replace(searchValue: RegExp, replacer: RegExp.ReplacementCallback): String
 
   /**
    * Replaces all non-overlapping matches, using the same substitution tokens
@@ -692,16 +2862,15 @@ export declare class String {
    * @returns The substituted text or the receiver's value when no match exists.
    * @trap If `searchValue` lacks `g`.
    */
-  replaceAll(searchValue: RegExp, replacer: RegExpReplacementCallback): String
+  replaceAll(searchValue: RegExp, replacer: RegExp.ReplacementCallback): String
 
   /**
    * Finds the starting index of a regular-expression match. Matching
    * starts at zero and preserves the supplied expression's `lastIndex`.
-   * @param pattern A RegExp or source text compiled with no flags. Omission uses the empty pattern.
+   * @param pattern A compiled RegExp.
    * @returns The first match's code-unit index or `-1` when there is no match.
-   * @trap If a string pattern is invalid.
    */
-  search(pattern?: String | RegExp): Number
+  search(pattern: RegExp): Int
 
   /**
    * Extracts a half-open range of code units. Negative bounds count back
@@ -711,19 +2880,18 @@ export declare class String {
    * @returns The selected text, empty if end is at or before start.
    * @example `"abc".slice(-2)` produces `"bc"`.
    */
-  slice(start?: Number, end?: Number): String
+  slice(start?: Int, end?: Int): String
 
   /**
    * Splits at literal separator occurrences and discards the separators.
    * @param separator The literal separator. Omission preserves the string
    * as one item. An empty separator returns individual code units and
    * produces an empty array for an empty receiver.
-   * @param limit The maximum result length, converted to an unsigned
-   * 32-bit integer when supplied. Zero returns an empty array.
+   * @param limit The maximum result length. Zero returns an empty array.
    * @returns A new array of the resulting segments in order.
    * @example `",a,".split(",")` produces `["", "a", ""]`.
    */
-  split(separator?: String, limit?: Number): Array<String>
+  split(separator?: String, limit?: Int): Array<String>
 
   /**
    * Splits at RegExp matches or literal separator occurrences. RegExp
@@ -732,12 +2900,11 @@ export declare class String {
    * edges or at an already-used boundary do not split the text. The
    * original RegExp is left intact.
    * @param separator A regular expression or a literal separator. Omission returns the entire string as one item.
-   * @param limit The maximum result length, including captures. A supplied
-   * limit is converted to an unsigned 32-bit integer and zero returns an empty array.
+   * @param limit The maximum result length, including captures. Zero returns an empty array.
    * @returns A new array of segments and any captured values.
-   * @example `"a1b".split(new RegExp("(\\d)"))` produces `["a", "1", "b"]`.
+   * @example `"a1b".split(await RegExp.parse("(\\d)"))` produces `["a", "1", "b"]`.
    */
-  split(separator?: String | RegExp, limit?: Number): Array<Optional<String>>
+  split(separator?: String | RegExp, limit?: Int): Array<Optional<String>>
 
   /**
    * Checks for a prefix at the given position.
@@ -745,7 +2912,7 @@ export declare class String {
    * @param position The starting position, defaulting to zero and clamped to the string.
    * @returns Whether the case-sensitive prefix matches exactly.
    */
-  startsWith(searchString: String, position?: Number): Boolean
+  startsWith(searchString: String, position?: Int): Boolean
 
   /**
    * Extracts a half-open range using bounds clamped to the string. Bounds
@@ -755,27 +2922,7 @@ export declare class String {
    * @returns The selected code units, empty when the bounds coincide.
    * @example `"abc".substring(2, 1)` produces `"b"`.
    */
-  substring(start?: Number, end?: Number): String
-
-  /**
-   * Applies locale-sensitive lowercase mapping. Mapping may change the length.
-   * @param locales Uses the first requested locale, or the runtime default
-   * when omitted or empty. An unsupported locale falls back to default Unicode casing.
-   * @returns The lowercased text.
-   * @trap If a locale identifier is malformed.
-   * @example `"I".toLocaleLowerCase("tr")` produces `"\u0131"`.
-   */
-  toLocaleLowerCase(locales?: Locales): String
-
-  /**
-   * Applies locale-sensitive uppercase mapping. Mapping may change the length.
-   * @param locales Uses the first requested locale, or the runtime default
-   * when omitted or empty. An unsupported locale falls back to default Unicode casing.
-   * @returns The uppercased text.
-   * @trap If a locale identifier is malformed.
-   * @example `"i".toLocaleUpperCase("tr")` produces `"\u0130"`.
-   */
-  toLocaleUpperCase(locales?: Locales): String
+  substring(start?: Int, end?: Int): String
 
   /**
    * Applies Unicode default lowercase mapping independently of locale.
@@ -798,6 +2945,7 @@ export declare class String {
 
   /**
    * Returns this primitive string value unchanged.
+   * @returns This string.
    */
   toString(): String
 
@@ -820,28 +2968,57 @@ export declare class String {
   trimStart(): String
 
   /**
-   * Returns this primitive string value unchanged.
+   * Implements `a + b`.
+   * @param operand The text to append.
+   * @returns The concatenated text.
    */
-  valueOf(): String
+  add(operand: String): String
 
   /**
-   * Builds a string from UTF-16 code units. Inputs are truncated toward
-   * zero and reduced modulo `65536`. Nonfinite inputs become zero.
-   * @param codeUnits The units in output order.
+   * Compares this text with `operand` for equality.
+   * @param operand The text to compare.
+   * @returns Whether both strings have the same code units.
+   */
+  equals(operand: String): Boolean
+
+  /**
+   * Compares this text with `operand` lexicographically by UTF-16 code units.
+   * @param operand The text to compare.
+   * @returns The ordering result.
+   */
+  compareTo(operand: String): Ordering
+
+  /**
+   * Returns a hash code consistent with `equals`.
+   * @returns The hash code.
+   */
+  hashCode(): Int
+
+  /**
+   * Reads one code unit by index for the index-access protocol.
+   * @param index The code-unit position from the start.
+   * @returns A one-code-unit string.
+   * @trap If `index` is outside the string.
+   */
+  get(index: Int): String
+
+  /**
+   * Builds a string from UTF-16 code units.
+   * @param codeUnits The units in output order, reduced modulo `65536`.
    * @returns The combined units, possibly containing lone surrogates. With no arguments returns `""`.
    * @example `String.fromCharCode(0xD83D, 0xDE00)` produces `"😀"`.
    */
-  static fromCharCode(...codeUnits: Number[]): String
+  static fromCharCode(...codeUnits: Int[]): String
 
   /**
    * Builds a string from Unicode code points. A supplementary code point
    * becomes a surrogate pair. A surrogate value is emitted as one code unit.
    * @param codePoints Integers from `0` through `0x10FFFF` in output order.
    * @returns The encoded text, empty when called without arguments.
-   * @trap If any code point is nonfinite, fractional, or outside that range.
+   * @trap If any code point is outside that range.
    * @example `String.fromCodePoint(0x1F600)` produces `"😀"`.
    */
-  static fromCodePoint(...codePoints: Number[]): String
+  static fromCodePoint(...codePoints: Int[]): String
 
   /**
    * Interleaves raw segments with converted substitutions, preserving the
@@ -850,15 +3027,24 @@ export declare class String {
    * @param substitutions Values inserted between successive segments.
    * Missing values contribute empty strings and extra values are ignored.
    * @returns The joined text, or `""` when there are no raw segments.
-   * @trap If a required substitution cannot be converted to text.
    */
-  static raw(template: StringRawTemplate, ...substitutions: unknown[]): String
+  static raw(template: String.RawTemplate, ...substitutions: unknown[]): String
 }
 
 /**
  * String-namespaced helper contracts that accompany the String class.
  */
 export namespace String {
+  /**
+   * Supplies the literal segments that `String.raw` interleaves with substitutions.
+   */
+  export interface RawTemplate {
+    /**
+     * Segments in source order, with one more segment than substitution for a complete template.
+     */
+    readonly raw: ReadonlyArray<String> | IndexedArraySource<String>
+  }
+
   /**
    * Computes literal replacement text for a string search.
    */
@@ -870,647 +3056,8 @@ export namespace String {
      * @param input The entire original string.
      * @returns Text to insert verbatim.
      */
-    (matched: String, offset: Number, input: String): String
+    (matched: String, offset: Int, input: String): String
   }
-}
-
-/**
- * The primitive boolean type. Call `Boolean(value?)` for an explicit conversion.
- */
-export declare class Boolean {
-  /**
-   * Blocks construction with `new` and keeps boolean values primitive.
-   */
-  private constructor()
-
-  /**
-   * Returns this primitive boolean value unchanged.
-   * @returns The receiver without converting it to text.
-   */
-  valueOf(): Boolean
-
-  /**
-   * Formats this primitive boolean value as text.
-   * @returns `"true"` or `"false"`.
-   * @example `true.toString()` produces `"true"`.
-   */
-  toString(): String
-}
-
-/**
- * The primitive arbitrary-precision integer type. Call `BigInt(value)` for a conversion.
- */
-export declare class BigInt {
-  /**
-   * Blocks construction with `new` and keeps integer values primitive.
-   */
-  private constructor()
-
-  /**
-   * Wraps an integer to a signed `bits`-wide two's-complement value.
-   * The result keeps the sign selected by the highest retained bit.
-   * @param bits The width, truncated toward zero. `NaN` is treated as zero.
-   * @param value The integer whose low bits are retained.
-   * @returns A signed integer in the range for `bits` bits, or `0n` for zero width.
-   * @trap If the width after truncation is outside `0` through `Number.MAX_SAFE_INTEGER`,
-   * or the result cannot be represented within available memory.
-   * @example `BigInt.asIntN(8, 255n)` produces `-1n`.
-   */
-  static asIntN(bits: Number, value: BigInt): BigInt
-
-  /**
-   * Wraps an integer to an unsigned `bits`-wide value by retaining low bits.
-   * @param bits The width, truncated toward zero. `NaN` is treated as zero.
-   * @param value The integer whose low bits are retained.
-   * @returns A nonnegative integer in the range for `bits` bits, or `0n` for zero width.
-   * @trap If the width after truncation is outside `0` through `Number.MAX_SAFE_INTEGER`,
-   * or the result cannot be represented within available memory.
-   * @example `BigInt.asUintN(8, -1n)` produces `255n`.
-   */
-  static asUintN(bits: Number, value: BigInt): BigInt
-
-  /**
-   * Formats the integer directly with locale-dependent digits, separators, and rounding.
-   * @param locales Requested locale identifiers in preference order. Omit for the runtime default.
-   * @param options Formatting and rounding settings. Omit for decimal display.
-   * @returns Display text without converting the integer to Number.
-   * @trap If a locale identifier is malformed or the options are invalid.
-   * @example `(1234n).toLocaleString("en-US")` may yield `"1,234"`.
-   * @see https://tc39.es/ecma402/2026/#sec-bigint.prototype.tolocalestring
-   */
-  toLocaleString(locales?: Locales, options?: NumberFormatOptions): String
-
-  /**
-   * Formats the integer in a positional base with lowercase letter digits.
-   * @param radix The base, truncated toward zero, with omission and
-   * explicit `undefined` selecting base 10.
-   * @returns The signed integer text without a decimal point.
-   * @trap If the converted base is outside `2` through `36`.
-   * @example `(255n).toString(16)` produces `"ff"`.
-   */
-  toString(radix?: Number): String
-
-  /**
-   * Returns this primitive integer value unchanged.
-   * @returns The receiver without converting it to Number.
-   */
-  valueOf(): BigInt
-}
-
-/**
- * The primitive unique identity type. Call `Symbol(description?)` to create an identity.
- */
-export declare class Symbol {
-  /**
-   * Blocks construction with `new`. Create identities by calling `Symbol()`.
-   */
-  private constructor()
-
-  /**
-   * Well-known identity for obtaining an asynchronous iterator.
-   */
-  static readonly asyncIterator: Symbol
-
-  /**
-   * Well-known identity for the ECMAScript instance-test protocol.
-   */
-  static readonly hasInstance: Symbol
-
-  /**
-   * Well-known identity for opting into or out of concatenation spreading.
-   */
-  static readonly isConcatSpreadable: Symbol
-
-  /**
-   * Well-known identity for obtaining a synchronous iterator.
-   */
-  static readonly iterator: Symbol
-
-  /**
-   * Well-known identity for finding matches in a string.
-   */
-  static readonly match: Symbol
-
-  /**
-   * Well-known identity for iterating all matches in a string.
-   */
-  static readonly matchAll: Symbol
-
-  /**
-   * Well-known identity for replacing matches in a string.
-   */
-  static readonly replace: Symbol
-
-  /**
-   * Well-known identity for locating a match in a string.
-   */
-  static readonly search: Symbol
-
-  /**
-   * Well-known identity for selecting a derived object's constructor.
-   */
-  static readonly species: Symbol
-
-  /**
-   * Well-known identity for splitting a string at matches.
-   */
-  static readonly split: Symbol
-
-  /**
-   * Well-known identity for an object's conversion to a primitive.
-   */
-  static readonly toPrimitive: Symbol
-
-  /**
-   * Well-known identity for an object's descriptive type tag.
-   */
-  static readonly toStringTag: Symbol
-
-  /**
-   * Well-known identity for ECMAScript object-scope exclusions.
-   */
-  static readonly unscopables: Symbol
-
-  /**
-   * The text supplied when the identity was created. A missing description
-   * produces `undefined`, which is distinct from an empty string.
-   */
-  readonly description: Optional<String>
-
-  /**
-   * Returns the identity stored in the runtime instance's symbol registry for a key.
-   * Repeated calls with equal keys return the same identity.
-   * @param key The exact registry key, including an empty string.
-   * @returns The registered identity, creating it on first use.
-   */
-  static for(key: String): Symbol
-
-  /**
-   * Finds the registry key associated with a registered identity.
-   * @param symbol The identity to inspect.
-   * @returns The original registry key, or `undefined` when the identity was not registered.
-   */
-  static keyFor(symbol: Symbol): Optional<String>
-
-  /**
-   * Formats the identity description without consulting the registry.
-   * @returns `Symbol(description)`. Missing and empty descriptions both format as `Symbol()`.
-   */
-  toString(): String
-
-  /**
-   * Returns this unique identity unchanged.
-   * @returns The receiver, preserving identity equality.
-   */
-  valueOf(): Symbol
-}
-
-/**
- * The common object type. Static operations inspect ordinary own properties
- * without exposing prototype-chain or anonymous-record APIs.
- *
- * `Object.create`, `setPrototypeOf`, `getPrototypeOf`, `fromEntries`,
- * `defineProperty`, `defineProperties`, `freeze`, `seal`, and
- * `preventExtensions` are intentionally absent. Their results or mutation
- * models require prototype chains, dynamic record types, or anonymous object
- * shapes that this language does not provide.
- */
-export declare class Object {
-  /**
-   * Copies enumerable own properties from one or more source objects to the
-   * target. Later sources overwrite properties supplied by earlier sources.
-   * Only own enumerable string and symbol keys are copied.
-   * @typeParam T The target object type, preserved as the return type.
-   * @param target The object that receives the copied properties.
-   * @param sources The objects read in argument order. Omitted sources make
-   * this operation return `target` unchanged.
-   * @returns The original `target` reference.
-   * @example `Object.assign(new Settings(), new Defaults())` applies defaults
-   * to the settings instance and returns that same instance.
-   */
-  static assign<T extends Object>(target: T, ...sources: Object[]): T
-
-  /**
-   * Returns the enumerable own string-keyed properties of an object as
-   * `[key, value]` tuples in property order. Symbol-keyed properties are
-   * excluded, matching `Object.entries` in the ECMAScript standard.
-   * @param target The object whose properties are read.
-   * @returns A new array containing one two-element tuple per enumerable own
-   * string key. The array is empty when the object has no such properties.
-   * @example If `settings.theme` is `"dark"`, one entry is
-   * `["theme", "dark"]`.
-   */
-  static entries(target: Object): Array<[String, unknown]>
-
-  /**
-   * Checks whether an object has an own property with the supplied key.
-   * The test does not consult the prototype chain and does not invoke getters
-   * for unrelated properties.
-   * @param target The object to inspect.
-   * @param key The string or symbol property key. Keys are compared as
-   * property keys, not as values.
-   * @returns `true` when the own property exists, including when its value is
-   * `undefined`; otherwise `false`.
-   * @example `Object.hasOwn(settings, "theme")` is `true` for a declared
-   * `theme` field, while an inherited helper name is not an own property.
-   */
-  static hasOwn(target: Object, key: String | Symbol): Boolean
-
-  /**
-   * Compares values using built-in equality without calling `Equatable`.
-   * @param a First value to compare.
-   * @param b Second value to compare.
-   * @returns Whether the operands are the same value or share reference identity.
-   * Numeric `NaN` compares equal to itself, and positive and negative zero differ.
-   */
-  static is(a: unknown, b: unknown): Boolean
-
-  /**
-   * Returns the enumerable own string-keyed property names of an object.
-   * Symbol keys and inherited names are excluded.
-   * @param target The object whose property names are read.
-   * @returns A new array of string keys in property order.
-   * @example An instance with `name` and `age` fields yields
-   * `["name", "age"]` in field declaration order.
-   */
-  static keys(target: Object): Array<String>
-
-  /**
-   * Returns the enumerable own property values of an object in property order.
-   * Symbol keys and inherited values are excluded. Values are returned without
-   * cloning, so reference values preserve their identity.
-   * @param target The object whose property values are read.
-   * @returns A new array containing one value per enumerable own string key.
-   * @example A settings object with `theme: "dark"` and `size: 2` yields
-   * `["dark", 2]` in field declaration order.
-   */
-  static values(target: Object): Array<unknown>
-}
-
-/**
- * Object describing a failure. Pass it to `Promise.reject` to report a
- * recoverable failure. Unrecoverable runtime faults terminate the runtime
- * instance through a Trap.
- * @see https://tc39.es/ecma262/2026/multipage/fundamental-objects.html#sec-error-objects
- */
-export declare class Error {
-  /**
-   * Display name, initially the name of the built-in error class.
-   */
-  name: String
-
-  /**
-   * Human-readable description, initially empty when no message is given.
-   */
-  message: String
-
-  /**
-   * Underlying value supplied at construction, initially `undefined` when omitted.
-   */
-  cause?: unknown
-
-  /**
-   * Creates an error value.
-   * @param message Human-readable description. Omit for an empty string.
-   * @param cause Underlying value, passed directly and stored unchanged.
-   * @example `new Error("Could not load settings", new Error("Invalid JSON"))`
-   * preserves the original parsing failure as `cause`.
-   */
-  constructor(message?: String, cause?: unknown)
-
-  /**
-   * Tests whether a value is an instance of `Error` or a subclass.
-   * @param value The value to test.
-   * @returns `true` for error instances and `false` for other values.
-   */
-  static isError(value: unknown): Boolean
-
-  /**
-   * Formats the current name and message. An empty component is omitted.
-   * @returns The nonempty component, an empty string if both are empty,
-   * or the name followed by `": "` and the message if both are nonempty.
-   * @example `new Error("Invalid size").toString()` gives `"Error: Invalid size"`.
-   */
-  toString(): String
-}
-
-/**
- * Readable table of the named groups in a regular-expression match.
- * `get(name)` yields `undefined` for an unknown name or a group that did
- * not participate. A matched empty group has a value.
- * @typeParam Capture `String` for matched text or `RegExpMatchRange` for indices.
- */
-export interface RegExpGroups<Capture> extends IndexReadable<String, Optional<Capture>> {}
-
-/**
- * Half-open UTF-16 code-unit range in the original input. `start` is
- * inclusive and `end` is exclusive. The positions coincide for an empty match.
- */
-export type RegExpMatchRange = [start: Number, end: Number]
-
-/**
- * The ranges produced for a successful match of an expression with `d`.
- * Entry zero covers the entire match. Later entries follow capture-number
- * order. An unmatched capture has an `undefined` entry.
- */
-export declare class RegExpMatchIndices extends Array<Optional<RegExpMatchRange>> {
-  /**
-   * Allocated by the matching operation when the pattern requests indices.
-   */
-  private constructor()
-
-  /**
-   * Reads or replaces a range by capture number.
-   * @param index Capture number. Access outside the array bounds traps.
-   */
-  [index: Number]: Optional<RegExpMatchRange>
-
-  /**
-   * The ranges keyed by group name, or `undefined` when there are no named groups.
-   */
-  groups: Optional<RegExpGroups<RegExpMatchRange>>
-}
-
-/**
- * Captures and metadata for one successful regular-expression match.
- * Initially entry zero holds the entire matched substring. Capture `n`
- * is at index `n` and is `undefined` if it did not participate. A group
- * that matches without consuming input contributes an empty string.
- */
-export declare class RegExpMatch extends Array<Optional<String>> {
-  /**
-   * Allocated by `RegExp.exec`, non-global `String.match`, or each step of `String.matchAll`.
-   */
-  private constructor()
-
-  /**
-   * Reads or replaces captured text by capture number.
-   * @param index Capture number. Access outside the array bounds traps.
-   */
-  [index: Number]: Optional<String>
-
-  /**
-   * Zero-based UTF-16 code-unit position where the entire match starts.
-   */
-  index: Number
-
-  /**
-   * The complete original input string.
-   */
-  input: String
-
-  /**
-   * Captured text keyed by group name, or `undefined` when there are no named groups.
-   */
-  groups: Optional<RegExpGroups<String>>
-
-  /**
-   * The matching code-unit ranges when `d` is set, otherwise `undefined`.
-   */
-  indices: Optional<RegExpMatchIndices>
-}
-
-/**
- * A compiled ECMAScript regular expression. The source and flags remain
- * fixed after construction. Global and sticky expressions keep a mutable
- * UTF-16 code-unit cursor in `lastIndex`.
- * @see https://tc39.es/ecma262/2026/multipage/text-processing.html#sec-regexp-regular-expression-objects
- */
-export declare class RegExp {
-  /**
-   * Compiles a pattern or creates a fresh copy of a compiled expression.
-   * The new expression starts with `lastIndex` zero.
-   * @param pattern Source text or an expression whose source is copied.
-   * Omission compiles the empty pattern. Escape backslashes in string literals.
-   * @param flags A sequence of `d`, `g`, `i`, `m`, `s`, `u`, `v`, and `y`.
-   * Omit it to inherit the supplied expression's flags or to use no flags
-   * for source text. Pass `""` to clear inherited flags.
-   * @trap If the pattern is invalid for the flags, any flag is unknown or
-   * repeated, or both `u` and `v` are supplied.
-   * @example `new RegExp("\\d+", "g")` compiles a global match for runs of digits.
-   */
-  constructor(pattern?: String | RegExp, flags?: String)
-
-  /**
-   * Produces pattern text that matches the input literally. Characters
-   * requiring escaping include syntax characters, certain punctuators,
-   * whitespace and lone surrogates. A leading ASCII letter or digit is
-   * escaped to avoid extending a preceding escape when concatenated.
-   * @param text Literal text to embed in a regular-expression pattern.
-   * @returns The escaped pattern fragment.
-   * @example `new RegExp("^" + RegExp.escape("a.b") + "$").test("a.b")` is `true`.
-   */
-  static escape(text: String): String
-
-  /**
-   * Whether `s` allows the dot atom to match line terminators.
-   */
-  readonly dotAll: Boolean
-
-  /**
-   * Enabled flags in `dgimsuvy` order, or `""` when none are enabled.
-   */
-  readonly flags: String
-
-  /**
-   * Whether `g` makes repeated matching use and update `lastIndex`.
-   */
-  readonly global: Boolean
-
-  /**
-   * Whether `d` adds code-unit ranges to each match result's `indices`.
-   */
-  readonly hasIndices: Boolean
-
-  /**
-   * Whether `i` enables case-insensitive matching under the chosen Unicode mode.
-   */
-  readonly ignoreCase: Boolean
-
-  /**
-   * Cursor used by `exec` and `test` in `g` or `y` mode. Assign a code-unit
-   * offset to start there. Matching applies nonnegative length conversion,
-   * truncating fractions and treating negative or `NaN` values as zero.
-   * Success stores the exclusive end of the match. Failure resets the
-   * cursor to zero. Other expressions leave this property intact.
-   */
-  lastIndex: Number
-
-  /**
-   * Whether `m` allows `^` and `$` to match at line boundaries inside the input.
-   */
-  readonly multiline: Boolean
-
-  /**
-   * Pattern text, escaped as needed for a regular-expression literal. Empty patterns produce `(?:)`.
-   */
-  readonly source: String
-
-  /**
-   * Whether `y` requires a match at `lastIndex` without searching later positions.
-   */
-  readonly sticky: Boolean
-
-  /**
-   * Whether the `u` Unicode flag is set, enabling code-point matching and Unicode syntax.
-   */
-  readonly unicode: Boolean
-
-  /**
-   * Whether the `v` flag enables Unicode matching with extended character-set syntax.
-   */
-  readonly unicodeSets: Boolean
-
-  /**
-   * Finds one match and builds its capture array. With `g` or `y`, starts at
-   * the converted `lastIndex` and updates it to the match end, or resets it
-   * to zero on failure. An empty match leaves the cursor at that empty
-   * span. Without those flags the search starts at zero.
-   * @param string The complete input text.
-   * @returns The match with its capture metadata, or `null` when there is no match.
-   * @example `new RegExp("(a)?b", "d").exec("b")` has `"b"` at index zero
-   * and `undefined` for capture one and its range.
-   */
-  exec(string: String): Nullable<RegExpMatch>
-
-  /**
-   * Checks whether matching succeeds. It follows the same `lastIndex`
-   * rules as `exec`, including for empty matches and failures.
-   * @param string The complete input text.
-   * @returns `true` when a match exists.
-   */
-  test(string: String): Boolean
-
-  /**
-   * Returns a literal-style representation containing `/`, `source`, `/`, and `flags`, in that order.
-   */
-  toString(): String
-}
-
-/**
- * Weak reference to an object with reference identity. The referent may be
- * collected, in which case `deref` returns `undefined`. Creating a weak
- * reference alone does not keep the referent alive. Collection timing is unspecified.
- * @typeParam T The referent type. It must be an object with reference identity.
- */
-export declare class WeakRef<T extends Object> {
-  /**
-   * Creates a weak reference to `target`.
-   * @param target Object to reference weakly.
-   */
-  constructor(target: T)
-
-  /**
-   * Reads the current referent.
-   * @returns The referent if it has yet to be collected, or `undefined` after collection.
-   */
-  deref(): Optional<T>
-}
-
-/**
- * Union of `T` and `undefined`.
- * @typeParam T The value type before adding `undefined`.
- */
-export type Optional<T> = T | undefined
-
-/**
- * Union of `T` and `null`.
- * @typeParam T The value type before adding `null`.
- */
-export type Nullable<T> = T | null
-
-/**
- * Union of `T`, `null`, and `undefined`.
- * @typeParam T The value type before adding `null` and `undefined`.
- */
-export type Nullish<T> = T | null | undefined
-
-/**
- * Shape of a constructible value producing `T` from arguments `P`.
- * @typeParam T The constructed instance type.
- * @typeParam P The constructor argument tuple, empty by default.
- */
-export interface Constructor<T, P extends unknown[] = []> {
-  /**
-   * Constructs an instance of `T` with the supplied arguments.
-   */
-  new (...args: P): T
-}
-
-/**
- * Instance type produced by a constructor type.
- * @typeParam T The constructor type to inspect.
- * @remarks v0.1.59 defers the overload-extraction rules for this construct
- * signature utility.
- */
-export type InstanceType<T> = T
-
-/**
- * Argument tuple accepted by a constructor type.
- * @typeParam T The constructor type to inspect.
- * @remarks v0.1.59 defers the overload-extraction rules for this construct
- * signature utility.
- */
-export type ConstructorParameters<T> = T
-
-/**
- * Resource with deterministic cleanup through `dispose`.
- *
- * `using` accepts only synchronous release results, while `await using`
- * accepts synchronous, asynchronous, or mixed release contracts. Scope exit
- * releases registered resources in reverse acquisition order, awaiting one
- * release at a time. Nullish resources are skipped.
- * @typeParam R The release result, `void`, `Promise<void, E>`, or a union of
- * both. Defaults to `Awaitable<void, Error>`.
- * @example Use `await using resource = openResource()` when the resource's
- * `dispose` returns a promise.
- */
-export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, Error>> {
-  /**
-   * Releases the resource. Implementations must make this operation idempotent.
-   * Repeated calls during a pending asynchronous release wait for that same
-   * operation.
-   *
-   * @returns `void` for synchronous release or a promise that settles when
-   * asynchronous release completes.
-   * @rejects The asynchronous release can reject. During `await using` cleanup,
-   * the remaining resources are still released.
-   */
-  dispose(): R
-}
-
-/**
- * Value that defines its own copy operation. The implementation chooses
- * whether the copy is shallow or deep and must document that observable
- * contract, including which nested references the copy shares.
- * @typeParam Output The returned copy type, `this` by default.
- */
-export interface Cloneable<Output = this> {
-  /**
-   * Creates a copy according to the implementation's documented strategy.
-   * @returns The copied value.
-   */
-  clone(): Output
-}
-
-/**
- * Value whose equality and hash code are coherent.
- *
- * Values that compare equal must produce equal hash codes. Equality and hash
- * state must remain stable while the value is stored in a hash-based
- * collection. Mutating either can make later lookup or removal unreliable.
- * Map and Set use `SameValueZero` for primitive keys, reference identity for
- * ordinary references, and this protocol for `Hashable` references. A
- * reference that implements only `Equatable` still uses identity as a key.
- * @example Keys that compare equal by ID must produce the same ID-based hash.
- * Keep the ID stable while the key is stored.
- */
-export interface Hashable extends Equatable {
-  /**
-   * Returns a hash code consistent with `equals`.
-   * @returns The numeric hash code.
-   */
-  hashCode(): Number
 }
 
 /**
@@ -1582,26 +3129,6 @@ export enum AnnotationTarget {
 /**
  * Whether an annotation is retained in source, binary metadata, or at runtime.
  */
-export enum RetentionPolicy {
-  /**
-   * Retains the annotation only in source text.
-   */
-  Source = "source",
-  /**
-   * Retains the annotation in compiled binary metadata.
-   */
-  Binary = "binary",
-  /**
-   * Retains the annotation for runtime reflection.
-   */
-  Runtime = "runtime",
-}
-
-/**
- * Compatibility spelling for {@link RetentionPolicy} used by the public export
- * catalog. Both names denote the same retention-policy enum and members are
- * interchangeable in `@Retention` arguments.
- */
 export enum AnnotationRetention {
   /**
    * Retains the annotation only in source text.
@@ -1633,7 +3160,7 @@ export annotation Target {
 
 /**
  * Selects the compiler stage through which a user annotation is retained.
- * An annotation without this setting uses `RetentionPolicy.Source`.
+ * An annotation without this setting uses `AnnotationRetention.Source`.
  */
 export annotation Retention {
   /**
@@ -1641,7 +3168,7 @@ export annotation Retention {
    * application of `Retention`.
    * @param policy Lifetime of the annotation metadata.
    */
-  constructor(policy: RetentionPolicy)
+  constructor(policy: AnnotationRetention)
 }
 
 /**

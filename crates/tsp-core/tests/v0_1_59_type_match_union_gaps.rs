@@ -20,8 +20,8 @@ fn prelude_union_members_are_exhaustive_by_named_type_patterns() {
 
 
 type M {
-  return match (Number | String) {
-    Number => String,
+  return match (Int | String) {
+    Int => String,
     String => Boolean,
   }
 }
@@ -36,8 +36,8 @@ fn a_missing_prelude_union_member_is_still_non_exhaustive() {
 
 
 type M {
-  return match (Number | String) {
-    Number => String,
+  return match (Int | String) {
+    Int => String,
   }
 }
 "#,

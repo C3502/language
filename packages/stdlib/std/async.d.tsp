@@ -1,6 +1,7 @@
 //! Asynchronous standard library module (`std/async`).
 //!
-import type { Disposable, Error, Nullable, Nullish, Optional } from "std"
+import type { Error } from "std"
+import type { Awaitable, Awaited, AwaitedError, Disposable, Nullable, Nullish, Optional } from "std/types"
 import type { Array, Iterable } from "std/collections"
 
 /**
@@ -30,7 +31,7 @@ export class Promise<T, E extends Error = never> {
    * @param executor Receives the new promise's resolve and reject functions.
    * Its own return value is discarded. Report recoverable failure by calling
    * `reject`.
-   * @example `new Promise<Number>((resolve, reject): void => { resolve(1) })`
+   * @example `new Promise<Int>((resolve, reject): void => { resolve(1) })`
    */
   constructor(executor: PromiseExecutor<T, E>)
 
@@ -176,7 +177,7 @@ export class Promise<T, E extends Error = never> {
    * @param callback A callable returning a value or a genuine promise.
    * @param args The arguments forwarded to the callback in order.
    * @returns A new promise for the callback's eventual outcome.
-   * @example `Promise.try((value: Number) => value + 1, 2)` fulfills with `3`.
+   * @example `Promise.try((value: Int) => value + 1, 2)` fulfills with `3`.
    */
   static try<T, Args = []>(
     callback: PromiseCallback<T, Args>,
@@ -191,7 +192,7 @@ export class Promise<T, E extends Error = never> {
    * @returns A record containing `promise`, `resolve`, and `reject`.
    * @example
    * ```tsp
-   * const pending = Promise.withResolvers<Number>()
+   * const pending = Promise.withResolvers<Int>()
    * pending.resolve(7)
    * const value = await pending.promise
    * ```
@@ -413,15 +414,6 @@ export interface PromiseWithResolvers<T, E extends Error = never> {
 }
 
 /**
- * Union for APIs that can produce a result immediately or later.
- * It introduces no wrapper or runtime tag. Awaiting either alternative
- * resumes asynchronously.
- * @typeParam T The eventual success value.
- * @typeParam E The possible rejection reasons. Defaults to `never`.
- */
-export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
-
-/**
  * Immutable tagged outcome from `Promise.allSettled`. Reference payloads
  * retain their identities. Inspect the tag before using the corresponding value.
  * @typeParam T The fulfilled value type.
@@ -441,37 +433,6 @@ export enum PromiseSettledResult<T, E extends Error = never> {
    * @returns An immutable outcome tagged `Rejected`.
    */
   Rejected(reason: E),
-}
-
-/**
- * Computes the success type of awaiting a value. Recursively unwraps genuine
- * promises and distributes across unions. Plain values keep
- * their type. The result is `never` when there is no successful alternative.
- * @typeParam T The value or promise type to examine.
- * @returns The union of ultimate fulfillment types.
- * @example `Awaited<Promise<Number> | String>` is `Number | String`.
- */
-export type Awaited<T> {
-  return match (T) {
-    Promise<infer Value, infer Failure> => Awaited<Value>,
-    _ => T,
-  }
-}
-
-/**
- * Computes the recoverable rejection type of awaiting a value. Collects
- * errors at every genuine promise layer and distributes across
- * unions. Plain values and runtime Traps contribute no rejection type.
- * @typeParam T The value or promise type to examine.
- * @returns The union of possible rejection reasons, or `never` if empty.
- * @example `AwaitedError<Promise<Promise<Number, ErrorA>, ErrorB>>`
- * is `ErrorA | ErrorB`.
- */
-export type AwaitedError<T>: Error {
-  return match (T) {
-    Promise<infer Value, infer Failure> => Failure | AwaitedError<Value>,
-    _ => never,
-  }
 }
 
 /**
@@ -561,9 +522,9 @@ export interface TimerCallback<Args = []> {
  * @returns The numeric handle for cancelling the pending timer.
  * @remarks Exact dispatch order, delay coercion, and clamping are pending.
  * A busy runtime can invoke the callback later than the requested delay.
- * @example `setTimeout((value: Number) => report(value), 100, 42)`.
+ * @example `setTimeout((value: Int) => report(value), 100, 42)`.
  */
-export function setTimeout<Args = []>(callback: TimerCallback<Args>, delay?: Number, ...args: Args): Number
+export function setTimeout<Args = []>(callback: TimerCallback<Args>, delay?: Int, ...args: Args): Int
 
 /**
  * Cancels a pending timer in the current runtime instance. A callback
@@ -572,7 +533,7 @@ export function setTimeout<Args = []>(callback: TimerCallback<Args>, delay?: Num
  * expired, and unknown handles have no effect.
  * @returns `void`.
  */
-export function clearTimeout(handle?: Number): void
+export function clearTimeout(handle?: Int): void
 
 /**
  * Schedules repeated invocations until the timer is cancelled. A tick
@@ -586,7 +547,7 @@ export function clearTimeout(handle?: Number): void
  * behavior are pending. The requested interval is no timing guarantee.
  * @example `const handle = setInterval(() => refresh(), 1000)`.
  */
-export function setInterval<Args = []>(callback: TimerCallback<Args>, delay?: Number, ...args: Args): Number
+export function setInterval<Args = []>(callback: TimerCallback<Args>, delay?: Int, ...args: Args): Int
 
 /**
  * Cancels future invocations for a timer in the current runtime instance.
@@ -595,4 +556,4 @@ export function setInterval<Args = []>(callback: TimerCallback<Args>, delay?: Nu
  * expired, and unknown handles have no effect.
  * @returns `void`.
  */
-export function clearInterval(handle?: Number): void
+export function clearInterval(handle?: Int): void

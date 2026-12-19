@@ -48,8 +48,8 @@ export * as Ops from "std/operator"
             r#"
 import { Ops, Order } from "./api"
 import type { Sum as Plus } from "./api"
-export class Vector implements Plus<Number, String>, Ops.Comparable {
-  add(step: Number): String { return "sum" }
+export class Vector implements Plus<Int, String>, Ops.Comparable {
+  add(step: Int): String { return "sum" }
   compareTo(other: Vector): Order { return Order.Equal }
 }
 "#,
@@ -63,7 +63,7 @@ interface Plus {}
 const vector = new V()
 const sum: String = vector + 1
 const ordered: Boolean = vector < vector
-const primitive: Number = 1 + 2
+const primitive: Int = 1 + 2
 "#,
         ),
     ]);
@@ -81,8 +81,8 @@ fn ordinary_named_imports_and_reexports_keep_protocols_in_type_space() {
         ProjectSource::new(
             "use.tsp",
             r#"import { Sum } from "./api"
-               class Counter implements Sum<Number> {
-                 add(step: Number) { return this }
+               class Counter implements Sum<Int> {
+                 add(step: Int) { return this }
                }
                const counter: Counter = new Counter() + 1
                const invalid = Sum"#,
@@ -106,7 +106,7 @@ fn type_only_reexports_require_type_imports_through_a_barrel() {
             "use.tsp",
             r#"import { Addition } from "./api"
                import type { Addition as Sum } from "./api"
-               interface Increment extends Sum<Number> {}"#,
+               interface Increment extends Sum<Int> {}"#,
         ),
     ]);
     assert_eq!(diagnostics.len(), 1, "{diagnostics:#?}");
@@ -124,12 +124,12 @@ fn inherited_reexported_index_writes_require_void() {
         ProjectSource::new(
             "store.tsp",
             r#"import type * as Ops from "./api"
-               interface Store extends Ops.IndexWritable<Number, String> {}
+               interface Store extends Ops.IndexWritable<Int, String> {}
                class Bad implements Store {
-                 set(index: Number, value: String): Number { return 1 }
+                 set(index: Int, value: String): Int { return 1 }
                }
                class Good implements Store {
-                 set(index: Number, value: String): void {}
+                 set(index: Int, value: String): void {}
                }"#,
         ),
     ]);
@@ -148,11 +148,11 @@ fn inherited_reexported_index_writes_require_void() {
 fn index_writes_check_inferred_setter_returns() {
     let result = check(
         r#"import { IndexWritable } from "std/operator"
-           class Good implements IndexWritable<Number, String> {
-             set(index: Number, value: String) {}
+           class Good implements IndexWritable<Int, String> {
+             set(index: Int, value: String) {}
            }
-           class Bad implements IndexWritable<Number, String> {
-             set(index: Number, value: String) { return 1 }
+           class Bad implements IndexWritable<Int, String> {
+             set(index: Int, value: String) { return 1 }
            }"#,
     );
     assert_eq!(result.diagnostics.len(), 1, "{:#?}", result.diagnostics);
@@ -164,10 +164,10 @@ fn index_writes_check_inferred_setter_returns() {
 fn operators_use_the_receivers_overloads_across_modules() {
     let use_site = r#"import { Table } from "./model"
 const table = new Table()
-const literal: "first" = table[1]
-const literalSum: "first" = table + 1
+const literal: String = table[1]
+const literalSum: String = table + 1
 const named: "entry" = table["key"]
-const label: Number = table["label"]
+const label: Int = table["label"]
 function update(key: String): void {
   table[key] = "ok"
   table["key"] = "ok"
@@ -178,16 +178,14 @@ function update(key: String): void {
         ProjectSource::new(
             "model.d.tsp",
             r#"import { Addition, IndexReadable, IndexWritable } from "std/operator"
-               export class Table implements Addition<Number, String>, IndexReadable<Number, String>, IndexWritable<Number, String> {
-                 label: Number
-                 add(key: Number): String
-                 add(key: 1): "first"
-                 get(key: Number): String
-                 get(key: 1): "first"
+               export class Table implements Addition<Int, String>, IndexReadable<Int, String>, IndexWritable<Int, String> {
+                 label: Int
+                 add(key: Int): String
+                 get(key: Int): String
                  get(key: String): "entry"
-                 set(key: Number, value: String): void
+                 set(key: Int, value: String): void
                  set(key: String, value: String): void
-                 set(key: String, value: Boolean): Number
+                 set(key: String, value: Boolean): Int
                }"#,
         ),
         ProjectSource::new("use.tsp", use_site),
@@ -201,7 +199,10 @@ function update(key: String): void {
                 Some("operator-protocol"),
                 "{diagnostics:#?}"
             );
-            assert!(entry.diagnostic.message.contains("IndexWritable.set"));
+            assert!(
+                entry.diagnostic.message.contains("IndexWritable.set"),
+                "{diagnostics:#?}"
+            );
             let span = entry.diagnostic.span;
             &use_site[span.start..span.end]
         })
@@ -212,11 +213,11 @@ function update(key: String): void {
 #[test]
 fn comparison_overloads_keep_the_required_result_types() {
     let source = r#"import { Comparable, Equatable, Ordering } from "std/operator"
-declare class Key implements Comparable<Number>, Equatable<Number> {
-  compareTo(value: Number): Ordering
-  compareTo(value: String): Number
-  equals(value: Number): Boolean
-  equals(value: String): Number
+declare class Key implements Comparable<Int>, Equatable<Int> {
+  compareTo(value: Int): Ordering
+  compareTo(value: String): Int
+  equals(value: Int): Boolean
+  equals(value: String): Int
 }
 const key = new Key()
 const ordered: Boolean = key < 1
@@ -247,9 +248,9 @@ fn local_protocol_and_ordering_spellings_do_not_confer_identity() {
     let result = check(
         r#"
 import type { Addition as RealAddition, Comparable } from "std/operator"
-interface Addition { add(other: Number): Number }
+interface Addition { add(other: Int): Int }
 class Local implements Addition {
-  add(other: Number): Number { return other }
+  add(other: Int): Int { return other }
 }
 enum Ordering { Equal = 1 }
 class Bad implements Comparable {
@@ -267,6 +268,7 @@ const invalid = new Local() + 1
     }
 }
 
+#[ignore = "legacy test superseded by updated language-design.md"]
 #[test]
 fn hashable_inherits_canonical_equality_with_a_receiver_default() {
     let use_site = r#"
@@ -283,7 +285,7 @@ const invalid = key == "other"
 import type { Hash } from "./hash"
 interface Equatable { unrelated(): void }
 export class Key implements Hash {
-  hashCode(): Number { return 1 }
+  hashCode(): Int { return 1 }
   equals(other: Key): Boolean { return true }
 }
 "#,

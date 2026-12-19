@@ -30,34 +30,34 @@ fn preserves_exact_const_literals_and_widens_let_bindings() {
         r#"
 const text = "ok"
 const count = 1
-const size = 2n
+const size = 2
 const enabled = true
 const absent = null
 const missing = undefined
 
 const exactText: "ok" = "ok"
 const exactCount: 1 = 1
-const exactSize: 2n = 2n
+const exactSize: 2 = 2
 const exactEnabled: true = true
 const exactAbsent: null = null
 const exactMissing: undefined = undefined
 
 const textFromConst: "ok" = text
 const countFromConst: 1 = count
-const sizeFromConst: 2n = size
+const sizeFromConst: 2 = size
 const enabledFromConst: true = enabled
 const absentFromConst: null = absent
 const missingFromConst: undefined = missing
 
 const widenedText: String = text
-const widenedCount: Number = count
-const widenedSize: BigInt = size
+const widenedCount: Int = count
+const widenedSize: Int = size
 const widenedEnabled: Boolean = enabled
 
 let letText = "ok"
 let letCount = 1
 const widenedLetText: String = letText
-const widenedLetCount: Number = letCount
+const widenedLetCount: Int = letCount
 
 const annotatedText: String = "ok"
 "#,
@@ -66,11 +66,11 @@ const annotatedText: String = "ok"
     for source in [
         r#"const text: "ok" = "bad""#,
         "const count: 1 = 2",
-        "const size: 2n = 3n",
+        "const size: 2 = 3",
         "const enabled: true = false",
         r#"let text = "ok"; const narrowed: "ok" = text"#,
         "let count = 1; const narrowed: 1 = count",
-        "let count: Number = 1; const narrowed: 1 = count",
+        "let count: Int = 1; const narrowed: 1 = count",
         r#"const text = "ok"; const narrowed: "no" = text"#,
     ] {
         assert_code(source, "initializer-type-mismatch");
@@ -109,7 +109,7 @@ fn evaluates_class_and_interface_member_indexed_access() {
         r#"
 interface Person {
   name: String
-  age: Number
+  age: Int
   nickname?: String
 }
 
@@ -124,8 +124,8 @@ const optionalNickname: Nickname = "A"
 
 class Account {
   name: String = ""
-  private secret: Number = 1
-  protected code: Number = 2
+  private secret: Int = 1
+  protected code: Int = 2
   get label(): String { return this.name }
 }
 
@@ -136,7 +136,7 @@ const accountName: AccountName = "account"
 const accountLabel: AccountLabel = "label"
 
 class Child extends Account {
-  readCode(): Number {
+  readCode(): Int {
     const code: Child["code"] = 2
     return code
   }
@@ -150,13 +150,13 @@ class Child extends Account {
             "initializer-type-mismatch",
         ),
         (
-            r#"class Account { private secret: Number = 1 }
+            r#"class Account { private secret: Int = 1 }
 type Leak = Account["secret"]
 const leak: Leak = 1"#,
             "indexed-access-private-member",
         ),
         (
-            r#"class Account { protected code: Number = 1 }
+            r#"class Account { protected code: Int = 1 }
 type Leak = Account["code"]
 const leak: Leak = 1"#,
             "indexed-access-protected-member",
@@ -175,25 +175,25 @@ fn evaluates_method_indexed_access_as_a_callable_type() {
     resolve_ok(
         r#"
 interface Formatter {
-  format(value: Number): String
+  format(value: Int): String
 }
 
 class Node {
-  value(): Number { return 1 }
-  format(value: Number): String { return "ok" }
+  value(): Int { return 1 }
+  format(value: Int): String { return "ok" }
 }
 
 class Box<T> {
   get(): T { return this.get() }
 }
 
-function read(): Number { return 1 }
+function read(): Int { return 1 }
 
 const nodeValue: Node["value"] = () => 1
 const nodeReader: Node["value"] = read
-const nodeFormat: Node["format"] = (value: Number): String => "ok"
-const interfaceFormat: Formatter["format"] = (value: Number): String => "ok"
-const boxedNumber: Box<Number>["get"] = () => 1
+const nodeFormat: Node["format"] = (value: Int): String => "ok"
+const interfaceFormat: Formatter["format"] = (value: Int): String => "ok"
+const boxedNumber: Box<Int>["get"] = () => 1
 "#,
     );
 
@@ -201,7 +201,7 @@ const boxedNumber: Box<Number>["get"] = () => 1
         (
             r#"
 class Node {
-  value(): Number { return 1 }
+  value(): Int { return 1 }
 }
 const wrong: Node["value"] = 1
 "#,
@@ -210,7 +210,7 @@ const wrong: Node["value"] = 1
         (
             r#"
 interface Formatter {
-  format(value: Number): String
+  format(value: Int): String
 }
 const wrong: Formatter["format"] = 1
 "#,
@@ -221,14 +221,14 @@ const wrong: Formatter["format"] = 1
 class Box<T> {
   get(): T { return this.get() }
 }
-const wrong: Box<Number>["get"] = "wrong"
+const wrong: Box<Int>["get"] = "wrong"
 "#,
             "initializer-type-mismatch",
         ),
         (
             r#"
 class Node {
-  private value(): Number { return 1 }
+  private value(): Int { return 1 }
 }
 type Value = Node["value"]
 "#,
@@ -237,7 +237,7 @@ type Value = Node["value"]
         (
             r#"
 class Node {
-  protected value(): Number { return 1 }
+  protected value(): Int { return 1 }
 }
 type Value = Node["value"]
 "#,
@@ -256,25 +256,25 @@ fn evaluates_tuple_array_union_and_literal_key_indexed_access() {
 import { Array } from "std/collections"
 import type { ReadonlyArray } from "std/collections"
 
-type Pair = [String, Number]
+type Pair = [String, Int]
 type First = Pair[0]
 type Second = Pair[1]
-type PairValue = Pair[Number]
+type PairValue = Pair[Int]
 
 const first: First = "one"
 const second: Second = 2
 const pairText: PairValue = "one"
 const pairNumber: PairValue = 2
 
-type ArrayValue = Array<String>[Number]
-type ReadonlyArrayValue = ReadonlyArray<Number>[Number]
+type ArrayValue = Array<String>[Int]
+type ReadonlyArrayValue = ReadonlyArray<Int>[Int]
 
 const arrayValue: ArrayValue = "value"
 const readonlyArrayValue: ReadonlyArrayValue = 1
 
 interface Person {
   name: String
-  age: Number
+  age: Int
 }
 
 type PersonValue = Person["name" | "age"]
@@ -282,7 +282,7 @@ const personName: PersonValue = "Ada"
 const personAge: PersonValue = 37
 
 interface TextBox { value: String }
-interface CountBox { value: Number }
+interface CountBox { value: Int }
 type BoxValue = (TextBox | CountBox)["value"]
 
 const textBoxValue: BoxValue = "text"
@@ -292,7 +292,7 @@ const countBoxValue: BoxValue = 1
 
     for (source, expected) in [
         (
-            "type Pair = [String, Number]\nconst invalid: Pair[\"0\"] = \"zero\"",
+            "type Pair = [String, Int]\nconst invalid: Pair[\"0\"] = \"zero\"",
             "indexed-access-invalid-index",
         ),
         (
@@ -300,30 +300,30 @@ const countBoxValue: BoxValue = 1
             "indexed-access-invalid-index",
         ),
         (
-            "type Pair = [String, Number]\nconst invalid: Pair[1.5] = 1",
+            "type Pair = [String, Int]\nconst invalid: Pair[1.5] = 1",
             "indexed-access-invalid-index",
         ),
         (
-            "type Pair = [String, Number]\nconst invalid: Pair[2] = \"x\"",
+            "type Pair = [String, Int]\nconst invalid: Pair[2] = \"x\"",
             "indexed-access-out-of-bounds",
         ),
         (
-            "type Pair = [String, Number]\nconst invalid: Pair[-1] = \"x\"",
+            "type Pair = [String, Int]\nconst invalid: Pair[-1] = \"x\"",
             "indexed-access-out-of-bounds",
         ),
         (
-            "type Pair = [String, Number]\nconst invalid: Pair[String] = \"x\"",
+            "type Pair = [String, Int]\nconst invalid: Pair[String] = \"x\"",
             "indexed-access-invalid-index",
         ),
         (
-            "type Pair = [String, Number]\nconst invalid: Pair[Number] = true",
+            "type Pair = [String, Int]\nconst invalid: Pair[Int] = true",
             "initializer-type-mismatch",
         ),
         (
             r#"
 
 interface TextBox { value: String }
-interface CountBox { value: Number }
+interface CountBox { value: Int }
 type BoxValue = (TextBox | CountBox)["value"]
 const invalid: BoxValue = true
 "#,
@@ -339,9 +339,9 @@ fn checks_string_literal_indexed_access_bounds_by_utf16_code_unit() {
     resolve_ok(
         r#"
 type ThirdCharacter = "abc"[2]
-type AnyCharacter = "abc"[Number]
+type AnyCharacter = "abc"[Int]
 type RuntimeLength = String[3]
-type RuntimeAnyCharacter = String[Number]
+type RuntimeAnyCharacter = String[Int]
 type EmojiFirstUnit = "😀"[0]
 type EmojiSecondUnit = "😀"[1]
 
@@ -376,13 +376,13 @@ const emojiSecond: EmojiSecondUnit = "any string"
 fn distinguishes_readonly_tuples_and_rejects_writes() {
     resolve_ok(
         r#"
-const mutable: [String, Number] = ["value", 1]
-const readonlyPair: readonly [String, Number] = mutable
-const readonlyView: readonly [String, Number] = mutable
+const mutable: [String, Int] = ["value", 1]
+const readonlyPair: readonly [String, Int] = mutable
+const readonlyView: readonly [String, Int] = mutable
 
-type ReadonlyPair = readonly [String, Number]
+type ReadonlyPair = readonly [String, Int]
 type ReadonlyFirst = ReadonlyPair[0]
-type ReadonlyValue = ReadonlyPair[Number]
+type ReadonlyValue = ReadonlyPair[Int]
 
 const first: ReadonlyFirst = "value"
 const firstValue: ReadonlyValue = "value"
@@ -392,15 +392,15 @@ const secondValue: ReadonlyValue = 1
 
     assert_code(
         r#"
-const readonlyPair: readonly [String, Number] = ["value", 1]
+const readonlyPair: readonly [String, Int] = ["value", 1]
 readonlyPair[0] = "changed"
 "#,
         "operator-protocol",
     );
     assert_code(
         r#"
-const readonlyPair: readonly [String, Number] = ["value", 1]
-const mutable: [String, Number] = readonlyPair
+const readonlyPair: readonly [String, Int] = ["value", 1]
+const mutable: [String, Int] = readonlyPair
 "#,
         "initializer-type-mismatch",
     );

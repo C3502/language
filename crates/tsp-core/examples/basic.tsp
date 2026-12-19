@@ -1,12 +1,4 @@
-import { JSON } from "std/utils"
 import { Console } from "std/process"
+import './cli-smoke'
 
-type A<N extends Number> {
-  return match (N) {
-    1 => "Current number is 110",
-    _ => "Current number is not 1",
-  }
-}
-
-const hello: A<1> = "Current number is 110"
-Console.log(hello)
+Console.log("Hello, world!")

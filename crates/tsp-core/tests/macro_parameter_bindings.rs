@@ -17,13 +17,13 @@ fn expanded_classes(source: &str) -> Vec<String> {
 #[test]
 fn macro_binds_tuple_arguments_and_uses_the_whole_parameter_default() {
     let source = r#"
-import { ClassDeclaration, createClassDeclaration } from "std/ast"
+import { ClassDeclaration } from "std/ast"
 macro Rename(
   target: ClassDeclaration,
-  [name, count]: [String, Number] = [target.name.name, 2],
+  [name, count]: [String, Int] = [target.name.name, 2],
   suffix: String = name + String(count)
 ): ClassDeclaration {
-  return createClassDeclaration(suffix, [])
+  return ClassDeclaration.create(suffix, [])
 }
 @Rename(["Given", 3])
 class Explicit {}
@@ -38,7 +38,7 @@ class Undef {}
 #[test]
 fn helper_binds_nested_arrays_holes_defaults_and_rest_left_to_right() {
     let source = r#"
-import { ClassDeclaration, createClassDeclaration } from "std/ast"
+import { ClassDeclaration } from "std/ast"
 function label(
   seed: String,
   [first = seed, , [second = first] = [], ...tail]: unknown[] = [],
@@ -50,7 +50,7 @@ macro Rename(target: ClassDeclaration): ClassDeclaration {
   const a = label("A")
   const b = label("B", undefined)
   const c = label("C", [undefined, "skip", ["D"], 3, 4])
-  return createClassDeclaration(a + b + c, [])
+  return ClassDeclaration.create(a + b + c, [])
 }
 @Rename
 class Subject {}
@@ -61,13 +61,13 @@ class Subject {}
 #[test]
 fn rest_parameter_destructuring_preserves_present_values_and_skips_their_defaults() {
     let source = r#"
-import { ClassDeclaration, createClassDeclaration } from "std/ast"
+import { ClassDeclaration } from "std/ast"
 function fail(): String { return "x"[1] }
 function probe(...[first = fail(), , ...rest]: unknown[]): Boolean {
   return first === null && rest[0] === false && rest[1] === 0 && rest.length === 2
 }
 macro Rename(target: ClassDeclaration, [name = fail()]: String[] = [fail()]): ClassDeclaration {
-  if (probe(null, "skip", false, 0)) { return createClassDeclaration(name, []) }
+  if (probe(null, "skip", false, 0)) { return ClassDeclaration.create(name, []) }
   return target
 }
 @Rename(["Verified"])
@@ -94,11 +94,11 @@ fn invalid_values_and_uninitialized_defaults_report_the_failing_source() {
             "[item]",
         ),
         (
-            "[item]: Number[]",
+            "[item]: Int[]",
             r#"["wrong"]"#,
             "macro-argument-type",
             "argument #1",
-            "[item]: Number[]",
+            "[item]: Int[]",
         ),
         (
             "[first = later(), later]",
@@ -132,7 +132,7 @@ fn invalid_values_and_uninitialized_defaults_report_the_failing_source() {
         let source = format!(
             r#"
 import type {{ ClassDeclaration }} from "std/ast"
-function later(): Number {{ return 1 }}
+function later(): Int {{ return 1 }}
 function probe({parameters}): void {{}}
 macro Verify(target: ClassDeclaration): ClassDeclaration {{
   probe({arguments})

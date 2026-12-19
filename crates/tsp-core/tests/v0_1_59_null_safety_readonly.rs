@@ -17,21 +17,21 @@ fn assert_resolve_codes(source: &str, expected: &[&str]) {
 #[test]
 fn rejects_unguarded_nullish_members_indices_and_calls() {
     assert_resolve_codes(
-        "class Box { value: Number = 1 } function read(box?: Box): Number { return box.value }",
+        "class Box { value: Int = 1 } function read(box?: Box): Int { return box.value }",
         &["nullish-access"],
     );
     assert_resolve_codes(
         r#"
-import type { Nullable, Nullish } from "std"
+import type { Nullable, Nullish } from "std/types"
 
 class Box {
-  value: Number = 1
-  read(): Number { return this.value }
+  value: Int = 1
+  read(): Int { return this.value }
 }
 
-interface Read { (): Number }
+interface Read { (): Int }
 
-function read(box: Nullable<Box>, items: Nullish<Number[]>, callback?: Read): void {
+function read(box: Nullable<Box>, items: Nullish<Int[]>, callback?: Read): void {
   box["value"]
   box.read()
   box.read?.()
@@ -50,9 +50,9 @@ function read(box: Nullable<Box>, items: Nullish<Number[]>, callback?: Read): vo
 fn rejects_unguarded_writes_through_nullish_receivers() {
     assert_resolve_codes(
         r#"
-class Box { value: Number = 1 }
+class Box { value: Int = 1 }
 
-function write(box?: Box, items?: Number[]): void {
+function write(box?: Box, items?: Int[]): void {
   box.value = 2
   box["value"] = 3
   items[0] = 4
@@ -66,32 +66,32 @@ function write(box?: Box, items?: Number[]): void {
 fn keeps_narrowed_receivers_and_optional_chains_usable() {
     assert_resolve_codes(
         r#"
-import type { Optional } from "std"
+import type { Optional } from "std/types"
 
-class Value { number: Number = 1 }
-interface Read { (): Number }
+class Value { number: Int = 1 }
+interface Read { (): Int }
 
 class Box {
   value: Value = new Value()
-  items: Number[] = [1]
+  items: Int[] = [1]
   callback?: Read
   get(): Value { return this.value }
 }
 
-function read(box?: Box, tuple?: [Number], callback?: Read, callbacks?: Read[]): void {
-  const member: Optional<Number> = box?.value.number
-  const index: Number = box?.items[0] ?? 0
-  const tupleIndex: Number = tuple?.[0] ?? 0
-  const tupleLength: Number = tuple?.length ?? 0
-  const method: Number = box?.get().number ?? 0
-  const call: Number = callback?.() ?? 0
-  const fieldCall: Number = box?.callback?.() ?? 0
-  const indexedCall: Number = callbacks?.[0]() ?? 0
+function read(box?: Box, tuple?: [Int], callback?: Read, callbacks?: Read[]): void {
+  const member: Optional<Int> = box?.value.number
+  const index: Int = box?.items[0] ?? 0
+  const tupleIndex: Int = tuple?.[0] ?? 0
+  const tupleLength: Int = tuple?.length ?? 0
+  const method: Int = box?.get().number ?? 0
+  const call: Int = callback?.() ?? 0
+  const fieldCall: Int = box?.callback?.() ?? 0
+  const indexedCall: Int = callbacks?.[0]() ?? 0
   const skipped: undefined = null?.get().number
-  const value: Number = match (box) { (present: Box) => box.get().number, _ => 0 }
+  const value: Int = match (box) { (present: Box) => box.get().number, _ => 0 }
 }
 
-function knownPresent(box: Box, callback: Read): Number {
+function knownPresent(box: Box, callback: Read): Int {
   return box?.value.number + callback?.()
 }
 "#,
@@ -103,8 +103,8 @@ function knownPresent(box: Box, callback: Read): Number {
 fn checks_types_and_boundaries_of_optional_chains() {
     assert_resolve_codes(
         r#"
-class Value { number: Number = 1 }
-interface Read { (): Number }
+class Value { number: Int = 1 }
+interface Read { (): Int }
 
 class Box {
   value: Value = new Value()
@@ -112,10 +112,10 @@ class Box {
   callback?: Read
 }
 
-function read(box?: Box, tuple?: [Number], callback?: Read, number?: Number): void {
-  const member: Number = box?.value.number
-  const index: Number = tuple?.[0]
-  const call: Number = callback?.()
+function read(box?: Box, tuple?: [Int], callback?: Read, number?: Int): void {
+  const member: Int = box?.value.number
+  const index: Int = tuple?.[0]
+  const call: Int = callback?.()
   box?.maybe.number
   box?.callback();
   (box?.value).number;
@@ -147,7 +147,7 @@ fn rejects_readonly_writes_through_other_receivers_in_the_constructor() {
     let guarded_peer = check(
         r#"
 class Box {
-  readonly value: Number = 0
+  readonly value: Int = 0
   constructor(peer?: Box) {
     if (peer !== undefined) { peer.value = 1 }
   }
@@ -165,7 +165,7 @@ class Box {
     assert_resolve_codes(
         r#"
 class Box {
-  readonly value: Number = 0
+  readonly value: Int = 0
   constructor(peer: Box) {
     peer.value = 1;
     (peer)["value"] = 2
@@ -180,12 +180,12 @@ class Box {
 fn keeps_this_initialization_and_shallow_readonly() {
     assert_resolve_codes(
         r#"
-class Value { number: Number = 1 }
+class Value { number: Int = 1 }
 
 class Box {
-  readonly value: Number = 0
+  readonly value: Int = 0
   readonly child: Value = new Value()
-  readonly items: Number[] = [1]
+  readonly items: Int[] = [1]
   constructor() {
     this.value = 1;
     (this)["value"] = 2
@@ -200,7 +200,7 @@ class Box {
     );
     assert_resolve_codes(
         r#"
-class Value { number: Number = 1 }
+class Value { number: Int = 1 }
 
 class Box {
   readonly child: Value = new Value()

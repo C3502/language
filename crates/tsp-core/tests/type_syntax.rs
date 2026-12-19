@@ -52,7 +52,7 @@ const missing: undefined = undefined
     ));
     assert!(matches!(
         variable_type(&source_file, 1).kind,
-        TypeNodeKind::Literal(TypeLiteral::Number(ref value)) if value == "42"
+        TypeNodeKind::Literal(TypeLiteral::Int(ref value)) if value == "42"
     ));
     assert!(matches!(
         variable_type(&source_file, 2).kind,
@@ -118,12 +118,12 @@ function load(): typeof import("./models") {
 fn parses_function_conditional_mapped_tuple_and_qualified_types() {
     let source_file = parse_ok(
         r#"
-const callback: (value: Number, optional?: String, ...rest: Number[]) => Promise<Number> = load
+const callback: (value: Int, optional?: String, ...rest: Int[]) => Promise<Int> = load
 const conditional: T extends Promise<infer V> ? V : never = value
 const mapped: { readonly [K in Key]?: Value } = value
-const tuple: [first: Number, second?: String, ...rest: Boolean[]] = value
-const qualified: Namespace.Type<Number> = value
-const readonlyArray: readonly Number[] = value
+const tuple: [first: Int, second?: String, ...rest: Boolean[]] = value
+const qualified: Namespace.Type<Int> = value
+const readonlyArray: readonly Int[] = value
 const constructed: BoxConstructor = Box
 interface BoxConstructor { new <T>(value: T): Box<T> }
 "#,
@@ -170,8 +170,8 @@ interface BoxConstructor { new <T>(value: T): Box<T> }
 #[test]
 fn rejects_invalid_tuple_rest_placement() {
     for source in [
-        "type Bad = [Number, ...String[], Boolean]",
-        "type Bad = [...Number[], ...String[]]",
+        "type Bad = [Int, ...String[], Boolean]",
+        "type Bad = [...Int[], ...String[]]",
     ] {
         assert!(
             parse(source).is_err(),
@@ -180,8 +180,8 @@ fn rejects_invalid_tuple_rest_placement() {
     }
 
     for source in [
-        "type Good = [Number, ...String[]]",
-        "type Good = [first: Number, ...rest: String[]]",
+        "type Good = [Int, ...String[]]",
+        "type Good = [first: Int, ...rest: String[]]",
     ] {
         parse(source).unwrap_or_else(|diagnostics| {
             panic!(

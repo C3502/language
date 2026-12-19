@@ -58,7 +58,7 @@ import { AnnotationTarget, Target } from "std"
 
 @Target(AnnotationTarget.ClassDeclaration)
 annotation ClassOnly {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @ClassOnly(1)
@@ -85,7 +85,7 @@ import { AnnotationTarget, Repeatable, Target } from "std"
 
 @Target(AnnotationTarget.ClassDeclaration)
 export annotation ClassOnly {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Repeatable
@@ -228,7 +228,7 @@ fn builtin_macros_are_recognized_through_import_bindings_only() {
 import { Platform as P, PlatformTarget as PT } from "std"
 
 @P(PT.Windows)
-function platformName(): Number {
+function platformName(): Int {
   return "windows"
 }
 "#;
@@ -242,7 +242,7 @@ function platformName(): Number {
 import * as Std from "std"
 
 @Std.Platform(Std.PlatformTarget.Windows)
-function platformName(): Number {
+function platformName(): Int {
   return "windows"
 }
 "#;
@@ -255,7 +255,7 @@ function platformName(): Number {
     let bare = check_with_target(
         r#"
 @Platform(PlatformTarget.Windows)
-function platformName(): Number {
+function platformName(): Int {
   return 1
 }
 "#,
@@ -319,7 +319,7 @@ fn invalid_conditional_arguments_are_diagnosed_before_filtering() {
 import { Platform } from "std"
 
 @Platform("windows")
-function platformName(): Number {
+function platformName(): Int {
   return 1
 }
 "#;
@@ -356,12 +356,12 @@ fn conditional_groups_require_consistent_export_visibility() {
 import { Platform, PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
-export function platformName(): Number {
+export function platformName(): Int {
   return 1
 }
 
 @Platform(PlatformTarget.Linux)
-function platformName(): Number {
+function platformName(): Int {
   return 2
 }
 "#;

@@ -30,7 +30,7 @@ fn requires_a_wildcard_for_open_type_parameter_matches() {
         r#"
 type Select<T> {
   return match (T) {
-    Number => T,
+    Int => T,
   }
 }
 "#,
@@ -41,12 +41,12 @@ type Select<T> {
         r#"
 type Select<T> {
   return match (T) {
-    Number => T,
+    Int => T,
     _ => T,
   }
 }
 
-type NumberSelection = Select<Number>
+type NumberSelection = Select<Int>
 type BooleanSelection = Select<Boolean>
 type DirectionSelection = Select<Direction>
 
@@ -68,7 +68,7 @@ import { Array } from "std/collections"
 
 type BooleanSelection<T> {
   return match (T) {
-    true => Number,
+    true => Int,
     false => String,
     _ => never,
   }
@@ -78,7 +78,7 @@ enum Direction { Up = 0, Down = 1 }
 
 type DirectionSelection<T> {
   return match (T) {
-    Direction.Up => Number,
+    Direction.Up => Int,
     Direction.Down => String,
     _ => never,
   }
@@ -86,15 +86,15 @@ type DirectionSelection<T> {
 
 type UnionSelection<T> {
   return match (T) {
-    Number => String,
-    String => Number,
+    Int => String,
+    String => Int,
     _ => never,
   }
 }
 
 type BooleanResult = BooleanSelection<Boolean>
 type DirectionResult = DirectionSelection<Direction>
-type UnionResult = UnionSelection<Number | String>
+type UnionResult = UnionSelection<Int | String>
 
 const boolean: BooleanResult = 1
 const unionNumber: UnionResult = "number"
@@ -108,8 +108,8 @@ fn treats_ordinary_tuple_transparent_and_array_domains_as_open() {
     assert_code(
         r#"
 type Ordinary {
-  return match (Number) {
-    Number => Number,
+  return match (Int) {
+    Int => Int,
   }
 }
 "#,
@@ -118,8 +118,8 @@ type Ordinary {
     assert_code(
         r#"
 type Tuple {
-  return match ([Number]) {
-    [Number] => Number,
+  return match ([Int]) {
+    [Int] => Int,
   }
 }
 "#,
@@ -130,8 +130,8 @@ type Tuple {
 type Both<A, B> = A & B
 
 type IntersectionMatch {
-  return match (Both<Number, Number>) {
-    Number => String,
+  return match (Both<Int, Int>) {
+    Int => String,
   }
 }
 "#,
@@ -142,8 +142,8 @@ type IntersectionMatch {
 import { Array } from "std/collections"
 
 type ArrayMatch {
-  return match (Array<Number>) {
-    Array<Number> => Number,
+  return match (Array<Int>) {
+    Array<Int> => Int,
   }
 }
 "#,
@@ -157,29 +157,29 @@ import { Array } from "std/collections"
 type Both<A, B> = A & B
 
 type Ordinary {
-  return match (Number) {
-    Number => Number,
+  return match (Int) {
+    Int => Int,
     _ => never,
   }
 }
 
 type Tuple {
-  return match ([Number]) {
-    [Number] => Number,
+  return match ([Int]) {
+    [Int] => Int,
     _ => never,
   }
 }
 
 type IntersectionMatch {
-  return match (Both<Number, Number>) {
-    Number => String,
+  return match (Both<Int, Int>) {
+    Int => String,
     _ => never,
   }
 }
 
 type ArrayMatch {
-  return match (Array<Number>) {
-    Array<Number> => Number,
+  return match (Array<Int>) {
+    Array<Int> => Int,
     _ => never,
   }
 }
@@ -195,7 +195,7 @@ enum Direction { Up = 0, Down = 1 }
 
 type DirectionResult {
   return match (Direction) {
-    Direction.Up => Number,
+    Direction.Up => Int,
   }
 }
 
@@ -222,12 +222,12 @@ import { Array } from "std/collections"
 
 type ExtractNumber<T> {
   return match (T) {
-    Array<infer Item extends Number> => Item,
+    Array<infer Item extends Int> => Item,
     _ => never,
   }
 }
 
-type NumberArrayResult = ExtractNumber<Array<Number>>
+type NumberArrayResult = ExtractNumber<Array<Int>>
 type StringArrayResult = ExtractNumber<Array<String>>
 "#,
     );
@@ -254,7 +254,7 @@ type ParentArguments<T> {
 fn infers_reordered_parent_arguments_in_type_patterns() {
     resolve_ok(&format!(
         r#"{INHERITED_TYPE_PATTERNS}
-const mapped: ParentArguments<Reversed<Number, String>> = ["key", 1]
+const mapped: ParentArguments<Reversed<Int, String>> = ["key", 1]
 "#,
     ));
 }
@@ -263,7 +263,7 @@ const mapped: ParentArguments<Reversed<Number, String>> = ["key", 1]
 fn infers_parent_arguments_through_multiple_inheritance_steps() {
     resolve_ok(&format!(
         r#"{INHERITED_TYPE_PATTERNS}
-const mapped: ParentArguments<StringKey<Number>> = ["key", 1]
+const mapped: ParentArguments<StringKey<Int>> = ["key", 1]
 "#,
     ));
 }
@@ -273,7 +273,7 @@ fn rejects_values_matching_child_argument_order_instead_of_parent_order() {
     assert_code(
         &format!(
             r#"{INHERITED_TYPE_PATTERNS}
-const wrong: ParentArguments<Reversed<Number, String>> = [1, "key"]
+const wrong: ParentArguments<Reversed<Int, String>> = [1, "key"]
 "#,
         ),
         "initializer-type-mismatch",

@@ -31,7 +31,7 @@ fn reads_interface_and_class_members_through_intersections() {
 
 
 interface Left {
-  left: Number
+  left: Int
 }
 
 interface Right {
@@ -39,20 +39,20 @@ interface Right {
 }
 
 class ClassLeft {
-  left: Number = 1
+  left: Int = 1
 }
 
 class ClassRight {
   right: String = ""
 }
 
-function readInterfaces(value: Left & Right): Number {
+function readInterfaces(value: Left & Right): Int {
   const text: String = value.right
   return value.left
 }
 
 function readClasses(value: ClassLeft & ClassRight): String {
-  const count: Number = value.left
+  const count: Int = value.left
   return value.right
 }
 "#,
@@ -66,7 +66,7 @@ fn types_intersection_member_reads_for_assignability() {
 
 
 interface Left {
-  left: Number
+  left: Int
 }
 
 interface Right {
@@ -74,7 +74,7 @@ interface Right {
 }
 
 function read(value: Left & Right): void {
-  const wrong: Number = value.right
+  const wrong: Int = value.right
 }
 "#,
         "initializer-type-mismatch",
@@ -88,16 +88,16 @@ fn calls_call_signatures_from_all_intersection_members() {
 
 
 interface NumberCall {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface StringCall {
-  (value: String): Number
+  (value: String): Int
 }
 
 function callBoth(value: NumberCall & StringCall): void {
   const text: String = value(1)
-  const count: Number = value("value")
+  const count: Int = value("value")
 }
 "#,
     );
@@ -110,15 +110,15 @@ fn types_intersection_call_signature_results() {
 
 
 interface NumberCall {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface StringCall {
-  (value: String): Number
+  (value: String): Int
 }
 
 function callBoth(value: NumberCall & StringCall): void {
-  const wrong: Number = value(1)
+  const wrong: Int = value(1)
 }
 "#,
         "initializer-type-mismatch",
@@ -132,11 +132,11 @@ fn rejects_arguments_that_match_no_intersection_call_signature() {
 
 
 interface NumberCall {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface StringCall {
-  (value: String): Number
+  (value: String): Int
 }
 
 function callBoth(value: NumberCall & StringCall): void {
@@ -154,7 +154,7 @@ fn intersects_readonly_property_types_instead_of_collapsing_the_receiver() {
 
 
 interface Broad {
-  readonly value: Number
+  readonly value: Int
 }
 
 interface Narrow {
@@ -166,7 +166,7 @@ interface Disjoint {
 }
 
 interface LeftValue {
-  left: Number
+  left: Int
 }
 
 interface RightValue {
@@ -191,7 +191,7 @@ function readDisjoint(value: Broad & Disjoint): void {
   acceptNever(value.value)
 }
 
-function readNested(value: LeftHolder & RightHolder): Number {
+function readNested(value: LeftHolder & RightHolder): Int {
   const text: String = value.nested.right
   return value.nested.left
 }
@@ -210,7 +210,7 @@ interface Text {
 }
 
 interface Count {
-  value: Number
+  value: Int
 }
 
 type Conflict = Text & Count
@@ -225,7 +225,7 @@ interface Text {
 }
 
 interface Count {
-  value: Number
+  value: Int
 }
 
 type Both<A, B> = A & B
@@ -243,14 +243,14 @@ fn accepts_equivalent_mutable_properties_and_preserves_intersection_readonly() {
 
 
 interface CountA {
-  value: Number
+  value: Int
 }
 
 interface CountB {
-  value: Number
+  value: Int
 }
 
-function read(value: CountA & CountB): Number {
+function read(value: CountA & CountB): Int {
   return value.value
 }
 "#,
@@ -261,11 +261,11 @@ function read(value: CountA & CountB): Number {
 
 
 interface CountA {
-  readonly value: Number
+  readonly value: Int
 }
 
 interface CountB {
-  readonly value: Number
+  readonly value: Int
 }
 
 function write(value: CountA & CountB): void {
@@ -283,17 +283,17 @@ fn merges_method_overloads_and_compatible_return_types() {
 
 
 interface NumberMapper {
-  map(value: Number): Number
-  same(value: Number): Number
+  map(value: Int): Int
+  same(value: Int): Int
 }
 
 interface StringMapper {
   map(value: String): String
-  same(value: Number): 1
+  same(value: Int): 1
 }
 
 function use(value: NumberMapper & StringMapper): void {
-  const count: Number = value.map(1)
+  const count: Int = value.map(1)
   const text: String = value.map("value")
   const one: 1 = value.same(1)
 }
@@ -311,7 +311,7 @@ interface ReadonlyBox<T> {
   readonly value: T
 }
 
-interface NumericBox extends ReadonlyBox<Number> {}
+interface NumericBox extends ReadonlyBox<Int> {}
 
 interface LiteralBox extends ReadonlyBox<1> {}
 
@@ -323,8 +323,8 @@ function read(value: NumericBox & LiteralBox): 1 {
   return value.value
 }
 
-function map(value: Mapper<Number> & Mapper<String>): void {
-  const count: Number = value.map(1)
+function map(value: Mapper<Int> & Mapper<String>): void {
+  const count: Int = value.map(1)
   const text: String = value.map("value")
 }
 "#,
@@ -338,7 +338,7 @@ fn rejects_method_arguments_that_match_no_intersection_member() {
 
 
 interface NumberMapper {
-  map(value: Number): Number
+  map(value: Int): Int
 }
 
 interface StringMapper {
@@ -358,7 +358,7 @@ fn exposes_members_of_intersection_type_aliases() {
     expect_resolve_ok(
         r#"
 interface Left {
-  left: Number
+  left: Int
 }
 
 interface Right {
@@ -367,7 +367,7 @@ interface Right {
 
 type Both<A, B> = A & B
 
-function read(value: Both<Left, Right>, direct: Left & Right): Number {
+function read(value: Both<Left, Right>, direct: Left & Right): Int {
   const text: String = value.right
   const directText: String = direct.right
   return value.left

@@ -10,12 +10,25 @@ mod modules;
 mod names;
 mod runtime;
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use tsp::ast::{SourceFile, Statement, StatementKind};
 use tsp::{Diagnostic, Span};
 
 pub(crate) const PROCESS_MODULE: &str = "std/process";
+
+/// Standard library modules that only exist while the compiler runs.
+///
+/// `std/ast` exposes the compiler AST surface used by macros and `std/types`
+/// exposes utility types. Neither has a runtime representation, so importing
+/// from them must not produce any runtime import statement.
+pub(crate) const COMPILE_TIME_MODULES: &[&str] = &["std/ast", "std/types"];
+
+/// Whether the module specifier names a compile-time-only standard library
+/// module.
+pub(crate) fn is_compile_time_module(source: &str) -> bool {
+    COMPILE_TIME_MODULES.contains(&source)
+}
 
 /// Base name for the generated node:process stdout alias.
 ///
@@ -123,6 +136,11 @@ pub fn emit_module_with_options(
             )]);
         }
     };
+    let shaken = tsp::tree_shake_file(
+        &source_file,
+        tsp::TreeShakeRoots::EntryExportsAndSideEffects,
+    );
+    let source_file = restore_namespace_declarations(&source_file, shaken);
     emit_source_file(&source_file)
 }
 
@@ -172,6 +190,25 @@ pub fn emit_project(
     let mut loaded = Vec::new();
     let mut visited = BTreeSet::new();
     load_module_graph(&entry_path, &mut visited, &mut loaded)?;
+    let entry_canonical = std::fs::canonicalize(&entry_path).unwrap_or_else(|_| entry_path.clone());
+    let modules_map: BTreeMap<PathBuf, SourceFile> = loaded
+        .iter()
+        .map(|unit| (unit.path.clone(), unit.source_file.clone()))
+        .collect();
+    let shaken = tsp::tree_shake_project(
+        &entry_canonical,
+        &modules_map,
+        tsp::TreeShakeRoots::EntryExportsAndSideEffects,
+    );
+    loaded = loaded
+        .into_iter()
+        .filter_map(|mut unit| {
+            let source_file = shaken.get(&unit.path)?.clone();
+            let restored = restore_namespace_declarations(&unit.source_file, source_file);
+            unit.source_file = restored;
+            Some(unit)
+        })
+        .collect();
 
     let mut used_names = BTreeSet::new();
     let mut interfaces = modules::InterfaceDefaults::default();
@@ -179,6 +216,7 @@ pub fn emit_project(
     let mut class_names = BTreeSet::new();
     let mut enums = HashMap::new();
     let mut existing_values = BTreeSet::new();
+    let mut compile_time_names = BTreeSet::new();
     for unit in &loaded {
         used_names.extend(names::NameCollector::collect(&unit.source_file));
         interfaces.merge(modules::InterfaceDefaults::collect(&unit.source_file));
@@ -186,6 +224,18 @@ pub fn emit_project(
         modules::collect_class_names(&unit.source_file, &mut class_names);
         enums.extend(modules::collect_enum_categories(&unit.source_file));
         existing_values.extend(modules::collect_top_level_value_names(&unit.source_file));
+        compile_time_names.extend(modules::collect_compile_time_names(&unit.source_file));
+    }
+    // Every module is loaded after the modules it depends on, so the exports
+    // of a dependency are already known when its importer is analysed.
+    let mut module_exports: HashMap<PathBuf, modules::ModuleExports> = HashMap::new();
+    for unit in &loaded {
+        let exports = modules::collect_module_exports(&unit.source_file, &|source| {
+            let base = unit.path.parent().unwrap_or(Path::new("."));
+            resolve_module_path(base, source)
+                .and_then(|dependency| module_exports.get(&dependency).cloned())
+        });
+        module_exports.insert(unit.path.clone(), exports);
     }
     let ops = operators_enabled(&used_names)
         || loaded
@@ -202,15 +252,25 @@ pub fn emit_project(
     for unit in &loaded {
         let module_var = path_vars[&unit.path].clone();
         let mut imports = HashMap::new();
+        let mut import_exports = HashMap::new();
         for source in relative_sources(&unit.source_file) {
             if let Some(dep) =
                 resolve_module_path(unit.path.parent().unwrap_or(Path::new(".")), &source)
             {
                 if let Some(var) = path_vars.get(&dep) {
-                    imports.insert(source, var.clone());
+                    imports.insert(source.clone(), var.clone());
+                }
+                if let Some(exports) = module_exports.get(&dep) {
+                    import_exports.insert(source.clone(), exports.clone());
                 }
             }
         }
+        // A module that only declares macros, types and other compile-time
+        // entities has no runtime representation, so importing from it must not
+        // initialize it at runtime.
+        let compile_time_only = module_exports
+            .get(&unit.path)
+            .is_some_and(|exports| exports.body_is_compile_time_only);
         let emitter = emit::Emitter::new(
             runtime,
             used_names.clone(),
@@ -219,10 +279,12 @@ pub fn emit_project(
             class_names.clone(),
             enums.clone(),
             existing_values.clone(),
+            compile_time_names.clone(),
             ops,
             Some(emit::BundleContext {
                 module_var,
                 imports,
+                import_exports,
                 exports: Vec::new(),
             }),
         );
@@ -233,6 +295,9 @@ pub fn emit_project(
             return Err(diagnostics);
         }
         runtime = next_runtime;
+        if compile_time_only {
+            continue;
+        }
         bodies.push_str(&body);
     }
 
@@ -385,6 +450,7 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
     modules::collect_class_names(source_file, &mut class_names);
     let enums = modules::collect_enum_categories(source_file);
     let existing_values = modules::collect_top_level_value_names(source_file);
+    let compile_time_names = modules::collect_compile_time_names(source_file);
     let ops = operators_enabled(&used_names);
     let runtime = runtime::Runtime::new(&used_names);
     let mut emitter = emit::Emitter::new(
@@ -395,6 +461,7 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
         class_names,
         enums,
         existing_values,
+        compile_time_names,
         ops,
         None,
     );
@@ -419,6 +486,148 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
     }
     output.push_str(&body);
     Ok(output)
+}
+
+/// Restores declarations inside namespaces that the core tree-shaking pass
+/// dropped even though they are still referenced by surviving code.
+///
+/// The core pass keeps namespace members referenced through member accesses,
+/// but a non-exported declaration inside a namespace that is only referenced
+/// by name from another namespace member can be pruned. Re-attach such
+/// declarations conservatively when their names still occur in the shaken
+/// program; genuinely unreferenced members stay dropped.
+fn restore_namespace_declarations(original: &SourceFile, shaken: SourceFile) -> SourceFile {
+    let used_names = names::NameCollector::collect(&shaken);
+    let mut restored = shaken;
+    restored.statements =
+        restore_top_level_statements(&original.statements, &restored.statements, &used_names);
+    restored
+}
+
+fn restore_top_level_statements(
+    original: &[Statement],
+    shaken: &[Statement],
+    used_names: &BTreeSet<String>,
+) -> Vec<Statement> {
+    let mut output = Vec::with_capacity(shaken.len());
+    let mut shaken_index = 0usize;
+    for statement in original {
+        if shaken_index < shaken.len() && shaken[shaken_index].span == statement.span {
+            output.push(restore_matched_statement(
+                statement,
+                &shaken[shaken_index],
+                used_names,
+            ));
+            shaken_index += 1;
+        }
+    }
+    output.extend(shaken[shaken_index..].iter().cloned());
+    output
+}
+
+fn restore_namespace_statements(
+    original: &[Statement],
+    shaken: &[Statement],
+    used_names: &BTreeSet<String>,
+) -> Vec<Statement> {
+    let mut output = Vec::with_capacity(shaken.len());
+    let mut shaken_index = 0usize;
+    for statement in original {
+        if shaken_index < shaken.len() && shaken[shaken_index].span == statement.span {
+            output.push(restore_matched_statement(
+                statement,
+                &shaken[shaken_index],
+                used_names,
+            ));
+            shaken_index += 1;
+        } else if declaration_referenced_by_shaken(statement, used_names) {
+            output.push(statement.clone());
+        }
+    }
+    output.extend(shaken[shaken_index..].iter().cloned());
+    output
+}
+
+fn restore_matched_statement(
+    original: &Statement,
+    shaken: &Statement,
+    used_names: &BTreeSet<String>,
+) -> Statement {
+    match (&original.kind, &shaken.kind) {
+        (StatementKind::Namespace(original), StatementKind::Namespace(shaken)) => {
+            let mut restored = shaken.clone();
+            restored.body = restore_namespace_statements(&original.body, &shaken.body, used_names);
+            Statement {
+                span: shaken.span,
+                kind: StatementKind::Namespace(restored),
+            }
+        }
+        (StatementKind::Export(original_export), StatementKind::Export(shaken_export)) => {
+            match (&original_export.kind, &shaken_export.kind) {
+                (
+                    tsp::ast::ExportKind::Declaration(original_inner),
+                    tsp::ast::ExportKind::Declaration(shaken_inner),
+                ) => {
+                    let inner = restore_matched_statement(original_inner, shaken_inner, used_names);
+                    Statement {
+                        span: shaken.span,
+                        kind: StatementKind::Export(tsp::ast::ExportDeclaration {
+                            span: shaken_export.span,
+                            kind: tsp::ast::ExportKind::Declaration(Box::new(inner)),
+                        }),
+                    }
+                }
+                _ => shaken.clone(),
+            }
+        }
+        _ => shaken.clone(),
+    }
+}
+
+fn declaration_referenced_by_shaken(statement: &Statement, used_names: &BTreeSet<String>) -> bool {
+    match &statement.kind {
+        StatementKind::Function(declaration) => used_names.contains(&declaration.name.name),
+        StatementKind::Class(declaration) => used_names.contains(&declaration.name.name),
+        StatementKind::Enum(declaration) => used_names.contains(&declaration.name.name),
+        StatementKind::Namespace(declaration) => declaration
+            .name
+            .segments
+            .first()
+            .is_some_and(|segment| used_names.contains(&segment.name)),
+        StatementKind::Variable(declaration) => declaration.declarations.iter().any(|declarator| {
+            pattern_names(&declarator.pattern)
+                .iter()
+                .any(|name| used_names.contains(name))
+        }),
+        StatementKind::TypeAlias(declaration) => used_names.contains(&declaration.name.name),
+        StatementKind::Interface(declaration) => used_names.contains(&declaration.name.name),
+        _ => false,
+    }
+}
+
+fn pattern_names(pattern: &tsp::ast::BindingPattern) -> Vec<String> {
+    let mut names = Vec::new();
+    collect_pattern_names(pattern, &mut names);
+    names
+}
+
+fn collect_pattern_names(pattern: &tsp::ast::BindingPattern, names: &mut Vec<String>) {
+    match pattern {
+        tsp::ast::BindingPattern::Identifier(identifier) => names.push(identifier.name.clone()),
+        tsp::ast::BindingPattern::Array(array) => {
+            for element in &array.elements {
+                match element {
+                    tsp::ast::ArrayBindingElement::Binding { pattern, .. } => {
+                        collect_pattern_names(pattern, names)
+                    }
+                    tsp::ast::ArrayBindingElement::Rest(rest) => {
+                        collect_pattern_names(&rest.pattern, names)
+                    }
+                    tsp::ast::ArrayBindingElement::Hole(_) => {}
+                }
+            }
+        }
+    }
 }
 
 /// Builds the generated std/process Console prelude.

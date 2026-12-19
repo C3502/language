@@ -40,8 +40,7 @@ fn rejects_duplicate_and_unreachable_match_arms() {
     let codes = error_codes("const value = match (input) { 1 => 1, 1 => 2, _ => 0 }");
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
-    let codes = error_codes("const value = match (input) { 1 => 1, 1.0 => 2, _ => 0 }");
-    assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
+    check_ok("const value = match (input) { 1 => 1, 1.0 => 2, _ => 0 }");
 
     let codes = error_codes("const value = match (input) { (1 || 1) => 1, _ => 0 }");
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
@@ -63,7 +62,7 @@ fn guarded_arms_do_not_make_later_arms_unreachable() {
     check_ok("const value = match (input) { 1 if (ready) => 1, 1 => 2, _ => 0 }");
     check_ok("const value = match (input) { _ if (ready) => 0, 1 => 1, _ => 2 }");
     check_ok(
-        "const value = match (input) { (first: Number) if (ready) => first, (second: Number) => second, _ => 0 }",
+        "const value = match (input) { (first: Int) if (ready) => first, (second: Int) => second, _ => 0 }",
     );
     check_ok(
         "const value = match (input) { [first, ...rest] if (ready) => 1, [1, 2] => 2, _ => 0 }",
@@ -73,61 +72,79 @@ fn guarded_arms_do_not_make_later_arms_unreachable() {
 #[test]
 fn rejects_duplicate_and_unreachable_type_match_arms() {
     let codes =
-        error_codes("type Result<T> { return match (T) { 1 => Number, 1 => String, _ => never } }");
+        error_codes("type Result<T> { return match (T) { 1 => Int, 1 => String, _ => never } }");
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
-    let codes = error_codes("type Result<T> { return match (T) { _ => T, Number => never } }");
+    let codes = error_codes("type Result<T> { return match (T) { _ => T, Int => never } }");
     assert!(codes.iter().any(|code| code == "unreachable-match-arm"));
 
     check_ok(
-        "type Result<T> { return match (T) { _ if (T instanceof Number) => T, Number => never, _ => T } }",
+        "type Result<T> { return match (T) { _ if (T instanceof Int) => T, Int => never, _ => T } }",
     );
 }
 
 #[test]
 fn rejects_duplicate_runtime_type_patterns_and_covers_runtime_literals() {
     let codes = error_codes(
-        "const value = match (input) { (first: Number) => first, (second: Number) => second, _ => 0 }",
+        "const value = match (input) { (first: Int) => first, (second: Int) => second, _ => 0 }",
     );
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     let codes = error_codes(
-        "const value = match (input) { (first: (Number)) => first, (second: Number) => second, _ => 0 }",
+        "const value = match (input) { (first: (Int)) => first, (second: Int) => second, _ => 0 }",
     );
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     let codes = error_codes(
-        "const value = match (input) { (first: Array<Number>) => first, (second: Array<Number>) => second, _ => 0 }",
+        "const value = match (input) { (first: Array<Int>) => first, (second: Array<Int>) => second, _ => 0 }",
     );
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     let codes = error_codes(
-        "const value = match (input) { ((first: Number) || (first: String)) => first, (second: Number) => second, _ => 0 }",
+        "const value = match (input) { ((first: Int) || (first: String)) => first, (second: Int) => second, _ => 0 }",
     );
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     let codes = error_codes("const value = match (input) { ((1 || 2)) => 1, 2 => 2, _ => 0 }");
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
-    for literal in ["1", "1.0", "1_000", "NaN", "Infinity", "-Infinity"] {
+    for literal in ["1", "1_000"] {
         let source = format!(
-            "const value = match (input) {{ (first: Number) => first, {literal} => 1, _ => 0 }}"
+            "const value = match (input) {{ (first: Int) => first, {literal} => 1, _ => 0 }}"
         );
         let codes = error_codes(&source);
         assert!(
             codes.iter().any(|code| code == "duplicate-match-pattern"),
-            "expected Number to cover {literal}: {codes:?}"
+            "expected Int to cover {literal}: {codes:?}"
         );
     }
 
-    for literal in ["1", "1.0"] {
+    let source = "const value = match (input) { (first: Float) => first, 1.0 => 1.0, _ => 0.0 }";
+    let codes = error_codes(source);
+    assert!(
+        codes.iter().any(|code| code == "duplicate-match-pattern"),
+        "expected Float to cover 1.0: {codes:?}"
+    );
+
+    for literal in ["NaN", "Infinity", "-Infinity"] {
         let source = format!(
-            "const value = match (input) {{ (first: 1) => first, {literal} => 1, _ => 0 }}"
+            "function classify(input: Float): Float {{ return match (input) {{ (first: Float) => first, {literal} => 1.0, _ => 0.0 }} }}"
+        );
+        let codes = resolve_codes(&source);
+        assert!(
+            codes.iter().any(|code| code == "unreachable-match-arm"),
+            "expected Float to cover {literal}: {codes:?}"
+        );
+    }
+
+    for (literal_type, literal) in [("1", "1"), ("1.0", "1.0")] {
+        let source = format!(
+            "const value = match (input) {{ (first: {literal_type}) => first, {literal} => 1, _ => 0 }}"
         );
         let codes = error_codes(&source);
         assert!(
             codes.iter().any(|code| code == "duplicate-match-pattern"),
-            "expected literal type 1 to cover {literal}: {codes:?}"
+            "expected literal type {literal_type} to cover {literal}: {codes:?}"
         );
     }
 
@@ -148,7 +165,12 @@ fn rejects_duplicate_runtime_type_patterns_and_covers_runtime_literals() {
     }
 
     let codes =
-        error_codes("const value = match (input) { (value: BigInt) => value, 1n => 1n, _ => 0n }");
+        error_codes("const value = match (input) { (value: Int) => value, 1 => 1, _ => 0 }");
+    assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
+
+    let codes = error_codes(
+        "const value = match (input) { (value: Float) => value, 1.0 => 1.0, _ => 0.0 }",
+    );
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     let codes = error_codes(
@@ -170,7 +192,7 @@ const value = match (input) {
     let codes = error_codes(
         r#"
 enum Maybe {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 
@@ -186,7 +208,7 @@ const value = match (input) {
     let codes = error_codes(
         r#"
 enum Maybe {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 
@@ -200,7 +222,7 @@ const value = match (input) {
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     check_ok(
-        "const value = match (input) { 1 => 1, (first: Number) => first, (second: String) => second, _ => 0 }",
+        "const value = match (input) { 1 => 1, (first: Int) => first, (second: String) => second, _ => 0 }",
     );
     check_ok(
         r#"const value = match (input) { "value" => "value", (text: String) => text, _ => "" }"#,
@@ -221,7 +243,7 @@ const value = match (input) {
 "#,
     );
     check_ok(
-        "const value = match (input) { (first: Number) => first, null => 0, undefined => 0, _ => 0 }",
+        "const value = match (input) { (first: Int) => first, null => 0, undefined => 0, _ => 0 }",
     );
     check_ok("const value = match (input) { (first: unknown) => first, 1 => 1, _ => 0 }");
     check_ok("const value = match (input) { (first: Open) => first, 1 => 1, _ => 0 }");
@@ -246,17 +268,17 @@ fn array_patterns_use_element_length_and_rest_containment() {
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     let codes = error_codes(
-        "const value = match (input) { [...(rest: Number[])] => 1, [1, 2, 3] => 2, _ => 0 }",
+        "const value = match (input) { [...(rest: Int[])] => 1, [1, 2, 3] => 2, _ => 0 }",
     );
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     let codes = error_codes(
-        "const value = match (input) { [...(rest: Number)] => 1, [1, 2, 3] => 2, _ => 0 }",
+        "const value = match (input) { [...(rest: Int)] => 1, [1, 2, 3] => 2, _ => 0 }",
     );
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     let codes = error_codes(
-        "const value = match (input) { [first, ...(rest: Number[])] => 1, [1, 2, 3] => 2, _ => 0 }",
+        "const value = match (input) { [first, ...(rest: Int[])] => 1, [1, 2, 3] => 2, _ => 0 }",
     );
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
@@ -270,9 +292,7 @@ fn array_patterns_use_element_length_and_rest_containment() {
     assert!(codes.iter().any(|code| code == "duplicate-match-pattern"));
 
     check_ok("const value = match (input) { [...(rest: String[])] => 1, [1] => 2, _ => 0 }");
-    check_ok(
-        r#"const value = match (input) { [...(rest: Number[])] => 1, [1, "a"] => 2, _ => 0 }"#,
-    );
+    check_ok(r#"const value = match (input) { [...(rest: Int[])] => 1, [1, "a"] => 2, _ => 0 }"#);
     check_ok(
         "const value = match (input) { [...(first: unknown)] => 1, [...(second: unknown)] => 2, _ => 0 }",
     );
@@ -290,7 +310,7 @@ fn enum_payload_patterns_use_payload_containment() {
     let codes = error_codes(
         r#"
 enum Maybe {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 
@@ -306,7 +326,7 @@ const value = match (input) {
     let codes = error_codes(
         r#"
 enum Maybe {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 
@@ -321,13 +341,13 @@ const value = match (input) {
     let codes = error_codes(
         r#"
 enum Maybe {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 
 const value = match (input) {
-  Maybe.Some((candidate: Number)) => 1,
-  Maybe.Some((other: Number)) => 2,
+  Maybe.Some((candidate: Int)) => 1,
+  Maybe.Some((other: Int)) => 2,
   Maybe.None() => 0,
 }
 "#,
@@ -337,7 +357,7 @@ const value = match (input) {
     check_ok(
         r#"
 enum Maybe {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 
@@ -423,7 +443,7 @@ fn keeps_open_or_unknown_patterns_conservative() {
     check_ok(
         r#"
 enum Maybe {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 
@@ -462,7 +482,7 @@ enum Direction {
 
 type Result {
   return match (Direction) {
-    Direction.Missing => Number,
+    Direction.Missing => Int,
     _ => String,
   }
 }

@@ -7,7 +7,7 @@ fn macro_source(body: &str) -> String {
 import * as ast from "std/ast"
 import type {{ ClassDeclaration }} from "std/ast"
 
-function id(value: Number): Number {{ return value }}
+function id(value: Int): Int {{ return value }}
 
 macro Verify(target: ClassDeclaration): ClassDeclaration {{
   {body}
@@ -42,7 +42,7 @@ fn nullish_links_skip_the_rest_of_the_chain_and_yield_undefined() {
   const slot = [null]?.[0]?.(touched = 8).tail
   if (member === undefined && index === undefined && call === undefined
       && again === undefined && slot === undefined && touched === 0) {
-    return ast.createClassDeclaration("Verified", [])
+    return ast.ClassDeclaration.create("Verified", [])
   }
   return target
 "#,
@@ -53,18 +53,18 @@ fn nullish_links_skip_the_rest_of_the_chain_and_yield_undefined() {
 fn live_links_keep_method_receivers_and_evaluate_operands_once_in_order() {
     assert_expands_to_verified(
         r#"
-  let order = 0
+  let order: Int = 0
   const list = ["zero", "one"]
   const picked = list?.[order = order + 1]?.length
   const checker = ast?.useMacroContext?.()?.getTypeChecker?.()
   const count = (checker?.getSourceFile)?.()?.["getStatementCount"]?.()
   let context = ast.useMacroContext()
   const result = (context = ast.useMacroContext())?.getTypeChecker()
-    .getTypeOf?.(context = null)
+    .typeOf?.(context = null)
   const text = String?.(...[id?.(order = order + 1)])
-  if (picked === 3 && count > 0 && context === null && text === "2"
+  if (picked === 3 && count > 0.0 && context === null && text === "2"
       && order === 2 && ""?.length === 0 && [false]?.[0] === false) {
-    return ast?.["createClassDeclaration"]?.("Verified", [])
+    return ast?.["ClassDeclaration"]?.["create"]?.("Verified", [])
   }
   return target
 "#,
@@ -138,12 +138,15 @@ fn omitted_and_undefined_arguments_evaluate_the_default_in_the_callee() {
     let source = macro_source(
         r#"
       if (choose(1) === 1 && choose(2, undefined) === 2 && choose(1, 0) === 0) {
-        return ast.createClassDeclaration("Verified", [])
+        return ast.ClassDeclaration.create("Verified", [])
       }
       return target
     "#,
     );
-    let source = source.replace("function id(", "function choose(first: Number, second: Number = first): Number { return second }\nfunction id(");
+    let source = source.replace(
+        "function id(",
+        "function choose(first: Int, second: Int = first): Int { return second }\nfunction id(",
+    );
     let expanded = expand(&source).expect("expand with default arguments");
     assert!(expanded.statements.iter().any(|statement| matches!(&statement.kind, StatementKind::Class(class) if class.name.name == "Verified")));
 }

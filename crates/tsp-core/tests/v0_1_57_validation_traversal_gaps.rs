@@ -18,7 +18,7 @@ fn parse_error_contains(source: &str, expected: &str) -> Vec<tsp::Diagnostic> {
 fn rejects_local_declarations_inside_expression_owned_bodies() {
     for (source, expected) in [
         (
-            "const run = () => { type Local = Number }",
+            "const run = () => { type Local = Int }",
             "`type` aliases are only allowed",
         ),
         (
@@ -30,27 +30,27 @@ fn rejects_local_declarations_inside_expression_owned_bodies() {
             "`export` declarations are only allowed",
         ),
         (
-            "const run = () => { declare global { interface Number {} } }",
+            "const run = () => { declare global { interface Int {} } }",
             "`declare global` is only allowed at module top level",
         ),
         (
-            "const result = match (value) { _ => { type Local = Number } }",
+            "const result = match (value) { _ => { type Local = Int } }",
             "`type` aliases are only allowed",
         ),
         (
-            "const run = ready ? (() => { type Local = Number }) : (() => 0)",
+            "const run = ready ? (() => { type Local = Int }) : (() => 0)",
             "`type` aliases are only allowed",
         ),
         (
-            "const run = function* (value = () => { type Local = Number }): void {}",
+            "const run = function* (value = () => { type Local = Int }): void {}",
             "`type` aliases are only allowed",
         ),
         (
-            "const [run = () => { type Local = Number }] = []",
+            "const [run = () => { type Local = Int }] = []",
             "`type` aliases are only allowed",
         ),
         (
-            "class Example { field = () => { type Local = Number } }",
+            "class Example { field = () => { type Local = Int } }",
             "`type` aliases are only allowed",
         ),
     ] {
@@ -61,7 +61,7 @@ fn rejects_local_declarations_inside_expression_owned_bodies() {
 #[test]
 fn rejects_member_and_heritage_conflicts_in_class_expressions() {
     parse_error_contains(
-        "const Example = class { value: Number; value: String }",
+        "const Example = class { value: Int; value: String }",
         "duplicate class member `value`",
     );
     parse_error_contains(

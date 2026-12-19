@@ -91,7 +91,7 @@ async function run() {
     const started = performance.now()
     await timed('eightEditsToCompletionMs', async () => {
       for (let index = 0; index < 8; index++) {
-        await edit(`${lines.join('\n')}\nconst latest${version}: Number = "wrong"`)
+        await edit(`${lines.join('\n')}\nconst latest${version}: Int = "wrong"`)
       }
       const items = await query('completion', member)
       assert(items.items.some(item => item.label === 'field0'))

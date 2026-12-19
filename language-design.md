@@ -1,19 +1,17 @@
-# 自研语言设计规范（草案）
+# TSP 语言规范
 
-版本：0.1.65 · 2026-12-17
+规范基线 v0.1.65，更新于 2026-12-18。
 
-本文档分为三个部分：**Confirmed（已确认）**、**Proposals（候选方案）**、**Open Questions（待解决问题）**。只有用户明确确认的决定才进入 Confirmed；助手提出但尚未确认的内容放入 Proposals；尚未形成具体方案或需要进一步澄清的内容放入 Open Questions。
+第 1 章定义语言规则，第 2 章列出候选方案，第 3 章记录仍需决定的问题。编辑器行为和当前实现范围见 [项目 README](README.md)。
 
 ---
 
-# 1. Confirmed（已确认）
+# 1. 语言规则
 
 ## 1.1 语言定位与设计原则
 
 - 以 TypeScript 为语法基础，在其基础上增加或删除语法。
 - 尽量沿用 TypeScript 熟悉的语法和开发体验；能通过现有语言能力解决的问题，不轻易增加新的关键字或隐式机制。
-- 运算符采用固定语法与标准库名义接口协议。
-- 运算符重载方法使用英文小驼峰（lowerCamelCase）；运算符协议 interface 使用英文完整名称及大驼峰（PascalCase），不使用缩写。
 - 保留 `this`，不引入 `Self` 或 `self`。
 
 ## 1.2 变量声明与作用域
@@ -29,46 +27,40 @@ const name = "Hello"
 
 ## 1.3 类型系统与基础类型
 
-- 第一阶段沿用 TypeScript 本身的类型系统，除已明确确认的改造外，暂不主动修改其类型语义。包括基础类型、`unknown`、`never`、`void`、`null`、`undefined`、名义与结构兼容（按类型类别）、泛型、联合类型（`A | B`）、交叉类型（`A & B`）、字面量类型、类型推导与收窄、`type` 类型计算块等。
-- `Number`、`String`、`Boolean` 同时作为基础类型名称和对应的构造/转换入口。
-- 删除小写类型别名 `number`、`string`、`boolean`；类型标注与类型推导统一使用大写名称。
-- `Number(value)`、`String(value)`、`Boolean(value)` 执行显式转换并返回原始值语义，不创建 JavaScript 包装对象；例如 `new Number(value)` 不允许。
+- 删除 `Number` 与 `BigInt`（及小写类型别名 `number`、`string`、`boolean`、`bigint` 与大整数字面量后缀 `n`）；类型标注与类型推导统一使用大写基础类型名称。
+- 数值基础类型拆分为 `Int` 与 `Float`：
+  - `Int`：固定 64 位有符号整数（`i64`），算术溢出、除以 `0` 或 `MIN_VALUE / -1` 触发 Trap；通过同名 `namespace Int` 合并细分定宽整数类型：`Int.Int8`、`Int.Int16`、`Int.Int32`、`Int.UInt8`、`Int.UInt16`、`Int.UInt32`、`Int.UInt64`。
+  - `Float`：IEEE 754 64 位双精度浮点（`f64`），包含 `NaN`、`Infinity`、`-Infinity` 与有符号零；通过同名 `namespace Float` 合并细分定宽浮点类型：`Float.Float32`。
+- 数值字面量与运算规则：
+  - 整数字面量（如 `42`、`0xff`）默认推导为 `Int`，在显式 `Float`（或目标定宽数值）上下文允许直接适配；带小数点或指数的字面量（如 `1.0`、`1e5`）为 `Float`。
+  - `Int` 与 `Float`（及不同定宽数值类型）之间禁止隐式混算，须显式转换。
+  - `Int / Int` 执行向零截断的整数除法并返回 `Int`（除以 `0` 或 `MIN_VALUE / -1` 触发 Trap）。
+  - 位运算（`&`、`|`、`^`、`~`、`<<`、`>>`、`>>>`）仅整数类型支持，`Float` 不支持。
+- `Int`（含 `Int.*`）、`Float`（含 `Float.*`）、`String`、`Boolean` 的构造暂设为 `private constructor()`：既禁止 `new Int(value)` 等包装对象构造，也禁止将任意数据转换为基础类型的函数式调用；显式转换方案留待后续规划。
+- 基础类型全部删除 `valueOf()` 与本地化方法（`toLocaleString`、`localeCompare`、`toLocaleLowerCase`、`toLocaleUpperCase` 等留待后续 `std/intl`）。
 
 ```ts
-let age: Number = 18
+let age: Int = 18
+let ratio: Float = 3.14
 let name: String = "Zero"
 let enabled: Boolean = true
-
-const convertedAge = Number("18")
-const convertedName = String(123)
-const convertedEnabled = Boolean(1)
 ```
 
-## 1.3.1 联合类型与枚举（已确认）
+## 1.3.1 联合类型与枚举
 
 - 联合类型使用 `A | B` 语法，交叉类型使用 `A & B` 语法（支持可选前导 `|` / `&`），配合 `type` 别名命名组合类型；不引入 `@Transparent` 宏。优先级沿用 TypeScript：`[]` / `[K]` 高于 `&`，`&` 高于 `|`，`|` 高于类型比较（`instanceof`、`==`）与条件类型（`extends ? :`）。
-- 联合类型和交叉类型均保留成员原本的运行时表示与值/引用语义，不引入包装或标签。标准库中的 `Optional<T>`、`Nullable<T>`、`Nullish<T>`（`std`）与 `Awaitable<T, E>`（`std/async`）均以 `export type` 别名定义；不再提供 `Union`、`Intersection` 别名，联合与交叉类型直接使用 `A | B`、`A & B` 语法。
+- 联合类型和交叉类型均保留成员原本的运行时表示与值/引用语义，不引入包装或标签。标准库中的 `Optional<T>`、`Nullable<T>`、`Nullish<T>` 与 `Awaitable<T, E>` 均由 `std/types` 以 `export type` 别名定义；不再提供 `Union`、`Intersection` 别名，联合与交叉类型直接使用 `A | B`、`A & B` 语法。
 - `enum` 仅支持传统常量枚举和带标签联合枚举两种形式，两者不得在同一 `enum` 声明中混用。常量枚举支持从 `0` 自动编号（如 `enum Fruit { Apple, Orange }`），显式指定数字后后续省略初始化器的成员继续递增，字符串成员后须显式初始化；带标签枚举支持携带数据。
 - 带标签枚举的所有成员声明必须带括号，包括无数据成员（如 `None()`）；带数据成员如 `Some(value: T)`。
-- 第一版带标签枚举不允许定义实例方法；类与接口不受影响。
-- 语言必须支持模式匹配；具体语法及语义待定。
-- 类型匹配模式必须使用括号：`(name: Type)`；禁止裸 `name: Type` 模式。
-- `if` 条件守卫必须使用括号：`pattern if (condition) => expression`；禁止省略条件括号。
-- 多模式连接符使用 `||`，不使用 `|`；仅表示模式选择，不调用逻辑或运算符。所有多模式必须整体使用括号，例如 `(200 || 201)`；内部类型模式仍须各自带括号，例如 `((n: Number) || (n: String))`（绑定类型兼容规则见下文）。
-- 多模式的每个候选必须绑定相同名称及数量的变量，绑定位置和顺序可以不同；单个候选中重复绑定同名变量为编译错误，不允许缺失绑定或隐式填充 `undefined`。
-- 同名绑定必须具有明确公共类型；允许显式类型标注，且须满足类型模式合法性。公共类型推导遵循统一类型系统，具体算法待定。
-- 多模式从左到右尝试，首次匹配成功后建立绑定并执行作用于整个分支的守卫；守卫失败直接进入下一个分支，不再尝试当前分支的其他候选。
-- 模式绑定默认采用 `const` 语义，仅在当前守卫和分支内可见；需要可变变量时显式声明 `let`。
-- `match` 代码块分支使用 `yield` 产生匹配结果；`return` 仍退出所在函数。`yield` 采用最近合法上下文优先规则：match 分支内结束最近的 match；生成器上下文内暂停生成器；不得跨越函数边界。`yield*` 专属于生成器，在 match 分支中禁止。生成器可使用 `yield match (...) { ... }` 将整个匹配结果产出一次，无需新增语法。
-- 删除 `switch` 语句及其专属 `case`、`default` 分支和隐式贯穿机制，统一由模式匹配承担多分支选择；循环控制及模块 `export default` 不受影响。
+- 带标签枚举成员可通过模式匹配解构载荷，见 1.10。V1 的带标签枚举不定义实例方法。
 
 ```ts
-type Value = Number | String | Boolean
+type Value = Int | Float | String | Boolean
 enum Result<T, E> { Ok(value: T), Err(error: E) }
 enum Direction { Up = 0, Down = 1 }
 ```
 
-## 1.3.2 类型声明与编译期类型计算（已确认）
+## 1.3.2 类型声明与编译期类型计算
 
 - 恢复 `type` 不可变类型别名声明，删除 `keyof` 类型运算符；不引入 `interface Name = T`。`typeof` 仅保留类型位置的静态类型提取；运行时 typeof 删除。
 - `type` 声明分为两种纯编译期形式，均不创建名义身份或运行时实体：
@@ -85,7 +77,7 @@ enum Direction { Up = 0, Down = 1 }
 
 ```ts
 interface Callback {
-  (a: Number): String
+  (a: Int): String
 }
 
 type Identity<T> = T
@@ -97,8 +89,6 @@ type Awaited<T> {
   }
 }
 ```
-
-上例 Awaited 仅展示类型计算语法，不替代待定的完整异常提取签名。
 
 ```ts
 interface Callable<P, R> {
@@ -120,9 +110,7 @@ type AwaitedError<T>: Error {
 }
 ```
 
-剩余参数元组约束及重载推导细节待定。
-
-## 1.3.3 泛型 RTTI、类型检查与转换（已确认）
+## 1.3.3 泛型 RTTI、类型检查与转换
 
 - 删除 `any`；保留 `unknown`（顶层类型）、`never`（底层类型）及 `void`（无有效返回结果）。外部数据与原生模块须经过类型检查或受控边界，不得以 any 绕过类型系统。
 - 泛型保留可观察的运行时类型信息，不采用完全擦除，不强制单态化；允许共享执行代码及不改变可观察行为的按需优化。同一具体类型共享类型描述符；泛型函数可通过隐藏描述符传递实现运行时检查。泛型类型参数不是构造器值，禁止 `new T()` 和 `T()`。
@@ -131,16 +119,16 @@ type AwaitedError<T>: Error {
 - `typeof` 仅在类型位置提取表达式静态类型，包括 `typeof Class` 的构造器类型；删除运行时 typeof，不返回字符串或 TypeInfo。未来反射 API 独立设计。
 - `as` 为受检查的类型转换，不创建对象或改变数据；静态安全无需检查，静态不可能时报错。动态检查失败触发 Trap；不产生 CastError；不引入 as?。
 
-## 1.3.4 类型计算、泛型推导与空安全（已确认）
+## 1.3.4 类型计算、泛型推导与空安全
 
-- `type Name = T` 支持模块级、namespace 及类型计算块内部的单行局部别名；别名不可变，不创建名义身份或运行时实体。禁止类型级 const/let 和赋值。类型计算块仍须显式 return；支持 if/else、三元表达式、match/yield，不支持类型级循环、异常或异步。
+- `type Name = T` 可在模块、`namespace` 或类型计算块内声明。类型计算块的局部声明使用单行别名，见 1.3.2。
 - 类型级 `match (T)` 自动对联合类型的规范化成员分发，分支内 T 收窄为当前成员，不改变原绑定；可提前以 type Original = T 保存整体类型。普通类型、元组、交叉类型、带标签及常量枚举不拆分；never 分发为空并返回 never。结果合并为联合类型，去重、展平并消除 never。禁止 `match (...T)`。整体关系使用 instanceof 或 ==；可用元组包装避免分发。运行时 match 不变。
 - 类型模式按可赋值关系匹配，结构推导使用 infer；支持 infer E extends Constraint（不满足则模式失败）、重复同名 infer 要求类型等价、元组尾部 ...infer Rest。函数模式须引用具名函数接口；重载结果合并全部签名，关联提取细节待定。
 - 泛型从实参、接收者、回调、上下文及约束推导；优先显式实参，其次约束求解，最后默认值。普通调用不自动合成联合或退化到 unknown/Object；明确共同类型可推导，否则报错。显式泛型从左向右绑定，省略尾部须有默认值，不引入占位符或可变泛型参数。
 - const 基础字面量保留精确类型，let 拓宽；显式标注优先。数组字面量默认推导可变 Array，元素拓宽，异构元素允许内部联合。禁止 as const；精确只读元组通过显式标注。普通 as 仍为受检查转换。
 - 元组固定长度，支持具名元素（名称不影响身份）、可变与 readonly 形式；禁止改变长度。可变元组与 Array 不变，只读元组与 ReadonlyArray 协变；允许可变到只读视图。常量索引静态检查，动态索引返回元素联合并运行时检查越界，越界触发 Trap。
-- 保留受限索引访问类型 T[K]：类/接口成员遵守访问控制，元组常量索引、数组及元组 Number 索引、联合字面量索引支持；任意 String 索引禁止。联合目标所有成员须支持索引，否则先分发。keyof 不恢复。
-- null 与 undefined 严格空检查；`Nullable<T>`、`Optional<T>`、`Nullish<T>` 由标准库 `type` 别名表达（`T | null`、`T | undefined`、`T | null | undefined`）。可选参数内部为 `Optional<T>`；默认参数省略或传 undefined 时采用默认值。保留 ?.、??、??=，删除后缀非空断言 !。
+- 保留受限索引访问类型 T[K]：类/接口成员遵守访问控制，元组常量索引、数组及元组 Int 索引、联合字面量索引支持；任意 String 索引禁止。联合目标所有成员须支持索引，否则先分发。keyof 不恢复。
+- null 与 undefined 严格空检查；`Nullable<T>`、`Optional<T>`、`Nullish<T>` 由标准库 `std/types` 的 `type` 别名表达（`T | null`、`T | undefined`、`T | null | undefined`）。可选参数内部为 `Optional<T>`；默认参数省略或传 undefined 时采用默认值。保留 ?.、??、??=，删除后缀非空断言 !。
 - 类、普通对象接口、带标签及常量枚举为名义类型；对象接口须显式 implements；函数接口、构造接口、元组结构兼容。联合类型、交叉类型、`type` 别名及类型计算块结果不引入独立名义身份。
 - 类型计算支持递归、缓存、循环检测及实现定义的深度、实例化与分发预算；普通递归名义类型不受类型计算循环规则限制。
 
@@ -152,7 +140,7 @@ type Exclude<T, U> {
   }
 }
 
-type Result = Exclude<Number | String, String>
+type Result = Exclude<Int | String, String>
 ```
 
 ## 1.4 类、接口与对象模型
@@ -165,17 +153,17 @@ type Result = Exclude<Number | String, String>
 
 ```ts
 interface Equatable<Operand> {
-  equals(operand: Operand): boolean
+  equals(operand: Operand): Boolean
 
-  notEquals(operand: Operand): boolean {
+  notEquals(operand: Operand): Boolean {
     return !this.equals(operand)
   }
 }
 
 class User implements Equatable<User> {
-  constructor(public id: Number) {}
+  constructor(public id: Int) {}
 
-  equals(operand: User): boolean {
+  equals(operand: User): Boolean {
     return this.id === operand.id
   }
 }
@@ -184,25 +172,13 @@ class User implements Equatable<User> {
 - 删除所有对象字面量表达式，包括空对象、属性简写、计算属性名、对象展开及字面量方法；类实例不得对象解构。数组字面量、数组/元组解构及枚举载荷匹配保留。
 - interface 内禁止内联箭头函数类型（包括泛型参数及方法参数内）；可调用方法采用标准方法签名，可引用具名函数签名接口。
 
-## 1.4.1 泛型多继承与交叉类型（已确认）
+## 1.4.1 泛型多继承与交叉类型
 
 - 普通对象接口支持固定数量的泛型父接口，例如 `interface Combined<A, B> extends A, B {}`；实例化时检查父类型合法性、循环继承、重复父接口及成员冲突。V1 不支持泛型剩余参数或泛型参数包展开；普通函数剩余参数、注解展开和元组剩余模式不受影响。
-- 交叉类型使用 `A & B` 语法（可用 `type` 别名命名），表示同时满足全部类型约束，不建立新的名义身份或运行时实体。允许类、对象接口、函数接口、基本类型、字面量、元组、联合类型及泛型参数作为约束。约束顺序无关，嵌套展开、去重、消除冗余父类型；unknown 为单位元，never 为吸收元，已证明互斥的约束化简为 never，无法证明互斥则保留约束。
-- 标准库提供以下具名别名（删除 `@Transparent` 宏与透明接口/透明枚举；联合与交叉类型直接使用 `A | B`、`A & B` 语法，不再提供 `Union`、`Intersection` 别名）：
-
-```ts
-export type Optional<T> = T | undefined
-
-export type Nullable<T> = T | null
-
-export type Nullish<T> = T | null | undefined
-
-export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
-```
-
+- 交叉类型表示同时满足全部类型约束。允许类、对象接口、函数接口、基本类型、字面量、元组、联合类型及泛型参数作为约束。约束顺序无关，嵌套展开、去重、消除冗余父类型，`unknown` 为单位元，`never` 为吸收元。已证明互斥的约束化简为 `never`，其余约束保留。
 - 目标为交叉类型时，源类型须满足全部约束；交叉类型可赋值给任一约束。类与接口的组合允许子类满足额外接口；不得仅因基类未实现接口就判为 never。无继承关系的两个单继承类互斥。联合约束按成员分发，可延迟展开以避免组合爆炸。
 - 普通类 `implements` 或普通接口 `extends` 交叉类型（或展开为交叉类型的 `type` 别名），仅当其展开后全部为合法普通对象接口时允许，等价于直接列出这些接口；包含类、基本类型等约束时禁止此用法。
-- 成员视图合并公开成员，不安装默认实现。不同名称直接合并；同名只读属性取交叉；同名可变属性要求类型等价，否则契约不兼容；只读与可变组合须保证可变契约满足只读契约。不同参数的方法形成重载；相同参数的方法合并返回类型和同步异常范围（取交叉），异步拒绝须同时满足双方 Promise 契约，不产生仅返回类型不同的重载。默认方法冲突由实际实现类解决。
+- 成员视图合并公开成员，不安装默认实现。不同名称直接合并；同名只读属性取交叉；同名可变属性要求类型等价，否则契约不兼容；只读与可变组合须保证可变契约满足只读契约。不同参数的方法形成重载；相同参数的方法取返回类型的交叉，异步拒绝须同时满足双方 Promise 契约。默认方法冲突由实际实现类解决。
 - 函数签名接口组合要求同时满足全部调用签名。固定长度元组可逐元素组合，但不得破坏可变元组的写入安全；不同长度固定元组互斥。
 - 泛型型变由编译器自动推导，不新增 in/out 修饰符。只输出协变，只输入逆变，读写兼有不变；Promise<T,E> 在无公开写入口时双协变，Array、Map、Set 不变，ReadonlyArray 协变，Awaitable 及联合/交叉类型对其类型参数协变。复杂递归型变算法待定。
 - 交叉类型支持 `instanceof` 和 `match` 类型模式，运行时检查展开为全部约束的合取；只有全部约束可可靠运行时判定时才允许，不得因泛型擦除产生错误结果。
@@ -216,6 +192,8 @@ export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
 - 具体采用缓存还是其他实现方式不作限制。
 
 ```ts
+import { Console } from "std/process"
+
 class Counter {
   count = 0
 
@@ -229,15 +207,13 @@ const a = counter.increment
 const b = counter.increment
 
 a()
-console.log(counter.count) // 1
-console.log(a === b)       // true
+Console.log(counter.count) // 1
+Console.log(a === b)       // true
 ```
 
 ## 1.6 相等运算符
 
-- 保留 `==`、`===`、`!=`、`!==` 四种运算符。
-- `==` 和 `===` 均采用严格相等语义，不进行隐式类型转换。
-- `!=` 和 `!==` 均采用严格不等语义，不进行隐式类型转换。
+`==` 与 `===` 同义，`!=` 与 `!==` 是其逻辑否定。比较不进行隐式类型转换。协议分派见 1.9，默认比较规则见 1.14.4。
 
 ## 1.7 函数相关限制
 
@@ -247,14 +223,14 @@ console.log(a === b)       // true
 - 语言本身不定义全局 `eval` 函数。未来如需动态代码执行，由运行时提供 API，而不是语言规范要求。
 
 ```ts
-function sum(...values: Number[]): Number {
+function sum(...values: Int[]): Int {
   return values.reduce((a, b) => a + b, 0)
 }
 
 const callback = () => doSomething()
 ```
 
-## 1.7.1 函数重载（已确认）
+## 1.7.1 函数重载
 
 - 采用真正的函数重载：每个具体重载签名必须具有独立实现体，不采用 TS 多个签名共享单一实现体的机制。
 - 类方法同样适用；接口抽象契约可仅声明签名，具体实现或接口默认实现须覆盖对应重载。外部声明的规则待定。
@@ -264,17 +240,16 @@ const callback = () => doSomething()
 - 支持通过上下文函数类型选择单个重载，也允许完整重载集合作为一等函数传递；调用仍按静态类型解析。抽象接口调用签名无需实现体。
 - 完整实例方法重载集合遵循自动绑定及稳定引用规则；单个重载与集合之间的引用身份待定。
 
-
 ```ts
-function convert(value: String): Number {
-  return Number(value)
+function format(value: String): String {
+  return value.trim()
 }
-function convert(value: Number): String {
-  return String(value)
+function format(value: Int): String {
+  return value.toString()
 }
 ```
 
-## 1.7.2 函数声明、表达式、参数与闭包（已确认）
+## 1.7.2 函数声明、表达式、参数与闭包
 
 - 保留 `function` 声明、泛型、递归、嵌套声明和返回类型推导。函数声明在所属块级词法作用域内提升，允许声明前调用及相互递归；变量声明仍禁止声明前访问。函数声明绑定不可重新赋值，同作用域同名声明按重载规则处理。
 - 删除普通匿名及命名 `function` 表达式；保留 TypeScript 风格的箭头函数（表达式体、块体、泛型、上下文类型推导及 async 箭头语法）。匿名 Generator 函数表达式保留，不受本条删除规则约束。
@@ -284,7 +259,11 @@ function convert(value: Number): String {
 - 保留 `void`、`never` 等返回类型；函数返回类型推导复用全语言统一公共类型规则。无法确定公共类型时要求显式类型，不自动生成匿名联合结果类型。要求返回值的函数必须检查所有正常结束路径均产生符合要求的返回值。
 
 ```ts
-function createCounter(): () => Number {
+interface CounterCallback {
+  (): Int
+}
+
+function createCounter(): CounterCallback {
   let count = 0
   return () => ++count
 }
@@ -294,7 +273,7 @@ function greet(name: String = "World"): String {
 }
 ```
 
-## 1.7.3 Generator 与迭代器协议（已确认）
+## 1.7.3 Generator 与迭代器协议
 
 ```ts
 export enum IteratorResult<T, R = void> {
@@ -309,26 +288,24 @@ export interface Iterable<T, R = void,
   Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>> {
   iterator(): Iterator<T, R, Output>
 }
-// Generator 的完整异常泛型签名待定；同步与异步共用 Generator。
 ```
 
-- 使用普通接口及 `iterator()` 作为迭代协议，不以 `Symbol.iterator` 作为语言内建协议。`for...of` 获取迭代器并调用 `next()`，消费 Yield 值，遇到 Done 结束，不消费最终返回值。
+- 使用普通接口及 `iterator()` 作为迭代协议，不采用 JavaScript 的符号迭代协议作为语言内建协议。`for...of` 获取迭代器并调用 `next()`，消费 Yield 值，遇到 Done 结束，不消费最终返回值。
 - 保留 `function*` 声明和匿名生成器表达式，不引入生成器箭头语法。调用生成器函数创建对象，函数体在首次 next 时开始执行。
 - 支持单向产出、暂停与恢复、最终 return 值、`yield*` 委托及既有 `yield match` 规则。V1 不支持 next(value)、接收 yield 表达式的输入或外部注入异常。
 - 禁止生成器重入；结束后不可重新启动。
 - V1 不引入 `close()`；Generator 通过 `Disposable<void>` 提供终止与清理能力，详见 1.7.4。
 - 支持 async function*；同步与异步共用 Iterator、Iterable、Generator，不引入独立 Async 系列接口。普通迭代器允许混合返回同步结果和 Promise；具体生成器的执行模式固定。
 
-## 1.7.4 统一资源释放协议（已确认）
+## 1.7.4 统一资源释放协议
 
 ```ts
 export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, Error>> {
   dispose(): R
 }
-// 不存在同步异常泛型。
 ```
 
-- `Disposable` 为 `std` 导出的标准接口，`dispose()` 为唯一释放协议方法；不引入 `AsyncDisposable`、`disposeAsync()`、`Symbol.dispose`、`Symbol.asyncDispose` 或 `close()`。同步返回 `void`，异步返回 `Promise<void>`；允许省略泛型参数，具体类按实际方法签名检查。
+- `Disposable` 为 `std/types` 导出的标准接口，`dispose()` 为唯一释放协议方法；不引入 `AsyncDisposable`、`disposeAsync()` 或 `close()`。同步返回 `void`，异步返回 `Promise<void>`；允许省略泛型参数，具体类按实际方法签名检查。
 - `using` 仅接受静态可确定为同步释放的资源；`await using` 接受同步、异步或两者的联合返回类型，并等待释放完成。允许 `null`、`undefined`，空值不注册释放，非空成员必须满足协议。
 - `using` / `await using` 采用块级、不可重新赋值的 const 绑定；必须初始化，不提升，支持类型推导与显式标注，V1 不支持解构。不引入所有权或借用检查，不保证 GC 自动调用 dispose。
 - `dispose()` 必须幂等，由具体实现保证；异步释放尚未完成时重复调用应等待同一次释放操作。
@@ -339,26 +316,26 @@ export interface Disposable<R extends Awaitable<void, Error> = Awaitable<void, E
 - V1 禁止 Generator 的 finally 中向该生成器产出值（包括委托产出）；属于 match 的 yield 不受影响。
 - 释放失败的传播与聚合见 1.14.2；不得恢复同步异常机制。
 
-## 1.7.5 异步函数与类型安全 Promise（已确认）
+## 1.7.5 异步函数与类型安全 Promise
 
 ```ts
+// Awaitable<T, E extends Error = never> 由 std/types 导出。
 export type Awaitable<T, E extends Error = never> = T | Promise<T, E>
 // Promise<T, E extends Error = never> 为 std/async 导出的标准库类。
 ```
 
-- 保留 async/await、异步箭头、异步方法及 async function*；异步函数返回 Promise，调用立即开始执行，生成器仍为惰性执行。支持成功与异常类型推导及显式契约检查。
-- 删除 Thenable 和 PromiseLike；仅真正的 Promise 被吸收或展开，普通值 await 后经异步队列恢复。Promise 身份须可靠识别。保留 then/catch/finally 和常见 Promise 静态 API，错误类型必须准确传播；allSettled 使用带标签结果枚举。
-- `Awaitable` 为 `std/async` 导出的联合类型别名，替代 DisposeResult；不引入 ExecutionMode。条件类型与类型级 `match` 对联合成员自动分发。`Awaited<T>` 与 `AwaitedError<T>: Error` 为 `std/async` 导出的 `type` 类型计算块，分别提取成功值与拒绝类型；异常提取的完整签名见候选方案。
+- 支持 `async` 函数、箭头函数、方法及生成器。异步函数调用后立即开始执行并返回 `Promise`，异步生成器仍为惰性执行。成功与拒绝类型可推导或显式声明。
+- `await` 只展开真正的 `Promise`。等待普通值时，经异步队列恢复并返回该值。`allSettled` 使用带标签结果枚举。
 - for...of 仅接受确定同步的迭代器；for await...of 支持同步、异步及混合迭代，提前退出时等待释放。异步生成器 next 请求 FIFO 串行处理，dispose 纳入队列，不自动取消正在等待的操作。同步生成器禁止重入。
 - 保留协作式 AbortController/AbortSignal；AbortController 可通过 Disposable 释放时发出取消信号。不引入 Promise.cancel；第一版采用单执行上下文协作式并发，运行时与语言规范解耦，多线程和结构化并发后续设计。
 
-## 1.7.6 Promise 统一错误模型（已确认）
+## 1.7.6 Promise 统一错误模型
 
 - 删除 throw、@Throws、ThrowType、Throwable 及独立同步异常效果系统；不引入 Result 或额外错误传播运算符。Error 保留为普通错误对象，Promise<T,E extends Error = never> 是可恢复错误的统一通道。同步函数可以直接返回 Promise.resolve 或 Promise.reject，不必声明 async。
 - await 成功产生 T；拒绝时中止当前路径，查找最近匹配的 catch，执行必要的 finally 与资源清理；未处理的拒绝自动拒绝当前 async 函数的 Promise。推导 E 时合并未处理的 await 拒绝与返回 Promise 的拒绝，消除冗余子类型。显式返回契约必须覆盖这些错误。
 - 保留 try/catch/finally、多 catch、类型模式、OR、守卫、推导绑定和末尾无绑定 catch；守卫不保证覆盖，未匹配继续传播，同组后续 catch 不捕获前一处理器产生的拒绝。同步函数允许 try/finally，无拒绝来源的 catch 不可用。
 - return Promise.reject(e) 直接返回拒绝并由 async 结果吸收，不触发同一 try 的 catch；return await Promise.reject(e) 或 await Promise.reject(e) 则触发正常拒绝处理。finally 保留原控制流覆盖语义；using 的释放失败处理见 1.14.2。
-- 保留 Awaited<T> 与 AwaitedError<T>，以类型计算块递归提取成功值与拒绝类型（`AwaitedError<T>: Error` 声明期证明返回上界）；联合类型自动分发。Promise 的 resolve、then 与 async return 吸收真正的 Promise，不吸收 Thenable。
+- 保留 `Awaited<T>` 与 `AwaitedError<T>`（由 `std/types` 导出），以类型计算块递归提取成功值与拒绝类型（`AwaitedError<T>: Error` 声明期证明返回上界）；联合类型自动分发。Promise 的 resolve、then 与 async return 吸收真正的 Promise，不吸收 Thenable。
 - 不为 Disposable、Iterator 或普通函数接口增加同步异常泛型。运行时故障不是可捕获的 Promise 拒绝；故障边界、as 失败、索引越界与释放失败见 1.14。
 
 ```ts
@@ -373,14 +350,14 @@ async function load() {
 }
 ```
 
-## 1.7.7 构造器类型与可选 new（已确认）
+## 1.7.7 构造器类型与可选 new
 
 - 类在类型位置表示实例类型，在值位置表示构造器值；类型位置的 `typeof Class` 提取构造器静态类型。普通函数不能作为构造器。
 - 类构造器值及构造签名接口类型的值均可使用 `new C(args)` 或 `C(args)` 实例化，两者语义完全相同；静态类型决定调用类别，不引入自定义普通调用行为。禁止 `new T()` 和 `T()`，其中 T 为泛型类型参数。
 - 构造签名必须保留 `new`，支持泛型、重载及普通参数规则；允许附带静态侧具名属性和方法契约，不允许默认实现或混合普通匿名调用签名。静态侧契约无需写 static。
 - 构造器签名结构化兼容：参数逆变，实例返回协变，覆盖目标全部重载；静态成员满足契约，可变静态属性类型等价。公开可实例化构造签名不接受抽象类或私有/受保护构造器。V1 不引入 abstract new 或 static implements。
 - 构造表达式不传播同步可恢复异常。构造签名类型匹配必须引用具名接口。固定泛型参数 P 可表达参数元组，不属于泛型剩余参数。
-- 标准库 Constructor、InstanceType、ConstructorParameters 采用具名构造签名及 `type` 类型计算块；重载提取规则待定。
+- 标准库 `Constructor`、`InstanceType`、`ConstructorParameters` 由 `std/types` 导出，采用具名构造签名及 `type` 类型计算块；重载提取规则待定。
 
 ```ts
 interface Constructor<T, P extends unknown[] = []> {
@@ -394,13 +371,12 @@ function create<T, P extends unknown[]>(ctor: Constructor<T, P>, ...args: P): T 
 }
 ```
 
-## 1.7.8 尾随闭包与链式调用（已确认）
+## 1.7.8 尾随闭包与链式调用
 
 - 尾随闭包严格为同步、无参数箭头函数表达式的语法糖，作为最后一个实参；每次调用最多一个。支持普通函数、方法、构造器及返回可调用值的表达式。无其他实参时可省略圆括号。
 - 开始的 `{` 必须与调用表达式末尾处于同一行；尾随闭包属于后缀调用表达式，结束后可继续成员访问、索引、调用及跨行链式调用；ASI 不截断以点号继续的链。每次调用可独立携带尾随闭包。
-- 实参求值、重载解析、异常效果和返回类型遵循普通调用；闭包词法捕获变量及合法外层 this，不引入接收者闭包、隐式 this、this 重绑定或隐式 it；return 仅退出闭包。
+- 实参求值、重载解析和返回类型遵循普通调用。闭包按词法作用域捕获变量及合法的外层 `this`，`return` 退出当前闭包。
 - 禁止异步尾随闭包，不支持前置或后置 `async` 修饰尾随闭包，也不根据上下文隐式推断 async。尾随闭包自身禁止 `await` 和 `await using`，外层函数是否异步不影响该规则；内部独立的异步函数或异步箭头函数不受影响。允许调用异步函数或返回 Promise，但闭包自身始终为同步箭头函数。需要异步回调时，必须使用普通异步箭头函数作为实参。
-- UI 组件树优先由框架的构建上下文实现，不在语言层自动收集组件；编译期 DSL 转换留待后续。
 
 ```ts
 Column {
@@ -411,14 +387,16 @@ Column {
 execute(async () => { await sleep(1000) })
 ```
 
-## 1.7.9 闭包尾表达式隐式返回（已确认）
+## 1.7.9 闭包尾表达式隐式返回
 
 - 普通箭头函数块体及尾随闭包允许最后一个未带显式分号的表达式隐式返回；显式分号丢弃结果，ASI 不得改变尾表达式语义。显式 return 保留，空闭包或无值结束为 void。
 - 明确要求 void 的闭包上下文可丢弃尾表达式结果；无上下文时按正常返回类型推导。异步闭包按 Promise 成功值与异常效果规则处理。
 - 普通具名函数、类方法及 `type` 类型计算块仍要求显式 return；match 分支支持尾表达式隐式交付结果，详见 1.11。隐式返回与显式返回采用相同的作用域资源清理与异常传播规则。
 
-## 1.8 其他语法清理与控制流
+## 1.8 注释、分号与其他语法
 
+- `//` 开始行注释，持续到行尾。`/* ... */` 为块注释，以遇到的第一个 `*/` 结束。块注释中的换行参与自动分号插入和其他依赖换行的语法判断。
+- `/** ... */` 是文档注释的书写形式，词法上遵循块注释规则。标准库公开声明的文档要求见 1.17。
 - 删除 `with` 语句。
 - 删除内建 `new Function()` 动态函数构造能力。
 - 删除 `delete` 运算符。
@@ -427,11 +405,11 @@ execute(async () => { await sleep(1000) })
 - 暂时保留 `for...in` 与 `for...of`。
 - `Reflect` 整体留待后续设计。
 
-## 1.9 固定运算符协议（已确认）
+## 1.9 固定运算符协议
 
 - 固定 TS 风格语法、优先级与结合性；删除全部六个运算符宏（@Fixity、@Operator、@OperatorPosition、@OperatorFixity、@OperatorReceiver、@OperatorEvaluation）。不允许自定义符号、优先级、结合性、右接收者或延迟求值。普通宏可生成协议实现，但不能修改解析语法。
 - 编译器按标准库接口的名义身份识别协议，左操作数为接收者，复用静态方法重载；普通操作数从左到右各求值一次。
-- 20 个标准接口如下（Ordering 的具体数值编码不构成规范）：
+- `std/operator` 定义下列 20 个协议接口。接口使用英文全称及大驼峰命名，方法使用小驼峰命名。`Ordering` 的具体数值编码由实现决定。
 
 ```ts
 export interface Addition<Operand = this, Output = this> {
@@ -461,13 +439,13 @@ export interface BitwiseOr<Operand = this, Output = this> {
 export interface BitwiseXor<Operand = this, Output = this> {
   bitwiseXor(operand: Operand): Output
 }
-export interface LeftShift<Operand = Number, Output = this> {
+export interface LeftShift<Operand = Int, Output = this> {
   leftShift(operand: Operand): Output
 }
-export interface RightShift<Operand = Number, Output = this> {
+export interface RightShift<Operand = Int, Output = this> {
   rightShift(operand: Operand): Output
 }
-export interface UnsignedRightShift<Operand = Number, Output = this> {
+export interface UnsignedRightShift<Operand = Int, Output = this> {
   unsignedRightShift(operand: Operand): Output
 }
 export interface Positive<Output = this> { positive(): Output }
@@ -486,28 +464,32 @@ export interface IndexWritable<Index, Value> { set(index: Index, value: Value): 
 - &&、||、?? 及对应赋值固定内建短路，不可重载；&&、|| 要求 Boolean。赋值、成员访问、可选链、条件表达式、as、instanceof、调用、new、await、yield 与展开不属于运算符协议。
 - 删除独立 in 表达式，保留 for...in；不引入 satisfies、逗号运算符、as const 或后缀非空断言。
 
-## 1.10 模式匹配的比较与结构语义（已确认）
+## 1.10 模式匹配的比较与结构语义
 
+- `match (value) { pattern => expression, ... }` 按源码顺序尝试分支，执行首个模式匹配且守卫通过的分支。`match` 是表达式，允许丢弃结果。多分支选择使用 `match`，移除 `switch` 及其 `case`、`default` 和贯穿机制。
+- 类型模式写作 `(name: Type)`，条件守卫写作 `pattern if (condition) => expression`。多模式用 `||` 连接并整体加括号，如 `(200 || 201)`。其中的类型模式各自保留括号，如 `((n: Int) || (n: String))`。
+- 多模式的每个候选须绑定相同的名称，每个名称在单个候选中只绑定一次。绑定的位置和顺序可以不同。同名绑定须有明确的公共类型，也可提供合法的类型标注。
+- 多模式按从左到右的顺序建立首个匹配的绑定，再求值整个分支的守卫。守卫失败时直接尝试下一分支。守卫与分支共享绑定，默认采用 `const` 语义，可显式使用 `let`。
 - Pattern 负责声明式匹配，Guard 负责显式可编程判断。模式匹配不调用用户自定义相等运算符；守卫可调用普通函数及运算符。
 - 字面量和常量枚举值采用内建 SameValueZero 比较，不进行隐式类型转换；`NaN` 匹配自身，`0` 与 `-0` 匹配，`null` 与 `undefined` 不匹配。
 - 支持 `NaN`、`Infinity`、`-Infinity` 特殊内建常量模式；其他普通标识符为变量绑定，外部常量通过条件守卫匹配。特殊常量的名称遮蔽规则待定。
 - 联合类型按可判定的运行时类型匹配；标签枚举按枚举身份、成员标签及递归数据模式匹配。
 - 删除对象结构模式；类实例不得解构，match 与 catch 均不支持对象解构模式。
 - 数组模式默认精确匹配长度；剩余模式最多一个且必须位于末尾。内部模式允许递归组合。
-- 稀疏数组语义仍待定。
 
-## 1.11 模式匹配的静态语义（已确认）
+## 1.11 模式匹配的静态语义
 
 - 所有 match 强制穷尽性检查，包括递归子模式；带守卫的分支不计入穷尽性证明。不可达分支及可证明冗余的多模式候选均为编译错误。
 - 支持正向及排除式类型收窄；模式绑定自动推导类型，原始变量仅在能证明仍引用被匹配值时同步收窄。守卫失败不能直接排除整个模式覆盖范围。
 - 公共类型推导全语言统一：优先检查上下文类型，其次相同类型（按统一字面量拓宽规则），再选择唯一明确的公共类型；无法确定时要求显式标注类型（如 `A | B` 或具名 `type` 别名）。不自动搜索项目中的枚举，不自动合成匿名联合结果，也不为通过检查而退化为 unknown 或 Object。
-- 正常产生值的表达式及指向当前 match 的 yield 参与结果类型推导；分支代码块末尾未带显式分号的表达式等价于向当前 match yield 该值，显式分号丢弃结果，ASI 不改变该语义。显式 yield 可提前交付结果；return 仍退出外围函数或 `type` 类型计算块。类型级 match 同样适用，`type` 类型计算块本身仍须显式 return；never 路径（如 throw、退出外层函数的 return）不参与合并。
+- 正常产生值的表达式及指向当前 `match` 的 `yield` 参与结果类型推导。分支块末尾未带显式分号的表达式等价于向当前 `match` 交付该值，显式分号丢弃结果。自动分号插入不改变此规则。无正常结果的路径不参与合并。类型级 `match` 同样适用，外层 `type` 类型计算块仍须显式 `return`。
+- `yield` 作用于当前函数边界内最近的合法上下文。在 `match` 分支内交付匹配结果，在生成器上下文中暂停生成器。`yield*` 只用于生成器委托，`return` 退出外层函数或类型计算块。生成器可用 `yield match (...) { ... }` 一次产出整个匹配结果。
 - 使用 match 结果时，所有可正常结束路径必须产生所需值；不允许隐式补充 undefined。忽略结果的表达式语句允许有值与无值分支混合；纯副作用 match 类型为 void。
 - 控制流分析必须检查每条可正常结束路径，而非仅检查是否存在 yield。
 
 ---
 
-## 1.12 模块系统与访问控制（已确认）
+## 1.12 模块系统与访问控制
 
 ### 1.12.1 ESM 与模块身份
 
@@ -515,7 +497,7 @@ export interface IndexWritable<Index, Value> { set(index: Index, value: Value): 
 - 保留 TS/ESM 的命名、别名、默认、星号、混合及副作用导入；保留声明导出、列表导出、别名、重新导出、`export *`、`export * as`。星号不包含 default，冲突不按顺序覆盖，显式导出可消歧。
 - 完整保留 `export default`，每模块最多一个；支持命名或匿名类/函数声明及表达式。匿名默认函数仍是声明，不恢复普通函数表达式。
 - 导入是不可重新赋值的实时绑定；模块内部导出 let 的修改对导入者可见。未导出的顶层声明仅本模块可直接访问。
-- 保留 `import type`、`export type`、内联 `type` 修饰及 `export type *`；type 在此为上下文关键字，不恢复类型别名。类型专用导入不触发运行时初始化。
+- 类型专用导入和导出支持 `import type`、`export type`、内联 `type` 修饰及 `export type *`。类型专用导入不触发运行时初始化。
 - 相对路径、显式文件路径、裸模块标识符均由模块解析器定位；第三方依赖安装、别名、标准库定位由工具链负责。相同解析身份共享模块实例、绑定及类型身份。不支持 CommonJS。
 - 动态 `import()` 仅接受编译期可确定的模块路径；支持顶层 await。`typeof import("./utils")` 是纯类型操作，不执行导入。
 
@@ -530,9 +512,8 @@ export interface IndexWritable<Index, Value> { set(index: Index, value: Value): 
 
 - 采用 ESM 链接、实例化、求值及缓存模型；每个模块实例仅求值一次。允许循环依赖；函数声明遵循既有提升规则。确定必然发生的 TDZ 访问编译报错，否则发生模块初始化故障（具体报告方式待定），不以 undefined 掩盖。
 - 顶层 await 使依赖模块等待异步初始化完成；循环依赖本身不是死锁。运行时检测可确定的模块初始化等待环，报告模块初始化死锁（具体报告方式待定）；不保证检测任意用户 Promise 或外部操作形成的间接死锁，不以任意超时判定死锁。
-- 内部状态包括未初始化、已链接、求值中、异步等待、成功、失败；等待可多次恢复求值。
 - 推导顶层 await 未处理的拒绝及静态依赖的初始化失败；同步异常效果已删除。具体初始化故障与 Promise 拒绝边界待定。
-- 静态依赖初始化失败向导入者传播，阻止其继续求值；静态 import 不可由普通 try/catch 包裹。动态导入返回 `Promise<typeof import("./target"), ModuleLoadError | E>`（E 为目标模块及其依赖的初始化异常集合），保留原始异常类型，不统一包装；ModuleLoadError 表示加载、链接或运行时依赖解析失败。
+- 静态依赖初始化失败向导入者传播，阻止其继续求值；静态 import 不可由普通 try/catch 包裹。动态导入返回 `Promise<typeof import("./target"), Error | E>`（E 为目标模块及其依赖的初始化异常集合），保留原始异常类型，不统一包装；加载、链接或运行时依赖解析失败暂以 `Error` 表达。
 - 求值失败缓存原异常，不自动重试、不回滚已发生副作用；加载或链接失败的重试策略由加载器后续定义。
 
 ### 1.12.4 模块命名空间与 RTTI
@@ -544,24 +525,34 @@ export interface IndexWritable<Index, Value> { set(index: Index, value: Value): 
 
 ### 1.12.5 全局接口扩展
 
-- 保留 `declare global { interface Number { isEven(): Boolean { return this % 2 == 0 } } }` 等带默认实现的全局接口扩展；不修改原型链，不依赖运行时执行顺序，遵循既有扩展冲突规则。
+- 支持带默认实现的全局接口扩展。扩展遵循既有冲突规则，独立于运行时执行顺序和原型链。
 - 编译依赖图与运行时初始化依赖图分离。静态编译依赖图统一收集、检查全局扩展；动态导入不能改变已编译代码的全局类型环境。
 - 类型专用导入参与静态编译图；纯类型增强可参与收集。带默认实现的增强须链接必要运行时代码，不得偷偷执行原模块顶层初始化；若实现依赖必须经初始化获得的值，要求普通导入，否则编译错误。
 - 删除 `declare module` 的全部用途（已有模块增强及环境模块声明）；外部模块契约留待 FFI 设计，不恢复该语法。
 
-### 1.12.6 namespace（已确认）
+```ts
+declare global {
+  interface Int {
+    isEven(): Boolean {
+      return this % 2 == 0
+    }
+  }
+}
+```
+
+### 1.12.6 namespace
 
 - 保留 TS 风格 namespace，仅为名称组织机制，不形成独立模块、包或权限层级。内部以 export 控制外部可见性；支持普通声明（类、函数、接口、枚举、变量、类型别名、`type` 类型计算块等），支持类型与值的限定名访问。
 - 支持嵌套 `namespace Network { export namespace Http { ... } }` 及 `namespace Network.Http { ... }`；支持命名空间导出、导入、重新导出及类型专用导入。
 - 同一声明作用域同名 namespace 合并，导出成员共享；未导出成员仅原声明块可见。重复成员遵循已有冲突与重载规则；不同模块同名 namespace 不自动合并。
-- 支持 TS 风格类、函数、枚举与 namespace 合并，提供关联类型及静态成员式访问，不增加实例成员或改变实例布局。`type` 类型计算块的合并细节仍待定义。
+- 类、接口、函数和枚举可与同名 `namespace` 合并，通过限定名访问关联类型及静态成员。合并不改变实例成员或布局。
 - namespace 是编译器管理的特殊实体，支持 typeof；不能手动构造、继承、implements、动态添加或删除成员。导出的 let 可经 namespace 修改，const 不可修改；这与 ESM 模块命名空间的只读绑定不同。
 - 各声明块运行时代码按出现顺序执行，共享合并后的 namespace；无独立模块生命周期，初始化异常计入所属模块或外围执行上下文。
 
 ```ts
 export namespace Geometry {
   export class Circle {
-    constructor(public radius: Number) {}
+    constructor(public radius: Float) {}
   }
 }
 
@@ -570,19 +561,19 @@ class HttpClient {
 }
 namespace HttpClient {
   export class Config {
-    timeout: Number = 5000
+    timeout: Int = 5000
   }
 }
 const client = HttpClient(HttpClient.Config())
 ```
 
-## 1.13 注解与宏系统（已确认）
+## 1.13 注解与宏系统
 
 ### 1.13.1 注解声明与参数
 
 - 引入 `annotation` 声明；注解是元数据，不是普通类，不可继承普通类或直接实例化。构造器描述参数，不执行任意运行时代码。
 - 使用 `@Name` 或 `@Name(args)`；支持普通、默认和剩余参数。参数必须编译期可确定；普通 const 不天然等于编译期常量。
-- 支持 Number、String、Boolean、BigInt、字面量、常量枚举、编译期常量数组与元组及其他注解值；禁止普通类实例、闭包、Promise、运行时变量。普通注解暂不支持直接传递类型引用；类型语法参数由宏处理。
+- 支持 Int、Float、String、Boolean、字面量、常量枚举、编译期常量数组与元组及其他注解值；禁止普通类实例、闭包、Promise、运行时变量。普通注解暂不支持直接传递类型引用；类型语法参数由宏处理。
 - 普通注解、编译器内建注解、编译期宏均使用 @，但语义独立；不支持普通函数作为运行时 Decorator。
 
 ### 1.13.2 注解目标
@@ -611,6 +602,8 @@ enum AnnotationTarget {
 - 内建 @Target 本身具有 @Repeatable，接受多个目标；多个 @Target 的目标取并集并去重，顺序无关。普通可重复注解仍保留重复实例与源码顺序。
 
 ```ts
+import { AnnotationTarget, Target } from "std"
+
 @Target(AnnotationTarget.ClassDeclaration)
 @Target(AnnotationTarget.ClassMethodDeclaration)
 annotation Route {
@@ -625,39 +618,50 @@ annotation Inject {}
 
 ### 1.13.3 保留、重复、继承与内建注解
 
-- RetentionPolicy 为 Source、Binary、Runtime；默认 Source（仅编译期），Binary 保留于编译产物但不开放运行时读取，Runtime 可由未来反射 API 读取。使用 @Retention 指定。
+- `AnnotationRetention` 为 Source、Binary、Runtime；默认 Source（仅编译期），Binary 保留于编译产物但不开放运行时读取，Runtime 可由未来反射 API 读取。使用 @Retention 指定。
 - 默认禁止重复；@Repeatable 显式允许重复并保留源码顺序。默认不继承；@Inherited 仅沿类继承传播，不沿接口、方法重写或全局扩展传播。
 - 内建注解按声明身份识别，而非字符串名称；同名用户声明不能伪造编译器语义。@Target、@Retention、@Repeatable、@Inherited 为内建元注解；@Evaluation、@Platform、@Architecture 为编译器标准库内置宏，按声明身份识别。内置宏可拥有普通宏不具备的语义权限。
 
 ### 1.13.4 编译期宏与 AST
 
-- 引入 `macro`；使用 @ 调用。首参数由编译器传入被修饰 AST 节点，其类型限定合法目标，其余参数为调用配置。宏在编译期执行，不进入最终运行时。
+- 引入 `macro`；使用 `@Macro` 修饰已有目标节点调用。首参数恒为被修饰的目标 AST 节点，其类型限定合法目标，其余参数为调用配置。合法调用位置包括声明（class、interface、enum、type、function、namespace、import、export 等）、类成员、接口成员、参数及普通语句；不支持独立表达式宏。宏在编译期执行，不进入最终运行时。
 - 宏作为模块成员使用普通 ESM 导入导出，不引入宏包；导入宏本身不触发运行时模块初始化。
-- AST 节点类型统一使用完整英文名称，不使用 Decl、Expr、Stmt 等缩写，例如 ClassDeclaration、FunctionDeclaration、MethodDeclaration、CallExpression、ArrowFunctionExpression、ReturnStatement、BlockStatement。完整继承体系待定。
-- 提供类型安全 AST API（std/ast），支持独立节点工厂函数、字符串解析与 `quote` 代码引用；quote 生成 AST 而非执行代码，插值直接插入 AST 而非字符串拼接，详见 1.13.8。
+- 除首参数外的配置参数按形参静态类型分派：形参类型为 `Node`（或其子类型、节点数组）时，编译器不对调用处实参求值，直接将对应语法解析为 AST 节点传入；形参类型为普通值类型（基础值、常量枚举、数组、元组、注解值等）时，在调用点按编译期常量求值传入。支持默认参数、可选参数 `?` 与剩余参数 `...rest`。
+- 返回值语义：返回单个节点时替换目标；返回非空节点数组时按数组顺序替换目标；返回空数组 `[]` 时移除允许省略的目标（仅允许在声明、语句、类/接口成员、参数等列表位置）；返回 `void` 时保留原目标节点，使宏对目标节点的原地修改直接生效。显式返回类型约束节点种类。
+- 宏修饰导出的声明时，未显式设置导出标志的替换声明沿用原声明的 `isExported` / `isDefaultExport`；若替换声明已显式设置导出标志，或结果本身为 `ExportDeclaration` / `ExportDefaultDeclaration`，则使用结果自带的导出形式。展开后仍须满足普通 ESM 规则，例如每个模块最多一个默认导出。
 
 ```ts
-import { ClassDeclaration } from "std/ast"
+import type { FunctionDeclaration } from "std/ast"
+import { Console } from "std/process"
 
-export macro Serializable(declaration: ClassDeclaration): ClassDeclaration {
-  return declaration
+macro Replace(_node: FunctionDeclaration) {
+  return quote {
+    export function greet() {
+      Console.log("Hello")
+    }
+  }
 }
+
+@Replace
+export function greet() {}
 ```
 
-### 1.13.5 统一宏模型、作用域与卫生（已确认）
+### 1.13.5 统一宏模型、作用域与卫生
 
 - 统一使用 `macro`，不区分语法宏、类型宏或导入宏声明类别；不引入 `MacroPhase` 或 `@MacroPhase`。编译器内部自动调度宏及按需语义分析，允许宏查询语义类型并转换当前声明；最终生成代码必须通过正常类型检查。
-- 支持用户自定义导入宏及内置条件导入宏；普通注解不得修饰 import，AnnotationTarget 保持 15 项。ImportDeclaration AST 保留。导入宏在其目标依赖解析前按需执行，无法解析的宏依赖循环报编译错误。
-- 支持查询当前模块及静态依赖图（跨模块只读）；禁止修改其他模块及任意源文件。默认禁止网络和系统命令；额外源文件生成待讨论。
-- 默认宏卫生，通过符号身份防止意外捕获；同一声明的宏按源码从上到下处理，依赖调度细节待定。递归展开受深度与计算预算限制，超限报编译错误。
+- 静态导入可由首参数接受 `ImportDeclaration` 的宏修饰，包括用户宏和内置条件宏。导入宏在目标依赖解析前按需执行，无法解析的宏依赖循环报编译错误。
+- 宏在编译期执行，但开放全量运行时能力；支持 `async macro`（返回 `Promise<Node | Node[] | void, Error>`），若返回的 Promise 拒绝，编译器将其转为 `Error` 级编译诊断并中止该宏展开。调用 `MacroContext.report(diagnostic)` 仅记录诊断，不中止宏执行，宏继续运行直至正常返回或结束。
+- 支持查询当前模块及静态依赖图（跨模块只读）；禁止修改其他模块及任意源文件；额外源文件生成待讨论。
+- 宏展开顺序：条件宏（`@Platform`、`@Architecture`、`@Evaluation`）优先处理并裁剪未选中分支；内外嵌套宏按由外向内（Top-Down）顺序展开；同一目标叠加多个宏时按源码从上到下流水线执行：前一个宏返回 `void` 时保留原目标（含原地修改）传给下一宏，返回单个兼容节点时传给下一宏，返回空数组 `[]` 移除目标时跳过后续宏，返回多节点数组且同目标仍有后续宏时报编译错误；宏展开产出的代码若包含新的宏，继续递归展开直至收敛（受递归深度与计算预算限制，超限报编译错误）。
+- 默认宏卫生（通过符号身份防止意外捕获）：自由引用绑定到宏定义所在模块的导入，不要求调用方重复导入；`quote` 生成的顶层导出声明与类/接口成员名保持字面名称（调用方可直接按名访问），代码块内部的局部绑定默认卫生隔离以防止意外捕获或命名冲突。
 
 ### 1.13.6 注解参数、类型语法与编译期求值
 
 - 注解仅允许一个描述参数的空体构造器，参数属性隐式 readonly；支持普通、默认、可选、剩余参数及编译期展开，沿用位置参数绑定，不引入命名参数。V1 不支持普通字段、方法、访问器、静态成员、构造器重载、泛型或继承实现。
-- 参数允许 Number、String、Boolean、BigInt、null、undefined、字面量、常量枚举及递归合法的联合类型、交叉类型、类型别名、数组、元组、嵌套注解；禁止 Symbol、unknown、void、never、普通类实例、函数、Promise 和运行时变量。注解数据深度不可变；嵌套注解使用 `@Header(...)`，仅在合法常量上下文中作为值。
-- `TypeReference` 是命名类型引用 AST 节点，继承 TypeNode，包含名称及类型实参；TypeNode 表示类型语法，Type 表示解析后的语义类型。删除 `TypeReference<T>` 容器提案；普通注解暂不接受类型引用，宏可接受 TypeNode。AST 具体继承与构造 API 待定。
-- 常量求值按上下文触发，不引入 constexpr/comptime；const 不天然是编译期常量。支持基础字面量、内建算术/比较/逻辑/位运算、字符串拼接及模板、三元、match、常量枚举、可求值 const、数组元组构造和索引、确定性基础转换。普通函数和自定义运算符默认不可求值；普通类实例化、异步操作禁止（异常构造用于诊断的具体边界待定）。
-- 通过 `@Evaluation(EvaluationTarget.CompileTime)` 允许函数编译期执行；不引入 @CompileTime 或 @ConstEvaluable。允许局部 const/let、局部修改、条件、循环、递归、泛型、其他编译期函数及常量读取；禁止外部可观察副作用、文件系统、网络、系统时间、随机数、异步、默认禁止原生调用。编译期故障转为编译诊断；不存在同步异常捕获。
+- 参数允许 Int、Float、String、Boolean、null、undefined、字面量、常量枚举及递归合法的联合类型、交叉类型、类型别名、数组、元组、嵌套注解；禁止 unknown、void、never、普通类实例、函数、Promise 和运行时变量。注解数据深度不可变；嵌套注解使用 `@Header(...)`，仅在合法常量上下文中作为值。
+- `TypeReference` 继承 `TypeNode`，包含类型名称及类型实参。宏可通过 `TypeNode` 接收类型语法，通过 `Type` 表示解析后的语义类型。
+- 常量求值按上下文触发，不引入 constexpr/comptime；const 不天然是编译期常量。支持基础字面量、内建算术/比较/逻辑/位运算、字符串拼接及模板、三元、match、常量枚举、可求值 const、数组元组构造和索引、确定性基础转换。普通函数和自定义运算符默认不可求值；普通类实例化、异步操作禁止。
+- 通过 `@Evaluation(EvaluationTarget.CompileTime)` 允许函数编译期执行；不引入 @CompileTime 或 @ConstEvaluable。允许局部 const/let、局部修改、条件、循环、递归、泛型、其他编译期函数及常量读取；禁止外部可观察副作用、文件系统、网络、系统时间、随机数、异步、默认禁止原生调用。编译期故障转为编译诊断；不存在同步异常捕获。普通函数的编译期常量求值仍维持无外部可观察副作用的纯确定性限制，与开放全量运行时能力的 `macro` / `async macro` 保持区分。
 - 跨模块编译期求值使用 ESM，读取实现或编译期 IR，不执行目标模块顶层代码；常量循环依赖报错。设置指令、递归、内存、结果大小预算，超限报错；允许按实现、依赖、泛型及实参缓存。内建宏产生的语义元数据不受普通注解保留策略影响。
 
 ### 1.13.7 条件实现与内置宏
@@ -680,84 +684,352 @@ enum ArchitectureTarget {
 - 条件宏在普通宏展开、最终依赖解析及类型检查之前处理；未选中代码仍须词法和语法合法，但不参与名称解析、类型检查、普通宏展开、代码生成或初始化。条件导入不进入不匹配目标的依赖图。公开契约的跨目标验证方式待定。
 
 ```ts
+import { Architecture, ArchitectureTarget, Evaluation, EvaluationTarget, Platform, PlatformTarget } from "std"
+
 @Evaluation(EvaluationTarget.CompileTime)
 @Platform(PlatformTarget.Windows)
 @Architecture(ArchitectureTarget.X64)
-function calculate(): Number { return 100 }
+function calculate(): Int { return 100 }
 
 @Platform(PlatformTarget.Windows)
 import { openFile } from "./native/windows"
 ```
 
-- 静态 import 仅允许宏修饰，普通 annotation 禁止；AnnotationTarget 保持原 15 项，不增加 ImportDeclaration。AST 中保留 ImportDeclaration，用户宏可通过首参数类型匹配它；动态 import() 不因此成为宏目标。修改导入路径的宏须在最终依赖图建立前执行，具体阶段与循环处理待定。
-- 普通注解目标由 @Target 决定；用户宏目标由首个 AST 参数类型决定；内置宏可额外规定目标与特殊语义。未来 BuildMode、Backend、Feature、HostPlatform、HostArchitecture 等独立条件暂不引入。
+### 1.13.8 AST 公开接口、工厂与 quote
 
-### 1.13.8 AST 公开接口、工厂与 quote（已确认）
+- 总体约定：
+  - `std/ast` 不提供 `SyntaxKind` 枚举与 `parseAst()`；节点种类判定直接使用语言的 `match` 类型模式与 `instanceof`。
+  - 除 `SourceFile` 和抽象分类接口（`Node`、`Statement`、`Declaration`、`IterationStatement`、`ClassMember`、`InterfaceMember`、`Expression`、`Literal`、`TypeNode`、`Pattern`、`BindingPattern`）外，所有具体 AST 节点及 `Diagnostic` 通过与同名 `interface` 合并的 `namespace` 提供工厂函数 `Xxx.create(...)`。
+  - **只读与可变双层接口**：每个 AST 节点接口（包括 `Node`、`SourceFile` 及全部抽象与具体节点）均对应一个同前缀只读基接口 `ReadonlyXxx`，可变接口通过 `Xxx extends ReadonlyXxx` 继承之：
+    - `ReadonlyXxx` 仅暴露 `getXxx()`（子节点返回对应 `ReadonlyYyy`）、只读布尔属性 `readonly isXxx: Boolean` 与只读数组 `readonly xxx: ReadonlyArray<ReadonlyYyy>`；
+    - `Xxx extends ReadonlyXxx` 在其上追加 `setXxx(...): this`、可写布尔属性 `isXxx: Boolean` 与可变数组 `readonly xxx: Yyy[]`；
+    - 跨模块查询与语义类型引用的 AST 节点统一返回 `ReadonlyXxx`，在编译期静态禁止修改其他模块；当前模块节点为可变 `Xxx`，同时也兼容接收 `ReadonlyXxx` 的只读分析函数。
+  - 可变接口成员风格统一为三类，且标准库全面使用完整英文单词（不使用缩写），可选参数不额外套 `Optional<T>`：
+    1. **节点数组**：`readonly xxx: Yyy[]` 属性，允许直接原地修改数组（声明侧形参统一为 `readonly parameters: Parameter[]`，调用侧实参统一为 `readonly arguments: Expression[]`，不设独立 `Argument` 接口）。
+    2. **布尔标志**：可写属性 `isXxx: Boolean`（特例：`BooleanLiteral` 保留 `getValue(): Boolean` / `setValue(value: Boolean): this`）。
+    3. **其他单值 / 单节点**：`getXxx()` / `setXxx(...): this` 原地修改并返回 `this`；返回 `String` 名称用 `getName()`，返回 `Identifier` 节点一律用 `getIdentifier()`。
+  - 唯一标识符生成：`Identifier.create(name: String, unique?: Boolean): Identifier`（`unique` 默认为 `false`）。
+- 节点通过各具体节点命名空间的 `Xxx.create(...)` 或 `quote { ... }` 创建。公开函数签名以 `std/ast` 的声明文件为准。
 
-- AST 公开类型使用 interface 而非 class；具体实现由编译器标准库内部管理。节点名称使用完整英文名称。节点创建通过独立导出的 `createXxx()` 函数完成，不公开节点构造器，不引入独立 NodeFactory 对象。具体字段、工厂参数及节点更新 API 暂不定稿。
-- `quote` 不支持 `quote<T>` 语法；通过变量的类型标注提供预期 AST 语法类别。无歧义的自动推导及其他上下文位置的推导细节见候选方案。
-- 插值采用 `${expression}`（单节点）和 `${...expression}`（节点序列展开）；直接插入类型兼容的 AST 节点，不隐式转换字符串。插值表达式在宏执行期间求值；序列展开仅用于合法节点列表位置。
-- 宏上下文获取函数命名为 `useMacroContext()`，不使用 `getMacroContext()`。
+**基础层与文件**
+
+| 接口 | 成员 |
+| --- | --- |
+| `Node extends Cloneable` | `getSourcePosition(): Optional<SourcePosition>`、`clone(): this`（深拷贝子树）、`toString(): String`（输出对应源码文本；暂不提供 `getParent()`） |
+| `SourcePosition` | `getStart(): Int`、`getEnd(): Int`、`getLine(): Int`、`getColumn(): Int` |
+| `SourceFile extends Node` | `getSourcePath(): String`、`getSourceText(): String`、`readonly statements: Statement[]`（无 `create` 工厂） |
+| `Identifier extends Expression` | `getName(): String`、`setName(name: String): this`；`Identifier.create(name: String, unique?: Boolean): Identifier` |
+| `QualifiedName extends Node` | `getLeft(): Identifier | QualifiedName`、`getRight(): Identifier`（命名空间限定路径，递归成树） |
+| `Annotation extends Node` | `getExpression(): Expression`、`readonly arguments: Expression[]` |
+| `Interpolation extends Node` | `getExpression(): Expression`、`isSpread: Boolean`（`TemplateLiteral` 与 `QuoteExpression` 共用的插值节点）；工厂：`Interpolation.create(expression: Expression, isSpread?: Boolean): Interpolation` |
+| `Parameter extends Node` | `getPattern(): BindingPattern`、`getType(): Optional<TypeNode>`、`getDefaultValue(): Optional<Expression>`、`getAccessModifier(): Optional<AccessModifier>`、`isOptional: Boolean`、`isRest: Boolean`、`isReadonly: Boolean`、`readonly annotations: Annotation[]` |
+| `TypeParameter extends Node` | `getIdentifier(): Identifier`、`getConstraint(): Optional<TypeNode>`、`getDefault(): Optional<TypeNode>` |
+
+**声明与模块**（`Declaration extends Statement`；声明导出由 `Declaration` 与 `VariableStatement` 上的 `isExported` / `isDefaultExport` 以及 `TypeStatement` 上的 `isExported` 表达）
+
+| 接口 | 成员 |
+| --- | --- |
+| `ClassDeclaration` | `getIdentifier()`、`isAbstract`、`getExtends()`、`readonly typeParameters`、`readonly implements`、`readonly members`、`readonly annotations` |
+| `InterfaceDeclaration` | `getIdentifier()`、`readonly typeParameters`、`readonly extends`、`readonly members`、`readonly annotations` |
+| `EnumDeclaration` | `getIdentifier()`、`isTagged`、`readonly typeParameters`、`readonly members: EnumMember[]`、`readonly annotations` |
+| `EnumMember` | `getIdentifier()`、`getInitializer()`、`readonly parameters: Parameter[]` |
+| `TypeDeclaration` | `getIdentifier()`、`readonly typeParameters`、`getBound(): Optional<TypeNode>`、`getBody(): BlockStatement`；工厂：`TypeDeclaration.create(identifier: Identifier, body: BlockStatement, bound?: TypeNode): TypeDeclaration` |
+| `FunctionDeclaration` | `getIdentifier(): Optional<Identifier>`、`isAsync`、`isGenerator`、`readonly typeParameters`、`readonly parameters`、`getReturnType()`、`getBody()`、`readonly annotations` |
+| `NamespaceDeclaration` | `getIdentifier()`、`readonly statements` |
+| `AnnotationDeclaration` | `getIdentifier()`、`readonly parameters`、`readonly annotations` |
+| `MacroDeclaration` | `getIdentifier()`、`isAsync`、`readonly typeParameters`、`readonly parameters`、`getReturnType()`、`getBody()` |
+| `DeclareGlobalDeclaration` | `readonly statements` |
+| `ImportDeclaration` | `getFrom(): String`、`isTypeOnly`、`getDefaultImport()`、`getNamespaceImport()`、`readonly specifiers: ImportSpecifier[]`、`readonly annotations` |
+| `ImportSpecifier` | `getImported()`、`getLocal()`、`isTypeOnly` |
+| `ExportDeclaration` | `isTypeOnly`、`isAllExport`、`getFrom(): Optional<String>`、`getNamespaceExport()`、`readonly specifiers: ExportSpecifier[]` |
+| `ExportSpecifier` | `getLocal()`、`getExported()`、`isTypeOnly` |
+| `ExportDefaultDeclaration` | `getExpression(): Expression` |
+
+**类与接口成员**（辅助枚举 `AccessModifier { Public, Protected, Private }`）
+
+| 接口 | 成员 |
+| --- | --- |
+| `ClassMember` | `ClassFieldDeclaration`、`ClassMethodDeclaration`、`ClassGetterDeclaration`、`ClassSetterDeclaration`、`ClassConstructorDeclaration`、`StaticBlockDeclaration` |
+| `InterfaceMember` | `InterfaceFieldDeclaration`、`InterfaceMethodDeclaration`、`InterfaceGetterDeclaration`、`InterfaceSetterDeclaration`、`InterfaceCallSignature`、`InterfaceConstructSignature` |
+
+**语句**（辅助枚举 `VariableKind { Let, Const, Using }`）
+
+| 接口 | 成员 |
+| --- | --- |
+| `BlockStatement` | 语句块 |
+| `VariableStatement` | `getVariableKind()`、`isAwait`、`isExported`、`getPattern()`、`getType()`、`getInitializer()` |
+| `TypeStatement` | `isExported`、`getIdentifier()`、`readonly typeParameters`、`getType(): TypeNode`；工厂：`TypeStatement.create(identifier: Identifier, type: TypeNode): TypeStatement` |
+| `IfStatement` | `getCondition(): Expression`、`getThenBranch()`、`getElseBranch()` |
+| `IterationStatement extends Statement` | 抽象基类：`getLabel(): Optional<Identifier>`、`getBody(): Statement`；`LoopStatement` 名称预留给未来语法 |
+| `WhileStatement`、`DoWhileStatement` | `create(condition, body)` 参数顺序统一 |
+| `ForStatement`、`ForInStatement`、`ForOfStatement` | 迭代语句的具体形式 |
+| `ReturnStatement` | `getValue(): Optional<Expression | TypeNode>` |
+| `BreakStatement`、`ContinueStatement` | `getLabel()` |
+| `TryStatement` | `getBody()`、`readonly catches: CatchClause[]`、`getFinally()` |
+| `CatchClause` | `getPattern()`、`getGuard()`、`getBody()` |
+| `ExpressionStatement` | 表达式语句 |
+
+**表达式与字面量**
+
+| 接口 | 成员 |
+| --- | --- |
+| `Literal` | 抽象基类；具体字面量：`IntLiteral`、`FloatLiteral`、`StringLiteral`、`BooleanLiteral`（特例保留 `getValue()` / `setValue()`）、`RegExpLiteral`、`NullLiteral`、`UndefinedLiteral` |
+| `ArrayLiteral` | `readonly elements: Optional<Expression>[]` |
+| `TemplateLiteral` | `getTag(): Optional<Expression>`、`readonly quasis: String[]`、`readonly interpolations: Interpolation[]` |
+| `SpreadExpression`、`ThisExpression`、`SuperExpression`、`ParenthesizedExpression` | 复合与基础表达式 |
+| `UnaryExpression` | 辅助枚举 `UnaryOperator { Positive, Negation, LogicalNot, BitwiseNot }` |
+| `UpdateExpression` | 辅助枚举 `UpdateOperator { Increment, Decrement }`、`isPrefix` |
+| `BinaryExpression` | 辅助枚举 `BinaryOperator` 仅含 `Equal` / `NotEqual`，由 `isStrict: Boolean` 区分 `===` / `!==` 与 `==` / `!=` |
+| `AssignmentExpression` | 辅助枚举 `AssignmentOperator` |
+| `ConditionalExpression` | `getCondition()`、`getThen()`、`getElse()` |
+| `InstanceOfExpression`、`AsExpression` | 类型比较与受检查类型转换 |
+| `MemberExpression`、`IndexExpression` | 访问表达式，均从左到右递归嵌套成树 |
+| `CallExpression` | `isOptional`、`isNew`、`isTrailingClosure`、`getCallee()`、`readonly typeArguments`、`readonly arguments` |
+| `ArrowFunctionExpression`、`GeneratorFunctionExpression` | 箭头函数与匿名生成器函数 |
+| `MatchExpression`、`MatchArm` | 模式匹配表达式及其分支 |
+| `AwaitExpression`、`YieldExpression` | `AwaitExpression` 含 `getExpression()`；`YieldExpression` 含 `isDelegate` 与 `getValue(): Optional<Expression | TypeNode>`（与 `ReturnStatement` 对齐，同时支持生成器产出与类型计算块 `match` 分支的 `yield Type`） |
+| `ImportExpression` | `getFrom()` |
+| `QuoteExpression` | `quote` 表达式；`getBody(): Node`，内部插值共用 `Interpolation` 节点 |
+
+**类型节点**（`TypeNode extends Node`）
+
+| 接口 | 成员 |
+| --- | --- |
+| `TypeReference` | `getTarget(): Identifier | QualifiedName`、`readonly typeArguments` |
+| `UnionType`、`IntersectionType` | 联合与交叉类型 |
+| `ArrayType` | `isReadonly` |
+| `TupleType` | `isReadonly`、`readonly elements: TupleElement[]` |
+| `TupleElement` | 元组元素 |
+| `LiteralType`、`KeywordType` | `KeywordType` 使用 `KeywordTypeKind { Unknown, Never, Void, This }` |
+| `TypeQuery` | `typeof` 静态类型提取 |
+| `IndexedAccessType` | 索引访问类型，允许递归嵌套 |
+| `InferType` | `getIdentifier()`、`getConstraint()` |
+| `TypeMatch`、`TypeMatchArm` | 类型级模式匹配及其分支 |
+| `ConditionalType` | 与 TypeScript 条件类型 `T extends U ? X : Y` 一致；成员：`getCheckType()`、`getExtendsType()`、`getThenType()`、`getElseType()` |
+| `ParenthesizedType` | 括号类型 |
+
+**模式节点**（`Pattern extends Node`、`BindingPattern extends Pattern`；数组模式统一由 `ArrayPattern` 表达）
+
+| 接口 | 成员 |
+| --- | --- |
+| `IdentifierPattern` | `isMutable`、`getIdentifier()` |
+| `WildcardPattern` | 通配符模式 |
+| `LiteralPattern` | 字面量模式 |
+| `FloatConstantPattern` | 辅助枚举 `FloatConstantKind { NaN, Infinity, NegativeInfinity }` |
+| `TypePattern` | `isMutable`、`getIdentifier()`、`getType()` |
+| `OrPattern` | `readonly patterns` |
+| `ArrayPattern` | `readonly elements: Optional<Pattern>[]`、`getRest(): Optional<Pattern>` |
+| `EnumPattern` | `getEnumExpression()`、`isTagged`、`readonly arguments: Pattern[]` |
+- `quote { ... }` 生成所引用语法的 AST。变量的 AST 类型标注和显式返回类型可指定解析类别，写法如 `const node: TypeNode = quote { Int }`。`quote` 没有 `quote<T>` 形式。缺少类型上下文时，解析器根据语法推导类别。
+- 首参数类型指向语句或声明、且省略返回类型的宏，在 `return` 中将只含一个普通表达式的 `quote` 解析为 `ExpressionStatement`。此规则也适用于直接返回的数组元素、条件分支，以及括号或 `as` 包裹的引用。比如 `return [quote { Console.log("generated") }]` 返回一个语句节点的序列。独立的无类型标注变量初始化仍按一般规则解析，`const node = quote { Console.log("generated") }` 得到 `CallExpression`。
+- `${expression}` 插入单个兼容的 AST 节点，`${...expression}` 在合法的节点列表位置展开节点序列。插值表达式在宏执行时按外层作用域求值，被引用代码的局部声明在其自身词法作用域内绑定。`quote` 主体生成的代码在宏展开后进入正常名称解析和类型检查。
 
 ```ts
-export interface ClassDeclaration extends Declaration {
-  // 具体字段待定
-}
+import { Identifier, type ClassDeclaration, type TypeNode } from "std/ast"
+import type { Array } from "std/collections"
 
-// 工厂签名示意，具体参数待定
-export function createClassDeclaration(...args): ClassDeclaration { /* 内部实现 */ }
-
-const type: TypeNode = quote {
+const elementType: TypeNode = quote {
   Array<String>
 }
 
-const name = createIdentifier("User")
+const name = Identifier.create("User")
 const declaration: ClassDeclaration = quote {
   class ${name} {}
 }
 ```
 
-### 1.13.9 最小宏上下文（已确认）
+下面的宏返回两条语句，按顺序生成函数声明和调用语句。
+
+```ts
+import type { FunctionDeclaration } from "std/ast"
+import { Console } from "std/process"
+
+macro Generate(_node: FunctionDeclaration) {
+  return [
+    quote { function generated() {} },
+    quote { Console.log("generated") }
+  ]
+}
+
+@Generate
+function placeholder() {}
+```
+
+### 1.13.9 宏上下文、诊断与类型查询
 
 ```ts
 export interface MacroContext {
   getTypeChecker(): TypeChecker
   getSourceFile(): SourceFile
+  getPlatformTarget(): PlatformTarget
+  getArchitectureTarget(): ArchitectureTarget
   report(diagnostic: Diagnostic): void
 }
 ```
 
-- 通过 `useMacroContext()` 获取上下文。当前只公开以上三个方法，不增加 phase、目标平台/架构属性、资源读取或 reportDiagnostic 等接口。
-- TypeChecker、SourceFile、Diagnostic 的具体接口、AST 操作及节点更新 API 留给后续编译器标准库设计。
+在宏执行期间调用 `std/ast` 的 `useMacroContext()` 获取当前上下文。跨模块静态依赖图的只读查询由 `TypeChecker` 负责，不直接暴露在 `MacroContext` 上。
 
-## 1.14 Trap、资源失败与对象内存模型（已确认）
+```ts
+export enum DiagnosticSeverity {
+  Info,
+  Error,
+  Warning,
+}
+export interface Diagnostic {
+  getMessage(): String
+  setMessage(message: String): this
+  getSeverity(): DiagnosticSeverity
+  setSeverity(severity: DiagnosticSeverity): this
+  getCode(): Optional<String>
+  setCode(code?: String): this
+  getNode(): Optional<Node>
+  setNode(node?: Node): this
+}
+export namespace Diagnostic {
+  export function create(
+    message: String,
+    severity?: DiagnosticSeverity,
+    code?: String,
+    node?: Node,
+  ): Diagnostic
+}
+```
+
+语义类型 `Type` 与 `TypeChecker` 均为只读查询对象，不提供 `create` 工厂。基础类型（`Int`、`Float`、`String`、`Boolean`、`Object`、`RegExp`）作为标准库类归属 `Type.Class`，`Type.Keyword` 仅覆盖 `unknown`、`never`、`void`、`null`、`undefined`。
+
+```ts
+export interface Type extends Equatable<Type>, Comparable<Type> {
+  toString(): String
+}
+
+export namespace Type {
+  export interface Member {
+    getName(): String
+    getType(): Type
+    getAccessModifier(): AccessModifier
+    readonly isStatic: Boolean
+    readonly isReadonly: Boolean
+    readonly isOptional: Boolean
+    readonly isMethod: Boolean
+    getDeclaration(): Optional<ReadonlyNode>
+  }
+
+  export interface Keyword extends Type {
+    getName(): String
+  }
+
+  export interface Literal extends Type {
+    getValue(): Int | Float | String | Boolean
+  }
+
+  export interface Class extends Type {
+    getDeclaration(): ReadonlyClassDeclaration
+    readonly typeArguments: Type[]
+    getBaseType(): Optional<Type.Class>
+    getInterfaces(): Type.Interface[]
+    getMembers(): Type.Member[]
+    getMember(name: String): Optional<Type.Member>
+  }
+
+  export interface Interface extends Type {
+    getDeclaration(): ReadonlyInterfaceDeclaration
+    readonly typeArguments: Type[]
+    getBaseInterfaces(): Type.Interface[]
+    getMembers(): Type.Member[]
+    getMember(name: String): Optional<Type.Member>
+  }
+
+  export interface Enum extends Type {
+    getDeclaration(): ReadonlyEnumDeclaration
+    readonly isTagged: Boolean
+    readonly typeArguments: Type[]
+  }
+
+  export interface Function extends Type {
+    readonly isAsync: Boolean
+    readonly parameters: Type[]
+    getReturnType(): Type
+  }
+
+  export interface Union extends Type {
+    readonly members: Type[]
+  }
+
+  export interface Intersection extends Type {
+    readonly members: Type[]
+  }
+
+  export interface Tuple extends Type {
+    readonly isReadonly: Boolean
+    readonly elements: Type[]
+  }
+
+  export interface TypeParameter extends Type {
+    getName(): String
+    getConstraint(): Optional<Type>
+  }
+}
+
+export interface TypeChecker {
+  typeOf(expression: ReadonlyExpression): Optional<Type>
+  typeOf(typeNode: ReadonlyTypeNode): Optional<Type>
+  typeOf(
+    target:
+      | ReadonlyDeclaration
+      | ReadonlyTypeStatement
+      | ReadonlyVariableStatement
+      | ReadonlyClassMember
+      | ReadonlyInterfaceMember
+      | ReadonlyParameter,
+  ): Optional<Type>
+  resolveDeclaration(identifier: ReadonlyIdentifier): Optional<ReadonlyNode>
+  resolveDeclaration(qualifiedName: ReadonlyQualifiedName): Optional<ReadonlyNode>
+  resolveDeclaration(typeReference: ReadonlyTypeReference): Optional<ReadonlyNode>
+  getImportedSourceFile(
+    from: String,
+    relativeTo?: ReadonlySourceFile,
+  ): Optional<ReadonlySourceFile>
+  getAnnotations(
+    target:
+      | ReadonlyDeclaration
+      | ReadonlyClassMember
+      | ReadonlyInterfaceMember
+      | ReadonlyParameter,
+  ): ReadonlyArray<ReadonlyAnnotation>
+}
+```
+
+`Type` 复用 `std/operator` 协议：
+
+- `==` / `!=` 判断规范化后的类型等价（类型别名展开、联合/交叉成员顺序无关）；
+- `<=` 判断可赋值性（`source <= target` 表示 `source` 可赋值给 `target`），`<` 表示严格子类型，`>=` / `>` 表示超类型，无子类型关系时 `compareTo` 返回 `Ordering.Unordered`（四种大小比较均为 `false`）。
+
+`TypeChecker` 语义边界：
+
+- `typeOf` 对 `ClassDeclaration` 返回实例类型 `Type.Class`（非构造器类型）；对无值类型的声明（如 `NamespaceDeclaration`、`MacroDeclaration`、`AnnotationDeclaration`、`DeclareGlobalDeclaration`）、孤立未挂载节点或类型错误节点返回 `undefined`（不触发 Trap）。
+- `resolveDeclaration` 穿透 `import` / `export` 链，返回目标定义处的原始只读节点（可能为 `ReadonlyClassDeclaration`、`ReadonlyVariableStatement`、`ReadonlyTypeStatement`、`ReadonlyParameter` 等）；无法解析时返回 `undefined`。
+- `getImportedSourceFile` 默认相对当前宏调用所在模块解析 `from`，传入 `relativeTo` 时相对目标模块解析；不在静态依赖图中时返回 `undefined`。
+- `getAnnotations` 仅返回目标上生效的普通注解（不含已消费的 `@Macro` 标记），并包含沿类继承链传播的 `@Inherited` 注解。
+
+## 1.14 Trap、资源失败与对象内存模型
 
 ### 1.14.1 Trap 与索引
 
 - Trap 是不可恢复的运行时故障，不是 Error 或 Promise 拒绝，不能被 catch 或 Promise.catch 捕获，不参与拒绝类型推导，不保证 finally 或 dispose 执行。尽可能报告原因、源码位置和调用栈。
 - Trap 终止当前运行时实例；实例具有独立 GC 范围、全局状态、模块实例、事件循环与执行栈。宿主可获取诊断；宿主级不可隔离故障允许终止进程。编译期 Trap 转为编译诊断。
 - as 静态安全时直接转换，静态不可能时报编译错误，动态检查失败触发 Trap；安全检查使用 instanceof 或 match，不引入 as?。
-- Array、ReadonlyArray、String 的索引读取越界触发 Trap；数组索引必须为有限整数，负数直接索引无效。数组 at(index: Number): Optional<T> 支持负数从末尾计数，无效索引返回 undefined。元组静态越界编译错误，动态越界 Trap，动态结果为元素类型联合。Map 缺键返回 undefined；自定义容器遵循自身协议。
+- Array、ReadonlyArray、String 的索引读取越界触发 Trap；数组索引必须为合法 `Int` 范围，负数直接索引无效。数组 `at(index: Int): Optional<T>` 支持负数从末尾计数，无效索引返回 undefined。元组静态越界编译错误，动态越界 Trap，动态结果为元素类型联合。Map 缺键返回 undefined；自定义容器遵循自身协议。
 - 未初始化绑定访问、栈溢出、内存耗尽属于 Trap；文件、网络、解析等可恢复失败通过 Promise 拒绝。
 
 ### 1.14.2 资源释放失败
 
-- Disposable 保持单泛型 R extends Awaitable<void, Error>，普通 using 仅接受 void 释放，await using 支持 void 与 Promise<void,E>。释放按 LIFO 串行进行，失败后继续释放剩余资源。
-- 正常退出时释放拒绝替代原成功结果；已有拒绝时释放再次拒绝，构造 SuppressedError，新错误为 error，旧错误为 suppressed；多次失败依次嵌套。自动推导允许将聚合错误拓宽为 SuppressedError<Error, Error>，不要求精确嵌套类型。
-
-```ts
-export class SuppressedError<E extends Error = Error, S extends Error = Error> extends Error {
-  readonly error: E
-  readonly suppressed: S
-  constructor(error: E, suppressed: S) { /* runtime */ }
-}
-```
-
+- 释放顺序见 1.7.4。某次释放拒绝后，仍继续释放剩余资源。
+- 正常退出时释放拒绝替代原成功结果；已有拒绝时释放再次拒绝，以 `Error` 承载新错误，并通过 `cause`（`Optional<Error>`）串联先前错误，多次失败依次串联。暂不引入独立 `SuppressedError` 子类，自动推导不要求精确的 `cause` 链类型。
 - AbortSignal 保留 readonly aborted: Boolean 与 readonly reason: Optional<Error>，删除 throwIfAborted；调用者可返回 Promise.reject。可能失败的 Iterator.next 返回 Promise，通过 for await...of 消费，不增加同步异常泛型。
 
 ### 1.14.3 值与引用语义
 
-- Number、Boolean、BigInt、null、undefined、常量枚举为值语义；String 为不可变值语义；Symbol 为唯一标识值。Class、Array、Tuple、Map、Set、Function、Promise 为引用语义。联合类型、交叉类型、类型别名不改变实际类型的语义。
+- Int（含 Int.*）、Float（含 Float.*）、Boolean、null、undefined、常量枚举为值语义；String 为不可变值语义。Class、Array、Tuple、Map、Set、Function、Promise 为引用语义。联合类型、交叉类型、类型别名不改变实际类型的语义。
 - 赋值、传参、返回均按值传递；引用类型复制引用而非对象。Tuple 为固定长度引用容器，可变元组的别名共享修改；readonly 元组限制写入，不改变引用身份。
 - 带标签枚举为不可变值语义，无独立可观察引用身份；标签及载荷字段不可重新赋值，载荷中的引用仍共享对象，不深度复制。允许内联或共享存储。
 - 不引入 struct、所有权、借用检查、生命周期标注或析构函数。内存布局、栈堆分配及逃逸分析属于实现细节。
@@ -765,33 +1037,33 @@ export class SuppressedError<E extends Error = Error, S extends Error = Error> e
 
 ### 1.14.4 相等、哈希与复制
 
-- 默认基础值按值比较，Symbol 按唯一标识，常量枚举按枚举身份与成员值，带标签枚举按标签及载荷逐项比较，引用类型按身份。Equatable 可覆盖默认相等；== 与 === 同义，!= 与 !== 为其否定。
-- Object.is(a,b) 不调用 Equatable；引用按身份，值按内建值比较（Number 使用 SameValue：NaN 等于自身，正负零不同）。带标签枚举按标签及载荷内建比较。
+- 默认基础值按值比较，常量枚举按枚举身份与成员值，带标签枚举按标签及载荷逐项比较，引用类型按身份。Equatable 可覆盖默认相等；== 与 === 同义，!= 与 !== 为其否定。
+- `Object` 当前不提供任何静态或实例方法，方法规划留待后续。
 
 ```ts
 export interface Hashable extends Equatable {
-  hashCode(): Number
+  hashCode(): Int
 }
 export interface Cloneable<Output = this> {
   clone(): Output
 }
 ```
 
-- Hashable 要求相等值哈希相同；Map/Set 基础值使用 SameValueZero，普通引用按身份，Hashable 使用 equals/hashCode；仅 Equatable 的引用键仍按身份。键存储期间不得修改影响哈希及相等的状态，否则查找不受保证。
+- `Hashable`、`Cloneable` 归属 `std/types`。Hashable 要求相等值哈希相同；Map/Set 基础值使用 SameValueZero，普通引用按身份，Hashable 使用 equals/hashCode；仅 Equatable 的引用键仍按身份。键存储期间不得修改影响哈希及相等的状态，否则查找不受保证。
 - Cloneable 由实现决定浅拷贝或深拷贝并说明契约；无自动深拷贝、Copy 标记、对象展开复制或通用 structuredClone。
 
 ### 1.14.5 GC 与弱引用
 
 - 自动 GC 保证可达对象不被提前回收，支持不可达循环引用回收，不保证回收时机、固定地址或具体算法。GC 与确定性资源释放分离，不保证自动 dispose。
-- 支持 WeakRef<T extends Object>，constructor(target: T)，deref(): Optional<T>；目标须具有引用身份，回收后返回 undefined。暂不引入 FinalizationRegistry；WeakMap/WeakSet 后续标准库设计。
+- 弱引用相关 API（`WeakRef`、`WeakMap`、`WeakSet`、`FinalizationRegistry`）暂缓，留待后续标准库设计。
 
 ### 1.14.6 String
 
-- length 与索引使用 UTF-16 代码单元；普通 for...of 按 Unicode 码点遍历。标准库提供 codeUnits()、codePoints()、graphemes() 三层遍历能力。内部编码不强制，允许优化存储。
+- `length` 与索引使用 UTF-16 代码单元；`String` 实现 `Iterable<String>`，普通 `for...of` 按 Unicode 码点遍历。内部编码不强制，允许优化存储。
 
 ---
 
-## 1.15 标准库、Prelude 与二进制数据（已确认）
+## 1.15 标准库、Prelude 与二进制数据
 
 ### 1.15.1 模块入口
 
@@ -799,307 +1071,159 @@ export interface Cloneable<Output = this> {
 
 | 模块 | 主要导出 |
 | --- | --- |
-| `std` | Number、String、Boolean、BigInt、Symbol、Object、Error、RegExp、Optional、Nullable、Nullish、Disposable、WeakRef、Cloneable、Hashable、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、RetentionPolicy、AnnotationRetention、Repeatable、Inherited |
+| `std` | Int（含 namespace Int 定宽整数）、Float（含 namespace Float 定宽浮点）、String、Boolean、Object、Error、RegExp、Platform、PlatformTarget、Architecture、ArchitectureTarget、Evaluation、EvaluationTarget、Target、AnnotationTarget、Retention、AnnotationRetention、Repeatable、Inherited |
 | `std/operator` | 20 个运算符协议（Addition、Subtraction 等）及 Ordering |
+| `std/types` | 工具类型：Optional、Nullable、Nullish、NonNullable、Exclude、Extract、Callable、Parameters、ReturnType、Constructor、InstanceType、ConstructorParameters、Awaitable、Awaited、AwaitedError；核心协议：Disposable、Cloneable、Hashable |
 | `std/collections` | Array、ReadonlyArray、Map、Set、Iterator、Iterable、Generator、IteratorResult |
-| `std/async` | Promise、Awaitable、Awaited、AwaitedError、AbortController、AbortSignal、定时器 |
+| `std/async` | Promise、AbortController、AbortSignal、定时器 |
 | `std/binary` | ArrayBuffer、SharedArrayBuffer、DataView、TypedArray 系列、Atomics、TextEncoder、TextDecoder、Base64 |
 | `std/utils` | Math（namespace）、Date、JSON（namespace） |
-| `std/process` | Console |
-| `std/ast` | AST 接口、独立工厂函数、SyntaxKind、SourceFile、Type、TypeChecker、MacroContext、useMacroContext、Diagnostic 及相关类型 |
+| `std/process` | Console（namespace） |
+| `std/ast` | AST 节点接口及同名工厂命名空间（`Xxx.create`）、SourcePosition、SourceFile、Type、TypeChecker、MacroContext、useMacroContext、Diagnostic、DiagnosticSeverity 及相关枚举 |
 
-`std` 是核心模块而非全部子模块的聚合入口。不保留 `std/core`、`std/text` 或 `std/compiler`。上述为模块归属规划，不代表全部 API 签名已经定稿。
+`std` 是核心模块。各子模块的公开签名以仓库内的 [标准库声明](stdlib) 为准。
+
+全语言删除 `Symbol`、`Number`、`BigInt` 与 `WeakRef`，不再作为类型或标准库导出。基础类型（`Int`、`Float`、`String`、`Boolean`）删除 `valueOf()` 与本地化方法（`toLocaleString`、`localeCompare`、`toLocaleLowerCase`、`toLocaleUpperCase` 等留待后续 `std/intl`），构造暂设为 `private constructor()`；`Object` 暂不提供任何静态或实例方法，留待后续规划。内置错误类当前仅保留 `Error`，提供 4 个可写字段：`name: String`、`message: String`、`cause?: Optional<Error>`、`stack?: Optional<String>`；其他内置错误子类留待后续规划。
 
 ### 1.15.2 Prelude 与规范身份
 
-- 固定 Prelude 成员为 `Number`、`String`、`Boolean`、`BigInt`、`Symbol`、`Object`，均来自 `std`，无需 import；V1 不提供用户自定义 Prelude 配置。
-- 其余标准库类、接口、枚举、函数、工具对象和内置宏均需显式导入，包括 RegExp、Error、Optional、Array、Promise。`unknown`、`never`、`void`、`null`、`undefined` 仍为语言自身特殊类型或字面量。
+- 固定 Prelude 成员为 `Int`、`Float`、`String`、`Boolean`、`Object`、`RegExp`，均来自 `std`，无需 import；V1 不提供用户自定义 Prelude 配置。
+- 其余标准库类、接口、枚举、函数、工具对象和内置宏均需显式导入，包括 Error、Optional、Array、Promise。`unknown`、`never`、`void`、`null`、`undefined` 仍为语言自身特殊类型或字面量。
 - 显式导入 Prelude 成员及别名合法，引用同一规范声明，不产生重复身份。Prelude 不要求生成 ImportDeclaration AST，也不因名称预导入而执行整个 std 初始化。
-- 基础类型的标准库声明不改变原始值语义、转换规则或 Object 的既有约束。编译器通过规范声明身份识别基础类型、Array、Promise、迭代与释放协议、运算符协议等，不依赖名称拼写。
+- 基础类型的标准库声明不改变原始值语义，不引入包装对象，构造暂设为 `private constructor()`；`Object` 当前不提供方法。编译器通过规范声明身份识别基础类型、Array、Promise、迭代与释放协议、运算符协议等，不依赖名称拼写。
 - 数组字面量、async 返回类型推导及其他内建语义可以直接引用规范类型，无需源码显式导入；显式书写标准库类型名称则必须导入。本文其他章节的独立签名及示例可省略展示 import，不表示名称隐式全局可用。
-- 保留数组字面量及 Array 的编译器识别能力；Array 类属于 `std/collections`，不是 Prelude。T[] 类型简写是否删除仍待确认。
 
 ```ts
-import { RegExp, Optional } from "std"
+import { type Optional } from "std/types"
 import { Array } from "std/collections"
 import { Promise } from "std/async"
 import { Uint8Array, TextEncoder, Base64 } from "std/binary"
 import { JSON } from "std/utils"
-import { TypeNode, useMacroContext } from "std/ast"
+import { type TypeNode, useMacroContext } from "std/ast"
 const name: String = "Hello"
-const values: Array<Number> = [1, 2, 3]
+const values: Array<Int> = [1, 2, 3]
 ```
 
 ### 1.15.3 二进制对象与并发范围
 
-- 引入 ArrayBuffer、SharedArrayBuffer、DataView、TypedArray 公共抽象、Int8Array、Uint8Array、Uint8ClampedArray、Int16Array、Uint16Array、Int32Array、Uint32Array、Float16Array、Float32Array、Float64Array、BigInt64Array、BigUint64Array 及 Atomics，尽量沿用 JS API；数值数组元素为 Number，大整数数组元素为 BigInt，不新增基础数值类型。
+- 引入 ArrayBuffer、SharedArrayBuffer、DataView、TypedArray 公共抽象、Int8Array、Uint8Array、Uint8ClampedArray、Int16Array、Uint16Array、Int32Array、Uint32Array、Float16Array、Float32Array、Float64Array 及 Atomics，尽量沿用 JS API；元素按对应整数/浮点类型映射，具体签名留待 `std/binary` 细化。
 - TextEncoder、TextDecoder 和 Base64 归入 `std/binary`；默认文本编码方向为 UTF-8，流式编码器及精确 API 待设计。RegExp 归入 `std`，JSON 归入 `std/utils`，错误报告遵循 Promise/Trap 模型。
 - Worker、Channel、Mutex、Semaphore、跨运行时消息传递、多线程调度及共享内存一致性规则暂缓，不视为已确认的 API。保留既有 Promise、async/await、单执行上下文与协作式取消方向；事件循环精确调度、Atomics 等待和共享内存规则待定。
 
-
-### 1.15.4 内置宏与元注解的归属（已确认）
+### 1.15.4 内置宏与元注解的归属
 
 - `Platform`、`Architecture`、`Evaluation` 内置宏及其相关枚举归入 `std`；`Target`、`Retention`、`Repeatable`、`Inherited` 元注解及相关枚举同样归入 `std`。其原有语义不变，均需显式导入，不属于 Prelude。`@Transparent` 已移除。
 - `std/ast` 专用于 AST、语义类型查询、宏上下文及编译诊断 API，不作为通用内置宏的集中入口。`macro` 与 `quote` 仍是语言关键字。
 
-### 1.16 声明文件（已确认）
+### 1.15.5 核心模块 `std` 基础类型契约
+
+- **失败边界原则**：外部数据解析（`Int.parse`、`Float.parse`、`RegExp.parse`）通过 `Promise<T, Error>` 报告可恢复失败；合法缺失值（如 `at`、`charCodeAt`、`codePointAt`、`RegExp.exec`、`String.match`）返回 `Optional<T>`；违反调用前提的非法参数与越界（如 `radix` 超出 `2..36`、`toFixed`/`toExponential`/`toPrecision` 位数越界、`repeat` 负数、`fromCodePoint` 非法码点、`matchAll`/`replaceAll` 缺少 `g` 标志、`toInt` 非有限值或越界）保持同步并触发 Trap。
+- **协议实现**：
+  - `Int`（含 `Int.*`）实现 `std/operator` 的全部算术（6）、位运算（6）、一元（`Positive`、`Negation`、`BitwiseNot`）、`Equatable`、`Comparable` 及 `std/types` 的 `Hashable`；
+  - `Float`（含 `Float.Float32`）实现 `std/operator` 的全部算术（6）、一元（`Positive`、`Negation`）、`Equatable`、`Comparable` 及 `Hashable`（不含位运算）；
+  - `Boolean` 实现 `LogicalNot`、`Equatable`、`Hashable`；
+  - `String` 实现 `Addition`、`Equatable`、`Comparable`、`Hashable`、`IndexReadable<Int, String>` 与 `Iterable<String>`。
+- **Prelude 类与 `Error` 公开成员**（`Int`、`Float`、`String`、`Boolean`、`RegExp` 均采用 `private constructor()`）：
+  - **`Boolean`**：`toString(): String`。
+  - **`Object`**：暂不提供任何静态或实例方法，留待后续规划。
+  - **`Int`**（含 `namespace Int` 下同构定宽类型 `Int8`、`Int16`、`Int32`、`UInt8`、`UInt16`、`UInt32`、`UInt64`）：
+    - 静态方法：`static getMinValue(): Int`、`static getMaxValue(): Int`、`static parse(text: String, radix?: Int): Promise<Int, Error>`；
+    - 实例方法：`toString(radix?: Int): String`、`toFloat(): Float` 及细分定宽转换方法（`toInt8()` / `toInt16()` / `toInt32()` / `toUInt8()` / `toUInt16()` / `toUInt32()` / `toUInt64()`，越界 Trap）。
+  - **`Float`**（含 `namespace Float` 下同构定宽类型 `Float32`）：
+    - 静态方法：`static getEpsilon(): Float`、`static getMinValue(): Float`、`static getMaxValue(): Float`、`static getNaN(): Float`、`static getPositiveInfinity(): Float`、`static getNegativeInfinity(): Float`、`static parse(text: String): Promise<Float, Error>`；
+    - 实例方法：`isFinite(): Boolean`、`isNaN(): Boolean`、`isInteger(): Boolean`、`toExponential(fractionDigits?: Int): String`、`toFixed(fractionDigits?: Int): String`、`toPrecision(precision?: Int): String`、`toString(radix?: Int): String`、`toInt(): Int`（向零截断，非有限或越界 Trap）。
+  - **`RegExp`**（辅助类型收纳于 `namespace RegExp`：`RegExp.Match`、`RegExp.MatchIndices`、`RegExp.MatchRange`、`RegExp.Groups`、`RegExp.ReplacementCallback`）：
+    - 静态方法：`static parse(pattern: String, flags?: String): Promise<RegExp, Error>`、`static escape(text: String): String`；
+    - 实例属性：只读 `source`、`flags`、`dotAll`、`global`、`hasIndices`、`ignoreCase`、`multiline`、`sticky`、`unicode`、`unicodeSets` 与可变 `lastIndex: Int`；
+    - 实例方法：`exec(text: String): Optional<RegExp.Match>`、`test(text: String): Boolean`、`toString(): String`。
+  - **`String`**：
+    - 属性与迭代：`readonly length: Int`、`iterator(): Iterator<String>`；
+    - 静态方法：`static fromCharCode(...codeUnits: Int[]): String`、`static fromCodePoint(...codePoints: Int[]): String`、`static raw(template: String.RawTemplate, ...substitutions: unknown[]): String`；
+    - 实例方法：`at(index?: Int): Optional<String>`、`charAt(index?: Int): String`、`charCodeAt(index?: Int): Optional<Int>`、`codePointAt(index?: Int): Optional<Int>`、`startsWith`、`endsWith`、`includes`、`indexOf`、`lastIndexOf`、`isWellFormed`、`slice`、`substring`、`concat`、`repeat`、`padStart`、`padEnd`、`trim`、`trimStart`、`trimEnd`、`toLowerCase`、`toUpperCase`、`normalize(form?: "NFC" | "NFD" | "NFKC" | "NFKD")`、`toWellFormed`、`toString`、`search(pattern: RegExp): Int`、`match(pattern: RegExp): Optional<Array<String> | RegExp.Match>`、`matchAll(pattern: RegExp): Iterator<RegExp.Match>`、`replace`、`replaceAll`、`split`（`search`、`match`、`matchAll` 仅接受已编译的 `RegExp`）。
+  - **`Error`**：`constructor(message?: String, cause?: Error)`、4 个可写字段（`name: String`、`message: String`、`cause?: Optional<Error>`、`stack?: Optional<String>`）与 `toString(): String`。
+
+## 1.16 声明文件
 
 - 引入 `.d.tsp` 声明文件，定位类似 TypeScript 的 `.d.ts`：描述公开 API 的类型及签名契约，不包含普通运行时实现。
 - 标准库采用 `.d.tsp` 文件声明公开 API；实际行为由对应实现提供，声明文件本身不替代实现。原生绑定、运行时链接及编译器内建实现的具体机制待定。
-- 声明文件不改变既有模块身份、Prelude 或显式导入规则。
-
 - `.d.tsp` 后缀自动建立声明上下文，无需逐项使用 `declare`。函数、方法、构造器可省略实现体；类字段、const、let 可仅声明类型而不提供初始化器。普通源码仍遵循既有实现要求。
 - 允许 class、interface、enum、type、function、const、let、namespace、annotation、macro 签名及 ESM import/export；禁止普通运行时语句和实现体，不生成运行时代码。
 - `type` 类型计算块的 return/match 等编译期类型计算、联合/交叉类型别名及注解定义属于契约的一部分，允许保留；宏仅声明签名，实际实现另行绑定。
-- 标准库内部可按文件拆分，通过 index.d.tsp 统一导出，保持八个公开模块入口不变。普通源码扩展名 `.tsp` 暂定；原生绑定不提前引入 native/extern 关键字。
+- 普通源码使用 `.tsp`。标准库可通过 `index.d.tsp` 组织内部文件及公开导出。
 
-### 1.17 标准库 API 兼容与文档（已确认）
+## 1.17 标准库 API 兼容与文档
 
 - 整个标准库（不限基础类型）以正式发布的 ECMAScript 标准 API 及相关 Web 标准 API 为兼容基准。原则上完整同步适用的方法、属性、静态常量、参数顺序、默认值、重载、返回值及可观察行为；不随意重命名。后续正式标准更新纳入兼容审查，不自动引入未定稿提案或 Annex B 历史兼容 API。
-- 本语言既有规范优先：不得因兼容而恢复 any、原型链、包装对象、匿名对象/函数类型、Thenable、同步异常或已删除语法。使用具名接口、联合/交叉类型、Promise 拒绝及 Trap 等现有机制适配。std/ast 自主设计，不要求兼容 TypeScript Compiler API。实现不强制依赖 JS 引擎。
-- 所有标准库公开声明必须提供详尽的 JSDoc 风格文档注释，质量至少达到 TypeScript lib.*.d.ts 水平，并尽可能超过；公开 API 文档覆盖率为 100%。
-- 覆盖类、接口、枚举及成员、类型别名、函数、方法、构造器、字段、属性、getter/setter、宏、注解、常量、泛型参数及每个重载。说明用途、参数及类型参数、返回值、约束、可观察行为、副作用、边界条件，以及适用时的 Promise 拒绝、Trap、内存语义、宏展开和注解目标等。非平凡 API 应提供有帮助的示例；不得仅以重复签名的注释代替说明。
+- 本语言既有规范优先：不得因兼容而恢复 any、原型链、包装对象、`Symbol`、`Number`、`BigInt`、`valueOf()`、本地化方法、匿名对象/函数类型、Thenable、同步异常或已删除语法。使用具名接口、联合/交叉类型、Promise 拒绝及 Trap 等现有机制适配。std/ast 自主设计，不要求兼容 TypeScript Compiler API。实现不强制依赖 JS 引擎。
+- 每个标准库公开声明及其公开成员、泛型参数和重载都须有 JSDoc 风格的文档说明。注释说明用途、参数、返回值、约束、副作用和边界条件，并按需说明 Promise 拒绝、Trap、内存语义、宏展开规则或注解目标。非平凡 API 应提供使用示例。
 
+## 1.18 Tree Shaking 与死代码消除
 
+### 1.18.1 定位与默认行为
 
----
+- Tree Shaking 是编译器的内建默认行为，不提供开关选项。
+- 分析与裁剪统一发生在宏展开及名称/类型解析之后、各后端代码生成之前，保证 JS 后端与 Native 后端共享一致的裁剪语义。
+- 严格遵守语义等价（As-If）原则：不得改变程序的可观察行为，包括 I/O、状态修改、模块初始化顺序、Promise 拒绝及 Trap。
 
-# 2. Proposals（候选方案）
+### 1.18.2 裁剪粒度
 
-- 标准库文档配套候选：统一英文，兼容 JSDoc/TSDoc 标签，扩展 @rejects、@trap、@complexity；容器复杂度说明、CI 文档覆盖及示例编译检查、LSP 与文档生成集成。具体标签和工程要求尚待确认。
+- **编译期裁剪**：`@Platform`、`@Architecture`、`@Evaluation` 未选中分支，`macro` / `async macro`，`import type`，以及 `std/ast`、`std/types` 等纯编译期声明及导入不进入运行时。
+- **模块级裁剪**：没有任何可达导出且编译器静态证明顶层求值无副作用的模块，从初始化图与最终产物中移除；副作用导入（`import "./init"`）显式保活该模块的顶层初始化副作用，但其未使用的导出声明仍可裁剪。
+- **声明与重载级裁剪**：未被引用的函数、类、枚举、常量、变量、命名空间成员、`declare global` 全局扩展方法，以及静态重载解析中未被任何可达调用点命中的独立重载分支均可裁剪。
+- **类成员与 RTTI 级裁剪**：未被引用且未参与继承/接口多态派发的类成员，以及未被 `instanceof`、`as` 或泛型 RTTI 使用的类型描述符可裁剪；`@Retention(AnnotationRetention.Runtime)` 注解随其宿主声明的存活状态一并保留或裁剪。
 
-以下内容是此前讨论过的设计提案，尚未全部得到用户确认，不应视为正式规范。
+### 1.18.3 自动副作用与纯度分析
 
-## 2.1 基础类型命名扩展
-
-- 候选：将 `BigInt`、`Symbol` 也统一为大驼峰类型名称，并兼作构造/转换入口，保持原始值语义。
-- 候选：`Object` 作为非原始对象的通用类型名称；是否提供 `Object()` 构造入口尚未决定，初步倾向不提供通用构造器。
-
-## 2.2 接口默认实现与冲突处理
-
-- 候选：类自身显式实现优先于接口默认实现。
-- 候选：子接口默认实现优先于父接口默认实现。
-- 候选：多个接口提供冲突的默认实现时，要求类显式覆盖；不按接口声明或导入顺序决定胜负。
-- 候选：全局接口扩展中的同名同签名默认实现冲突应报错；不同方法或合法重载可以合并。
-- 候选：结构化类型兼容本身不注入接口默认方法；需要显式 `implements` 或继承关系。
-- 候选：全局接口扩展不得访问原类型私有成员，也不得增加实例存储字段。
-
-## 2.3 全局接口扩展
-
-- 核心语法与模块生效范围已确认，见 1.12.5；具体运行时分派实现仍可优化。
-
-## 2.4–2.5 运算符候选（已由 1.9 取代）
-
-- 旧扩展语法方案废弃。
-
-## 2.6 方法解析与扩展冲突
-
-候选解析优先级：
-
-1. 类自身实现的方法。
-2. 最具体的子接口默认实现。
-3. 唯一可用的接口默认实现。
-4. 没有实现时，如果调用要求该成员则报错。
-
-候选冲突规则：
-
-- 多个接口提供同名冲突默认实现：要求类显式覆盖。
-- 多个全局扩展提供相同签名默认实现：编译错误，不按导入顺序、依赖顺序或加载顺序选择。
-- 不同参数签名可以构成重载，按已确认的统一重载决议规则选择；无法唯一匹配时报错。
-- 全局扩展不允许访问原始类型私有成员，不允许增加实例存储字段。
-
-## 2.7 运算符修改（已由 1.9 取代）
-
-## 2.8 编译器与运行时路线
-
-- 候选：使用 Rust 编写编译器，生成 JavaScript，并以 QuickJS 作为第一阶段运行时。
-- 该路线尚未确认。
+- 模块副作用与表达式纯度完全由编译器静态自动判定；V1 不引入 `@Pure` 等显式纯度注解，也不引入 `sideEffects` 手动清单。
+- 字面量、声明本身、无外部写入且不可触发 Trap 的局部计算、已知纯标准库操作以及 `@Evaluation(EvaluationTarget.CompileTime)` 函数自动判定为无副作用；I/O、模块/外部状态修改、顶层 `await`、未知外部调用及未证明安全的构造器保守判定为有副作用。
+- **Trap 保守保留**：结果未被使用但运行时可能触发 Trap 的表达式（如动态数组索引 `items[0]`、动态 `as` 转换、可能溢出或除零的 `Int` 算术与除法等）保守保留，除非编译器可静态证明其绝不触发 Trap。
+- **隐式协议保活**：由运算符协议（`std/operator`）、`for...of`（`Iterable`/`Iterator`）、`using`（`Disposable`）、`Map`/`Set` 键（`Hashable`）隐式调用的方法必须计入可达依赖，不得误删。
+- **动态 `import()`**：因动态导入路径须编译期可确定，Tree Shaking 精确追踪其目标模块并保留目标可达导出。
 
 ---
 
-## 2.9 模式匹配（候选）
+# 2. 候选方案
 
+## 2.1 接口默认实现与扩展冲突
 
+- 方法解析依次选择类的显式实现、最具体的子接口默认实现、唯一可用的接口默认实现。多个同等适用的默认实现要求类显式覆盖。
+- 全局扩展提供的同签名默认实现冲突时报错。不同参数签名按普通重载规则处理。结构化兼容本身不安装默认方法，全局扩展不增加实例存储。
 
-- `match (value) { pattern => expression, ... }` 作为表达式；允许丢弃结果。按源码顺序匹配，首个匹配且 guard 成功的分支执行；无贯穿。
-- 模式比较、枚举及数组匹配语义见 Confirmed；通配与类型模式的完整静态检查规则仍待定。
-- guard 语法已确认：`pattern if (condition) => expression`；分支绑定及多模式守卫语义见 Confirmed。穷尽性检查、守卫覆盖及不可达诊断见 Confirmed。
-- 分支结果类型推导及控制流检查见 Confirmed。块分支返回值和模式替代语法见 Confirmed；运行时表示待定。
+## 2.2 类型与标准库
 
----
+- 对象模型可使用 `Map`、`Set` 表达动态键值集合，并以带标签枚举表达 JSON 数据。匿名对象类型、映射类型和索引签名的保留范围见 3.1。
+- 标准库文档可统一使用英文，沿用 JSDoc 或 TSDoc 标签，并为拒绝、Trap 和复杂度补充标签。可在 CI 中验证文档覆盖率及示例。
+- AST 可提供访客与遍历 API。
 
-## 2.10 Promise 与资源协议补充（候选）
+# 3. 待决定的问题
 
-- Promise 完整 API 签名、元组逐元素计算、空输入组合器、未处理拒绝及取消细节待定。通用 Callback<P,R> 不含异常泛型。
-- Error 的 name/message/stack 具体契约待定；释放失败聚合见 1.14.2；不得恢复同步抛出机制。
-- Generator 的完整输出及释放类型、AbortSignal 删除 throwIfAborted，使用 aborted 与 reason。
+## 3.1 类型与对象模型
 
-## 2.11 对象模型与类型计算补充（候选）
+- 匿名对象类型、映射类型和索引签名的适用范围，以及 JSON 与类实例的映射。
+- `Object` 的精确类型边界与方法规划、基础类型显式转换方案，以及外部 JavaScript 值的互操作规则。
+- 复杂交叉类型的成员冲突、递归型变、运行时类型的可判定边界和可变元组组合。
+- 类型计算预算、重载签名的关联提取、构造器重载提取及静态侧名义契约。
+- 接口默认方法与类字段、访问器或静态成员的同名冲突，以及绑定方法与重载集合的引用身份。
 
-- 名义及结构兼容已确认，见 1.3.4。
-- 删除匿名对象类型、对象映射类型、动态索引签名；保留 Map/Set；Object 作为引用类型公共类型，JSON 使用带标签枚举。以上尚未单独确认。
-- 类型计算与自动分发已确认，见 1.3.4。
+## 3.2 控制流、迭代与异步
 
-## 2.12 AST 与宏 API 补充（候选）
+- 自动分号插入与换行的完整规则，条件表达式的布尔转换，`for...in` 的遍历范围和属性顺序。
+- 模式匹配的特殊常量遮蔽、复杂公共类型的选择及稀疏数组语义。
+- 生成器的完整泛型签名、结束后重复 `next()` 的行为、`yield*` 的最终结果及可释放迭代器的协议识别。
+- Promise 组合器的元组推导和空输入、未处理拒绝及事件循环调度。
 
-- 统一宏模型的候选实现：按需语义分析、修改后增量失效、每个宏应用默认只执行一次、新生成宏继续展开、查询结果为分析快照；不可解析依赖循环报错。宏执行依赖与运行时依赖分离；同步执行、编译期函数调用及确定性沙箱的精确规则待确认。
+## 3.3 模块、宏与声明文件
 
-- 不可变 AST 与持久化共享；Node、Declaration、Expression、Statement、TypeNode、Pattern 等公开接口及 SyntaxKind 分类；完整继承关系、字段及节点更新 API 后续设计。
-- 宏返回单节点表示替换，节点数组表示按顺序展开，void 表示删除；返回结果必须符合原语法位置，删除仅限允许缺省或列表位置。候选类型别名 `MacroResult<T> = T | T[] | void` 表达三种结果；精确返回契约待确认。
-- quote 可在无歧义时自动推导节点类别，候选支持参数与返回值等上下文类型；歧义须提供类型标注。多节点 quote 的序列类型及解析规则待定。
-- useMacroContext() 候选支持宏辅助函数、条件、循环及重复调用（同次展开返回同一上下文），不采用 React Hooks 调用顺序限制；无宏上下文或普通运行时禁止。MacroContext 的公开接口已确定，见 1.13.9。
-- quote 卫生候选：新局部符号独立、外部引用优先宏定义环境、插值保留原绑定或解析上下文；显式捕获与生成代码依赖细节待定。
-- NodeVisitor、NodeTransformer、walk、transform 为候选遍历/转换 API；源码范围及宏调用、定义、生成来源映射与诊断 API 待细化。
+- 模块加载或链接失败后的重试，模块初始化故障与动态导入拒绝的边界，以及外部模块的绑定契约。
+- `type` 类型计算块与 `namespace` 的合并边界。
+- `.d.tsp` 声明与实现的匹配、解析优先级及第三方声明生成。
+- 注解常量求值的边界，条件实现的跨目标公开契约验证。
+- `quote` 在其他上下文中的类别推导、多个节点的解析边界、显式捕获与生成来源映射。
+- 宏语义查询的快照和失效规则、额外源文件生成及诊断预算。
 
-# 3. Open Questions（待解决问题）
+## 3.4 标准库与并发
 
-- `.d.tsp` 的完整形式文法、默认参数的具体表示、声明生成、声明与实现的匹配及解析优先级、第三方声明支持和标准库原生绑定机制待定。标准库逐项 API 签名及文档标签细节待审查。
+- 尚未确定的标准库签名，包括流式文本编码、二进制边界行为及 `T[]` 简写的保留范围，以及内置错误子类体系规划。
+- 多线程调度、跨运行时通信、共享内存一致性及 Atomics 等待规则。
 
-- 交叉类型的复杂成员冲突诊断、可变元组组合、泛型 RTTI 的具体实现与运行时可判定性、递归型变推导及约束规范化算法待细化。普通对象接口名义化已确认。
-
-## 3.1 语言基础与对象模型
-
-- 删除对象字面量后，匿名对象类型、映射类型、索引签名、结构化兼容性及 JSON 映射的取舍待定。
-- `Object` 的精确定义是什么：所有非原始值、普通对象，还是其他对象类型根类型？
-- BigInt、Symbol 的大写名称及 Prelude 归属已确认；具体转换入口契约待定。
-- 外部 JavaScript 互操作如何处理原型链、包装对象和动态属性？
-
-- 带标签 enum 的其余成员语法、构造、类型收窄、泛型，以及可选类型和类型推导中的联合语义待定。常量枚举已确认支持从 `0` 自动编号。
-
-- 类型计算的具体求解算法、预算默认值与重载关联提取待细化，核心规则见 1.3.4。
-- 索引访问与越界规则已确认，见 1.14.1。
-
-## 3.2 函数系统
-
-- Generator 结束后重复 next 的返回行为、void 枚举载荷表示、迭代协议结构化兼容边界、yield* 最终结果、Disposed 后 next 的具体返回行为待定。
-- for...of 对 Disposable 的运行时协议识别、同步循环遇到异步释放迭代器的处理，以及 void 返回类型的严格判定待定。
-- 构造器重载提取规则及静态名义接口实现待定；尾随闭包在复杂语法位置的解析消歧待细化；异步尾随闭包已取消；match 尾表达式规则已确认。
-- 重载具体程度的精确比较算法、次级优先规则相互冲突时的处理、泛型描述符优化、重载集合的运行时表示及引用身份待定。
-- 自动绑定方法的身份、生命周期与垃圾回收如何实现？
-- `Reflect.apply()` 等反射 API 是否允许，以及如何保证不能绕过实例方法绑定规则？
-
-## 3.3 接口默认实现与全局声明合并
-
-- 默认方法的继承、覆盖、冲突规则最终如何定稿？
-- 全局扩展的具体分派实现及重复引用去重算法待细化（生效范围见 1.12.5）。
-- 接口默认方法与类字段、访问器、静态成员发生同名冲突时如何处理？
-- 结构化类型兼容与默认方法注入之间的边界如何定义？
-
-## 3.4 运算符系统
-
-- 固定协议的多泛型实现冲突、内建数值细节、哈希实现细节待细化；对象身份与索引规则见 1.14。
-
-## 3.5 控制流与语法清理
-
-- ASI 是否完全沿用 TypeScript 规则？固定运算符与换行如何交互？
-- 条件表达式是否继续要求 `Boolean`，还是沿用 TypeScript/JavaScript 的 Truthy/Falsy 语义？（此前助手提出过禁止隐式布尔转换，但用户尚未确认。）
-- `for...in` 的遍历范围、属性顺序和类型推导如何定义？
-- 迭代器提前退出的资源清理机制待定；V1 暂不引入 close()。
-
-- 公共类型的结构化选择算法、类型模式运行时可判定范围、稀疏数组细节待定。
-
-## 3.6 模块、注解与元编程
-
-- 模块加载或链接失败的重试策略、`type` 类型计算块与 namespace 合并细节、外部模块 FFI 契约待细化。
-- 注解值表示及编译期常量求值的剩余实现细节待细化；普通注解不直接接收类型引用。
-- AST 完整接口继承体系、不可变性细节、工厂参数与节点更新 API；宏返回契约（删除声明、生成多个或同级声明）。
-- quote 上下文推导边界、多节点类别、卫生及显式捕获规则；插值语法已确定。
-- 统一宏模型下的类型查询边界、导入宏依赖解析、语义快照及缓存失效；宏执行环境、沙箱、增量编译及额外源文件生成。
-- 宏诊断、错误与警告、源码定位、修复建议、可重复构建及计算预算的具体规则。
-
-## 3.7 错误处理、异步与运行时
-
-- Trap、转换、越界与释放失败规则已确认，见 1.14。
-- Promise API 精确签名、未处理拒绝、异步取消与事件循环规则待定。
-- 模块初始化故障与动态导入拒绝的边界、FFI 故障边界及运行时实例隔离实现待定。
-- Worker、Channel、Mutex、Semaphore、跨运行时消息传递、多线程调度暂缓；共享内存一致性、Atomics API、标准库 I/O、运行时实现待定。
-- 标准库精确签名、JSON 类实例映射、动态 RegExp 编译、二进制边界行为及 T[] 类型简写待定；模块归属见 1.15。
-
-## 3.8 编译器与工具链
-
-- Lexer、Parser、AST、类型检查、语义分析、运算符解析和代码生成的具体架构。
-- 如何提供 LSP、格式化器、测试运行器、包管理器和调试器？
-- 如何定义源映射、诊断格式、增量编译与缓存？
-
----
-
-# 变更记录
-
-- 0.1.0–0.1.23：此前逐步确认的语言设计决定与讨论记录，历史细节见早期版本。
-- 0.1.24：将文档重组为 Confirmed、Proposals、Open Questions 三部分；把已确认决定、候选方案和待解决问题分离。同步整理基础类型、类与接口、运算符、函数和对象模型相关内容。
-
-- 0.1.25：确认每个具体函数重载必须独立提供实现体，替代 TS 共享实现机制。
-
-- 0.1.26：确认删除 `A | B` 联合类型语法，改用 `enum` 定义；具体语义待定。
-
-- 0.1.27：确认 enum 同时支持透明联合、带标签联合和传统常量枚举；具体语法及消歧规则待定。
-
-- 0.1.28：确认三种枚举的混用边界；透明联合和常量枚举各自遵循 TS 对应规则，带标签枚举独立，三种形式不得在同一声明中混用。
-
-- 0.1.29：确认带标签枚举成员声明必须使用括号，无数据成员亦然。
-
-- 0.1.30：确认第一版带标签枚举不允许实例方法，必须支持模式匹配；记录 match 候选设计。
-
-- 0.1.31：确认删除 switch 语句，统一使用模式匹配进行多分支选择。
-
-- 0.1.32：确认 match 代码块使用 yield 返回分支结果；多模式使用 `||` 作为候选，尚待确认。
-
-- 0.1.33：确认多模式使用 `||`、yield 最近上下文优先及函数边界隔离、yield* 限制，以及生成器使用 yield match 产出匹配结果。
-
-- 0.1.34：确认类型模式与 if 条件守卫必须使用括号。
-
-- 0.1.35：确认所有 `||` 多模式必须整体使用括号。
-
-- 0.1.36：确认多模式绑定一致性、公共类型与显式标注、匹配顺序、守卫失败行为、绑定不可变性和作用域。
-
-- 0.1.37：确认模式匹配内建比较、特殊常量、标识符绑定、枚举及递归对象/数组匹配规则。
-
-- 0.1.38：确认 match 穷尽性、不可达与冗余诊断、类型收窄、公共类型推导及分支结果控制流规则。
-- 0.1.39：确认统一函数重载解析、静态分派、透明联合实参及一等重载集合规则。
-
-- 0.1.40：确认函数声明与提升、块级作用域及不可变绑定、普通函数表达式删除、箭头函数、参数系统、求值顺序、闭包与 this 边界、返回类型推导和路径检查；清理对应待解决问题。
-
-- 0.1.41：确认 Generator 与 Iterator/Iterable 协议、带标签迭代结果、单向生成器及 for...of 语义；暂不引入 close()，保留资源清理等待解决问题。
-
-- 0.1.42：确认统一 Disposable/ dispose 协议、using 与 await using、幂等性、LIFO、作用域退出、迭代器提前退出清理、Generator 释放状态及异常保留规则。
-
-- 0.1.43：同步 Awaitable 统一协议、类型安全 Promise、隐式异常效果、ThrowType、@Throws 多参数及展开、多 catch、无参数 catch、接口箭头类型限制和对象字面量删除；未确认的衍生规则保留候选。
-
-- 0.1.44：删除 type 与 keyof，确认三种 interface 声明形式、具名函数接口匹配限制及类型计算 return 单次返回语义；保留未确认的对象模型与类型计算细节。
-
-- 0.1.45：确认固定泛型接口多继承、暂不支持泛型剩余参数；新增透明接口及通用约束组合、成员合并、自动型变和运行时检查规则。
-
-- 0.1.46：确认构造签名接口、可选 new、禁止泛型直接实例化、无参数箭头尾随闭包及后缀链式调用、前置 async、闭包隐式返回；保留 RTTI 和异步链绑定等未决事项。
-
-- 0.1.47：确认泛型 RTTI、静态 typeof、运行时与类型级 instanceof、类型等价判断、受检查 as、删除 any/is、match 分支尾表达式；限制前置 async 仅绑定直接尾随闭包，链式异步回调使用普通箭头函数。
-
-- 0.1.48：取消异步尾随闭包，限定为同步无参数箭头函数；异步回调使用普通异步箭头函数。取代 0.1.46 和 0.1.47 的异步尾随闭包规则，其余链式调用及隐式返回规则保持不变。
-
-- 0.1.49：确认 TS/ESM 模块系统、访问控制、模块初始化异常与循环依赖、模块命名空间、RTTI 与类型专用导入、全局接口扩展；删除 declare module 和 # 私有字段，恢复并确认 TS 风格 namespace 及声明合并。
-
-- 0.1.50：确认 annotation、macro、quote、可重复 @Target、15 种注解目标（含 FunctionParameterDeclaration）、保留与继承策略、AST 全称命名、宏阶段与卫生、ESM 导入及跨模块只读查询；不引入运行时 Decorator，保留具体实现细节待议。
-
-- 0.1.51：确认注解参数限制、编译期常量求值、TypeReference AST 与语义 Type 分离、@Throws 等内置宏分类；新增独立 @Evaluation、@Platform、@Architecture 条件宏及实现选择；静态 import 仅允许宏，AnnotationTarget 保持 15 项。
-
-- 0.1.52：确认 AST 公开 interface 与独立 createXxx 工厂、暂缓节点更新 API、quote 通过变量类型标注指定类别且禁止 quote<T>、AST 插值语法、useMacroContext 命名；其余 AST 与宏 API 细节列为候选。
-- 0.1.53：统一宏模型，取消 MacroPhase 与语法宏/类型宏分类；确认最小 MacroContext 三方法接口，恢复用户自定义导入宏及内置条件导入宏，普通 import 注解仍禁止；具体标准库 API 与调度细节暂缓。
-
-- 0.1.54：恢复不可变 type 别名，禁止类型级 const/let；确认 match(T) 自动分发、infer、严格泛型推导、元组、受限索引访问、严格空安全与名义接口；明确不引入 as const。
-
-- 0.1.55：固定 20 个运算符协议，删除六个运算符宏；删除 throw、@Throws、ThrowType 和同步异常效果，统一使用 Promise<T,E>，保留 try/catch/finally 与 await 拒绝传播；转换、越界及释放失败待定。
-
-- 0.1.56：确认 Trap、as 与索引越界、await using 拒绝聚合、AbortSignal 简化；确认引用/值语义、不可变带标签枚举、浅层 readonly、Object.is、Hashable、Cloneable、GC、WeakRef、UTF-16 字符串及运行时实例隔离；不引入 struct。
-
-- 0.1.57：确认六个标准库入口、std/ast 命名、固定 Prelude、其余声明显式导入及规范身份识别；引入 JS 二进制对象，合并文本编码、Base64、RegExp 与 JSON 的模块归属；暂缓 Worker、Channel 等并发设计。
-
-- 0.1.58：确认通用内置宏与元注解归入 std，std/ast 专用于编译期元编程 API；引入 .d.tsp 签名声明文件并作为标准库公开契约形式，具体文法与实现绑定待定。
-
-- 0.1.59：确认 .d.tsp 声明上下文、允许声明及类型计算例外；全标准库以 JS 标准 API 为兼容基准；强制公开声明详尽文档注释与完整覆盖，文档标签、语言及 CI 配套方案暂列候选。
-
-- 0.1.60–0.1.62：将 20 个运算符协议与 `Ordering` 移至 `std/operator`，新增 `std/process`（`Console`），`Math` 与 `JSON` 调整为 `namespace`，`std` 仅保留根 `Error`；确认常量枚举从 `0` 自动编号（显式数字后继续递增，字符串后须显式初始化）；落地最小 JS 后端与 LLVM IR 原生后端。
-
-- 0.1.63：恢复类型级联合运算符 `A | B` 与交叉运算符 `A & B`（配合 `type` 别名命名），彻底移除 `@Transparent` 内置宏、透明联合枚举与透明接口；`enum` 收敛为常量枚举与带标签枚举两种形式，`interface` 收敛为四种形式；标准库 `Union`、`Intersection`、`Optional`、`Nullable`、`Nullish`（`std`）与 `Awaitable`（`std/async`）统一改写为 `export type` 别名。
-
-- 0.1.64：`type` 声明收敛为纯类型别名与类型计算块两种纯编译期形式；类型计算块取代原类型计算接口，支持可选 `: Bound` 返回上界并在声明期静态证明，内部仅允许单行局部 `type` 别名；`interface` 收敛为对象契约、函数签名与构造签名三种形式，不再承载编译期类型计算；`std/async` 的 `Awaited<T>` 与 `AwaitedError<T>: Error`、`std/collections` 的数组展平辅助改为 `type` 计算块，`std/ast` 移除 `InterfaceReturnDeclaration`。
-
-- 0.1.65：`std` 移除 `Union` 与 `Intersection` 工具类型别名，联合与交叉类型直接使用 `A | B`、`A & B` 语法；成员契约签名同步改用原生 `|` 语法（如 `Promise<U, E | F>`）；保留 `Optional<T>`、`Nullable<T>`、`Nullish<T>`（`std`）与 `Awaitable<T, E>`（`std/async`）。
+历次规范修订见 `language-design.md` 的 Git 历史。

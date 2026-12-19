@@ -139,9 +139,9 @@ fn identifier_name_contexts_allow_reserved_words() {
     parse_ok(
         r#"
 enum KeywordMembers { if = 0 }
-enum KeywordFields { Some(if: Number) }
+enum KeywordFields { Some(if: Int) }
 class KeywordClass { if(): void {} }
-interface KeywordInterface { if: Number }
+interface KeywordInterface { if: Int }
 
 const instance = new KeywordClass()
 instance.if

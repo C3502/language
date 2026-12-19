@@ -33,14 +33,14 @@ import { Error } from "std"
 
 enum Direction { Up = 0, Down = 1 }
 
-function number(direction: Direction): Number {
+function number(direction: Direction): Int {
   return match (direction) {
     Direction.Up => 1,
     Direction.Down => 2,
   }
 }
 
-function choose(flag: Boolean): Number {
+function choose(flag: Boolean): Int {
   return match (flag) {
     true => 1,
     false => 2,
@@ -49,7 +49,7 @@ function choose(flag: Boolean): Number {
 
 enum Result<T, E> { Ok(value: T), Err(error: E) }
 
-function unwrapOr(result: Result<Number, Error>, fallback: Number): Number {
+function unwrapOr(result: Result<Int, Error>, fallback: Int): Int {
   return match (result) {
     Result.Ok(value) => value,
     Result.Err(error) => fallback,
@@ -62,7 +62,7 @@ function unwrapOr(result: Result<Number, Error>, fallback: Number): Number {
         r#"
 enum Direction { Up = 0, Down = 1 }
 
-function number(direction: Direction): Number {
+function number(direction: Direction): Int {
   return match (direction) {
     Direction.Up => 1,
   }
@@ -72,7 +72,7 @@ function number(direction: Direction): Number {
     );
     assert_non_exhaustive(
         r#"
-function choose(flag: Boolean): Number {
+function choose(flag: Boolean): Int {
   return match (flag) {
     true => 1,
   }
@@ -86,7 +86,7 @@ import { Error } from "std"
 
 enum Result<T, E> { Ok(value: T), Err(error: E) }
 
-function unwrapOr(result: Result<Number, Error>): Number {
+function unwrapOr(result: Result<Int, Error>): Int {
   return match (result) {
     Result.Ok(value) => value,
   }
@@ -102,7 +102,7 @@ fn guarded_arms_do_not_prove_exhaustiveness() {
         r#"
 enum Direction { Up = 0, Down = 1 }
 
-function number(direction: Direction, enabled: Boolean): Number {
+function number(direction: Direction, enabled: Boolean): Int {
   return match (direction) {
     Direction.Up if (enabled) => 1,
     Direction.Down => 2,
@@ -116,7 +116,7 @@ function number(direction: Direction, enabled: Boolean): Number {
         r#"
 enum Direction { Up = 0, Down = 1 }
 
-function number(direction: Direction): Number {
+function number(direction: Direction): Int {
   return match (direction) {
     Direction.Up => 1,
     _ => 2,
@@ -134,14 +134,14 @@ enum Direction { Up = 0, Down = 1 }
 
 type DirectionType {
   return match (Direction) {
-    Direction.Up => Number,
+    Direction.Up => Int,
     Direction.Down => String,
   }
 }
 
 type BooleanType {
   return match (Boolean) {
-    true => Number,
+    true => Int,
     false => String,
   }
 }
@@ -154,7 +154,7 @@ enum Direction { Up = 0, Down = 1 }
 
 type DirectionType {
   return match (Direction) {
-    Direction.Up => Number,
+    Direction.Up => Int,
   }
 }
 "#,
@@ -164,7 +164,7 @@ type DirectionType {
         r#"
 type BooleanType {
   return match (Boolean) {
-    true => Number,
+    true => Int,
   }
 }
 "#,
@@ -174,17 +174,18 @@ type BooleanType {
 
 #[test]
 fn keeps_unknown_pattern_coverage_conservative() {
-    resolve_ok(
+    assert_non_exhaustive(
         r#"
 enum Direction { Up = 0, Down = 1 }
 
-function number(direction: Direction): Number {
+function number(direction: Direction): Int {
   return match (direction) {
     0 => 1,
     1 => 2,
   }
 }
 "#,
+        "Direction.Up",
     );
 }
 
@@ -197,7 +198,7 @@ enum Maybe {
   None(),
 }
 
-function number(value: Maybe): Number {
+function number(value: Maybe): Int {
   return match (value) {
     Maybe.Some(true) => 1,
     Maybe.None() => 0,
@@ -214,7 +215,7 @@ enum Maybe {
   None(),
 }
 
-function number(value: Maybe): Number {
+function number(value: Maybe): Int {
   return match (value) {
     Maybe.Some(true) => 1,
     Maybe.Some(false) => 2,
@@ -228,16 +229,16 @@ function number(value: Maybe): Number {
 #[test]
 fn open_runtime_subjects_require_proven_coverage() {
     for (subject, pattern) in [
-        ("value", "(n: Number)"),
-        ("value: unknown", "(n: Number)"),
-        ("value: T", "(n: Number)"),
+        ("value", "(n: Int)"),
+        ("value: unknown", "(n: Int)"),
+        ("value: T", "(n: Int)"),
         ("value: Base", "(child: Child)"),
-        ("value: Box<T>", "(box: Box<Number>)"),
-        ("value: Number[]", "[item]"),
+        ("value: Box<T>", "(box: Box<Int>)"),
+        ("value: Int[]", "[item]"),
     ] {
         let source = format!(
             "class Base {{}} class Child extends Base {{}} class Box<T> {{}}\n\
-             function f<T>({subject}): Number {{ return match (value) {{ {pattern} => 0 }} }}"
+             function f<T>({subject}): Int {{ return match (value) {{ {pattern} => 0 }} }}"
         );
         assert_non_exhaustive(&source, "exhaustive");
     }
@@ -246,15 +247,15 @@ fn open_runtime_subjects_require_proven_coverage() {
         r#"
 class Base {}
 class Box<T> {}
-function widened<T>(value: Box<T>): Number { return match (value) { (x: Object) => 0 } }
-function same(value: Base): Number { return match (value) { (x: Base) => 0 } }
-function generic<T>(value: Box<T>): Number { return match (value) { (x: Box<T>) => 0 } }
-function bound(value): Number { return match (value) { rest => 0 } }
-function array(value: Number[]): Number { return match (value) { [...rest] => 0 } }
+function widened<T>(value: Box<T>): Int { return match (value) { (x: Object) => 0 } }
+function same(value: Base): Int { return match (value) { (x: Base) => 0 } }
+function generic<T>(value: Box<T>): Int { return match (value) { (x: Box<T>) => 0 } }
+function bound(value): Int { return match (value) { rest => 0 } }
+function array(value: Int[]): Int { return match (value) { [...rest] => 0 } }
 "#,
     );
     assert_non_exhaustive(
-        "class Pair<A,B> {} function swap<A,B>(v: Pair<A,B>): Number { return match(v) { (p: Pair<B,A>) => 0 } }",
+        "class Pair<A,B> {} function swap<A,B>(v: Pair<A,B>): Int { return match(v) { (p: Pair<B,A>) => 0 } }",
         "exhaustive",
     );
 }
@@ -265,8 +266,8 @@ fn recursive_patterns_require_the_right_tag_and_all_its_fields() {
         "enum Inner { Item(flag: Boolean) } enum Outer { Wrap(inner: Inner), Empty() }";
     let source = |arms: &str| {
         format!(
-        "{declarations}\nfunction f(value: Outer): Number {{ return match (value) {{ {arms} }} }}"
-    )
+            "{declarations}\nfunction f(value: Outer): Int {{ return match (value) {{ {arms} }} }}"
+        )
     };
     assert_non_exhaustive(&source("Outer.Wrap(_) => 1"), "Outer.Empty");
     assert_non_exhaustive(
@@ -277,7 +278,7 @@ fn recursive_patterns_require_the_right_tag_and_all_its_fields() {
         "Outer.Wrap(Inner.Item(true)) => 1, Outer.Wrap(Inner.Item(false)) => 2, Outer.Empty() => 0",
     ));
     assert_non_exhaustive(
-        "function f(flag: Boolean): Number { return match (flag) { [_] => 1 } }",
+        "function f(flag: Boolean): Int { return match (flag) { [_] => 1 } }",
         "false",
     );
 }
@@ -286,7 +287,7 @@ fn recursive_patterns_require_the_right_tag_and_all_its_fields() {
 fn typed_coverage_respects_guards_and_arm_order() {
     let source = |arms: &str| {
         format!(
-        "class Box {{}}\nfunction f(value: Box, ready: Boolean): Number {{ return match (value) {{ {arms} }} }}"
+        "class Box {{}}\nfunction f(value: Box, ready: Boolean): Int {{ return match (value) {{ {arms} }} }}"
     )
     };
     assert_non_exhaustive(&source("(box: Box) if (ready) => 0"), "Box");
@@ -298,11 +299,13 @@ fn typed_coverage_respects_guards_and_arm_order() {
 
 #[test]
 fn array_lengths_and_nested_tuple_patterns_keep_their_structure() {
-    resolve_ok("function f(items: Number[]): Number { return match (items) { [] => 0, [_, ...rest] => 1 } }");
+    resolve_ok(
+        "function f(items: Int[]): Int { return match (items) { [] => 0, [_, ...rest] => 1 } }",
+    );
     assert_non_exhaustive(
-        "function f(items: Number[]): Number { return match (items) { [] => 0 } }",
+        "function f(items: Int[]): Int { return match (items) { [] => 0 } }",
         "exhaustive",
     );
-    assert_non_exhaustive("enum Item { Data(flag: Boolean) } function f(pair: [Item]): Number { return match (pair) { [Item.Data(true)] => 1 } }", "false");
-    resolve_ok("enum Item { Data(flag: Boolean) } function f(pair: [Item]): Number { return match (pair) { [Item.Data(true)] => 1, [Item.Data(false)] => 0 } }");
+    assert_non_exhaustive("enum Item { Data(flag: Boolean) } function f(pair: [Item]): Int { return match (pair) { [Item.Data(true)] => 1 } }", "false");
+    resolve_ok("enum Item { Data(flag: Boolean) } function f(pair: [Item]): Int { return match (pair) { [Item.Data(true)] => 1, [Item.Data(false)] => 0 } }");
 }

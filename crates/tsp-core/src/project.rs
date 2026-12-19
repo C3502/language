@@ -201,10 +201,10 @@ pub(crate) enum LinkedValue {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LinkedSemanticLiteral {
-    Number(String),
+    Int(String),
     String(String),
     Boolean(bool),
-    BigInt(String),
+    Float(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -241,9 +241,9 @@ pub(crate) enum LinkedSemanticType {
     Intersection(Vec<LinkedSemanticType>),
     Union(Vec<LinkedSemanticType>),
     Boolean,
-    Number,
+    Int,
     String,
-    BigInt,
+    Float,
     Symbol,
     Null,
     Undefined,
@@ -1241,6 +1241,12 @@ struct LinkedNamespaceScopes {
 }
 
 fn linked_canonical(module_path: &Path, qualified: &str) -> String {
+    if !qualified.contains('.')
+        && crate::stdlib::PRELUDE_VALUES.contains(&qualified)
+        && crate::ast::SourceFileKind::is_standard_library_index(module_path)
+    {
+        return core_std_origin(qualified);
+    }
     format!("{}::{qualified}", normalize_path(module_path).display())
 }
 
@@ -1299,7 +1305,7 @@ fn linked_std_exports() -> LinkedExports {
                         .filter_map(|member| {
                             let kind = match member.value? {
                                 StdEnumMemberValue::Number(value) => {
-                                    ExpressionKind::NumberLiteral(value.to_string())
+                                    ExpressionKind::IntLiteral(value.to_string())
                                 }
                                 StdEnumMemberValue::String(value) => {
                                     ExpressionKind::StringLiteral(StringLiteral {
@@ -1645,7 +1651,7 @@ pub(crate) fn type_definition_module(
             None => project?.quote_module(Path::new(path)),
         };
     }
-    ["std/collections", "std/async", "std"]
+    ["std", "std/types", "std/collections", "std/async"]
         .into_iter()
         .find(|specifier| crate::stdlib::export(specifier, canonical).is_some())
         .and_then(standard_declaration_module)
@@ -1729,6 +1735,7 @@ fn align_standard_export_contract(export: &mut LinkedExport, specifier: &str, na
 pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedModule>> {
     thread_local! {
         static CORE: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
+        static TYPES: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
         static OPERATOR: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
         static COLLECTIONS: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
         static ASYNC: std::cell::OnceCell<Option<Rc<LinkedModule>>> = const { std::cell::OnceCell::new() };
@@ -1739,6 +1746,7 @@ pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedMo
     }
     let slot = match specifier {
         "std" => &CORE,
+        "std/types" => &TYPES,
         "std/operator" => &OPERATOR,
         "std/collections" => &COLLECTIONS,
         "std/async" => &ASYNC,
@@ -1752,8 +1760,15 @@ pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedMo
         module
             .get_or_init(|| {
                 let source = crate::stdlib_sources::source(specifier)?;
-                let file =
-                    crate::parse_syntax_with_kind(source, SourceFileKind::Declaration).ok()?;
+                let file = crate::parse_syntax_with_kind(
+                    source,
+                    if specifier == "std" {
+                        SourceFileKind::StandardLibrary
+                    } else {
+                        SourceFileKind::Declaration
+                    },
+                )
+                .ok()?;
                 let path = if specifier == "std" {
                     PathBuf::from(CORE_STD_DECLARATION_PATH)
                 } else {
@@ -1769,7 +1784,7 @@ pub(crate) fn standard_declaration_module(specifier: &str) -> Option<Rc<LinkedMo
                     &mut |_| BTreeMap::new(),
                     &mut LinkedNamespaceScopes::default(),
                 );
-                if matches!(specifier, "std/collections" | "std/async") {
+                if matches!(specifier, "std/collections" | "std/async" | "std/types") {
                     for (name, export) in &mut exports {
                         let Some(identity) =
                             crate::stdlib::export(specifier, name).map(|export| export.identity)
@@ -3532,8 +3547,8 @@ impl<'a> ModuleInitializationAnalyzer<'a> {
                 self.check_identifier_read(module, identifier, identifier.span);
                 return self.binding_value(module, &identifier.name);
             }
-            ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
+            ExpressionKind::IntLiteral(_)
+            | ExpressionKind::FloatLiteral(_)
             | ExpressionKind::StringLiteral(_)
             | ExpressionKind::BooleanLiteral(_)
             | ExpressionKind::NullLiteral
@@ -4329,15 +4344,11 @@ fn definite_boolean(expression: &Expression) -> Option<bool> {
 }
 
 fn initialization_literal(expression: &Expression) -> Option<crate::annotations::ConstantValue> {
-    use crate::annotations::{parse_bigint_literal, parse_number_literal, ConstantValue};
+    use crate::annotations::{parse_float_literal, parse_int_literal, ConstantValue};
 
     match &expression.kind {
-        ExpressionKind::NumberLiteral(text) => {
-            parse_number_literal(text).map(ConstantValue::Number)
-        }
-        ExpressionKind::BigIntLiteral(text) => {
-            parse_bigint_literal(text).map(ConstantValue::BigInt)
-        }
+        ExpressionKind::IntLiteral(text) => parse_int_literal(text).map(ConstantValue::Int),
+        ExpressionKind::FloatLiteral(text) => parse_float_literal(text).map(ConstantValue::Float),
         ExpressionKind::StringLiteral(string) => {
             Some(ConstantValue::String(string.value.as_str().into()))
         }
@@ -4347,11 +4358,16 @@ fn initialization_literal(expression: &Expression) -> Option<crate::annotations:
         ExpressionKind::Unary {
             operator: UnaryOperator::Negate,
             operand,
-        } => match initialization_literal(operand)? {
-            ConstantValue::Number(number) => Some(ConstantValue::Number(-number)),
-            ConstantValue::BigInt(number) => Some(ConstantValue::BigInt(-number)),
-            _ => None,
-        },
+        } => {
+            if let ExpressionKind::IntLiteral(text) = &operand.kind {
+                return parse_int_literal(&format!("-{text}")).map(ConstantValue::Int);
+            }
+            match initialization_literal(operand)? {
+                ConstantValue::Int(number) => number.checked_neg().map(ConstantValue::Int),
+                ConstantValue::Float(number) => Some(ConstantValue::Float(-number)),
+                _ => None,
+            }
+        }
         _ => definite_boolean(expression).map(ConstantValue::Boolean),
     }
 }
@@ -4361,15 +4377,15 @@ fn definite_pattern_match(
     subject: Option<&crate::annotations::ConstantValue>,
 ) -> Option<bool> {
     use crate::annotations::{
-        constant_matches_pattern_literal, parse_bigint_literal, parse_number_literal,
+        constant_matches_pattern_literal, parse_float_literal, parse_int_literal,
     };
 
     match &pattern.kind {
         PatternKind::Wildcard | PatternKind::Binding(_) => Some(true),
         PatternKind::Literal(literal) => {
             let comparable = match literal {
-                PatternLiteral::Number(text) => parse_number_literal(text).is_some(),
-                PatternLiteral::BigInt(text) => parse_bigint_literal(text).is_some(),
+                PatternLiteral::Int(text) => parse_int_literal(text).is_some(),
+                PatternLiteral::Float(text) => parse_float_literal(text).is_some(),
                 _ => true,
             };
             comparable.then_some(constant_matches_pattern_literal(subject?, literal))
@@ -4581,8 +4597,8 @@ fn expression_contains_top_level_await(expression: &Expression) -> bool {
     match &expression.kind {
         ExpressionKind::Await(_) => true,
         ExpressionKind::Identifier(_)
-        | ExpressionKind::NumberLiteral(_)
-        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::IntLiteral(_)
+        | ExpressionKind::FloatLiteral(_)
         | ExpressionKind::StringLiteral(_)
         | ExpressionKind::BooleanLiteral(_)
         | ExpressionKind::NullLiteral
@@ -5661,7 +5677,7 @@ impl ModuleResolver<'_> {
             | PatternKind::Hole
             | PatternKind::Binding(_)
             | PatternKind::Literal(_)
-            | PatternKind::SpecialConstant(_) => {}
+            | PatternKind::FloatConstant(_) => {}
         }
     }
 
@@ -6199,8 +6215,8 @@ impl ModuleResolver<'_> {
             }
             ExpressionKind::This
             | ExpressionKind::Super
-            | ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
+            | ExpressionKind::IntLiteral(_)
+            | ExpressionKind::FloatLiteral(_)
             | ExpressionKind::StringLiteral(_)
             | ExpressionKind::BooleanLiteral(_)
             | ExpressionKind::NullLiteral
@@ -6534,7 +6550,7 @@ pub(crate) fn evaluator_type_exports(
         .enumerate()
         .map(|(i, (path, _, _))| (*path, i))
         .collect();
-    let identities: HashMap<_, _> = ["std", "std/collections", "std/ast"]
+    let identities: HashMap<_, _> = ["std", "std/types", "std/collections", "std/ast"]
         .into_iter()
         .flat_map(|source| {
             crate::stdlib::module_exports(source)
@@ -6925,6 +6941,9 @@ fn merge_namespace_declaration_exports(index: &mut ModuleIndex, file: &SourceFil
             StatementKind::Enum(enum_declaration) => {
                 mergeable_values.insert(enum_declaration.name.name.clone());
             }
+            StatementKind::Interface(interface) => {
+                mergeable_values.insert(interface.name.name.clone());
+            }
             StatementKind::Namespace(namespace) => {
                 if let Some(segment) = namespace.name.segments.first() {
                     namespaces.insert(segment.name.clone());
@@ -7195,7 +7214,7 @@ fn collect_pattern_names(pattern: &Pattern, names: &mut Vec<String>) {
         PatternKind::Wildcard
         | PatternKind::Hole
         | PatternKind::Literal(_)
-        | PatternKind::SpecialConstant(_)
+        | PatternKind::FloatConstant(_)
         | PatternKind::Type { binding: None, .. } => {}
     }
 }

@@ -26,7 +26,7 @@ fn accepts_implemented_optional_default_and_inherited_members() {
     resolve_ok(
         r#"
 interface Entity {
-  id: Number
+  id: Int
   label?: String
   describe(): String {
     return this.label ?? "none"
@@ -42,7 +42,7 @@ class Base {
 }
 
 class User extends Base implements Entity {
-  constructor(public id: Number) {}
+  constructor(public id: Int) {}
 }
 "#,
     );
@@ -62,7 +62,7 @@ class Second implements Dictionary {}
     resolve_ok(
         r#"
 interface Dictionary {
-  [key: String]: Number
+  [key: String]: Int
 }
 
 class Values implements Dictionary {}
@@ -75,7 +75,7 @@ fn rejects_missing_and_non_public_interface_members() {
     let codes = error_codes(
         r#"
 interface Entity {
-  id: Number
+  id: Int
 }
 
 class User implements Entity {}
@@ -86,11 +86,11 @@ class User implements Entity {}
     let codes = error_codes(
         r#"
 interface Entity {
-  id: Number
+  id: Int
 }
 
 class User implements Entity {
-  constructor(private id: Number) {}
+  constructor(private id: Int) {}
 }
 "#,
     );

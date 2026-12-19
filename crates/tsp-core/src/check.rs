@@ -359,8 +359,20 @@ fn analyze_prepared_project(
             macro_path,
             &macro_modules,
         );
-        if !expansion.diagnostics.is_empty() {
-            diagnostics.extend(expansion.diagnostics.into_iter().map(|diagnostic| {
+        let mut expansion_failures = Vec::new();
+        for diagnostic in expansion.diagnostics {
+            if diagnostic.severity.is_error() {
+                expansion_failures.push(diagnostic);
+            } else {
+                diagnostics.push(ProjectCheckDiagnostic {
+                    path: path.clone(),
+                    phase: CheckPhase::Expand,
+                    diagnostic,
+                });
+            }
+        }
+        if !expansion_failures.is_empty() {
+            diagnostics.extend(expansion_failures.into_iter().map(|diagnostic| {
                 ProjectCheckDiagnostic {
                     path: path.clone(),
                     phase: CheckPhase::Expand,

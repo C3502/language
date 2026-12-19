@@ -28,10 +28,10 @@ fn assert_code(source: &str, expected: &str) {
 fn contextual_return_type_precedes_a_default_type_argument() {
     resolve_ok(
         r#"
-declare function make<T = Number>(): T
+declare function make<T = Int>(): T
 
 const text: String = make()
-const count: Number = make()
+const count: Int = make()
 "#,
     );
 }
@@ -40,16 +40,16 @@ const count: Number = make()
 fn constraints_are_used_as_an_inference_fallback() {
     resolve_ok(
         r#"
-declare function make<T extends Number>(): T
+declare function make<T extends Int>(): T
 
 const inferred = make()
-const assigned: Number = make()
+const assigned: Int = make()
 "#,
     );
 
     assert_code(
         r#"
-declare function make<T extends Number = Number>(): T
+declare function make<T extends Int = Int>(): T
 
 const text: String = make()
 "#,
@@ -74,9 +74,9 @@ const enabled: true = identity(true)
 fn infers_heterogeneous_and_empty_tuple_tails() {
     resolve_ok(
         r#"
-declare function tail<T>(input: [Number, ...T]): T
-declare const input: [Number, String, Boolean]
-declare const singleton: [Number]
+declare function tail<T>(input: [Int, ...T]): T
+declare const input: [Int, String, Boolean]
+declare const singleton: [Int]
 const result = tail(input)
 const both: [String, Boolean] = result
 const empty = tail(singleton)

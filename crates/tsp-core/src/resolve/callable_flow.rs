@@ -723,8 +723,8 @@ fn literal_is_nullish(expr: &Expression) -> Option<bool> {
     match &expr.kind {
         ExpressionKind::NullLiteral | ExpressionKind::UndefinedLiteral => Some(true),
         ExpressionKind::Parenthesized(inner) => literal_is_nullish(inner),
-        ExpressionKind::NumberLiteral(_)
-        | ExpressionKind::BigIntLiteral(_)
+        ExpressionKind::IntLiteral(_)
+        | ExpressionKind::FloatLiteral(_)
         | ExpressionKind::StringLiteral(_)
         | ExpressionKind::BooleanLiteral(_)
         | ExpressionKind::ArrayLiteral(_)

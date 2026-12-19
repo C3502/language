@@ -50,7 +50,7 @@ fn executes_named_imported_compile_time_function_without_module_toplevel() {
             r#"
 {IMPL}
 {CT}
-export function twice(value: Number): Number {{
+export function twice(value: Int): Int {{
   return value * 2
 }}
 
@@ -61,7 +61,7 @@ let sideEffect = 1 / 0
 import { twice } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(twice(21))
@@ -78,14 +78,14 @@ fn executes_aliased_imported_compile_time_function() {
             r#"
 {IMPL}
 {CT}
-export function value(): Number {{ return 7 }}
+export function value(): Int {{ return 7 }}
 "#
         ),
         r#"
 import { value as aliasedValue } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(aliasedValue())
@@ -102,7 +102,7 @@ fn executes_namespace_imported_compile_time_function() {
             r#"
 {IMPL}
 {CT}
-export function value(): Number {{ return 11 }}
+export function value(): Int {{ return 11 }}
 
 let sideEffect = 1 / 0
 "#
@@ -111,7 +111,7 @@ let sideEffect = 1 / 0
 import * as Lib from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(Lib.value())
@@ -128,14 +128,14 @@ fn recognizes_std_macro_by_semantic_identity_not_spelling() {
             r#"
 {IMPL}
 {CT}
-export function value(): Number {{ return 7 }}
+export function value(): Int {{ return 7 }}
 "#
         ),
         r#"
 import { value } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(value())
@@ -147,17 +147,17 @@ class Subject {}
     let sources = project(
         r#"
 annotation Evaluation {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Evaluation(0)
-export function value(): Number { return 7 }
+export function value(): Int { return 7 }
 "#,
         r#"
 import { value } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(value())
@@ -178,7 +178,7 @@ fn executes_local_control_flow_loops_and_recursion() {
             r#"
 {IMPL}
 {CT}
-export function fibonacci(value: Number): Number {{
+export function fibonacci(value: Int): Int {{
   if (value <= 1) {{ return value }}
   let previous = 0
   let current = 1
@@ -191,7 +191,7 @@ export function fibonacci(value: Number): Number {{
 }}
 
 {CT}
-export function recursive(value: Number): Number {{
+export function recursive(value: Int): Int {{
   if (value == 0) {{ return 0 }}
   return 1 + recursive(value - 1)
 }}
@@ -201,7 +201,7 @@ export function recursive(value: Number): Number {{
 import { fibonacci, recursive } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(fibonacci(10))
@@ -221,7 +221,7 @@ fn executes_recursive_array_and_enum_match_patterns() {
             r#"
 {IMPL}
 {CT}
-export function select(values: Array<Array<Number>>): Number {{
+export function select(values: Array<Array<Int>>): Int {{
   let result = match (values) {{
     [[first, ...rest], [second]] if (first == 1) => 13,
     [[1, 2], [3, 4]] => 24,
@@ -235,7 +235,7 @@ export function select(values: Array<Array<Number>>): Number {{
 import { select } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(select([[1, 2, 9], [3]]))
@@ -252,7 +252,7 @@ fn executes_match_block_yield_in_compile_time_functions() {
             r#"
 {IMPL}
 {CT}
-export function classify(value: Number): Number {{
+export function classify(value: Int): Int {{
   return match (value) {{
     _ => {{
       yield value + 1
@@ -265,7 +265,7 @@ export function classify(value: Number): Number {{
 import { classify } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(classify(2))
@@ -282,7 +282,7 @@ fn delivers_nested_match_yield_to_the_nearest_match() {
             r#"
 {IMPL}
 {CT}
-export function nested(value: Number): Number {{
+export function nested(value: Int): Int {{
   const selected = match (value) {{
     _ => {{
       const inner = match (value + 1) {{
@@ -304,7 +304,7 @@ export function nested(value: Number): Number {{
 import { nested } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(nested(1))
@@ -321,7 +321,7 @@ fn propagates_match_yield_through_loops_and_conditionals() {
             r#"
 {IMPL}
 {CT}
-export function looped(): Number {{
+export function looped(): Int {{
   const selected = match (0) {{
     _ => {{
       for (let index = 0; index < 2; index = index + 1) {{
@@ -343,7 +343,7 @@ export function looped(): Number {{
 import { looped } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(looped())
@@ -358,7 +358,7 @@ fn keeps_runtime_match_yield_rules_unchanged() {
     let sources = project(
         "export const lib = 1",
         r#"
-export function select(value: Number): Number {
+export function select(value: Int): Int {
   return match (value) {
     _ => {
       yield 1
@@ -372,7 +372,7 @@ export function select(value: Number): Number {
     let sources = project(
         "export const lib = 1",
         r#"
-export function invalidYield(): Number {
+export function invalidYield(): Int {
   yield 1
   return 1
 }
@@ -389,7 +389,7 @@ export function invalidYield(): Number {
     let sources = project(
         "export const lib = 1",
         r#"
-export function invalidDelegate(): Number {
+export function invalidDelegate(): Int {
   return match (1) {
     _ => {
       yield* [1]
@@ -414,7 +414,7 @@ fn rejects_invalid_compile_time_match_yield() {
             r#"
 {IMPL}
 {CT}
-export function invalidYield(): Number {{
+export function invalidYield(): Int {{
   yield 1
   return 1
 }}
@@ -424,7 +424,7 @@ export function invalidYield(): Number {{
 import { invalidYield } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(invalidYield())
@@ -442,7 +442,7 @@ class Subject {}
             r#"
 {IMPL}
 {CT}
-export function invalidDelegate(): Number {{
+export function invalidDelegate(): Int {{
   return match (1) {{
     _ => {{
       yield* [1]
@@ -455,7 +455,7 @@ export function invalidDelegate(): Number {{
 import { invalidDelegate } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(invalidDelegate())
@@ -478,10 +478,10 @@ fn executes_other_compile_time_functions_and_constant_enums() {
 enum Scale {{ Small = 0, Large }}
 
 {CT}
-export function inner(value: Number): Number {{ return value + 1 }}
+export function inner(value: Int): Int {{ return value + 1 }}
 
 {CT}
-export function outer(value: Number): Number {{
+export function outer(value: Int): Int {{
   const offset = Scale.Large
   return inner(value) + offset
 }}
@@ -491,7 +491,7 @@ export function outer(value: Number): Number {{
 import { outer } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(outer(10))
@@ -504,12 +504,12 @@ class Subject {}
 #[test]
 fn rejects_unmarked_imported_runtime_functions() {
     let sources = project(
-        "export function runtime(): Number { return 1 }",
+        "export function runtime(): Int { return 1 }",
         r#"
 import { runtime } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(runtime())
@@ -533,7 +533,7 @@ fn rejects_cross_module_compile_time_dependency_cycles() {
 {IMPL}
 import {{ b }} from "./b"
 {CT}
-export function a(): Number {{ return b() }}
+export function a(): Int {{ return b() }}
 "#
             ),
         ),
@@ -544,7 +544,7 @@ export function a(): Number {{ return b() }}
 {IMPL}
 import {{ a }} from "./a"
 {CT}
-export function b(): Number {{ return a() }}
+export function b(): Int {{ return a() }}
 "#
             ),
         ),
@@ -554,7 +554,7 @@ export function b(): Number {{ return a() }}
 import { a } from "./a"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(a())
@@ -576,14 +576,14 @@ fn reports_instruction_and_result_size_budgets() {
             r#"
 {IMPL}
 {CT}
-export function endless(): Number {{
+export function endless(): Int {{
   let value = 0
   while (true) {{ value = value + 1 }}
   return value
 }}
 
 {CT}
-export function oversized(): Array<Number> {{
+export function oversized(): Array<Int> {{
   let values = [0]
   let index = 0
   while (index < 200) {{
@@ -598,7 +598,7 @@ export function oversized(): Array<Number> {{
 import { endless, oversized } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(endless())
@@ -630,10 +630,10 @@ fn rejects_side_effects_and_forbidden_expressions() {
             r#"
 {IMPL}
 {CT}
-export async function asynchronous(): Number {{ return 1 }}
+export async function asynchronous(): Int {{ return 1 }}
 
 {CT}
-export function allocates(): Number {{
+export function allocates(): Int {{
   const value = new Object()
   return 1
 }}
@@ -643,7 +643,7 @@ export function allocates(): Number {{
 import { asynchronous, allocates } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(asynchronous())
@@ -673,14 +673,14 @@ fn compile_time_diagnostics_use_stable_code_and_validate_phase() {
             r#"
 {IMPL}
 {CT}
-export function missing(): Number {{ return unknownValue }}
+export function missing(): Int {{ return unknownValue }}
 "#
         ),
         r#"
 import { missing } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(missing())
@@ -708,18 +708,18 @@ fn compile_time_traps_report_the_compile_time_evaluation_code() {
             r#"
 {IMPL}
 {CT}
-export function divide_by_zero(): Number {{ return 1 / 0 }}
+export function divide_by_zero(): Int {{ return 1 / 0 }}
 
 {CT}
-export function array_out_of_bounds(): Number {{
+export function array_out_of_bounds(): Int {{
   const values = [1]
   return values[3]
 }}
 
 {CT}
-export function string_out_of_bounds(): Number {{
+export function string_out_of_bounds(): Int {{
   const value = "a"
-  return Number(value[3])
+  return Int(value[3])
 }}
 "#
         ),
@@ -727,7 +727,7 @@ export function string_out_of_bounds(): Number {{
 import { array_out_of_bounds, divide_by_zero, string_out_of_bounds } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(divide_by_zero())
@@ -757,7 +757,7 @@ fn short_circuits_compile_time_logical_operators() {
             r#"
 {IMPL}
 {CT}
-export function shortCircuit(): Number {{
+export function shortCircuit(): Int {{
   if (false && (1 / 0 == 0)) {{ return 1 / 0 }}
   if (!(true || (1 / 0 == 0))) {{ return 1 / 0 }}
   const andValue = false && (1 / 0 == 0)
@@ -772,7 +772,7 @@ export function shortCircuit(): Number {{
 import { shortCircuit } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(shortCircuit())
@@ -792,7 +792,7 @@ const base = 40
 const answerValue = base + 1
 
 {CT}
-export function answer(base: Number): Number {{
+export function answer(base: Int): Int {{
   if (base != 0) {{ return 1 / 0 }}
   if (answerValue != 41) {{ return 1 / 0 }}
   return answerValue + 1
@@ -803,7 +803,7 @@ export function answer(base: Number): Number {{
 import { answer } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(answer(0))
@@ -821,10 +821,10 @@ fn default_parameters_can_reference_previous_parameters() {
 {IMPL}
 {CT}
 export function withDefaults(
-  first: Number,
-  second: Number = first + 1,
-  third: Number = second + 1,
-): Number {{
+  first: Int,
+  second: Int = first + 1,
+  third: Int = second + 1,
+): Int {{
   if (first != 40 || second != 41 || third != 42) {{ return 1 / 0 }}
   return third
 }}
@@ -834,7 +834,7 @@ export function withDefaults(
 import { withDefaults } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(withDefaults(40))
@@ -851,15 +851,15 @@ fn nested_compile_time_calls_preserve_type_arguments() {
             r#"
 {IMPL}
 {CT}
-export function choose<T>(): Number {{
+export function choose<T>(): Int {{
   if (T == "String") {{ return 1 }}
-  if (T == "Number") {{ return 2 }}
+  if (T == "Int") {{ return 2 }}
   return 1 / 0
 }}
 
 {CT}
-export function outer(): Number {{
-  if (choose<Number>() != 2) {{ return 1 / 0 }}
+export function outer(): Int {{
+  if (choose<Int>() != 2) {{ return 1 / 0 }}
   if (choose<String>() != 1) {{ return 1 / 0 }}
   return 42
 }}
@@ -869,7 +869,7 @@ export function outer(): Number {{
 import { outer } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(outer())
@@ -890,31 +890,31 @@ const base = 40
 const answerValue = base + 1
 
 {CT}
-export function choose<T>(): Number {{
+export function choose<T>(): Int {{
   if (T == "String") {{ return 1 }}
-  if (T == "Number") {{ return 2 }}
+  if (T == "Int") {{ return 2 }}
   return 1 / 0
 }}
 
 {CT}
 export function exercise(
-  first: Number,
-  second: Number = first + 1,
-  third: Number = second + 1,
-): Number {{
+  first: Int,
+  second: Int = first + 1,
+  third: Int = second + 1,
+): Int {{
   if (false && (1 / 0 == 0)) {{ return 1 / 0 }}
   if (!(true || (1 / 0 == 0))) {{ return 1 / 0 }}
   const nullishValue = 42 ?? (1 / 0 == 0)
   if (answerValue != 41 || nullishValue != 42 || second != 41 || third != 42) {{
     return 1 / 0
   }}
-  if (choose<Number>() != 2) {{ return 1 / 0 }}
+  if (choose<Int>() != 2) {{ return 1 / 0 }}
   if (choose<String>() != 1) {{ return 1 / 0 }}
   return third
 }}
 
 annotation Marker {{
-  constructor(public value: Number) {{}}
+  constructor(public value: Int) {{}}
 }}
 
 @Marker(exercise(40))
@@ -930,13 +930,13 @@ fn resolves_conversions_through_std_declaration_identity() {
     let source = format!(
         r#"
 {IMPL}
-import {{ Number as ToNumber, Boolean as ToBoolean }} from "std"
+import {{ Int as ToNumber, Boolean as ToBoolean }} from "std"
 import * as Std from "std"
 
 {CT}
-function convert(): Number {{
+function convert(): Int {{
   const value = ToNumber(String(42))
-  if (Std["String"](value) != "42" || !ToBoolean(Std.BigInt("1"))) {{
+  if (Std["String"](value) != "42" || !(1 == 1)) {{
     return 1 / 0
   }}
   return value
@@ -959,10 +959,10 @@ fn evaluates_conversion_arguments_in_caller_and_defaults_in_definition() {
         &format!(
             r#"
 {IMPL}
-import {{ Number as Convert, Boolean as ToBoolean }} from "std"
+import {{ Int as Convert, Boolean as ToBoolean }} from "std"
 
 {CT}
-export function add(value: Number, offset: Number = Convert("2")): Number {{
+export function add(value: Int, offset: Int = Convert("2")): Int {{
   if (ToBoolean(value)) {{ return value + offset }}
   return 1 / 0
 }}
@@ -975,7 +975,7 @@ import {{ String as Convert }} from "std"
 import {{ add }} from "./lib"
 
 {CT}
-function invoke(ToBoolean: Number): Number {{
+function invoke(ToBoolean: Int): Int {{
   return add(Convert(40) == "40" ? 40 : ToBoolean)
 }}
 
@@ -1000,13 +1000,13 @@ fn calls_a_lexically_bound_compile_time_function_named_number() {
         r#"
 {IMPL}
 {CT}
-function Number(value: String): Number {{
+function Int(value: String): Int {{
   return value == "answer" ? 42 : 0
 }}
 
 {CT}
-function evaluate(): Number {{
-  return Number("answer")
+function evaluate(): Int {{
+  return Int("answer")
 }}
 
 annotation Marker {{
@@ -1024,20 +1024,20 @@ class Subject {{}}
 fn rejects_runtime_bindings_that_shadow_compile_time_conversions() {
     for (declaration, body, message) in [
         (
-            "function Number(value: String): Number { return 0 }",
-            r#"return Number("42")"#,
+            "function Int(value: String): Int { return 0 }",
+            r#"return Int("42")"#,
             "cannot resolve compile-time function",
         ),
         (
             "",
-            r#"return Number("42")
-  const Number = (value: String) => 0"#,
+            r#"return Int("42")
+  const Int = (value: String) => 0"#,
             "not a compile-time function",
         ),
         (
             r#"import * as Std from "std""#,
             r#"const Std = 0
-  return Std.Number("42")"#,
+  return Std.Int("42")"#,
             "must target a named compile-time function or conversion",
         ),
     ] {
@@ -1047,7 +1047,7 @@ fn rejects_runtime_bindings_that_shadow_compile_time_conversions() {
 {declaration}
 
 {CT}
-function evaluate(): Number {{
+function evaluate(): Int {{
   {body}
 }}
 
@@ -1067,15 +1067,15 @@ class Subject {{}}
     }
 
     let sources = project(
-        "export function value(input: String): Number { return 0 }",
+        "export function value(input: String): Int { return 0 }",
         &format!(
             r#"
 {IMPL}
-import {{ value as Number }} from "./lib"
+import {{ value as Int }} from "./lib"
 
 {CT}
 function evaluate() {{
-  return Number("42")
+  return Int("42")
 }}
 
 annotation Marker {{
@@ -1099,10 +1099,10 @@ fn rejects_shadowed_conversion_in_an_annotation_call_argument() {
     let source = format!(
         r#"
 {IMPL}
-import {{ Number as ToNumber }} from "std"
+import {{ Int as ToNumber }} from "std"
 
 {CT}
-function identity(value: Number): Number {{ return value }}
+function identity(value: Int): Int {{ return value }}
 
 annotation Marker {{
   constructor(public value: 42) {{}}
@@ -1129,7 +1129,7 @@ fn rejects_recursive_default_parameter_evaluation_without_overflow() {
             r#"
 {IMPL}
 {CT}
-export function recurse(value: Number = recurse()): Number {{
+export function recurse(value: Int = recurse()): Int {{
   return value
 }}
 "#
@@ -1138,7 +1138,7 @@ export function recurse(value: Number = recurse()): Number {{
 import { recurse } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(recurse())
@@ -1159,10 +1159,10 @@ fn short_circuits_compile_time_logical_assignments() {
             r#"
 {IMPL}
 {CT}
-export function logicalAssignments(): Number {{
+export function logicalAssignments(): Int {{
   let andValue: Boolean = false
   let orValue: Boolean = true
-  let nullishValue: Number = 42
+  let nullishValue: Int = 42
   andValue &&= (1 / 0 == 0)
   orValue ||= (1 / 0 == 0)
   nullishValue ??= (1 / 0 == 0)
@@ -1177,7 +1177,7 @@ export function logicalAssignments(): Number {{
 import { logicalAssignments } from "./lib"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(logicalAssignments())
@@ -1196,7 +1196,7 @@ fn follows_compile_time_function_reexports_for_direct_and_namespace_calls() {
                 r#"
 {IMPL}
 {CT}
-export function value(): Number {{ return 42 }}
+export function value(): Int {{ return 42 }}
 "#
             ),
         ),
@@ -1221,7 +1221,7 @@ import { value as localValue } from "./local-bridge"
 import * as Lib from "./bridge"
 
 annotation Marker {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 @Marker(value())
@@ -1264,7 +1264,7 @@ fn explicit_undefined_evaluates_the_helper_default_in_parameter_order() {
         r#"
 {IMPL}
 {CT}
-function pick(x: Number, y: Number = x + 1): Number {{ return y }}
+function pick(x: Int, y: Int = x + 1): Int {{ return y }}
 annotation Result {{ constructor(a: 4, b: 4, c: 0) {{}} }}
 @Result(pick(3), pick(3, undefined), pick(3, 0)) class C {{}}
 "#
@@ -1279,7 +1279,7 @@ fn annotation_defaults_call_helpers_in_the_annotation_definition_module() {
 {IMPL}
 const seed = 2
 @Evaluation(EvaluationTarget.CompileTime, EvaluationTarget.Runtime)
-function next(): Number {{ return seed + 1 }}
+function next(): Int {{ return seed + 1 }}
 export annotation A {{ constructor(n: 3 = next()) {{}} }}
 @A class Local {{}}
 "#

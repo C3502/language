@@ -39,7 +39,7 @@ fn assigns_and_calls_function_and_constructor_signature_interfaces() {
     resolve_ok(
         r#"
 interface Mapper {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface GenericMapper<T> {
@@ -49,18 +49,18 @@ interface GenericMapper<T> {
 interface Ctor {
   new (): User
   create(): User
-  readonly version: Number
+  readonly version: Int
 }
 
 class User {
-  static readonly version: Number = 1
+  static readonly version: Int = 1
 
   static create(): User {
     return new User()
   }
 }
 
-function format(value: Number): String {
+function format(value: Int): String {
   return String(value)
 }
 
@@ -68,21 +68,21 @@ function identity<T>(value: T): T {
   return value
 }
 
-function numberIdentity(value: Number): Number {
+function numberIdentity(value: Int): Int {
   return value
 }
 
 const mapper: Mapper = format
 const text: String = mapper(1)
 
-const genericMapper: GenericMapper<Number> = numberIdentity
-const count: Number = genericMapper(1)
+const genericMapper: GenericMapper<Int> = numberIdentity
+const count: Int = genericMapper(1)
 
 const ctor: Ctor = User
 const first: User = new ctor()
 const second: User = ctor()
 const created: User = ctor.create()
-const version: Number = ctor.version
+const version: Int = ctor.version
 "#,
     );
 }
@@ -92,10 +92,10 @@ fn rejects_incompatible_function_and_constructor_interface_values() {
     assert_code(
         r#"
 interface Mapper {
-  (value: Number): String
+  (value: Int): String
 }
 
-function invalid(value: Number): Number {
+function invalid(value: Int): Int {
   return value
 }
 
@@ -106,10 +106,10 @@ const mapper: Mapper = invalid
     assert_code(
         r#"
 interface Mapper {
-  (value: Number): String
+  (value: Int): String
 }
 
-function format(value: Number): String {
+function format(value: Int): String {
   return String(value)
 }
 
@@ -152,7 +152,7 @@ fn checks_constructor_interface_static_side_contracts() {
         r#"
 interface Ctor {
   new (): User
-  readonly version: Number
+  readonly version: Int
 }
 
 class User {}
@@ -182,7 +182,7 @@ const ctor: Ctor = User
         r#"
 interface Ctor {
   new (): User
-  readonly version: Number
+  readonly version: Int
 }
 
 class User {
@@ -198,7 +198,7 @@ const ctor: Ctor = User
 #[test]
 fn keeps_the_five_interface_forms_separate() {
     assert_diagnostic_contains(
-        "interface Broken { (): Number; value: Number }",
+        "interface Broken { (): Int; value: Int }",
         "function signature interfaces may only contain call signatures",
     );
     assert_diagnostic_contains(
@@ -206,7 +206,7 @@ fn keeps_the_five_interface_forms_separate() {
         "function signature and constructor signature interfaces cannot be mixed",
     );
     assert_diagnostic_contains(
-        "interface Broken { return Number; value: Number }",
+        "interface Broken { return Int; value: Int }",
         "expected `:` after the interface field name",
     );
 }
@@ -225,7 +225,7 @@ function identity<T>(value: T): T {
 
 const map: Identity = identity
 const text: String = map("text")
-const count: Number = map(1)
+const count: Int = map(1)
 "#,
     );
 }
@@ -242,8 +242,8 @@ interface Producer {
   (): Box<String>
 }
 
-function produceNumber(): Box<Number> {
-  return [] as unknown as Box<Number>
+function produceNumber(): Box<Int> {
+  return [] as unknown as Box<Int>
 }
 
 const producer: Producer = produceNumber
@@ -261,7 +261,7 @@ interface Consumer {
   (value: Box<String>): void
 }
 
-function consumeNumber(value: Box<Number>): void {}
+function consumeNumber(value: Box<Int>): void {}
 
 const consumer: Consumer = consumeNumber
 "#,
@@ -274,7 +274,7 @@ fn checks_callable_interface_properties_as_function_values() {
     resolve_ok(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Factory {
@@ -282,7 +282,7 @@ interface Factory {
 }
 
 class FactoryImpl implements Factory {
-  make: Callback = (value: Number) => String(value)
+  make: Callback = (value: Int) => String(value)
 }
 
 const factory: Factory = new FactoryImpl()
@@ -298,7 +298,7 @@ const implIndexedText: String = impl["make"](1)
     assert_code(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Factory {
@@ -306,18 +306,18 @@ interface Factory {
 }
 
 class FactoryImpl implements Factory {
-  make: Callback = (value: Number) => String(value)
+  make: Callback = (value: Int) => String(value)
 }
 
 const factory: Factory = new FactoryImpl()
-const invalid: Number = factory.make(1)
+const invalid: Int = factory.make(1)
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Factory {
@@ -325,7 +325,7 @@ interface Factory {
 }
 
 class FactoryImpl implements Factory {
-  make: Callback = (value: Number) => String(value)
+  make: Callback = (value: Int) => String(value)
 }
 
 const factory: Factory = new FactoryImpl()
@@ -336,7 +336,7 @@ factory.make("bad")
     assert_code(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Factory {
@@ -344,7 +344,7 @@ interface Factory {
 }
 
 class FactoryImpl implements Factory {
-  make: Callback = (value: Number) => String(value)
+  make: Callback = (value: Int) => String(value)
 }
 
 const factory: Factory = new FactoryImpl()
@@ -355,7 +355,7 @@ factory.make()
     assert_code(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Factory {
@@ -363,7 +363,7 @@ interface Factory {
 }
 
 class FactoryImpl implements Factory {
-  make: Callback = (value: Number) => String(value)
+  make: Callback = (value: Int) => String(value)
 }
 
 const factory: Factory = new FactoryImpl()
@@ -379,13 +379,13 @@ fn checks_class_function_fields_as_function_values() {
         r#"
 class Counter {
   arrow = () => 1
-  format = (value: Number): String => String(value)
+  format = (value: Int): String => String(value)
 }
 
 const counter = new Counter()
-const count: Number = counter.arrow()
+const count: Int = counter.arrow()
 const text: String = counter.format(1)
-const indexedCount: Number = counter["arrow"]()
+const indexedCount: Int = counter["arrow"]()
 const indexedText: String = counter["format"](1)
 "#,
     );
@@ -404,7 +404,7 @@ const invalid: String = counter.arrow()
     assert_code(
         r#"
 class Counter {
-  format = (value: Number): String => String(value)
+  format = (value: Int): String => String(value)
 }
 
 const counter = new Counter()
@@ -426,7 +426,7 @@ counter.arrow("bad")
     assert_code(
         r#"
 class Counter {
-  format = (value: Number): String => String(value)
+  format = (value: Int): String => String(value)
 }
 
 const counter = new Counter()
@@ -441,11 +441,11 @@ fn preserves_sequence_index_reads_while_supporting_literal_property_calls() {
     resolve_ok(
         r#"
 const values = [1, 2]
-const first: Number = values[0]
-const second: Number = values[1]
+const first: Int = values[0]
+const second: Int = values[1]
 
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Holder {
@@ -453,7 +453,7 @@ interface Holder {
 }
 
 class HolderImpl implements Holder {
-  callback: Callback = (value: Number) => String(value)
+  callback: Callback = (value: Int) => String(value)
 }
 
 const holder: Holder = new HolderImpl()
@@ -465,7 +465,7 @@ const indexed: String = holder["callback"](1)
     assert_code(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Holder {
@@ -473,18 +473,18 @@ interface Holder {
 }
 
 class HolderImpl implements Holder {
-  callback: Callback = (value: Number) => String(value)
+  callback: Callback = (value: Int) => String(value)
 }
 
 const holder: Holder = new HolderImpl()
-const invalid: Number = holder["callback"](1)
+const invalid: Int = holder["callback"](1)
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Holder {
@@ -492,18 +492,18 @@ interface Holder {
 }
 
 class HolderImpl implements Holder {
-  callback: Callback = (value: Number) => String(value)
+  callback: Callback = (value: Int) => String(value)
 }
 
 const holder: Holder = new HolderImpl()
-const invalid: Number = holder.callback(1)
+const invalid: Int = holder.callback(1)
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
 interface Callback {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Holder {
@@ -511,7 +511,7 @@ interface Holder {
 }
 
 class HolderImpl implements Holder {
-  callback: Callback = (value: Number) => String(value)
+  callback: Callback = (value: Int) => String(value)
 }
 
 const holder: Holder = new HolderImpl()
@@ -526,11 +526,11 @@ fn rejects_calls_to_non_callable_member_properties() {
     assert_code(
         r#"
 interface Counter {
-  value: Number
+  value: Int
 }
 
 class CounterImpl implements Counter {
-  value: Number = 1
+  value: Int = 1
 }
 
 const counter: Counter = new CounterImpl()

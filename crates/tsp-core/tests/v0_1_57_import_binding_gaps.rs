@@ -56,7 +56,7 @@ fn linked_function_imports_do_not_merge_with_local_functions() {
     let messages = project_messages(&[
         (
             "src/a.tsp",
-            "export function f(value: Number): Number { return value }",
+            "export function f(value: Int): Int { return value }",
         ),
         (
             "src/main.tsp",
@@ -79,7 +79,7 @@ fn linked_function_imports_remain_callable() {
     let sources = [
         ProjectSource::new(
             "src/a.tsp",
-            "export function f(value: Number): Number { return value }",
+            "export function f(value: Int): Int { return value }",
         ),
         ProjectSource::new(
             "src/main.tsp",

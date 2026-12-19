@@ -86,9 +86,9 @@ Console.log("Hello, world!")
 fn runs_hello_world_when_globals_are_shadowed() {
     let source = r#"import { Console } from "std/process"
 
-const Object: Number = 1
-const String: Number = 2
-const process: Number = 3
+const Object: Int = 1
+const String: Int = 2
+const process: Int = 3
 
 Console.log("Hello, world!")
 "#;
@@ -102,7 +102,7 @@ Console.log("Hello, world!")
 fn runs_when_the_stdout_alias_is_shadowed() {
     let source = r#"import { Console } from "std/process"
 
-const __tsp_stdout: Number = 1
+const __tsp_stdout: Int = 1
 
 Console.log("Hello, world!")
 "#;
@@ -116,7 +116,7 @@ Console.log("Hello, world!")
 fn runs_when_undefined_is_shadowed() {
     let source = r#"import { Console } from "std/process"
 
-const undefined: Number = 1
+const undefined: Int = 1
 
 Console.log(undefined === undefined)
 "#;
@@ -187,18 +187,18 @@ interface Named {
 }
 
 class Base implements Named {
-  static count: Number = 0
-  value: Number = 1
-  constructor(public id: Number) {
+  static count: Int = 0
+  value: Int = 1
+  constructor(public id: Int) {
     Base.count += 1
   }
   name(): String {
     return "base" + this.id
   }
-  get doubled(): Number {
+  get doubled(): Int {
     return this.value * 2
   }
-  set doubled(next: Number) {
+  set doubled(next: Int) {
     this.value = next / 2
   }
   greet(): String {
@@ -207,7 +207,7 @@ class Base implements Named {
 }
 
 class Child extends Base {
-  constructor(id: Number, public extra: Number) {
+  constructor(id: Int, public extra: Int) {
     super(id)
   }
   greet(): String {
@@ -239,7 +239,7 @@ fn runs_constant_and_tagged_enums() {
 enum Color { Red, Green, Blue }
 enum Direction { Up = 10, Down, Left = "left" }
 enum Option {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 function describe(option: Option): String {
@@ -273,13 +273,13 @@ fn runs_namespaces_and_merged_namespace_members() {
         r#"
 namespace Geometry {
   export const unit = 1
-  export function double(value: Number): Number {
+  export function double(value: Int): Int {
     return value * 2
   }
   const hidden = 5
   export namespace Inner {
     export const factor = 3
-    export function scaled(value: Number): Number {
+    export function scaled(value: Int): Int {
       return value * factor + hidden
     }
   }
@@ -288,12 +288,12 @@ namespace Geometry {
   export let counter = 4
 }
 namespace Network.Http {
-  export function port(): Number {
+  export function port(): Int {
     return 8080
   }
 }
 class Config {
-  timeout: Number = 5000
+  timeout: Int = 5000
 }
 namespace Config {
   export function make(): Config {
@@ -316,7 +316,7 @@ fn runs_generators_and_custom_iterables() {
     assert_run(
         r#"import { IteratorResult } from "std/collections"
 
-function* values(): Generator<Number> {
+function* values(): Generator<Int> {
   yield 1
   yield match (true) {
     true => { yield 2 },
@@ -330,11 +330,11 @@ for (const value of values()) {
   text = text + value
 }
 class Counter {
-  current: Number = 0
+  current: Int = 0
   iterator(): Counter {
     return this
   }
-  next(): IteratorResult<Number> {
+  next(): IteratorResult<Int> {
     this.current += 1
     if (this.current <= 3) {
       return IteratorResult.Yield(this.current)
@@ -361,7 +361,7 @@ fn runs_match_patterns_and_expressions() {
     assert_run(
         r#"
 enum Result {
-  Ok(value: Number),
+  Ok(value: Int),
   Err(message: String),
 }
 class Animal {}
@@ -377,18 +377,18 @@ function classify(value: unknown): String {
     NaN => "nan",
     Infinity => "inf",
     -Infinity => "ninf",
-    10n => "big",
+    10 => "big",
     [1, second, ...rest] => "array:" + second + ":" + rest[0],
     Result.Ok(payload) => "ok:" + payload,
     Result.Err(message) => "err:" + message,
     (dog: Dog) if (true) => "dog",
     (animal: Animal) if (true) => "animal",
-    ((n: Number) || (n: String)) if (true) => "numstr:" + n,
+    ((n: Int) || (n: String)) if (true) => "numstr:" + n,
     _ => "other",
   }
 }
 let evaluations = 0
-function subject(): Number {
+function subject(): Int {
   evaluations += 1
   return 2
 }
@@ -399,7 +399,7 @@ const matched = match (subject()) {
 Console.log(
   classify(0) + "," + classify(-1) + "," + classify("hi") + "," + classify(true) + "," +
   classify(null) + "," + classify(undefined) + "," + classify(NaN) + "," +
-  classify(Infinity) + "," + classify(-Infinity) + "," + classify(10n) + "," +
+  classify(Infinity) + "," + classify(-Infinity) + "," + classify(10) + "," +
   classify([1, 2, 3]) + "," + classify(Result.Ok(5)) + "," +
   classify(Result.Err("bad")) + "," + classify(new Dog()) + "," +
   classify(new Animal()) + "," + classify(7) + "," + matched + ":" + evaluations
@@ -425,7 +425,7 @@ function body(): void {
   using nothing = null
   Console.log("body")
 }
-function early(): Number {
+function early(): Int {
   using resource = new Resource("early")
   return 42
 }
@@ -460,8 +460,8 @@ await asyncBody()
 fn runs_try_catch_finally_with_typed_guards_and_rethrow() {
     assert_run(
         r#"
-function boom(): Number {
-  const notCallable: Number = 1
+function boom(): Int {
+  const notCallable: Int = 1
   return notCallable()
 }
 function guarded(flag: Boolean): String {
@@ -498,7 +498,7 @@ Console.log(guarded(true) + "|" + guarded(false) + "|" + fallback())
 fn runs_async_await_and_for_await_of() {
     assert_run(
         r#"
-async function load(value: Number): Promise<Number> {
+async function load(value: Int): Promise<Int> {
   return value * 2
 }
 async function collect(): Promise<String> {
@@ -506,7 +506,7 @@ async function collect(): Promise<String> {
   for await (const value of [load(1), load(2), load(3)]) {
     total += value
   }
-  const arrow = async (value: Number) => value + 1
+  const arrow = async (value: Int) => value + 1
   const result = await arrow(total)
   return "total=" + result
 }
@@ -528,7 +528,7 @@ fn runs_functions_destructuring_spread_closures_and_operators() {
     );
     let javascript = run_tsh(
         r#"
-function apply(value: Number, callback): Number {
+function apply(value: Int, callback): Int {
   return callback(value)
 }
 function collect(first, second = 5, ...rest): String {
@@ -537,8 +537,8 @@ function collect(first, second = 5, ...rest): String {
 function destructured([a, , b = 9, ...rest]): String {
   return a + ":" + b + ":" + rest[0]
 }
-function makeAdder(base: Number) {
-  return (value: Number) => base + value
+function makeAdder(base: Int) {
+  return (value: Int) => base + value
 }
 const doubled = apply(4, (value) => value * 2)
 const trailing = apply(8) { return 8 + 1 }
@@ -657,11 +657,11 @@ fn runs_bundled_multi_file_projects() {
     let files = [
         (
             "base.tsp",
-            "export class Base { constructor(public id: Number) {} label(): String { return \"base\" + this.id } }\n",
+            "export class Base { constructor(public id: Int) {} label(): String { return \"base\" + this.id } }\n",
         ),
         (
             "lib.tsp",
-            "import { Base } from \"./base\"\nimport type { Named } from \"./types\"\nexport interface Tagged { tag(): String { return \"tag\" } }\nexport enum Color { Red = 1, Blue = 2 }\nexport class Counter extends Base implements Tagged { constructor(id: Number) { super(id) } bump(): Number { return this.id + Color.Blue } }\nexport function add(a: Number, b: Number): Number { return a + b }\nexport default function greet(): String { return \"hi\" }\n",
+            "import { Base } from \"./base\"\nimport type { Named } from \"./types\"\nexport interface Tagged { tag(): String { return \"tag\" } }\nexport enum Color { Red = 1, Blue = 2 }\nexport class Counter extends Base implements Tagged { constructor(id: Int) { super(id) } bump(): Int { return this.id + Color.Blue } }\nexport function add(a: Int, b: Int): Int { return a + b }\nexport default function greet(): String { return \"hi\" }\n",
         ),
         (
             "types.tsp",
@@ -669,11 +669,11 @@ fn runs_bundled_multi_file_projects() {
         ),
         (
             "mod.tsp",
-            "export const value: Number = 10\nexport function twice(n: Number): Number { return n * 2 }\n",
+            "export const value: Int = 10\nexport function twice(n: Int): Int { return n * 2 }\n",
         ),
         (
             "reexport.tsp",
-            "export { value as renamed } from \"./mod\"\nexport * from \"./mod\"\nexport * as ns from \"./lib\"\nexport * from \"./lib\"\nexport const extra: Number = 1\n",
+            "export { value as renamed } from \"./mod\"\nexport * from \"./mod\"\nexport * as ns from \"./lib\"\nexport * from \"./lib\"\nexport const extra: Int = 1\n",
         ),
         (
             "main.tsp",
@@ -698,13 +698,13 @@ fn runs_operator_overloading_protocols() {
 import { Ordering } from "std/operator"
 import type { Addition, Equatable, Comparable, IndexReadable, IndexWritable, Negation } from "std/operator"
 
-class Vec implements Addition<Vec, Vec>, Equatable<Vec>, Comparable<Vec>, IndexReadable<Number, Number>, IndexWritable<Number, Number>, Negation<Vec> {
-  constructor(public x: Number, public y: Number) {}
+class Vec implements Addition<Vec, Vec>, Equatable<Vec>, Comparable<Vec>, IndexReadable<Int, Int>, IndexWritable<Int, Int>, Negation<Vec> {
+  constructor(public x: Int, public y: Int) {}
   add(other: Vec): Vec { return new Vec(this.x + other.x, this.y + other.y) }
   equals(other: Vec): Boolean { return this.x === other.x && this.y === other.y }
   compareTo(other: Vec): Ordering { if (this.x < other.x) return Ordering.Less; if (this.x > other.x) return Ordering.Greater; return Ordering.Equal }
-  get(index: Number): Number { return index === 0 ? this.x : this.y }
-  set(index: Number, value: Number): void { if (index === 0) { this.x = value } else { this.y = value } }
+  get(index: Int): Int { return index === 0 ? this.x : this.y }
+  set(index: Int, value: Int): void { if (index === 0) { this.x = value } else { this.y = value } }
   negate(): Vec { return new Vec(-this.x, -this.y) }
 }
 
@@ -744,22 +744,22 @@ function isType<T>(value: unknown): Boolean {
 function castTo<T>(value: unknown): T {
   return value as T
 }
-const numberBox = new Box<Number>(1)
+const numberBox = new Box<Int>(1)
 const stringBox = Box<String>("x")
 const person = new Person()
 const unionValue = 5
 Console.log(
-  (numberBox instanceof Box<Number>) + "|" + (numberBox instanceof Box<String>) + "|" +
-  (stringBox instanceof Box<String>) + "|" + isType<Number>(3) + "|" + isType<String>(3) + "|" +
-  (person instanceof Named) + "|" + (unionValue instanceof (Number | String)) + "|" +
-  (unionValue instanceof (Number & String)) + "|" + castTo<String>("ok")
+  (numberBox instanceof Box<Int>) + "|" + (numberBox instanceof Box<String>) + "|" +
+  (stringBox instanceof Box<String>) + "|" + isType<Int>(3) + "|" + isType<String>(3) + "|" +
+  (person instanceof Named) + "|" + (unionValue instanceof (Int | String)) + "|" +
+  (unionValue instanceof (Int & String)) + "|" + castTo<String>("ok")
 )
 "#,
         "true|false|true|true|false|true|true|false|ok\n",
     );
 
     let javascript = run_tsh(
-        "function castTo<T>(value: unknown): T { return value as T }\ncastTo<Number>(\"bad\")\n",
+        "function castTo<T>(value: unknown): T { return value as T }\ncastTo<Int>(\"bad\")\n",
     );
     let Some(output) = run_node(&javascript) else {
         return;
@@ -783,10 +783,10 @@ import { Uint8Array, DataView, ArrayBuffer } from "std/binary"
 import { RegExp } from "std"
 import { Ordering } from "std/operator"
 
-const map = new Map<String, Number>()
+const map = new Map<String, Int>()
 map.set("a", 1)
 map.set("b", 2)
-const set = new Set<Number>([1, 2, 2, 3])
+const set = new Set<Int>([1, 2, 2, 3])
 let entries = ""
 for (const [key, value] of map) { entries += key + value }
 let values = ""
@@ -849,7 +849,7 @@ fn runs_project_with_parent_relative_imports() {
         &[
             (
                 "shared/lib.tsp",
-                "export const base: Number = 7\nexport function twice(n: Number): Number { return n * 2 }\n",
+                "export const base: Int = 7\nexport function twice(n: Int): Int { return n * 2 }\n",
             ),
             (
                 "app/entry.tsp",
@@ -872,7 +872,7 @@ namespace Counter {
   export function reset() {
     value = 0
   }
-  export function bump(step: Number): Number {
+  export function bump(step: Int): Int {
     value += step
     return value
   }
@@ -892,7 +892,7 @@ fn runs_live_mutable_reexports() {
         &[
             (
                 "a.tsp",
-                "export let counter = 10\nexport function bump(delta: Number): Number { counter += delta; return counter }\n",
+                "export let counter = 10\nexport function bump(delta: Int): Int { counter += delta; return counter }\n",
             ),
             (
                 "barrel.tsp",

@@ -51,6 +51,7 @@ async function run() {
   assert.ok(syntaxTokens.some(token => token.c === 'const' && token.t.split(' ').includes('storage.type.variable.tsp')))
   log('TextMate grammar classified `const` as storage.type.variable.tsp')
 
+  await verifyDocumentationCommentEditing()
   await verifySingleFileLanguageFeatures(workspaceFolder, extension.extensionUri)
   await verifyEnumMembers(workspaceFolder, extension.extensionUri)
   await verifyRelativeNamespaceMembers(workspaceFolder)
@@ -59,6 +60,56 @@ async function run() {
   await verifyCrossFileSemanticTokens(workspaceFolder)
   await verifyModuleImportQuickFix(workspaceFolder)
   await verifyObjectLiteralDiagnostic(workspaceFolder)
+}
+
+async function verifyDocumentationCommentEditing() {
+  const document = await vscode.workspace.openTextDocument({
+    language: 'tsp',
+    content: 'class Example {\n    \n    method() {}\n}',
+  })
+  const editor = await vscode.window.showTextDocument(document)
+  editor.options = { insertSpaces: true, tabSize: 4 }
+  const moveTo = (line, character) => {
+    editor.selection = new vscode.Selection(line, character, line, character)
+  }
+  const type = text => vscode.commands.executeCommand('default:type', { text })
+  const enter = async () => {
+    // The editor skips on-enter rules on lines awaiting background tokenization.
+    await vscode.commands.executeCommand('editor.action.forceRetokenize')
+    await type('\n')
+  }
+  const expectCursor = (line, character) => {
+    assert.deepEqual([editor.selection.active.line, editor.selection.active.character], [line, character])
+  }
+  try {
+    moveTo(1, 4)
+    await type('/')
+    await type('*')
+    assert.equal(document.lineAt(1).text, '    /*')
+    await type('*')
+    assert.equal(document.lineAt(1).text, '    /** */')
+    expectCursor(1, 7)
+    await enter()
+    assert.deepEqual([1, 2, 3].map(line => document.lineAt(line).text), ['    /**', '     * ', '     */'])
+    expectCursor(2, 7)
+    await type('Description')
+    assert.equal(document.lineAt(2).text, '     * Description')
+    expectCursor(2, 18)
+    await enter()
+    assert.equal(document.lineAt(3).text, '     * ')
+    expectCursor(3, 7)
+    await enter()
+    assert.equal(document.lineAt(4).text, '     * ')
+    expectCursor(4, 7)
+    assert.equal(document.lineAt(5).text, '     */')
+    moveTo(5, document.lineAt(5).text.length)
+    await enter()
+    expectCursor(6, 4)
+  }
+  finally {
+    await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor')
+  }
+  log('documentation comment auto-closing, Enter, and indentation verified')
 }
 
 async function waitForExtensionActivation(extension) {

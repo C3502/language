@@ -299,7 +299,7 @@ const methodKey = "method"
 
 class NamedMembers {
   "content-type": String = "json"
-  7: Number = 7;
+  7: Int = 7;
   [fieldKey]: String = "field"
   "method"(): void {}
   8(): void {}
@@ -308,7 +308,7 @@ class NamedMembers {
 
 interface NamedContract {
   "content-type": String
-  7: Number;
+  7: Int;
   [fieldKey]: String
   "method"(): void
   8(): void
@@ -429,8 +429,8 @@ fn rejects_interface_accessor_implementations() {
     let source_file = parse_ok(
         r#"
 interface Shape {
-  get value(): Number
-  set value(next: Number)
+  get value(): Int
+  set value(next: Int)
 }
 "#,
     );
@@ -447,8 +447,8 @@ interface Shape {
     ));
 
     for source in [
-        "interface Broken { get value(): Number {} }",
-        "interface Broken { set value(next: Number) {} }",
+        "interface Broken { get value(): Int {} }",
+        "interface Broken { set value(next: Int) {} }",
     ] {
         assert_parse_error_contains(
             source,
@@ -476,8 +476,8 @@ fn rejects_static_abstract_and_readonly_constructors() {
 #[test]
 fn rejects_mixed_enum_forms() {
     for source in [
-        "enum Broken { A, B(value: Number) }",
-        "enum Broken { A = 0, B(value: Number) }",
+        "enum Broken { A, B(value: Int) }",
+        "enum Broken { A = 0, B(value: Int) }",
         "enum Broken { A(), B }",
         "enum Broken { A(), B = 0 }",
     ] {
@@ -487,7 +487,7 @@ fn rejects_mixed_enum_forms() {
     let source_file = parse_ok(
         r#"
 type Either<A, B> = A | B
-enum Tagged { None(), Some(value: Number) }
+enum Tagged { None(), Some(value: Int) }
 enum Constant { A, B = 0, C = "value" }
 "#,
     );
@@ -532,7 +532,7 @@ class Box<Value> {
   constructor<Key extends Base>(public value: Value, other: Key) {}
 }
 
-const box = new Box<Number>(1)
+const box = new Box<Int>(1)
 "#,
     );
 
@@ -585,22 +585,19 @@ const box = new Box<Number>(1)
             [TypeNode {
                 kind: TypeNodeKind::Named { name, .. },
                 ..
-            }] if name.name == "Number"
+            }] if name.name == "Int"
         )
     ));
 }
 
 #[test]
 fn resolves_parenthesized_constructor_names() {
-    for source in [
-        "const value = new (Number)(1)",
-        "const value = new ((Number))(1)",
-    ] {
+    for source in ["const value = new (Int)(1)", "const value = new ((Int))(1)"] {
         assert!(tsp::check(source).diagnostics.iter().any(|diagnostic| {
             diagnostic
                 .diagnostic
                 .message
-                .contains("`new Number` is not allowed")
+                .contains("`new Int` is not allowed")
         }));
     }
     for source in [
@@ -619,7 +616,7 @@ fn resolves_parenthesized_constructor_names() {
         assert_eq!(diagnostic.diagnostic.message, "cannot find name `Function`");
     }
 
-    parse_ok(r#"const value = Number("1")"#);
+    parse_ok(r#"const value = Int("1")"#);
     let check = tsp::check(
         r#"
 class Function { constructor(source: String) {} }

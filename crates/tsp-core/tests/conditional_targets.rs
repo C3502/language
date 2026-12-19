@@ -69,12 +69,12 @@ import { open } from
 fn conditional_functions_select_the_matching_body() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function platformName(): Number {
+function platformName(): Int {
   return "windows"
 }
 
 @Platform(PlatformTarget.Linux)
-function platformName(): Number {
+function platformName(): Int {
   return 2
 }
 
@@ -154,11 +154,11 @@ function invalid(): void {}
 fn unconditional_function_is_the_fallback() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function value(): Number {
+function value(): Int {
   return "windows"
 }
 
-function value(): Number {
+function value(): Int {
   return 3
 }
 
@@ -176,13 +176,13 @@ value()
 fn strict_containment_selects_the_most_specific_implementation() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function native(): Number {
+function native(): Int {
   return 1
 }
 
 @Platform(PlatformTarget.Windows)
 @Architecture(ArchitectureTarget.X64)
-function native(): Number {
+function native(): Int {
   return "x64"
 }
 
@@ -201,13 +201,13 @@ fn equivalent_or_incomparable_matches_report_ambiguity() {
     let equivalent = r#"
 @Platform(PlatformTarget.Windows)
 @Architecture(ArchitectureTarget.X64)
-function value(): Number {
+function value(): Int {
   return 1
 }
 
 @Architecture(ArchitectureTarget.X64)
 @Platform(PlatformTarget.Windows)
-function value(): Number {
+function value(): Int {
   return 2
 }
 
@@ -223,12 +223,12 @@ value()
 
     let incomparable = r#"
 @Platform(PlatformTarget.Windows)
-function value(): Number {
+function value(): Int {
   return 1
 }
 
 @Architecture(ArchitectureTarget.X64)
-function value(): Number {
+function value(): Int {
   return 2
 }
 
@@ -247,15 +247,15 @@ value()
 fn conditional_groups_allow_at_most_one_default_implementation() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function value(): Number {
+function value(): Int {
   return 1
 }
 
-function value(): Number {
+function value(): Int {
   return 2
 }
 
-function value(): Number {
+function value(): Int {
   return 3
 }
 
@@ -274,7 +274,7 @@ value()
 fn conditional_groups_reject_inconsistent_return_types() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function value(): Number {
+function value(): Int {
   return 1
 }
 
@@ -291,12 +291,12 @@ function value(): String {
 fn conditional_groups_alpha_normalize_generic_names() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function value<T extends Number>(input: T): T {
+function value<T extends Int>(input: T): T {
   return input
 }
 
 @Platform(PlatformTarget.Windows)
-function value<U extends Number>(item: U): U {
+function value<U extends Int>(item: U): U {
   return item
 }
 "#;
@@ -308,7 +308,7 @@ function value<U extends Number>(item: U): U {
 fn conditional_groups_reject_inconsistent_generic_constraints() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function value<T extends Number>(input: T): T {
+function value<T extends Int>(input: T): T {
   return input
 }
 
@@ -325,7 +325,7 @@ function value<T extends String>(input: T): T {
 fn calls_without_a_matching_implementation_report_a_specific_error() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function onlyWindows(): Number {
+function onlyWindows(): Int {
   return 1
 }
 
@@ -340,12 +340,12 @@ fn namespace_functions_use_the_same_selection_rules() {
     let selected = r#"
 namespace Native {
   @Platform(PlatformTarget.Windows)
-  export function openFile(): Number {
+  export function openFile(): Int {
     return "windows"
   }
 
   @Platform(PlatformTarget.Linux)
-  export function openFile(): Number {
+  export function openFile(): Int {
     return 1
   }
 }
@@ -371,7 +371,7 @@ Native.openFile()
 fn unspecified_evaluation_is_runtime_only() {
     let source = r#"
 @Evaluation(EvaluationTarget.CompileTime)
-function compileOnly(): Number {
+function compileOnly(): Int {
   return 1
 }
 
@@ -389,7 +389,7 @@ annotation Platform {
 }
 
 @Platform
-function customAnnotated(): Number {
+function customAnnotated(): Int {
   return 1
 }
 
@@ -403,13 +403,13 @@ customAnnotated()
 fn filtered_source_masks_inactive_code_without_moving_spans() {
     let source = with_builtin_imports(
         r#"@Platform(PlatformTarget.Windows)
-function native(): Number {
+function native(): Int {
   const windowsOnly = 1
   return windowsOnly
 }
 
 @Platform(PlatformTarget.Linux)
-function native(): Number {
+function native(): Int {
   const linuxOnly = 2
   return linuxOnly
 }
@@ -434,12 +434,12 @@ fn unmatched_conditional_implementations_do_not_create_ambiguity() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
 @Architecture(ArchitectureTarget.ARM64)
-function native(): Number {
+function native(): Int {
   return "arm64"
 }
 
 @Platform(PlatformTarget.Windows)
-function native(): Number {
+function native(): Int {
   return 1
 }
 
@@ -457,7 +457,7 @@ native()
 fn compile_time_keeps_runtime_declarations_but_rejects_calls() {
     let source = with_builtin_imports(
         r#"
-function runtimeOnly(): Number {
+function runtimeOnly(): Int {
   return missing
 }
 "#,
@@ -491,7 +491,7 @@ function runtimeOnly(): Number {
 
     let called = with_builtin_imports(
         r#"
-function runtimeOnly(): Number {
+function runtimeOnly(): Int {
   return 1
 }
 
@@ -553,7 +553,7 @@ function active(): void {
 fn hidden_conditional_code_inside_arrow_and_match_bodies_skips_name_resolution() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function hidden(): Number {
+function hidden(): Int {
   const callback = () => {
     const value: MissingType = missingValue
   }

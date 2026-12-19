@@ -51,7 +51,7 @@ fn build_emits_a_module_for_a_valid_entry() {
 #[test]
 fn build_fails_without_output_when_the_project_has_semantic_errors() {
     for (name, source) in [
-        ("mismatch.tsp", "const value: Number = \"text\"\n"),
+        ("mismatch.tsp", "const value: Int = \"text\"\n"),
         (
             "operator.tsp",
             "import { Console } from \"std/process\"\nConsole.log(1 + true)\n",
@@ -76,14 +76,11 @@ fn build_fails_without_output_when_the_project_has_semantic_errors() {
 #[test]
 fn build_fails_when_a_dependency_has_semantic_errors() {
     let root = temporary_project();
-    fs::write(
-        root.join("lib.tsp"),
-        "export const count: Number = \"text\"\n",
-    )
-    .expect("write dependency");
+    fs::write(root.join("lib.tsp"), "export const count: Int = \"text\"\n")
+        .expect("write dependency");
     fs::write(
         root.join("main.tsp"),
-        "import { count } from \"./lib\"\nconst value: Number = count\n",
+        "import { count } from \"./lib\"\nconst value: Int = count\n",
     )
     .expect("write entry");
 

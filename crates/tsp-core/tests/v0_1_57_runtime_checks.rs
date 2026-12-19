@@ -25,25 +25,25 @@ function test<T>(raw: unknown): Boolean { return raw instanceof collections.Arra
     );
     assert_codes(
         r#"
-type Scalar = Number | String
+type Scalar = Int | String
 class Box<T> {}
 function test<T>(value: unknown): Boolean {
   const generic: Boolean = value instanceof Box<T>
   const scalar: Boolean = value instanceof Scalar
-  const inlineUnion: Boolean = value instanceof (Number | String)
+  const inlineUnion: Boolean = value instanceof (Int | String)
   return value instanceof T
 }
 "#,
         &[],
     );
     assert_codes(
-        "const bad: String = 1 instanceof Number",
+        "const bad: String = 1 instanceof Int",
         &["initializer-type-mismatch"],
     );
     for target in [
         "unknown",
         "void",
-        "((value: Number) => String)",
+        "((value: Int) => String)",
         "Box<unknown>",
     ] {
         assert_codes(
@@ -58,24 +58,24 @@ fn safe_impossible_and_dynamic_casts_have_distinct_requirements() {
     assert_codes(
         r#"
 
-type Scalar = Number | String
+type Scalar = Int | String
 class Base {}
 class Child extends Base {}
-function narrow(value: Number | String, base: Base): void {
-  const number = value as Number
+function narrow(value: Int | String, base: Base): void {
+  const number = value as Int
   const child = base as Child
   const wide = child as Base
   const opaque = number as unknown
 }
-function narrowScalar(value: Scalar): Number { return value as Number }
+function narrowScalar(value: Scalar): Int { return value as Int }
 const scalar = 2 as Scalar
-const direct = 2 as Number | String
+const direct = 2 as Int | String
 "#,
         &[],
     );
     assert_codes("const value = 1 as String", &["impossible-cast"]);
     assert_codes(
-        "const raw: unknown = 1\nconst bad = raw as ((n: Number) => String)",
+        "const raw: unknown = 1\nconst bad = raw as ((n: Int) => String)",
         &["runtime-check-unavailable"],
     );
 }
@@ -158,13 +158,13 @@ fn cast_receivers_keep_access_rules_for_dot_and_literal_indices() {
         ("protected", "protected-member-access"),
     ] {
         for member in [".secret", "[\"secret\"]"] {
-            let source = format!("class Vault {{ {access} secret: Number = 1 }}\nfunction read(raw: unknown): void {{\nconst leak = (raw as Vault){member};\n(raw as Vault){member} = 2\n}}");
+            let source = format!("class Vault {{ {access} secret: Int = 1 }}\nfunction read(raw: unknown): void {{\nconst leak = (raw as Vault){member};\n(raw as Vault){member} = 2\n}}");
             assert_codes(&source, &[code, code]);
         }
     }
-    assert_codes("class Vault { private secret: Number = 1\nread(raw: unknown): Number { return (raw as Vault).secret } }", &[]);
+    assert_codes("class Vault { private secret: Int = 1\nread(raw: unknown): Int { return (raw as Vault).secret } }", &[]);
     assert_codes(
-        "class Vault { private secret: Number = 1 }\nconst leak = (new Vault() as Object).secret",
+        "class Vault { private secret: Int = 1 }\nconst leak = (new Vault() as Object).secret",
         &["private-member-access"],
     );
 }
@@ -172,19 +172,19 @@ fn cast_receivers_keep_access_rules_for_dot_and_literal_indices() {
 #[test]
 fn mutable_and_readonly_sequences_check_key_types_on_reads_and_writes() {
     for sequence in [
-        "Number[]",
-        "[Number, Number]",
-        "readonly Number[]",
-        "readonly [Number, Number]",
+        "Int[]",
+        "[Int, Int]",
+        "readonly Int[]",
+        "readonly [Int, Int]",
     ] {
         for key in ["Boolean", "String", "0 | \"x\""] {
             let source = format!("\nfunction read(values: {sequence}, key: {key}): void {{ const result = values[key] }}");
             assert_codes(&source, &["invalid-index-type"]);
         }
-        let source = format!("\nfunction read(values: {sequence}, key: 0 | 1, index: Number): void {{ const a = values[key]; const b = values[index] }}");
+        let source = format!("\nfunction read(values: {sequence}, key: 0 | 1, index: Int): void {{ const a = values[key]; const b = values[index] }}");
         assert_codes(&source, &[]);
     }
-    for sequence in ["Number[]", "[Number, Number]"] {
+    for sequence in ["Int[]", "[Int, Int]"] {
         for key in ["true", "\"0\""] {
             let source =
                 format!("function write(values: {sequence}): void {{ values[{key}] = 2 }}");
@@ -192,7 +192,7 @@ fn mutable_and_readonly_sequences_check_key_types_on_reads_and_writes() {
         }
     }
     assert_codes(
-        "function bad(pair: [Number], key: 1): void { pair[key] = 0 }",
+        "function bad(pair: [Int], key: 1): void { pair[key] = 0 }",
         &["tuple-index-out-of-bounds"],
     );
     assert_codes(
@@ -211,11 +211,11 @@ fn class_constructor_aliases_preserve_static_members_and_access() {
     let declarations = r#"
 class User {
   static readonly version: String = "v1"
-  private static secret: Number = 1
+  private static secret: Int = 1
 }
 interface Factory {
   new (): User
-  readonly version: Number
+  readonly version: Int
 }
 const ctor: typeof User = User
 const alias = ctor
@@ -223,7 +223,7 @@ const alias = ctor
     for (statement, expected) in [
         ("const text: String = alias.version", None),
         (
-            "const wrong: Number = alias.version",
+            "const wrong: Int = alias.version",
             Some("initializer-type-mismatch"),
         ),
         (

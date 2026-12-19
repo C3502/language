@@ -211,6 +211,9 @@ function validateLanguageConfiguration(config) {
   }
   validateRegex(config.indentationRules.increaseIndentPattern, 'indentationRules.increaseIndentPattern')
   validateRegex(config.indentationRules.decreaseIndentPattern, 'indentationRules.decreaseIndentPattern')
+  if (config.indentationRules.unIndentedLinePattern !== undefined) {
+    validateRegex(config.indentationRules.unIndentedLinePattern, 'indentationRules.unIndentedLinePattern')
+  }
 
   if (!Array.isArray(config.onEnterRules) || config.onEnterRules.length === 0) {
     fail('onEnterRules must be a non-empty array')
@@ -220,16 +223,18 @@ function validateLanguageConfiguration(config) {
       !rule
       || typeof rule.beforeText !== 'string'
       || !rule.action
-      || !['none', 'indent', 'outdent'].includes(rule.action.indent)
+      || !['none', 'indent', 'indentOutdent', 'outdent'].includes(rule.action.indent)
     ) {
       fail(`onEnterRules[${index}] must define beforeText and a valid indent action`)
     }
     validateRegex(rule.beforeText, `onEnterRules[${index}].beforeText`)
-    if (rule.previousLineText !== undefined) {
-      if (typeof rule.previousLineText !== 'string') {
-        fail(`onEnterRules[${index}].previousLineText must be a string`)
+    for (const key of ['afterText', 'previousLineText']) {
+      if (rule[key] !== undefined) {
+        if (typeof rule[key] !== 'string') {
+          fail(`onEnterRules[${index}].${key} must be a string`)
+        }
+        validateRegex(rule[key], `onEnterRules[${index}].${key}`)
       }
-      validateRegex(rule.previousLineText, `onEnterRules[${index}].previousLineText`)
     }
   }
 }

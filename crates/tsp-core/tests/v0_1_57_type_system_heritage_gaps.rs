@@ -82,7 +82,7 @@ class Base<T> {
   constructor(public readonly value: T) {}
 }
 
-class Child extends Base<Number> implements HasValue {}
+class Child extends Base<Int> implements HasValue {}
 "#,
     );
 
@@ -97,7 +97,7 @@ class Base<T> {
 }
 
 class Middle<T> extends Base<T> {}
-class Child extends Middle<Number> implements HasValue {}
+class Child extends Middle<Int> implements HasValue {}
 "#,
     );
 }
@@ -110,7 +110,7 @@ interface Identity {
   <T>(value: T): T
 }
 
-function bad<T extends Number>(value: T): T {
+function bad<T extends Int>(value: T): T {
   return value
 }
 
@@ -138,7 +138,7 @@ interface Identity {
   <T extends Object>(value: T): T
 }
 
-function bad<T extends Number>(value: T): T {
+function bad<T extends Int>(value: T): T {
   return value
 }
 
@@ -149,7 +149,7 @@ const id: Identity = bad
     assert_ok(
         r#"
 interface NumberIdentity {
-  <T extends Number>(value: T): T
+  <T extends Int>(value: T): T
 }
 
 function good<T>(value: T): T {
@@ -166,11 +166,11 @@ interface ConstrainedIdentity<T> {
   <U extends T>(value: U): U
 }
 
-function numberIdentity<U extends Number>(value: U): U {
+function numberIdentity<U extends Int>(value: U): U {
   return value
 }
 
-const id: ConstrainedIdentity<Number> = numberIdentity
+const id: ConstrainedIdentity<Int> = numberIdentity
 "#,
     );
 
@@ -180,7 +180,7 @@ interface ConstrainedIdentity<T> {
   <U extends T>(value: U): U
 }
 
-function numberIdentity<U extends Number>(value: U): U {
+function numberIdentity<U extends Int>(value: U): U {
   return value
 }
 

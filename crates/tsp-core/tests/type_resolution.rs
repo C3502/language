@@ -77,7 +77,7 @@ import type { Array } from "std/collections"
 
 type Missing<T> = UnknownType
 type TooFew = Array
-type TooMany = Number<String>
+type TooMany = Int<String>
 type ParameterArguments<T> = T<String>
 type Qualified = MissingNamespace.Type
 const queried: typeof missingValue = value
@@ -91,7 +91,7 @@ const queried: typeof missingValue = value
         .any(|message| message.contains("type `Array` expects 1 type argument")));
     assert!(messages
         .iter()
-        .any(|message| message.contains("type `Number` expects 0 type argument")));
+        .any(|message| message.contains("type `Int` expects 0 type argument")));
     assert!(messages
         .iter()
         .any(|message| message.contains("type parameter `T` cannot receive type arguments")));
@@ -120,7 +120,7 @@ interface Value<A, B> {}
 fn validates_type_only_export_lists_against_type_bindings() {
     resolve_ok(
         r#"
-type Value = Number
+type Value = Int
 export type { Value }
 "#,
     );
@@ -136,13 +136,13 @@ fn resolves_qualified_namespace_types_and_rejects_missing_members() {
         r#"
 namespace Models {
   export interface User {
-    id: Number
+    id: Int
   }
 }
 
 namespace Network.Http {
   export interface Config {
-    timeout: Number
+    timeout: Int
   }
 }
 
@@ -175,8 +175,8 @@ import type { ClassDeclaration, TypeNode } from "std/ast"
 import { useMacroContext } from "std/ast"
 import { Uint8Array } from "std/binary"
 
-type Values = Array<Number>
-let pending: Promise<Number>
+type Values = Array<Int>
+let pending: Promise<Int>
 let node: TypeNode
 let bytes: Uint8Array
 macro Inspect(subject: ClassDeclaration): ClassDeclaration {

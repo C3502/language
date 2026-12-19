@@ -21,19 +21,19 @@ fn parses(source: &str) {
 #[test]
 fn rejects_conflicting_class_members() {
     parse_error_contains(
-        "class Value { field: Number; field: Number }",
+        "class Value { field: Int; field: Int }",
         "duplicate class member `field`",
     );
     parse_error_contains(
-        "class Value { field: Number; field(): void {} }",
+        "class Value { field: Int; field(): void {} }",
         "duplicate class member `field`",
     );
     parse_error_contains(
-        "class Value { get value(): Number { return 1 } get value(): Number { return 2 } }",
+        "class Value { get value(): Int { return 1 } get value(): Int { return 2 } }",
         "duplicate class accessor `value`",
     );
     parse_error_contains(
-        "class Value { set value(input: Number) {} set value(input: Number) {} }",
+        "class Value { set value(input: Int) {} set value(input: Int) {} }",
         "duplicate class accessor `value`",
     );
 }
@@ -43,22 +43,22 @@ fn accepts_overloads_accessors_and_static_instances() {
     parses(
         r#"
 class Value {
-  value: Number = 0
-  static value: Number = 0
+  value: Int = 0
+  static value: Int = 0
 
-  get current(): Number {
+  get current(): Int {
     return this.value
   }
 
-  set current(input: Number) {
+  set current(input: Int) {
     this.value = input
   }
 
-  convert(value: String): Number {
-    return Number(value)
+  convert(value: String): Int {
+    return Int(value)
   }
 
-  convert(value: Number): String {
+  convert(value: Int): String {
     return String(value)
   }
 }
@@ -69,28 +69,28 @@ class Value {
 #[test]
 fn rejects_conflicting_interface_members() {
     parse_error_contains(
-        "interface Value { field: Number; field: Number }",
+        "interface Value { field: Int; field: Int }",
         "duplicate interface member `field`",
     );
     parse_error_contains(
-        "interface Value { field: Number; field(): void }",
+        "interface Value { field: Int; field(): void }",
         "duplicate interface member `field`",
     );
     parse_error_contains(
-        "interface Value { convert(value: Number): String; convert(value: (Number)): Boolean }",
+        "interface Value { convert(value: Int): String; convert(value: (Int)): Boolean }",
         "duplicate interface overload `convert`",
     );
-    parses("interface Value { convert(value: Number): String; convert(value: String): Number }");
+    parses("interface Value { convert(value: Int): String; convert(value: String): Int }");
 }
 
 #[test]
 fn rejects_conflicts_inside_exported_and_nested_declarations() {
     parse_error_contains(
-        "export class Value { field: Number; field: Number }",
+        "export class Value { field: Int; field: Int }",
         "duplicate class member `field`",
     );
     parse_error_contains(
-        "namespace Nested { export interface Value { field: Number; field: Number } }",
+        "namespace Nested { export interface Value { field: Int; field: Int } }",
         "duplicate interface member `field`",
     );
 }

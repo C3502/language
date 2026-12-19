@@ -515,8 +515,8 @@ impl NameCollector {
     fn expression(&mut self, expression: &Expression) {
         match &expression.kind {
             ExpressionKind::Identifier(identifier) => self.identifier(identifier),
-            ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
+            ExpressionKind::IntLiteral(_)
+            | ExpressionKind::FloatLiteral(_)
             | ExpressionKind::StringLiteral(_)
             | ExpressionKind::BooleanLiteral(_)
             | ExpressionKind::NullLiteral
@@ -691,7 +691,7 @@ impl NameCollector {
     fn pattern(&mut self, pattern: &Pattern) {
         match &pattern.kind {
             PatternKind::Wildcard | PatternKind::Hole | PatternKind::Literal(_) => {}
-            PatternKind::Binding(identifier) | PatternKind::SpecialConstant(identifier) => {
+            PatternKind::Binding(identifier) | PatternKind::FloatConstant(identifier) => {
                 self.identifier(identifier);
             }
             PatternKind::Type { binding, type_node } => {

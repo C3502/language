@@ -24,7 +24,7 @@ fn parameter_initializers_reject_await_in_async_callables() {
         r#"
 import { Promise } from "std/async"
 
-async function run(value: Number = await Promise.resolve(1)): Promise<Number> {
+async function run(value: Int = await Promise.resolve(1)): Promise<Int> {
   return value
 }
 "#,
@@ -32,7 +32,7 @@ async function run(value: Number = await Promise.resolve(1)): Promise<Number> {
 import { Promise } from "std/async"
 
 class Box {
-  async run(value: Number = await Promise.resolve(1)): Promise<Number> {
+  async run(value: Int = await Promise.resolve(1)): Promise<Int> {
     return value
   }
 }
@@ -40,7 +40,7 @@ class Box {
         r#"
 import { Promise } from "std/async"
 
-const run = async (value: Number = await Promise.resolve(1)): Promise<Number> => value
+const run = async (value: Int = await Promise.resolve(1)): Promise<Int> => value
 "#,
     ] {
         assert_contains(source, "`await` is only allowed");
@@ -50,15 +50,15 @@ const run = async (value: Number = await Promise.resolve(1)): Promise<Number> =>
 #[test]
 fn parameter_initializers_follow_parameter_tdz_order() {
     assert_contains(
-        "function read(value: Number = value): Number { return value }",
+        "function read(value: Int = value): Int { return value }",
         "temporal dead zone",
     );
     assert_contains(
-        "function read(value: Number = next, next: Number = 1): Number { return value }",
+        "function read(value: Int = next, next: Int = 1): Int { return value }",
         "temporal dead zone",
     );
-    assert_ok("function read(first: Number = 1, second: Number = first): Number { return second }");
-    assert_ok("function read(next: Number = 1, value: Number): Number { return next + value }");
+    assert_ok("function read(first: Int = 1, second: Int = first): Int { return second }");
+    assert_ok("function read(next: Int = 1, value: Int): Int { return next + value }");
 }
 
 #[test]

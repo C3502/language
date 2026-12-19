@@ -27,11 +27,11 @@ fn function_signature_interfaces_are_structurally_compatible() {
     assert_resolves(
         r#"
 interface NumberToText {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface Convert {
-  (value: Number): String
+  (value: Int): String
 }
 
 declare const convert: Convert
@@ -60,11 +60,11 @@ fn incompatible_function_signature_interfaces_are_rejected() {
     assert_code(
         r#"
 interface NumberToText {
-  (value: Number): String
+  (value: Int): String
 }
 
 interface TextToNumber {
-  (value: String): Number
+  (value: String): Int
 }
 
 declare const convert: TextToNumber
@@ -142,15 +142,15 @@ fn construct_signature_interfaces_check_signatures_and_static_contracts() {
 class User {}
 
 interface UserFactoryA {
-  new (value: Number): User
+  new (value: Int): User
   create(): User
-  readonly version: Number
+  readonly version: Int
 }
 
 interface UserFactoryB {
-  new (value: Number): User
+  new (value: Int): User
   create(): User
-  readonly version: Number
+  readonly version: Int
 }
 
 declare const factory: UserFactoryB
@@ -163,7 +163,7 @@ const copy: UserFactoryA = factory
 class User {}
 
 interface UserFactoryA {
-  new (value: Number): User
+  new (value: Int): User
 }
 
 interface UserFactoryB {
@@ -182,7 +182,7 @@ class User {}
 
 interface UserFactoryA {
   new (): User
-  readonly version: Number
+  readonly version: Int
 }
 
 interface UserFactoryB {

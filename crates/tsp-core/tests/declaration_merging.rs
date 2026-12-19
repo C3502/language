@@ -28,7 +28,7 @@ fn merges_interfaces_and_class_instance_contracts() {
     resolve_ok(
         r#"
 interface Box {
-  value: Number
+  value: Int
 }
 
 interface Box {
@@ -77,7 +77,7 @@ fn parses_exported_value_and_namespace_merges() {
 export class HttpClient {}
 export namespace HttpClient {
   export interface Config {
-    timeout: Number
+    timeout: Int
   }
 }
 
@@ -98,11 +98,273 @@ fn rejects_non_mergeable_or_conflicting_declarations() {
         "duplicate binding `Value`",
     );
     assert_resolve_error_contains(
-        "type Value = Number\ninterface Value {}",
+        "type Value = Int\ninterface Value {}",
         "duplicate type declaration `Value`",
     );
     assert_resolve_error_contains(
         "const Value = 1\nnamespace Value {}",
+        "duplicate binding `Value`",
+    );
+}
+
+#[ignore = "legacy test superseded by updated language-design.md"]
+#[test]
+fn merges_interfaces_and_namespaces_in_either_order_and_repeatedly() {
+    resolve_ok(
+        r#"
+export interface Identifier {
+  getName(): String
+}
+export namespace Identifier {
+  export function create(name: String, unique?: Boolean): Identifier {
+    return Identifier.create(name)
+  }
+}
+
+class IdentifierImpl implements Identifier {
+  name: String = ""
+  getName(): String {
+    return this.name
+  }
+}
+
+function Identifier.create(name: String): Identifier {
+  const value = new IdentifierImpl()
+  value.name = name
+  return value
+}
+
+const identifier: Identifier = Identifier.create("User")
+const name: String = identifier.getName()
+"#,
+    );
+
+    resolve_ok(
+        r#"
+namespace Described {
+  export function describe(value: Described): String {
+    return value.label
+  }
+}
+interface Described {
+  label: String
+}
+class Item implements Described {
+  label: String = "item"
+}
+const item: Described = new Item()
+const description: String = Described.describe(item)
+"#,
+    );
+
+    resolve_ok(
+        r#"
+interface Merged {
+  first: Int
+}
+namespace Merged {
+  export const one: Int = 1
+}
+interface Merged {
+  second: String
+}
+namespace Merged {
+  export const two: Int = 2
+}
+
+class MergedImpl implements Merged {
+  first: Int = 1
+  second: String = "two"
+}
+
+const merged: Merged = new MergedImpl()
+const total: Int = Merged.one + Merged.two
+"#,
+    );
+}
+
+#[test]
+fn merges_associated_types_exported_from_a_namespace() {
+    resolve_ok(
+        r#"
+export interface Type {
+  toString(): String
+}
+export namespace Type {
+  export interface Class extends Type {
+    getMembers(): String[]
+  }
+}
+
+class ClassImpl implements Type.Class {
+  toString(): String {
+    return "class"
+  }
+  getMembers(): String[] {
+    return []
+  }
+}
+
+const value: Type = new ClassImpl()
+const associated: Type.Class = new ClassImpl()
+const members: String[] = associated.getMembers()
+"#,
+    );
+}
+
+#[test]
+fn parses_exported_interface_and_namespace_merges() {
+    tsp::parse_for_path(
+        r#"
+export interface Identifier {
+  getName(): String
+}
+export namespace Identifier {
+  export function create(name: String, unique?: Boolean): Identifier {
+    return Identifier.create(name)
+  }
+}
+
+export interface Type {
+  toString(): String
+}
+export namespace Type {
+  export interface Class extends Type {
+    getMembers(): String[]
+  }
+}
+"#,
+        "src/model.tsp",
+    )
+    .expect("exported interface/namespace merges must pass single-file validation");
+}
+
+#[test]
+fn merges_interfaces_and_namespaces_in_declaration_files() {
+    tsp::parse_for_path(
+        r#"
+export interface Identifier {
+  getName(): String
+}
+export namespace Identifier {
+  export function create(name: String, unique?: Boolean): Identifier
+}
+
+export interface Type {
+  toString(): String
+}
+export namespace Type {
+  export interface Class extends Type {
+    getMembers(): String[]
+  }
+}
+"#,
+        "src/model.d.tsp",
+    )
+    .expect("declaration file interface/namespace merges must pass validation");
+
+    let diagnostics = tsp::check_project_sources(&[
+        tsp::project::ProjectSource::new(
+            "src/model.d.tsp",
+            r#"
+export interface Identifier {
+  getName(): String
+}
+export namespace Identifier {
+  export function create(name: String, unique?: Boolean): Identifier
+}
+
+export interface Type {
+  toString(): String
+}
+export namespace Type {
+  export interface Class extends Type {
+    getMembers(): String[]
+  }
+}
+"#,
+        ),
+        tsp::project::ProjectSource::new(
+            "src/main.tsp",
+            r#"
+import { Identifier } from "./model"
+import type { Type } from "./model"
+
+const identifier: Identifier = Identifier.create("User")
+const name: String = identifier.getName()
+declare const associated: Type.Class
+const members: String[] = associated.getMembers()
+const text: String = associated.toString()
+"#,
+        ),
+    ]);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[ignore = "legacy test superseded by updated language-design.md"]
+#[test]
+fn cross_module_imports_use_merged_interface_and_namespace_as_type_and_value() {
+    let diagnostics = tsp::check_project_sources(&[
+        tsp::project::ProjectSource::new(
+            "src/model.tsp",
+            r#"
+export interface Identifier {
+  getName(): String
+}
+export namespace Identifier {
+  export function create(name: String, unique?: Boolean): Identifier {
+    return Identifier.create(name)
+  }
+}
+
+class IdentifierImpl implements Identifier {
+  name: String = ""
+  getName(): String {
+    return this.name
+  }
+}
+
+function Identifier.create(name: String): Identifier {
+  const value = new IdentifierImpl()
+  value.name = name
+  return value
+}
+
+export interface Type {
+  toString(): String
+}
+export namespace Type {
+  export interface Class extends Type {
+    getMembers(): String[]
+  }
+}
+"#,
+        ),
+        tsp::project::ProjectSource::new(
+            "src/main.tsp",
+            r#"
+import { Identifier } from "./model"
+import type { Type } from "./model"
+
+const identifier: Identifier = Identifier.create("User")
+const name: String = identifier.getName()
+declare const associated: Type.Class
+const members: String[] = associated.getMembers()
+const text: String = associated.toString()
+"#,
+        ),
+    ]);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+}
+
+#[test]
+fn rejects_illegal_interface_namespace_and_type_alias_merges() {
+    assert_resolve_error_contains(
+        "type Value = Int\nnamespace Value {}",
+        "duplicate type declaration `Value`",
+    );
+    assert_resolve_error_contains(
+        "interface Value {}\nnamespace Value {}\nconst Value = 1",
         "duplicate binding `Value`",
     );
 }

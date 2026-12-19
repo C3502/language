@@ -29,11 +29,11 @@ fn requires_explicit_object_interface_implementation() {
     resolve_ok(
         r#"
 interface Entity {
-  id: Number
+  id: Int
 }
 
 class User implements Entity {
-  id: Number = 1
+  id: Int = 1
 }
 
 const entity: Entity = new User()
@@ -43,11 +43,11 @@ const entity: Entity = new User()
     assert_code(
         r#"
 interface Entity {
-  id: Number
+  id: Int
 }
 
 class User {
-  id: Number = 1
+  id: Int = 1
 }
 
 const entity: Entity = new User()
@@ -57,11 +57,11 @@ const entity: Entity = new User()
     assert_code(
         r#"
 interface Entity {
-  id: Number
+  id: Int
 }
 
 class User implements Entity {
-  id: Number = 1
+  id: Int = 1
 }
 
 const erased: Object = new User()
@@ -76,11 +76,11 @@ fn keeps_object_interfaces_and_classes_nominally_distinct() {
     assert_code(
         r#"
 interface Left {
-  value: Number
+  value: Int
 }
 
 interface Right {
-  value: Number
+  value: Int
 }
 
 function consume(value: Left): void {}
@@ -93,11 +93,11 @@ function forward(value: Right): void {
     assert_code(
         r#"
 class Left {
-  value: Number = 1
+  value: Int = 1
 }
 
 class Right {
-  value: Number = 1
+  value: Int = 1
 }
 
 const left: Left = new Left()
@@ -133,7 +133,7 @@ interface Box<T> {
   value: T
 }
 
-interface NumberBox extends Box<Number> {}
+interface NumberBox extends Box<Int> {}
 
 function consume(box: Box<String>): void {}
 function forward(box: NumberBox): void {
@@ -149,7 +149,7 @@ fn checks_generic_class_heritage_arguments() {
     assert_code(
         r#"
 class Box<T> {}
-class NumberBox extends Box<Number> {}
+class NumberBox extends Box<Int> {}
 
 function consume(box: Box<String>): void {}
 function forward(box: NumberBox): void {
@@ -185,8 +185,8 @@ interface Box<T> {
   value: T
 }
 
-class NumberBox implements Box<Number> {
-  value: Number = 1
+class NumberBox implements Box<Int> {
+  value: Int = 1
 }
 
 function consume(box: Box<String>): void {}
@@ -210,7 +210,7 @@ interface Pair<A, B> extends Box<B> {
   second: A
 }
 
-class Invalid implements Pair<String, Number> {
+class Invalid implements Pair<String, Int> {
   value: String = ""
   second: String = ""
 }

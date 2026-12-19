@@ -34,12 +34,12 @@ import type {
 } from "std/operator"
 import * as Std from "std/operator"
 
-class Box implements ReadIndex<Number, String>, Std.IndexWritable<Number, String> {
-  get(index: Number): String {
+class Box implements ReadIndex<Int, String>, Std.IndexWritable<Int, String> {
+  get(index: Int): String {
     return "value"
   }
 
-  set(index: Number, value: String): void {}
+  set(index: Int, value: String): void {}
 }
 
 const box = new Box()
@@ -47,12 +47,12 @@ const value: String = box[0]
 box[0] = "next"
 box[0] += "!"
 
-class NumberBox implements ReadIndex<Number, Number>, Std.IndexWritable<Number, Number> {
-  get(index: Number): Number {
+class NumberBox implements ReadIndex<Int, Int>, Std.IndexWritable<Int, Int> {
+  get(index: Int): Int {
     return 0
   }
 
-  set(index: Number, value: Number): void {}
+  set(index: Int, value: Int): void {}
 }
 
 const numbers = new NumberBox()
@@ -65,16 +65,16 @@ numbers[0]++
         r#"
 import type { IndexReadable, IndexWritable } from "std/operator"
 
-class Box implements IndexReadable<Number, String>, IndexWritable<Number, String> {
-  get(index: Number): String {
+class Box implements IndexReadable<Int, String>, IndexWritable<Int, String> {
+  get(index: Int): String {
     return "value"
   }
 
-  set(index: Number, value: String): void {}
+  set(index: Int, value: String): void {}
 }
 
 const box = new Box()
-const wrongRead: Number = box[0]
+const wrongRead: Int = box[0]
 box[0] = 1
 "#,
         "initializer-type-mismatch",
@@ -83,12 +83,12 @@ box[0] = 1
         r#"
 import type { IndexReadable, IndexWritable } from "std/operator"
 
-class Box implements IndexReadable<Number, String>, IndexWritable<Number, String> {
-  get(index: Number): String {
+class Box implements IndexReadable<Int, String>, IndexWritable<Int, String> {
+  get(index: Int): String {
     return "value"
   }
 
-  set(index: Number, value: String): void {}
+  set(index: Int, value: String): void {}
 }
 
 const box = new Box()
@@ -104,8 +104,8 @@ fn rejects_writes_to_read_only_and_non_protocol_containers() {
         r#"
 import type { IndexReadable } from "std/operator"
 
-class ReadOnly implements IndexReadable<Number, String> {
-  get(index: Number): String {
+class ReadOnly implements IndexReadable<Int, String> {
+  get(index: Int): String {
     return "value"
   }
 }
@@ -122,8 +122,8 @@ interface IndexReadable<Index, Output> {
   get(index: Index): Output
 }
 
-class LocalOnly implements IndexReadable<Number, String> {
-  get(index: Number): String {
+class LocalOnly implements IndexReadable<Int, String> {
+  get(index: Int): String {
     return "value"
   }
 }
@@ -160,7 +160,7 @@ counter -= new Counter()
     assert_code(
         r#"
 class Plain {
-  value: Number = 0
+  value: Int = 0
 }
 
 let value = new Plain()
@@ -170,7 +170,7 @@ value += new Plain()
     );
     assert_code(
         r#"
-let value: Number = 1
+let value: Int = 1
 value *= "none"
 "#,
         "operator-protocol",
@@ -198,12 +198,12 @@ fn derives_increment_and_decrement_from_literal_one() {
         r#"
 import type { Addition, Subtraction } from "std/operator"
 
-class Counter implements Addition<Number, Counter>, Subtraction<Number, Counter> {
-  add(step: Number): Counter {
+class Counter implements Addition<Int, Counter>, Subtraction<Int, Counter> {
+  add(step: Int): Counter {
     return this
   }
 
-  subtract(step: Number): Counter {
+  subtract(step: Int): Counter {
     return this
   }
 }
@@ -216,16 +216,16 @@ counter--
 const previous: Counter = counter++
 const next: Counter = ++counter
 
-let number: Number = 1
-const oldNumber: Number = number++
-const newNumber: Number = ++number
+let number: Int = 1
+const oldNumber: Int = number++
+const newNumber: Int = ++number
 "#,
     );
 
     assert_code(
         r#"
 class Plain {
-  value: Number = 0
+  value: Int = 0
 }
 
 let value = new Plain()
@@ -252,8 +252,8 @@ value++
         r#"
 import type { Addition } from "std/operator"
 
-class BadWrite implements Addition<Number, String> {
-  add(step: Number): String {
+class BadWrite implements Addition<Int, String> {
+  add(step: Int): String {
     return ""
   }
 }

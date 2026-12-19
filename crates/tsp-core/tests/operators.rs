@@ -30,12 +30,12 @@ fn assert_message(source: &str, expected: &str) {
 fn checks_builtin_operator_results_and_rejects_mismatched_operands() {
     resolve_ok(
         r#"
-const number: Number = 1 + 2 * 3
+const number: Int = 1 + 2 * 3
 const text: String = "a" + "b"
-const bigint: BigInt = 1n + 2n
+const floating: Float = 1.0 + 2.0
 const compared: Boolean = 1 < 2
 const equal: Boolean = 1 == 1
-const negated: Number = -1
+const negated: Int = -1
 const inverted: Boolean = !false
 "#,
     );
@@ -45,8 +45,8 @@ const inverted: Boolean = !false
         "operator requires the receiver to implement",
     );
     assert_message(
-        r#"const value = 1 && 2"#,
-        "logical operators require both operands",
+        r#"const value = 1 + 2.0"#,
+        "operator requires the receiver to implement",
     );
 }
 
@@ -58,7 +58,7 @@ import type { Addition, Negation, Comparable } from "std/operator"
 import { Ordering } from "std/operator"
 
 class Vector implements Addition<Vector, Vector>, Negation<Vector>, Comparable<Vector> {
-  constructor(public x: Number) {}
+  constructor(public x: Int) {}
 
   add(other: Vector): Vector {
     return new Vector(this.x + other.x)
@@ -90,7 +90,7 @@ fn rejects_objects_without_the_required_operator_protocol() {
     assert_message(
         r#"
 class Plain {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 }
 
 const value = new Plain(1) + new Plain(2)

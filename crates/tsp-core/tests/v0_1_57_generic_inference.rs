@@ -37,8 +37,8 @@ interface Box<T> {
 class Base {}
 class Derived extends Base {}
 
-class NumberBox implements Box<Number> {
-  value: Number = 1
+class NumberBox implements Box<Int> {
+  value: Int = 1
 }
 
 class Container<T> {
@@ -73,21 +73,21 @@ function identity<T>(value: T): T {
   return value
 }
 
-const explicit: [Number, Number] = pair<Number>(1, 2)
-const inferred: [Number, Number] = pair(1, 2)
+const explicit: [Int, Int] = pair<Int>(1, 2)
+const inferred: [Int, Int] = pair(1, 2)
 
-const box: Box<Number> = new NumberBox()
-const boxed: Number = unwrap(box)
+const box: Box<Int> = new NumberBox()
+const boxed: Int = unwrap(box)
 
-const container = new Container<Number>(1)
-const contained: Number = container.get()
+const container = new Container<Int>(1)
+const contained: Int = container.get()
 
 const callback: String = invoke(() => "value")
-const rest: Number[] = collect(1, 2)
+const rest: Int[] = collect(1, 2)
 const empty: Array<never> = collect()
 
-const arguments: [Number, Number] = [1, 2]
-const spread: Number[] = collect(...arguments)
+const arguments: [Int, Int] = [1, 2]
+const spread: Int[] = collect(...arguments)
 
 const related = [new Base(), new Derived()]
 const base: Base = identity(related[0])
@@ -109,7 +109,7 @@ pair(1, "text")
     );
     assert_code(
         r#"
-class Box<T extends Number> {
+class Box<T extends Int> {
   constructor(value: T) {}
 }
 
@@ -133,7 +133,7 @@ function collect<T>(...values: T[]): T[] {
   return values
 }
 
-const values: [Number, String] = [1, "text"]
+const values: [Int, String] = [1, "text"]
 collect(...values)
 "#,
         "generic-inference",
@@ -148,7 +148,7 @@ function pair<T>(first: T, second: T): [T, T] {
   return [first, second]
 }
 
-const values: [Number, Number] = pair<Number>(1, 2)
+const values: [Int, Int] = pair<Int>(1, 2)
 "#,
     );
 
@@ -185,8 +185,8 @@ interface Box<T> {
 class Base {}
 class Derived extends Base {}
 
-class NumberBox implements Box<Number> {
-  value: Number = 1
+class NumberBox implements Box<Int> {
+  value: Int = 1
 }
 
 function pair<T>(first: T, second: T): [T, T] {
@@ -198,7 +198,7 @@ function unwrap<T>(box: Box<T>): T {
 }
 
 const related: [Base, Base] = pair(new Base(), new Derived())
-const unboxed: Number = unwrap(new NumberBox())
+const unboxed: Int = unwrap(new NumberBox())
 "#,
     );
 
@@ -216,7 +216,7 @@ function unwrap<T>(box: Box<T>): T {
   return box.value
 }
 
-const wrong: Number = unwrap(new StringBox())
+const wrong: Int = unwrap(new StringBox())
 "#,
         "initializer-type-mismatch",
     );
@@ -230,7 +230,7 @@ function map<T, R>(value: T, callback: (value: T) => R): R {
   return callback(value)
 }
 
-const text: Number = map(1, (value) => value + 1)
+const text: Int = map(1, (value) => value + 1)
 "#,
     );
 }
@@ -257,7 +257,7 @@ function makeBox<T>(): Box<T> {
   return [] as unknown as Box<T>
 }
 
-function consume(values: Number[]): void {}
+function consume(values: Int[]): void {}
 
 class Factory {
   make<T>(): T[] {
@@ -265,14 +265,14 @@ class Factory {
   }
 }
 
-const values: Number[] = make()
-const box: Box<Number> = makeBox()
-const callback: () => Number[] = () => make()
-const methodValues: Number[] = new Factory().make()
-const parenthesized: Number[] = (make())
-const union: Number | String = makeValue()
+const values: Int[] = make()
+const box: Box<Int> = makeBox()
+const callback: () => Int[] = () => make()
+const methodValues: Int[] = new Factory().make()
+const parenthesized: Int[] = (make())
+const union: Int | String = makeValue()
 
-let assigned: Number[] = []
+let assigned: Int[] = []
 assigned = make()
 
 consume(make())
@@ -292,7 +292,7 @@ function explicit<T>(): T[] {
   return []
 }
 
-function defaulted<T extends Number = Number>(): T[] {
+function defaulted<T extends Int = Int>(): T[] {
   return []
 }
 
@@ -308,11 +308,11 @@ function inferred<T = String>(value: T): T {
   return value
 }
 
-const explicitNumber: Number[] = explicit<Number>()
-const defaultNumber: Number[] = defaulted()
-const defaultPair: [Number, String] = pair<Number>(1, "value")
-const explicitWithDefaultedTail: [Number, String] = defaultTail<Number>()
-const inferredNumber: Number = inferred(1)
+const explicitNumber: Int[] = explicit<Int>()
+const defaultNumber: Int[] = defaulted()
+const defaultPair: [Int, String] = pair<Int>(1, "value")
+const explicitWithDefaultedTail: [Int, String] = defaultTail<Int>()
+const inferredNumber: Int = inferred(1)
 "#,
     );
 
@@ -328,7 +328,7 @@ const values = make()
     );
     assert_code(
         r#"
-function constrained<T extends Number>(): T[] {
+function constrained<T extends Int>(): T[] {
   return []
 }
 
@@ -338,7 +338,7 @@ const values: String[] = constrained()
     );
     assert_code(
         r#"
-function constrained<T extends Number>(): T[] {
+function constrained<T extends Int>(): T[] {
   return []
 }
 
@@ -350,7 +350,7 @@ consume(constrained())
     );
     assert_code(
         r#"
-function defaulted<T extends Number = Number>(): T[] {
+function defaulted<T extends Int = Int>(): T[] {
   return []
 }
 
@@ -364,7 +364,7 @@ function make<T>(): T[] {
   return []
 }
 
-const values: String[] = make<Number>()
+const values: String[] = make<Int>()
 "#,
         "initializer-type-mismatch",
     );
@@ -374,7 +374,7 @@ function pair<T, U>(first: T, second: U): [T, U] {
   return [first, second]
 }
 
-const value = pair<Number>(1, "text")
+const value = pair<Int>(1, "text")
 "#,
         "type-argument-count",
     );

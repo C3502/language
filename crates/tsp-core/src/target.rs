@@ -1609,8 +1609,8 @@ fn filter_expression(
 ) {
     match &mut expression.kind {
         ExpressionKind::Identifier(_)
-        | ExpressionKind::NumberLiteral(_)
-        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::IntLiteral(_)
+        | ExpressionKind::FloatLiteral(_)
         | ExpressionKind::StringLiteral(_)
         | ExpressionKind::BooleanLiteral(_)
         | ExpressionKind::NullLiteral

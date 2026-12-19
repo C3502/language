@@ -28,25 +28,25 @@ fn assert_code(source: &str, expected: &str) {
 fn checks_function_and_constructor_argument_counts() {
     resolve_ok(
         r#"
-function optional(value: Number, label?: String): void {}
+function optional(value: Int, label?: String): void {}
 optional(1)
 optional(1, "one")
 
-function defaulted(value: Number = 0): void {}
+function defaulted(value: Int = 0): void {}
 defaulted()
 defaulted(1)
 
-function rest(first: Number, ...values: Number[]): void {}
+function rest(first: Int, ...values: Int[]): void {}
 rest(1)
 rest(1, 2, 3)
 
-function overloaded(value: Number): void {}
+function overloaded(value: Int): void {}
 function overloaded(value: String): void {}
 overloaded(1)
 overloaded("one")
 
 class Box {
-  constructor(value: Number) {}
+  constructor(value: Int) {}
 }
 
 new Box(1)
@@ -54,7 +54,7 @@ Box(1)
 
 class Multi {
   constructor() {}
-  constructor(value: Number) {}
+  constructor(value: Int) {}
 }
 
 new Multi()
@@ -64,21 +64,21 @@ new Multi(1)
 
     assert_code(
         r#"
-function single(value: Number): void {}
+function single(value: Int): void {}
 single()
 "#,
         "argument-count",
     );
     assert_code(
         r#"
-function single(value: Number): void {}
+function single(value: Int): void {}
 single(1, 2)
 "#,
         "argument-count",
     );
     assert_code(
         r#"
-function overloaded(value: Number): void {}
+function overloaded(value: Int): void {}
 function overloaded(value: String): void {}
 overloaded(true)
 "#,
@@ -87,7 +87,7 @@ overloaded(true)
     assert_code(
         r#"
 class Box {
-  constructor(value: Number) {}
+  constructor(value: Int) {}
 }
 
 new Box()
@@ -97,7 +97,7 @@ new Box()
     assert_code(
         r#"
 class Box {
-  constructor(value: Number) {}
+  constructor(value: Int) {}
 }
 
 Box()
@@ -111,7 +111,7 @@ fn skips_argument_counts_when_spreads_can_change_arity() {
     resolve_ok(
         r#"
 function none(): void {}
-const argumentsList: Number[] = []
+const argumentsList: Int[] = []
 none(...argumentsList)
 "#,
     );

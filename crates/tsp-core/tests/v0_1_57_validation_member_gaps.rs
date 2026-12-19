@@ -23,7 +23,7 @@ fn rejects_duplicate_enum_members_and_tagged_fields() {
     for (source, expected) in [
         ("enum E { A = 0, A }", "duplicate enum member `A`"),
         (
-            "enum E { A(value: Number, value: String) }",
+            "enum E { A(value: Int, value: String) }",
             "duplicate enum member field `value`",
         ),
     ] {
@@ -42,11 +42,11 @@ fn rejects_duplicate_enum_members_and_tagged_fields() {
 fn parse_reports_duplicate_enum_members_and_tagged_fields() {
     for (source, expected) in [
         (
-            "enum E { A(value: Number), A(value: String) }",
+            "enum E { A(value: Int), A(value: String) }",
             "duplicate enum member `A`",
         ),
         (
-            "enum E { A(value: Number, value: String) }",
+            "enum E { A(value: Int, value: String) }",
             "duplicate enum member field `value`",
         ),
     ] {
@@ -60,7 +60,7 @@ fn parse_reports_duplicate_enum_members_and_tagged_fields() {
         );
     }
 
-    parse("enum E { A(value: Number), B(value: String) }")
+    parse("enum E { A(value: Int), B(value: String) }")
         .expect("payload field names may repeat across different enum members");
 }
 
@@ -89,8 +89,8 @@ fn parse_rejects_duplicate_non_generic_constructors() {
         "class Value { constructor() {} constructor() {} }",
         r#"
 class Value {
-  constructor(first: Number) {}
-  constructor(second: Number) {}
+  constructor(first: Int) {}
+  constructor(second: Int) {}
 }
 "#,
     ] {
@@ -138,10 +138,10 @@ import { PlatformTarget } from "std"
 
 class Value {
   @Platform(PlatformTarget.Windows)
-  constructor(first: Number) {}
+  constructor(first: Int) {}
 
   @Platform(PlatformTarget.Linux)
-  constructor(second: Number) {}
+  constructor(second: Int) {}
 }
 "#,
     )

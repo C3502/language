@@ -61,7 +61,9 @@ fn prelude_terminates_the_statement_boundary() {
         r#"(1)"#,
         r#"(Console.log("x"))"#,
     ] {
-        let source = format!("import {{ Console }} from \"std/process\"\n\n{statement}\n");
+        let source = format!(
+            "import {{ Console }} from \"std/process\"\n\n{statement}\nConsole.log(\"x\")\n"
+        );
         let javascript = emit(&source);
         let prelude_end = javascript
             .find("};")
@@ -82,12 +84,12 @@ fn guards_every_statement_that_starts_with_an_asi_hazard() {
         r#"import { Console } from "std/process"
 
 Console.log("ok");
-(1 + 2)
+(Console.log("second"))
 "#,
     );
 
     assert!(
-        javascript.contains(";\n;((1 + 2));"),
+        javascript.contains(";\n;(Console.log(\"second\"));"),
         "a parenthesised statement was not separated from the previous statement:\n{javascript}"
     );
 }
@@ -97,9 +99,9 @@ fn internal_stdout_binding_avoids_every_syntax_tree_identifier() {
     let javascript = emit(
         r#"import { Console } from "std/process"
 
-const __tsp_stdout: Number = 1
-const __tsp_stdout_1: Number = 2
-function use(__tsp_stdout_2: Number): Number {
+const __tsp_stdout: Int = 1
+const __tsp_stdout_1: Int = 2
+function use(__tsp_stdout_2: Int): Int {
   return __tsp_stdout + __tsp_stdout_1 + __tsp_stdout_2
 }
 
@@ -116,15 +118,21 @@ Console.log(use(3))
 #[test]
 fn avoids_the_console_prelude_without_a_process_import() {
     let javascript = emit(
-        r#"const Console: Number = 1
-Console + 1
+        r#"export const Console: Int = 1
+export const sum = Console + 1
 "#,
     );
 
     assert!(!javascript.contains("process.stdout"), "{javascript}");
     assert!(!javascript.contains("node:process"), "{javascript}");
-    assert!(javascript.contains("const Console = 1;"), "{javascript}");
-    assert!(javascript.contains("(Console + 1);"), "{javascript}");
+    assert!(
+        javascript.contains("export const Console = 1n;"),
+        "{javascript}"
+    );
+    assert!(
+        javascript.contains(r#"export const sum = __tsp_binop("+", Console, 1n);"#),
+        "{javascript}"
+    );
 }
 
 #[test]
@@ -132,19 +140,22 @@ fn does_not_inject_the_prelude_for_a_type_only_process_import() {
     let javascript = emit(
         r#"import type { Console } from "std/process"
 
-const value: Number = 1
+export const value: Int = 1
 "#,
     );
 
     assert!(!javascript.contains("node:process"), "{javascript}");
-    assert!(javascript.contains("const value = 1;"), "{javascript}");
+    assert!(
+        javascript.contains("export const value = 1n;"),
+        "{javascript}"
+    );
 }
 
 #[test]
 fn emits_undefined_as_void_zero() {
     let javascript = emit(
-        r#"const undefined: Number = 1
-const missing = undefined
+        r#"const undefined: Int = 1
+export const missing = undefined
 "#,
     );
 
@@ -157,23 +168,26 @@ const missing = undefined
 #[test]
 fn rejects_reserved_binding_names() {
     for (source, name) in [
-        ("const package: Number = 1\n", "package"),
-        ("const eval: Number = 1\n", "eval"),
-        ("const arguments: Number = 1\n", "arguments"),
-        ("let package: Number = 1\n", "package"),
-        ("function package(): void {}\n", "package"),
-        ("function eval(): void {}\n", "eval"),
-        ("function arguments(): void {}\n", "arguments"),
+        ("export const package: Int = 1\n", "package"),
+        ("export const eval: Int = 1\n", "eval"),
+        ("export const arguments: Int = 1\n", "arguments"),
+        ("export let package: Int = 1\n", "package"),
+        ("export function package(): void {}\n", "package"),
+        ("export function eval(): void {}\n", "eval"),
+        ("export function arguments(): void {}\n", "arguments"),
         (
-            "function f(package: Number): Number { return package }\n",
+            "export function f(package: Int): Int { return package }\n",
             "package",
         ),
-        ("function f(eval: Number): Number { return eval }\n", "eval"),
         (
-            "function f(arguments: Number): Number { return arguments }\n",
+            "export function f(eval: Int): Int { return eval }\n",
+            "eval",
+        ),
+        (
+            "export function f(arguments: Int): Int { return arguments }\n",
             "arguments",
         ),
-        ("const value = package\n", "package"),
+        ("export const value = package\n", "package"),
     ] {
         let diagnostics = emit_module(source, Path::new("reserved-binding.tsp")).unwrap_err();
         assert!(
@@ -189,7 +203,7 @@ fn rejects_reserved_binding_names() {
 
 #[test]
 fn reserved_binding_diagnostics_carry_spans() {
-    let source = "const package: Number = 1\n";
+    let source = "const package: Int = 1\nexport const value = package\n";
     let diagnostics = emit_module(source, Path::new("reserved-span.tsp")).unwrap_err();
     let diagnostic = diagnostics
         .iter()
@@ -207,11 +221,11 @@ import type { FunctionDeclaration } from "std/ast"
 import { Console } from "std/process"
 
 annotation Marker {}
-interface Shape { area(): Number }
+interface Shape { area(): Int }
 type Alias = Shape
 declare global { }
 export interface Exported {}
-export type ExportedAlias = Number
+export type ExportedAlias = Int
 
 macro Identity(target: FunctionDeclaration): FunctionDeclaration {
   return target
@@ -219,7 +233,7 @@ macro Identity(target: FunctionDeclaration): FunctionDeclaration {
 
 @Marker
 @Identity
-function main(): void {
+export function main(): void {
   Console.log("Hello, world!")
 }
 "#,
@@ -255,7 +269,7 @@ fn emits_functions_variables_and_conditionals() {
     let javascript = emit(
         r#"import { Console } from "std/process"
 
-let count: Number = 1
+let count: Int = 1
 const greeting: String = "Hi"
 
 function greet(name: String): String {
@@ -266,7 +280,7 @@ function greet(name: String): String {
   }
 }
 
-export function total(): Number {
+export function total(): Int {
   return count + 2 * 3
 }
 
@@ -274,7 +288,7 @@ Console.log(greet(greeting))
 "#,
     );
 
-    assert!(javascript.contains(r#"let count = 1;"#), "{javascript}");
+    assert!(javascript.contains(r#"let count = 1n;"#), "{javascript}");
     assert!(
         javascript.contains(r#"const greeting = "Hi";"#),
         "{javascript}"
@@ -284,7 +298,7 @@ Console.log(greet(greeting))
         "{javascript}"
     );
     assert!(
-        javascript.contains(r#"if ((name === greeting)) {"#),
+        javascript.contains(r#"if (__tsp_binop("===", name, greeting)) {"#),
         "{javascript}"
     );
     assert!(javascript.contains(r#"return "same";"#), "{javascript}");
@@ -293,7 +307,7 @@ Console.log(greet(greeting))
         "{javascript}"
     );
     assert!(
-        javascript.contains("return (count + (2 * 3));"),
+        javascript.contains(r#"return __tsp_binop("+", count, __tsp_binop("*", 2n, 3n));"#),
         "{javascript}"
     );
 }
@@ -301,34 +315,34 @@ Console.log(greet(greeting))
 #[test]
 fn emits_strict_equality_for_both_equality_operators() {
     let javascript = emit(
-        r#"const equal: Boolean = 1 == "1"
-const notEqual: Boolean = 1 != "1"
-const strictEqual: Boolean = 1 === 1
-const strictNotEqual: Boolean = 1 !== 2
+        r#"export const equal: Boolean = 1 == "1"
+export const notEqual: Boolean = 1 != "1"
+export const strictEqual: Boolean = 1 === 1
+export const strictNotEqual: Boolean = 1 !== 2
 "#,
     );
 
     assert!(
-        javascript.contains(r#"const equal = (1 === "1");"#),
+        javascript.contains(r#"export const equal = __tsp_binop("===", 1n, "1");"#),
         "{javascript}"
     );
     assert!(
-        javascript.contains(r#"const notEqual = (1 !== "1");"#),
+        javascript.contains(r#"export const notEqual = __tsp_binop("!==", 1n, "1");"#),
         "{javascript}"
     );
     assert!(
-        javascript.contains("const strictEqual = (1 === 1);"),
+        javascript.contains(r#"export const strictEqual = __tsp_binop("===", 1n, 1n);"#),
         "{javascript}"
     );
     assert!(
-        javascript.contains("const strictNotEqual = (1 !== 2);"),
+        javascript.contains(r#"export const strictNotEqual = __tsp_binop("!==", 1n, 2n);"#),
         "{javascript}"
     );
 }
 
 #[test]
 fn rejects_unsupported_statement() {
-    let source = "import fallback from \"./mod\"\n";
+    let source = "import fallback from \"./mod\"\nfallback()\n";
     let diagnostics = emit_module(source, Path::new("unsupported-statement.tsp")).unwrap_err();
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -362,7 +376,7 @@ fn rejects_unknown_std_import() {
     let diagnostics = emit_module(
         r#"import { readFile } from "std/process"
 
-Console.log("x")
+Console.log(readFile)
 "#,
         Path::new("unknown-import.tsp"),
     )
@@ -382,9 +396,9 @@ fn rejects_source_that_differs_from_the_file_on_disk() {
         "tsp-backend-js-mismatch-{}.tsp",
         std::process::id()
     ));
-    std::fs::write(&path, "const onDisk: Number = 1\n").expect("should write the fixture");
+    std::fs::write(&path, "const onDisk: Int = 1\n").expect("should write the fixture");
 
-    let diagnostics = emit_module("const inMemory: Number = 2\n", &path).unwrap_err();
+    let diagnostics = emit_module("const inMemory: Int = 2\n", &path).unwrap_err();
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
@@ -397,7 +411,7 @@ fn reports_unreadable_paths_instead_of_falling_back() {
         std::env::temp_dir().join(format!("tsp-backend-js-directory-{}", std::process::id()));
     std::fs::create_dir_all(&directory).expect("should create the fixture directory");
 
-    let result = emit_module("const value: Number = 1\n", &directory);
+    let result = emit_module("const value: Int = 1\n", &directory);
     let _ = std::fs::remove_dir(&directory);
 
     // Reading a directory never reports `NotFound`, so the backend must not

@@ -32,15 +32,15 @@ import { Architecture, ArchitectureTarget, Evaluation, EvaluationTarget, Platfor
 @Evaluation(EvaluationTarget.CompileTime)
 @Platform(PlatformTarget.Linux)
 @Architecture(ArchitectureTarget.X64)
-export function value(): Number { return 37 }
+export function value(): Int { return 37 }
 
 @Evaluation(EvaluationTarget.CompileTime)
 @Platform(PlatformTarget.Linux)
-export function value(): Number { return 19 }
+export function value(): Int { return 19 }
 
 @Evaluation(EvaluationTarget.CompileTime)
 @Platform(PlatformTarget.Windows)
-export function value(): Number { return 51 }
+export function value(): Int { return 51 }
 "#,
     );
 
@@ -74,11 +74,11 @@ import {{ Evaluation, EvaluationTarget, Platform, PlatformTarget }} from "std"
 
 @Evaluation(EvaluationTarget.CompileTime)
 @Platform(PlatformTarget.Linux)
-function value(): Number {{ return 5 }}
+function value(): Int {{ return 5 }}
 
 @Evaluation(EvaluationTarget.CompileTime)
 @Platform(PlatformTarget.Windows)
-function value(): Number {{ return 19 }}
+function value(): Int {{ return 19 }}
 {}
 "#,
         marker("value()", 19)
@@ -100,7 +100,7 @@ fn compile_time_function_calls_an_esm_namespace_member() {
 import { Evaluation, EvaluationTarget } from "std"
 
 @Evaluation(EvaluationTarget.CompileTime)
-export function helper(value: Number): Number { return value + 5 }
+export function helper(value: Int): Int { return value + 5 }
 
 let runtimeInitializer = 1 / 0
 "#,
@@ -113,7 +113,7 @@ import {{ Evaluation, EvaluationTarget }} from "std"
 import * as Lib from "./helpers"
 
 @Evaluation(EvaluationTarget.CompileTime)
-function value(): Number {{ return Lib.helper(16) }}
+function value(): Int {{ return Lib.helper(16) }}
 {}
 "#,
             marker("value()", 21)
@@ -127,9 +127,9 @@ fn compile_time_function_evaluates_imported_constants_in_their_defining_module()
     let constants = ProjectSource::new(
         "constants.tsp",
         r#"
-const OFFSET: Number = 5
-export const BASE: Number = OFFSET + 12
-export const STEP: Number = BASE + 4
+const OFFSET: Int = 5
+export const BASE: Int = OFFSET + 12
+export const STEP: Int = BASE + 4
 "#,
     );
     let barrel = ProjectSource::new(
@@ -145,7 +145,7 @@ import {{ start as base }} from "./barrel"
 import * as Config from "./barrel"
 
 @Evaluation(EvaluationTarget.CompileTime)
-function value(): Number {{
+function value(): Int {{
   const OFFSET = 100
   return base + Config.step + OFFSET
 }}
@@ -164,14 +164,14 @@ fn compile_time_imported_constant_cycles_are_diagnosed() {
             "first.tsp",
             r#"
 import * as Second from "./second"
-export const FIRST: Number = Second.SECOND
+export const FIRST: Int = Second.SECOND
 "#,
         ),
         ProjectSource::new(
             "second.tsp",
             r#"
 import { FIRST as again } from "./first"
-export const SECOND: Number = again
+export const SECOND: Int = again
 "#,
         ),
         ProjectSource::new(
@@ -182,7 +182,7 @@ import {{ Evaluation, EvaluationTarget }} from "std"
 import {{ FIRST }} from "./first"
 
 @Evaluation(EvaluationTarget.CompileTime)
-function value(): Number {{ return FIRST }}
+function value(): Int {{ return FIRST }}
 {}
 "#,
                 marker("value()", 0)

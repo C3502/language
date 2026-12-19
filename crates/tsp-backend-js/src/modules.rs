@@ -185,6 +185,274 @@ impl InterfaceDefaults {
     }
 }
 
+/// The exported names of a module, split by whether they have a runtime
+/// representation.
+///
+/// Macros, type aliases, interfaces and annotations only exist while the
+/// compiler runs, so importing them must not create a runtime binding.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct ModuleExports {
+    /// Names that only exist at compile time.
+    pub(crate) compile_time: BTreeSet<String>,
+    /// Names that have a runtime binding.
+    pub(crate) runtime: BTreeSet<String>,
+    /// Whether the module body only contains compile-time declarations, so the
+    /// module never needs to be initialized at runtime.
+    pub(crate) body_is_compile_time_only: bool,
+}
+
+impl ModuleExports {
+    /// Whether the named export only exists at compile time.
+    pub(crate) fn is_compile_time(&self, name: &str) -> bool {
+        self.compile_time.contains(name)
+    }
+
+    fn insert(&mut self, name: String, compile_time: bool) {
+        if compile_time {
+            self.compile_time.insert(name);
+        } else {
+            self.runtime.insert(name);
+        }
+    }
+
+    fn merge(&mut self, other: &ModuleExports) {
+        self.compile_time.extend(other.compile_time.iter().cloned());
+        self.runtime.extend(other.runtime.iter().cloned());
+    }
+}
+
+/// Collects the exported names of a module.
+///
+/// `resolve` maps a relative module specifier to the exports of the module it
+/// refers to, so that `export { X } from "./other"` is classified as well.
+pub(crate) fn collect_module_exports(
+    source_file: &SourceFile,
+    resolve: &dyn Fn(&str) -> Option<ModuleExports>,
+) -> ModuleExports {
+    let mut locals: HashMap<String, bool> = HashMap::new();
+    collect_local_bindings(&source_file.statements, "", &mut locals);
+    let mut exports = ModuleExports {
+        body_is_compile_time_only: is_compile_time_only_body(&source_file.statements, &locals),
+        ..ModuleExports::default()
+    };
+    collect_exported_names(&source_file.statements, &locals, resolve, &mut exports);
+    exports
+}
+
+/// Names of top-level bindings that only exist at compile time.
+pub(crate) fn collect_compile_time_names(source_file: &SourceFile) -> BTreeSet<String> {
+    let mut locals: HashMap<String, bool> = HashMap::new();
+    collect_local_bindings(&source_file.statements, "", &mut locals);
+    locals
+        .into_iter()
+        .filter(|(_, compile_time)| *compile_time)
+        .map(|(name, _)| name)
+        .collect()
+}
+
+/// Records every top-level binding of a module and whether it only exists at
+/// compile time.
+fn collect_local_bindings(
+    statements: &[Statement],
+    prefix: &str,
+    locals: &mut HashMap<String, bool>,
+) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Function(declaration) => {
+                locals.insert(qualified_name(prefix, &declaration.name.name), false);
+            }
+            StatementKind::Class(declaration) => {
+                locals.insert(qualified_name(prefix, &declaration.name.name), false);
+            }
+            StatementKind::Enum(declaration) => {
+                locals.insert(qualified_name(prefix, &declaration.name.name), false);
+            }
+            StatementKind::Variable(declaration) => {
+                for declarator in &declaration.declarations {
+                    let mut names = BTreeSet::new();
+                    collect_pattern_names(&declarator.pattern, &mut names);
+                    for name in names {
+                        locals.insert(qualified_name(prefix, &name), false);
+                    }
+                }
+            }
+            StatementKind::Macro(declaration) => {
+                locals.insert(qualified_name(prefix, &declaration.name.name), true);
+            }
+            StatementKind::Interface(declaration) => {
+                locals.insert(qualified_name(prefix, &declaration.name.name), true);
+            }
+            StatementKind::TypeAlias(declaration) => {
+                locals.insert(qualified_name(prefix, &declaration.name.name), true);
+            }
+            StatementKind::Annotation(declaration) => {
+                locals.insert(qualified_name(prefix, &declaration.name.name), true);
+            }
+            StatementKind::Namespace(namespace) => {
+                let name = namespace
+                    .name
+                    .segments
+                    .first()
+                    .map(|segment| segment.name.clone())
+                    .unwrap_or_default();
+                let nested = qualified_name(prefix, &name);
+                locals.insert(nested.clone(), false);
+                collect_local_bindings(&namespace.body, &nested, locals);
+            }
+            StatementKind::Export(declaration) => match &declaration.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    collect_local_bindings(std::slice::from_ref(inner.as_ref()), prefix, locals);
+                }
+                _ => {}
+            },
+            StatementKind::DeclareGlobal(global) => {
+                collect_local_bindings(&global.body, prefix, locals);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a module body holds nothing but compile-time declarations, so the
+/// module never has to be initialized at runtime.
+fn is_compile_time_only_body(statements: &[Statement], locals: &HashMap<String, bool>) -> bool {
+    statements.iter().all(|statement| match &statement.kind {
+        StatementKind::Import(_) => true,
+        StatementKind::Export(declaration) => match &declaration.kind {
+            ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                crate::is_compile_time_statement(inner)
+            }
+            ExportKind::DefaultExpression(_) => false,
+            ExportKind::Named {
+                specifiers,
+                source: None,
+                ..
+            } => specifiers.iter().all(|specifier| {
+                specifier.is_type_only
+                    || specifier
+                        .local
+                        .as_identifier()
+                        .is_some_and(|local| locals.get(&local.name).copied().unwrap_or(false))
+            }),
+            ExportKind::Named {
+                source: Some(_), ..
+            } => false,
+            ExportKind::All {
+                is_type_only: true, ..
+            } => true,
+            ExportKind::All { .. } => false,
+        },
+        _ => crate::is_compile_time_statement(statement),
+    })
+}
+
+/// Collects the names every export declaration makes visible.
+fn collect_exported_names(
+    statements: &[Statement],
+    locals: &HashMap<String, bool>,
+    resolve: &dyn Fn(&str) -> Option<ModuleExports>,
+    exports: &mut ModuleExports,
+) {
+    for statement in statements {
+        let StatementKind::Export(declaration) = &statement.kind else {
+            continue;
+        };
+        match &declaration.kind {
+            ExportKind::Declaration(inner) => {
+                for name in declaration_binding_names(inner) {
+                    exports.insert(name, crate::is_compile_time_statement(inner));
+                }
+            }
+            ExportKind::DefaultDeclaration(inner) => {
+                exports.insert(
+                    "default".to_owned(),
+                    crate::is_compile_time_statement(inner),
+                );
+            }
+            ExportKind::DefaultExpression(_) => {
+                exports.insert("default".to_owned(), false);
+            }
+            ExportKind::Named {
+                specifiers, source, ..
+            } => {
+                for specifier in specifiers {
+                    let Some(local) = specifier.local.as_identifier() else {
+                        continue;
+                    };
+                    let exported = specifier
+                        .exported
+                        .as_ref()
+                        .map_or_else(|| local.name.clone(), export_name);
+                    let compile_time = match source {
+                        None => locals.get(&local.name).copied().unwrap_or(false),
+                        Some(source) => resolve(&source.value)
+                            .is_some_and(|target| target.is_compile_time(&local.name)),
+                    };
+                    exports.insert(exported, compile_time);
+                }
+            }
+            ExportKind::All {
+                namespace, source, ..
+            } => {
+                let Some(target) = resolve(&source.value) else {
+                    continue;
+                };
+                match namespace {
+                    Some(name) => {
+                        exports.insert(export_name(name), false);
+                    }
+                    None => exports.merge(&target),
+                }
+            }
+        }
+    }
+}
+
+/// The names a declaration binds.
+fn declaration_binding_names(statement: &Statement) -> Vec<String> {
+    match &statement.kind {
+        StatementKind::Function(declaration) => vec![declaration.name.name.clone()],
+        StatementKind::Class(declaration) => vec![declaration.name.name.clone()],
+        StatementKind::Enum(declaration) => vec![declaration.name.name.clone()],
+        StatementKind::Variable(declaration) => {
+            let mut names = BTreeSet::new();
+            for declarator in &declaration.declarations {
+                collect_pattern_names(&declarator.pattern, &mut names);
+            }
+            names.into_iter().collect()
+        }
+        StatementKind::Namespace(namespace) => namespace
+            .name
+            .segments
+            .first()
+            .map(|segment| vec![segment.name.clone()])
+            .unwrap_or_default(),
+        StatementKind::Macro(declaration) => vec![declaration.name.name.clone()],
+        StatementKind::Interface(declaration) => vec![declaration.name.name.clone()],
+        StatementKind::TypeAlias(declaration) => vec![declaration.name.name.clone()],
+        StatementKind::Annotation(declaration) => vec![declaration.name.name.clone()],
+        _ => Vec::new(),
+    }
+}
+
+/// The exported name of a module export name.
+fn export_name(name: &ModuleExportName) -> String {
+    match name {
+        ModuleExportName::Identifier(identifier) => identifier.name.clone(),
+        ModuleExportName::String(string) => string.value.clone(),
+    }
+}
+
+/// Joins a namespace prefix and a local name.
+fn qualified_name(prefix: &str, name: &str) -> String {
+    if prefix.is_empty() {
+        name.to_owned()
+    } else {
+        format!("{prefix}.{name}")
+    }
+}
+
 /// Standard library interfaces that behave as nominal runtime interfaces.
 pub(crate) const STD_INTERFACES: &[&str] = &[
     "Addition",

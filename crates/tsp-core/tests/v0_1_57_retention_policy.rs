@@ -22,22 +22,22 @@ fn assert_message(source: &str, message: &str) {
 fn resolves_retention_policy_through_std_identity_and_aliases() {
     assert_ok(
         r#"
-import { Retention, RetentionPolicy } from "std"
+import { Retention, AnnotationRetention } from "std"
 
-@Retention(RetentionPolicy.Source)
+@Retention(AnnotationRetention.Source)
 annotation SourceOnly {}
 
-@Retention(RetentionPolicy.Binary)
+@Retention(AnnotationRetention.Binary)
 annotation BinaryOnly {}
 
-@Retention(RetentionPolicy.Runtime)
+@Retention(AnnotationRetention.Runtime)
 annotation RuntimeOnly {}
 "#,
     );
 
     assert_ok(
         r#"
-import { Retention as Retain, RetentionPolicy as Policy } from "std"
+import { Retention as Retain, AnnotationRetention as Policy } from "std"
 
 @Retain(Policy.Runtime)
 annotation RuntimeOnly {}
@@ -48,7 +48,7 @@ annotation RuntimeOnly {}
         r#"
 import * as Std from "std"
 
-@Std.Retention(Std.RetentionPolicy.Runtime)
+@Std.Retention(Std.AnnotationRetention.Runtime)
 annotation RuntimeOnly {}
 "#,
     );
@@ -71,21 +71,21 @@ fn rejects_non_std_retention_policy_names_and_members() {
         r#"
 import { Retention } from "std"
 
-enum RetentionPolicy { Runtime = 0 }
+enum AnnotationRetention { Runtime = 0 }
 
-@Retention(RetentionPolicy.Runtime)
+@Retention(AnnotationRetention.Runtime)
 annotation RuntimeOnly {}
 "#,
-        "`@Retention` requires RetentionPolicy",
+        "`@Retention` requires AnnotationRetention",
     );
 
     assert_message(
         r#"
-import { Retention, RetentionPolicy } from "std"
+import { Retention, AnnotationRetention } from "std"
 
-@Retention(RetentionPolicy.CompileTime)
+@Retention(AnnotationRetention.CompileTime)
 annotation RuntimeOnly {}
 "#,
-        "`@Retention` requires RetentionPolicy",
+        "`@Retention` requires AnnotationRetention",
     );
 }

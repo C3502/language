@@ -52,19 +52,19 @@ fn check_project_loads_the_whole_relative_module_graph() {
         "src/main.tsp",
         r#"
 import { read } from "./lib"
-const value: Number = read()
+const value: Int = read()
 "#,
     );
     project.write(
         "src/lib.tsp",
         r#"
 import { nested } from "./nested/value"
-export function read(): Number {
+export function read(): Int {
   return nested
 }
 "#,
     );
-    project.write("src/nested/value.tsp", "export const nested: Number = 7");
+    project.write("src/nested/value.tsp", "export const nested: Int = 7");
 
     let checked = check_project(&project.root, "src/main.tsp");
     assert!(
@@ -96,7 +96,7 @@ import { Redirect } from "./macros"
 @Redirect
 import { value } from "./missing"
 
-const result: Number = value
+const result: Int = value
 "#,
         ),
         ProjectSource::new(
@@ -122,7 +122,7 @@ export function redirectImport(): ImportDeclaration {
 }
 "#,
         ),
-        ProjectSource::new("src/real.tsp", "export const value: Number = 1"),
+        ProjectSource::new("src/real.tsp", "export const value: Int = 1"),
         ProjectSource::new(
             "src/missing.tsp",
             "export const value: String = \"missing\"",
@@ -151,8 +151,8 @@ import { leftValue } from "./left/missing"
 @RedirectRight
 import { rightValue } from "./right/missing"
 
-const left: Number = leftValue
-const right: Number = rightValue
+const left: Int = leftValue
+const right: Int = rightValue
 "#,
         ),
         ProjectSource::new(
@@ -201,8 +201,8 @@ export function redirect(): ImportDeclaration {
 }
 "#,
         ),
-        ProjectSource::new("src/left/real.tsp", "export const leftValue: Number = 1"),
-        ProjectSource::new("src/right/real.tsp", "export const rightValue: Number = 2"),
+        ProjectSource::new("src/left/real.tsp", "export const leftValue: Int = 1"),
+        ProjectSource::new("src/right/real.tsp", "export const rightValue: Int = 2"),
         ProjectSource::new(
             "src/left/missing.tsp",
             "export const leftValue: String = \"left\"",

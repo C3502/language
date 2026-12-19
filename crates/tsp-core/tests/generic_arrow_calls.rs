@@ -12,12 +12,12 @@ fn explicit_and_inferred_calls_preserve_the_arrow_result_through_aliases() {
         r#"
 const id = <T>(x: T): T => x
 const alias = id
-const explicit: Number = id<Number>(1)
+const explicit: Int = id<Int>(1)
 const inferred: String = id('s')
-const wrong: String = alias<Number>(1)
-const alsoWrong: Number = alias('s')
-alias<Number>('s')
-alias<Number, String>(1)
+const wrong: String = alias<Int>(1)
+const alsoWrong: Int = alias('s')
+alias<Int>('s')
+alias<Int, String>(1)
 "#,
         &[
             "initializer-type-mismatch",
@@ -32,14 +32,14 @@ alias<Number, String>(1)
 fn inferred_arrow_returns_share_the_constrained_and_defaulted_parameter() {
     assert_codes(
         r#"
-const onlyNumbers = <T extends Number>(x: T) => x
+const onlyNumbers = <T extends Int>(x: T) => x
 const alias = onlyNumbers
-const a: Number = alias(1)
+const a: Int = alias(1)
 const b: String = alias(2)
 alias<String>('s')
 alias('s')
 const create = <T = String>(): T => 's' as T
-const c: Number = create()
+const c: Int = create()
 "#,
         &[
             "initializer-type-mismatch",
@@ -53,10 +53,10 @@ const c: Number = create()
 fn generic_callback_contexts_rename_their_parameters() {
     assert_codes(
         r#"
-function invoke(f: <U>(x: U) => U): Number { return f<Number>(1) }
+function invoke(f: <U>(x: U) => U): Int { return f<Int>(1) }
 const alias: <U>(x: U) => U = <T>(x): T => x
-const n: Number = invoke(<V>(value: V): V => value)
-const wrong: Number = alias('s')
+const n: Int = invoke(<V>(value: V): V => value)
+const wrong: Int = alias('s')
 "#,
         &["initializer-type-mismatch"],
     );
@@ -71,7 +71,7 @@ const alias = checked
 const pure = <T>(value: T): T => value
 function forward<U>(value: U): Boolean { return alias<U>(value) }
 function run(value: unknown): void {
-  alias<Number>(1)
+  alias<Int>(1)
   pure<unknown>(value)
   alias<unknown>(value)
   forward<unknown>(value)
@@ -95,8 +95,8 @@ export const checked = <T>(x: T): Boolean => x instanceof T
 import { id, checked } from "./arrows"
 import type { Model } from "./model"
 const alias = id
-const n: Number = alias<Number>(1)
-const wrong: Number = alias('s')
+const n: Int = alias<Int>(1)
+const wrong: Int = alias('s')
 function test(x: Model): void {
     id<Model>(x)
     checked(x)
@@ -152,10 +152,10 @@ pure<unknown>(1)
 fn generic_arrow_can_be_used_as_a_concrete_callback() {
     assert_codes(
         r#"
-function run(f: (n: Number) => Number): Number { return f(42) }
+function run(f: (n: Int) => Int): Int { return f(42) }
 const id = <T>(x: T): T => x
-const n: Number = run(id)
-const direct: Number = run(<T>(x: T): T => x)
+const n: Int = run(id)
+const direct: Int = run(<T>(x: T): T => x)
 run(<T extends String>(x: T): T => x)
 run(<T>(x: T): String => 'wrong')
 "#,
@@ -170,7 +170,7 @@ fn concrete_callback_context_passes_its_instantiation_to_the_arrow() {
 const checked = <T>(x: T): Boolean => x instanceof T
 const pure = <T>(x: T): Boolean => true
 function invoke(f: (x: unknown) => Boolean): Boolean { return f(1) }
-const invokeNumber = (f: (x: Number) => Boolean): Boolean => f(1)
+const invokeNumber = (f: (x: Int) => Boolean): Boolean => f(1)
 const invokeOpaque = (f: (x: unknown) => Boolean): Boolean => f(1)
 invoke(pure)
 invokeNumber(checked)
@@ -190,11 +190,11 @@ const erased: (x: unknown) => Boolean = checked
 fn immediate_and_returned_generic_arrow_calls_use_the_selected_binders() {
     assert_codes(
         r#"
-const n: String = (<T>(x: T): T => x)<Number>(1)
+const n: String = (<T>(x: T): T => x)<Int>(1)
 const outer = <T>(x: T) => <U extends T>(y: U): T => x
 const s: String = outer('s')<String>('v')
-const bad: Number = outer('s')<String>('v')
-outer('s')<Number>(1)
+const bad: Int = outer('s')<String>('v')
+outer('s')<Int>(1)
 "#,
         &[
             "initializer-type-mismatch",
@@ -209,7 +209,7 @@ fn comparisons_and_shifts_do_not_consume_a_later_generic_call_suffix() {
     let source = r#"
 function id<T>(value: T): T { return value }
 const condition = 1 < 2 && 3 > (1)
-const mixed = (2 << 3) < id<Number>(4) || 16 >> (2) > 1
+const mixed = (2 << 3) < id<Int>(4) || 16 >> (2) > 1
 "#;
     let diagnostics = tsp::check(source).diagnostics;
     assert!(diagnostics.is_empty(), "{diagnostics:?}");

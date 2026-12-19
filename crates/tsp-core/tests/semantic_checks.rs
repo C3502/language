@@ -30,7 +30,7 @@ fn checks_explicit_return_paths() {
         r#"
 import { Promise } from "std/async"
 
-function choose(flag: Boolean): Number {
+function choose(flag: Boolean): Int {
   if (flag) {
     return 1
   } else {
@@ -42,11 +42,11 @@ async function noValue(): Promise<void> {
   await Promise.resolve(1)
 }
 
-const implicit = (): Number => {
+const implicit = (): Int => {
   1
 }
 
-function guarded(value: Number): Number {
+function guarded(value: Int): Int {
   match (value) {
     _ => { return 0 }
   }
@@ -55,21 +55,21 @@ function guarded(value: Number): Number {
     );
 
     assert_resolve_code(
-        "function missing(): Number {\n  const value = 1\n}",
+        "function missing(): Int {\n  const value = 1\n}",
         "missing-return",
     );
     assert_resolve_code(
-        "import { Promise } from \"std/async\"\nasync function missing(): Promise<Number> {\n  await Promise.resolve(1)\n}",
+        "import { Promise } from \"std/async\"\nasync function missing(): Promise<Int> {\n  await Promise.resolve(1)\n}",
         "missing-return",
     );
-    assert_resolve_code("const missing = (): Number => {\n  1;\n}", "missing-return");
+    assert_resolve_code("const missing = (): Int => {\n  1;\n}", "missing-return");
     assert_resolve_code(
-        "function missing(): Number {\n  return\n}",
+        "function missing(): Int {\n  return\n}",
         "missing-return-value",
     );
     assert_resolve_code(
         r#"
-function partial(flag: Boolean): Number {
+function partial(flag: Boolean): Int {
   try {
     return 1
   } catch (error: Error) {
@@ -88,22 +88,22 @@ fn validates_override_targets_and_static_placement() {
     resolve_ok(
         r#"
 class Base {
-  value: Number = 1
-  static count: Number = 0
-  run(): Number { return this.value }
-  get current(): Number { return this.value }
-  set current(value: Number) { this.value = value }
+  value: Int = 1
+  static count: Int = 0
+  run(): Int { return this.value }
+  get current(): Int { return this.value }
+  set current(value: Int) { this.value = value }
 }
 
 class Middle extends Base {
-  override run(): Number { return super.run() }
+  override run(): Int { return super.run() }
 }
 
 class Derived extends Middle {
-  override value: Number = 2
-  override static count: Number = 1
-  override get current(): Number { return this.value }
-  override set current(value: Number) { this.value = value }
+  override value: Int = 2
+  override static count: Int = 1
+  override get current(): Int { return this.value }
+  override set current(value: Int) { this.value = value }
 }
 "#,
     );
@@ -111,7 +111,7 @@ class Derived extends Middle {
     assert_resolve_code(
         r#"
 class Base {
-  value: Number = 1
+  value: Int = 1
 }
 
 class Derived extends Base {
@@ -123,11 +123,11 @@ class Derived extends Base {
     assert_resolve_code(
         r#"
 class Base {
-  value: Number = 1
+  value: Int = 1
 }
 
 class Derived extends Base {
-  override static value: Number = 2
+  override static value: Int = 2
 }
 "#,
         "override-static-mismatch",
@@ -138,7 +138,7 @@ class Derived extends Base {
 import { External } from "./external"
 
 class Derived extends External {
-  override value: Number = 2
+  override value: Int = 2
 }
 "#,
     );
@@ -150,7 +150,7 @@ fn resolves_local_type_aliases_in_source_order() {
         r#"
 type Select {
   type First = Second
-  type Second = Number
+  type Second = Int
   return First
 }
 "#,
@@ -162,11 +162,11 @@ fn checks_readonly_fields_from_every_interface_parent() {
     assert_resolve_code(
         r#"
 interface First {
-  readonly first: Number
+  readonly first: Int
 }
 
 interface Second {
-  readonly second: Number
+  readonly second: Int
 }
 
 interface Combined extends First, Second {}

@@ -7,6 +7,7 @@ fn process_module_exports_only_the_console_namespace() {
     let console = export("std/process", "Console").expect("std/process must export Console");
     assert_eq!(console.name, "Console");
     assert_eq!(console.kind, StdExportKind::Value);
+    assert!(console.namespace);
     assert!(!console.constructible);
     for (specifier, name) in [
         ("std", "Console"),

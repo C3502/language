@@ -872,10 +872,10 @@ fn alpha_normalize_signature_type_node(
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MatchTypeCoverage {
-    Number,
+    Int,
     String,
     Boolean,
-    BigInt,
+    Float,
     Enum { name: String },
     EnumMember { owner: String, member: String },
     Other(String),
@@ -954,7 +954,7 @@ fn pattern_coverage(pattern: &Pattern, enums: &HashMap<String, MatchEnumDomain>)
         PatternKind::Wildcard | PatternKind::Binding(_) => MatchCoverage::Any,
         PatternKind::Hole => MatchCoverage::Unknown,
         PatternKind::Literal(literal) => MatchCoverage::Literal(pattern_literal_key(literal)),
-        PatternKind::SpecialConstant(identifier) => {
+        PatternKind::FloatConstant(identifier) => {
             MatchCoverage::Literal(format!("special:{}", identifier.name))
         }
         PatternKind::Type { type_node, .. } => runtime_type_pattern_coverage(type_node, enums),
@@ -1083,7 +1083,7 @@ fn rest_pattern_coverage(
             MatchCoverage::Array(coverage) => MatchRestCoverage::Array(coverage),
             _ => MatchRestCoverage::Unknown,
         },
-        PatternKind::Literal(_) | PatternKind::SpecialConstant(_) | PatternKind::Enum { .. } => {
+        PatternKind::Literal(_) | PatternKind::FloatConstant(_) | PatternKind::Enum { .. } => {
             match pattern_coverage(pattern, enums) {
                 MatchCoverage::Unknown => MatchRestCoverage::Unknown,
                 coverage => MatchRestCoverage::Elements(coverage),
@@ -1223,10 +1223,10 @@ fn runtime_type_pattern_coverage(
         TypeNodeKind::Literal(literal) => MatchCoverage::Literal(type_literal_match_key(literal)),
         TypeNodeKind::Named { name, arguments } if arguments.is_empty() => {
             match name.name.as_str() {
-                "Number" => MatchCoverage::Type(MatchTypeCoverage::Number),
+                "Int" => MatchCoverage::Type(MatchTypeCoverage::Int),
                 "String" => MatchCoverage::Type(MatchTypeCoverage::String),
                 "Boolean" => MatchCoverage::Type(MatchTypeCoverage::Boolean),
-                "BigInt" => MatchCoverage::Type(MatchTypeCoverage::BigInt),
+                "Float" => MatchCoverage::Type(MatchTypeCoverage::Float),
                 _ if enums.contains_key(&name.name) => {
                     MatchCoverage::Type(MatchTypeCoverage::Enum {
                         name: name.name.clone(),
@@ -1263,9 +1263,9 @@ fn runtime_type_pattern_coverage(
 fn type_literal_match_key(literal: &TypeLiteral) -> String {
     match literal {
         TypeLiteral::String(string) => format!("string:{}", string.value),
-        TypeLiteral::Number(text) => format!("number:{}", canonical_number(text)),
-        TypeLiteral::BigInt(text) => {
-            format!("bigint:{}", crate::pattern_values::canonical_bigint(text))
+        TypeLiteral::Int(text) => format!("int:{}", canonical_int(text)),
+        TypeLiteral::Float(text) => {
+            format!("float:{}", canonical_float(text))
         }
         TypeLiteral::Boolean(value) => format!("boolean:{value}"),
         TypeLiteral::Null => "null".to_owned(),
@@ -1283,7 +1283,7 @@ fn collect_pattern_duplicate_keys(pattern: &Pattern, keys: &mut Vec<(String, Spa
         PatternKind::Literal(literal) => {
             keys.push((pattern_literal_key(literal), pattern.span));
         }
-        PatternKind::SpecialConstant(identifier) => {
+        PatternKind::FloatConstant(identifier) => {
             keys.push((format!("special:{}", identifier.name), pattern.span));
         }
         PatternKind::Enum {
@@ -1335,7 +1335,7 @@ fn pattern_duplicate_payload_keys(pattern: &Pattern) -> Vec<String> {
             vec!["*".to_owned()]
         }
         PatternKind::Literal(literal) => vec![pattern_literal_key(literal)],
-        PatternKind::SpecialConstant(identifier) => {
+        PatternKind::FloatConstant(identifier) => {
             vec![format!("special:{}", identifier.name)]
         }
         PatternKind::Enum {
@@ -1439,10 +1439,10 @@ fn coverage_covers(earlier: &MatchCoverage, later: &MatchCoverage) -> bool {
 
 fn type_coverage_covers(earlier: &MatchTypeCoverage, later: &MatchTypeCoverage) -> bool {
     match (earlier, later) {
-        (MatchTypeCoverage::Number, MatchTypeCoverage::Number)
+        (MatchTypeCoverage::Int, MatchTypeCoverage::Int)
         | (MatchTypeCoverage::String, MatchTypeCoverage::String)
         | (MatchTypeCoverage::Boolean, MatchTypeCoverage::Boolean)
-        | (MatchTypeCoverage::BigInt, MatchTypeCoverage::BigInt) => true,
+        | (MatchTypeCoverage::Float, MatchTypeCoverage::Float) => true,
         (MatchTypeCoverage::Enum { name: earlier }, MatchTypeCoverage::Enum { name: later }) => {
             earlier == later
         }
@@ -1466,8 +1466,8 @@ fn type_coverage_covers(earlier: &MatchTypeCoverage, later: &MatchTypeCoverage) 
 
 fn type_coverage_covers_literal(type_coverage: &MatchTypeCoverage, literal: &str) -> bool {
     match type_coverage {
-        MatchTypeCoverage::Number => {
-            literal.starts_with("number:")
+        MatchTypeCoverage::Int => {
+            literal.starts_with("int:")
                 || matches!(
                     literal,
                     "special:NaN" | "special:Infinity" | "special:-Infinity"
@@ -1475,7 +1475,7 @@ fn type_coverage_covers_literal(type_coverage: &MatchTypeCoverage, literal: &str
         }
         MatchTypeCoverage::String => literal.starts_with("string:"),
         MatchTypeCoverage::Boolean => literal.starts_with("boolean:"),
-        MatchTypeCoverage::BigInt => literal.starts_with("bigint:"),
+        MatchTypeCoverage::Float => literal.starts_with("float:"),
         MatchTypeCoverage::Enum { .. }
         | MatchTypeCoverage::EnumMember { .. }
         | MatchTypeCoverage::Other(_) => false,
@@ -1570,9 +1570,9 @@ fn array_coverage_covers(earlier: &MatchArrayCoverage, later: &MatchArrayCoverag
 
 fn pattern_literal_key(literal: &PatternLiteral) -> String {
     match literal {
-        PatternLiteral::Number(text) => format!("number:{}", canonical_number(text)),
-        PatternLiteral::BigInt(text) => {
-            format!("bigint:{}", crate::pattern_values::canonical_bigint(text))
+        PatternLiteral::Int(text) => format!("int:{}", canonical_int(text)),
+        PatternLiteral::Float(text) => {
+            format!("float:{}", canonical_float(text))
         }
         PatternLiteral::String(string) => format!("string:{}", string.value),
         PatternLiteral::Boolean(value) => format!("boolean:{value}"),
@@ -1616,22 +1616,26 @@ fn collect_type_pattern_coverage(
 fn type_literal_key(literal: &TypeLiteral) -> String {
     match literal {
         TypeLiteral::String(string) => format!("type:string:{}", string.value),
-        TypeLiteral::Number(text) => format!("type:number:{}", canonical_number(text)),
-        TypeLiteral::BigInt(text) => format!(
-            "type:bigint:{}",
-            crate::pattern_values::canonical_bigint(text)
-        ),
+        TypeLiteral::Int(text) => format!("type:int:{}", canonical_int(text)),
+        TypeLiteral::Float(text) => format!("type:float:{}", canonical_float(text)),
         TypeLiteral::Boolean(value) => format!("type:boolean:{value}"),
         TypeLiteral::Null => "type:null".to_owned(),
         TypeLiteral::Undefined => "type:undefined".to_owned(),
     }
 }
 
-fn canonical_number(text: &str) -> String {
+fn canonical_int(text: &str) -> String {
     let normalized = text.replace('_', "");
-    match normalized.parse::<f64>() {
-        Ok(0.0) => 0f64.to_bits().to_string(),
-        Ok(value) if value.is_finite() => value.to_bits().to_string(),
+    match crate::annotations::parse_int_literal(&normalized) {
+        Some(value) => value.to_string(),
+        None => normalized,
+    }
+}
+
+fn canonical_float(text: &str) -> String {
+    let normalized = text.replace('_', "");
+    match crate::annotations::parse_float_literal(&normalized) {
+        Some(value) if value.is_finite() => format!("{value:?}"),
         _ => normalized,
     }
 }
@@ -1659,7 +1663,7 @@ struct MatchEnumDomain {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum MatchSubjectDomain {
-    Number,
+    Int,
     String,
     Boolean,
     Enum(MatchEnumDomain),
@@ -1668,7 +1672,7 @@ enum MatchSubjectDomain {
 impl MatchSubjectDomain {
     fn label(&self) -> &str {
         match self {
-            Self::Number => "Number",
+            Self::Int => "Int",
             Self::String => "String",
             Self::Boolean => "Boolean",
             Self::Enum(domain) => &domain.name,
@@ -1748,7 +1752,7 @@ fn match_enum_domain(name: String, declaration: &EnumDeclaration) -> MatchEnumDo
         match &member.initializer {
             None
             | Some(Expression {
-                kind: ExpressionKind::NumberLiteral(_),
+                kind: ExpressionKind::IntLiteral(_),
                 ..
             }) => number = true,
             Some(Expression {
@@ -1780,13 +1784,13 @@ fn match_enum_domain(name: String, declaration: &EnumDeclaration) -> MatchEnumDo
 
 fn literal_intersects_domain(domain: &MatchSubjectDomain, literal: &PatternLiteral) -> bool {
     match domain {
-        MatchSubjectDomain::Number => matches!(literal, PatternLiteral::Number(_)),
+        MatchSubjectDomain::Int => matches!(literal, PatternLiteral::Int(_)),
         MatchSubjectDomain::String => matches!(literal, PatternLiteral::String(_)),
         MatchSubjectDomain::Boolean => matches!(literal, PatternLiteral::Boolean(_)),
         MatchSubjectDomain::Enum(domain) if domain.literal_kinds.known => match literal {
-            PatternLiteral::Number(_) => domain.literal_kinds.number,
+            PatternLiteral::Int(_) => domain.literal_kinds.number,
             PatternLiteral::String(_) => domain.literal_kinds.string,
-            PatternLiteral::BigInt(_)
+            PatternLiteral::Float(_)
             | PatternLiteral::Boolean(_)
             | PatternLiteral::Null
             | PatternLiteral::Undefined => false,
@@ -2637,20 +2641,18 @@ impl LocalHeritage<'_> {
                 let (family, value) = match literal {
                     TypeLiteral::String(text) => ("String", text.value.clone()),
                     TypeLiteral::Boolean(value) => ("Boolean", value.to_string()),
-                    TypeLiteral::Number(value) => {
-                        let Ok(number) = value.replace('_', "").parse::<f64>() else {
-                            return ContractType::Deferred(node.span);
-                        };
-                        (
-                            "Number",
-                            if number == 0.0 {
-                                "0".into()
-                            } else {
-                                number.to_string()
-                            },
-                        )
+                    TypeLiteral::Int(value) => {
+                        let value = crate::annotations::parse_int_literal(value)
+                            .map(|value| value.to_string())
+                            .unwrap_or_else(|| value.replace('_', ""));
+                        ("Int", value)
                     }
-                    TypeLiteral::BigInt(value) => ("BigInt", value.replace('_', "")),
+                    TypeLiteral::Float(value) => {
+                        let value = crate::annotations::parse_float_literal(value)
+                            .map(|value| format!("{value:?}"))
+                            .unwrap_or_else(|| value.replace('_', ""));
+                        ("Float", value)
+                    }
                     TypeLiteral::Null => return ContractType::Named("null".into(), Vec::new()),
                     TypeLiteral::Undefined => {
                         return ContractType::Named("undefined".into(), Vec::new())
@@ -2753,7 +2755,7 @@ impl LocalHeritage<'_> {
         let scalar = |name: &str| {
             matches!(
                 name,
-                "Number" | "String" | "BigInt" | "Boolean" | "Symbol" | "null" | "undefined"
+                "Int" | "String" | "Float" | "Boolean" | "null" | "undefined"
             )
         };
         match (source, target) {
@@ -3129,10 +3131,10 @@ impl LocalHeritage<'_> {
                                 .initializer
                                 .as_ref()
                                 .and_then(|value| match value.kind {
-                                    ExpressionKind::NumberLiteral(_) => Some("Number"),
+                                    ExpressionKind::IntLiteral(_) => Some("Int"),
                                     ExpressionKind::StringLiteral(_) => Some("String"),
                                     ExpressionKind::BooleanLiteral(_) => Some("Boolean"),
-                                    ExpressionKind::BigIntLiteral(_) => Some("BigInt"),
+                                    ExpressionKind::FloatLiteral(_) => Some("Float"),
                                     _ => None,
                                 })
                         } else {
@@ -3431,7 +3433,7 @@ impl Validator<'_> {
                 .cloned()
                 .map(MatchSubjectDomain::Enum)
                 .or(match name.name.as_str() {
-                    "Number" => Some(MatchSubjectDomain::Number),
+                    "Int" => Some(MatchSubjectDomain::Int),
                     "String" => Some(MatchSubjectDomain::String),
                     "Boolean" => Some(MatchSubjectDomain::Boolean),
                     _ => None,
@@ -3460,7 +3462,7 @@ impl Validator<'_> {
                 None
             }
             ExpressionKind::Parenthesized(inner) => self.match_subject_domain_for_expression(inner),
-            ExpressionKind::NumberLiteral(_) => Some(MatchSubjectDomain::Number),
+            ExpressionKind::IntLiteral(_) => Some(MatchSubjectDomain::Int),
             ExpressionKind::StringLiteral(_) => Some(MatchSubjectDomain::String),
             ExpressionKind::BooleanLiteral(_) => Some(MatchSubjectDomain::Boolean),
             ExpressionKind::Template(template) if template.expressions.is_empty() => {
@@ -4774,7 +4776,7 @@ impl Validator<'_> {
             | PatternKind::Hole
             | PatternKind::Binding(_)
             | PatternKind::Literal(_)
-            | PatternKind::SpecialConstant(_) => {}
+            | PatternKind::FloatConstant(_) => {}
         }
     }
 
@@ -4805,8 +4807,8 @@ impl Validator<'_> {
     ) {
         match &expression.kind {
             ExpressionKind::Identifier(_)
-            | ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
+            | ExpressionKind::IntLiteral(_)
+            | ExpressionKind::FloatLiteral(_)
             | ExpressionKind::StringLiteral(_)
             | ExpressionKind::BooleanLiteral(_)
             | ExpressionKind::NullLiteral
@@ -5530,7 +5532,7 @@ fn pattern_bindings<'a>(pattern: &'a Pattern, bindings: &mut Vec<&'a Identifier>
         | PatternKind::Wildcard
         | PatternKind::Hole
         | PatternKind::Literal(_)
-        | PatternKind::SpecialConstant(_) => {}
+        | PatternKind::FloatConstant(_) => {}
     }
 }
 
@@ -5560,6 +5562,9 @@ fn mergeable_namespace_declarations(statements: &[Statement]) -> HashSet<String>
             }
             StatementKind::Enum(enum_declaration) => {
                 values.insert(enum_declaration.name.name.clone());
+            }
+            StatementKind::Interface(interface) => {
+                values.insert(interface.name.name.clone());
             }
             StatementKind::Namespace(namespace) => {
                 if let Some(segment) = namespace.name.segments.first() {
@@ -5938,8 +5943,8 @@ fn visit_expression_nested(expression: &Expression, visit: &mut impl NestedValid
     visit.expression(expression);
     match &expression.kind {
         ExpressionKind::Identifier(_)
-        | ExpressionKind::NumberLiteral(_)
-        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::IntLiteral(_)
+        | ExpressionKind::FloatLiteral(_)
         | ExpressionKind::StringLiteral(_)
         | ExpressionKind::BooleanLiteral(_)
         | ExpressionKind::NullLiteral

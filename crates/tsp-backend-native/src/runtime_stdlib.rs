@@ -141,7 +141,13 @@ get:
   %r = zext i8 %c to i64
   ret i64 %r
 zero:
-  ret i64 0
+  ret i64 ptrtoint (ptr @.tsp_undefined_str to i64)
+}
+
+define internal i64 @tsp_string_code_point_at(ptr %s, i64 %idx) {
+entry:
+  %value = call i64 @tsp_string_char_code_at(ptr %s, i64 %idx)
+  ret i64 %value
 }
 
 define internal ptr @tsp_string_at(ptr %s, i64 %idx) {

@@ -1,6 +1,7 @@
 //! Binary standard library module (`std/binary`).
 //!
-import type { Error, Optional } from "std"
+import type { Error } from "std"
+import type { Optional } from "std/types"
 import type { Promise } from "std/async"
 import type { Array, Iterable, Iterator, ReadonlyArray } from "std/collections"
 
@@ -17,12 +18,12 @@ export declare class ArrayBufferOptions {
    * Supplies a maximum capacity in bytes. Omit it for a fixed-length buffer.
    * @param maxByteLength Maximum byte length, interpreted as an ECMAScript index.
    */
-  constructor(maxByteLength?: Number)
+  constructor(maxByteLength?: Int)
 
   /**
    * Maximum capacity in bytes, or `undefined` for a fixed-length allocation.
    */
-  readonly maxByteLength: Optional<Number>
+  readonly maxByteLength: Optional<Int>
 }
 
 /**
@@ -38,12 +39,12 @@ export declare class ArrayBuffer {
    * @trap A byte count is outside the range of ECMAScript indices, the initial
    * length exceeds the maximum, or the storage cannot be allocated.
    */
-  constructor(length?: Number, options?: ArrayBufferOptions)
+  constructor(length?: Int, options?: ArrayBufferOptions)
 
   /**
    * Current size in bytes. A detached buffer reports zero.
    */
-  readonly byteLength: Number
+  readonly byteLength: Int
 
   /**
    * Whether the storage has been detached. Existing views lose access to its bytes.
@@ -53,7 +54,7 @@ export declare class ArrayBuffer {
   /**
    * Maximum size in bytes. Equals `byteLength` for fixed storage and is zero after detachment.
    */
-  readonly maxByteLength: Number
+  readonly maxByteLength: Int
 
   /**
    * Whether the allocation was created with a maximum capacity. Survives detachment.
@@ -78,7 +79,7 @@ export declare class ArrayBuffer {
    * buffer.resize(8)
    * view.length // 8
    */
-  resize(newLength: Number): void
+  resize(newLength: Int): void
 
   /**
    * Copies the byte range `[start, end)` into a new fixed-length buffer.
@@ -88,7 +89,7 @@ export declare class ArrayBuffer {
    * @param end Exclusive byte position. Defaults to the current byte length.
    * @trap The source is detached or allocation fails.
    */
-  slice(start?: Number, end?: Number): ArrayBuffer
+  slice(start?: Int, end?: Int): ArrayBuffer
 
   /**
    * Moves the data to a new buffer and detaches this one on success.
@@ -98,7 +99,7 @@ export declare class ArrayBuffer {
    * @trap The source is detached or non-transferable, the length is invalid or
    * exceeds the source's resizable capacity, or allocation fails.
    */
-  transfer(newLength?: Number): ArrayBuffer
+  transfer(newLength?: Int): ArrayBuffer
 
   /**
    * Transfers the prefix to a fixed-length buffer, zero-filling any extension.
@@ -106,7 +107,7 @@ export declare class ArrayBuffer {
    * @param newLength Destination byte count. Defaults to the current length.
    * @trap The source is detached or non-transferable, the length is invalid, or allocation fails.
    */
-  transferToFixedLength(newLength?: Number): ArrayBuffer
+  transferToFixedLength(newLength?: Int): ArrayBuffer
 }
 
 /**
@@ -122,12 +123,12 @@ export declare class SharedArrayBuffer {
    * @trap A byte count is outside the range of ECMAScript indices, the initial
    * length exceeds the maximum, or the storage cannot be allocated.
    */
-  constructor(length?: Number, options?: ArrayBufferOptions)
+  constructor(length?: Int, options?: ArrayBufferOptions)
 
   /**
    * Current size of the shared storage in bytes.
    */
-  readonly byteLength: Number
+  readonly byteLength: Int
 
   /**
    * Whether the allocation was created with a maximum capacity.
@@ -137,7 +138,7 @@ export declare class SharedArrayBuffer {
   /**
    * Maximum size in bytes. Equals the original size for fixed-length shared storage.
    */
-  readonly maxByteLength: Number
+  readonly maxByteLength: Int
 
   /**
    * Extends growable storage in place and zero-fills the new range.
@@ -145,7 +146,7 @@ export declare class SharedArrayBuffer {
    * @trap The allocation is fixed-length, the requested size is outside the
    * permitted range, or the extension is unavailable.
    */
-  grow(newLength: Number): void
+  grow(newLength: Int): void
 
   /**
    * Copies the byte range `[start, end)` into independent, fixed-length shared storage.
@@ -155,7 +156,7 @@ export declare class SharedArrayBuffer {
    * @param end Exclusive byte position. Defaults to the current byte length.
    * @trap The destination storage cannot be allocated.
    */
-  slice(start?: Number, end?: Number): SharedArrayBuffer
+  slice(start?: Int, end?: Int): SharedArrayBuffer
 }
 
 /**
@@ -175,20 +176,20 @@ export declare abstract class ArrayBufferView {
   /**
    * Current byte count of the view. Invalidated views follow their concrete type's rules.
    */
-  readonly byteLength: Number
+  readonly byteLength: Int
 
   /**
    * Byte position of the view relative to its backing buffer.
    */
-  readonly byteOffset: Number
+  readonly byteOffset: Int
 }
 
 /**
  * Reads and writes numbers in a byte range with explicit byte order.
  * Unaligned accesses are supported. For multi-byte operations, `littleEndian`
  * defaults to `false` (big-endian). Offsets are relative to the view and use
- * ECMAScript index conversion, which truncates fractions toward zero. Number
- * writes to integer formats store zero for NaN and infinities.
+ * ECMAScript index conversion, which truncates fractions toward zero.
+ * Integer writes wrap out-of-range values to the destination width.
  * Access traps if the view is detached, out of bounds, or the complete value
  * does not fit inside its byte range.
  * @example
@@ -207,53 +208,35 @@ export declare class DataView extends ArrayBufferView {
    * the end of the buffer and tracks size changes on resizable or growable storage.
    * @trap The buffer is detached or the offset or length lies outside the buffer.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, byteLength?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Int, byteLength?: Int)
 
   /**
    * Current byte size. Reading it on a detached or out-of-bounds view traps.
    */
-  readonly byteLength: Number
+  readonly byteLength: Int
 
   /**
    * Start position in the buffer. Reading it on a detached or out-of-bounds view traps.
    */
-  readonly byteOffset: Number
+  readonly byteOffset: Int
 
   /**
-   * Reads a two's-complement 64-bit integer as a BigInt.
-   * @param byteOffset Offset within the view.
-   * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
-   * @returns The signed 64-bit integer.
-   * @trap The view is detached, out of bounds, or the complete value does not fit.
-   */
-  getBigInt64(byteOffset: Number, littleEndian?: Boolean): BigInt
-
-  /**
-   * Reads an unsigned 64-bit integer as a BigInt.
-   * @param byteOffset Offset within the view.
-   * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
-   * @returns The unsigned 64-bit integer.
-   * @trap The view is detached, out of bounds, or the complete value does not fit.
-   */
-  getBigUint64(byteOffset: Number, littleEndian?: Boolean): BigInt
-
-  /**
-   * Reads an IEEE 754 binary16 value as a Number.
+   * Reads an IEEE 754 binary16 value as a `Float`.
    * @param byteOffset Offset within the view.
    * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
    * @returns The decoded binary16 value.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  getFloat16(byteOffset: Number, littleEndian?: Boolean): Number
+  getFloat16(byteOffset: Int, littleEndian?: Boolean): Float
 
   /**
-   * Reads an IEEE 754 binary32 value as a Number.
+   * Reads an IEEE 754 binary32 value as a `Float`.
    * @param byteOffset Offset within the view.
    * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
    * @returns The decoded binary32 value.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  getFloat32(byteOffset: Number, littleEndian?: Boolean): Number
+  getFloat32(byteOffset: Int, littleEndian?: Boolean): Float
 
   /**
    * Reads an IEEE 754 binary64 value.
@@ -262,7 +245,7 @@ export declare class DataView extends ArrayBufferView {
    * @returns The decoded binary64 value.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  getFloat64(byteOffset: Number, littleEndian?: Boolean): Number
+  getFloat64(byteOffset: Int, littleEndian?: Boolean): Float
 
   /**
    * Reads one byte as a signed integer.
@@ -270,7 +253,7 @@ export declare class DataView extends ArrayBufferView {
    * @returns A value in the range −128 to 127.
    * @trap The view is detached or out of bounds, or the byte does not fit.
    */
-  getInt8(byteOffset: Number): Number
+  getInt8(byteOffset: Int): Int
 
   /**
    * Reads two bytes as a signed integer.
@@ -279,7 +262,7 @@ export declare class DataView extends ArrayBufferView {
    * @returns A value in the range −32,768 to 32,767.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  getInt16(byteOffset: Number, littleEndian?: Boolean): Number
+  getInt16(byteOffset: Int, littleEndian?: Boolean): Int
 
   /**
    * Reads four bytes as a signed 32-bit integer.
@@ -288,7 +271,7 @@ export declare class DataView extends ArrayBufferView {
    * @returns The decoded signed integer.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  getInt32(byteOffset: Number, littleEndian?: Boolean): Number
+  getInt32(byteOffset: Int, littleEndian?: Boolean): Int
 
   /**
    * Reads one byte as an unsigned integer.
@@ -296,7 +279,7 @@ export declare class DataView extends ArrayBufferView {
    * @returns A value in the range 0 through 255.
    * @trap The view is detached or out of bounds, or the byte does not fit.
    */
-  getUint8(byteOffset: Number): Number
+  getUint8(byteOffset: Int): Int
 
   /**
    * Reads two bytes as an unsigned integer.
@@ -305,7 +288,7 @@ export declare class DataView extends ArrayBufferView {
    * @returns A value in the range 0 through 65,535.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  getUint16(byteOffset: Number, littleEndian?: Boolean): Number
+  getUint16(byteOffset: Int, littleEndian?: Boolean): Int
 
   /**
    * Reads four bytes as an unsigned 32-bit integer.
@@ -314,110 +297,92 @@ export declare class DataView extends ArrayBufferView {
    * @returns The decoded unsigned integer.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  getUint32(byteOffset: Number, littleEndian?: Boolean): Number
-
-  /**
-   * Writes the low 64 bits of `value` in two's-complement form.
-   * @param byteOffset Offset within the view.
-   * @param value Integer whose low 64 bits are stored.
-   * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
-   * @trap The view is detached, out of bounds, or the complete value does not fit.
-   */
-  setBigInt64(byteOffset: Number, value: BigInt, littleEndian?: Boolean): void
-
-  /**
-   * Writes `value` modulo 2^64 as an unsigned integer.
-   * @param byteOffset Offset within the view.
-   * @param value Integer reduced modulo 2^64 before storage.
-   * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
-   * @trap The view is detached, out of bounds, or the complete value does not fit.
-   */
-  setBigUint64(byteOffset: Number, value: BigInt, littleEndian?: Boolean): void
+  getUint32(byteOffset: Int, littleEndian?: Boolean): Int
 
   /**
    * Writes `value` as IEEE 754 binary16 using round-to-nearest, ties-to-even.
    * @param byteOffset Offset within the view.
-   * @param value Number to encode.
+   * @param value `Float` to encode.
    * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  setFloat16(byteOffset: Number, value: Number, littleEndian?: Boolean): void
+  setFloat16(byteOffset: Int, value: Float, littleEndian?: Boolean): void
 
   /**
    * Writes `value` as IEEE 754 binary32 using round-to-nearest, ties-to-even.
    * @param byteOffset Offset within the view.
-   * @param value Number to encode.
+   * @param value `Float` to encode.
    * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  setFloat32(byteOffset: Number, value: Number, littleEndian?: Boolean): void
+  setFloat32(byteOffset: Int, value: Float, littleEndian?: Boolean): void
 
   /**
    * Writes `value` in IEEE 754 binary64 format.
    * @param byteOffset Offset within the view.
-   * @param value Number to encode.
+   * @param value `Float` to encode.
    * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  setFloat64(byteOffset: Number, value: Number, littleEndian?: Boolean): void
+  setFloat64(byteOffset: Int, value: Float, littleEndian?: Boolean): void
 
   /**
    * Writes one signed byte after truncating and wrapping `value` modulo 256.
    * @param byteOffset Offset within the view.
-   * @param value Number converted to the signed-byte format.
+   * @param value Int converted to the signed-byte format.
    * @trap The view is detached or out of bounds, or the byte does not fit.
    */
-  setInt8(byteOffset: Number, value: Number): void
+  setInt8(byteOffset: Int, value: Int): void
 
   /**
    * Writes two signed bytes after truncating and wrapping `value` modulo 2^16.
    * @param byteOffset Offset within the view.
-   * @param value Number converted to the signed 16-bit format.
+   * @param value Int converted to the signed 16-bit format.
    * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  setInt16(byteOffset: Number, value: Number, littleEndian?: Boolean): void
+  setInt16(byteOffset: Int, value: Int, littleEndian?: Boolean): void
 
   /**
    * Writes four signed bytes after truncating and wrapping `value` modulo 2^32.
    * @param byteOffset Offset within the view.
-   * @param value Number converted to the signed 32-bit format.
+   * @param value Int converted to the signed 32-bit format.
    * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  setInt32(byteOffset: Number, value: Number, littleEndian?: Boolean): void
+  setInt32(byteOffset: Int, value: Int, littleEndian?: Boolean): void
 
   /**
    * Writes one unsigned byte after truncating and wrapping `value` modulo 256.
    * @param byteOffset Offset within the view.
-   * @param value Number converted to the unsigned-byte format.
+   * @param value Int converted to the unsigned-byte format.
    * @trap The view is detached or out of bounds, or the byte does not fit.
    */
-  setUint8(byteOffset: Number, value: Number): void
+  setUint8(byteOffset: Int, value: Int): void
 
   /**
    * Writes two unsigned bytes after truncating and wrapping `value` modulo 2^16.
    * @param byteOffset Offset within the view.
-   * @param value Number converted to the unsigned 16-bit format.
+   * @param value Int converted to the unsigned 16-bit format.
    * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  setUint16(byteOffset: Number, value: Number, littleEndian?: Boolean): void
+  setUint16(byteOffset: Int, value: Int, littleEndian?: Boolean): void
 
   /**
    * Writes four unsigned bytes after truncating and wrapping `value` modulo 2^32.
    * @param byteOffset Offset within the view.
-   * @param value Number converted to the unsigned 32-bit format.
+   * @param value Int converted to the unsigned 32-bit format.
    * @param littleEndian Whether to use little-endian order. Defaults to big-endian.
    * @trap The view is detached, out of bounds, or the complete value does not fit.
    */
-  setUint32(byteOffset: Number, value: Number, littleEndian?: Boolean): void
+  setUint32(byteOffset: Int, value: Int, littleEndian?: Boolean): void
 }
 
 /**
  * Both numeric categories accepted by typed-array storage.
  */
-export type TypedArrayElement = Number | BigInt
+export type TypedArrayElement = Int | Float
 
 /**
  * A sequence readable by integer index.
@@ -425,15 +390,15 @@ export type TypedArrayElement = Number | BigInt
  */
 export interface ArrayLike<Element> {
   /**
-   * Number of elements to copy, starting at index zero.
+   * Int of elements to copy, starting at index zero.
    */
-  readonly length: Number
+  readonly length: Int
 
   /**
    * Reads the element at a zero-based index less than `length`.
    * @param index Zero-based element position.
    */
-  readonly [index: Number]: Element
+  readonly [index: Int]: Element
 }
 
 /**
@@ -462,7 +427,7 @@ export interface TypedArrayFromMapper<Input, Output> {
    * @param index Destination index, starting at zero.
    * @returns Value to convert to the destination's storage format.
    */
-  (value: Input, index: Number): Output
+  (value: Input, index: Int): Output
 }
 
 /**
@@ -480,7 +445,7 @@ export interface TypedArrayCallback<Element, View, Result> {
    * @param array The receiver of the array method.
    * @returns The result consumed by the enclosing array operation.
    */
-  (value: Optional<Element>, index: Number, array: View): Result
+  (value: Optional<Element>, index: Int, array: View): Result
 }
 
 /**
@@ -499,7 +464,7 @@ export interface TypedArrayReducer<Element, View, Accumulator> {
    * @param array The receiver of `reduce` or `reduceRight`.
    * @returns The accumulator for the next step.
    */
-  (accumulator: Accumulator, value: Optional<Element>, index: Number, array: View): Accumulator
+  (accumulator: Accumulator, value: Optional<Element>, index: Int, array: View): Accumulator
 }
 
 /**
@@ -512,9 +477,9 @@ export interface TypedArrayComparator<Element> {
    * @param left First value to compare.
    * @param right Second value to compare.
    * @returns A negative value for ascending order, a positive value for
-   * descending order, or zero for equivalent values. NaN is treated as zero.
+   * descending order, or zero for equivalent values.
    */
-  (left: Element, right: Element): Number
+  (left: Element, right: Element): Int
 }
 
 /**
@@ -529,7 +494,7 @@ export interface TypedArrayIterator<Item> extends Iterator<Item>, Iterable<Item>
 /**
  * Common instance operations on contiguous, homogeneous views. Multi-byte
  * elements use the platform's byte order. Use DataView for explicit byte order.
- * @typeParam Element Number or BigInt, according to the element format.
+ * @typeParam Element Int or Float, according to the element format.
  * @typeParam View The concrete typed-array kind returned by view and copy operations.
  * @remarks
  * Allocating by element count creates zero-filled storage. Copy construction
@@ -542,9 +507,9 @@ export interface TypedArrayIterator<Item> extends Iterator<Item>, Iterable<Item>
  * constructors trap for an invalid length or offset, detached backing
  * storage, or failed allocation.
  *
- * Integer Number formats truncate finite fractions toward zero and wrap to the
- * element width. NaN and infinities store zero in these formats.
- * Uint8ClampedArray and floating-point arrays use their own conversions.
+ * Integer formats store whole values and wrap out-of-range inputs to the
+ * element width. Uint8ClampedArray and floating-point arrays use their own
+ * conversions.
  * Unless a member specifies another result, a detached or out-of-bounds
  * receiver traps when used by an instance method.
  * @see https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-typedarray-objects
@@ -559,22 +524,22 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
   /**
    * Width in bytes of one element of this view.
    */
-  readonly BYTES_PER_ELEMENT: Number
+  readonly BYTES_PER_ELEMENT: Int
 
   /**
    * Current size in bytes. Reports zero if detached or out of bounds.
    */
-  readonly byteLength: Number
+  readonly byteLength: Int
 
   /**
    * Start position in the backing buffer. Reports zero if detached or out of bounds.
    */
-  readonly byteOffset: Number
+  readonly byteOffset: Int
 
   /**
    * Current number of elements. Reports zero if detached or out of bounds.
    */
-  readonly length: Number
+  readonly length: Int
 
   /**
    * Direct access requires a finite integer from zero through `length - 1`.
@@ -582,7 +547,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * Use `at` for an optional read or a position relative to the end.
    * @param index Zero-based element position.
    */
-  [index: Number]: Element
+  [index: Int]: Element
 
   /**
    * Reads one element. Finite fractional indices are truncated toward zero
@@ -590,7 +555,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * @param index Element position, with `-1` referring to the final element.
    * @returns The element or `undefined` if the position is outside the view.
    */
-  at(index: Number): Optional<Element>
+  at(index: Int): Optional<Element>
 
   /**
    * Copies a range within the view, handling overlap as if the source were saved first.
@@ -600,12 +565,12 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * @param end Exclusive source end index. Defaults to `length`.
    * @returns This view after the copy.
    */
-  copyWithin(target: Number, start: Number, end?: Number): View
+  copyWithin(target: Int, start: Int, end?: Int): View
 
   /**
    * Creates an iterator over `[index, value]` pairs in ascending index order.
    */
-  entries(): TypedArrayIterator<[index: Number, value: Element]>
+  entries(): TypedArrayIterator<[index: Int, value: Element]>
 
   /**
    * Tests elements in ascending order, stopping at the first `false` result.
@@ -622,7 +587,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * @param end Exclusive final position. Defaults to `length`.
    * @returns This view after filling the range.
    */
-  fill(value: Element, start?: Number, end?: Number): View
+  fill(value: Element, start?: Int, end?: Int): View
 
   /**
    * Collects elements whose predicate returns `true` in ascending index order.
@@ -643,7 +608,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * @param predicate Receives the value, index, and receiver for each visit.
    * @returns The first accepted index, or `-1` if none is accepted.
    */
-  findIndex(predicate: TypedArrayCallback<Element, View, Boolean>): Number
+  findIndex(predicate: TypedArrayCallback<Element, View, Boolean>): Int
 
   /**
    * Tests elements from the end and returns the first accepted value.
@@ -657,7 +622,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * @param predicate Receives the value, index, and receiver for each visit.
    * @returns The highest accepted index, or `-1` if none is accepted.
    */
-  findLastIndex(predicate: TypedArrayCallback<Element, View, Boolean>): Number
+  findLastIndex(predicate: TypedArrayCallback<Element, View, Boolean>): Int
 
   /**
    * Invokes `callback` for each index in ascending order.
@@ -672,7 +637,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * @param fromIndex Start position. Defaults to zero. Negative values count
    * from the end and a start at or above `length` yields `false`.
    */
-  includes(searchElement: Element, fromIndex?: Number): Boolean
+  includes(searchElement: Element, fromIndex?: Int): Boolean
 
   /**
    * Searches forward using strict equality, so NaN never matches.
@@ -680,7 +645,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * @param fromIndex Start position. Defaults to zero. Negative values count from the end.
    * @returns First matching index, or `-1`.
    */
-  indexOf(searchElement: Element, fromIndex?: Number): Number
+  indexOf(searchElement: Element, fromIndex?: Int): Int
 
   /**
    * Implements the TSP iteration protocol by returning a fresh values cursor.
@@ -697,7 +662,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
   /**
    * Creates an iterator over the view's zero-based indices in ascending order.
    */
-  keys(): TypedArrayIterator<Number>
+  keys(): TypedArrayIterator<Int>
 
   /**
    * Searches backward using strict equality, so NaN never matches.
@@ -707,7 +672,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * count from the end, and a value before the first element yields `-1`.
    * @returns Last matching index at or before the start, or `-1`.
    */
-  lastIndexOf(searchElement: Element, fromIndex?: Number): Number
+  lastIndexOf(searchElement: Element, fromIndex?: Int): Int
 
   /**
    * Transforms elements in ascending index order into a fresh array of the same kind.
@@ -767,7 +732,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * bytes.set(bytes.subarray(0, 3), 1)
    * bytes.join() // "1,1,2,3"
    */
-  set(source: TypedArraySetSource<Element>, offset?: Number): void
+  set(source: TypedArraySetSource<Element>, offset?: Int): void
 
   /**
    * Copies the element range `[start, end)` into independent storage.
@@ -776,7 +741,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * @param end Exclusive final position. Defaults to `length`.
    * @returns A new array of the same kind. Empty and reversed ranges yield an empty array.
    */
-  slice(start?: Number, end?: Number): View
+  slice(start?: Int, end?: Int): View
 
   /**
    * Tests elements in ascending order, stopping at the first `true` result.
@@ -802,12 +767,7 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * receiver supplies an empty range when its starting byte is still valid.
    * @trap The buffer is detached or the resulting byte range cannot form a view.
    */
-  subarray(begin?: Number, end?: Number): View
-
-  /**
-   * Formats elements using the runtime's default locale and joins them using its locale separator.
-   */
-  toLocaleString(): String
+  subarray(begin?: Int, end?: Int): View
 
   /**
    * Returns a new array in reverse order, leaving the original bytes unchanged.
@@ -836,13 +796,13 @@ export declare abstract class TypedArray<Element extends TypedArrayElement, View
    * @param value Replacement, converted to the view's element format.
    * @trap The position is outside the view.
    */
-  with(index: Number, value: Element): View
+  with(index: Int, value: Element): View
 }
 
 /**
  * Signed 8-bit integer elements in the range −128 to 127.
  */
-export declare class Int8Array extends TypedArray<Number, Int8Array> {
+export declare class Int8Array extends TypedArray<Int, Int8Array> {
   /**
    * Storage width of one signed byte.
    */
@@ -858,7 +818,7 @@ export declare class Int8Array extends TypedArray<Number, Int8Array> {
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Int)
 
   /**
    * Views `length` elements at `byteOffset`, with the remainder used when length is omitted.
@@ -869,20 +829,20 @@ export declare class Int8Array extends TypedArray<Number, Int8Array> {
    * @trap The buffer is detached, the offset or length is out of range, or
    * the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Int, length?: Int)
 
   /**
    * Copies `source` into independent storage using signed-byte conversion.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Int>)
 
   /**
    * Copies and converts each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing a signed-byte conversion of each source value.
    */
-  static from(source: TypedArraySource<Number>): Int8Array
+  static from(source: TypedArraySource<Int>): Int8Array
 
   /**
    * Maps an array's values in order and stores them as signed bytes in a new array.
@@ -891,7 +851,7 @@ export declare class Int8Array extends TypedArray<Number, Int8Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped signed-byte conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Int8Array
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Int>): Int8Array
 
   /**
    * Maps each iterable or indexed source value and stores the result as a signed byte.
@@ -900,14 +860,14 @@ export declare class Int8Array extends TypedArray<Number, Int8Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped signed-byte conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Int8Array
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Int>): Int8Array
 
   /**
    * Allocates a new array with one signed byte for each argument in `items`.
    * @param items Values converted in argument order.
    * @returns A new array containing the converted arguments.
    */
-  static of(...items: Array<Number>): Int8Array
+  static of(...items: Array<Int>): Int8Array
 }
 
 /**
@@ -972,14 +932,14 @@ export declare class Uint8ArrayToBase64Options {
  */
 export interface Uint8ArrayDecodeResult {
   /**
-   * Number of UTF-16 code units consumed. Resume at this offset into the original string.
+   * Int of UTF-16 code units consumed. Resume at this offset into the original string.
    */
-  readonly read: Number
+  readonly read: Int
 
   /**
-   * Number of decoded bytes written at the start of the destination view.
+   * Int of decoded bytes written at the start of the destination view.
    */
-  readonly written: Number
+  readonly written: Int
 }
 
 /**
@@ -987,7 +947,7 @@ export interface Uint8ArrayDecodeResult {
  * between bytes and Base64 or hexadecimal text.
  * @see https://tc39.es/ecma262/2026/multipage/indexed-collections.html#sec-uint8array-objects
  */
-export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
+export declare class Uint8Array extends TypedArray<Int, Uint8Array> {
   /**
    * Storage width of one unsigned byte.
    */
@@ -1003,7 +963,7 @@ export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Int)
 
   /**
    * Views `length` bytes starting at `byteOffset`, with the remainder used when length is omitted.
@@ -1014,20 +974,20 @@ export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
    * @trap The buffer is detached, the offset or length is out of range, or
    * the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Int, length?: Int)
 
   /**
    * Copies `source` into independent storage, wrapping each value modulo 256.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Int>)
 
   /**
    * Copies and converts each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing an unsigned-byte conversion of each source value.
    */
-  static from(source: TypedArraySource<Number>): Uint8Array
+  static from(source: TypedArraySource<Int>): Uint8Array
 
   /**
    * Maps the source array's elements in order and stores the resulting bytes in a new array.
@@ -1036,7 +996,7 @@ export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped unsigned-byte conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Uint8Array
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Int>): Uint8Array
 
   /**
    * Maps each iterable or indexed source value and wraps the result to an unsigned byte.
@@ -1045,14 +1005,14 @@ export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped unsigned-byte conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Uint8Array
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Int>): Uint8Array
 
   /**
    * Allocates a new array with one unsigned byte for each argument in `items`.
    * @param items Values converted in argument order.
    * @returns A new array containing the converted arguments.
    */
-  static of(...items: Array<Number>): Uint8Array
+  static of(...items: Array<Int>): Uint8Array
 
   /**
    * Decodes Base64 text into a new byte array. ASCII whitespace is ignored.
@@ -1111,10 +1071,9 @@ export declare class Uint8Array extends TypedArray<Number, Uint8Array> {
 
 /**
  * Unsigned byte elements with saturating conversion. Values below zero become
- * zero, values above 255 become 255, and NaN becomes zero. Fractions round to
- * the nearest integer, with ties going to the even integer.
+ * zero, values above 255 become 255, and in-range values are stored unchanged.
  */
-export declare class Uint8ClampedArray extends TypedArray<Number, Uint8ClampedArray> {
+export declare class Uint8ClampedArray extends TypedArray<Int, Uint8ClampedArray> {
   /**
    * Storage width of one clamped byte.
    */
@@ -1130,7 +1089,7 @@ export declare class Uint8ClampedArray extends TypedArray<Number, Uint8ClampedAr
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Int)
 
   /**
    * Views `length` bytes starting at `byteOffset`, with the remainder used when length is omitted.
@@ -1141,20 +1100,20 @@ export declare class Uint8ClampedArray extends TypedArray<Number, Uint8ClampedAr
    * @trap The buffer is detached, the offset or length is out of range, or
    * the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Int, length?: Int)
 
   /**
    * Copies and clamps the values in `source` into independent storage.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Int>)
 
   /**
    * Copies and clamps each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing the clamped conversion of each source value.
    */
-  static from(source: TypedArraySource<Number>): Uint8ClampedArray
+  static from(source: TypedArraySource<Int>): Uint8ClampedArray
 
   /**
    * Maps the source array's elements in order, then clamps each result to a byte.
@@ -1163,7 +1122,7 @@ export declare class Uint8ClampedArray extends TypedArray<Number, Uint8ClampedAr
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped clamped-byte conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Uint8ClampedArray
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Int>): Uint8ClampedArray
 
   /**
    * Maps and clamps each iterable or indexed source value into a new array.
@@ -1172,20 +1131,20 @@ export declare class Uint8ClampedArray extends TypedArray<Number, Uint8ClampedAr
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped clamped-byte conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Uint8ClampedArray
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Int>): Uint8ClampedArray
 
   /**
    * Allocates a new array with one clamped byte for each argument in `items`.
    * @param items Values converted in argument order.
    * @returns A new array containing the converted arguments.
    */
-  static of(...items: Array<Number>): Uint8ClampedArray
+  static of(...items: Array<Int>): Uint8ClampedArray
 }
 
 /**
  * Signed 16-bit integer elements in the range −32,768 to 32,767.
  */
-export declare class Int16Array extends TypedArray<Number, Int16Array> {
+export declare class Int16Array extends TypedArray<Int, Int16Array> {
   /**
    * Storage width of one signed 16-bit element.
    */
@@ -1201,7 +1160,7 @@ export declare class Int16Array extends TypedArray<Number, Int16Array> {
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Int)
 
   /**
    * Views `length` elements at an even `byteOffset`.
@@ -1212,20 +1171,20 @@ export declare class Int16Array extends TypedArray<Number, Int16Array> {
    * @trap The buffer is detached or invalid, the offset is unaligned or out of range,
    * the length is invalid, or the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Int, length?: Int)
 
   /**
    * Copies `source` into independent storage using signed 16-bit conversion.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Int>)
 
   /**
    * Copies and converts each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing the signed 16-bit conversion of each source value.
    */
-  static from(source: TypedArraySource<Number>): Int16Array
+  static from(source: TypedArraySource<Int>): Int16Array
 
   /**
    * Maps the source array's elements in order, converting the results to signed 16-bit values.
@@ -1234,7 +1193,7 @@ export declare class Int16Array extends TypedArray<Number, Int16Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped signed 16-bit conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Int16Array
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Int>): Int16Array
 
   /**
    * Maps iterable or indexed source values into independent signed 16-bit storage.
@@ -1243,20 +1202,20 @@ export declare class Int16Array extends TypedArray<Number, Int16Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped signed 16-bit conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Int16Array
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Int>): Int16Array
 
   /**
    * Allocates a new array with one signed 16-bit element per argument in `items`.
    * @param items Values converted in argument order.
    * @returns A new array containing the converted arguments.
    */
-  static of(...items: Array<Number>): Int16Array
+  static of(...items: Array<Int>): Int16Array
 }
 
 /**
  * Unsigned 16-bit integer elements in the range 0 to 65,535.
  */
-export declare class Uint16Array extends TypedArray<Number, Uint16Array> {
+export declare class Uint16Array extends TypedArray<Int, Uint16Array> {
   /**
    * Storage width of one unsigned 16-bit element.
    */
@@ -1272,7 +1231,7 @@ export declare class Uint16Array extends TypedArray<Number, Uint16Array> {
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Int)
 
   /**
    * Views `length` elements at an even `byteOffset`.
@@ -1283,20 +1242,20 @@ export declare class Uint16Array extends TypedArray<Number, Uint16Array> {
    * @trap The buffer is detached or invalid, the offset is unaligned or out of range,
    * the length is invalid, or the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Int, length?: Int)
 
   /**
    * Copies `source` into independent storage, wrapping each value modulo 2^16.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Int>)
 
   /**
    * Copies and converts each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing the unsigned 16-bit conversion of each source value.
    */
-  static from(source: TypedArraySource<Number>): Uint16Array
+  static from(source: TypedArraySource<Int>): Uint16Array
 
   /**
    * Maps the source array's elements in order, converting the results to unsigned 16-bit values.
@@ -1305,7 +1264,7 @@ export declare class Uint16Array extends TypedArray<Number, Uint16Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped unsigned 16-bit conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Uint16Array
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Int>): Uint16Array
 
   /**
    * Maps iterable or indexed source values into independent unsigned 16-bit storage.
@@ -1314,20 +1273,20 @@ export declare class Uint16Array extends TypedArray<Number, Uint16Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped unsigned 16-bit conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Uint16Array
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Int>): Uint16Array
 
   /**
    * Allocates a new array with one unsigned 16-bit element per argument in `items`.
    * @param items Values converted in argument order.
    * @returns A new array containing the converted arguments.
    */
-  static of(...items: Array<Number>): Uint16Array
+  static of(...items: Array<Int>): Uint16Array
 }
 
 /**
  * Signed 32-bit integer elements in the range −2^31 through 2^31 − 1.
  */
-export declare class Int32Array extends TypedArray<Number, Int32Array> {
+export declare class Int32Array extends TypedArray<Int, Int32Array> {
   /**
    * Storage width of one signed 32-bit element.
    */
@@ -1343,7 +1302,7 @@ export declare class Int32Array extends TypedArray<Number, Int32Array> {
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Int)
 
   /**
    * Views `length` elements at a four-byte-aligned `byteOffset`.
@@ -1354,20 +1313,20 @@ export declare class Int32Array extends TypedArray<Number, Int32Array> {
    * @trap The buffer is detached or invalid, the offset is unaligned or out of range,
    * the length is invalid, or the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Int, length?: Int)
 
   /**
    * Copies `source` into independent storage using signed 32-bit conversion.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Int>)
 
   /**
    * Copies and converts each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing the signed 32-bit conversion of each source value.
    */
-  static from(source: TypedArraySource<Number>): Int32Array
+  static from(source: TypedArraySource<Int>): Int32Array
 
   /**
    * Maps the source array's elements in order, converting the results to signed 32-bit values.
@@ -1376,7 +1335,7 @@ export declare class Int32Array extends TypedArray<Number, Int32Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped signed 32-bit conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Int32Array
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Int>): Int32Array
 
   /**
    * Maps iterable or indexed source values into independent signed 32-bit storage.
@@ -1385,20 +1344,20 @@ export declare class Int32Array extends TypedArray<Number, Int32Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped signed 32-bit conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Int32Array
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Int>): Int32Array
 
   /**
    * Allocates a new array with one signed 32-bit element per argument in `items`.
    * @param items Values converted in argument order.
    * @returns A new array containing the converted arguments.
    */
-  static of(...items: Array<Number>): Int32Array
+  static of(...items: Array<Int>): Int32Array
 }
 
 /**
  * Unsigned 32-bit integer elements in the range 0 through 2^32 − 1.
  */
-export declare class Uint32Array extends TypedArray<Number, Uint32Array> {
+export declare class Uint32Array extends TypedArray<Int, Uint32Array> {
   /**
    * Storage width of one unsigned 32-bit element.
    */
@@ -1414,7 +1373,7 @@ export declare class Uint32Array extends TypedArray<Number, Uint32Array> {
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Int)
 
   /**
    * Views `length` elements at a four-byte-aligned `byteOffset`.
@@ -1425,20 +1384,20 @@ export declare class Uint32Array extends TypedArray<Number, Uint32Array> {
    * @trap The buffer is detached or invalid, the offset is unaligned or out of range,
    * the length is invalid, or the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Int, length?: Int)
 
   /**
    * Copies `source` into independent storage, wrapping each value modulo 2^32.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Int>)
 
   /**
    * Copies and converts each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing the unsigned 32-bit conversion of each source value.
    */
-  static from(source: TypedArraySource<Number>): Uint32Array
+  static from(source: TypedArraySource<Int>): Uint32Array
 
   /**
    * Maps the source array's elements in order, converting the results to unsigned 32-bit values.
@@ -1447,7 +1406,7 @@ export declare class Uint32Array extends TypedArray<Number, Uint32Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped unsigned 32-bit conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Uint32Array
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Int>): Uint32Array
 
   /**
    * Maps iterable or indexed source values into independent unsigned 32-bit storage.
@@ -1456,22 +1415,22 @@ export declare class Uint32Array extends TypedArray<Number, Uint32Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped unsigned 32-bit conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Uint32Array
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Int>): Uint32Array
 
   /**
    * Allocates a new array with one unsigned 32-bit element per argument in `items`.
    * @param items Values converted in argument order.
    * @returns A new array containing the converted arguments.
    */
-  static of(...items: Array<Number>): Uint32Array
+  static of(...items: Array<Int>): Uint32Array
 }
 
 /**
- * IEEE 754 binary16 elements exposed as Number values. Writes round to the
+ * IEEE 754 binary16 elements exposed as `Float` values. Writes round to the
  * nearest representable value, with ties to even. The format supports signed
  * zero, infinities and NaN, and its largest finite magnitude is 65,504.
  */
-export declare class Float16Array extends TypedArray<Number, Float16Array> {
+export declare class Float16Array extends TypedArray<Float, Float16Array> {
   /**
    * Storage width of one binary16 element.
    */
@@ -1487,7 +1446,7 @@ export declare class Float16Array extends TypedArray<Number, Float16Array> {
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Float)
 
   /**
    * Views `length` elements at an even `byteOffset`.
@@ -1498,20 +1457,20 @@ export declare class Float16Array extends TypedArray<Number, Float16Array> {
    * @trap The buffer is detached or invalid, the offset is unaligned or out of range,
    * the length is invalid, or the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Float, length?: Float)
 
   /**
    * Copies and rounds `source` values to binary16 in independent storage.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Float>)
 
   /**
    * Copies and rounds each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing the source values rounded to binary16.
    */
-  static from(source: TypedArraySource<Number>): Float16Array
+  static from(source: TypedArraySource<Float>): Float16Array
 
   /**
    * Maps the source array's elements in order, rounding each result to binary16.
@@ -1520,7 +1479,7 @@ export declare class Float16Array extends TypedArray<Number, Float16Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped binary16 conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Float16Array
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Float>): Float16Array
 
   /**
    * Maps iterable or indexed source values into independent binary16 storage.
@@ -1529,21 +1488,21 @@ export declare class Float16Array extends TypedArray<Number, Float16Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped binary16 conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Float16Array
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Float>): Float16Array
 
   /**
    * Allocates a binary16 array with one rounded element per argument in `items`.
    * @param items Values rounded in argument order.
    * @returns A new array containing the rounded arguments.
    */
-  static of(...items: Array<Number>): Float16Array
+  static of(...items: Array<Float>): Float16Array
 }
 
 /**
- * IEEE 754 binary32 elements exposed as Number values. Writes round to the
+ * IEEE 754 binary32 elements exposed as `Float` values. Writes round to the
  * nearest representable value, with ties to even.
  */
-export declare class Float32Array extends TypedArray<Number, Float32Array> {
+export declare class Float32Array extends TypedArray<Float, Float32Array> {
   /**
    * Storage width of one binary32 element.
    */
@@ -1559,7 +1518,7 @@ export declare class Float32Array extends TypedArray<Number, Float32Array> {
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Float)
 
   /**
    * Views `length` elements at a four-byte-aligned `byteOffset`.
@@ -1570,20 +1529,20 @@ export declare class Float32Array extends TypedArray<Number, Float32Array> {
    * @trap The buffer is detached or invalid, the offset is unaligned or out of range,
    * the length is invalid, or the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Float, length?: Float)
 
   /**
    * Copies and rounds the values in `source` to binary32 in independent storage.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Float>)
 
   /**
    * Copies and rounds each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing the source values rounded to binary32.
    */
-  static from(source: TypedArraySource<Number>): Float32Array
+  static from(source: TypedArraySource<Float>): Float32Array
 
   /**
    * Maps the source array's elements in order, rounding each result to binary32.
@@ -1592,7 +1551,7 @@ export declare class Float32Array extends TypedArray<Number, Float32Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped binary32 conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Float32Array
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Float>): Float32Array
 
   /**
    * Maps iterable or indexed source values into independent binary32 storage.
@@ -1601,20 +1560,20 @@ export declare class Float32Array extends TypedArray<Number, Float32Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped binary32 conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Float32Array
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Float>): Float32Array
 
   /**
    * Allocates a binary32 array with one rounded element per argument in `items`.
    * @param items Values rounded in argument order.
    * @returns A new array containing the rounded arguments.
    */
-  static of(...items: Array<Number>): Float32Array
+  static of(...items: Array<Float>): Float32Array
 }
 
 /**
- * IEEE 754 binary64 elements exposed as Number values.
+ * IEEE 754 binary64 elements exposed as `Float` values.
  */
-export declare class Float64Array extends TypedArray<Number, Float64Array> {
+export declare class Float64Array extends TypedArray<Float, Float64Array> {
   /**
    * Storage width of one binary64 element.
    */
@@ -1630,7 +1589,7 @@ export declare class Float64Array extends TypedArray<Number, Float64Array> {
    * @param length Element count. Defaults to zero.
    * @trap The length is invalid or storage cannot be allocated.
    */
-  constructor(length?: Number)
+  constructor(length?: Float)
 
   /**
    * Views `length` elements at an eight-byte-aligned `byteOffset`.
@@ -1641,20 +1600,20 @@ export declare class Float64Array extends TypedArray<Number, Float64Array> {
    * @trap The buffer is detached or invalid, the offset is unaligned or out of range,
    * the length is invalid, or the view cannot be created.
    */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
+  constructor(buffer: ArrayBufferLike, byteOffset?: Float, length?: Float)
 
   /**
    * Copies `source` values into independent binary64 storage.
    * @param source Iterable or indexed source read in order.
    */
-  constructor(source: TypedArraySource<Number>)
+  constructor(source: TypedArraySource<Float>)
 
   /**
    * Copies each source value into a new array.
    * @param source Iterable or indexed source read in order.
    * @returns A new array containing the source values in binary64 format.
    */
-  static from(source: TypedArraySource<Number>): Float64Array
+  static from(source: TypedArraySource<Float>): Float64Array
 
   /**
    * Maps the source array's elements in order and stores each result as a binary64 value.
@@ -1663,7 +1622,7 @@ export declare class Float64Array extends TypedArray<Number, Float64Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped binary64 conversions.
    */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Number>): Float64Array
+  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, Float>): Float64Array
 
   /**
    * Maps iterable or indexed source values into independent binary64 storage.
@@ -1672,169 +1631,20 @@ export declare class Float64Array extends TypedArray<Number, Float64Array> {
    * @param mapper Converts each source value and index to the stored element.
    * @returns A new array with the mapped binary64 conversions.
    */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Number>): Float64Array
+  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, Float>): Float64Array
 
   /**
    * Allocates a binary64 array with one element per argument in `items`.
    * @param items Values converted in argument order.
    * @returns A new array containing the converted arguments.
    */
-  static of(...items: Array<Number>): Float64Array
+  static of(...items: Array<Float>): Float64Array
 }
 
 /**
- * Signed 64-bit BigInt elements in the range −2^63 through 2^63 − 1.
- * Writes retain the low 64 bits and use two's-complement interpretation.
- */
-export declare class BigInt64Array extends TypedArray<BigInt, BigInt64Array> {
-  /**
-   * Storage width of one signed 64-bit element.
-   */
-  static readonly BYTES_PER_ELEMENT: 8
-
-  /**
-   * Width of each element in this view, in bytes.
-   */
-  readonly BYTES_PER_ELEMENT: 8
-
-  /**
-   * Allocates `length` elements initialized to `0n`. Defaults to an empty array.
-   * @param length Element count. Defaults to zero.
-   * @trap The length is invalid or storage cannot be allocated.
-   */
-  constructor(length?: Number)
-
-  /**
-   * Views `length` elements at an eight-byte-aligned `byteOffset`.
-   * @param buffer Backing storage aliased by the new view.
-   * @param byteOffset Byte position in `buffer`, a multiple of eight. Defaults to zero.
-   * @param length Fixed element count. Omit to use the remaining range and
-   * track the length of a resizable or growable buffer.
-   * @trap The buffer is detached or invalid, the offset is unaligned or out of range,
-   * the length is invalid, or the view cannot be created.
-   */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
-
-  /**
-   * Copies BigInt values from `source` into independent signed 64-bit storage.
-   * @param source Iterable or indexed source read in order.
-   */
-  constructor(source: TypedArraySource<BigInt>)
-
-  /**
-   * Copies and converts each source BigInt into a new array.
-   * @param source Iterable or indexed source read in order.
-   * @returns A new array containing the signed 64-bit conversion of each source BigInt.
-   */
-  static from(source: TypedArraySource<BigInt>): BigInt64Array
-
-  /**
-   * Maps the source array's elements in order to BigInt and then converts them to signed 64-bit values.
-   * @typeParam Input Source element type.
-   * @param source Values to read in ascending index order.
-   * @param mapper Converts each source value and index to a BigInt element.
-   * @returns A new array with the mapped signed 64-bit conversions.
-   */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, BigInt>): BigInt64Array
-
-  /**
-   * Maps iterable or indexed source values to BigInt for independent signed 64-bit storage.
-   * @typeParam Input Source element type.
-   * @param source Iterable or indexed source read in order.
-   * @param mapper Converts each source value and index to a BigInt element.
-   * @returns A new array with the mapped signed 64-bit conversions.
-   */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, BigInt>): BigInt64Array
-
-  /**
-   * Allocates a new array with one signed 64-bit element per BigInt in `items`.
-   * @param items Values converted in argument order.
-   * @returns A new array containing the converted arguments.
-   */
-  static of(...items: Array<BigInt>): BigInt64Array
-}
-
-/**
- * Unsigned 64-bit BigInt elements in the range 0 through 2^64 − 1.
- * Writes reduce values modulo 2^64, including negative inputs.
- */
-export declare class BigUint64Array extends TypedArray<BigInt, BigUint64Array> {
-  /**
-   * Storage width of one unsigned 64-bit element.
-   */
-  static readonly BYTES_PER_ELEMENT: 8
-
-  /**
-   * Width of each element in this view, in bytes.
-   */
-  readonly BYTES_PER_ELEMENT: 8
-
-  /**
-   * Allocates `length` elements initialized to `0n`. Defaults to an empty array.
-   * @param length Element count. Defaults to zero.
-   * @trap The length is invalid or storage cannot be allocated.
-   */
-  constructor(length?: Number)
-
-  /**
-   * Views `length` elements at an eight-byte-aligned `byteOffset`.
-   * @param buffer Backing storage aliased by the new view.
-   * @param byteOffset Byte position in `buffer`, a multiple of eight. Defaults to zero.
-   * @param length Fixed element count. Omit to use the remaining range and
-   * track the length of a resizable or growable buffer.
-   * @trap The buffer is detached or invalid, the offset is unaligned or out of range,
-   * the length is invalid, or the view cannot be created.
-   */
-  constructor(buffer: ArrayBufferLike, byteOffset?: Number, length?: Number)
-
-  /**
-   * Copies BigInt values from `source` into independent unsigned 64-bit storage.
-   * @param source Iterable or indexed source read in order.
-   */
-  constructor(source: TypedArraySource<BigInt>)
-
-  /**
-   * Copies and converts each source BigInt into a new array.
-   * @param source Iterable or indexed source read in order.
-   * @returns A new array containing the unsigned 64-bit conversion of each source BigInt.
-   */
-  static from(source: TypedArraySource<BigInt>): BigUint64Array
-
-  /**
-   * Maps the source array's elements in order to BigInt and then reduces them modulo 2^64.
-   * @typeParam Input Source element type.
-   * @param source Values to read in ascending index order.
-   * @param mapper Converts each source value and index to a BigInt element.
-   * @returns A new array with the mapped unsigned 64-bit conversions.
-   */
-  static from<Input>(source: Array<Input>, mapper: TypedArrayFromMapper<Input, BigInt>): BigUint64Array
-
-  /**
-   * Maps iterable or indexed source values to BigInt for independent unsigned 64-bit storage.
-   * @typeParam Input Source element type.
-   * @param source Iterable or indexed source read in order.
-   * @param mapper Converts each source value and index to a BigInt element.
-   * @returns A new array with the mapped unsigned 64-bit conversions.
-   */
-  static from<Input>(source: TypedArraySource<Input>, mapper: TypedArrayFromMapper<Input, BigInt>): BigUint64Array
-
-  /**
-   * Allocates a new array with one unsigned 64-bit element per BigInt in `items`.
-   * @param items Values converted in argument order.
-   * @returns A new array containing the converted arguments.
-   */
-  static of(...items: Array<BigInt>): BigUint64Array
-}
-
-/**
- * Unclamped integer views whose atomic operations use Number operands and results.
+ * Unclamped integer views whose atomic operations use Int operands and results.
  */
 export type AtomicNumberArray = Int8Array | Uint8Array | Int16Array | Uint16Array | Int32Array | Uint32Array
-
-/**
- * Integer views whose atomic operations use BigInt operands and results.
- */
-export type AtomicBigIntArray = BigInt64Array | BigUint64Array
 
 /**
  * Non-waiting operations on integer cells of typed arrays over either backing
@@ -1855,45 +1665,27 @@ export declare class Atomics {
   private constructor()
 
   /**
-   * Adds to a Number cell and wraps the result to the cell width.
-   * @param typedArray The integer Number view to update.
+   * Adds to an `Int` cell and wraps the result to the cell width.
+   * @param typedArray The integer view to update.
    * @param index Cell position.
    * @param value Addend converted to the cell format.
    * @returns The previous cell value.
    */
-  static add(typedArray: AtomicNumberArray, index: Number, value: Number): Number
+  static add(typedArray: AtomicNumberArray, index: Int, value: Int): Int
 
   /**
-   * Adds to a BigInt cell modulo 2^64.
-   * @param typedArray The BigInt view to update.
-   * @param index Cell position.
-   * @param value Addend reduced modulo 2^64.
-   * @returns The previous cell value.
-   */
-  static add(typedArray: AtomicBigIntArray, index: Number, value: BigInt): BigInt
-
-  /**
-   * Applies bitwise AND to a Number cell.
-   * @param typedArray The integer Number view to update.
+   * Applies bitwise AND to an `Int` cell.
+   * @param typedArray The integer view to update.
    * @param index Cell position.
    * @param value Mask converted to the cell format.
    * @returns The previous cell value.
    */
-  static and(typedArray: AtomicNumberArray, index: Number, value: Number): Number
+  static and(typedArray: AtomicNumberArray, index: Int, value: Int): Int
 
   /**
-   * Applies bitwise AND with the low 64 bits of a BigInt.
-   * @param typedArray The BigInt view to update.
-   * @param index Cell position.
-   * @param value Mask whose low 64 bits are used.
-   * @returns The previous cell value.
-   */
-  static and(typedArray: AtomicBigIntArray, index: Number, value: BigInt): BigInt
-
-  /**
-   * Writes `replacementValue` when the Number cell matches `expectedValue`
+   * Writes `replacementValue` when the `Int` cell matches `expectedValue`
    * after conversion to the cell's format.
-   * @param typedArray The integer Number view to update.
+   * @param typedArray The integer view to update.
    * @param index Cell to compare and possibly replace.
    * @param expectedValue Comparison value before conversion.
    * @param replacementValue Value to store on a match.
@@ -1902,132 +1694,69 @@ export declare class Atomics {
    * const cell = new Int32Array(1)
    * Atomics.compareExchange(cell, 0, 0, 42) // returns 0 and writes 42
    */
-  static compareExchange(typedArray: AtomicNumberArray, index: Number, expectedValue: Number, replacementValue: Number): Number
+  static compareExchange(typedArray: AtomicNumberArray, index: Int, expectedValue: Int, replacementValue: Int): Int
 
   /**
-   * Writes the low 64 bits of `replacementValue` when the BigInt cell's bits
-   * match the low 64 bits of `expectedValue`.
-   * @param typedArray The BigInt view to update.
-   * @param index Cell to compare and possibly replace.
-   * @param expectedValue Comparison value before reduction modulo 2^64.
-   * @param replacementValue Value to store on a match.
-   * @returns The old signed or unsigned BigInt value even if comparison fails.
-   */
-  static compareExchange(typedArray: AtomicBigIntArray, index: Number, expectedValue: BigInt, replacementValue: BigInt): BigInt
-
-  /**
-   * Replaces a Number cell with a converted value.
-   * @param typedArray The integer Number view to update.
+   * Replaces an `Int` cell with a converted value.
+   * @param typedArray The integer view to update.
    * @param index Cell position.
    * @param value Replacement converted to the cell format.
    * @returns The previous cell value.
    */
-  static exchange(typedArray: AtomicNumberArray, index: Number, value: Number): Number
-
-  /**
-   * Replaces a BigInt cell with the low 64 bits of a value.
-   * @param typedArray The BigInt view to update.
-   * @param index Cell position.
-   * @param value Replacement reduced modulo 2^64.
-   * @returns The previous cell value.
-   */
-  static exchange(typedArray: AtomicBigIntArray, index: Number, value: BigInt): BigInt
+  static exchange(typedArray: AtomicNumberArray, index: Int, value: Int): Int
 
   /**
    * Queries whether atomic access of the given width can use lock-free operations.
    * @param size Width in bytes, truncated toward zero.
    * @returns `true` for 4. Sizes 1, 2 and 8 depend on the runtime. Other sizes return `false`.
    */
-  static isLockFree(size: Number): Boolean
+  static isLockFree(size: Int): Boolean
 
   /**
-   * Reads a Number cell without modifying it.
-   * @param typedArray The integer Number view to read.
+   * Reads an `Int` cell without modifying it.
+   * @param typedArray The integer view to read.
    * @param index Cell position.
    * @returns The current cell value in its signed or unsigned interpretation.
    */
-  static load(typedArray: AtomicNumberArray, index: Number): Number
+  static load(typedArray: AtomicNumberArray, index: Int): Int
 
   /**
-   * Reads a BigInt cell without modifying it.
-   * @param typedArray The BigInt view to read.
-   * @param index Cell position.
-   * @returns The current cell value in its signed or unsigned interpretation.
-   */
-  static load(typedArray: AtomicBigIntArray, index: Number): BigInt
-
-  /**
-   * Applies bitwise OR to a Number cell.
-   * @param typedArray The integer Number view to update.
+   * Applies bitwise OR to an `Int` cell.
+   * @param typedArray The integer view to update.
    * @param index Cell position.
    * @param value Operand converted to the cell format.
    * @returns The previous cell value.
    */
-  static or(typedArray: AtomicNumberArray, index: Number, value: Number): Number
+  static or(typedArray: AtomicNumberArray, index: Int, value: Int): Int
 
   /**
-   * Applies bitwise OR with the low 64 bits of a BigInt.
-   * @param typedArray The BigInt view to update.
-   * @param index Cell position.
-   * @param value Operand whose low 64 bits are used.
-   * @returns The previous cell value.
-   */
-  static or(typedArray: AtomicBigIntArray, index: Number, value: BigInt): BigInt
-
-  /**
-   * Stores the converted Number at `index`.
-   * @param typedArray The integer Number view to update.
+   * Stores the converted Int at `index`.
+   * @param typedArray The integer view to update.
    * @param index Cell to write.
    * @param value Input, converted to an integer or infinity before storage.
    * @returns The integer-or-infinity value before conversion to the element width. For
    * example, storing 256 into a Uint8Array returns 256 and writes zero to the cell.
    */
-  static store(typedArray: AtomicNumberArray, index: Number, value: Number): Number
+  static store(typedArray: AtomicNumberArray, index: Int, value: Int): Int
 
   /**
-   * Stores the low 64 bits of a BigInt at `index`.
-   * @param typedArray The BigInt view to update.
-   * @param index Cell to write.
-   * @param value Input BigInt.
-   * @returns The original BigInt before reducing it modulo 2^64.
-   */
-  static store(typedArray: AtomicBigIntArray, index: Number, value: BigInt): BigInt
-
-  /**
-   * Subtracts from a Number cell and wraps the result to the cell width.
-   * @param typedArray The integer Number view to update.
+   * Subtracts from an `Int` cell and wraps the result to the cell width.
+   * @param typedArray The integer view to update.
    * @param index Cell position.
    * @param value Subtrahend converted to the cell format.
    * @returns The previous cell value.
    */
-  static sub(typedArray: AtomicNumberArray, index: Number, value: Number): Number
+  static sub(typedArray: AtomicNumberArray, index: Int, value: Int): Int
 
   /**
-   * Subtracts from a BigInt cell modulo 2^64.
-   * @param typedArray The BigInt view to update.
-   * @param index Cell position.
-   * @param value Subtrahend reduced modulo 2^64.
-   * @returns The previous cell value.
-   */
-  static sub(typedArray: AtomicBigIntArray, index: Number, value: BigInt): BigInt
-
-  /**
-   * Applies bitwise XOR to a Number cell.
-   * @param typedArray The integer Number view to update.
+   * Applies bitwise XOR to an `Int` cell.
+   * @param typedArray The integer view to update.
    * @param index Cell position.
    * @param value Operand converted to the cell format.
    * @returns The previous cell value.
    */
-  static xor(typedArray: AtomicNumberArray, index: Number, value: Number): Number
+  static xor(typedArray: AtomicNumberArray, index: Int, value: Int): Int
 
-  /**
-   * Applies bitwise XOR with the low 64 bits of a BigInt.
-   * @param typedArray The BigInt view to update.
-   * @param index Cell position.
-   * @param value Operand whose low 64 bits are used.
-   * @returns The previous cell value.
-   */
-  static xor(typedArray: AtomicBigIntArray, index: Number, value: BigInt): BigInt
 }
 
 /**
@@ -2043,14 +1772,14 @@ export type AllowSharedBufferSource = ArrayBufferLike | ArrayBufferView
  */
 export interface TextEncoderEncodeIntoResult {
   /**
-   * Number of UTF-16 code units consumed, counting both units of a surrogate pair.
+   * Int of UTF-16 code units consumed, counting both units of a surrogate pair.
    */
-  readonly read: Number
+  readonly read: Int
 
   /**
-   * Number of UTF-8 bytes written to the destination view.
+   * Int of UTF-8 bytes written to the destination view.
    */
-  readonly written: Number
+  readonly written: Int
 }
 
 /**

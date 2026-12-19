@@ -43,7 +43,7 @@ fn project_check_reports_mismatched_or_pattern_bindings_once() {
     assert_single_validation_diagnostic(
         r#"
 const value = match (input) {
-  ((first: Number) || (second: String)) => first,
+  ((first: Int) || (second: String)) => first,
   _ => 0,
 }
 "#,
@@ -94,10 +94,10 @@ fn project_check_does_not_duplicate_annotation_validation_diagnostics() {
     assert_single_validation_diagnostic(
         r#"
 annotation Marker {
-  constructor(value: Number) {}
+  constructor(value: Int) {}
 }
 
-function getValue(): Number {
+function getValue(): Int {
   return 42
 }
 
@@ -106,7 +106,7 @@ const value = getValue()
 @Marker(value)
 class Subject {}
 "#,
-        "annotation values may only call the deterministic Number, String, Boolean, or BigInt conversions",
+        "annotation values may only call the deterministic Int, Float, String, or Boolean conversions",
         Some("annotation-parameter-type"),
     );
 }
@@ -121,7 +121,7 @@ export class HttpClient {
 
 export namespace HttpClient {
   export class Config {
-    timeout: Number = 5000
+    timeout: Int = 5000
   }
 }
 "#,

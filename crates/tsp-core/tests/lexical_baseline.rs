@@ -31,24 +31,21 @@ fn string_value(source_file: &SourceFile, index: usize) -> &str {
 
 #[test]
 fn tokenizes_confirmed_numeric_literal_forms() {
-    let source = "0 0.5 .5 1. 1e3 1.5e-2 0xFF 0b1010 0o755 1_000 1_0.2_5e1_0 1n 0xFFn 1_000n";
+    let source = "0 0.5 .5 1. 1e3 1.5e-2 0xFF 0b1010 0o755 1_000 1_0.2_5e1_0";
     let tokens = tokenize(source).expect("expected numeric literals to tokenize");
     let tokens = &tokens[..tokens.len() - 1];
     let expected = [
-        ("0", TokenKind::Number),
-        ("0.5", TokenKind::Number),
-        (".5", TokenKind::Number),
-        ("1.", TokenKind::Number),
-        ("1e3", TokenKind::Number),
-        ("1.5e-2", TokenKind::Number),
-        ("0xFF", TokenKind::Number),
-        ("0b1010", TokenKind::Number),
-        ("0o755", TokenKind::Number),
-        ("1_000", TokenKind::Number),
-        ("1_0.2_5e1_0", TokenKind::Number),
-        ("1n", TokenKind::BigInt),
-        ("0xFFn", TokenKind::BigInt),
-        ("1_000n", TokenKind::BigInt),
+        ("0", TokenKind::Int),
+        ("0.5", TokenKind::Float),
+        (".5", TokenKind::Float),
+        ("1.", TokenKind::Float),
+        ("1e3", TokenKind::Float),
+        ("1.5e-2", TokenKind::Float),
+        ("0xFF", TokenKind::Int),
+        ("0b1010", TokenKind::Int),
+        ("0o755", TokenKind::Int),
+        ("1_000", TokenKind::Int),
+        ("1_0.2_5e1_0", TokenKind::Float),
     ];
     assert_eq!(tokens.len(), expected.len());
     for (token, (text, kind)) in tokens.iter().zip(expected) {
@@ -61,7 +58,7 @@ fn tokenizes_confirmed_numeric_literal_forms() {
 fn rejects_malformed_numeric_literals() {
     for source in [
         "0x", "0b", "0o", "0b102", "0x1.2", "1__0", "1_", "0b_1", "0x_1", "1e", "1e_2", "1.0n",
-        "1e2n", "123abc", "0x1n_", "0123", "08", "0_1",
+        "1e2n", "123abc", "0x1n_", "0123", "08", "0_1", "1n", "0xFFn", "1_000n",
     ] {
         assert!(
             tokenize(source).is_err(),
@@ -170,7 +167,7 @@ fn keeps_question_dot_before_a_digit_as_a_conditional_operator() {
     };
     assert!(matches!(
         when_true.kind,
-        ExpressionKind::NumberLiteral(ref value) if value == ".5"
+        ExpressionKind::FloatLiteral(ref value) if value == ".5"
     ));
     assert!(matches!(
         when_false.kind,

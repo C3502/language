@@ -403,32 +403,32 @@ main()
 }
 
 #[test]
-fn runs_bigint_literals_and_ops() {
+fn runs_int_literals_and_ops() {
     assert_native_stdout(
         r#"import { Console } from "std/process"
 
 function main(): void {
-  let a = 0n
-  let b = 42n
-  let c = -100n
-  let d = 1_000_000n
-  let h = 0xffn
+  let a: Int = 0
+  let b: Int = 42
+  let c: Int = -100
+  let d: Int = 1_000_000
+  let h: Int = 0xff
   Console.log(a.toString())
   Console.log(b.toString())
   Console.log(c.toString())
   Console.log(d.toString())
   Console.log(h.toString())
-  Console.log((b + 8n).toString())
-  Console.log((d - 1n).toString())
-  Console.log((6n * 7n).toString())
-  Console.log((100n / 3n).toString())
-  Console.log((100n % 3n).toString())
-  Console.log((2n ** 10n).toString())
-  Console.log((h & 0x0fn).toString())
-  Console.log((1n << 8n).toString())
-  Console.log((b == 42n).toString())
-  Console.log((b < 100n).toString())
-  Console.log((b != 42n).toString())
+  Console.log((b + 8).toString())
+  Console.log((d - 1).toString())
+  Console.log((6 * 7).toString())
+  Console.log((100 / 3).toString())
+  Console.log((100 % 3).toString())
+  Console.log((2 ** 10).toString())
+  Console.log((h & 0x0f).toString())
+  Console.log((1 << 8).toString())
+  Console.log((b == 42).toString())
+  Console.log((b < 100).toString())
+  Console.log((b != 42).toString())
 }
 
 main()
@@ -1579,7 +1579,7 @@ function unwrapOr(opt: Option, fallback: number): number {
   }
 }
 
-Console.log(Color.Red, Color.Green, Color.Blue)
+  Console.log(Color.Red, Color.Green, Color.Blue)
 Console.log(match (Color.Blue) {
   Color.Red => "r"
   Color.Blue => "b"
@@ -2403,7 +2403,7 @@ fn runs_expanded_match_patterns() {
     assert_native_stdout(
         r#"import { Console } from "std/process"
 
-function classify(x: number): string {
+function classify(x: Int): string {
   return match (x) {
     NaN => "nan",
     Infinity => "inf",
@@ -2412,10 +2412,10 @@ function classify(x: number): string {
   }
 }
 
-function kindNumber(x: number): string {
+function kindInt(x: Int): string {
   return match (x) {
     1 => "one",
-    Number => "number",
+    Int => "int",
   }
 }
 
@@ -2433,17 +2433,10 @@ function kindBoolean(x: boolean): string {
   }
 }
 
-function kindBigInt(x: bigint): string {
-  return match (x) {
-    1n => "one-big",
-    BigInt => "bigint",
-  }
-}
-
 Console.log(classify(1), classify(Infinity), classify(-Infinity), classify(NaN))
-Console.log(kindNumber(1), kindNumber(2), kindString("a"), kindString("b"), kindBoolean(true), kindBoolean(false), kindBigInt(1n), kindBigInt(2n))
+Console.log(kindInt(1), kindInt(2), kindString("a"), kindString("b"), kindBoolean(true), kindBoolean(false))
 "#,
-        "num inf -inf nan\none number letter-a string yes boolean one-big bigint\n",
+        "num inf -inf nan\none int letter-a string yes boolean\n",
     );
 }
 
@@ -2498,19 +2491,19 @@ Console.log(s[i])
 }
 
 #[test]
-fn traps_on_bigint_division_and_remainder_by_zero() {
+fn traps_on_int_division_and_remainder_by_zero() {
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-let zero = 0n
-Console.log((10n / zero).toString())
+let zero: Int = 0
+Console.log((10 / zero).toString())
 "#,
     );
     assert_native_trap(
         r#"import { Console } from "std/process"
 
-let zero = 0n
-Console.log((10n % zero).toString())
+let zero: Int = 0
+Console.log((10 % zero).toString())
 "#,
     );
 }
@@ -2862,7 +2855,7 @@ Console.log("hello world".replace("o", "0"))
 Console.log("hello world".replaceAll("o", "0"))
 Console.log("ab".concat("!", "?"))
 Console.log(String(42), String(3.5), String(true), String(null), String(undefined))
-Console.log(String(BigInt(255)))
+Console.log(String(255))
 Console.log("abc".length, "abc".toString())
 "#,
         "Hello World\ne\n104\no\n2\n3\ntrue true true\nell lo el\nabc ABC\nababab\n00042 ab**\n3 a|b|c\nhell0 world\nhell0 w0rld\nab!?\n42 3.5 true null undefined\n255\n3 abc\n",
@@ -2870,21 +2863,14 @@ Console.log("abc".length, "abc".toString())
 }
 
 #[test]
-fn runs_stdlib_number_math_and_json() {
+fn runs_stdlib_float_math_and_json() {
     assert_native_stdout(
         r#"import { Console } from "std/process"
 
-Console.log(Number("12.5"), Number("7") + 1)
-Console.log(Number.parseInt("ff", 16), Number.parseFloat("3.25"))
-Console.log(parseInt("42"), parseFloat("1.5"))
-Console.log(isNaN(Number.NaN), Number.isNaN(Number.NaN), isNaN(0))
-Console.log(isFinite(1.5), Number.isFinite(Number.POSITIVE_INFINITY), Number.isFinite(1.5))
-Console.log(Number.isInteger(2.0), Number.isInteger(2.5))
-Console.log(Number.isSafeInteger(42), Number.MAX_SAFE_INTEGER, Number.MIN_SAFE_INTEGER)
-Console.log(Number.EPSILON > 0.0)
-let n: number = 255
+Console.log(Float.getNaN().isNaN(), Float.getPositiveInfinity().isFinite(), Float.getNegativeInfinity().isNaN())
+let n: Int = 255
 Console.log(n.toString(16), n.toString(2))
-let f: number = 3.14159
+let f: Float = 3.14159
 Console.log(f.toFixed(2))
 Console.log(Math.floor(3.9), Math.ceil(3.1), Math.round(2.5), Math.trunc(-3.9))
 Console.log(Math.sign(-7), Math.abs(-4.5), Math.min(3, 7, 2), Math.max(3, 7, 2))
@@ -2899,16 +2885,16 @@ Console.log(JSON.stringify("hi"))
 Console.log(JSON.stringify([1, "a", true]))
 Console.log(JSON.parse("42"), JSON.parse("\"ok\""))
 "#,
-        "12.5 8\n255 3.25\n42 1.5\ntrue true false\ntrue false true\ntrue false\ntrue 9007199254740991 -9007199254740991\ntrue\nff 11111111\n3.14\n3 4 3 -3\n-1 4.5 2 7\n256 9 3\n0 1 0\n0 0 0 0\n0 3 3 1\n5 31 12\ntrue\ntrue true true true true\n\"hi\"\n[1,\"a\",true]\n42 ok\n",
+        "true false false\nff 11111111\n3.14\n3 4 3 -3\n-1 4.5 2 7\n256 9 3\n0 1 0\n0 0 0 0\n0 3 3 1\n5 31 12\ntrue\ntrue true true true true\n\"hi\"\n[1,\"a\",true]\n42 ok\n",
     );
 }
 
 #[test]
-fn runs_stdlib_bigint_symbol_object_error_weakref() {
+fn runs_stdlib_int_symbol_object_error() {
     assert_native_stdout(
         r#"import { Console } from "std/process"
 
-let b = BigInt(255)
+let b: Int = 255
 Console.log(b.toString(16), b.toString(10))
 let s1 = Symbol("tag")
 let s2 = Symbol("tag")
@@ -2916,12 +2902,10 @@ Console.log(s1 == s2, s1 == s1, s1.description)
 Console.log(Symbol.iterator == Symbol.iterator)
 let e = new Error("boom")
 Console.log(e.message, e.name, e.toString())
-let w = new WeakRef("kept")
-Console.log(w.deref())
 Console.log(Boolean(""), Boolean("x"), Boolean(0), Boolean(1))
-Console.log(Object.is(0.0, -0.0), Object.is(0.0, 0.0), Object.is(Number.NaN, Number.NaN))
+Console.log(Object.is(0.0, -0.0), Object.is(0.0, 0.0), Object.is(Float.getNaN(), Float.getNaN()))
 "#,
-        "ff 255\nfalse true tag\ntrue\nboom Error Error: boom\nkept\nfalse true false true\nfalse true true\n",
+        "ff 255\nfalse true tag\ntrue\nboom Error Error: boom\nfalse true false true\nfalse true true\n",
     );
 }
 

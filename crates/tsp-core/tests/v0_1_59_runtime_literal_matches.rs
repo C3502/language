@@ -6,29 +6,29 @@ fn accepts_exhaustive_runtime_matches_over_literal_types() {
         r#"
 
 
-function booleanLiteral(value: true): Number {
+function booleanLiteral(value: true): Int {
   return match (value) { true => 1 }
 }
 
-function numberLiteral(value: 0): Number {
+function numberLiteral(value: 0): Int {
   return match (value) { -0 => 0 }
 }
 
-function radixLiteral(value: 16): Number {
+function radixLiteral(value: 16): Int {
   return match (value) { 0x10 => 1 }
 }
 
-function stringLiteral(value: "ready"): Number {
+function stringLiteral(value: "ready"): Int {
   return match (value) { "ready" => 1 }
 }
 
-function mixed(value: true | 0 | "ready"): Number {
+function mixed(value: true | 0 | "ready"): Int {
   return match (value) { (true || -0 || "ready") => 1 }
 }
 
-type Numeric = Number
+type Numeric = Int
 
-function typed(value: Boolean | 0 | "ready"): Number {
+function typed(value: Boolean | 0 | "ready"): Int {
   return match (value) {
     true => 1,
     false => 2,
@@ -49,22 +49,22 @@ fn reports_only_missing_values_in_finite_runtime_matches() {
 
 enum Tagged { Item() }
 
-function guarded(value: true | 0 | "ready", enabled: Boolean): Number {
+function guarded(value: true | 0 | "ready", enabled: Boolean): Int {
   return match (value) {
     (true || -0) => 1,
     "ready" if (enabled) => 2,
   }
 }
 
-function disjoint(value: 0): Number {
+function disjoint(value: 0): Int {
   return match (value) { "0" => 1 }
 }
 
-function arrayPattern(value: "ready"): Number {
+function arrayPattern(value: "ready"): Int {
   return match (value) { [_] => 1 }
 }
 
-function taggedPattern(value: true): Number {
+function taggedPattern(value: true): Int {
   return match (value) { Tagged.Item() => 1 }
 }
 "#,
@@ -91,7 +91,7 @@ function taggedPattern(value: true): Number {
             (
                 CheckPhase::Resolve,
                 Some("non-exhaustive-match"),
-                "match is not exhaustive; missing `0.0`",
+                "match is not exhaustive; missing `0`",
             ),
             (
                 CheckPhase::Resolve,

@@ -19,15 +19,15 @@ fn parses_abstract_classes_optional_members_and_accessors() {
     let source_file = parse_ok(
         r#"
 abstract class Base {
-  public readonly value?: Number
-  abstract run(value: Number): void
+  public readonly value?: Int
+  abstract run(value: Int): void
 
   get name(): String {
     return "base"
   }
 
   set name(value: String) {
-    this.value = Number(value)
+    this.value = Int(value)
   }
 }
 "#,
@@ -65,8 +65,8 @@ annotation Cache { constructor(value: String) {} }
 
 @Trace
 @Cache("parse")
-function parse(@Inject source: String): Number {
-  return Number(source)
+function parse(@Inject source: String): Int {
+  return Int(source)
 }
 
 @Target(AnnotationTarget.ClassDeclaration)

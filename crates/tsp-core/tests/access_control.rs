@@ -29,23 +29,23 @@ fn enforces_private_and_protected_member_access() {
     resolve_ok(
         r#"
 class Vault {
-  private secret: Number = 1
+  private secret: Int = 1
 
-  read(): Number {
+  read(): Int {
     return this.secret + this["secret"]
   }
 }
 
 class Base {
-  protected value: Number = 2
+  protected value: Int = 2
 }
 
 class Derived extends Base {
-  read(): Number {
+  read(): Int {
     return this.value
   }
 
-  readOwn(other: Derived): Number {
+  readOwn(other: Derived): Int {
     return other.value
   }
 }
@@ -55,7 +55,7 @@ class Derived extends Base {
     assert_code(
         r#"
 class Vault {
-  private secret: Number = 1
+  private secret: Int = 1
 }
 
 const vault: Vault = new Vault()
@@ -66,7 +66,7 @@ vault.secret
     assert_code(
         r#"
 class Vault {
-  private secret: Number = 1
+  private secret: Int = 1
 }
 
 const vault = new Vault()
@@ -77,7 +77,7 @@ vault["secret"]
     assert_code(
         r#"
 class Vault {
-  private secret: Number = 1
+  private secret: Int = 1
 }
 
 const vault = new Vault();
@@ -88,7 +88,7 @@ const vault = new Vault();
     assert_code(
         r#"
 class Base {
-  protected value: Number = 1
+  protected value: Int = 1
 }
 
 const base: Base = new Base()
@@ -99,11 +99,11 @@ base.value
     assert_code(
         r#"
 class Base {
-  protected value: Number = 1
+  protected value: Int = 1
 }
 
 class Derived extends Base {
-  read(other: Base): Number {
+  read(other: Base): Int {
     return other.value
   }
 }
@@ -154,15 +154,15 @@ fn enforces_static_and_instance_member_placement() {
     resolve_ok(
         r#"
 class Counter {
-  static count: Number = 0
-  value: Number = 0
+  static count: Int = 0
+  value: Int = 0
 
   static reset(): void {
     Counter.count = 0
     this.count = 0
   }
 
-  read(): Number {
+  read(): Int {
     return this.value
   }
 }
@@ -175,14 +175,14 @@ counter.value
     resolve_ok(
         r#"
 class Dual {
-  static value: Number = 1
-  value: Number = 2
+  static value: Int = 1
+  value: Int = 2
 
-  static readStatic(): Number {
+  static readStatic(): Int {
     return Dual.value
   }
 
-  readInstance(): Number {
+  readInstance(): Int {
     return this.value
   }
 }
@@ -196,7 +196,7 @@ dual.value
     assert_code(
         r#"
 class Counter {
-  value: Number = 0
+  value: Int = 0
 }
 
 Counter.value
@@ -206,7 +206,7 @@ Counter.value
     assert_code(
         r#"
 class Counter {
-  static count: Number = 0
+  static count: Int = 0
 }
 
 const counter = new Counter()
@@ -217,7 +217,7 @@ counter.count
     assert_code(
         r#"
 class Counter {
-  value: Number = 0
+  value: Int = 0
 
   static reset(): void {
     this.value = 0
@@ -301,7 +301,7 @@ class Derived extends Base {
         r#"
 class Box {
   private constructor() {}
-  public constructor(value: Number) {}
+  public constructor(value: Int) {}
 }
 "#,
     )
@@ -319,9 +319,9 @@ fn enforces_private_static_members_and_super_calls() {
     resolve_ok(
         r#"
 class Registry {
-  private static value: Number = 1
+  private static value: Int = 1
 
-  static read(): Number {
+  static read(): Int {
     return Registry.value
   }
 }
@@ -331,7 +331,7 @@ class Registry {
     assert_code(
         r#"
 class Registry {
-  private static value: Number = 1
+  private static value: Int = 1
 }
 
 Registry.value

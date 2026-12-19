@@ -80,7 +80,7 @@ fn rejects_invalid_default_and_ordinary_assignment_targets() {
 
 #[test]
 fn validates_expressions_nested_in_destructuring_defaults() {
-    let diagnostics = parse("let value = 0;\n[value = (() => { type Local = Number })] = []")
+    let diagnostics = parse("let value = 0;\n[value = (() => { type Local = Int })] = []")
         .expect_err("expected the nested type alias to be rejected");
     let messages = diagnostics
         .iter()

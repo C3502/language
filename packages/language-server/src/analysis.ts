@@ -54,7 +54,10 @@ function defaultPreludeCompletions(prefix: string): Completion[] {
 export function isUsableAnalysis(analysis: AnalyzeResult): boolean {
   return (
     analysis.ok
-    && !analysis.diagnostics.some(diagnostic => diagnostic.phase === 'parse')
+    && (
+      analysis.recovered
+      || !analysis.diagnostics.some(diagnostic => diagnostic.phase === 'parse')
+    )
   )
 }
 
@@ -158,28 +161,255 @@ export function declaredTypeFor(
     : undefined
 }
 
+interface DeclarationSpanIndex {
+  order: number[]
+  prefixMaxEnd: number[]
+}
+
+interface AnalysisIndex {
+  declarationsByName: Map<string, number[]>
+  memberDeclarationsByName: Map<string, number[]>
+  namespaceMembersByKey: Map<string, Array<AnalyzeResult['namespaceMembers'][number]>>
+  namespaceDeclarationsByPath: Map<string, number[]>
+  namespaceSpanIndex: DeclarationSpanIndex
+  typeSpanIndex: DeclarationSpanIndex
+  spanIndex: DeclarationSpanIndex
+  declarationsByEnd: number[]
+  wordsByText: Map<string, Word[]>
+  resolveCache: Map<string, number | null>
+}
+
+const analysisIndexes = new WeakMap<AnalyzeResult, AnalysisIndex>()
+
+function buildSpanIndex(
+  declarations: Declaration[],
+  indexes: number[],
+  useFullSpan: boolean,
+): DeclarationSpanIndex {
+  const spanOf = (index: number): SourceSpan =>
+    useFullSpan ? declarations[index]!.fullSpan : declarations[index]!.span
+  const order = [...indexes].sort(
+    (left, right) =>
+      spanOf(left).start - spanOf(right).start
+      || spanOf(left).end - spanOf(right).end,
+  )
+  const prefixMaxEnd: number[] = Array.from<number>({ length: order.length }).fill(0)
+  let maxEnd = 0
+  for (let position = 0; position < order.length; position += 1) {
+    const end = spanOf(order[position]!).end
+    if (end > maxEnd) {
+      maxEnd = end
+    }
+    prefixMaxEnd[position] = maxEnd
+  }
+  return { order, prefixMaxEnd }
+}
+
+function containingDeclarationIndexes(
+  declarations: Declaration[],
+  index: DeclarationSpanIndex,
+  useFullSpan: boolean,
+  offset: number,
+): number[] {
+  const spanOf = (declaration: Declaration): SourceSpan =>
+    useFullSpan ? declaration.fullSpan : declaration.span
+  let low = 0
+  let high = index.order.length - 1
+  let position = -1
+  while (low <= high) {
+    const middle = (low + high) >> 1
+    const declaration = declarations[index.order[middle]!]!
+    if (spanOf(declaration).start <= offset) {
+      position = middle
+      low = middle + 1
+    }
+    else {
+      high = middle - 1
+    }
+  }
+  const result: number[] = []
+  for (
+    let cursor = position;
+    cursor >= 0 && index.prefixMaxEnd[cursor]! > offset;
+    cursor -= 1
+  ) {
+    const declarationIndex = index.order[cursor]!
+    const declaration = declarations[declarationIndex]!
+    const span = spanOf(declaration)
+    if (contains(span, offset)) {
+      result.push(declarationIndex)
+    }
+  }
+  return result
+}
+
+function analysisIndex(analysis: AnalyzeResult): AnalysisIndex {
+  const cached = analysisIndexes.get(analysis)
+  if (cached) {
+    return cached
+  }
+  const declarations = analysis.declarations
+  const declarationsByName = new Map<string, number[]>()
+  const memberDeclarationsByName = new Map<string, number[]>()
+  const namespaceDeclarationsByPath = new Map<string, number[]>()
+  const namespaceIndexes: number[] = []
+  const typeIndexes: number[] = []
+  for (let index = 0; index < declarations.length; index += 1) {
+    const declaration = declarations[index]!
+    let named = declarationsByName.get(declaration.name)
+    if (!named) {
+      named = []
+      declarationsByName.set(declaration.name, named)
+    }
+    named.push(index)
+    if (declaration.member) {
+      let members = memberDeclarationsByName.get(declaration.name)
+      if (!members) {
+        members = []
+        memberDeclarationsByName.set(declaration.name, members)
+      }
+      members.push(index)
+    }
+    if (declaration.kind === 'namespace') {
+      namespaceIndexes.push(index)
+      const path = declaration.container
+        ? `${declaration.container}.${declaration.name}`
+        : declaration.name
+      let namespaces = namespaceDeclarationsByPath.get(path)
+      if (!namespaces) {
+        namespaces = []
+        namespaceDeclarationsByPath.set(path, namespaces)
+      }
+      namespaces.push(index)
+    }
+    if (declaration.kind === 'class' || declaration.kind === 'interface') {
+      typeIndexes.push(index)
+    }
+  }
+  const namespaceMembersByKey = new Map<string, Array<AnalyzeResult['namespaceMembers'][number]>>()
+  for (const member of analysis.namespaceMembers) {
+    const key = `${member.namespace}\u0000${member.name}`
+    let entries = namespaceMembersByKey.get(key)
+    if (!entries) {
+      entries = []
+      namespaceMembersByKey.set(key, entries)
+    }
+    entries.push(member)
+  }
+  const declarationsByEnd = Array.from(
+    { length: declarations.length },
+    (_, position) => position,
+  ).sort(
+    (left, right) =>
+      declarations[left]!.span.end - declarations[right]!.span.end,
+  )
+  const wordsByText = new Map<string, Word[]>()
+  for (const word of analysis.words) {
+    let words = wordsByText.get(word.text)
+    if (!words) {
+      words = []
+      wordsByText.set(word.text, words)
+    }
+    words.push(word)
+  }
+  const index: AnalysisIndex = {
+    declarationsByName,
+    memberDeclarationsByName,
+    namespaceMembersByKey,
+    namespaceDeclarationsByPath,
+    namespaceSpanIndex: buildSpanIndex(declarations, namespaceIndexes, true),
+    typeSpanIndex: buildSpanIndex(declarations, typeIndexes, true),
+    spanIndex: buildSpanIndex(
+      declarations,
+      Array.from({ length: declarations.length }, (_, position) => position),
+      false,
+    ),
+    declarationsByEnd,
+    wordsByText,
+    resolveCache: new Map(),
+  }
+  analysisIndexes.set(analysis, index)
+  return index
+}
+
 export function declarationIndexAt(
   analysis: AnalyzeResult,
   offset: number,
 ): number | undefined {
+  const index = analysisIndex(analysis)
+  const candidates = containingDeclarationIndexes(
+    analysis.declarations,
+    index.spanIndex,
+    false,
+    offset,
+  )
   let best: number | undefined
-  for (const [index, declaration] of analysis.declarations.entries()) {
-    if (!contains(declaration.span, offset)) {
-      continue
-    }
+  for (const declarationIndex of candidates) {
+    const declaration = analysis.declarations[declarationIndex]!
     if (
       best === undefined
-      || declaration.span.end - declaration.span.start
-      < analysis.declarations[best]!.span.end
-      - analysis.declarations[best]!.span.start
+      || spanLength(declaration.span)
+      < spanLength(analysis.declarations[best]!.span)
     ) {
-      best = index
+      best = declarationIndex
     }
   }
   return best
 }
 
+export function wordsWithText(
+  analysis: AnalyzeResult,
+  text: string,
+): Word[] {
+  return analysisIndex(analysis).wordsByText.get(text) ?? []
+}
+
+export function declarationsEndingInRange(
+  analysis: AnalyzeResult,
+  start: number,
+  end: number,
+): Declaration[] {
+  const declarations = analysis.declarations
+  const order = analysisIndex(analysis).declarationsByEnd
+  let low = 0
+  let high = order.length - 1
+  let first = order.length
+  while (low <= high) {
+    const middle = (low + high) >> 1
+    if (declarations[order[middle]!]!.span.end >= start) {
+      first = middle
+      high = middle - 1
+    }
+    else {
+      low = middle + 1
+    }
+  }
+  const result: Declaration[] = []
+  for (let position = first; position < order.length; position += 1) {
+    const declaration = declarations[order[position]!]!
+    if (declaration.span.end > end) {
+      break
+    }
+    result.push(declaration)
+  }
+  return result
+}
+
 export function resolveWord(
+  analysis: AnalyzeResult,
+  word: Word,
+): number | undefined {
+  const cache = analysisIndex(analysis).resolveCache
+  const key = `${word.span.start}:${word.span.end}`
+  if (cache.has(key)) {
+    return cache.get(key) ?? undefined
+  }
+  const resolved = resolveWordUncached(analysis, word)
+  cache.set(key, resolved ?? null)
+  return resolved
+}
+
+function resolveWordUncached(
   analysis: AnalyzeResult,
   word: Word,
 ): number | undefined {
@@ -253,9 +483,28 @@ export function resolveName(
   member: boolean,
   container?: string,
 ): number | undefined {
-  return member
-    ? resolveMember(analysis, name, offset, container)
-    : resolveLexical(analysis, name, offset)
+  return resolveNameInScope(analysis, name, offset, member, container)
+}
+
+function resolveNameInScope(
+  analysis: AnalyzeResult,
+  name: string,
+  offset: number,
+  member: boolean,
+  container?: string,
+  quoteScope?: SourceSpan | null,
+): number | undefined {
+  const scope = effectiveQuoteScope(analysis, offset, quoteScope)
+  if (member) {
+    if (scope) {
+      const inQuote = resolveMember(analysis, name, offset, container, scope)
+      if (inQuote !== undefined) {
+        return inQuote
+      }
+    }
+    return resolveMember(analysis, name, offset, container)
+  }
+  return resolveLexical(analysis, name, offset, scope)
 }
 
 export function references(
@@ -268,8 +517,7 @@ export function references(
     return []
   }
 
-  const spans = analysis.words
-    .filter(word => word.text === declaration.name)
+  const spans = wordsWithText(analysis, declaration.name)
     .filter(
       word =>
         includeDeclaration
@@ -526,7 +774,12 @@ function resolveTypeDeclarationIndices(
     const target
       = equals >= 0 ? declaration.detail.slice(equals + 1).trim() : ''
     if (target) {
-      result = resolveTypeDeclarationIndices(analysis, target, offset, seen)
+      result = resolveTypeDeclarationIndices(
+        analysis,
+        target,
+        declaration.span.start,
+        seen,
+      )
     }
   }
   if (result.length === 0) {
@@ -594,7 +847,13 @@ function resolveMemberOnType(
     if (!declaration) {
       continue
     }
-    const member = resolveMember(analysis, name, offset, declaration.name)
+    const member = resolveMember(
+      analysis,
+      name,
+      offset,
+      declaration.name,
+      declaration.quoteScope ?? undefined,
+    )
     if (member !== undefined) {
       return member
     }
@@ -610,6 +869,16 @@ function pushMemberCompletionsForType(
   seen: Set<string>,
   result: Completion[],
 ): void {
+  for (const completion of stdDefinitionMemberCompletions(
+    typeText,
+    false,
+    prefix,
+  )) {
+    if (!seen.has(completion.label)) {
+      seen.add(completion.label)
+      result.push(completion)
+    }
+  }
   const standard = stdContractForTypeText(analysis, typeText, offset)
   if (standard) {
     for (const completion of stdContractMemberCompletions(
@@ -635,12 +904,13 @@ function pushMemberCompletionsForType(
       declaration.name,
       seen,
       result,
+      declaration.quoteScope ?? undefined,
     )
   }
 }
 
 function dedupeIndices(indices: number[]): number[] {
-  return indices.filter((index, position) => indices.indexOf(index) === position)
+  return [...new Set(indices)]
 }
 
 function sameSourceSpan(left: SourceSpan, right: SourceSpan): boolean {
@@ -691,6 +961,7 @@ export function completions(
       return []
     }
     const expression = analysis.memberReceivers?.find(site => !site.isPath && site.span.start === prefixStart)
+    const quoteScope = quoteScopeAt(analysis, offset)
     if (expression) {
       if (expression.type) {
         pushMemberCompletionsForType(analysis, prefix, offset, expression.type, seen, result)
@@ -725,14 +996,24 @@ export function completions(
           (left, right) => compareText(left.label, right.label),
         )
       }
+      const stdMembers = stdDefinitionMemberCompletions(
+        receiver,
+        true,
+        prefix,
+      )
+      if (stdMembers.length) {
+        return stdMembers
+      }
       if (receiver === 'this' || receiver === 'super') {
+        const container = enclosingContainer(analysis, offset)
         pushMemberCompletions(
           analysis,
           prefix,
           offset,
-          enclosingContainer(analysis, offset),
+          container?.name,
           seen,
           result,
+          container?.quoteScope,
         )
       }
       else {
@@ -802,10 +1083,12 @@ export function completions(
         undefined,
         seen,
         result,
+        quoteScope,
       )
     }
   }
   else {
+    const quoteScope = quoteScopeAt(analysis, offset)
     for (const declaration of analysis?.declarations ?? []) {
       const scope = declaration.scope
       const atEndOfFileScope = offset === source.length && scope.start === 0 && scope.end === offset
@@ -813,6 +1096,7 @@ export function completions(
         !declaration.lexical
         || (!contains(scope, offset) && !atEndOfFileScope)
         || !declaration.name.startsWith(prefix)
+        || !quoteScopeVisible(declaration.quoteScope, quoteScope)
       ) {
         continue
       }
@@ -1222,6 +1506,12 @@ export function stdValueAtReceiver(
   receiver: string,
   offset: number,
 ): { specifier: string, exportName: string } | undefined {
+  if (isImplicitStdOwner(receiver)) {
+    return {
+      specifier: 'std',
+      exportName: receiver,
+    }
+  }
   const direct = resolveName(analysis, receiver, offset, false)
   if (direct !== undefined) {
     const declaration = analysis.declarations[direct]
@@ -1372,10 +1662,134 @@ function stdInstanceContractAtReceiver(
     : undefined
 }
 
+function isImplicitStdOwner(value: string): boolean {
+  if (STD_PRELUDE.includes(value)) {
+    return true
+  }
+  const segments = value.split('.')
+  if (segments.length < 2 || !STD_PRELUDE.includes(segments[0]!)) {
+    return false
+  }
+  const parent = segments.slice(0, -1).join('.')
+  const child = segments.at(-1)!
+  try {
+    defaultStdDefinitions ??= createStdDefinitionResolver()
+    return Boolean(defaultStdDefinitions.resolve('std', parent, child))
+  }
+  catch {
+    return false
+  }
+}
+
+function stdDefinitionOwnerFromType(typeText: string): string | undefined {
+  const reference = parseTypeReference(typeText)
+  const owner = reference?.name
+  return owner && isImplicitStdOwner(owner) ? owner : undefined
+}
+
+function stdDefinitionMemberCompletions(
+  owner: string,
+  isStatic: boolean,
+  prefix: string,
+): Completion[] {
+  if (!isImplicitStdOwner(owner)) {
+    return []
+  }
+  try {
+    defaultStdDefinitions ??= createStdDefinitionResolver()
+    return defaultStdDefinitions
+      .namespaceMembers('std', owner)
+      .filter(member =>
+        member.name.startsWith(prefix)
+        && (
+          isStatic
+            ? member.isStatic !== false
+            : member.isStatic === false
+        ),
+      )
+      .map(member => ({
+        label: member.name,
+        kind: member.kind === 'method' || member.kind === 'function'
+          ? CompletionItemKind.Method
+          : member.kind === 'class'
+            ? CompletionItemKind.Class
+            : member.kind === 'interface' || member.kind === 'type'
+              ? CompletionItemKind.Interface
+              : CompletionItemKind.Property,
+        detail: stdDefinitionMemberDetail(owner, member.name),
+      }))
+      .sort((left, right) => compareText(left.label, right.label))
+  }
+  catch {
+    return []
+  }
+}
+
+function stdDefinitionMemberDetail(owner: string, member: string): string {
+  try {
+    defaultStdDefinitions ??= createStdDefinitionResolver()
+    const target = defaultStdDefinitions.resolve('std', owner, member)
+    const document = target && defaultStdDefinitions.documentForUri(target.uri)
+    if (!target || !document) {
+      return `${owner}.${member}`
+    }
+    const source = document.getText()
+    const lineStart = source.lastIndexOf('\n', target.span.start - 1) + 1
+    const lineEnd = source.indexOf('\n', target.span.start)
+    return source
+      .slice(lineStart, lineEnd < 0 ? undefined : lineEnd)
+      .trim()
+      .replace(/\s*\{$/, '')
+  }
+  catch {
+    return `${owner}.${member}`
+  }
+}
+
 export interface StdContractMemberReference {
   contract: StdTypeContract
   member: StdMember
   isStatic: boolean
+}
+
+export interface StdDefinitionMemberReference {
+  specifier: string
+  owner: string
+  member: string
+  isStatic: boolean
+}
+
+export function stdDefinitionMemberReferenceAtWord(
+  analysis: AnalyzeResult,
+  word: Word,
+): StdDefinitionMemberReference | undefined {
+  if (!word.member || !word.receiver) {
+    return undefined
+  }
+  if (isImplicitStdOwner(word.receiver)) {
+    return {
+      specifier: 'std',
+      owner: word.receiver,
+      member: word.text,
+      isStatic: true,
+    }
+  }
+  const resolved = resolvePath(analysis, word.receiver, word.span.start)
+  if (resolved?.kind !== 'declaration') {
+    return undefined
+  }
+  const declaration = analysis.declarations[resolved.index]
+  const owner = declaration?.typeName
+    ? stdDefinitionOwnerFromType(declaration.typeName)
+    : undefined
+  return owner
+    ? {
+        specifier: 'std',
+        owner,
+        member: word.text,
+        isStatic: false,
+      }
+    : undefined
 }
 
 export function stdContractMemberReferenceAtWord(
@@ -1430,11 +1844,33 @@ export function wordAt(
   analysis: AnalyzeResult,
   offset: number,
 ): Word | undefined {
-  return analysis.words.find(
-    word =>
+  const words = analysis.words
+  let low = 0
+  let high = words.length - 1
+  let position = -1
+  while (low <= high) {
+    const middle = (low + high) >> 1
+    if (words[middle]!.span.start <= offset) {
+      position = middle
+      low = middle + 1
+    }
+    else {
+      high = middle - 1
+    }
+  }
+  for (let cursor = position; cursor >= 0; cursor -= 1) {
+    const word = words[cursor]!
+    if (
       contains(word.span, offset)
-      || (word.span.end === offset && word.span.start < offset),
-  )
+      || (word.span.end === offset && word.span.start < offset)
+    ) {
+      return word
+    }
+    if (word.span.end < offset) {
+      break
+    }
+  }
+  return undefined
 }
 
 export function targetAt(
@@ -1483,22 +1919,28 @@ function resolveLexical(
   analysis: AnalyzeResult,
   name: string,
   offset: number,
+  quoteScope?: SourceSpan | null,
 ): number | undefined {
-  return lexicalCandidates(analysis, name, offset)[0]
+  return lexicalCandidates(analysis, name, offset, quoteScope)[0]
 }
 
 function lexicalCandidates(
   analysis: AnalyzeResult,
   name: string,
   offset: number,
+  quoteScope?: SourceSpan | null,
 ): number[] {
-  const candidates = analysis.declarations
-    .map((declaration, index) => ({ declaration, index }))
+  const scope = effectiveQuoteScope(analysis, offset, quoteScope)
+  const named = analysisIndex(analysis).declarationsByName.get(name) ?? []
+  const candidates = named
+    .map(index => ({ declaration: analysis.declarations[index]!, index }))
     .filter(
       ({ declaration }) =>
         declaration.lexical
-        && declaration.name === name
         && contains(declaration.scope, offset),
+    )
+    .filter(({ declaration }) =>
+      quoteScopeVisible(declaration.quoteScope, scope),
     )
     .sort((left, right) => {
       const leftContains = contains(left.declaration.span, offset) ? 0 : 1
@@ -1626,6 +2068,7 @@ function resolveDeclarationSegments(
       segment,
       offset,
       declaration.typeName ?? declaration.name,
+      declaration.quoteScope ?? undefined,
     )
     if (next === undefined) {
       return undefined
@@ -1642,22 +2085,20 @@ function resolveNamespaceMember(
   offset: number,
 ): number | undefined {
   const insideNamespace = offsetInsideNamespace(analysis, namespace, offset)
-  const [candidate] = analysis.namespaceMembers
-    .filter(
-      member =>
-        member.namespace === namespace
-        && member.name === name
-        && (member.exported || insideNamespace),
-    )
-    .flatMap((member) => {
-      const declaration = analysis.declarations[member.declarationIndex]
-      return declaration ? [{ member, declaration }] : []
-    })
-    .sort(
-      (left, right) =>
-        left.declaration.span.start - right.declaration.span.start,
-    )
-  return candidate?.member.declarationIndex
+  const members = analysisIndex(analysis).namespaceMembersByKey.get(`${namespace}\u0000${name}`) ?? []
+  let best: number | undefined
+  let bestStart = Number.POSITIVE_INFINITY
+  for (const member of members) {
+    if (!member.exported && !insideNamespace) {
+      continue
+    }
+    const declaration = analysis.declarations[member.declarationIndex]
+    if (declaration && declaration.span.start < bestStart) {
+      bestStart = declaration.span.start
+      best = member.declarationIndex
+    }
+  }
+  return best
 }
 
 function namespacePathForDeclaration(
@@ -1678,11 +2119,12 @@ function offsetInsideNamespace(
   namespace: string,
   offset: number,
 ): boolean {
-  return analysis.declarations.some(
-    (declaration, index) =>
-      declaration.kind === 'namespace'
-      && contains(declaration.fullSpan, offset)
-      && namespacePathForDeclaration(analysis, index) === namespace,
+  const declarations = analysisIndex(analysis).namespaceDeclarationsByPath.get(namespace)
+  if (!declarations) {
+    return false
+  }
+  return declarations.some(
+    index => contains(analysis.declarations[index]!.fullSpan, offset),
   )
 }
 
@@ -1690,23 +2132,25 @@ function enclosingNamespacePaths(
   analysis: AnalyzeResult,
   offset: number,
 ): string[] {
-  const paths = analysis.declarations
-    .map((declaration, index) => ({ declaration, index }))
-    .filter(
-      ({ declaration }) =>
-        declaration.kind === 'namespace'
-        && contains(declaration.fullSpan, offset),
-    )
-    .sort(
-      (left, right) =>
-        spanLength(right.declaration.fullSpan)
-        - spanLength(left.declaration.fullSpan),
-    )
-    .flatMap(({ index }) => {
-      const path = namespacePathForDeclaration(analysis, index)
-      return path ? [path] : []
-    })
-  return paths.filter((path, index) => paths.indexOf(path) === index)
+  const containing = containingDeclarationIndexes(
+    analysis.declarations,
+    analysisIndex(analysis).namespaceSpanIndex,
+    true,
+    offset,
+  )
+  const sorted = containing.sort(
+    (left, right) =>
+      spanLength(analysis.declarations[right]!.fullSpan)
+      - spanLength(analysis.declarations[left]!.fullSpan),
+  )
+  const paths: string[] = []
+  for (const index of sorted) {
+    const path = namespacePathForDeclaration(analysis, index)
+    if (path && !paths.includes(path)) {
+      paths.push(path)
+    }
+  }
+  return paths
 }
 
 function pathCandidates(
@@ -1745,22 +2189,30 @@ function pushMemberCompletions(
   container: string | undefined,
   seen: Set<string>,
   result: Completion[],
+  quoteScope?: SourceSpan,
 ): void {
-  for (const declaration of analysis.declarations) {
-    if (
-      !declaration.member
-      || !declaration.name.startsWith(prefix)
-      || !memberMatches(declaration, offset, container)
-    ) {
-      continue
-    }
-    if (!seen.has(declaration.name)) {
-      seen.add(declaration.name)
-      result.push({
-        label: declaration.name,
-        kind: declaration.completionKind,
-        detail: declaration.detail,
-      })
+  const scopes: Array<SourceSpan | undefined> = [quoteScope]
+  if (quoteScope) {
+    scopes.push(undefined)
+  }
+  for (const scope of scopes) {
+    for (const declaration of analysis.declarations) {
+      if (
+        !declaration.member
+        || !declaration.name.startsWith(prefix)
+        || !memberMatches(declaration, offset, container)
+        || !sameQuoteScope(declaration.quoteScope, scope)
+      ) {
+        continue
+      }
+      if (!seen.has(declaration.name)) {
+        seen.add(declaration.name)
+        result.push({
+          label: declaration.name,
+          kind: declaration.completionKind,
+          detail: declaration.detail,
+        })
+      }
     }
   }
 }
@@ -1800,61 +2252,79 @@ function resolveMember(
   name: string,
   offset: number,
   container?: string,
+  quoteScope?: SourceSpan,
 ): number | undefined {
-  let candidates = analysis.declarations
-    .map((declaration, index) => ({ declaration, index }))
-    .filter(
-      ({ declaration }) =>
-        declaration.member && declaration.name === name,
-    )
-
-  if (container !== undefined) {
-    candidates = candidates.filter(({ declaration }) =>
-      memberMatches(declaration, offset, container),
-    )
-  }
-  else {
-    candidates = candidates.filter(({ declaration }) =>
+  const named = analysisIndex(analysis).memberDeclarationsByName.get(name) ?? []
+  const candidates: number[] = []
+  for (const index of named) {
+    const declaration = analysis.declarations[index]!
+    if (!sameQuoteScope(declaration.quoteScope, quoteScope)) {
+      continue
+    }
+    if (container !== undefined) {
+      if (memberMatches(declaration, offset, container)) {
+        candidates.push(index)
+      }
+    }
+    else if (
       declaration.containerSpan
-        ? contains(declaration.containerSpan, offset)
-        : false,
-    )
+      && contains(declaration.containerSpan, offset)
+    ) {
+      candidates.push(index)
+    }
   }
 
   if (candidates.length === 0 && container !== undefined) {
-    candidates = analysis.declarations
-      .map((declaration, index) => ({ declaration, index }))
-      .filter(
-        ({ declaration }) =>
-          declaration.member
-          && declaration.name === name
-          && declaration.containerSpan !== null
-          && contains(declaration.containerSpan, offset),
-      )
+    for (const index of named) {
+      const declaration = analysis.declarations[index]!
+      if (
+        sameQuoteScope(declaration.quoteScope, quoteScope)
+        && declaration.containerSpan !== null
+        && contains(declaration.containerSpan, offset)
+      ) {
+        candidates.push(index)
+      }
+    }
   }
 
-  return candidates.sort(
-    (left, right) =>
-      spanLength(left.declaration.scope)
-      - spanLength(right.declaration.scope),
-  )[0]?.index
+  let best: number | undefined
+  let bestScopeLength = Number.POSITIVE_INFINITY
+  for (const index of candidates) {
+    const length = spanLength(analysis.declarations[index]!.scope)
+    if (length < bestScopeLength) {
+      bestScopeLength = length
+      best = index
+    }
+  }
+  return best
 }
 
 function enclosingContainer(
   analysis: AnalyzeResult,
   offset: number,
-): string | undefined {
-  return analysis.declarations
-    .filter(
-      declaration =>
-        (declaration.kind === 'class' || declaration.kind === 'interface')
-        && contains(declaration.fullSpan, offset),
-    )
-    .sort(
-      (left, right) =>
-        spanLength(left.fullSpan) - spanLength(right.fullSpan),
-    )[0]
-    ?.name
+): { name: string, quoteScope?: SourceSpan } | undefined {
+  const containing = containingDeclarationIndexes(
+    analysis.declarations,
+    analysisIndex(analysis).typeSpanIndex,
+    true,
+    offset,
+  )
+  let declaration: Declaration | undefined
+  let bestLength = Number.POSITIVE_INFINITY
+  for (const index of containing) {
+    const candidate = analysis.declarations[index]!
+    const length = spanLength(candidate.fullSpan)
+    if (length < bestLength) {
+      bestLength = length
+      declaration = candidate
+    }
+  }
+  return declaration
+    ? {
+        name: declaration.name,
+        quoteScope: declaration.quoteScope ?? undefined,
+      }
+    : undefined
 }
 
 function memberMatches(
@@ -1903,19 +2373,26 @@ function receiverBeforeOffset(
   let end = wordStart
   const segments: string[] = []
   while (true) {
+    if (end > 0 && source[end - 1] === '\n') {
+      break
+    }
     const before = source.slice(0, end).trimEnd()
     if (!before.endsWith('.')) {
       break
     }
-    let beforeDot = before.slice(0, -1).trimEnd()
+    let expressionEnd = before.length - 1
+    const lineStart = source.lastIndexOf('\n', expressionEnd - 1) + 1
+    let beforeDot = source.slice(lineStart, expressionEnd).trimEnd()
+    expressionEnd = lineStart + beforeDot.length
     if (beforeDot.endsWith('?')) {
       beforeDot = beforeDot.slice(0, -1).trimEnd()
+      expressionEnd = lineStart + beforeDot.length
     }
-    const start = wordPrefixStart(source, beforeDot.length)
-    if (start === beforeDot.length) {
+    const start = wordPrefixStart(source, expressionEnd)
+    if (start === expressionEnd || start < lineStart) {
       break
     }
-    segments.push(source.slice(start, beforeDot.length))
+    segments.push(source.slice(start, expressionEnd))
     end = start
   }
   segments.reverse()
@@ -1952,6 +2429,81 @@ function spanLength(span: SourceSpan): number {
 
 function compareSpans(left: SourceSpan, right: SourceSpan): number {
   return left.start - right.start || left.end - right.end
+}
+
+function sameSpan(left: SourceSpan, right: SourceSpan): boolean {
+  return left.start === right.start && left.end === right.end
+}
+
+export function quoteScopeAt(analysis: AnalyzeResult | undefined, offset: number): SourceSpan | undefined {
+  if (!analysis) {
+    return undefined
+  }
+  const scopes: SourceSpan[] = []
+  for (const scope of analysis.quoteScopes ?? []) {
+    if (
+      !contains(scope.span, offset)
+      || scope.interpolations.some(interpolation => contains(interpolation, offset))
+    ) {
+      continue
+    }
+    scopes.push(scope.span)
+  }
+  if (scopes.length === 0) {
+    for (const declaration of analysis.declarations) {
+      if (declaration.quoteScope && contains(declaration.quoteScope, offset)) {
+        scopes.push(declaration.quoteScope)
+      }
+    }
+    for (const word of analysis.words) {
+      if (word.quoteScope && contains(word.quoteScope, offset)) {
+        scopes.push(word.quoteScope)
+      }
+    }
+  }
+  scopes.sort((left, right) => spanLength(left) - spanLength(right))
+  return scopes[0]
+}
+
+function effectiveQuoteScope(
+  analysis: AnalyzeResult,
+  offset: number,
+  quoteScope?: SourceSpan | null,
+): SourceSpan | undefined {
+  if (quoteScope === null) {
+    return undefined
+  }
+  if (quoteScope !== undefined) {
+    return quoteScope
+  }
+  return quoteScopeAt(analysis, offset)
+}
+
+function sameQuoteScope(
+  left: SourceSpan | null | undefined,
+  right: SourceSpan | null | undefined,
+): boolean {
+  const a = left ?? undefined
+  const b = right ?? undefined
+  if (a === undefined || b === undefined) {
+    return a === b
+  }
+  return sameSpan(a, b)
+}
+
+function quoteScopeVisible(
+  declarationScope: SourceSpan | null | undefined,
+  current: SourceSpan | undefined,
+): boolean {
+  const scope = declarationScope ?? undefined
+  if (scope === undefined) {
+    return true
+  }
+  if (current === undefined) {
+    return false
+  }
+  return sameSpan(scope, current)
+    || (scope.start <= current.start && current.end <= scope.end)
 }
 
 function compareText(left: string, right: string): number {

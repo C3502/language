@@ -31,7 +31,7 @@ import { Promise } from "std/async"
 class NetworkError extends Error {}
 class ProtocolError extends Error {}
 
-function request(): Promise<Number, NetworkError> {
+function request(): Promise<Int, NetworkError> {
   return Promise.reject(new NetworkError())
 }
 "#;
@@ -45,13 +45,13 @@ fn infers_empty_promise_callbacks_without_requiring_a_return_value() {
     assert_ok(&source(
         r#"
 const empty: Promise<void, never> = new Promise().then((value) => {})
-const cleanup: Promise<Number, NetworkError> = request().finally(() => {})
+const cleanup: Promise<Int, NetworkError> = request().finally(() => {})
 const mapped: Promise<String, never> = Promise.resolve(1).then(value => { return "text" })
-const chained: Promise<Number, never> = mapped.then(text => text.length)
+const chained: Promise<Int, never> = mapped.then(text => text.length)
 "#,
     ));
     assert_code(
-        &source("request().then((value): Number => {})"),
+        &source("request().then((value): Int => {})"),
         "missing-return",
     );
 }
@@ -61,14 +61,14 @@ fn catch_success_includes_original_fulfillment_and_recovery() {
     assert_ok(&source(
         r#"
 
-const recovered: Promise<Number | String, never> = request().catch(() => "fallback")
+const recovered: Promise<Int | String, never> = request().catch(() => "fallback")
 "#,
     ));
 
     assert_code(
         &source(
             r#"
-const recovered: Promise<Number, never> = request().catch(() => "fallback")
+const recovered: Promise<Int, never> = request().catch(() => "fallback")
 "#,
         ),
         "initializer-type-mismatch",
@@ -76,7 +76,7 @@ const recovered: Promise<Number, never> = request().catch(() => "fallback")
 
     assert_ok(&source(
         r#"
-const recovered: Promise<Number, ProtocolError> = request().catch(() => {
+const recovered: Promise<Int, ProtocolError> = request().catch(() => {
   return Promise.reject(new ProtocolError())
 })
 "#,
@@ -88,7 +88,7 @@ fn validates_promise_static_argument_shapes() {
     assert_ok(&source(
         r#"
 const resolved: Promise<void, never> = Promise.resolve()
-const nested: Promise<Number, never> = Promise.resolve(1)
+const nested: Promise<Int, never> = Promise.resolve(1)
 "#,
     ));
 

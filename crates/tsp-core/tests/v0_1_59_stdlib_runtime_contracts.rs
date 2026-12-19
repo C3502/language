@@ -24,7 +24,7 @@ fn removed_utility_types_cannot_be_imported_from_std() {
     for name in ["Union", "Intersection"] {
         for keyword in ["", "type "] {
             let source = format!(
-                "import {{ {keyword}{name} }} from \"std\"\nclass Named {{ name: String = \"named\" }}\nclass Aged {{ age: Number = 1 }}\nconst value: unknown = new Named()\nif (value instanceof {name}<Named, Aged>) {{}}\n"
+                "import {{ {keyword}{name} }} from \"std\"\nclass Named {{ name: String = \"named\" }}\nclass Aged {{ age: Int = 1 }}\nconst value: unknown = new Named()\nif (value instanceof {name}<Named, Aged>) {{}}\n"
             );
             let result = check(&source);
             assert!(
@@ -43,18 +43,18 @@ fn removed_utility_types_cannot_be_imported_from_std() {
 fn collection_members_are_checked_against_standard_contracts() {
     let codes = diagnostic_codes(
         r#"
-import type { Hashable } from "std"
+import type { Hashable } from "std/types"
 import type { Equatable } from "std/operator"
 import { Array, Map, Set } from "std/collections"
 
 class Key implements Hashable {
   equals(operand: Equatable): Boolean { return operand === this }
-  hashCode(): Number { return 1 }
+  hashCode(): Int { return 1 }
 }
 
-const values: Array<Number> = [1]
+const values: Array<Int> = [1]
 
-const map = new Map<Key, Number>()
+const map = new Map<Key, Int>()
 map.set(1, "wrong")
 map.nonexistent()
 
@@ -78,14 +78,14 @@ fn async_and_weakref_members_are_checked_against_standard_contracts() {
 import { AbortController, setTimeout, clearTimeout } from "std/async"
 import { WeakRef } from "std"
 
-class Box { value: Number = 1 }
+class Box { value: Int = 1 }
 
 setTimeout(1, "wrong")
 clearTimeout("wrong")
 
 const controller = new AbortController()
 controller.abort(1)
-const aborted: Number = controller.signal.aborted
+const aborted: Int = controller.signal.aborted
 const reason: String = controller.signal.reason
 
 const reference = new WeakRef<Box>(new Box())
@@ -109,7 +109,7 @@ fn array_members_are_checked_against_standard_contracts() {
         r#"
 import { Array } from "std/collections"
 
-const values: Array<Number> = [1]
+const values: Array<Int> = [1]
 values.push("wrong")
 const popped: String = values.pop()
 values.nonexistent()
@@ -133,11 +133,11 @@ fn primitive_and_ordinary_reference_collection_keys_are_accepted() {
         r#"
 import { Map, Set } from "std/collections"
 
-class Box { value: Number = 1 }
+class Box { value: Int = 1 }
 
-const text = new Map<String, Number>()
-const boxes = new Map<Box, Number>()
-const numbers = new Set<Number>()
+const text = new Map<String, Int>()
+const boxes = new Map<Box, Int>()
+const numbers = new Set<Int>()
 const moreBoxes = new Set<Box>()
 "#,
     );

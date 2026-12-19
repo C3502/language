@@ -40,11 +40,10 @@ class Subject {}
 fn annotation_constant_string_indices_trap() {
     for (index, message) in [
         ("2", "string index 2 is out of bounds"),
-        ("1e30", "is out of bounds"),
-        ("-1", "finite non-negative integer"),
-        ("0.5", "finite non-negative integer"),
-        ("0n", "finite non-negative integer"),
-        (r#""0""#, "finite non-negative integer"),
+        ("1e30", "non-negative Int"),
+        ("-1", "non-negative Int"),
+        ("0.5", "non-negative Int"),
+        (r#""0""#, "non-negative Int"),
     ] {
         let source = format!(
             r#"
@@ -56,6 +55,21 @@ class Subject {{}}
         let diagnostics = parse(&source).expect_err("invalid constant string index");
         assert_diagnostic(&diagnostics, "annotation-parameter-type", message);
     }
+
+    let diagnostics = parse(
+        r#"
+annotation Expected { constructor(value: String) {} }
+@Expected("😀"[0n])
+class Subject {}
+"#,
+    )
+    .expect_err("BigInt literal suffix must be rejected");
+    assert!(
+        diagnostics.iter().any(|diagnostic| diagnostic
+            .message
+            .contains("BigInt literals are no longer supported")),
+        "{diagnostics:#?}"
+    );
 }
 
 #[test]
@@ -66,7 +80,7 @@ fn compile_time_calls_preserve_code_units_across_parameters_and_results() {
 import { Evaluation, EvaluationTarget } from "std"
 
 @Evaluation(EvaluationTarget.CompileTime)
-function at(text: String, index: Number): String {
+function at(text: String, index: Int): String {
   return text[index]
 }
 
@@ -125,7 +139,7 @@ class Subject {}
 fn macros_can_split_and_reassemble_a_surrogate_pair() {
     let expanded = expand(
         r#"
-import { ClassDeclaration, createClassDeclaration } from "std/ast"
+import { ClassDeclaration, ClassDeclaration } from "std/ast"
 
 function join(first: String, second: String): String {
   return `${String(first)}${second}`
@@ -141,7 +155,7 @@ macro Verify(target: ClassDeclaration): ClassDeclaration {
       && text[3] === "!" && high + low === "😀" && join(high, low) === "😀") {
     return target
   }
-  return createClassDeclaration("WrongCodeUnits", [])
+  return ClassDeclaration.create("WrongCodeUnits", [])
 }
 
 @Verify
@@ -159,10 +173,10 @@ fn macro_string_indices_trap() {
     for (value, index, message) in [
         ("😀", "2", "string index 2 is out of bounds"),
         ("", "0", "string index 0 is out of bounds"),
-        ("😀", "-1", "finite non-negative integer"),
-        ("😀", "0.5", "finite non-negative integer"),
-        ("😀", "Number(\"NaN\")", "finite non-negative integer"),
-        ("😀", r#""0""#, "finite non-negative integer"),
+        ("😀", "-1", "non-negative Int"),
+        ("😀", "0.5", "non-negative Int"),
+        ("😀", "1.0", "non-negative Int"),
+        ("😀", r#""0""#, "non-negative Int"),
     ] {
         let source = format!(
             r#"
@@ -189,9 +203,9 @@ fn lone_surrogates_are_rejected_at_utf8_source_and_ast_boundaries() {
 
     let diagnostics = expand(
         r#"
-import { ClassDeclaration, createIdentifier } from "std/ast"
+import { ClassDeclaration, Identifier } from "std/ast"
 macro Read(target: ClassDeclaration): ClassDeclaration {
-  const identifier = createIdentifier("😀"[0])
+  const identifier = Identifier.create("😀"[0])
   return target
 }
 @Read

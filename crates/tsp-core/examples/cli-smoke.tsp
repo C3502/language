@@ -1,6 +1,6 @@
 const greeting: String = "hello"
 
-function add(left: Number, right: Number): Number {
+function add(left: Int, right: Int): Int {
   return left + right
 }
 

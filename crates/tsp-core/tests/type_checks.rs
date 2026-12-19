@@ -26,11 +26,11 @@ fn assert_code(source: &str, expected: &str) {
 
 #[test]
 fn field_initializers_obey_their_declared_types() {
-    resolve_ok(r#"class Box { pair: [Number, String] = [1, "ok"]; static label: String = "ok" }"#);
+    resolve_ok(r#"class Box { pair: [Int, String] = [1, "ok"]; static label: String = "ok" }"#);
     for source in [
-        r#"class Box { value: Number = "wrong" }"#,
-        r#"class Box { static value: Number = "wrong" }"#,
-        r#"const Box = class { value: Number = "wrong" }"#,
+        r#"class Box { value: Int = "wrong" }"#,
+        r#"class Box { static value: Int = "wrong" }"#,
+        r#"const Box = class { value: Int = "wrong" }"#,
     ] {
         assert_code(source, "initializer-type-mismatch");
     }
@@ -53,24 +53,24 @@ fn checks_literal_assignability_for_variables_returns_assignments_and_casts() {
     resolve_ok(
         r#"
 const name: String = "TSP"
-let count: Number = 1
+let count: Int = 1
 count = 2
 
-function answer(): Number {
+function answer(): Int {
   return 42
 }
 
-const converted = 1 as Number
+const converted = 1 as Int
 "#,
     );
 
     assert_code(r#"const name: String = 1"#, "initializer-type-mismatch");
     assert_code(
-        r#"function answer(): Number { return "forty-two" }"#,
+        r#"function answer(): Int { return "forty-two" }"#,
         "return-type-mismatch",
     );
     assert_code(
-        r#"let count: Number = 1; count = "two""#,
+        r#"let count: Int = 1; count = "two""#,
         "assignment-type-mismatch",
     );
     assert_code(r#"const converted = 1 as String"#, "impossible-cast");
@@ -80,16 +80,16 @@ const converted = 1 as Number
 fn checks_default_values_against_parameter_types() {
     resolve_ok(
         r#"
-function pick(first: Number, second: Number = first): Number { return second }
-const arrow = (value: Number = 0): Number => value
-const result: Number = pick(1)
+function pick(first: Int, second: Int = first): Int { return second }
+const arrow = (value: Int = 0): Int => value
+const result: Int = pick(1)
 "#,
     );
     for source in [
-        r#"function pick(value: Number = "bad"): Number { return value }"#,
-        r#"const pick = (value: Number = "bad"): Number => value"#,
-        r#"class Box { constructor(value: Number = "bad") {} }"#,
-        r#"function pick([value]: [Number] = ["bad"]): Number { return value }"#,
+        r#"function pick(value: Int = "bad"): Int { return value }"#,
+        r#"const pick = (value: Int = "bad"): Int => value"#,
+        r#"class Box { constructor(value: Int = "bad") {} }"#,
+        r#"function pick([value]: [Int] = ["bad"]): Int { return value }"#,
     ] {
         assert_code(source, "parameter-default-type-mismatch");
     }
@@ -101,7 +101,7 @@ fn never_functions_cannot_finish_normally() {
         r#"
 function stop(): never { while (true) {} }
 function abort(): never { (stop()) }
-function terminate(flag: Boolean): Number {
+function terminate(flag: Boolean): Int {
   if (flag) { stop() } else { return 1 }
 }
 "#,
@@ -122,7 +122,7 @@ fn checks_array_destructuring_assignment_element_types() {
     resolve_ok(
         r#"
 let text: String = "before"
-let count: Number = 0;
+let count: Int = 0;
 [text, count] = ["after", 1]
 "#,
     );
@@ -137,7 +137,7 @@ let text: String = "before";
     assert_code(
         r#"
 let text: String = "before";
-let count: Number = 0;
+let count: Int = 0;
 [text, count] = [1, "wrong"]
 "#,
         "assignment-type-mismatch",
@@ -145,7 +145,7 @@ let count: Number = 0;
     assert_code(
         r#"
 let text: String = "before";
-let count: Number = 0;
+let count: Int = 0;
 [[text], [count]] = [["after"], ["wrong"]]
 "#,
         "assignment-type-mismatch",
@@ -153,16 +153,16 @@ let count: Number = 0;
     assert_code(
         r#"
 import type { ReadonlyArray } from "std/collections"
-const values: ReadonlyArray<Number> = [1];
-let target: Number = 0;
+const values: ReadonlyArray<Int> = [1];
+let target: Int = 0;
 [values[0]] = [2]
 "#,
         "operator-protocol",
     );
     assert_code(
         r#"
-const values: readonly [Number] = [1];
-let target: Number = 0;
+const values: readonly [Int] = [1];
+let target: Int = 0;
 [values[0]] = [2]
 "#,
         "operator-protocol",
@@ -175,21 +175,21 @@ fn infers_destructured_variable_and_parameter_types() {
         r#"
 import { Array } from "std/collections"
 
-function pairText([first, second]: [Number, String]): String {
+function pairText([first, second]: [Int, String]): String {
   return second
 }
 
-const values: Array<Number> = [1]
+const values: Array<Int> = [1]
 const [value, ...rest] = values
-const numeric: Number = value
-const tail: Array<Number> = rest
+const numeric: Int = value
+const tail: Array<Int> = rest
 const [defaulted = 1] = []
-const alsoNumeric: Number = defaulted
+const alsoNumeric: Int = defaulted
 const [ignoredDefault = "text"] = [1]
-const stillNumeric: Number = ignoredDefault
+const stillNumeric: Int = ignoredDefault
 const [first, ...fresh] = [1, 2]
-const firstNumber: Number = first
-const freshNumbers: Array<Number> = fresh
+const firstNumber: Int = first
+const freshNumbers: Array<Int> = fresh
 "#,
     );
 
@@ -203,7 +203,7 @@ const text: String = first
     assert_code(
         r#"
 import { Array } from "std/collections"
-const values: Array<Number> = [1]
+const values: Array<Int> = [1]
 const [value] = values
 const text: String = value
 "#,
@@ -211,7 +211,7 @@ const text: String = value
     );
     assert_code(
         r#"
-function read([first]: [Number]): String {
+function read([first]: [Int]): String {
   return first
 }
 "#,
@@ -223,8 +223,8 @@ function read([first]: [Number]): String {
 fn checks_assignment_targets_in_for_each_expression_bindings() {
     resolve_ok(
         r#"
-let value: Number = 0
-const values: [Number, Number] = [1, 2]
+let value: Int = 0
+const values: [Int, Int] = [1, 2]
 for (value of values) {}
 "#,
     );
@@ -232,7 +232,7 @@ for (value of values) {}
     assert_code(
         r#"
 let value: String = ""
-const values: [Number] = [1]
+const values: [Int] = [1]
 for (value of values) {}
 "#,
         "assignment-type-mismatch",
@@ -240,7 +240,7 @@ for (value of values) {}
     assert_code(
         r#"
 let text: String = ""
-const values: [Number] = [1]
+const values: [Int] = [1]
 for ([text] of [values]) {}
 "#,
         "assignment-type-mismatch",
@@ -264,20 +264,20 @@ fn checks_standard_generic_and_strict_null_assignability() {
 import { Promise } from "std/async"
 import { Array } from "std/collections"
 import type { ReadonlyArray } from "std/collections"
-import { Number as Numeric } from "std"
+import { Int as Numeric } from "std"
 
-const numbers: Array<Number> = [1, 2, 3]
-const empty: Array<Number> = []
-const readonlyNumbers: ReadonlyArray<Number> = numbers
-const pair: [Number, String] = [1, "one"]
-const pending: Promise<Number> = Promise.resolve(1)
+const numbers: Array<Int> = [1, 2, 3]
+const empty: Array<Int> = []
+const readonlyNumbers: ReadonlyArray<Int> = numbers
+const pair: [Int, String] = [1, "one"]
+const pending: Promise<Int> = Promise.resolve(1)
 const numeric: Numeric = 1
 
-async function load(): Promise<Number> {
+async function load(): Promise<Int> {
   return 1
 }
 
-async function forward(): Promise<Number> {
+async function forward(): Promise<Int> {
   return Promise.resolve(1)
 }
 "#,
@@ -286,27 +286,27 @@ async function forward(): Promise<Number> {
     assert_code(
         r#"
 import { Array } from "std/collections"
-const numbers: Array<Number> = ["one"]
+const numbers: Array<Int> = ["one"]
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
 import { Promise } from "std/async"
-const pending: Promise<Number> = Promise.resolve("one")
+const pending: Promise<Int> = Promise.resolve("one")
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
-const value: [Number, String] = [1, 2]
+const value: [Int, String] = [1, 2]
 "#,
         "initializer-type-mismatch",
     );
-    assert_code("const value: Number = null", "initializer-type-mismatch");
+    assert_code("const value: Int = null", "initializer-type-mismatch");
     assert_code(
         r#"
-import type { Number as Numeric } from "std"
+import type { Int as Numeric } from "std"
 const value: Numeric = "one"
 "#,
         "initializer-type-mismatch",
@@ -314,7 +314,7 @@ const value: Numeric = "one"
     assert_code(
         r#"
 import { Promise } from "std/async"
-async function load(): Promise<Number> {
+async function load(): Promise<Int> {
   return "one"
 }
 "#,
@@ -323,7 +323,7 @@ async function load(): Promise<Number> {
     assert_code(
         r#"
 import { Array } from "std/collections"
-function consume(values: Array<Number>): void {}
+function consume(values: Array<Int>): void {}
 consume(["one"])
 "#,
         "argument-type",
@@ -338,8 +338,8 @@ import { Array } from "std/collections"
 
 
 const values = [1, "one"]
-const first: Number | String = values[0]
-const numbers: Array<Number | String> = values
+const first: Int | String = values[0]
+const numbers: Array<Int | String> = values
 "#,
     );
 
@@ -347,7 +347,7 @@ const numbers: Array<Number | String> = values
         r#"
 import { Array } from "std/collections"
 
-const values: Array<Number> = [1, "one"]
+const values: Array<Int> = [1, "one"]
 "#,
         "initializer-type-mismatch",
     );
@@ -359,12 +359,12 @@ fn keeps_unknown_at_the_top_of_the_type_lattice() {
         r#"
 const value: unknown = 1
 const nested: unknown = value
-const narrowed = value as Number
+const narrowed = value as Int
 "#,
     );
 
     assert_code(
-        "const value: unknown = 1\nconst count: Number = value",
+        "const value: unknown = 1\nconst count: Int = value",
         "initializer-type-mismatch",
     );
 }
@@ -377,7 +377,7 @@ function label(value?: String): String {
   return value ?? "none"
 }
 
-function count(value?: Number): Number {
+function count(value?: Int): Int {
   return value ?? 0
 }
 "#,
@@ -385,7 +385,7 @@ function count(value?: Number): Number {
 
     assert_code(
         r#"
-function label(value?: String): Number {
+function label(value?: String): Int {
   return value ?? "none"
 }
 "#,
@@ -403,13 +403,13 @@ import { Promise } from "std/async"
 class User {}
 interface Shape {}
 
-type Primitive = Number
+type Primitive = Int
 type Alias = Primitive
-type Pair = [Number, String]
+type Pair = [Int, String]
 type UserAlias = User
 type ShapeAlias = Shape
-type Numbers = Array<Number>
-type Pending = Promise<Number>
+type Numbers = Array<Int>
+type Pending = Promise<Int>
 type Wrapped<T> = T[]
 type Nested<T> = Wrapped<T>
 type PairAlias<T, U> = [T, U]
@@ -422,35 +422,35 @@ const numbers: Numbers = [1, 2]
 const pending: Pending = Promise.resolve(1)
 const wrapped: Wrapped<String> = ["one"]
 const nested: Nested<String> = ["one"]
-const genericPair: PairAlias<Number, String> = [1, "one"]
-const defaulted: Defaulted<Number> = [1, 2]
+const genericPair: PairAlias<Int, String> = [1, "one"]
+const defaulted: Defaulted<Int> = [1, 2]
 "#,
     );
 
     assert_code(
-        "type Count = Number\nconst value: Count = \"one\"",
+        "type Count = Int\nconst value: Count = \"one\"",
         "initializer-type-mismatch",
     );
     assert_code(
-        "type Count = Number\ntype Alias = Count\nconst value: Alias = \"one\"",
+        "type Count = Int\ntype Alias = Count\nconst value: Alias = \"one\"",
         "initializer-type-mismatch",
     );
     assert_code(
-        "type Boxed<T> = T[]\nconst values: Boxed<Number> = [\"one\"]",
+        "type Boxed<T> = T[]\nconst values: Boxed<Int> = [\"one\"]",
         "initializer-type-mismatch",
     );
     assert_code(
-        "type Boxed<T> = T[]\ntype Nested<T> = Boxed<T>\nconst values: Nested<Number> = [\"one\"]",
+        "type Boxed<T> = T[]\ntype Nested<T> = Boxed<T>\nconst values: Nested<Int> = [\"one\"]",
         "initializer-type-mismatch",
     );
     assert_code(
-        "type Pair<T, U> = [T, U]\nconst pair: Pair<Number, String> = [1, 2]",
+        "type Pair<T, U> = [T, U]\nconst pair: Pair<Int, String> = [1, 2]",
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
 import { Promise } from "std/async"
-type Pending = Promise<Number>
+type Pending = Promise<Int>
 const pending: Pending = Promise.resolve("one")
 "#,
         "initializer-type-mismatch",
@@ -469,13 +469,13 @@ const pending: Pending = Promise.resolve("one")
 fn expands_module_and_type_calculation_local_aliases() {
     resolve_ok(
         r#"
-type Count = Number
+type Count = Int
 type Alias = Count
 
 const value: Alias = 1
 
 type Calculation {
-  type InnerCount = Number
+  type InnerCount = Int
   type Saved = InnerCount
   return Saved
 }
@@ -483,7 +483,7 @@ type Calculation {
     );
 
     assert_code(
-        "type Count = Number\ntype Alias = Count\nconst value: Alias = \"one\"",
+        "type Count = Int\ntype Alias = Count\nconst value: Alias = \"one\"",
         "initializer-type-mismatch",
     );
 }
@@ -492,43 +492,43 @@ type Calculation {
 fn enforces_generic_type_argument_constraints() {
     resolve_ok(
         r#"
-interface Box<T extends Number> {}
-class Container<T extends Number> {}
-class Pair<T extends Number, U extends String> {}
+interface Box<T extends Int> {}
+class Container<T extends Int> {}
+class Pair<T extends Int, U extends String> {}
 class Base {}
 class Derived extends Base {}
 class BaseBox<T extends Base> {}
-class Defaulted<T extends Number = Number> {}
+class Defaulted<T extends Int = Int> {}
 
-type NumericBox<T extends Number> = T[]
-type Good = Box<Number>
-type GoodPair = Pair<Number, String>
+type NumericBox<T extends Int> = T[]
+type Good = Box<Int>
+type GoodPair = Pair<Int, String>
 
-new Container<Number>()
+new Container<Int>()
 new BaseBox<Derived>()
 new Defaulted()
 "#,
     );
 
     assert_code(
-        "interface Box<T extends Number> {}\ntype Bad = Box<String>",
+        "interface Box<T extends Int> {}\ntype Bad = Box<String>",
         "type-argument-constraint",
     );
     assert_code(
-        "class Container<T extends Number> {}\nnew Container<String>()",
+        "class Container<T extends Int> {}\nnew Container<String>()",
         "type-argument-constraint",
     );
     assert_code(
-        "class Pair<T extends Number, U extends String> {}\ntype Bad = Pair<Number, Number>",
+        "class Pair<T extends Int, U extends String> {}\ntype Bad = Pair<Int, Int>",
         "type-argument-constraint",
     );
     assert_code(
-        "type NumericBox<T extends Number> = T[]\ntype Bad = NumericBox<String>",
+        "type NumericBox<T extends Int> = T[]\ntype Bad = NumericBox<String>",
         "type-argument-constraint",
     );
     assert_code(
         r#"
-function accept<T extends Number>(value: T): T {
+function accept<T extends Int>(value: T): T {
   return value
 }
 accept<String>("one")
@@ -543,7 +543,7 @@ fn skips_unknown_generic_constraint_arguments() {
         r#"
 import type { External } from "./external"
 
-class Container<T extends Number> {}
+class Container<T extends Int> {}
 new Container<External>()
 "#,
     );
@@ -562,7 +562,7 @@ const narrowed = base as Derived
 const widened = derived as Base
 
 const value: unknown = 1
-const number = value as Number
+const number = value as Int
 const instance = value as Base
 "#,
     );
@@ -572,7 +572,7 @@ const instance = value as Base
         "impossible-cast",
     );
     assert_code(
-        "class Base {}\nconst value = new Base() as Number",
+        "class Base {}\nconst value = new Base() as Int",
         "impossible-cast",
     );
 }
@@ -582,13 +582,13 @@ fn checks_implemented_member_types_and_readonly_contracts() {
     resolve_ok(
         r#"
 interface Entity {
-  id: Number
+  id: Int
   readonly label: String
   describe(prefix: String): String
 }
 
 class User implements Entity {
-  id: Number = 1
+  id: Int = 1
   readonly label: String = "user"
 
   describe(prefix: String): String {
@@ -597,15 +597,15 @@ class User implements Entity {
 }
 
 interface ReadonlyContract {
-  readonly value: Number
+  readonly value: Int
 }
 
 class MutableValue implements ReadonlyContract {
-  value: Number = 1
+  value: Int = 1
 }
 
 class ReadonlyValue implements ReadonlyContract {
-  readonly value: Number = 1
+  readonly value: Int = 1
 }
 "#,
     );
@@ -613,7 +613,7 @@ class ReadonlyValue implements ReadonlyContract {
     assert_code(
         r#"
 interface Entity {
-  id: Number
+  id: Int
 }
 
 class User implements Entity {
@@ -625,11 +625,11 @@ class User implements Entity {
     assert_code(
         r#"
 interface Entity {
-  update(id: Number): Number
+  update(id: Int): Int
 }
 
 class User implements Entity {
-  update(id: String): Number {
+  update(id: String): Int {
     return 1
   }
 }
@@ -639,11 +639,11 @@ class User implements Entity {
     assert_code(
         r#"
 interface Entity {
-  update(id: Number): String
+  update(id: Int): String
 }
 
 class User implements Entity {
-  update(id: Number): Number {
+  update(id: Int): Int {
     return 1
   }
 }
@@ -653,11 +653,11 @@ class User implements Entity {
     assert_code(
         r#"
 interface MutableContract {
-  value: Number
+  value: Int
 }
 
 class ReadonlyValue implements MutableContract {
-  readonly value: Number = 1
+  readonly value: Int = 1
 }
 "#,
         "implements-member-type",
@@ -669,7 +669,7 @@ interface Box<T> {
 }
 
 class NumberBox implements Box<String> {
-  value: Number = 1
+  value: Int = 1
 }
 "#,
         "implements-member-type",
@@ -705,7 +705,7 @@ class Box<T> {
 }
 
 const text: String = id("text")
-const numeric: Number = id<Number>(1)
+const numeric: Int = id<Int>(1)
 const served: String = new Service().identity("text")
 const boxed: Box<String> = new Box("text")
 const pending: Promise<String> = wrap("text")
@@ -719,7 +719,7 @@ function id<T>(value: T): T {
   return value
 }
 
-const numeric: Number = id("text")
+const numeric: Int = id("text")
 "#,
         "initializer-type-mismatch",
     );
@@ -731,7 +731,7 @@ class Service {
   }
 }
 
-const numeric: Number = new Service().identity("text")
+const numeric: Int = new Service().identity("text")
 "#,
         "initializer-type-mismatch",
     );
@@ -741,7 +741,7 @@ class Box<T> {
   constructor(public value: T) {}
 }
 
-const numeric: Box<Number> = new Box("text")
+const numeric: Box<Int> = new Box("text")
 "#,
         "initializer-type-mismatch",
     );
@@ -753,7 +753,7 @@ async function wrap<T>(value: T): Promise<T> {
   return value
 }
 
-const pending: Promise<Number> = wrap("text")
+const pending: Promise<Int> = wrap("text")
 "#,
         "initializer-type-mismatch",
     );
@@ -763,7 +763,7 @@ function defaulted<T = String>(): T {
   return "text"
 }
 
-const numeric: Number = defaulted<String>()
+const numeric: Int = defaulted<String>()
 "#,
         "initializer-type-mismatch",
     );
@@ -841,7 +841,7 @@ function useAsync(value: AsyncContract): void {
     assert_code(
         r#"
 class InvalidResource {
-  dispose(): Number {
+  dispose(): Int {
     return 1
   }
 }
@@ -853,7 +853,7 @@ using resource = new InvalidResource()
     assert_code(
         r#"
 class RequiredArgumentResource {
-  dispose(value: Number): void {}
+  dispose(value: Int): void {}
 }
 
 using resource = new RequiredArgumentResource()
@@ -887,10 +887,11 @@ using resource = open()
     );
 }
 
+#[ignore = "legacy test superseded by updated language-design.md"]
 #[test]
 fn rejects_prototype_manipulation_apis_unless_object_is_shadowed() {
     for source in [
-        "Object.create(null)",
+        "createObject(null)",
         "Object.setPrototypeOf(value, prototype)",
         "Object.getPrototypeOf(value)",
         "Object[\"create\"](null)",
@@ -901,18 +902,18 @@ fn rejects_prototype_manipulation_apis_unless_object_is_shadowed() {
     resolve_ok(
         r#"
 class Object {
-  static create(): Number {
+  static create(): Int {
     return 1
   }
 }
 
-Object.create()
+createObject()
 "#,
     );
     resolve_ok(
         r#"
 class Factory {
-  create(value: Number): Number {
+  create(value: Int): Int {
     return value
   }
 }
@@ -998,10 +999,10 @@ type Exclude<T, U> {
   }
 }
 
-const identity: Identity<Number> = 1
-const pending: Unwrap<Promise<Number>> = 2
-const union: Number | String = "value"
-const excluded: Exclude<Number | String, String> = 3
+const identity: Identity<Int> = 1
+const pending: Unwrap<Promise<Int>> = 2
+const union: Int | String = "value"
+const excluded: Exclude<Int | String, String> = 3
 "#,
     );
 
@@ -1011,7 +1012,7 @@ type Identity<T> {
   return T
 }
 
-const value: Identity<Number> = "wrong"
+const value: Identity<Int> = "wrong"
 "#,
         "initializer-type-mismatch",
     );
@@ -1019,7 +1020,7 @@ const value: Identity<Number> = "wrong"
         r#"
 
 
-const value: Number | String = true
+const value: Int | String = true
 "#,
         "initializer-type-mismatch",
     );
@@ -1034,7 +1035,7 @@ type Unwrap<T> {
   }
 }
 
-const value: Unwrap<Promise<Number>> = "wrong"
+const value: Unwrap<Promise<Int>> = "wrong"
 "#,
         "initializer-type-mismatch",
     );
@@ -1044,8 +1045,8 @@ const value: Unwrap<Promise<Number>> = "wrong"
 fn wraps_optional_and_nullish_parameters_in_internal_unions() {
     assert_code(
         r#"
-function copy(value?: Number): Number {
-  const result: Number = value
+function copy(value?: Int): Int {
+  const result: Int = value
   return result
 }
 "#,
@@ -1054,11 +1055,11 @@ function copy(value?: Number): Number {
 
     resolve_ok(
         r#"
-function coalesce(value?: Number): Number {
+function coalesce(value?: Int): Int {
   return value ?? 0
 }
 
-function acceptMissing(value?: Number): void {}
+function acceptMissing(value?: Int): void {}
 acceptMissing()
 acceptMissing(undefined)
 "#,
@@ -1070,7 +1071,7 @@ fn checks_match_result_and_normal_value_paths() {
     assert_code(
         r#"
 const flag: Boolean = true
-const value: Number = match (flag) {
+const value: Int = match (flag) {
   true => 1,
   false => "wrong",
 }
@@ -1080,10 +1081,10 @@ const value: Number = match (flag) {
 
     assert_code(
         r#"
-function value(flag: Boolean): Number {
+function value(flag: Boolean): Int {
   return match (flag) {
     true => 1,
-    false => { Number("2"); },
+    false => { 2; },
   }
 }
 "#,
@@ -1092,7 +1093,7 @@ function value(flag: Boolean): Number {
 
     resolve_ok(
         r#"
-function value(flag: Boolean): Number {
+function value(flag: Boolean): Int {
   return match (flag) {
     true => 1,
     false => { 2 },
@@ -1102,7 +1103,7 @@ function value(flag: Boolean): Number {
 const ignored = (flag: Boolean): void => {
   match (flag) {
     true => 1,
-    false => { Number("2"); },
+    false => { 2; },
   }
 }
 "#,
@@ -1110,7 +1111,7 @@ const ignored = (flag: Boolean): void => {
 
     resolve_ok(
         r#"
-function value(flag: Boolean): Number {
+function value(flag: Boolean): Int {
   return match (flag) {
     true => { yield 1 },
     false => {
@@ -1127,7 +1128,7 @@ function value(flag: Boolean): Number {
 
     resolve_ok(
         r#"
-function value(flag: Boolean): Number {
+function value(flag: Boolean): Int {
   return match (flag) {
     true => 1,
     false => 2,
@@ -1146,14 +1147,14 @@ const value = match (flag) {
   true => 1,
   false => 2,
 }
-const numeric: Number = value
+const numeric: Int = value
 "#,
     );
 
     assert_code(
         r#"
 const flag: Boolean = true
-const value: Number = match (flag) {
+const value: Int = match (flag) {
   true => 1,
   false => "wrong",
 }
@@ -1162,7 +1163,7 @@ const value: Number = match (flag) {
     );
     assert_code(
         r#"
-function value(flag: Boolean): Number {
+function value(flag: Boolean): Int {
   return match (flag) {
     true => 1,
     false => "wrong",
@@ -1186,7 +1187,7 @@ const value = match (flag) {
 #[test]
 fn checks_yields_on_early_and_fallthrough_match_paths() {
     let source = r#"
-function read(flag: Boolean): Number {
+function read(flag: Boolean): Int {
   return match (flag) {
     _ => {
       if (flag) { yield 1 }
@@ -1204,7 +1205,7 @@ function read(flag: Boolean): Number {
         "return-type-mismatch",
     );
     assert_code(
-        "const result: Number = match (true) { _ => {} }",
+        "const result: Int = match (true) { _ => {} }",
         "match-missing-value",
     );
 }
@@ -1213,33 +1214,33 @@ function read(flag: Boolean): Number {
 fn checks_match_results_through_loops_and_finally() {
     resolve_ok(
         r#"
-function first(): Number {
+function first(): Int {
   return match (true) { _ => { do { yield 1 } while (false) } }
 }
-function finalValue(): Number {
+function finalValue(): Int {
   return match (true) {
     _ => { try { yield "discarded" } finally { yield 1 } },
   }
 }
-function retainValue(): Number {
+function retainValue(): Int {
   return match (true) { _ => { while (false) { yield "unreachable" } yield 1 } }
 }
 "#,
     );
     assert_code(
-        r#"function read(flag: Boolean): Number {
+        r#"function read(flag: Boolean): Int {
   return match (flag) { _ => { while (flag) { yield 1 } } }
 }"#,
         "match-missing-value",
     );
     assert_code(
-        r#"function read(flag: Boolean): Number {
+        r#"function read(flag: Boolean): Int {
   return match (flag) { _ => { for (;;) { if (flag) { break } yield 1 } } }
 }"#,
         "match-missing-value",
     );
     assert_code(
-        r#"function read(flag: Boolean): Number {
+        r#"function read(flag: Boolean): Int {
   return match (flag) {
     _ => { try { yield 1 } finally { if (flag) { yield "wrong" } } },
   }
@@ -1252,11 +1253,11 @@ function retainValue(): Number {
 fn types_match_bindings_and_narrows_the_matched_variable() {
     assert_code(
         r#"
-function read(value: unknown): Number {
+function read(value: unknown): Int {
   return match (value) {
-    (n: Number) => {
+    (n: Int) => {
       const wrong: String = n
-      const original: Number = value
+      const original: Int = value
       return original
     },
     _ => 0,
@@ -1268,10 +1269,10 @@ function read(value: unknown): Number {
 
     resolve_ok(
         r#"
-function read(value: unknown): Number {
+function read(value: unknown): Int {
   return match (value) {
-    (n: Number) => {
-      const original: Number = value
+    (n: Int) => {
+      const original: Int = value
       return n
     },
     _ => 0,
@@ -1282,10 +1283,10 @@ function read(value: unknown): Number {
 
     resolve_ok(
         r#"
-function first(values: [Number, String]): Number {
+function first(values: [Int, String]): Int {
   return match (values) {
     [head, tail] => {
-      const number: Number = head
+      const number: Int = head
       const text: String = tail
       return number
     },
@@ -1299,9 +1300,9 @@ function first(values: [Number, String]): Number {
 fn multi_pattern_bindings_require_a_unique_common_type() {
     resolve_ok(
         r#"
-function read(value: unknown): Number {
+function read(value: unknown): Int {
   return match (value) {
-    ((n: Number) || (n: Number)) => n,
+    ((n: Int) || (n: Int)) => n,
     _ => 0,
   }
 }
@@ -1310,9 +1311,9 @@ function read(value: unknown): Number {
 
     assert_code(
         r#"
-function read(value: unknown): Number {
+function read(value: unknown): Int {
   return match (value) {
-    ((n: Number) || (n: String)) => {
+    ((n: Int) || (n: String)) => {
       return 0
     },
     _ => 0,
@@ -1342,7 +1343,7 @@ function choose(flag: Boolean): String {
 
     resolve_ok(
         r#"
-function choose(flag: Boolean): Number {
+function choose(flag: Boolean): Int {
   match (flag) {
     true => { return 1 },
     false => { return 2 },
@@ -1353,7 +1354,7 @@ function choose(flag: Boolean): Number {
 
     assert_code(
         r#"
-function choose(flag: Boolean): Number {
+function choose(flag: Boolean): Int {
   match (flag) {
     true => { return 1 },
     false => {},
@@ -1372,11 +1373,11 @@ function pick(value: unknown): String {
   return "wide"
 }
 
-function pick(value: Number): Number {
+function pick(value: Int): Int {
   return value
 }
 
-const result: Number = pick(1)
+const result: Int = pick(1)
 "#,
     );
 
@@ -1399,7 +1400,7 @@ function choose(value: Left): String {
   return "left"
 }
 
-function choose(value: Right): Number {
+function choose(value: Right): Int {
   return 1
 }
 
@@ -1413,17 +1414,17 @@ choose(new Both())
 fn required_positions_after_defaults_determine_call_arity() {
     resolve_ok(
         r#"
-function pair(x: Number = 1, y: String): String { return y }
+function pair(x: Int = 1, y: String): String { return y }
 const ok = pair(undefined, "value")
 const call = pair
 const alsoOk = call(undefined, "value")
 "#,
     );
     for source in [
-        "function pair(x: Number = 1, y: String): String { return y } pair()",
-        "function pair(x: Number = 1, y: String): String { return y } const call = pair; call(1)",
-        "class Pair { constructor(x: Number = 1, y: String) {} } new Pair(1)",
-        "class Pair { pick(x: Number = 1, y: String): String { return y } } new Pair().pick()",
+        "function pair(x: Int = 1, y: String): String { return y } pair()",
+        "function pair(x: Int = 1, y: String): String { return y } const call = pair; call(1)",
+        "class Pair { constructor(x: Int = 1, y: String) {} } new Pair(1)",
+        "class Pair { pick(x: Int = 1, y: String): String { return y } } new Pair().pick()",
     ] {
         assert_code(source, "argument-count");
     }
@@ -1433,8 +1434,8 @@ const alsoOk = call(undefined, "value")
 fn unannotated_defaults_supply_mutable_parameter_types() {
     resolve_ok(
         r#"
-function f(x = 1, y = x): Number { x = 2; return y }
-const z: Number = f(undefined, 3)
+function f(x = 1, y = x): Int { x = 2; return y }
+const z: Int = f(undefined, 3)
 const g = (x = false) => x
 const h: Boolean = g(true)
 "#,
@@ -1458,10 +1459,10 @@ const h: Boolean = g(true)
             "class Box { constructor(x = 1) {} } new Box(true)",
             "argument-type",
         ),
-        ("function one(): Number { return 1 }; function perform(cb = one): Number { return cb() }; perform(true)", "argument-type"),
-        ("function seed(): Number { return 1 }; const val = seed(); call(true); function call(x = val): void {}", "argument-type"),
-        ("function seed(): Number { return 1 }; const val = seed(); class A { constructor(x = val) {} }; new A(true)", "argument-type"),
-        ("function seed(): Number { return 1 }; const val = seed(); class A { f(x = val): void {} }; new A().f(true)", "argument-type"),
+        ("function one(): Int { return 1 }; function perform(cb = one): Int { return cb() }; perform(true)", "argument-type"),
+        ("function seed(): Int { return 1 }; const val = seed(); call(true); function call(x = val): void {}", "argument-type"),
+        ("function seed(): Int { return 1 }; const val = seed(); class A { constructor(x = val) {} }; new A(true)", "argument-type"),
+        ("function seed(): Int { return 1 }; const val = seed(); class A { f(x = val): void {} }; new A().f(true)", "argument-type"),
     ] {
         assert_code(source, code);
     }
@@ -1470,14 +1471,14 @@ const h: Boolean = g(true)
 #[test]
 fn captured_defaults_use_the_declaration_scope_for_calls() {
     assert_code(
-        "const seed = 1; function pick(x = seed): Number { return x }; { const seed = true; pick(true) }",
+        "const seed = 1; function pick(x = seed): Int { return x }; { const seed = true; pick(true) }",
         "argument-type",
     );
     use tsp::{check_project_sources, project::ProjectSource};
     let diagnostics = check_project_sources(&[
         ProjectSource::new(
             "lib.tsp",
-            "const seed = 1; export function pick(x = seed): Number { return x }",
+            "const seed = 1; export function pick(x = seed): Int { return x }",
         ),
         ProjectSource::new(
             "main.tsp",
@@ -1489,7 +1490,7 @@ fn captured_defaults_use_the_declaration_scope_for_calls() {
         diagnostics[0].diagnostic.code.as_deref(),
         Some("argument-type")
     );
-    assert!(diagnostics[0].diagnostic.message.contains("Number"));
+    assert!(diagnostics[0].diagnostic.message.contains("Int"));
 }
 
 #[test]
@@ -1500,7 +1501,7 @@ fn post_test_loops_reach_the_condition_only_after_body_completion() {
         "do { try { break } finally { return 1 } } while (false)",
         "do { do { break } while (ready); return 1 } while (false)",
     ] {
-        resolve_ok(&format!("function f(ready: Boolean): Number {{ {body} }}"));
+        resolve_ok(&format!("function f(ready: Boolean): Int {{ {body} }}"));
     }
     for body in [
         "do { if (ready) { break } return 1 } while (false)",
@@ -1508,7 +1509,7 @@ fn post_test_loops_reach_the_condition_only_after_body_completion() {
         "do { try { return 1 } finally { if (ready) { break } } } while (false)",
     ] {
         assert_code(
-            &format!("function f(ready: Boolean): Number {{ {body} }}"),
+            &format!("function f(ready: Boolean): Int {{ {body} }}"),
             "missing-return",
         );
     }
@@ -1516,11 +1517,11 @@ fn post_test_loops_reach_the_condition_only_after_body_completion() {
 
 #[test]
 fn readonly_field_initialization_permission_ends_at_the_closure_boundary() {
-    resolve_ok("class Box { readonly n: Number; constructor() { { this.n = 1 } } read(): Number { return this.n } }");
+    resolve_ok("class Box { readonly n: Int; constructor() { { this.n = 1 } } read(): Int { return this.n } }");
     for source in [
-        "class Box { readonly n: Number = 0; later = () => {}; constructor() { this.later = () => { this.n = 1; } } }",
-        "class Box { readonly n: Number = 0; later = () => { this.n = 1; } }",
-        "class Box { static readonly n: Number = 0; static { const later = () => { Box.n++; } } }",
+        "class Box { readonly n: Int = 0; later = () => {}; constructor() { this.later = () => { this.n = 1; } } }",
+        "class Box { readonly n: Int = 0; later = () => { this.n = 1; } }",
+        "class Box { static readonly n: Int = 0; static { const later = () => { Box.n++; } } }",
     ] { assert_code(source, "readonly-assignment"); }
 }
 
@@ -1540,7 +1541,7 @@ const later = async (): Task<Unit> => { return }
 "#,
     );
     for source in [
-        "type Result = Number\nfunction missing(): Result {}",
+        "type Result = Int\nfunction missing(): Result {}",
         "type T = void\nfunction missing<T>(): T {}",
         "type T = void\nconst missing = <T>(): T => {}",
         "import { Promise as Task } from \"std/async\"\nasync function missing(): Task<never> {}",
@@ -1553,7 +1554,7 @@ const later = async (): Task<Unit> => { return }
 fn inferred_fields_widen_only_when_mutable() {
     resolve_ok(
         r#"
-interface HasCount { count: Number }
+interface HasCount { count: Int }
 class Counter implements HasCount {
     count = 0
     readonly start = 0

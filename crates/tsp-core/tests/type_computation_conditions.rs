@@ -24,7 +24,7 @@ type Identity<T> {
 "#,
         r#"
 type Named<T> {
-  if (Number) {
+  if (Int) {
     return T
   } else {
     return T
@@ -44,7 +44,7 @@ type Parenthesized<T> {
 type Guarded<T> {
   return match (T) {
     _ if (T) => T,
-    _ => Number,
+    _ => Int,
   }
 }
 "#,
@@ -82,7 +82,7 @@ type Identity<T> {
   }
 }
 
-const resolved: Identity<Number> = 1
+const resolved: Identity<Int> = 1
 "#,
     )
     .expect("the condition syntax itself should parse");
@@ -109,13 +109,13 @@ type Always<T> {
   if (true) {
     return T
   } else {
-    return Number
+    return Int
   }
 }
 
 type AlwaysFalse<T> {
   if (false) {
-    return Number
+    return Int
   } else {
     return T
   }
@@ -137,11 +137,11 @@ type Equal<T, U> {
   }
 }
 
-const always: Always<Number> = 1
-const falseBranch: AlwaysFalse<Number> = 1
+const always: Always<Int> = 1
+const falseBranch: AlwaysFalse<Int> = 1
 const instance: IsString<String> = "value"
-const equal: Equal<Number, Number> = 1
-const unequal: Equal<Number, String> = "value"
+const equal: Equal<Int, Int> = 1
+const unequal: Equal<Int, String> = "value"
 "#,
     );
     assert!(
@@ -174,15 +174,15 @@ type Unwrap<T> {
 }
 
 type PreserveUnion<T> {
-  if (T == Number | String) {
+  if (T == Int | String) {
     return T
   } else {
     return T
   }
 }
 
-type Nested = Unwrap<Promise<Promise<Number, Error>, Error>>
-type Transparent = PreserveUnion<Number | String>
+type Nested = Unwrap<Promise<Promise<Int, Error>, Error>>
+type Transparent = PreserveUnion<Int | String>
 
 const value: Nested = 1
 const numberUnion: Transparent = 1

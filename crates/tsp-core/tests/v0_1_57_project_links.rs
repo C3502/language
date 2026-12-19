@@ -37,17 +37,17 @@ fn links_named_imports_to_exported_types_and_signatures() {
         (
             "src/lib.tsp",
             r#"
-export const count: Number = 1
-export function make(value: Number): String {
+export const count: Int = 1
+export function make(value: Int): String {
   return "ok"
 }
 export class Box {
-  value: Number = 1
+  value: Int = 1
 }
 export interface User {
   name: String
 }
-export type Id = Number
+export type Id = Int
 "#,
         ),
         (
@@ -56,7 +56,7 @@ export type Id = Number
 import { count, make, Box, type User, type Id } from "./lib"
 const badCount: String = count
 const badArg: String = make("wrong")
-const badResult: Number = make(1)
+const badResult: Int = make(1)
 const badBox: Box = 1
 const badUser: User = 1
 const badAlias: Id = "wrong"
@@ -114,9 +114,9 @@ fn namespace_imports_keep_member_types_arguments_and_readonly_writes() {
         (
             "src/lib.tsp",
             r#"
-export const count: Number = 1
-export let current: Number = 1
-export function make(value: Number): String {
+export const count: Int = 1
+export let current: Int = 1
+export function make(value: Int): String {
   return "ok"
 }
 "#,
@@ -127,7 +127,7 @@ export function make(value: Number): String {
 import * as lib from "./lib"
 const badCount: String = lib.count
 const badArg: String = lib.make("wrong")
-const badResult: Number = lib.make(1)
+const badResult: Int = lib.make(1)
 lib.count = 2
 lib.current = 3
 "#,
@@ -154,12 +154,12 @@ fn linked_namespace_imports_keep_compiler_namespace_mutability() {
             "src/lib.tsp",
             r#"
 export namespace Models {
-  export let current: Number = 1
-  export const version: Number = 1
+  export let current: Int = 1
+  export const version: Int = 1
 
   export namespace Admin {
-    export let attempts: Number = 1
-    export const timeout: Number = 5
+    export let attempts: Int = 1
+    export const timeout: Int = 5
   }
 }
 "#,
@@ -197,10 +197,10 @@ Models.Admin.timeout = 6
             "src/lib.tsp",
             r#"
 export namespace Models {
-  export let current: Number = 1
+  export let current: Int = 1
 
   export namespace Admin {
-    export let attempts: Number = 1
+    export let attempts: Int = 1
   }
 }
 "#,
@@ -282,7 +282,7 @@ fn default_imports_keep_their_function_signatures() {
         (
             "src/lib.tsp",
             r#"
-export default function make(value: Number): String {
+export default function make(value: Int): String {
   return "ok"
 }
 "#,
@@ -292,7 +292,7 @@ export default function make(value: Number): String {
             r#"
 import make from "./lib"
 const badArg: String = make("wrong")
-const badResult: Number = make(1)
+const badResult: Int = make(1)
 "#,
         ),
     ]);
@@ -307,7 +307,7 @@ fn imported_function_signatures_use_exported_nominal_types() {
             "src/lib.tsp",
             r#"
 export class Item {
-  value: Number = 1
+  value: Int = 1
 }
 export function makeItem(): Item {
   return new Item()
@@ -319,7 +319,7 @@ export function makeItem(): Item {
             r#"
 import { Item, makeItem } from "./lib"
 const item: Item = makeItem()
-const bad: Number = makeItem()
+const bad: Int = makeItem()
 "#,
         ),
     ]);
@@ -344,7 +344,7 @@ export class HttpClient {
 
 export namespace HttpClient {
   export class Config {
-    timeout: Number = 5000
+    timeout: Int = 5000
   }
 
   export function create(): String {
@@ -359,8 +359,8 @@ export namespace HttpClient {
 import { HttpClient } from "./http"
 const config: HttpClient.Config = new HttpClient.Config()
 const client = new HttpClient(config)
-const created: String = HttpClient.create()
-const bad: Number = new HttpClient.Config(1)
+const created: String = createHttpClient()
+const bad: Int = new HttpClient.Config(1)
 "#,
         ),
     ]);
@@ -379,8 +379,8 @@ fn reexport_barrels_preserve_linked_types_signatures_and_namespaces() {
         (
             "src/lib.tsp",
             r#"
-export const value: Number = 1
-export function make(value: Number): String {
+export const value: Int = 1
+export function make(value: Int): String {
   return "ok"
 }
 export class Box {}
@@ -393,14 +393,14 @@ export interface User {
             "src/models.tsp",
             r#"
 export class Model {
-  value: Number = 1
+  value: Int = 1
 }
 "#,
         ),
         (
             "src/extra.tsp",
             r#"
-export const extraCount: Number = 2
+export const extraCount: Int = 2
 "#,
         ),
         (
@@ -462,9 +462,9 @@ increment("wrong")
             r#"
 export default 1 + 2
 export const namedBinary = 1 + 2
-export const converted = Number("1")
+export const converted = Int("1")
 export const conditional = true ? 1 : 2
-export const increment = (value: Number) => value + 1
+export const increment = (value: Int) => value + 1
 "#,
         ),
     ]);
@@ -493,11 +493,11 @@ fn linked_inferred_function_and_method_returns_keep_static_types() {
             "src/main.tsp",
             r#"
 import defaultText, { inferredNumber, Box } from "./lib"
-const okNumber: Number = inferredNumber()
+const okNumber: Int = inferredNumber()
 const okText: String = defaultText()
-const okMethod: Number = new Box().get()
+const okMethod: Int = new Box().get()
 const badNumber: String = inferredNumber()
-const badText: Number = defaultText()
+const badText: Int = defaultText()
 const badMethod: String = new Box().get()
 "#,
         ),

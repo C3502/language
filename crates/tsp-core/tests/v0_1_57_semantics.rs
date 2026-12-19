@@ -44,7 +44,7 @@ import { Promise } from "std/async"
 const block = (): String => {
   "value"
 }
-const expression = (): Number => 1
+const expression = (): Int => 1
 const discarded = (): void => {
   1
 }
@@ -135,14 +135,14 @@ interface Named {
 }
 
 interface Aged {
-  age: Number
+  age: Int
 }
 
 type Both<A, B> = A & B
 
 class User implements Named, Aged {
   name: String = ""
-  age: Number = 1
+  age: Int = 1
 }
 
 const intersection: Named & Aged = new User()
@@ -151,14 +151,14 @@ const direct: Named & Aged = new User()
 
 class CombinedUser implements Both<Named, Aged> {
   name: String = ""
-  age: Number = 1
+  age: Int = 1
 }
 
 const combinedImplemented: Both<Named, Aged> = new CombinedUser()
 const intersectionImplemented: Named & Aged = new CombinedUser()
 
 class Base {
-  value: Number = 1
+  value: Int = 1
 }
 
 class Derived extends Base {
@@ -178,7 +178,7 @@ interface Named {
 }
 
 interface Aged {
-  age: Number
+  age: Int
 }
 
 class NamedOnly implements Named {
@@ -194,7 +194,7 @@ const value: Named & Aged = new NamedOnly()
 
 
 class Base {
-  value: Number = 1
+  value: Int = 1
 }
 
 class Derived extends Base {
@@ -209,7 +209,7 @@ const value: Derived & Base = new Base()
         r#"
 
 
-const value: Number & String = 1
+const value: Int & String = 1
 "#,
         "initializer-type-mismatch",
     );
@@ -221,7 +221,7 @@ interface Named {
 }
 
 interface Aged {
-  age: Number
+  age: Int
 }
 
 type Both<A, B> = A & B
@@ -242,12 +242,12 @@ interface Named {
 }
 
 interface Aged {
-  age: Number
+  age: Int
 }
 
 type Both<A, B> = A & B
 
-class Invalid implements Both<Named, Number> {
+class Invalid implements Both<Named, Int> {
   name: String = ""
 }
 "#,

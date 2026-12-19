@@ -8,7 +8,6 @@ use metadata::{AnnotationSite, EffectiveAnnotation, ModuleAnnotations};
 use nominal::DeclarationScope;
 
 use crate::ast::*;
-use crate::bigint::{self, BigInt};
 use crate::compile_time::{
     callee_contains_optional_link, chain_receiver, evaluate_call_arguments, ChainValue,
 };
@@ -20,7 +19,6 @@ use crate::project::{
 };
 use crate::span::Span;
 use crate::stdlib;
-use num_traits::Zero;
 use std::collections::{HashMap, HashSet};
 
 const ANNOTATION_PARAMETER_TYPE_CODE: &str = "annotation-parameter-type";
@@ -194,7 +192,7 @@ impl MetaAnnotation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StdEnum {
     AnnotationTarget,
-    RetentionPolicy,
+    AnnotationRetention,
     EvaluationTarget,
     PlatformTarget,
     ArchitectureTarget,
@@ -204,7 +202,7 @@ impl StdEnum {
     pub(crate) fn from_std_export(name: &str) -> Option<Self> {
         Some(match name {
             "AnnotationTarget" => Self::AnnotationTarget,
-            "RetentionPolicy" | "AnnotationRetention" => Self::RetentionPolicy,
+            "AnnotationRetention" => Self::AnnotationRetention,
             "EvaluationTarget" => Self::EvaluationTarget,
             "PlatformTarget" => Self::PlatformTarget,
             "ArchitectureTarget" => Self::ArchitectureTarget,
@@ -215,7 +213,7 @@ impl StdEnum {
     fn display_name(self) -> &'static str {
         match self {
             Self::AnnotationTarget => "AnnotationTarget",
-            Self::RetentionPolicy => "RetentionPolicy",
+            Self::AnnotationRetention => "AnnotationRetention",
             Self::EvaluationTarget => "EvaluationTarget",
             Self::PlatformTarget => "PlatformTarget",
             Self::ArchitectureTarget => "ArchitectureTarget",
@@ -1033,8 +1031,8 @@ fn module_export_name(name: &ModuleExportName) -> String {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ConstantValue {
-    Number(f64),
-    BigInt(BigInt),
+    Int(i64),
+    Float(f64),
     String(String),
     UnpairedString(Utf16String),
     Boolean(bool),
@@ -1103,7 +1101,7 @@ impl crate::evaluation::CastValue for ConstantValue {
     fn matches_named(&self, name: &str) -> Option<bool> {
         match name {
             "Object" => Some(matches!(self, Self::Array(_) | Self::Annotation { .. })),
-            "Number" | "String" | "Boolean" | "BigInt" | "Symbol" => Some(self.category() == name),
+            "Int" | "Float" | "String" | "Boolean" => Some(self.category() == name),
             _ => None,
         }
     }
@@ -1139,8 +1137,8 @@ impl ConstantValue {
 
     pub(crate) fn category(&self) -> &'static str {
         match self {
-            Self::Number(_) => "Number",
-            Self::BigInt(_) => "BigInt",
+            Self::Int(_) => "Int",
+            Self::Float(_) => "Float",
             Self::String(_) | Self::UnpairedString(_) => "String",
             Self::Boolean(_) => "Boolean",
             Self::Null => "null",
@@ -1578,7 +1576,7 @@ pub(crate) fn annotation_rule_from_declaration(
             MetaAnnotation::Retention => {
                 if let [AnnotationArgument::Expression(expression)] = meta.arguments.as_slice() {
                     if let Some(policy) = import_semantics
-                        .std_enum_member(expression, StdEnum::RetentionPolicy)
+                        .std_enum_member(expression, StdEnum::AnnotationRetention)
                         .and_then(AnnotationRetention::from_name)
                     {
                         retention = policy;
@@ -2051,8 +2049,8 @@ impl<'a> AnnotationValidator<'a> {
     fn check_expression(&mut self, expression: &'a Expression) {
         match &expression.kind {
             ExpressionKind::Identifier(_)
-            | ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
+            | ExpressionKind::IntLiteral(_)
+            | ExpressionKind::FloatLiteral(_)
             | ExpressionKind::StringLiteral(_)
             | ExpressionKind::BooleanLiteral(_)
             | ExpressionKind::NullLiteral
@@ -2490,7 +2488,7 @@ impl<'a> AnnotationValidator<'a> {
                     self.error_with_code(
                         type_node.span,
                         ANNOTATION_PARAMETER_TYPE_CODE,
-                        "annotation constructor parameter types must be Number, String, Boolean, BigInt, null, undefined, a literal, a constant enum, a transparent type, an array, a tuple, or a nested annotation",
+                        "annotation constructor parameter types must be Int, Float, String, Boolean, null, undefined, a literal, a constant enum, a transparent type, an array, a tuple, or a nested annotation",
                     );
                 }
                 if let Some(default_value) = &parameter.default_value {
@@ -2562,17 +2560,119 @@ impl<'a> AnnotationValidator<'a> {
             }
             return;
         };
-        if !self.macro_return_type_is_valid(
-            return_type,
-            constraints,
-            &HashMap::new(),
-            &mut HashSet::new(),
-        ) {
+        let valid = if declaration.is_async {
+            self.async_macro_return_type_is_valid(
+                return_type,
+                constraints,
+                &HashMap::new(),
+                &mut HashSet::new(),
+            )
+        } else {
+            self.macro_return_type_is_valid(
+                return_type,
+                constraints,
+                &HashMap::new(),
+                &mut HashSet::new(),
+            )
+        };
+        if !valid {
             self.error_with_code(
                 return_type.span,
                 MACRO_RETURN_TYPE_CODE,
-                "macro return types must be an AST node, an AST node sequence, or void",
+                if declaration.is_async {
+                    "async macro return types must be Promise<AST node | AST node sequence | void, Error>"
+                } else {
+                    "macro return types must be an AST node, an AST node sequence, or void"
+                },
             );
+        }
+    }
+
+    fn async_macro_return_type_is_valid(
+        &self,
+        type_node: &TypeNode,
+        constraints: &HashMap<String, Option<TypeNode>>,
+        substitutions: &HashMap<String, TypeNode>,
+        seen: &mut HashSet<String>,
+    ) -> bool {
+        match &type_node.kind {
+            TypeNodeKind::Parenthesized(inner) => {
+                self.async_macro_return_type_is_valid(inner, constraints, substitutions, seen)
+            }
+            TypeNodeKind::Named { name, arguments } => {
+                let canonical = self
+                    .environment
+                    .imports
+                    .get(&name.name)
+                    .map_or(name.name.as_str(), |imported| imported.canonical.as_str());
+                if canonical != "Promise" {
+                    return false;
+                }
+                if arguments.is_empty() || arguments.len() > 2 {
+                    return false;
+                }
+                if !self.macro_return_type_is_valid(&arguments[0], constraints, substitutions, seen)
+                {
+                    return false;
+                }
+                arguments.get(1).is_none_or(|error| {
+                    self.async_macro_error_type_is_valid(error, constraints, substitutions)
+                })
+            }
+            TypeNodeKind::Qualified { name, arguments } => {
+                let Some(last) = name.segments.last() else {
+                    return false;
+                };
+                let Some(first) = name.segments.first() else {
+                    return false;
+                };
+                if last.name != "Promise"
+                    || self.environment.has_local_declaration(&first.name)
+                    || self.environment.imports.contains_key(&first.name)
+                {
+                    return false;
+                }
+                if arguments.is_empty() || arguments.len() > 2 {
+                    return false;
+                }
+                if !self.macro_return_type_is_valid(&arguments[0], constraints, substitutions, seen)
+                {
+                    return false;
+                }
+                arguments.get(1).is_none_or(|error| {
+                    self.async_macro_error_type_is_valid(error, constraints, substitutions)
+                })
+            }
+            _ => false,
+        }
+    }
+
+    fn async_macro_error_type_is_valid(
+        &self,
+        type_node: &TypeNode,
+        constraints: &HashMap<String, Option<TypeNode>>,
+        substitutions: &HashMap<String, TypeNode>,
+    ) -> bool {
+        match &type_node.kind {
+            TypeNodeKind::Parenthesized(inner) => {
+                self.async_macro_error_type_is_valid(inner, constraints, substitutions)
+            }
+            TypeNodeKind::Named { name, .. } => {
+                if constraints.contains_key(&name.name) || substitutions.contains_key(&name.name) {
+                    return false;
+                }
+                let canonical = self
+                    .environment
+                    .imports
+                    .get(&name.name)
+                    .map_or(name.name.as_str(), |imported| imported.canonical.as_str());
+                matches!(canonical, "Error" | "never")
+            }
+            TypeNodeKind::Qualified { name, .. } => name
+                .segments
+                .last()
+                .is_some_and(|name| matches!(name.name.as_str(), "Error" | "never")),
+            _ => false,
         }
     }
 
@@ -2942,11 +3042,10 @@ impl<'a> AnnotationValidator<'a> {
     fn macro_type_name_is_known_invalid(&self, name: &str) -> bool {
         matches!(
             name,
-            "Number"
+            "Int"
+                | "Float"
                 | "String"
                 | "Boolean"
-                | "BigInt"
-                | "Symbol"
                 | "unknown"
                 | "void"
                 | "never"
@@ -2993,12 +3092,12 @@ impl<'a> AnnotationValidator<'a> {
         };
         let valid = self
             .semantics
-            .std_enum_member(expression, StdEnum::RetentionPolicy)
+            .std_enum_member(expression, StdEnum::AnnotationRetention)
             .is_some_and(|member| matches!(member, "Source" | "Binary" | "Runtime"));
         if !valid {
             self.error(
                 expression.span,
-                "`@Retention` requires RetentionPolicy.Source, RetentionPolicy.Binary, or RetentionPolicy.Runtime",
+                "`@Retention` requires AnnotationRetention.Source, AnnotationRetention.Binary, or AnnotationRetention.Runtime",
             );
         }
     }
@@ -3579,18 +3678,23 @@ impl<'a> AnnotationValidator<'a> {
         expression: &'a Expression,
     ) -> Result<ChainValue, ConstantEvaluationError> {
         let value = match &expression.kind {
-            ExpressionKind::NumberLiteral(text) => parse_number_literal(text)
-                .filter(|value| value.is_finite())
-                .map(ConstantValue::Number)
+            ExpressionKind::IntLiteral(text) => parse_int_literal(text)
+                .map(ConstantValue::Int)
                 .ok_or_else(|| {
                     ConstantEvaluationError::new(
                         expression.span,
-                        "annotation number literal is not a finite constant",
+                        "annotation Int literal is out of 64-bit signed integer range",
                     )
                 }),
-            ExpressionKind::BigIntLiteral(text) => bigint::literal(text)
-                .map(ConstantValue::BigInt)
-                .map_err(|message| ConstantEvaluationError::new(expression.span, message)),
+            ExpressionKind::FloatLiteral(text) => parse_float_literal(text)
+                .filter(|value| value.is_finite())
+                .map(ConstantValue::Float)
+                .ok_or_else(|| {
+                    ConstantEvaluationError::new(
+                        expression.span,
+                        "annotation Float literal is not a finite constant",
+                    )
+                }),
             ExpressionKind::StringLiteral(string) => {
                 Ok(ConstantValue::String(string.value.clone()))
             }
@@ -3901,8 +4005,8 @@ impl<'a> AnnotationValidator<'a> {
                 Ok(true)
             }
             PatternKind::Literal(literal) => Ok(constant_matches_pattern_literal(value, literal)),
-            PatternKind::SpecialConstant(name) => Ok(match (&*name.name, value) {
-                (name, ConstantValue::Number(value)) => {
+            PatternKind::FloatConstant(name) => Ok(match (&*name.name, value) {
+                (name, ConstantValue::Float(value)) => {
                     crate::pattern_values::matches_special_number(name, *value)
                 }
                 _ => false,
@@ -4116,9 +4220,6 @@ impl<'a> AnnotationValidator<'a> {
                 self.evaluate_call_arguments(arguments)?;
             }
             let message = match &strip_parenthesized(callee).kind {
-                _ if standard == Some("Symbol") => {
-                    "annotation values cannot contain Symbol values"
-                }
                 ExpressionKind::Identifier(identifier) if identifier.name == "Promise" => {
                     "annotation values cannot contain Promise values"
                 }
@@ -4126,7 +4227,7 @@ impl<'a> AnnotationValidator<'a> {
                     if self.environment.imports.get(&identifier.name)
                         .is_none_or(|imported| imported.module == "std") =>
                 {
-                    "annotation values may only call the deterministic Number, String, Boolean, or BigInt conversions"
+                    "annotation values may only call the deterministic Int, Float, String, or Boolean conversions"
                 }
                 _ => "annotation values cannot contain ordinary function calls or Promise values",
             };
@@ -4362,6 +4463,37 @@ impl<'a> AnnotationValidator<'a> {
     }
 }
 
+pub(crate) fn parse_int_literal(text: &str) -> Option<i64> {
+    let normalized = text.replace('_', "");
+    let (negative, rest) = match normalized.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, normalized.as_str()),
+    };
+    let (radix, digits) = match rest.get(..2) {
+        Some("0x" | "0X") => (16, &rest[2..]),
+        Some("0o" | "0O") => (8, &rest[2..]),
+        Some("0b" | "0B") => (2, &rest[2..]),
+        _ => (10, rest),
+    };
+    if negative {
+        let magnitude = u128::from_str_radix(digits, radix).ok()?;
+        let limit = (i64::MAX as u128) + 1;
+        if magnitude > limit {
+            return None;
+        }
+        if magnitude == limit {
+            return Some(i64::MIN);
+        }
+        Some(-(magnitude as i64))
+    } else {
+        i64::from_str_radix(digits, radix).ok()
+    }
+}
+
+pub(crate) fn parse_float_literal(text: &str) -> Option<f64> {
+    parse_numeric_text(text, true)
+}
+
 pub(crate) fn parse_number_literal(text: &str) -> Option<f64> {
     parse_numeric_text(text, true)
 }
@@ -4378,10 +4510,6 @@ fn split_constant_error(error: ConstantEvaluationError) -> (&'static str, String
         },
         None => (ANNOTATION_PARAMETER_TYPE_CODE, message),
     }
-}
-
-pub(crate) fn parse_bigint_literal(text: &str) -> Option<BigInt> {
-    bigint::literal(text).ok()
 }
 
 fn parse_numeric_text(text: &str, allow_separators: bool) -> Option<f64> {
@@ -4404,21 +4532,21 @@ fn parse_numeric_text(text: &str, allow_separators: bool) -> Option<f64> {
         .map(|value| value as f64)
 }
 
-fn finite_number(value: f64, span: Span) -> Result<ConstantValue, ConstantEvaluationError> {
+fn finite_float(value: f64, span: Span) -> Result<ConstantValue, ConstantEvaluationError> {
     if value.is_finite() {
-        Ok(ConstantValue::Number(value))
+        Ok(ConstantValue::Float(value))
     } else {
         Err(ConstantEvaluationError::new(
             span,
-            "annotation constant expression produced a non-finite Number",
+            "annotation constant expression produced a non-finite Float",
         ))
     }
 }
 
 pub(crate) fn constant_is_truthy(value: &ConstantValue) -> bool {
     match value {
-        ConstantValue::Number(value) => *value != 0.0 && !value.is_nan(),
-        ConstantValue::BigInt(value) => !value.is_zero(),
+        ConstantValue::Int(value) => *value != 0,
+        ConstantValue::Float(value) => *value != 0.0 && !value.is_nan(),
         ConstantValue::String(value) => !value.is_empty(),
         ConstantValue::Boolean(value) => *value,
         ConstantValue::Null | ConstantValue::Undefined => false,
@@ -4458,8 +4586,8 @@ pub(crate) fn constant_to_string(value: &ConstantValue) -> Option<Utf16String> {
 
 fn finite_constant_to_string(value: &ConstantValue) -> Option<Utf16String> {
     match value {
-        ConstantValue::Number(value) => Some(number_to_string(*value).into()),
-        ConstantValue::BigInt(value) => Some(value.to_string().into()),
+        ConstantValue::Int(value) => Some(value.to_string().into()),
+        ConstantValue::Float(value) => Some(float_to_string(*value).into()),
         ConstantValue::String(value) => Some(value.as_str().into()),
         ConstantValue::UnpairedString(value) => Some(value.clone()),
         ConstantValue::Boolean(value) => Some(value.to_string().into()),
@@ -4481,7 +4609,7 @@ fn finite_constant_to_string(value: &ConstantValue) -> Option<Utf16String> {
     }
 }
 
-fn number_to_string(value: f64) -> String {
+fn float_to_string(value: f64) -> String {
     if value == 0.0 {
         return "0".to_owned();
     }
@@ -4501,17 +4629,6 @@ fn number_to_string(value: f64) -> String {
     }
 }
 
-fn number_to_uint32(value: f64) -> u32 {
-    if !value.is_finite() || value == 0.0 {
-        return 0;
-    }
-    value.trunc().rem_euclid(4_294_967_296.0) as u32
-}
-
-fn number_to_int32(value: f64) -> i32 {
-    number_to_uint32(value) as i32
-}
-
 pub(crate) fn apply_constant_unary(
     operator: UnaryOperator,
     value: ConstantValue,
@@ -4520,56 +4637,36 @@ pub(crate) fn apply_constant_unary(
     match operator {
         UnaryOperator::Not => Ok(ConstantValue::Boolean(!constant_is_truthy(&value))),
         UnaryOperator::Negate => match value {
-            ConstantValue::Number(value) => {
-                let value = -value;
-                if value.is_finite() {
-                    Ok(ConstantValue::Number(value))
-                } else {
-                    Err(ConstantEvaluationError::new(
-                        span,
-                        "annotation constant expression produced a non-finite Number",
-                    ))
-                }
-            }
-            ConstantValue::BigInt(value) => Ok(ConstantValue::BigInt(-value)),
+            ConstantValue::Int(value) => value
+                .checked_neg()
+                .map(ConstantValue::Int)
+                .ok_or_else(|| ConstantEvaluationError::new(span, "Int negation overflow")),
+            ConstantValue::Float(value) => finite_float(-value, span),
             value => Err(ConstantEvaluationError::new(
                 span,
                 format!(
-                    "annotation unary negation requires a Number or BigInt, found `{}`",
+                    "annotation unary negation requires an Int or Float, found `{}`",
                     value.category()
                 ),
             )),
         },
         UnaryOperator::Positive => match value {
-            ConstantValue::Number(value) => {
-                if value.is_finite() {
-                    Ok(ConstantValue::Number(value))
-                } else {
-                    Err(ConstantEvaluationError::new(
-                        span,
-                        "annotation constant expression produced a non-finite Number",
-                    ))
-                }
-            }
+            ConstantValue::Int(value) => Ok(ConstantValue::Int(value)),
+            ConstantValue::Float(value) => finite_float(value, span),
             value => Err(ConstantEvaluationError::new(
                 span,
                 format!(
-                    "annotation unary plus requires a Number, found `{}`",
+                    "annotation unary plus requires an Int or Float, found `{}`",
                     value.category()
                 ),
             )),
         },
         UnaryOperator::BitwiseNot => match value {
-            ConstantValue::Number(value) => {
-                Ok(ConstantValue::Number(f64::from(!number_to_int32(value))))
-            }
-            ConstantValue::BigInt(value) => bigint::bounded(!value)
-                .map(ConstantValue::BigInt)
-                .map_err(|message| ConstantEvaluationError::new(span, message)),
+            ConstantValue::Int(value) => Ok(ConstantValue::Int(!value)),
             value => Err(ConstantEvaluationError::new(
                 span,
                 format!(
-                    "annotation bitwise negation requires a Number or BigInt, found `{}`",
+                    "annotation bitwise negation requires an Int, found `{}`",
                     value.category()
                 ),
             )),
@@ -4583,15 +4680,6 @@ pub(crate) fn apply_constant_binary(
     right: ConstantValue,
     span: Span,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
-    if let (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) = (&left, &right) {
-        if crate::operator::is_arithmetic_operator(operator)
-            || crate::operator::is_bitwise_operator(operator)
-        {
-            return bigint::arithmetic(operator, left, right)
-                .map(ConstantValue::BigInt)
-                .map_err(|message| ConstantEvaluationError::new(span, message));
-        }
-    }
     match operator {
         BinaryOperator::Add => match (left, right) {
             (ConstantValue::String(left), ConstantValue::String(right)) => {
@@ -4613,52 +4701,95 @@ pub(crate) fn apply_constant_binary(
                 left.push_string(&right);
                 Ok(ConstantValue::from_utf16_string(left))
             }
-            (ConstantValue::Number(left), ConstantValue::Number(right)) => {
-                finite_number(left + right, span)
+            (ConstantValue::Int(left), ConstantValue::Int(right)) => left
+                .checked_add(right)
+                .map(ConstantValue::Int)
+                .ok_or_else(|| ConstantEvaluationError::new(span, "Int addition overflow")),
+            (ConstantValue::Float(left), ConstantValue::Float(right)) => {
+                finite_float(left + right, span)
             }
             (left, right) => numeric_operand_mismatch("addition", &left, &right, span),
         },
         BinaryOperator::Subtract => match (left, right) {
-            (ConstantValue::Number(left), ConstantValue::Number(right)) => {
-                finite_number(left - right, span)
+            (ConstantValue::Int(left), ConstantValue::Int(right)) => left
+                .checked_sub(right)
+                .map(ConstantValue::Int)
+                .ok_or_else(|| ConstantEvaluationError::new(span, "Int subtraction overflow")),
+            (ConstantValue::Float(left), ConstantValue::Float(right)) => {
+                finite_float(left - right, span)
             }
             (left, right) => numeric_operand_mismatch("subtraction", &left, &right, span),
         },
         BinaryOperator::Multiply => match (left, right) {
-            (ConstantValue::Number(left), ConstantValue::Number(right)) => {
-                finite_number(left * right, span)
+            (ConstantValue::Int(left), ConstantValue::Int(right)) => left
+                .checked_mul(right)
+                .map(ConstantValue::Int)
+                .ok_or_else(|| ConstantEvaluationError::new(span, "Int multiplication overflow")),
+            (ConstantValue::Float(left), ConstantValue::Float(right)) => {
+                finite_float(left * right, span)
             }
             (left, right) => numeric_operand_mismatch("multiplication", &left, &right, span),
         },
         BinaryOperator::Divide => match (left, right) {
-            (ConstantValue::Number(left), ConstantValue::Number(right)) => {
+            (ConstantValue::Int(left), ConstantValue::Int(right)) => {
+                if right == 0 {
+                    Err(ConstantEvaluationError::new(span, "Int division by zero"))
+                } else {
+                    left.checked_div(right)
+                        .map(ConstantValue::Int)
+                        .ok_or_else(|| ConstantEvaluationError::new(span, "Int division overflow"))
+                }
+            }
+            (ConstantValue::Float(left), ConstantValue::Float(right)) => {
                 if right == 0.0 {
                     Err(ConstantEvaluationError::new(
                         span,
                         "annotation constant expression cannot divide by zero",
                     ))
                 } else {
-                    finite_number(left / right, span)
+                    finite_float(left / right, span)
                 }
             }
             (left, right) => numeric_operand_mismatch("division", &left, &right, span),
         },
         BinaryOperator::Remainder => match (left, right) {
-            (ConstantValue::Number(left), ConstantValue::Number(right)) => {
+            (ConstantValue::Int(left), ConstantValue::Int(right)) => {
+                if right == 0 {
+                    Err(ConstantEvaluationError::new(span, "Int remainder by zero"))
+                } else {
+                    left.checked_rem(right)
+                        .map(ConstantValue::Int)
+                        .ok_or_else(|| ConstantEvaluationError::new(span, "Int remainder overflow"))
+                }
+            }
+            (ConstantValue::Float(left), ConstantValue::Float(right)) => {
                 if right == 0.0 {
                     Err(ConstantEvaluationError::new(
                         span,
                         "annotation constant expression cannot divide by zero",
                     ))
                 } else {
-                    finite_number(left % right, span)
+                    finite_float(left % right, span)
                 }
             }
             (left, right) => numeric_operand_mismatch("remainder", &left, &right, span),
         },
         BinaryOperator::Exponent => match (left, right) {
-            (ConstantValue::Number(left), ConstantValue::Number(right)) => {
-                finite_number(left.powf(right), span)
+            (ConstantValue::Int(left), ConstantValue::Int(right)) => {
+                let Ok(exp) = u32::try_from(right) else {
+                    return Err(ConstantEvaluationError::new(
+                        span,
+                        "Int exponentiation requires a non-negative 32-bit exponent",
+                    ));
+                };
+                left.checked_pow(exp)
+                    .map(ConstantValue::Int)
+                    .ok_or_else(|| {
+                        ConstantEvaluationError::new(span, "Int exponentiation overflow")
+                    })
+            }
+            (ConstantValue::Float(left), ConstantValue::Float(right)) => {
+                finite_float(left.powf(right), span)
             }
             (left, right) => numeric_operand_mismatch("exponentiation", &left, &right, span),
         },
@@ -4706,7 +4837,7 @@ fn numeric_operand_mismatch(
     Err(ConstantEvaluationError::new(
         span,
         format!(
-            "annotation {operation} requires matching Number or BigInt operands, found `{}` and `{}`",
+            "annotation {operation} requires matching Int or Float operands, found `{}` and `{}`",
             left.category(),
             right.category()
         ),
@@ -4726,7 +4857,8 @@ fn constant_ordering(
     span: Span,
 ) -> Result<std::cmp::Ordering, ConstantEvaluationError> {
     match (left, right) {
-        (ConstantValue::Number(left), ConstantValue::Number(right)) => {
+        (ConstantValue::Int(left), ConstantValue::Int(right)) => Ok(left.cmp(right)),
+        (ConstantValue::Float(left), ConstantValue::Float(right)) => {
             left.partial_cmp(right).ok_or_else(|| {
                 ConstantEvaluationError::new(
                     span,
@@ -4734,7 +4866,6 @@ fn constant_ordering(
                 )
             })
         }
-        (ConstantValue::BigInt(left), ConstantValue::BigInt(right)) => Ok(left.cmp(right)),
         (ConstantValue::Boolean(left), ConstantValue::Boolean(right)) => Ok(left.cmp(right)),
         _ => match (left.string_units(), right.string_units()) {
             (Some(left), Some(right)) => Ok(left.cmp(right)),
@@ -4753,18 +4884,12 @@ fn apply_bitwise_binary(
     span: Span,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
     match (left, right) {
-        (ConstantValue::Number(left), ConstantValue::Number(right)) => {
-            let left = number_to_int32(left);
-            let right = number_to_int32(right);
+        (ConstantValue::Int(left), ConstantValue::Int(right)) => {
+            let shift = (right as u32) & 63;
             let value = match operator {
-                BinaryOperator::ShiftLeft => left.wrapping_shl(number_to_uint32(right as f64) & 31),
-                BinaryOperator::ShiftRight => {
-                    left.wrapping_shr(number_to_uint32(right as f64) & 31)
-                }
-                BinaryOperator::UnsignedShiftRight => {
-                    let value = (left as u32).wrapping_shr(number_to_uint32(right as f64) & 31);
-                    return Ok(ConstantValue::Number(f64::from(value)));
-                }
+                BinaryOperator::ShiftLeft => left.wrapping_shl(shift),
+                BinaryOperator::ShiftRight => left.wrapping_shr(shift),
+                BinaryOperator::UnsignedShiftRight => ((left as u64).wrapping_shr(shift)) as i64,
                 BinaryOperator::BitwiseAnd => left & right,
                 BinaryOperator::BitwiseOr => left | right,
                 BinaryOperator::BitwiseXor => left ^ right,
@@ -4775,26 +4900,33 @@ fn apply_bitwise_binary(
                     ));
                 }
             };
-            Ok(ConstantValue::Number(f64::from(value)))
+            Ok(ConstantValue::Int(value))
         }
-        (left, right) => numeric_operand_mismatch("bitwise operation", &left, &right, span),
+        (left, right) => Err(ConstantEvaluationError::new(
+            span,
+            format!(
+                "annotation bitwise operation requires Int operands, found `{}` and `{}`",
+                left.category(),
+                right.category()
+            ),
+        )),
     }
 }
 
 pub(crate) enum ConstantConversion {
-    Number,
+    Int,
+    Float,
     String,
     Boolean,
-    BigInt,
 }
 
 impl ConstantConversion {
     pub(crate) fn from_std_name(name: &str) -> Option<Self> {
         match name {
-            "Number" => Some(Self::Number),
+            "Int" => Some(Self::Int),
+            "Float" => Some(Self::Float),
             "String" => Some(Self::String),
             "Boolean" => Some(Self::Boolean),
-            "BigInt" => Some(Self::BigInt),
             _ => None,
         }
     }
@@ -4806,20 +4938,50 @@ pub(crate) fn apply_constant_conversion(
     span: Span,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
     match conversion {
-        ConstantConversion::Number => match value {
-            ConstantValue::Number(value) => {
-                if value.is_finite() {
-                    Ok(ConstantValue::Number(value))
-                } else {
-                    Err(ConstantEvaluationError::new(
+        ConstantConversion::Int => match value {
+            ConstantValue::Int(value) => Ok(ConstantValue::Int(value)),
+            ConstantValue::Float(value) if value.is_finite() && value.fract() == 0.0 => {
+                const I64_UPPER_BOUND: f64 = 9_223_372_036_854_775_808.0;
+                if value < i64::MIN as f64 || value >= I64_UPPER_BOUND {
+                    return Err(ConstantEvaluationError::new(
                         span,
-                        "annotation Number conversion produced a non-finite value",
-                    ))
+                        "annotation Int conversion requires a value in the 64-bit signed integer range",
+                    ));
                 }
+                Ok(ConstantValue::Int(value as i64))
             }
-            ConstantValue::BigInt(value) => bigint::to_number(&value)
-                .map(ConstantValue::Number)
-                .map_err(|message| ConstantEvaluationError::new(span, message)),
+            ConstantValue::Float(_) => Err(ConstantEvaluationError::new(
+                span,
+                "annotation Int conversion requires a finite integer value",
+            )),
+            ConstantValue::String(value) => parse_int_literal(value.trim())
+                .map(ConstantValue::Int)
+                .ok_or_else(|| {
+                    ConstantEvaluationError::new(
+                        span,
+                        "annotation Int conversion requires a valid integer String",
+                    )
+                }),
+            ConstantValue::UnpairedString(_) => Err(ConstantEvaluationError::new(
+                span,
+                "annotation Int conversion requires a valid integer String",
+            )),
+            ConstantValue::Boolean(value) => Ok(ConstantValue::Int(i64::from(value))),
+            value => Err(ConstantEvaluationError::new(
+                span,
+                format!(
+                    "annotation Int conversion does not accept `{}`",
+                    value.category()
+                ),
+            )),
+        },
+        ConstantConversion::Float => match value {
+            ConstantValue::Float(value) if value.is_finite() => Ok(ConstantValue::Float(value)),
+            ConstantValue::Float(_) => Err(ConstantEvaluationError::new(
+                span,
+                "annotation Float conversion produced a non-finite value",
+            )),
+            ConstantValue::Int(value) => Ok(ConstantValue::Float(value as f64)),
             ConstantValue::String(value) => {
                 let text = value.trim();
                 let value = if text.is_empty() {
@@ -4828,26 +4990,20 @@ pub(crate) fn apply_constant_conversion(
                     parse_numeric_text(text, false).ok_or_else(|| {
                         ConstantEvaluationError::new(
                             span,
-                            "annotation Number conversion requires a valid numeric String",
+                            "annotation Float conversion requires a valid numeric String",
                         )
                     })?
                 };
-                finite_number(value, span)
+                finite_float(value, span)
             }
             ConstantValue::UnpairedString(_) => Err(ConstantEvaluationError::new(
                 span,
-                "annotation Number conversion requires a valid numeric String",
-            )),
-            ConstantValue::Boolean(value) => Ok(ConstantValue::Number(f64::from(u8::from(value)))),
-            ConstantValue::Null => Ok(ConstantValue::Number(0.0)),
-            ConstantValue::Undefined => Err(ConstantEvaluationError::new(
-                span,
-                "annotation Number conversion of undefined is not a finite Number",
+                "annotation Float conversion requires a valid numeric String",
             )),
             value => Err(ConstantEvaluationError::new(
                 span,
                 format!(
-                    "annotation Number conversion does not accept `{}`",
+                    "annotation Float conversion does not accept `{}`",
                     value.category()
                 ),
             )),
@@ -4864,27 +5020,6 @@ pub(crate) fn apply_constant_conversion(
                 )
             }),
         ConstantConversion::Boolean => Ok(ConstantValue::Boolean(constant_is_truthy(&value))),
-        ConstantConversion::BigInt => match value {
-            ConstantValue::BigInt(value) => Ok(ConstantValue::BigInt(value)),
-            ConstantValue::Boolean(value) => Ok(ConstantValue::BigInt(BigInt::from(value))),
-            ConstantValue::String(value) => bigint::from_string(&value)
-                .map(ConstantValue::BigInt)
-                .map_err(|message| ConstantEvaluationError::new(span, message)),
-            ConstantValue::UnpairedString(_) => Err(ConstantEvaluationError::new(
-                span,
-                "BigInt conversion requires an integer String",
-            )),
-            ConstantValue::Number(value) => bigint::from_number(value)
-                .map(ConstantValue::BigInt)
-                .map_err(|message| ConstantEvaluationError::new(span, message)),
-            value => Err(ConstantEvaluationError::new(
-                span,
-                format!(
-                    "annotation BigInt conversion does not accept `{}`",
-                    value.category()
-                ),
-            )),
-        },
     }
 }
 
@@ -4893,7 +5028,7 @@ pub(crate) fn evaluate_constant_length(
     span: Span,
 ) -> Result<ConstantValue, ConstantEvaluationError> {
     if let ConstantValue::Array(elements) = &object {
-        return Ok(ConstantValue::Number(elements.len() as f64));
+        return Ok(ConstantValue::Int(elements.len() as i64));
     }
     let Some(units) = object.string_units() else {
         return Err(ConstantEvaluationError::new(
@@ -4901,24 +5036,25 @@ pub(crate) fn evaluate_constant_length(
             "length requires a constant String or array receiver",
         ));
     };
-    Ok(ConstantValue::Number(units.count() as f64))
+    Ok(ConstantValue::Int(units.count() as i64))
 }
 
 pub(crate) fn index_utf16_string(
     units: impl Iterator<Item = u16> + Clone,
-    index: Option<f64>,
+    index: Option<i64>,
 ) -> Result<Utf16String, String> {
-    let Some(index) =
-        index.filter(|index| index.is_finite() && *index >= 0.0 && index.fract() == 0.0)
-    else {
-        return Err("string index must be a finite non-negative integer Number".to_owned());
+    let Some(index) = index.filter(|index| *index >= 0) else {
+        return Err("string index must be a non-negative Int".to_owned());
     };
-    let unit = units.clone().nth(index as usize).ok_or_else(|| {
-        format!(
-            "string index {index} is out of bounds; the string has {} UTF-16 code unit(s)",
-            units.count()
-        )
-    })?;
+    let unit = usize::try_from(index)
+        .ok()
+        .and_then(|idx| units.clone().nth(idx))
+        .ok_or_else(|| {
+            format!(
+                "string index {index} is out of bounds; the string has {} UTF-16 code unit(s)",
+                units.count()
+            )
+        })?;
     Ok(Utf16String(vec![unit]))
 }
 
@@ -4929,7 +5065,7 @@ pub(crate) fn evaluate_constant_index(
 ) -> Result<ConstantValue, ConstantEvaluationError> {
     if let Some(units) = object.string_units() {
         let index = match index {
-            ConstantValue::Number(index) => Some(*index),
+            ConstantValue::Int(index) => Some(*index),
             _ => None,
         };
         return index_utf16_string(units, index)
@@ -4960,7 +5096,7 @@ pub(crate) fn constant_index_value(
     index: &ConstantValue,
     span: Span,
 ) -> Result<usize, ConstantEvaluationError> {
-    let ConstantValue::Number(index) = index else {
+    let ConstantValue::Int(index) = index else {
         return Err(ConstantEvaluationError::new(
             span,
             crate::evaluation::INVALID_ARRAY_INDEX,
@@ -4972,11 +5108,11 @@ pub(crate) fn constant_index_value(
 
 fn constant_matches_literal(value: &ConstantValue, literal: &TypeLiteral) -> bool {
     match (value, literal) {
-        (ConstantValue::Number(value), TypeLiteral::Number(text)) => {
-            parse_number_literal(text).is_some_and(|literal| *value == literal)
+        (ConstantValue::Int(value), TypeLiteral::Int(text)) => {
+            parse_int_literal(text).is_some_and(|literal| *value == literal)
         }
-        (ConstantValue::BigInt(value), TypeLiteral::BigInt(text)) => {
-            parse_bigint_literal(text).is_some_and(|literal| *value == literal)
+        (ConstantValue::Float(value), TypeLiteral::Float(text)) => {
+            parse_float_literal(text).is_some_and(|literal| *value == literal)
         }
         (ConstantValue::String(value), TypeLiteral::String(literal)) => value == &literal.value,
         (ConstantValue::Boolean(value), TypeLiteral::Boolean(literal)) => value == literal,
@@ -4991,11 +5127,11 @@ pub(crate) fn constant_matches_pattern_literal(
     literal: &PatternLiteral,
 ) -> bool {
     match (value, literal) {
-        (ConstantValue::Number(value), PatternLiteral::Number(text)) => parse_number_literal(text)
-            .is_some_and(|literal| *value == literal || (value.is_nan() && literal.is_nan())),
-        (ConstantValue::BigInt(value), PatternLiteral::BigInt(text)) => {
-            parse_bigint_literal(text).is_some_and(|literal| *value == literal)
+        (ConstantValue::Int(value), PatternLiteral::Int(text)) => {
+            parse_int_literal(text).is_some_and(|literal| *value == literal)
         }
+        (ConstantValue::Float(value), PatternLiteral::Float(text)) => parse_float_literal(text)
+            .is_some_and(|literal| *value == literal || (value.is_nan() && literal.is_nan())),
         (ConstantValue::String(value), PatternLiteral::String(literal)) => value == &literal.value,
         (ConstantValue::Boolean(value), PatternLiteral::Boolean(literal)) => value == literal,
         (ConstantValue::Null, PatternLiteral::Null)
@@ -5101,7 +5237,7 @@ fn annotation_type_display(type_node: &TypeNode) -> String {
         }
         TypeNodeKind::Literal(literal) => match literal {
             TypeLiteral::String(value) => format!("{:?}", value.value),
-            TypeLiteral::Number(value) | TypeLiteral::BigInt(value) => value.clone(),
+            TypeLiteral::Int(value) | TypeLiteral::Float(value) => value.clone(),
             TypeLiteral::Boolean(value) => value.to_string(),
             TypeLiteral::Null => "null".to_owned(),
             TypeLiteral::Undefined => "undefined".to_owned(),
@@ -5160,7 +5296,7 @@ fn annotation_parameter_modifier_is_allowed(modifier: ParameterModifier) -> bool
 fn is_allowed_annotation_primitive(name: &str) -> bool {
     matches!(
         name,
-        "Number" | "String" | "Boolean" | "BigInt" | "null" | "undefined"
+        "Int" | "Float" | "String" | "Boolean" | "null" | "undefined"
     )
 }
 

@@ -30,8 +30,8 @@ fn qualified_typeof_preserves_namespace_value_member_types() {
     assert_resolve_ok(
         r#"
 namespace Members {
-  export const count: Number = 1
-  export function make(value: Number): String {
+  export const count: Int = 1
+  export function make(value: Int): String {
     return "ok"
   }
   export enum Kind {
@@ -74,7 +74,7 @@ fn qualified_typeof_does_not_widen_namespace_value_members_to_object() {
     let diagnostics = check(
         r#"
 namespace Members {
-  export const count: Number = 1
+  export const count: Int = 1
   export enum Kind {
     First = 0,
   }
@@ -105,7 +105,7 @@ fn qualified_typeof_missing_namespace_member_is_diagnosed() {
         r#"
 namespace Members {
   export namespace Nested {
-    export const value: Number = 1
+    export const value: Int = 1
   }
 }
 
@@ -139,8 +139,8 @@ fn import_star_typeof_preserves_linked_value_member_types_and_class_identity() {
         (
             "src/item.tsp",
             r#"
-export const count: Number = 1
-export function make(value: Number): String {
+export const count: Int = 1
+export function make(value: Int): String {
   return "ok"
 }
 export class Item {
@@ -183,8 +183,8 @@ fn import_star_typeof_does_not_widen_module_values_to_object() {
         (
             "src/lib.tsp",
             r#"
-export const count: Number = 1
-export function make(value: Number): String {
+export const count: Int = 1
+export function make(value: Int): String {
   return "ok"
 }
 export class Item {}
@@ -215,7 +215,7 @@ const make: typeof Lib.make = Lib.Item
 #[test]
 fn import_star_typeof_missing_member_is_diagnosed() {
     let diagnostics = project_diagnostics(&[
-        ("src/lib.tsp", "export const count: Number = 1"),
+        ("src/lib.tsp", "export const count: Int = 1"),
         (
             "src/main.tsp",
             r#"

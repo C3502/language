@@ -141,8 +141,8 @@ fn linked_cycles_propagate_the_required_slot_and_publish_metadata() {
 import type { Model } from "./model"
 import { forward } from "./forward"
 function useModel(value: Model): void {
-  const safe = forward<Model, Number>(value, 1)
-  const bad = forward<Number, Model>(1, value)
+  const safe = forward<Model, Int>(value, 1)
+  const bad = forward<Int, Model>(1, value)
 }
 "#;
     let forward = r#"
@@ -223,7 +223,7 @@ export class Checker {
 fn runtime_type_parameters_do_not_trigger_false_constraint_or_implements_errors() {
     let source = r#"
 interface Hashable {
-  hash(): Number
+  hash(): Int
 }
 interface Visitor<K extends Hashable, V, Source> {
   (value: V, key: K, source: Source): void

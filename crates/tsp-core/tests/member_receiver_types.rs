@@ -25,7 +25,7 @@ class C {
 }
 interface I {
     me(): this { return this }
-    bad(): Number { return this }
+    bad(): Int { return this }
 }
 "#,
         &[
@@ -67,7 +67,7 @@ interface Fluent {
     choose(other: this): this { return other }
 }
 interface Extended extends Fluent { label: String }
-class Item implements Fluent { count: Number = 0 }
+class Item implements Fluent { count: Int = 0 }
 function read(value: Extended): String {
     const bound = value.me
     return bound().label
@@ -75,7 +75,7 @@ function read(value: Extended): String {
 function use(item: Item, other: Fluent): void {
     const same: Item = item.me()
     const bound = item.choose
-    const count: Number = bound(item).count
+    const count: Int = bound(item).count
     bound(other)
 }
 "#,
@@ -97,8 +97,8 @@ class Box<T> {
         return saved
     }
 }
-const get = new Box<Number>().me
-const number: Number = get().read()
+const get = new Box<Int>().me
+const number: Int = get().read()
 const wrong: String = get().read()
 "#,
         &[("initializer-type-mismatch", "get().read()")],
@@ -147,11 +147,11 @@ export class Base {
 "#;
     let main = r#"
 import { Base } from "./base"
-class Child extends Base { value: Number = 1 }
+class Child extends Base { value: Int = 1 }
 const child = new Child()
 const explicit = child.explicit
 const get = child.closure()
-const n: Number = explicit().value
+const n: Int = explicit().value
 const s: String = get().value
 "#;
     let diagnostics = check_project_sources(&[
@@ -178,14 +178,14 @@ class Base {
     static method(): this { return this }
 }
 class Child extends Base {
-    value: Number = 1
+    value: Int = 1
     static text: String = 'child'
 }
 const ctor = Child.method
 const text: String = ctor().text
-const wrong: Number = ctor().text
+const wrong: Int = ctor().text
 const instance = new Child()
-const value: Number = instance.same.value
+const value: Int = instance.same.value
 const mismatch: String = instance.same.value
 "#,
         &[
@@ -219,9 +219,9 @@ fn primitive_interface_defaults_return_the_primitive_receiver() {
     assert_diagnostics(
         r#"
 declare global {
-    interface Number { me(): this { return this } }
+    interface Int { me(): this { return this } }
 }
-const good: Number = (4).me()
+const good: Int = (4).me()
 const wrong: String = (4).me()
 "#,
         &[("initializer-type-mismatch", "(4).me()")],

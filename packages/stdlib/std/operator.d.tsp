@@ -140,10 +140,10 @@ export interface BitwiseXor<Operand = this, Output = this> {
 
 /**
  * Left-shift protocol for `a << b`.
- * @typeParam Operand The shift-distance type. It defaults to `Number`.
+ * @typeParam Operand The shift-distance type. It defaults to `Int`.
  * @typeParam Output The result type, normally the receiver type.
  */
-export interface LeftShift<Operand = Number, Output = this> {
+export interface LeftShift<Operand = Int, Output = this> {
   /**
    * Implements `a << b`.
    * @param operand The shift distance.
@@ -154,10 +154,10 @@ export interface LeftShift<Operand = Number, Output = this> {
 
 /**
  * Sign-propagating right-shift protocol for `a >> b`.
- * @typeParam Operand The shift-distance type. It defaults to `Number`.
+ * @typeParam Operand The shift-distance type. It defaults to `Int`.
  * @typeParam Output The result type, normally the receiver type.
  */
-export interface RightShift<Operand = Number, Output = this> {
+export interface RightShift<Operand = Int, Output = this> {
   /**
    * Implements `a >> b`.
    * @param operand The shift distance.
@@ -168,10 +168,10 @@ export interface RightShift<Operand = Number, Output = this> {
 
 /**
  * Unsigned right-shift protocol for `a >>> b`.
- * @typeParam Operand The shift-distance type. It defaults to `Number`.
+ * @typeParam Operand The shift-distance type. It defaults to `Int`.
  * @typeParam Output The result type, normally the receiver type.
  */
-export interface UnsignedRightShift<Operand = Number, Output = this> {
+export interface UnsignedRightShift<Operand = Int, Output = this> {
   /**
    * Implements `a >>> b`.
    * @param operand The shift distance.

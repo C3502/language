@@ -34,13 +34,13 @@ fn accepts_compatible_array_and_tuple_spreads() {
         r#"
 import type { Iterable } from "std/collections"
 
-function take(value: Number): void {}
-function pair(first: Number, second: String): void {}
-function rest(...values: Number[]): void {}
-function copyIterable(values: Iterable<Number>): Number[] {
+function take(value: Int): void {}
+function pair(first: Int, second: String): void {}
+function rest(...values: Int[]): void {}
+function copyIterable(values: Iterable<Int>): Int[] {
   return [...values]
 }
-function forwardIterable(values: Iterable<Number>): void {
+function forwardIterable(values: Iterable<Int>): void {
   rest(...values)
 }
 
@@ -48,21 +48,21 @@ take(...[1])
 pair(...[1, "one"])
 rest(...[1, 2])
 
-const numbers: Number[] = [1, 2]
-const tuple: [Number, String] = [1, "one"]
-const single: [Number] = [1]
-const readonlyNumbers: readonly [Number] = [1]
+const numbers: Int[] = [1, 2]
+const tuple: [Int, String] = [1, "one"]
+const single: [Int] = [1]
+const readonlyNumbers: readonly [Int] = [1]
 
 take(...single)
 pair(...tuple)
 rest(...numbers)
 
-const copiedNumbers: Number[] = [...numbers]
-const copiedReadonlyNumbers: readonly Number[] = [...numbers]
-const copiedLiteralNumbers: Number[] = [...[1, 2]]
-const copiedTuple: [Number, String] = [...tuple]
-const copiedLiteralTuple: [Number] = [...[1]]
-const copiedReadonly: Number[] = [...readonlyNumbers]
+const copiedNumbers: Int[] = [...numbers]
+const copiedReadonlyNumbers: readonly Int[] = [...numbers]
+const copiedLiteralNumbers: Int[] = [...[1, 2]]
+const copiedTuple: [Int, String] = [...tuple]
+const copiedLiteralTuple: [Int] = [...[1]]
+const copiedReadonly: Int[] = [...readonlyNumbers]
 const copiedString: String[] = [..."abc"]
 "#,
     );
@@ -72,21 +72,21 @@ const copiedString: String[] = [..."abc"]
 fn rejects_incompatible_array_literal_spread_elements() {
     assert_code(
         r#"
-const values: Number[] = [1, 2]
+const values: Int[] = [1, 2]
 const copied: String[] = [...values]
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
-const values: [Number] = [1]
+const values: [Int] = [1]
 const copied: String[] = [...values]
 "#,
         "initializer-type-mismatch",
     );
     assert_code(
         r#"
-const values: readonly [Number] = [1]
+const values: readonly [Int] = [1]
 const copied: String[] = [...values]
 "#,
         "initializer-type-mismatch",
@@ -99,7 +99,7 @@ const copied: [String] = [...[1]]
     );
     assert_code(
         r#"
-const copied: Number[] = [..."abc"]
+const copied: Int[] = [..."abc"]
 "#,
         "initializer-type-mismatch",
     );
@@ -107,7 +107,7 @@ const copied: Number[] = [..."abc"]
         r#"
 import type { Iterable } from "std/collections"
 
-function copy(values: Iterable<Number>): String[] {
+function copy(values: Iterable<Int>): String[] {
   return [...values]
 }
 "#,
@@ -119,7 +119,7 @@ function copy(values: Iterable<Number>): String[] {
 fn checks_tuple_spread_arguments_by_position_and_count() {
     assert_code(
         r#"
-function take(value: Number): void {}
+function take(value: Int): void {}
 const args: [String] = ["x"]
 take(...args)
 "#,
@@ -127,14 +127,14 @@ take(...args)
     );
     assert_code(
         r#"
-function take(value: Number): void {}
+function take(value: Int): void {}
 take(...["x"])
 "#,
         "argument-type",
     );
     assert_code(
         r#"
-function take(value: Number): void {}
+function take(value: Int): void {}
 const args: readonly [String] = ["x"]
 take(...args)
 "#,
@@ -142,15 +142,15 @@ take(...args)
     );
     assert_code(
         r#"
-function pair(first: Number, second: String): void {}
-const args: [String, Number] = ["x", 1]
+function pair(first: Int, second: String): void {}
+const args: [String, Int] = ["x", 1]
 pair(...args)
 "#,
         "argument-type",
     );
     assert_code(
         r#"
-function take(value: Number): void {}
+function take(value: Int): void {}
 const args: [] = []
 take(...args)
 "#,
@@ -158,15 +158,15 @@ take(...args)
     );
     assert_code(
         r#"
-function take(value: Number): void {}
+function take(value: Int): void {}
 take(...[])
 "#,
         "argument-count",
     );
     assert_code(
         r#"
-function take(value: Number): void {}
-const args: [Number, Number] = [1, 2]
+function take(value: Int): void {}
+const args: [Int, Int] = [1, 2]
 take(...args)
 "#,
         "argument-count",
@@ -178,7 +178,7 @@ fn checks_tuple_spreads_for_methods_function_values_and_constructors() {
     assert_code(
         r#"
 class Service {
-  run(value: Number): void {}
+  run(value: Int): void {}
 }
 
 const service = new Service()
@@ -189,7 +189,7 @@ service.run(...args)
     );
     assert_code(
         r#"
-const callback: (value: Number) => void = (value: Number): void => {}
+const callback: (value: Int) => void = (value: Int): void => {}
 const args: [String] = ["x"]
 callback(...args)
 "#,
@@ -198,7 +198,7 @@ callback(...args)
     assert_code(
         r#"
 class Box {
-  constructor(value: Number) {}
+  constructor(value: Int) {}
 }
 
 const args: [String] = ["x"]
@@ -209,7 +209,7 @@ new Box(...args)
     assert_code(
         r#"
 namespace Tools {
-  export function take(value: Number): void {}
+  export function take(value: Int): void {}
 }
 
 const args: [String] = ["x"]
@@ -220,10 +220,10 @@ Tools.take(...args)
     assert_code(
         r#"
 interface Mapper {
-  (value: Number): void
+  (value: Int): void
 }
 
-function accept(value: Number): void {}
+function accept(value: Int): void {}
 
 const mapper: Mapper = accept
 const args: [String] = ["x"]
@@ -238,18 +238,18 @@ fn checks_array_spread_against_rest_parameters_conservatively() {
     resolve_ok(
         r#"
 function none(): void {}
-const values: Number[] = []
+const values: Int[] = []
 none(...values)
 
 function collect<T>(...values: T[]): T[] {
   return values
 }
-const collected: Number[] = collect(...values)
+const collected: Int[] = collect(...values)
 "#,
     );
     assert_code(
         r#"
-function consume(...values: Number[]): void {}
+function consume(...values: Int[]): void {}
 const values: String[] = ["x"]
 consume(...values)
 "#,
@@ -258,7 +258,7 @@ consume(...values)
     assert_code(
         r#"
 class Service {
-  run(...values: Number[]): void {}
+  run(...values: Int[]): void {}
 }
 
 const service = new Service()
@@ -269,7 +269,7 @@ service.run(...values)
     );
     assert_code(
         r#"
-const callback: (...values: Number[]) => void = (...values: Number[]): void => {}
+const callback: (...values: Int[]) => void = (...values: Int[]): void => {}
 const values: String[] = ["x"]
 callback(...values)
 "#,
@@ -281,7 +281,7 @@ function collect<T>(...values: T[]): T[] {
   return values
 }
 const values: String[] = ["x"]
-const collected: Number[] = collect<Number>(...values)
+const collected: Int[] = collect<Int>(...values)
 "#,
         "argument-type",
     );
@@ -295,13 +295,13 @@ class Tools {
 
 const tools = new Tools()
 const values: String[] = ["x"]
-const collected: Number[] = tools.collect<Number>(...values)
+const collected: Int[] = tools.collect<Int>(...values)
 "#,
         "argument-type",
     );
     assert_code(
         r#"
-function collect<T extends Number>(...values: T[]): T[] {
+function collect<T extends Int>(...values: T[]): T[] {
   return values
 }
 const values: String[] = ["x"]
@@ -315,14 +315,14 @@ collect(...values)
 fn rejects_known_non_iterable_spread_operands() {
     assert_code(
         r#"
-function take(...values: Number[]): void {}
+function take(...values: Int[]): void {}
 take(...1)
 "#,
         "spread-type",
     );
     assert_code(
         r#"
-const invalid: Number[] = [...1]
+const invalid: Int[] = [...1]
 "#,
         "spread-type",
     );
@@ -332,18 +332,18 @@ const invalid: Number[] = [...1]
 fn leaves_unknown_spread_operands_conservative() {
     resolve_ok(
         r#"
-function take(...values: Number[]): void {}
+function take(...values: Int[]): void {}
 const args: unknown = []
 take(...args)
 const inferred = [...args]
-const numbers: Number[] = [...args]
-const tuple: [Number] = [...args]
+const numbers: Int[] = [...args]
+const tuple: [Int] = [...args]
 "#,
     );
     assert_code(
         r#"
 const args: unknown = []
-const values: Number[] = [...args, "x"]
+const values: Int[] = [...args, "x"]
 "#,
         "initializer-type-mismatch",
     );

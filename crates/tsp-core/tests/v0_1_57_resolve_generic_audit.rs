@@ -61,7 +61,7 @@ interface Identity {
   <T>(value: T): T
 }
 
-function bad<T>(value: T): Number {
+function bad<T>(value: T): Int {
   return 1
 }
 
@@ -76,7 +76,7 @@ interface Identity {
   <T>(value: T): T
 }
 
-function bad<T>(value: Number): T {
+function bad<T>(value: Int): T {
   return 1 as unknown as T
 }
 
@@ -96,7 +96,7 @@ interface Box<T> {
 
 interface StringBox extends Box<String> {}
 interface Producer {
-  (): Box<Number>
+  (): Box<Int>
 }
 
 function produce(): StringBox {
@@ -123,7 +123,7 @@ class Derived extends Base<String> {}
 
 type Method = Derived["method"]
 const method: Method = new Derived().method
-const value: Number = method(1)
+const value: Int = method(1)
 "#,
     );
 }
@@ -158,11 +158,11 @@ fn namespace_members_merge_independent_of_declaration_order() {
 namespace Outer {
   export namespace M {}
   export class M {
-    static value: Number = 1
+    static value: Int = 1
   }
 }
 
-const value: Number = Outer.M.value
+const value: Int = Outer.M.value
 "#,
     );
 }

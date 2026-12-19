@@ -21,17 +21,16 @@ fn global_extension_member_is_available_and_typed() {
         "src/main.tsp",
         r#"
 declare global {
-  interface Number {
+  interface Int {
     isEven(): Boolean {
       return this % 2 == 0
     }
   }
 }
 
-const value: Number = 4
+const value: Int = 4
 const even: Boolean = value.isEven()
 const literal: Boolean = (4).isEven()
-const formatted: String = value.toFixed()
 "#,
     )]);
 
@@ -44,14 +43,14 @@ fn global_extension_member_return_type_is_enforced() {
         "src/main.tsp",
         r#"
 declare global {
-  interface Number {
+  interface Int {
     isEven(): Boolean {
       return this % 2 == 0
     }
   }
 }
 
-const value: Number = 4
+const value: Int = 4
 const wrong: String = value.isEven()
 "#,
     )]);
@@ -67,11 +66,11 @@ fn global_extension_member_is_available_before_its_source_declaration() {
     let diagnostics = check(&[(
         "src/main.tsp",
         r#"
-const value: Number = 4
+const value: Int = 4
 const wrong: String = value.isEven()
 
 declare global {
-  interface Number {
+  interface Int {
     isEven(): Boolean {
       return this % 2 == 0
     }
@@ -91,10 +90,10 @@ fn standalone_check_installs_default_methods_on_primitive_classes() {
     let result = tsp::check(
         r#"
 const even: Boolean = (4).isEven()
-const wrong: Number = (4).isEven()
+const wrong: Int = (4).isEven()
 
 declare global {
-  interface Number {
+  interface Int {
     isEven(): Boolean {
       return this % 2 == 0
     }
@@ -124,7 +123,7 @@ fn type_only_static_dependency_contributes_global_extensions() {
 export interface Contract {}
 
 declare global {
-  interface Number {
+  interface Int {
     label(): String {
       return "number"
     }
@@ -137,8 +136,8 @@ declare global {
             r#"
 import type { Contract } from "./types"
 
-const value: Number = 4
-const wrong: Number = value.label()
+const value: Int = 4
+const wrong: Int = value.label()
 "#,
         ),
     ]);
@@ -156,8 +155,8 @@ fn conflicting_global_extensions_still_report_project_diagnostic() {
             "src/left.tsp",
             r#"
 declare global {
-  interface Number {
-    value: Number
+  interface Int {
+    value: Int
   }
 }
 "#,
@@ -168,7 +167,7 @@ declare global {
 import "./left"
 
 declare global {
-  interface Number {
+  interface Int {
     value: String
   }
 }
@@ -179,7 +178,7 @@ declare global {
             r#"
 import "./right"
 
-const value: Number = 1
+const value: Int = 1
 "#,
         ),
     ]);

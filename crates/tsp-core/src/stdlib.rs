@@ -6,7 +6,7 @@
 
 mod ast;
 
-pub(super) use ast::{exports as ast_exports, AST_NODE_TYPE_NAMES};
+pub(super) use ast::exports as ast_exports;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StdExportKind {
@@ -206,6 +206,7 @@ pub struct StdTypeContract {
 pub struct StdExport {
     pub name: &'static str,
     pub kind: StdExportKind,
+    pub namespace: bool,
     pub identity: &'static str,
     pub type_arguments: Option<(usize, usize)>,
     pub type_parameter_names: &'static [&'static str],
@@ -226,6 +227,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::Type,
+            namespace: false,
             identity: name,
             type_arguments: Some((0, 0)),
             type_parameter_names: &[],
@@ -238,6 +240,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::Type,
+            namespace: false,
             identity: name,
             type_arguments: Some((required, total)),
             type_parameter_names: &[],
@@ -250,6 +253,20 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::Value,
+            namespace: false,
+            identity: name,
+            type_arguments: Some((0, 0)),
+            type_parameter_names: &[],
+            constructible: false,
+            enum_members: None,
+        }
+    }
+
+    const fn namespace(name: &'static str) -> Self {
+        Self {
+            name,
+            kind: StdExportKind::Value,
+            namespace: true,
             identity: name,
             type_arguments: Some((0, 0)),
             type_parameter_names: &[],
@@ -262,6 +279,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::BuiltinMacro,
+            namespace: false,
             identity,
             type_arguments: None,
             type_parameter_names: &[],
@@ -274,6 +292,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::MetaAnnotation,
+            namespace: false,
             identity,
             type_arguments: None,
             type_parameter_names: &[],
@@ -290,6 +309,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::TypeAndValue,
+            namespace: false,
             identity: name,
             type_arguments: Some((required, total)),
             type_parameter_names: &[],
@@ -302,6 +322,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::TypeAndValue,
+            namespace: false,
             identity: name,
             type_arguments: Some((0, 0)),
             type_parameter_names: &[],
@@ -314,6 +335,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::TypeAndValue,
+            namespace: false,
             identity: name,
             type_arguments: Some((required, total)),
             type_parameter_names: &[],
@@ -341,6 +363,7 @@ impl StdExport {
         Self {
             name,
             kind: StdExportKind::TypeAndValue,
+            namespace: false,
             identity: name,
             type_arguments: Some((required, total)),
             type_parameter_names,
@@ -348,27 +371,9 @@ impl StdExport {
             enum_members: Some(members),
         }
     }
-
-    const fn enumeration_alias(
-        name: &'static str,
-        identity: &'static str,
-        required: usize,
-        total: usize,
-        members: &'static [StdEnumMember],
-    ) -> Self {
-        Self {
-            name,
-            kind: StdExportKind::TypeAndValue,
-            identity,
-            type_arguments: Some((required, total)),
-            type_parameter_names: &[],
-            constructible: false,
-            enum_members: Some(members),
-        }
-    }
 }
 
-pub const PRELUDE_VALUES: &[&str] = &["Number", "String", "Boolean", "BigInt", "Symbol", "Object"];
+pub const PRELUDE_VALUES: &[&str] = &["Int", "Float", "String", "Boolean", "Object", "RegExp"];
 pub const PRELUDE_TYPES: &[&str] = PRELUDE_VALUES;
 pub const LANGUAGE_TYPES: &[&str] = &["unknown", "never", "void", "null", "undefined"];
 
@@ -396,11 +401,7 @@ const OPERATOR_PROTOCOLS: &[&str] = &[
 ];
 
 const INTERFACE_NAMES: &[&str] = &[
-    "NumberFormatOptions",
-    "StringCollationOptions",
-    "StringRawTemplate",
-    "RegExpGroups",
-    "RegExpReplacementCallback",
+    "Callable",
     "Disposable",
     "Cloneable",
     "Hashable",
@@ -428,15 +429,7 @@ pub fn is_interface_name(name: &str) -> bool {
 
 pub(crate) fn core_export_uses_declaration(name: &str) -> bool {
     PRELUDE_VALUES.contains(&name)
-        || matches!(
-            name,
-            "Error"
-                | "RegExp"
-                | "RegExpMatchIndices"
-                | "RegExpMatch"
-                | "WeakRef"
-                | "AnnotationRetention"
-        )
+        || matches!(name, "Error" | "AnnotationRetention")
         || (is_interface_name(name) && !OPERATOR_PROTOCOLS.contains(&name))
 }
 
@@ -510,18 +503,18 @@ const RETENTION_POLICY_MEMBERS: &[StdEnumMember] = &[
 const ARRAY_MEMBERS: &[StdMember] = &[
     StdMember::method(
         "at",
-        "at(index: Number): Optional<T>",
-        &["index: Number"],
+        "at(index: Int): Optional<T>",
+        &["index: Int"],
         "Optional<T>",
     ),
-    StdMember::property("length", "readonly length: Number", "Number", true),
+    StdMember::property("length", "readonly length: Int", "Int", true),
     StdMember::method("iterator", "iterator(): Iterator<T>", &[], "Iterator<T>"),
     StdMember::method("pop", "pop(): Optional<T>", &[], "Optional<T>"),
     StdMember::method(
         "push",
-        "push(...items: T[]): Number",
+        "push(...items: T[]): Int",
         &["...items: T[]"],
-        "Number",
+        "Int",
     ),
 ];
 
@@ -539,7 +532,7 @@ const MAP_MEMBERS: &[StdMember] = &[
         "constructor<R = void>(iterable?: Nullable<Iterable<readonly [K, V], R>>)",
         &["iterable?: Nullable<Iterable<readonly [K, V], R>>"],
     ),
-    StdMember::property("size", "readonly size: Number", "Number", true),
+    StdMember::property("size", "readonly size: Int", "Int", true),
     StdMember::method("clear", "clear(): void", &[], "void"),
     StdMember::method("delete", "delete(key: K): Boolean", &["key: K"], "Boolean"),
     StdMember::method(
@@ -571,7 +564,7 @@ const SET_MEMBERS: &[StdMember] = &[
         "constructor<R = void>(iterable?: Nullable<Iterable<T, R>>)",
         &["iterable?: Nullable<Iterable<T, R>>"],
     ),
-    StdMember::property("size", "readonly size: Number", "Number", true),
+    StdMember::property("size", "readonly size: Int", "Int", true),
     StdMember::method("add", "add(value: T): Set<T>", &["value: T"], "Set<T>"),
     StdMember::method("clear", "clear(): void", &[], "void"),
     StdMember::method(
@@ -593,12 +586,12 @@ const SET_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const STRING_MEMBERS: &[StdMember] = &[
-    StdMember::property("length", "readonly length: Number", "Number", true),
+    StdMember::property("length", "readonly length: Int", "Int", true),
     StdMember::method(
         "codeUnits",
-        "codeUnits(): Iterable<Number>",
+        "codeUnits(): Iterable<Int>",
         &[],
-        "Iterable<Number>",
+        "Iterable<Int>",
     ),
     StdMember::method(
         "codePoints",
@@ -629,44 +622,7 @@ const STRING_CONTRACT: StdTypeContract = StdTypeContract {
     members: STRING_MEMBERS,
 };
 
-const OBJECT_MEMBERS: &[StdMember] = &[
-    StdMember::static_method(
-        "assign",
-        "assign<T extends Object>(target: T, ...sources: Object[]): T",
-        &["target: T", "...sources: Object[]"],
-        "T",
-    ),
-    StdMember::static_method(
-        "entries",
-        "entries(target: Object): Array<[String, unknown]>",
-        &["target: Object"],
-        "Array<[String, unknown]>",
-    ),
-    StdMember::static_method(
-        "hasOwn",
-        "hasOwn(target: Object, key: String | Symbol): Boolean",
-        &["target: Object", "key: String | Symbol"],
-        "Boolean",
-    ),
-    StdMember::static_method(
-        "is",
-        "is(a: unknown, b: unknown): Boolean",
-        &["a: unknown", "b: unknown"],
-        "Boolean",
-    ),
-    StdMember::static_method(
-        "keys",
-        "keys(target: Object): Array<String>",
-        &["target: Object"],
-        "Array<String>",
-    ),
-    StdMember::static_method(
-        "values",
-        "values(target: Object): Array<unknown>",
-        &["target: Object"],
-        "Array<unknown>",
-    ),
-];
+const OBJECT_MEMBERS: &[StdMember] = &[];
 
 const OBJECT_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std",
@@ -677,18 +633,29 @@ const OBJECT_CONTRACT: StdTypeContract = StdTypeContract {
     members: OBJECT_MEMBERS,
 };
 
-const WEAK_REF_MEMBERS: &[StdMember] = &[
-    StdMember::constructor("constructor(target: T)", &["target: T"]),
-    StdMember::method("deref", "deref(): Optional<T>", &[], "Optional<T>"),
+const ERROR_MEMBERS: &[StdMember] = &[
+    StdMember::property("name", "name: String", "String", false),
+    StdMember::property("message", "message: String", "String", false),
+    StdMember::property("cause", "cause?: Optional<Error>", "Optional<Error>", false),
+    StdMember::property(
+        "stack",
+        "stack?: Optional<String>",
+        "Optional<String>",
+        false,
+    ),
+    StdMember::constructor(
+        "constructor(message?: String, cause?: Error)",
+        &["message?: String", "cause?: Error"],
+    ),
 ];
 
-const WEAK_REF_CONTRACT: StdTypeContract = StdTypeContract {
+const ERROR_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std",
-    name: "WeakRef",
-    type_parameters: &["T extends Object"],
+    name: "Error",
+    type_parameters: &[],
     index_read: None,
     bases: &[],
-    members: WEAK_REF_MEMBERS,
+    members: ERROR_MEMBERS,
 };
 
 const ABORT_SIGNAL_MEMBERS: &[StdMember] = &[
@@ -850,7 +817,7 @@ const GENERATOR_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const CONSTRUCTOR_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/types",
     name: "Constructor",
     type_parameters: &["T", "P extends unknown[] = []"],
     index_read: None,
@@ -863,7 +830,7 @@ const CONSTRUCTOR_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const DISPOSABLE_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/types",
     name: "Disposable",
     type_parameters: &["R extends Awaitable<void, Error> = Awaitable<void, Error>"],
     index_read: None,
@@ -872,21 +839,16 @@ const DISPOSABLE_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const HASHABLE_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/types",
     name: "Hashable",
     type_parameters: &[],
     index_read: None,
     bases: &["Equatable"],
-    members: &[StdMember::method(
-        "hashCode",
-        "hashCode(): Number",
-        &[],
-        "Number",
-    )],
+    members: &[StdMember::method("hashCode", "hashCode(): Int", &[], "Int")],
 };
 
 const CLONEABLE_CONTRACT: StdTypeContract = StdTypeContract {
-    specifier: "std",
+    specifier: "std/types",
     name: "Cloneable",
     type_parameters: &["Output = this"],
     index_read: None,
@@ -1023,7 +985,7 @@ const BITWISE_XOR_CONTRACT: StdTypeContract = StdTypeContract {
 const LEFT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std/operator",
     name: "LeftShift",
-    type_parameters: &["Operand = Number", "Output = this"],
+    type_parameters: &["Operand = Int", "Output = this"],
     index_read: None,
     bases: &[],
     members: &[StdMember::method(
@@ -1037,7 +999,7 @@ const LEFT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
 const RIGHT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std/operator",
     name: "RightShift",
-    type_parameters: &["Operand = Number", "Output = this"],
+    type_parameters: &["Operand = Int", "Output = this"],
     index_read: None,
     bases: &[],
     members: &[StdMember::method(
@@ -1051,7 +1013,7 @@ const RIGHT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
 const UNSIGNED_RIGHT_SHIFT_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std/operator",
     name: "UnsignedRightShift",
-    type_parameters: &["Operand = Number", "Output = this"],
+    type_parameters: &["Operand = Int", "Output = this"],
     index_read: None,
     bases: &[],
     members: &[StdMember::method(
@@ -1175,7 +1137,7 @@ pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
     SET_CONTRACT,
     STRING_CONTRACT,
     OBJECT_CONTRACT,
-    WEAK_REF_CONTRACT,
+    ERROR_CONTRACT,
     ABORT_CONTROLLER_CONTRACT,
     ABORT_SIGNAL_CONTRACT,
     PROMISE_CONTRACT,
@@ -1209,42 +1171,15 @@ pub const STD_MEMBER_CONTRACTS: &[StdTypeContract] = &[
 ];
 
 const STD_EXPORTS: &[StdExport] = &[
-    StdExport::type_and_value("Number"),
-    StdExport::type_only("NumberFormatOptions"),
+    StdExport::type_and_value("Int"),
+    StdExport::type_and_value("Float"),
     StdExport::type_and_value("String"),
-    StdExport::type_only("StringCollationOptions"),
-    StdExport::type_only("StringRawTemplate"),
     StdExport::type_and_value("Boolean"),
-    StdExport::type_and_value("BigInt"),
-    StdExport::type_and_value("Symbol"),
     StdExport::type_and_value("Object"),
     StdExport::class("Error"),
-    StdExport::class("RegExp"),
-    StdExport::type_only_with_arity("RegExpGroups", 1, 1),
-    StdExport::type_only("RegExpMatchRange"),
-    StdExport::type_and_value("RegExpMatchIndices"),
-    StdExport::type_and_value("RegExpMatch"),
-    StdExport::type_only("RegExpReplacementArgument"),
-    StdExport::type_only("RegExpReplacementCallback"),
-    StdExport::generic_class("WeakRef", 1, 1),
-    StdExport::type_and_value_with_arity("Optional", 1, 1),
-    StdExport::type_and_value_with_arity("Nullable", 1, 1),
-    StdExport::type_and_value_with_arity("Nullish", 1, 1),
-    StdExport::type_only_with_arity("Constructor", 1, 2),
-    StdExport::type_only_with_arity("InstanceType", 1, 1),
-    StdExport::type_only_with_arity("ConstructorParameters", 1, 1),
-    StdExport::type_only_with_arity("Disposable", 0, 1),
-    StdExport::type_only_with_arity("Cloneable", 0, 1),
-    StdExport::type_only("Hashable"),
+    StdExport::type_and_value("RegExp"),
     StdExport::enumeration("AnnotationTarget", 0, 0, ANNOTATION_TARGET_MEMBERS),
-    StdExport::enumeration("RetentionPolicy", 0, 0, RETENTION_POLICY_MEMBERS),
-    StdExport::enumeration_alias(
-        "AnnotationRetention",
-        "RetentionPolicy",
-        0,
-        0,
-        RETENTION_POLICY_MEMBERS,
-    ),
+    StdExport::enumeration("AnnotationRetention", 0, 0, RETENTION_POLICY_MEMBERS),
     StdExport::enumeration("EvaluationTarget", 0, 0, EVALUATION_TARGET_MEMBERS),
     StdExport::enumeration("PlatformTarget", 0, 0, PLATFORM_TARGET_MEMBERS),
     StdExport::enumeration("ArchitectureTarget", 0, 0, ARCHITECTURE_TARGET_MEMBERS),
@@ -1255,6 +1190,27 @@ const STD_EXPORTS: &[StdExport] = &[
     StdExport::builtin_macro("Evaluation", "std:BuiltinMacro.Evaluation"),
     StdExport::builtin_macro("Platform", "std:BuiltinMacro.Platform"),
     StdExport::builtin_macro("Architecture", "std:BuiltinMacro.Architecture"),
+];
+
+const TYPES_EXPORTS: &[StdExport] = &[
+    StdExport::type_and_value_with_arity("Optional", 1, 1),
+    StdExport::type_and_value_with_arity("Nullable", 1, 1),
+    StdExport::type_and_value_with_arity("Nullish", 1, 1),
+    StdExport::type_only_with_arity("NonNullable", 1, 1),
+    StdExport::type_only_with_arity("Exclude", 2, 2),
+    StdExport::type_only_with_arity("Extract", 2, 2),
+    StdExport::type_only_with_arity("Callable", 2, 2),
+    StdExport::type_only_with_arity("Parameters", 1, 1),
+    StdExport::type_only_with_arity("ReturnType", 1, 1),
+    StdExport::type_only_with_arity("Constructor", 1, 2),
+    StdExport::type_only_with_arity("InstanceType", 1, 1),
+    StdExport::type_only_with_arity("ConstructorParameters", 1, 1),
+    StdExport::type_and_value_with_arity("Awaitable", 1, 2),
+    StdExport::type_only_with_arity("Awaited", 1, 1),
+    StdExport::type_only_with_arity("AwaitedError", 1, 1),
+    StdExport::type_only_with_arity("Disposable", 0, 1),
+    StdExport::type_only_with_arity("Cloneable", 0, 1),
+    StdExport::type_only("Hashable"),
 ];
 
 const OPERATOR_EXPORTS: &[StdExport] = &[
@@ -1310,7 +1266,6 @@ const ASYNC_EXPORTS: &[StdExport] = &[
     StdExport::type_only_with_arity("PromiseReject", 1, 1),
     StdExport::type_only_with_arity("PromiseExecutor", 1, 2),
     StdExport::type_only_with_arity("PromiseWithResolvers", 1, 2),
-    StdExport::type_and_value_with_arity("Awaitable", 1, 2),
     StdExport::enumeration_with_parameters(
         "PromiseSettledResult",
         1,
@@ -1318,8 +1273,6 @@ const ASYNC_EXPORTS: &[StdExport] = &[
         PROMISE_SETTLED_RESULT_MEMBERS,
         &["T", "E extends Error = never"],
     ),
-    StdExport::type_only_with_arity("Awaited", 1, 1),
-    StdExport::type_only_with_arity("AwaitedError", 1, 1),
     StdExport::class("AbortController"),
     StdExport::type_and_value("AbortSignal"),
     StdExport::type_only_with_arity("TimerCallback", 0, 1),
@@ -1356,15 +1309,12 @@ const BINARY_EXPORTS: &[StdExport] = &[
     StdExport::class("Float16Array"),
     StdExport::class("Float32Array"),
     StdExport::class("Float64Array"),
-    StdExport::class("BigInt64Array"),
-    StdExport::class("BigUint64Array"),
     StdExport::type_only("Base64Alphabet"),
     StdExport::type_only("Base64LastChunkHandling"),
     StdExport::class("Uint8ArrayFromBase64Options"),
     StdExport::class("Uint8ArrayToBase64Options"),
     StdExport::type_only("Uint8ArrayDecodeResult"),
     StdExport::type_only("AtomicNumberArray"),
-    StdExport::type_only("AtomicBigIntArray"),
     StdExport::value("Atomics"),
     StdExport::type_only("AllowSharedBufferSource"),
     StdExport::type_only("TextEncoderEncodeIntoResult"),
@@ -1375,20 +1325,21 @@ const BINARY_EXPORTS: &[StdExport] = &[
 ];
 
 const UTILS_EXPORTS: &[StdExport] = &[
-    StdExport::value("Math"),
+    StdExport::namespace("Math"),
     StdExport::class("Date"),
-    StdExport::value("JSON"),
+    StdExport::namespace("JSON"),
 ];
 
-const PROCESS_EXPORTS: &[StdExport] = &[StdExport::value("Console")];
+const PROCESS_EXPORTS: &[StdExport] = &[StdExport::namespace("Console")];
 
 pub fn is_ast_node_type_name(name: &str) -> bool {
-    AST_NODE_TYPE_NAMES.contains(&name)
+    crate::ast::is_ast_node_type_name(name)
 }
 
 pub fn module_exports(specifier: &str) -> Option<&'static [StdExport]> {
     match specifier {
         "std" => Some(STD_EXPORTS),
+        "std/types" => Some(TYPES_EXPORTS),
         "std/operator" => Some(OPERATOR_EXPORTS),
         "std/collections" => Some(COLLECTION_EXPORTS),
         "std/async" => Some(ASYNC_EXPORTS),
@@ -1414,6 +1365,7 @@ pub fn export(specifier: &str, name: &str) -> Option<StdExport> {
 pub fn export_by_name(name: &str) -> Option<StdExport> {
     let core = [
         STD_EXPORTS,
+        TYPES_EXPORTS,
         OPERATOR_EXPORTS,
         COLLECTION_EXPORTS,
         ASYNC_EXPORTS,
@@ -1453,6 +1405,7 @@ pub fn has_enum_member(specifier: &str, name: &str, member: &str) -> bool {
 pub fn is_constructor(name: &str) -> bool {
     let mut core = [
         STD_EXPORTS,
+        TYPES_EXPORTS,
         OPERATOR_EXPORTS,
         COLLECTION_EXPORTS,
         ASYNC_EXPORTS,

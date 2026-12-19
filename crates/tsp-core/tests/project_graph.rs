@@ -466,7 +466,7 @@ const deferred = import("./dynamic-global")
             "src/runtime-global.tsp",
             r#"
 declare global {
-  interface Number {
+  interface Int {
     isEven(): Boolean { return true }
   }
 }
@@ -520,7 +520,7 @@ declare global {
     assert_eq!(
         names,
         [
-            ("Number", PathBuf::from("src/runtime-global.tsp"), true),
+            ("Int", PathBuf::from("src/runtime-global.tsp"), true),
             ("String", PathBuf::from("src/type-global.tsp"), true),
         ]
     );
@@ -542,17 +542,17 @@ fn detects_same_module_global_extension_conflicts_without_rejecting_overloads() 
         "src/conflict.tsp",
         r#"
 declare global {
-  interface Number {
-    value: Number
-    convert(input: Number): String
+  interface Int {
+    value: Int
+    convert(input: Int): String
   }
 }
 
 declare global {
-  interface Number {
+  interface Int {
     value: String
-    convert(input: Number): String
-    convert(input: String): Number
+    convert(input: Int): String
+    convert(input: String): Int
   }
 }
 "#,

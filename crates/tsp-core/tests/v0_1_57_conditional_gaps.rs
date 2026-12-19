@@ -27,8 +27,8 @@ fn diagnostic_codes(source: &str, target: CompilationTarget) -> Vec<String> {
 #[test]
 fn ordinary_duplicate_signatures_are_reported_as_overloads() {
     let declarations = r#"
-function value(): Number { return 1 }
-function value(): Number { return 2 }
+function value(): Int { return 1 }
+function value(): Int { return 2 }
 "#;
     for source in [
         declarations.to_owned(),
@@ -58,15 +58,15 @@ function value(): Number { return 2 }
 fn two_unconditional_defaults_are_ambiguous() {
     let source = r#"
 @Platform(PlatformTarget.Windows)
-function value(): Number {
+function value(): Int {
   return 0
 }
 
-function value(): Number {
+function value(): Int {
   return 1
 }
 
-function value(): Number {
+function value(): Int {
   return 2
 }
 
@@ -98,7 +98,7 @@ interface Hidden {}
 "#,
         r#"
 @Platform(PlatformTarget.Windows)
-type Hidden = Number
+type Hidden = Int
 "#,
     ];
 
@@ -118,12 +118,12 @@ fn nested_statements_are_filtered_recursively() {
     let source = r#"
 namespace Outer {
   @Platform(PlatformTarget.Windows)
-  export function hidden(): Number {
+  export function hidden(): Int {
     return "windows"
   }
 
   @Platform(PlatformTarget.Linux)
-  export function hidden(): Number {
+  export function hidden(): Int {
     return 1
   }
 }
@@ -132,12 +132,12 @@ if (true) {
   while (true) {
     for (let index = 0; index < 1; index++) {
       @Platform(PlatformTarget.Windows)
-      function nested(): Number {
+      function nested(): Int {
         return "windows"
       }
 
       @Platform(PlatformTarget.Linux)
-      function nested(): Number {
+      function nested(): Int {
         return 2
       }
 
@@ -164,15 +164,15 @@ fn nested_default_pairs_are_reported() {
     let source = r#"
 if (true) {
   @Platform(PlatformTarget.Windows)
-  function duplicate(): Number {
+  function duplicate(): Int {
     return 0
   }
 
-  function duplicate(): Number {
+  function duplicate(): Int {
     return 1
   }
 
-  function duplicate(): Number {
+  function duplicate(): Int {
     return 2
   }
 }
@@ -210,7 +210,7 @@ fn nested_filtering_preserves_parseable_source() {
         r#"
 if (true) {
   @Platform(PlatformTarget.Windows)
-  function onlyWindows(): Number {
+  function onlyWindows(): Int {
     return "windows"
   }
 }
@@ -228,13 +228,13 @@ if (true) {
 fn explicitly_listing_every_platform_is_equivalent_to_omitting_the_dimension() {
     let source = r#"
 @Architecture(ArchitectureTarget.X64)
-function value(): Number { return 1 }
+function value(): Int { return 1 }
 
 @Platform(PlatformTarget.Windows, PlatformTarget.MacOS, PlatformTarget.Linux,
           PlatformTarget.Android, PlatformTarget.IOS, PlatformTarget.HarmonyOS,
           PlatformTarget.OpenHarmony, PlatformTarget.FreeBSD)
 @Architecture(ArchitectureTarget.X64)
-function value(): Number { return 2 }
+function value(): Int { return 2 }
 "#;
     assert_eq!(
         diagnostic_codes(source, target(Platform::Linux, Architecture::X64)),
@@ -245,23 +245,23 @@ function value(): Number { return 2 }
 #[test]
 fn filters_conditional_functions_in_function_and_method_bodies() {
     let source = r#"
-function outer(): Number {
+function outer(): Int {
   @Platform(PlatformTarget.Windows)
-  function local(): Number { return missing }
+  function local(): Int { return missing }
 
   @Platform(PlatformTarget.Linux)
-  function local(): Number { return 1 }
+  function local(): Int { return 1 }
 
   return local()
 }
 
 class Subject {
-  method(): Number {
+  method(): Int {
     @Platform(PlatformTarget.Windows)
-    function local(): Number { return missing }
+    function local(): Int { return missing }
 
     @Platform(PlatformTarget.Linux)
-    function local(): Number { return 2 }
+    function local(): Int { return 2 }
 
     return local()
   }
@@ -276,12 +276,12 @@ fn compile_time_selection_keeps_unrestricted_imports_and_excludes_runtime_defaul
     let source = format!(
         "{BUILTIN_IMPORTS}{}",
         r#"
-function value(): Number { return missing }
+function value(): Int { return missing }
 
 @Evaluation(EvaluationTarget.CompileTime)
-function value(): Number { return 1 }
+function value(): Int { return 1 }
 
-function runtimeOnly(): Number { return missing }
+function runtimeOnly(): Int { return missing }
 
 value()
 "#

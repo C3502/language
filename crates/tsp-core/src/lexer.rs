@@ -402,8 +402,8 @@ impl Punctuation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Identifier,
-    Number,
-    BigInt,
+    Int,
+    Float,
     String,
     Template,
     Keyword(Keyword),
@@ -646,11 +646,11 @@ impl<'source> Lexer<'source> {
             if self.peek_char() == Some('n') {
                 return Err(vec![Diagnostic::error(
                     Span::new(start, self.position + 1),
-                    "BigInt literals cannot contain a decimal point or exponent",
+                    "BigInt literals are no longer supported; the `n` suffix has been removed",
                 )]);
             }
             self.reject_identifier_after_number()?;
-            return Ok(self.number_token(start, TokenKind::Number));
+            return Ok(self.number_token(start, TokenKind::Float));
         }
 
         if self.peek_char() == Some('0') {
@@ -668,9 +668,7 @@ impl<'source> Lexer<'source> {
             }
         }
 
-        let integer_start = self.position;
         self.consume_decimal_integer()?;
-        let integer_text = &self.source[integer_start..self.position];
         let mut is_integer = true;
 
         if self.peek_char() == Some('.') {
@@ -696,25 +694,21 @@ impl<'source> Lexer<'source> {
         }
 
         if self.peek_char() == Some('n') {
-            if !is_integer {
-                return Err(vec![Diagnostic::error(
-                    Span::new(start, self.position + 1),
-                    "BigInt literals cannot contain a decimal point or exponent",
-                )]);
-            }
-            if integer_text.len() > 1 && integer_text.starts_with('0') {
-                return Err(vec![Diagnostic::error(
-                    Span::new(start, self.position + 1),
-                    "a BigInt literal with more than one decimal digit cannot have a leading zero",
-                )]);
-            }
-            self.advance_char();
-            self.reject_identifier_after_number()?;
-            return Ok(self.number_token(start, TokenKind::BigInt));
+            return Err(vec![Diagnostic::error(
+                Span::new(start, self.position + 1),
+                "BigInt literals are no longer supported; the `n` suffix has been removed",
+            )]);
         }
 
         self.reject_identifier_after_number()?;
-        Ok(self.number_token(start, TokenKind::Number))
+        Ok(self.number_token(
+            start,
+            if is_integer {
+                TokenKind::Int
+            } else {
+                TokenKind::Float
+            },
+        ))
     }
 
     fn consume_decimal_integer(&mut self) -> Result<(), Vec<Diagnostic>> {
@@ -796,12 +790,12 @@ impl<'source> Lexer<'source> {
             )]);
         }
 
-        let kind = if self.peek_char() == Some('n') {
-            self.advance_char();
-            TokenKind::BigInt
-        } else {
-            TokenKind::Number
-        };
+        if self.peek_char() == Some('n') {
+            return Err(vec![Diagnostic::error(
+                Span::new(start, self.position + 1),
+                "BigInt literals are no longer supported; the `n` suffix has been removed",
+            )]);
+        }
         if let Some(character) = self
             .peek_char()
             .filter(|character| character.is_ascii_alphanumeric() || *character == '_')
@@ -813,7 +807,7 @@ impl<'source> Lexer<'source> {
         }
         self.reject_identifier_after_number()?;
 
-        Ok(self.number_token(start, kind))
+        Ok(self.number_token(start, TokenKind::Int))
     }
 
     fn consume_digits(&mut self, radix: u32, description: &str) -> Result<usize, Vec<Diagnostic>> {

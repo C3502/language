@@ -46,6 +46,7 @@ function count(): void {
     Console.log("tick")
   }
 }
+count()
 "#,
     );
 
@@ -86,6 +87,7 @@ function count(): void {
     Console.log("tick")
   }
 }
+count()
 "#,
     );
 
@@ -113,6 +115,7 @@ function count(): void {
     break
   }
 }
+count()
 "#,
     );
 
@@ -140,6 +143,7 @@ function grid(): void {
     }
   }
 }
+grid()
 "#,
     );
 
@@ -177,6 +181,7 @@ function count(): void {
     j--
   }
 }
+count()
 "#,
     );
 
@@ -200,6 +205,7 @@ function count(): void {
   total += 2
   total -= 1
 }
+count()
 "#,
     );
 
@@ -216,9 +222,12 @@ function count(): void {
 #[test]
 fn break_outside_a_loop_is_rejected() {
     let diagnostics = errors(
-        r#"function count(): void {
+        r#"import { Console } from "std/process"
+
+function count(): void {
   break
 }
+Console.log(count())
 "#,
     );
     assert!(
@@ -230,9 +239,12 @@ fn break_outside_a_loop_is_rejected() {
 #[test]
 fn continue_outside_a_loop_is_rejected() {
     let diagnostics = errors(
-        r#"function count(): void {
+        r#"import { Console } from "std/process"
+
+function count(): void {
   continue
 }
+Console.log(count())
 "#,
     );
     assert!(
@@ -250,6 +262,7 @@ function main(): void {
   let n = 7
   Console.log(n > 5 ? 100 : 200)
 }
+main()
 "#,
     );
 
@@ -276,6 +289,7 @@ function main(): void {
   let arr = [1, 2, 3]
   Console.log(arr.length)
 }
+main()
 "#,
     );
 
@@ -293,6 +307,7 @@ fn member_length_of_string_calls_strlen() {
 function main(): void {
   Console.log("hello".length)
 }
+main()
 "#,
     );
 
@@ -310,6 +325,7 @@ fn console_log_with_multiple_arguments_joins_with_spaces() {
 function main(): void {
   Console.log("a", 1, true)
 }
+main()
 "#,
     );
 
@@ -332,6 +348,7 @@ fn console_log_with_no_arguments_prints_a_blank_line() {
 function main(): void {
   Console.log()
 }
+main()
 "#,
     );
 
@@ -350,6 +367,7 @@ function main(): void {
   let p = [1]
   p.push(2)
 }
+main()
 "#,
     );
 
@@ -370,6 +388,7 @@ function main(): void {
     Console.log(v)
   }
 }
+main()
 "#,
     );
 

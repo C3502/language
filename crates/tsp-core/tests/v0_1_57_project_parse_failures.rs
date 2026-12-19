@@ -108,7 +108,7 @@ fn importing_a_malformed_file_reports_the_cause_at_its_opening_brace() {
 fn ambiguous_imports_count_all_files_even_when_a_candidate_has_invalid_syntax() {
     let project = TempProject::new();
     project.write("lib.tsp", "const value = {}");
-    project.write("lib.d.tsp", "export declare const value: Number");
+    project.write("lib.d.tsp", "export declare const value: Int");
     project.write("main.tsp", r#"import { value } from "./lib""#);
     let result = check_project(&project.root, "main.tsp");
     let mut codes: Vec<_> = result.diagnostics.iter().map(|d| d.code()).collect();

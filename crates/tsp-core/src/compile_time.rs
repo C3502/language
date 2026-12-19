@@ -803,8 +803,8 @@ impl EvalError {
 
 #[derive(Clone, PartialEq, Eq)]
 enum ScalarKey {
-    Number(u64),
-    BigInt(crate::bigint::BigInt),
+    Int(i64),
+    Float(u64),
     String(String),
     UnpairedString(Utf16String),
     Boolean(bool),
@@ -1357,17 +1357,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         let value = self
             .evaluate_chain(expression)?
             .unwrap_or(ConstantValue::Undefined);
-        if matches!(value, ConstantValue::BigInt(_)) {
-            self.charge_value(&value, expression.span)?;
-        }
         Ok(value)
     }
 
     fn evaluate_chain(&mut self, expression: &Expression) -> Result<ChainValue, EvalError> {
         self.charge(expression.span, 1)?;
         let value = match &expression.kind {
-            ExpressionKind::NumberLiteral(text) => parse_number(text, expression.span),
-            ExpressionKind::BigIntLiteral(text) => parse_bigint(text, expression.span),
+            ExpressionKind::IntLiteral(text) => parse_number(text, expression.span),
+            ExpressionKind::FloatLiteral(text) => parse_bigint(text, expression.span),
             ExpressionKind::StringLiteral(string) => {
                 Ok(ConstantValue::String(string.value.clone()))
             }
@@ -1500,15 +1497,16 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     UpdateOperator::Decrement => -1,
                 };
                 let value = match current {
-                    ConstantValue::Number(value) => ConstantValue::Number(value + f64::from(delta)),
-                    ConstantValue::BigInt(ref value) => ConstantValue::BigInt(
-                        crate::bigint::bounded(value + delta)
-                            .map_err(|message| EvalError::new(expression.span, message))?,
-                    ),
+                    ConstantValue::Int(value) => {
+                        ConstantValue::Int(value.checked_add(delta).ok_or_else(|| {
+                            EvalError::new(expression.span, "compile-time integer overflow")
+                        })?)
+                    }
+                    ConstantValue::Float(value) => ConstantValue::Float(value + delta as f64),
                     _ => {
                         return Err(EvalError::new(
                             expression.span,
-                            "compile-time update expressions require a Number or BigInt",
+                            "compile-time update expressions require an Int or Float",
                         ));
                     }
                 };
@@ -2171,10 +2169,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 Ok(true)
             }
-            PatternKind::SpecialConstant(name) => {
-                Ok(matches!(subject, ConstantValue::Number(value)
-                if crate::pattern_values::matches_special_number(&name.name, *value)))
-            }
+            PatternKind::FloatConstant(name) => Ok(matches!(subject, ConstantValue::Float(value)
+                if crate::pattern_values::matches_special_number(&name.name, *value))),
             PatternKind::Type { .. } => Err(EvalError::new(
                 arm_pattern_span(pattern),
                 "compile-time match does not support this pattern",
@@ -2400,16 +2396,16 @@ fn bind_pattern<'a>(
 }
 
 fn parse_number(text: &str, span: Span) -> Result<ConstantValue, EvalError> {
-    crate::annotations::parse_number_literal(text)
-        .filter(|value| value.is_finite())
-        .map(ConstantValue::Number)
-        .ok_or_else(|| EvalError::new(span, "compile-time number literal is not finite"))
+    crate::annotations::parse_int_literal(text)
+        .map(ConstantValue::Int)
+        .ok_or_else(|| EvalError::new(span, "compile-time integer literal is invalid"))
 }
 
 fn parse_bigint(text: &str, span: Span) -> Result<ConstantValue, EvalError> {
-    crate::bigint::literal(text)
-        .map(ConstantValue::BigInt)
-        .map_err(|message| EvalError::new(span, message))
+    crate::annotations::parse_float_literal(text)
+        .filter(|value| value.is_finite())
+        .map(ConstantValue::Float)
+        .ok_or_else(|| EvalError::new(span, "compile-time float literal is not finite"))
 }
 
 fn type_node_name(node: &TypeNode) -> String {
@@ -2430,7 +2426,7 @@ fn value_size(value: &ConstantValue) -> usize {
         match value {
             ConstantValue::String(text) => 1 + text.len(),
             ConstantValue::UnpairedString(text) => 1 + std::mem::size_of_val(text.units()),
-            ConstantValue::BigInt(integer) => 1 + integer.bits().div_ceil(8) as usize,
+            ConstantValue::Float(value) => 1 + std::mem::size_of_val(value),
             _ => 1,
         }
     }
@@ -2474,10 +2470,10 @@ fn value_size(value: &ConstantValue) -> usize {
 
 fn scalar_key(value: &ConstantValue) -> Option<ScalarKey> {
     Some(match value {
-        ConstantValue::Number(n) => ScalarKey::Number(n.to_bits()),
+        ConstantValue::Int(n) => ScalarKey::Int(*n),
         ConstantValue::String(s) => ScalarKey::String(s.clone()),
         ConstantValue::UnpairedString(s) => ScalarKey::UnpairedString(s.clone()),
-        ConstantValue::BigInt(n) => ScalarKey::BigInt(n.clone()),
+        ConstantValue::Float(n) => ScalarKey::Float(n.to_bits()),
         ConstantValue::Boolean(b) => ScalarKey::Boolean(*b),
         ConstantValue::Null => ScalarKey::Null,
         ConstantValue::Undefined => ScalarKey::Undefined,
@@ -2501,7 +2497,7 @@ fn arm_pattern_span(pattern: &PatternKind) -> Span {
             PatternLiteral::String(literal) => literal.span,
             _ => Span::empty(0),
         },
-        PatternKind::SpecialConstant(identifier) => identifier.span,
+        PatternKind::FloatConstant(identifier) => identifier.span,
         PatternKind::Type { binding, .. } => binding
             .as_ref()
             .map_or(Span::empty(0), |identifier| identifier.span),

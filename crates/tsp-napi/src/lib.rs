@@ -78,7 +78,14 @@ pub fn analyze(
             };
             let analysis =
                 analysis::Analysis::with_types(&analysis_source, &filtered.source_file, &types);
-            analysis_json(&offsets, &analysis_source, &analysis, true, diagnostics)
+            analysis_json(
+                &offsets,
+                &analysis_source,
+                &analysis,
+                true,
+                false,
+                diagnostics,
+            )
         }
         Err(diagnostics) => {
             if let Some((recovered, source_file)) =
@@ -94,6 +101,7 @@ pub fn analyze(
                     &offsets,
                     &analysis_source,
                     &analysis,
+                    true,
                     true,
                     diagnostics_json(&offsets, &diagnostics, CheckPhase::Parse),
                 )
@@ -177,19 +185,16 @@ pub fn semantic_tokens(
         architecture.as_deref(),
         evaluation.as_deref(),
     );
-    let value = match parse_syntax_for_path(&source, path) {
-        Ok(source_file) => {
+    let value = match semantic_token_source(&source, path) {
+        Some((analysis_input, source_file)) => {
             let filtered = filter_source_file(&source_file, target);
-            let analysis_source = filtered.masked_source(&source);
+            let analysis_source = filtered.masked_source(&analysis_input);
             let analysis = analysis::Analysis::new(&analysis_source, &filtered.source_file);
             json!(analysis
                 .semantic_tokens(&analysis_source)
                 .into_iter()
                 .filter_map(|token| {
-                    let text = source.get(token.span.start..token.span.end)?;
-                    if is_removed_semantic_keyword(token.token_type, text) {
-                        return None;
-                    }
+                    source.get(token.span.start..token.span.end)?;
                     Some(json!({
                         "span": span_json(&offsets, token.span),
                         "tokenType": semantic_token_type_name(token.token_type),
@@ -197,9 +202,17 @@ pub fn semantic_tokens(
                 })
                 .collect::<Vec<_>>())
         }
-        Err(_) => json!([]),
+        None => json!([]),
     };
     value.to_string()
+}
+
+fn semantic_token_source(source: &str, path: &Path) -> Option<(String, tsp::ast::SourceFile)> {
+    if let Ok(source_file) = parse_syntax_for_path(source, path) {
+        return Some((source.to_owned(), source_file));
+    }
+
+    analysis::parse_recovering_for_path(source, source.len(), path)
 }
 
 #[napi]
@@ -278,6 +291,7 @@ pub fn check_editor_project(
             &text,
             &analysis,
             true,
+            false,
             Vec::new(),
         );
         analyses.push(json!({ "path": source.path, "analysis": data }));
@@ -349,23 +363,17 @@ fn semantic_token_type_name(token_type: SemanticTokenType) -> &'static str {
     analysis::SEMANTIC_TOKEN_TYPES[token_type.index() as usize]
 }
 
-fn is_removed_semantic_keyword(token_type: SemanticTokenType, text: &str) -> bool {
-    token_type == SemanticTokenType::Keyword
-        && matches!(
-            text,
-            "case" | "debugger" | "delete" | "switch" | "throw" | "var" | "with"
-        )
-}
-
 fn analysis_json(
     source: &Utf16Offsets<'_>,
     analysis_source: &str,
     analysis: &analysis::Analysis,
     ok: bool,
+    recovered: bool,
     diagnostics: Vec<Value>,
 ) -> Value {
     json!({
         "ok": ok,
+        "recovered": recovered,
         "diagnostics": diagnostics,
         "declarations": analysis
             .declarations
@@ -421,6 +429,18 @@ fn analysis_json(
         "memberReceivers": analysis.member_receivers.iter().map(|site| json!({
             "span": span_json(source, site.property), "expression": span_json(source, site.expression), "type": site.type_name, "isPath": site.is_path,
         })).collect::<Vec<_>>(),
+        "quoteScopes": analysis
+            .quote_scopes()
+            .iter()
+            .map(|scope| json!({
+                "span": span_json(source, scope.span),
+                "interpolations": scope
+                    .interpolations
+                    .iter()
+                    .map(|interpolation| span_json(source, *interpolation))
+                    .collect::<Vec<_>>(),
+            }))
+            .collect::<Vec<_>>(),
         "words": analysis.navigation_words(analysis_source)
             .into_iter()
             .map(|word| json!({
@@ -428,6 +448,7 @@ fn analysis_json(
                 "span": span_json(source, word.span),
                 "member": word.member,
                 "receiver": word.receiver,
+                "quoteScope": word.quote_scope.map(|span| span_json(source, span)),
             }))
             .collect::<Vec<_>>(),
     })
@@ -510,6 +531,9 @@ fn declaration_json(source: &Utf16Offsets<'_>, declaration: &Declaration) -> Val
             tsp::ast::AccessModifier::Private => "private",
         },
         "isStatic": declaration.is_static,
+        "quoteScope": declaration
+            .quote_scope
+            .map(|span| span_json(source, span)),
         "container": declaration.container,
         "containerSpan": declaration
             .container_span
@@ -675,7 +699,7 @@ fn byte_offset_for_utf16(source: &str, utf16_offset: usize) -> usize {
 mod tests {
     use super::{
         analyze, check_project, parse, semantic_token_types, semantic_tokens, signature_help,
-        span_json, Span, Utf16Offsets,
+        Utf16Offsets,
     };
     use serde_json::Value;
 
@@ -759,6 +783,95 @@ mod tests {
     }
 
     #[test]
+    fn keeps_analysis_available_around_parse_errors() {
+        let source = concat!(
+            "const before = 1;\n",
+            "const broken = ;\n",
+            "const after = 2;\n",
+        );
+        let result: Value =
+            serde_json::from_str(&analyze(source.to_owned(), None, None, None, None))
+                .expect("analysis should be JSON");
+        assert_eq!(result["ok"], true);
+        assert_eq!(result["recovered"], true);
+        assert_eq!(result["diagnostics"][0]["phase"], "parse");
+        let declarations = result["declarations"]
+            .as_array()
+            .expect("declarations array");
+        assert!(declarations
+            .iter()
+            .any(|declaration| declaration["name"] == "before"));
+        assert!(declarations
+            .iter()
+            .any(|declaration| declaration["name"] == "after"));
+        assert!(!declarations
+            .iter()
+            .any(|declaration| declaration["name"] == "broken"));
+    }
+
+    #[test]
+    fn keeps_analysis_after_an_invalid_open_construct() {
+        let source = concat!(
+            "const before = 1;\n",
+            "class Broken {\n",
+            "  value: Number;\n",
+            "const after = 2;\n",
+        );
+        let result: Value =
+            serde_json::from_str(&analyze(source.to_owned(), None, None, None, None))
+                .expect("analysis should be JSON");
+        let declarations = result["declarations"]
+            .as_array()
+            .expect("declarations array");
+        assert!(declarations
+            .iter()
+            .any(|declaration| declaration["name"] == "before"));
+        assert!(declarations
+            .iter()
+            .any(|declaration| declaration["name"] == "after"));
+    }
+
+    #[test]
+    fn recovers_error_lines_with_all_supported_line_separators() {
+        for separator in ["\r", "\u{2028}", "\u{2029}"] {
+            let source = format!(
+                "const before = 1;{separator}const broken = ;{separator}const after = 2;{separator}"
+            );
+            let result: Value = serde_json::from_str(&analyze(source, None, None, None, None))
+                .expect("analysis should be JSON");
+            let declarations = result["declarations"]
+                .as_array()
+                .expect("declarations array");
+            assert!(declarations
+                .iter()
+                .any(|declaration| declaration["name"] == "before"));
+            assert!(declarations
+                .iter()
+                .any(|declaration| declaration["name"] == "after"));
+        }
+    }
+
+    #[test]
+    fn keeps_signature_help_after_an_earlier_parse_error() {
+        let source = concat!(
+            "function format(value: Number): String { return \"\" }\n",
+            "const broken = ;\n",
+            "format(",
+        );
+        let result: Value = serde_json::from_str(&signature_help(
+            source.to_owned(),
+            source.len() as u32,
+            None,
+        ))
+        .expect("signature help should be JSON");
+        assert_eq!(result["activeParameter"], 0);
+        assert_eq!(
+            result["signatures"][0]["label"],
+            "function format(value: Number): String"
+        );
+    }
+
+    #[test]
     fn returns_semantic_tokens_with_utf16_spans() {
         let source = "const emoji = \"😀\";\nconst value = emoji;\n";
         let result: Value = serde_json::from_str(&semantic_tokens(
@@ -777,7 +890,11 @@ mod tests {
             .expect("value token");
         assert_eq!(value["tokenType"], "variable");
         assert_eq!(value["span"]["end"], value_start + 5);
-        assert_eq!(tokens[0]["tokenType"], "keyword");
+        assert_eq!(
+            tokens[0]["span"]["start"],
+            utf16_offset(source, source.find("emoji").unwrap())
+        );
+        assert_eq!(tokens[0]["tokenType"], "variable");
 
         let types: Value =
             serde_json::from_str(&semantic_token_types()).expect("token types should be JSON");
@@ -805,7 +922,7 @@ mod tests {
     }
 
     #[test]
-    fn filters_quote_words_and_exposes_dynamic_and_extension_metadata() {
+    fn indexes_quote_words_and_exposes_dynamic_and_extension_metadata() {
         let source = concat!(
             "annotation Marker { constructor() {} }\n",
             "macro Rewrite(declaration: ClassDeclaration): ClassDeclaration {\n",
@@ -857,9 +974,18 @@ mod tests {
         let spread = source.match_indices("members").nth(1).unwrap().0;
         let spread_utf16 = utf16_offset(source, spread);
         let words = result["words"].as_array().expect("words array");
+        assert_eq!(
+            words
+                .iter()
+                .filter(|word| word["span"]["start"] == quote_plain_utf16)
+                .count(),
+            1
+        );
         assert!(words
             .iter()
-            .all(|word| word["span"]["start"] != quote_plain_utf16));
+            .find(|word| word["span"]["start"] == quote_plain_utf16)
+            .and_then(|word| word["quoteScope"].as_object())
+            .is_some());
         assert_eq!(
             words
                 .iter()
@@ -889,7 +1015,7 @@ mod tests {
         let tokens = tokens.as_array().expect("semantic tokens array");
         assert!(tokens
             .iter()
-            .all(|token| token["span"]["start"] != quote_plain_utf16));
+            .any(|token| token["span"]["start"] == quote_plain_utf16));
         let marker_use = utf16_offset(source, source.find("@Marker").unwrap() + 1);
         let rewrite_use = utf16_offset(source, source.find("@Rewrite").unwrap() + 1);
         assert!(tokens.iter().any(|token| {
@@ -914,15 +1040,95 @@ mod tests {
     }
 
     #[test]
-    fn does_not_mark_removed_words_as_keywords() {
-        let source = "const value: switch = 1;\n";
+    fn keeps_semantic_tokens_for_complete_lines_before_an_invalid_tail() {
+        let source = concat!(
+            "import { Console } from \"std/process\"\n",
+            "const answer = 1\n",
+            "const",
+        );
+        let tokens: Value =
+            serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None, None))
+                .expect("semantic tokens should be JSON");
+        let tokens = tokens.as_array().expect("semantic tokens array");
+        let console_start = utf16_offset(source, source.find("Console").unwrap());
+        let answer_start = utf16_offset(source, source.find("answer").unwrap());
+        assert!(tokens.iter().any(|token| {
+            token["span"]["start"] == console_start && token["tokenType"] == "namespace"
+        }));
+        assert!(tokens.iter().any(|token| {
+            token["span"]["start"] == answer_start && token["tokenType"] == "variable"
+        }));
+        let trailing_const_start = utf16_offset(source, source.rfind("const").unwrap());
+        assert!(!tokens
+            .iter()
+            .any(|token| token["span"]["start"] == trailing_const_start));
+    }
+
+    #[test]
+    fn classifies_std_namespace_imports_and_uses_as_namespaces() {
+        let source = concat!(
+            "import { Console } from \"std/process\"\n",
+            "import { Math, JSON } from \"std/utils\"\n",
+            "Console.log(\"hi\")\n",
+            "const pi = Math.PI\n",
+            "const value = JSON\n",
+        );
+        let tokens: Value =
+            serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None, None))
+                .expect("semantic tokens should be JSON");
+        let tokens = tokens.as_array().expect("semantic tokens array");
+        for name in ["Console", "Math", "JSON"] {
+            let starts = source
+                .match_indices(name)
+                .map(|(offset, _)| utf16_offset(source, offset))
+                .collect::<Vec<_>>();
+            assert_eq!(starts.len(), 2, "expected import and use for {name}");
+            for start in starts {
+                assert!(
+                    tokens.iter().any(|token| {
+                        token["span"]["start"] == start && token["tokenType"] == "namespace"
+                    }),
+                    "missing namespace token for {name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn handles_multibyte_invalid_tails_without_panicking() {
+        let source = "const answer = 1\nconst 😀";
+        let tokens: Value =
+            serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None, None))
+                .expect("semantic tokens should be JSON");
+        let tokens = tokens.as_array().expect("semantic tokens array");
+        let answer_start = utf16_offset(source, source.find("answer").unwrap());
+        assert!(tokens.iter().any(|token| {
+            token["span"]["start"] == answer_start && token["tokenType"] == "variable"
+        }));
+    }
+
+    #[test]
+    fn leaves_syntactic_keywords_to_the_editor_grammar() {
+        let source = concat!(
+            "export function make(value: Number): Number { return value }\n",
+            "const answer = make(1)\n",
+            "let copy = answer\n",
+        );
         let result: Value =
             serde_json::from_str(&semantic_tokens(source.to_owned(), None, None, None, None))
                 .expect("semantic tokens should be JSON");
         let tokens = result.as_array().expect("semantic tokens array");
-        assert!(tokens.iter().all(|token| {
-            !(token["tokenType"] == "keyword"
-                && token["span"] == span_json(&Utf16Offsets::new(source), Span::new(13, 19)))
+        assert!(tokens.iter().all(|token| token["tokenType"] != "keyword"));
+        for word in ["export", "function", "return", "const", "let"] {
+            let start = utf16_offset(source, source.find(word).unwrap());
+            assert!(
+                tokens.iter().all(|token| token["span"]["start"] != start),
+                "syntactic keyword `{word}` should be left to the editor grammar",
+            );
+        }
+        let make_start = utf16_offset(source, source.find("make").unwrap());
+        assert!(tokens.iter().any(|token| {
+            token["span"]["start"] == make_start && token["tokenType"] == "function"
         }));
     }
 
@@ -1059,12 +1265,12 @@ import { Platform } from "std"
 import { PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
-function platformName(): Number {
+function platformName(): Int {
   return "windows"
 }
 
 @Platform(PlatformTarget.Linux)
-function platformName(): Number {
+function platformName(): Int {
   return 1
 }
 
@@ -1138,13 +1344,13 @@ import { Platform } from "std"
 import { PlatformTarget } from "std"
 
 @Platform(PlatformTarget.Windows)
-function native(): Number {
+function native(): Int {
   const windowsOnly = 1
   return windowsOnly
 }
 
 @Platform(PlatformTarget.Linux)
-function native(): Number {
+function native(): Int {
   const linuxOnly = 2
   return linuxOnly
 }
@@ -1243,7 +1449,7 @@ annotation Platform {
 }
 
 @Platform
-function customAnnotated(): Number {
+function customAnnotated(): Int {
   return 1
 }
 

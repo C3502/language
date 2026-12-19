@@ -33,8 +33,8 @@ function value() {
   return
 }
 const tail = () => { return 1; "dead" }
-const a: Number = value()
-const b: Number = tail()
+const a: Int = value()
+const b: Int = tail()
 const wrong: String = value()
 "#,
         &["initializer-type-mismatch"],
@@ -50,7 +50,7 @@ function unreachableCleanup() { try { while (true) {} } finally { return "dead" 
 function partial(flag: Boolean) {
   try { return "kept" } finally { if (flag) { return 1 } }
 }
-const a: Number = replaced()
+const a: Int = replaced()
 const b: never = unreachableCleanup()
 const wrong: String = replaced()
 "#,
@@ -62,8 +62,8 @@ const wrong: String = replaced()
 fn nested_match_returns_exit_the_function_even_in_an_initializer_or_argument() {
     assert_codes(
         r#"
-function echo(n: Number): Number { return n }
-function all(flag: Boolean): Number {
+function echo(n: Int): Int { return n }
+function all(flag: Boolean): Int {
   const ignored = echo(match (flag) { true => { return 1 }, false => { return 2 } })
 }
 function mixed(flag: Boolean) {
@@ -88,7 +88,7 @@ function nested(flag: Boolean) {
 }
 const expression = (flag: Boolean) => match (flag) { true => { return "early" }, false => 1 }
 const block = (flag: Boolean) => { match (flag) { true => { return "early" }, false => 1 } }
-const n: Number = nested(true)
+const n: Int = nested(true)
 "#,
         &["return-type-inference"; 2],
     );
@@ -108,7 +108,7 @@ function value() {
     return "dead"
   }
 }
-const n: Number = value()
+const n: Int = value()
 const wrong: String = value()
 "#,
         &["initializer-type-mismatch"],
@@ -129,7 +129,7 @@ async function fetch(flag: Boolean) {
     return x
   }
 }
-const ok: Promise<Number, never> = fetch(true)
+const ok: Promise<Int, never> = fetch(true)
 const wrong: Promise<String, never> = fetch(true)
 "#,
         &["initializer-type-mismatch"],
@@ -146,10 +146,10 @@ function outer(flag: Boolean) {
     false => { try { yield "overridden" } finally { return 2 } },
   }
 }
-function conditional(flag: Boolean): Number {
+function conditional(flag: Boolean): Int {
   return match (flag) { _ => { if (flag) { return 1 } 2; } }
 }
-const n: Number = outer(true)
+const n: Int = outer(true)
 const wrong: String = outer(true)
 "#,
         &["match-missing-value", "initializer-type-mismatch"],
@@ -166,7 +166,7 @@ function choose(flag: Boolean) {
   const b = flag && match (flag) { true => { return 1 }, false => true }
   return 2
 }
-const n: Number = choose(true)
+const n: Int = choose(true)
 const wrong: String = choose(true)
 "#,
         &["initializer-type-mismatch"],
@@ -178,13 +178,13 @@ fn a_never_operand_stops_its_containing_expression_and_following_statements() {
     assert_codes(
         r#"
 declare function stop(): never
-function sink(x: Number): void {}
-function diverges(): Number { const x = stop() }
+function sink(x: Int): void {}
+function diverges(): Int { const x = stop() }
 function mixed(flag: Boolean) {
   if (flag) { sink(stop()); return "dead" }
   return 1
 }
-const n: Number = mixed(false)
+const n: Int = mixed(false)
 const wrong: String = mixed(true)
 "#,
         &["initializer-type-mismatch"],
@@ -196,11 +196,11 @@ fn class_definition_evaluates_static_initializers_and_computed_names() {
     assert_codes(
         r#"
 declare function stop(): never
-function field(): Number { class C { static value: Number = stop() } }
-function block(): Number { const c = class { static { stop() } } }
-function key(): Number { class C { [stop()](): void {} } }
-function instance(): Number { class C { value: Number = stop() } }
-function method(): Number { const c = class { static later(): never { return stop() } } }
+function field(): Int { class C { static value: Int = stop() } }
+function block(): Int { const c = class { static { stop() } } }
+function key(): Int { class C { [stop()](): void {} } }
+function instance(): Int { class C { value: Int = stop() } }
+function method(): Int { const c = class { static later(): never { return stop() } } }
 "#,
         &["missing-return", "missing-return"],
     );
@@ -210,14 +210,14 @@ function method(): Number { const c = class { static later(): never { return sto
 fn literal_iteration_checks_only_reachable_loop_paths() {
     assert_codes(
         r#"
-function first(): Number { for (const value of [1]) { return value } }
-function spread(): Number { for (const value of [...[1]]) { return value } }
+function first(): Int { for (const value of [1]) { return value } }
+function spread(): Int { for (const value of [...[1]]) { return value } }
 function key(): String { for (const name in [1]) { return name } }
-function empty(): Number { for (const value of []) { return 1 } }
-function maybe(values: Number[]): Number { for (const value of [...values]) { return value } }
-function breaks(): Number { for (const value of [1]) { break } }
+function empty(): Int { for (const value of []) { return 1 } }
+function maybe(values: Int[]): Int { for (const value of [...values]) { return value } }
+function breaks(): Int { for (const value of [1]) { break } }
 function unreachable() { for (const value of []) { return "dead" } return 1 }
-const correct: Number = unreachable()
+const correct: Int = unreachable()
 "#,
         &["missing-return", "missing-return", "missing-return"],
     );
@@ -229,11 +229,11 @@ fn rejection_can_enter_finally_from_an_otherwise_infinite_loop() {
         r#"
 import { Promise } from "std/async"
 import { Error } from "std"
-declare function fallible(): Promise<Number, Error>
-declare function infallible(): Promise<Number, never>
+declare function fallible(): Promise<Int, Error>
+declare function infallible(): Promise<Int, never>
 async function recovered() { try { while (true) { await fallible() } } finally { return 1 } }
 async function repeats() { try { while (true) { await infallible() } } finally { return "dead" } }
-const ok: Promise<Number, never> = recovered()
+const ok: Promise<Int, never> = recovered()
 const loops: Promise<never, never> = repeats()
 const wrong: Promise<String, never> = recovered()
 "#,
@@ -247,13 +247,13 @@ fn async_returns_merge_the_resolved_values_of_surviving_promises() {
         r#"
 import { Promise } from "std/async"
 import { Error } from "std"
-declare function request(): Promise<Number, Error>
+declare function request(): Promise<Int, Error>
 async function choose(flag: Boolean) {
   if (flag) { return request() }
   return 1
 }
-const ok: Promise<Number, Error> = choose(true)
-const wrong: Promise<Number, never> = choose(true)
+const ok: Promise<Int, Error> = choose(true)
+const wrong: Promise<Int, never> = choose(true)
 "#,
         &["initializer-type-mismatch"],
     );
@@ -266,7 +266,7 @@ fn divergence_and_handled_rejection_do_not_reach_an_outer_finally() {
 import { Promise } from "std/async"
 import { Error } from "std"
 declare function stop(): never
-declare function request(): Promise<Number, Error>
+declare function request(): Promise<Int, Error>
 function exits(flag: Boolean) {
   if (flag) { try { stop() } finally { return "dead" } }
   return 1
@@ -279,8 +279,8 @@ async function caught(flag: Boolean) {
   }
   return 1
 }
-const ok: Number = exits(true)
-const recovered: Promise<Number, never> = caught(true)
+const ok: Int = exits(true)
+const recovered: Promise<Int, never> = caught(true)
 const wrong: String = exits(true)
 const wrongAsync: Promise<String, never> = caught(true)
 "#,
@@ -299,7 +299,7 @@ function choose(flag: Boolean) {
     _ => { "unreachable"; },
   }
 }
-const ok: Number = choose(true)
+const ok: Int = choose(true)
 const wrong: String = choose(false)
 "#,
         &["initializer-type-mismatch"],
@@ -311,7 +311,7 @@ fn a_release_can_reach_a_catch_only_after_leaving_the_resource_scope() {
     assert_codes(
         r#"
 import { Promise } from "std/async"
-import type { Disposable } from "std"
+import type { Disposable } from "std/types"
 import { Error } from "std"
 async function choose(flag: Boolean, resource: Disposable<Promise<void, Error>>) {
   if (flag) {
@@ -322,7 +322,7 @@ async function choose(flag: Boolean, resource: Disposable<Promise<void, Error>>)
   catch { return 2 }
 }
 declare const resource: Disposable<Promise<void, Error>>
-const ok: Promise<Number, Error> = choose(true, resource)
+const ok: Promise<Int, Error> = choose(true, resource)
 const wrong: Promise<String, Error> = choose(false, resource)
 "#,
         &["initializer-type-mismatch"],
@@ -340,7 +340,7 @@ function choose() {
     _ => "dead fallback",
   }
 }
-const ok: Number = choose()
+const ok: Int = choose()
 const wrong: String = choose()
 "#,
         &["initializer-type-mismatch"],

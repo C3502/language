@@ -33,6 +33,9 @@ declare double @pow(double, double)
 declare void @exit(i32)
 declare void @llvm.memcpy.p0.p0.i64(ptr noalias nocapture writeonly, ptr noalias nocapture readonly, i64, i1 immarg)
 declare void @llvm.memset.p0.i64(ptr nocapture writeonly, i8, i64, i1 immarg)
+declare {i64, i1} @llvm.sadd.with.overflow.i64(i64, i64)
+declare {i64, i1} @llvm.ssub.with.overflow.i64(i64, i64)
+declare {i64, i1} @llvm.smul.with.overflow.i64(i64, i64)
 
 
 ; Managed heap allocator (tracked table, clean teardown at process exit)
@@ -139,7 +142,13 @@ finish:
 @.tsp_space_str = private unnamed_addr constant [2 x i8] c" \00"
 @.tsp_trap_oob_str = private unnamed_addr constant [26 x i8] c"Trap: index out of bounds\00"
 @.tsp_trap_null_str = private unnamed_addr constant [29 x i8] c"Trap: null index/dereference\00"
-@.tsp_trap_div0_str = private unnamed_addr constant [32 x i8] c"Trap: division by zero (BigInt)\00"
+@.tsp_trap_div0_str = private unnamed_addr constant [23 x i8] c"Trap: division by zero\00"
+@.tsp_trap_overflow_str = private unnamed_addr constant [23 x i8] c"Trap: integer overflow\00"
+@.tsp_trap_conversion_str = private unnamed_addr constant [38 x i8] c"Trap: integer conversion out of range\00"
+@.tsp_trap_radix_str = private unnamed_addr constant [20 x i8] c"Trap: invalid radix\00"
+@.tsp_invalid_int_str = private unnamed_addr constant [28 x i8] c"Trap: invalid integer parse\00"
+@.tsp_invalid_float_str = private unnamed_addr constant [26 x i8] c"Trap: invalid float parse\00"
+@.tsp_invalid_regexp_str = private unnamed_addr constant [27 x i8] c"Trap: invalid RegExp parse\00"
 @.tsp_trap_cast_str = private unnamed_addr constant [18 x i8] c"Trap: failed cast\00"
 
 define internal void @tsp_trap(ptr %msg) {
@@ -188,7 +197,7 @@ entry:
   ret ptr %buf
 }
 
-define internal ptr @tsp_number_to_string_heap(i64 %val) {
+define internal ptr @tsp_int_to_string_heap(i64 %val) {
 entry:
   %buf = call ptr @tsp_alloc(i64 32)
   call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 32, ptr @.tsp_fmt_lld, i64 %val)
@@ -200,6 +209,144 @@ entry:
   %buf = call ptr @tsp_alloc(i64 32)
   call i32 (ptr, i64, ptr, ...) @snprintf(ptr %buf, i64 32, ptr @.tsp_fmt_g, double %val)
   ret ptr %buf
+}
+
+define internal i64 @tsp_int_add_checked(i64 %a, i64 %b) {
+entry:
+  %pair = call {i64, i1} @llvm.sadd.with.overflow.i64(i64 %a, i64 %b)
+  %bad = extractvalue {i64, i1} %pair, 1
+  br i1 %bad, label %trap, label %ok
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_overflow_str)
+  unreachable
+ok:
+  %value = extractvalue {i64, i1} %pair, 0
+  ret i64 %value
+}
+
+define internal i64 @tsp_int_sub_checked(i64 %a, i64 %b) {
+entry:
+  %pair = call {i64, i1} @llvm.ssub.with.overflow.i64(i64 %a, i64 %b)
+  %bad = extractvalue {i64, i1} %pair, 1
+  br i1 %bad, label %trap, label %ok
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_overflow_str)
+  unreachable
+ok:
+  %value = extractvalue {i64, i1} %pair, 0
+  ret i64 %value
+}
+
+define internal i64 @tsp_int_mul_checked(i64 %a, i64 %b) {
+entry:
+  %pair = call {i64, i1} @llvm.smul.with.overflow.i64(i64 %a, i64 %b)
+  %bad = extractvalue {i64, i1} %pair, 1
+  br i1 %bad, label %trap, label %ok
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_overflow_str)
+  unreachable
+ok:
+  %value = extractvalue {i64, i1} %pair, 0
+  ret i64 %value
+}
+
+define internal i64 @tsp_int_neg_checked(i64 %value) {
+entry:
+  %bad = icmp eq i64 %value, -9223372036854775808
+  br i1 %bad, label %trap, label %ok
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_overflow_str)
+  unreachable
+ok:
+  %result = sub i64 0, %value
+  ret i64 %result
+}
+
+define internal i64 @tsp_int_div_checked(i64 %a, i64 %b) {
+entry:
+  %zero = icmp eq i64 %b, 0
+  %min = icmp eq i64 %a, -9223372036854775808
+  %minus_one = icmp eq i64 %b, -1
+  %overflow = and i1 %min, %minus_one
+  %bad = or i1 %zero, %overflow
+  br i1 %bad, label %trap, label %ok
+trap:
+  %message = select i1 %zero, ptr @.tsp_trap_div0_str, ptr @.tsp_trap_overflow_str
+  call void @tsp_trap(ptr %message)
+  unreachable
+ok:
+  %result = sdiv i64 %a, %b
+  ret i64 %result
+}
+
+define internal i64 @tsp_int_rem_checked(i64 %a, i64 %b) {
+entry:
+  %zero = icmp eq i64 %b, 0
+  %min = icmp eq i64 %a, -9223372036854775808
+  %minus_one = icmp eq i64 %b, -1
+  %overflow = and i1 %min, %minus_one
+  %bad = or i1 %zero, %overflow
+  br i1 %bad, label %trap, label %ok
+trap:
+  %message = select i1 %zero, ptr @.tsp_trap_div0_str, ptr @.tsp_trap_overflow_str
+  call void @tsp_trap(ptr %message)
+  unreachable
+ok:
+  %result = srem i64 %a, %b
+  ret i64 %result
+}
+
+define internal i64 @tsp_int_pow_checked(i64 %base, i64 %exp) {
+entry:
+  %negative = icmp slt i64 %exp, 0
+  br i1 %negative, label %trap, label %head
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_overflow_str)
+  unreachable
+head:
+  %acc = phi i64 [ 1, %entry ], [ %next_acc, %head_step ]
+  %current = phi i64 [ %base, %entry ], [ %base_for_next, %head_step ]
+  %remaining = phi i64 [ %exp, %entry ], [ %next_exp, %head_step ]
+  %done = icmp eq i64 %remaining, 0
+  br i1 %done, label %return, label %step
+step:
+  %bit = and i64 %remaining, 1
+  %odd = icmp ne i64 %bit, 0
+  br i1 %odd, label %multiply_acc, label %keep_acc
+multiply_acc:
+  %multiplied = call i64 @tsp_int_mul_checked(i64 %acc, i64 %current)
+  br label %square_check
+keep_acc:
+  br label %square_check
+square_check:
+  %step_acc = phi i64 [ %multiplied, %multiply_acc ], [ %acc, %keep_acc ]
+  %next_exp = lshr i64 %remaining, 1
+  %has_next = icmp ne i64 %next_exp, 0
+  br i1 %has_next, label %square_base, label %no_square
+square_base:
+  %next_base = call i64 @tsp_int_mul_checked(i64 %current, i64 %current)
+  br label %head_step
+no_square:
+  br label %head_step
+head_step:
+  %base_for_next = phi i64 [ %next_base, %square_base ], [ %current, %no_square ]
+  %next_acc = phi i64 [ %step_acc, %square_base ], [ %step_acc, %no_square ]
+  br label %head
+return:
+  ret i64 %acc
+}
+
+define internal i64 @tsp_int_cast_checked(i64 %value, i64 %min, i64 %max) {
+entry:
+  %below = icmp slt i64 %value, %min
+  %above = icmp sgt i64 %value, %max
+  %bad = or i1 %below, %above
+  br i1 %bad, label %trap, label %ok
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_conversion_str)
+  unreachable
+ok:
+  ret i64 %value
 }
 
 define internal ptr @tsp_array_push(ptr %arr, i64 %val) {
@@ -534,7 +681,7 @@ body:
   %off = add i64 %i, 1
   %slot = getelementptr inbounds i64, ptr %arr, i64 %off
   %elem = load i64, ptr %slot
-  %elem_str = call ptr @tsp_number_to_string_heap(i64 %elem)
+  %elem_str = call ptr @tsp_int_to_string_heap(i64 %elem)
   %nonfirst = icmp sgt i64 %i, 0
   %pre = select i1 %nonfirst, ptr @.tsp_comma_str, ptr @.tsp_empty_str
   %sep = call ptr @tsp_string_concat(ptr %acc, ptr %pre)

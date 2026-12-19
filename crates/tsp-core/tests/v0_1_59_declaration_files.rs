@@ -10,7 +10,7 @@ export class Box<T> {
   get(): T
 }
 
-export const defaultValue: Number
+export const defaultValue: Int
 export let mutableValue: String
 export function create<T>(value: T): Box<T>
 export macro Identity(node: Node): Node
@@ -45,7 +45,7 @@ fn declaration_files_reject_runtime_statements_and_bodies() {
         ("console.log(1)", "declaration-context-statement"),
         ("export default 1", "declaration-context-statement"),
         (
-            "export function value(): Number { return 1 }",
+            "export function value(): Int { return 1 }",
             "declaration-context-implementation",
         ),
         (
@@ -74,10 +74,10 @@ fn declaration_files_reject_runtime_statements_and_bodies() {
 
 #[test]
 fn ordinary_sources_still_reject_missing_implementations() {
-    let diagnostics = parse_syntax_for_path("function value(): Number", "value.tsp").unwrap_err();
+    let diagnostics = parse_syntax_for_path("function value(): Int", "value.tsp").unwrap_err();
     assert!(!diagnostics.is_empty());
 
-    let result = check("const value: Number");
+    let result = check("const value: Int");
     assert!(!result.is_empty());
 }
 
@@ -85,11 +85,11 @@ fn ordinary_sources_still_reject_missing_implementations() {
 fn ambient_declarations_are_checked_as_contracts() {
     let result = check(
         r#"
-declare const ambientConst: Number
-declare function ambientFunction(value: Number): Number
+declare const ambientConst: Int
+declare function ambientFunction(value: Int): Int
 declare class AmbientClass {
-  readonly value: Number
-  read(): Number
+  readonly value: Int
+  read(): Int
 }
 "#,
     );
@@ -99,11 +99,11 @@ declare class AmbientClass {
 #[test]
 fn declaration_signatures_reject_runtime_defaults_at_the_initializer() {
     for signature in [
-        "function read(value = make()): Number",
+        "function read(value = make()): Int",
         "class C { constructor(value = make()) }",
-        "class C { read(value = make()): Number }",
-        "interface I { read([value = make()]: [Number]): Number }",
-        "function read([[value = make()]]: [[Number]]): Number",
+        "class C { read(value = make()): Int }",
+        "interface I { read([value = make()]: [Int]): Int }",
+        "function read([[value = make()]]: [[Int]]): Int",
         "macro Build(node: Node = make()): Node",
     ] {
         for (path, source) in [
@@ -128,13 +128,10 @@ fn declaration_signatures_reject_runtime_defaults_at_the_initializer() {
             "lib.d.tsp",
             "export annotation Tag { constructor(label: String = \"tag\") }",
         ),
-        (
-            "lib.d.tsp",
-            "export function read<T = Number>(value?: T): T",
-        ),
+        ("lib.d.tsp", "export function read<T = Int>(value?: T): T"),
         (
             "lib.tsp",
-            "function read([value = 1]: [Number] = [2]): Number { return value }",
+            "function read([value = 1]: [Int] = [2]): Int { return value }",
         ),
     ] {
         parse_syntax_for_path(source, path).unwrap_or_else(|errors| panic!("{source}: {errors:?}"));

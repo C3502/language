@@ -28,7 +28,7 @@ fn assert_code(source: &str, expected: &str) {
 fn checks_mutable_tuple_compound_assignments_and_updates() {
     resolve_ok(
         r#"
-let pair: [Number, String] = [1, "one"]
+let pair: [Int, String] = [1, "one"]
 pair[0] += 1
 pair[1] += "!"
 pair[0]++
@@ -37,7 +37,7 @@ pair[0]++
 
     assert_code(
         r#"
-let pair: [Number] = [1]
+let pair: [Int] = [1]
 pair[1] += 1
 "#,
         "tuple-index-out-of-bounds",
@@ -48,14 +48,14 @@ pair[1] += 1
 fn rejects_compound_assignments_and_updates_on_readonly_tuples() {
     assert_code(
         r#"
-const pair: readonly [Number, String] = [1, "one"]
+const pair: readonly [Int, String] = [1, "one"]
 pair[0] += 1
 "#,
         "operator-protocol",
     );
     assert_code(
         r#"
-const pair: readonly [Number, String] = [1, "one"]
+const pair: readonly [Int, String] = [1, "one"]
 pair[1]++
 "#,
         "operator-protocol",
@@ -66,7 +66,7 @@ pair[1]++
 fn checks_nullish_assignment_writeback_for_readonly_tuples() {
     assert_code(
         r#"
-const pair: readonly [Number, String] = [1, "one"]
+const pair: readonly [Int, String] = [1, "one"]
 pair[0] ??= 2
 "#,
         "operator-protocol",
@@ -90,12 +90,12 @@ fn checks_nullish_assignment_writeback_against_indexed_storage() {
         r#"
 import type { IndexReadable, IndexWritable } from "std/operator"
 
-class Box implements IndexReadable<Number, String>, IndexWritable<Number, String> {
-  get(index: Number): String {
+class Box implements IndexReadable<Int, String>, IndexWritable<Int, String> {
+  get(index: Int): String {
     return ""
   }
 
-  set(index: Number, value: String): void {}
+  set(index: Int, value: String): void {}
 }
 
 const box = new Box()
@@ -111,8 +111,8 @@ fn requires_compound_assignment_results_to_match_storage_types() {
         r#"
 import type { Addition } from "std/operator"
 
-class TextValue implements Addition<Number, String> {
-  add(step: Number): String {
+class TextValue implements Addition<Int, String> {
+  add(step: Int): String {
     return ""
   }
 }
@@ -129,14 +129,14 @@ fn dynamic_tuple_writes_are_safe_for_every_possible_destination() {
     resolve_ok(
         r#"
 
-function write(t: [Number, String, Number], k: 0 | 2): void { t[k] = 2 }
-function read(t: [Number, String], k: Number): Number | String { return t[k] }
-function same(t: [Number, Number], k: Number): void { t[k]++ }
+function write(t: [Int, String, Int], k: 0 | 2): void { t[k] = 2 }
+function read(t: [Int, String], k: Int): Int | String { return t[k] }
+function same(t: [Int, Int], k: Int): void { t[k]++ }
 "#,
     );
     for write in ["t[i] = 1", "[t[i]] = [1]"] {
         assert_code(
-            &format!("function wrong(t: [Number, String], i: Number): void {{ {write} }}"),
+            &format!("function wrong(t: [Int, String], i: Int): void {{ {write} }}"),
             "assignment-type-mismatch",
         );
     }

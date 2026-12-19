@@ -19,7 +19,7 @@ fn parses_all_confirmed_interface_forms() {
     let source_file = parse_ok(
         r#"
 interface Callback {
-  (a: Number): String
+  (a: Int): String
 }
 
 interface Callable<P, R> {

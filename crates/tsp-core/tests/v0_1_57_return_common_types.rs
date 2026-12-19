@@ -104,15 +104,15 @@ const asyncBlock = async (flag: Boolean) => {
 }
 
 const service = new Service()
-const count: Number = service.value()
-const chosen: Number = service.choose(true)
+const count: Int = service.value()
+const chosen: Int = service.choose(true)
 const base: Base = inherited(true)
-const matched: Number = matchedPaths(true)
+const matched: Int = matchedPaths(true)
 const text: String = block(true)
-const number: Number = expression(true)
-const tailNumber: Number = implicitTail(true)
-const matchNumber: Number = matchedTail(true)
-const pending: Promise<Number, never> = load()
+const number: Int = expression(true)
+const tailNumber: Int = implicitTail(true)
+const matchNumber: Int = matchedTail(true)
+const pending: Promise<Int, never> = load()
 const pendingText: Promise<String, never> = asyncBlock(true)
 "#,
     );

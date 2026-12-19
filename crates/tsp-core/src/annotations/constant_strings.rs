@@ -117,7 +117,7 @@ impl<'a> ConstantStrings<'a> {
         }
         if matches!(
             expr.kind,
-            ExpressionKind::NumberLiteral(_) | ExpressionKind::BigIntLiteral(_)
+            ExpressionKind::IntLiteral(_) | ExpressionKind::FloatLiteral(_)
         ) {
             return None;
         }
@@ -173,9 +173,9 @@ impl<'a> ConstantStrings<'a> {
                 .iter()
                 .all(|e| Self::scalar_expression(scopes, e, constants)),
             ExpressionKind::StringLiteral(_)
-            | ExpressionKind::NumberLiteral(_)
+            | ExpressionKind::IntLiteral(_)
             | ExpressionKind::BooleanLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
+            | ExpressionKind::FloatLiteral(_)
             | ExpressionKind::NullLiteral
             | ExpressionKind::UndefinedLiteral => true,
             _ => false,

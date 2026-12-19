@@ -35,7 +35,7 @@ class Child extends Base {
     super()
   }
 
-  read(): Number {
+  read(): Int {
     return super.read()
   }
 }
@@ -63,18 +63,18 @@ fn resolves_super_only_from_class_member_contexts() {
     resolve_ok(
         r#"
 class Base {
-  read(): Number {
+  read(): Int {
     return 1
   }
 }
 class Child extends Base {
-  value: Number = super.read()
+  value: Int = super.read()
 
   constructor() {
     super()
   }
 
-  read(): Number {
+  read(): Int {
     const captured = () => super.read()
     return captured()
   }
@@ -87,8 +87,8 @@ class Child extends Base {
         r#"
 class Base {}
 class Child extends Base {
-  read(): Number {
-    function inner(): Number {
+  read(): Int {
+    function inner(): Int {
       return super.read()
     }
 

@@ -171,10 +171,10 @@ macro Redirect(_target: ImportDeclaration): ImportDeclaration {
 @Redirect
 import { value } from "./missing"
 
-const result: Number = value
+const result: Int = value
 "#,
         ),
-        ProjectSource::new("src/virtual.tsp", "export const value: Number = 1"),
+        ProjectSource::new("src/virtual.tsp", "export const value: Int = 1"),
     ]);
 
     assert!(
@@ -203,8 +203,8 @@ import { value } from "./real"
 const result = missing
 "#,
         ),
-        ProjectSource::new("src/virtual.tsp", "export const value: Number = 1"),
-        ProjectSource::new("src/real.tsp", "export const value: Number = 1"),
+        ProjectSource::new("src/virtual.tsp", "export const value: Int = 1"),
+        ProjectSource::new("src/real.tsp", "export const value: Int = 1"),
     ]);
 
     assert!(
@@ -244,11 +244,11 @@ macro Redirect(target: ImportDeclaration): ImportDeclaration {
 @Redirect
 import { value } from "./real"
 
-const result: Number = value
+const result: Int = value
 "#,
         ),
-        ProjectSource::new("src/virtual.tsp", "export const value: Number = 1"),
-        ProjectSource::new("src/real.tsp", "export const value: Number = 2"),
+        ProjectSource::new("src/virtual.tsp", "export const value: Int = 1"),
+        ProjectSource::new("src/real.tsp", "export const value: Int = 2"),
     ];
 
     let graph = build_module_graph_with_target(&sources, target());
@@ -287,7 +287,7 @@ import { Redirect } from "./bridge"
 @Redirect
 import { value } from "./real"
 
-const result: Number = value
+const result: Int = value
 "#,
         ),
         ProjectSource::new(
@@ -309,8 +309,8 @@ export macro Redirect(_target: ImportDeclaration): ImportDeclaration {
 }
 "#,
         ),
-        ProjectSource::new("src/virtual.tsp", "export const value: Number = 1"),
-        ProjectSource::new("src/real.tsp", "export const other: Number = 2"),
+        ProjectSource::new("src/virtual.tsp", "export const value: Int = 1"),
+        ProjectSource::new("src/real.tsp", "export const other: Int = 2"),
     ];
 
     let diagnostics = check_project_sources(&sources);
@@ -331,7 +331,7 @@ import { Report } from "./macros"
 @Report(@Diagnostic("reported once"))
 import { value } from "./real"
 
-const result: Number = value
+const result: Int = value
 "#,
         ),
         ProjectSource::new(
@@ -349,7 +349,7 @@ export macro Report(
 }
 "#,
         ),
-        ProjectSource::new("src/real.tsp", "export const value: Number = 1"),
+        ProjectSource::new("src/real.tsp", "export const value: Int = 1"),
     ];
 
     let diagnostics = check_project_sources(&sources);

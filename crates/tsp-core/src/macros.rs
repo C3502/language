@@ -3,12 +3,11 @@ use crate::annotations::{
     BuiltinMacro, Utf16String,
 };
 use crate::ast::*;
-use crate::bigint::{self, BigInt};
-use crate::diagnostic::Diagnostic;
+use crate::diagnostic::{Diagnostic, DiagnosticSeverity};
 use crate::evaluation::{CastBindings, EvalArray};
 use crate::project::EvaluatorTypeOrigin;
 use crate::span::Span;
-use num_traits::Zero;
+use num_traits::ToPrimitive;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -90,6 +89,8 @@ pub(crate) struct MacroReference {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ImportBinding {
     Builtin(BuiltinFunction),
+    AstFactoryMethod(&'static str),
+    StdEnum(&'static str),
     PreludeClass(&'static str),
     Macro(MacroReference),
     Function(MacroReference),
@@ -98,49 +99,58 @@ enum ImportBinding {
     Unknown,
 }
 
+const AST_ABSTRACT_FACTORY_NAMES: &[&str] = &[
+    "Node",
+    "Statement",
+    "Declaration",
+    "IterationStatement",
+    "ClassMember",
+    "InterfaceMember",
+    "Expression",
+    "Literal",
+    "TypeNode",
+    "Pattern",
+    "BindingPattern",
+    "SourceFile",
+];
+
+const AST_ENUM_NAMES: &[&str] = &[
+    "DiagnosticSeverity",
+    "AccessModifier",
+    "VariableKind",
+    "UnaryOperator",
+    "UpdateOperator",
+    "BinaryOperator",
+    "AssignmentOperator",
+    "KeywordTypeKind",
+    "FloatConstantKind",
+];
+
+fn ast_factory_name(name: &str) -> Option<&'static str> {
+    if name == "Diagnostic" {
+        return Some("Diagnostic");
+    }
+    if !crate::ast::is_ast_node_type_name(name) || AST_ABSTRACT_FACTORY_NAMES.contains(&name) {
+        return None;
+    }
+    crate::ast::AST_NODE_TYPE_NAMES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate == name)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BuiltinFunction {
-    ParseAst,
-    CreateAnnotation,
-    CreateIdentifier,
-    CreateInterfaceDeclaration,
-    CreateEnumDeclaration,
-    CreateTypeAliasDeclaration,
-    CreateNamespaceDeclaration,
-    CreateImportDeclaration,
-    CreateExportDeclaration,
-    CreateClassDeclaration,
-    CreateFunctionDeclaration,
-    CreateTypeReference,
-    CreateCallExpression,
-    CreateArrowFunctionExpression,
-    CreateReturnStatement,
-    CreateBlockStatement,
+    AstFactory(&'static str),
     UseMacroContext,
 }
 
 impl BuiltinFunction {
     fn from_ast_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "parseAst" => Self::ParseAst,
-            "createAnnotation" => Self::CreateAnnotation,
-            "createIdentifier" => Self::CreateIdentifier,
-            "createInterfaceDeclaration" => Self::CreateInterfaceDeclaration,
-            "createEnumDeclaration" => Self::CreateEnumDeclaration,
-            "createTypeAliasDeclaration" => Self::CreateTypeAliasDeclaration,
-            "createNamespaceDeclaration" => Self::CreateNamespaceDeclaration,
-            "createImportDeclaration" => Self::CreateImportDeclaration,
-            "createExportDeclaration" => Self::CreateExportDeclaration,
-            "createClassDeclaration" => Self::CreateClassDeclaration,
-            "createFunctionDeclaration" => Self::CreateFunctionDeclaration,
-            "createTypeReference" => Self::CreateTypeReference,
-            "createCallExpression" => Self::CreateCallExpression,
-            "createArrowFunctionExpression" => Self::CreateArrowFunctionExpression,
-            "createReturnStatement" => Self::CreateReturnStatement,
-            "createBlockStatement" => Self::CreateBlockStatement,
-            "useMacroContext" => Self::UseMacroContext,
-            _ => return None,
-        })
+        match name {
+            "useMacroContext" => Some(Self::UseMacroContext),
+            _ => ast_factory_name(name).map(Self::AstFactory),
+        }
     }
 }
 
@@ -215,10 +225,27 @@ pub(crate) enum MacroNode {
     Parameter(Parameter),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A pending in-place mutation of a node-owned array.
+///
+/// Macro code can mutate a node array in place (`block.statements.push(..)`).
+/// The array handed to the macro is a copy, so the mutation is recorded here
+/// and written back onto the node once the macro finishes.
+#[derive(Debug, Clone)]
+pub(crate) struct ArrayMutation {
+    /// Source rendering of the node that owns the mutated array.
+    container: String,
+    /// Name of the array property inside the owner.
+    property: String,
+    /// The mutated array.
+    array: EvalArray<MacroValue>,
+}
+
+#[derive(Debug, Clone)]
 pub(crate) struct MacroDiagnostic {
     message: Utf16String,
     code: Option<Utf16String>,
+    severity: u8,
+    node: Option<MacroNode>,
 }
 
 impl MacroNode {
@@ -251,19 +278,86 @@ pub(crate) enum MacroValue {
     Void,
     Null,
     Boolean(bool),
-    Number(f64),
+    Int(i64),
+    Float(f64),
     String(String),
     UnpairedString(Utf16String),
-    BigInt(BigInt),
     PreludeClass(&'static str),
     Array(EvalArray<MacroValue>),
     Node(MacroNode),
     Context,
     SourceFile(usize),
     TypeChecker(usize),
-    Diagnostic(MacroDiagnostic),
-    SemanticType(String),
+    Diagnostic(std::rc::Rc<std::cell::RefCell<MacroDiagnostic>>),
+    SemanticObject(std::rc::Rc<SemanticTypeValue>),
+    Promise(std::rc::Rc<Result<MacroValue, MacroValue>>),
     Opaque(String),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SemanticTypeValue {
+    kind: &'static str,
+    display: String,
+    data: std::rc::Rc<std::cell::RefCell<SemanticTypeData>>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SemanticTypeData {
+    name: Option<String>,
+    value: Option<MacroValue>,
+    declaration: Option<MacroNode>,
+    type_arguments: Vec<std::rc::Rc<SemanticTypeValue>>,
+    members: Vec<SemanticMember>,
+    base: Option<std::rc::Rc<SemanticTypeValue>>,
+    interfaces: Vec<std::rc::Rc<SemanticTypeValue>>,
+    is_async: bool,
+    parameters: Vec<std::rc::Rc<SemanticTypeValue>>,
+    return_type: Option<std::rc::Rc<SemanticTypeValue>>,
+    is_tagged: bool,
+    is_readonly: bool,
+    elements: Vec<std::rc::Rc<SemanticTypeValue>>,
+    constraint: Option<std::rc::Rc<SemanticTypeValue>>,
+    is_static: bool,
+    is_readonly_member: bool,
+    is_optional: bool,
+    is_method: bool,
+    access: u8,
+    canonical: Option<SemanticCanonical>,
+    hierarchy: std::rc::Rc<HashMap<String, Vec<String>>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SemanticCanonical {
+    Never,
+    Unknown,
+    Void,
+    Null,
+    Undefined,
+    Int,
+    String,
+    Boolean,
+    Float,
+    Symbol,
+    Object,
+    Literal(String),
+    Named(String, Vec<SemanticCanonical>),
+    Union(Vec<SemanticCanonical>),
+    Intersection(Vec<SemanticCanonical>),
+    Tuple(Vec<SemanticCanonical>),
+    Function(Vec<SemanticCanonical>, Box<SemanticCanonical>),
+    Other(String),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SemanticMember {
+    name: String,
+    ty: std::rc::Rc<SemanticTypeValue>,
+    is_static: bool,
+    is_readonly: bool,
+    is_optional: bool,
+    is_method: bool,
+    access: u8,
+    declaration: Option<MacroNode>,
 }
 
 impl crate::evaluation::CastValue for MacroValue {
@@ -277,13 +371,13 @@ impl crate::evaluation::CastValue for MacroValue {
         match (self, literal) {
             (Self::Null, TypeLiteral::Null) | (Self::Undefined, TypeLiteral::Undefined) => true,
             (Self::Boolean(v), TypeLiteral::Boolean(w)) => v == w,
-            (Self::Number(v), TypeLiteral::Number(w)) => {
-                Some(*v) == crate::annotations::parse_number_literal(w)
+            (Self::Int(v), TypeLiteral::Int(w)) => {
+                Some(*v) == crate::annotations::parse_int_literal(w)
+            }
+            (Self::Float(v), TypeLiteral::Float(w)) => {
+                Some(*v) == crate::annotations::parse_float_literal(w)
             }
             (Self::String(v), TypeLiteral::String(w)) => v == &w.value,
-            (Self::BigInt(v), TypeLiteral::BigInt(w)) => {
-                bigint::literal(w).is_ok_and(|literal| *v == literal)
-            }
             _ => false,
         }
     }
@@ -301,17 +395,16 @@ impl crate::evaluation::CastValue for MacroValue {
                     | Self::TypeChecker(_)
                     | Self::Diagnostic(_)
                     | Self::PreludeClass(_)
-                    | Self::SemanticType(_)
+                    | Self::SemanticObject(_)
+                    | Self::Promise(_)
             ),
-            "Number" | "String" | "BigInt" | "Boolean" | "Symbol" => {
-                self.type_description() == name
-            }
+            "Int" | "Float" | "String" | "Boolean" => self.type_description() == name,
+            "Type" => matches!(self, Self::SemanticObject(_)),
+            "Promise" => matches!(self, Self::Promise(_)),
             name if is_ast_type_name(name) => match self {
                 Self::Node(node) => node_matches_type_name(node, name),
-                _ => {
-                    self.type_description() == name
-                        || (name == "Type" && matches!(self, Self::SemanticType(_)))
-                }
+                Self::SemanticObject(value) => semantic_matches_type_name(value, name),
+                _ => self.type_description() == name,
             },
             _ => return None,
         })
@@ -348,9 +441,9 @@ impl MacroValue {
             Self::Void => "void",
             Self::Null => "null",
             Self::Boolean(_) => "Boolean",
-            Self::Number(_) => "Number",
+            Self::Int(_) => "Int",
+            Self::Float(_) => "Float",
             Self::String(_) | Self::UnpairedString(_) => "String",
-            Self::BigInt(_) => "BigInt",
             Self::PreludeClass(_) => "Class",
             Self::Array(_) => "Array",
             Self::Node(node) => node.kind_name(),
@@ -358,7 +451,8 @@ impl MacroValue {
             Self::SourceFile(_) => "SourceFile",
             Self::TypeChecker(_) => "TypeChecker",
             Self::Diagnostic(_) => "Diagnostic",
-            Self::SemanticType(_) => "Type",
+            Self::SemanticObject(_) => "Type",
+            Self::Promise(_) => "Promise",
             Self::Opaque(_) => "opaque compiler value",
         }
     }
@@ -373,15 +467,6 @@ pub(crate) struct MacroError {
 }
 
 impl MacroError {
-    fn bigint(span: Span, message: &'static str) -> Self {
-        let code = if message == bigint::BUDGET_ERROR {
-            "macro-budget-exceeded"
-        } else {
-            "macro-execution"
-        };
-        Self::new(span, code, message)
-    }
-
     fn new(span: Span, code: &'static str, message: impl Into<String>) -> Self {
         Self {
             span,
@@ -405,6 +490,7 @@ pub(crate) struct ExpansionState {
     steps: usize,
     next_hygiene_id: usize,
     quote_modules: BTreeSet<QuoteModule>,
+    array_mutations: std::rc::Rc<std::cell::RefCell<Vec<ArrayMutation>>>,
 }
 
 impl ExpansionState {
@@ -417,6 +503,7 @@ impl ExpansionState {
             steps: 0,
             next_hygiene_id: 0,
             quote_modules: BTreeSet::new(),
+            array_mutations: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
         }
     }
 
@@ -494,7 +581,7 @@ pub(crate) fn execute_import_macro_value(
     target: MacroNode,
     state: &mut ExpansionState,
 ) -> MacroResult<MacroValue> {
-    let value = execute_macro(
+    let (value, _) = execute_macro(
         world,
         calling_module,
         reference,
@@ -1314,7 +1401,15 @@ fn prelude_binding(name: &str) -> Option<ImportBinding> {
 fn standard_value_binding(source: &str, name: &str) -> ImportBinding {
     match source {
         "std" => prelude_binding(name),
-        "std/ast" => BuiltinFunction::from_ast_name(name).map(ImportBinding::Builtin),
+        "std/ast" => BuiltinFunction::from_ast_name(name)
+            .map(ImportBinding::Builtin)
+            .or_else(|| {
+                AST_ENUM_NAMES
+                    .iter()
+                    .copied()
+                    .find(|candidate| *candidate == name)
+                    .map(ImportBinding::StdEnum)
+            }),
         _ => None,
     }
     .unwrap_or(ImportBinding::Unknown)
@@ -2035,24 +2130,36 @@ fn expand_statement(
             ExportKind::Declaration(declaration) => {
                 expand_statement(world, module, *declaration, depth, state)
                     .into_iter()
-                    .map(|declaration| Statement {
-                        span: export_span,
-                        kind: StatementKind::Export(ExportDeclaration {
-                            span: export_span,
-                            kind: ExportKind::Declaration(Box::new(declaration)),
-                        }),
+                    .map(|declaration| {
+                        if matches!(declaration.kind, StatementKind::Export(_)) {
+                            declaration
+                        } else {
+                            Statement {
+                                span: export_span,
+                                kind: StatementKind::Export(ExportDeclaration {
+                                    span: export_span,
+                                    kind: ExportKind::Declaration(Box::new(declaration)),
+                                }),
+                            }
+                        }
                     })
                     .collect()
             }
             ExportKind::DefaultDeclaration(declaration) => {
                 expand_statement(world, module, *declaration, depth, state)
                     .into_iter()
-                    .map(|declaration| Statement {
-                        span: export_span,
-                        kind: StatementKind::Export(ExportDeclaration {
-                            span: export_span,
-                            kind: ExportKind::DefaultDeclaration(Box::new(declaration)),
-                        }),
+                    .map(|declaration| {
+                        if matches!(declaration.kind, StatementKind::Export(_)) {
+                            declaration
+                        } else {
+                            Statement {
+                                span: export_span,
+                                kind: StatementKind::Export(ExportDeclaration {
+                                    span: export_span,
+                                    kind: ExportKind::DefaultDeclaration(Box::new(declaration)),
+                                }),
+                            }
+                        }
                     })
                     .collect()
             }
@@ -2088,7 +2195,8 @@ fn expand_statement(
     }
 
     let mut current = vec![statement];
-    for (annotation, reference, declaration) in macro_calls {
+    let macro_count = macro_calls.len();
+    for (macro_index, (annotation, reference, declaration)) in macro_calls.into_iter().enumerate() {
         let mut next = Vec::new();
         for candidate in current {
             let mut candidate = remove_annotation_from_statement(candidate, &annotation);
@@ -2101,7 +2209,17 @@ fn expand_statement(
                 &mut candidate,
                 state,
             ) {
-                Ok(statements) => next.extend(statements),
+                Ok(MacroOutcome::Keep(updated)) => next.push(updated),
+                Ok(MacroOutcome::Replace(statements)) => {
+                    if statements.len() > 1 && macro_index + 1 < macro_count {
+                        state.push_error(MacroError::new(
+                            annotation.span,
+                            "macro-expansion",
+                            "a macro that expands to multiple statements cannot be followed by another macro on the same target",
+                        ));
+                    }
+                    next.extend(statements);
+                }
                 Err(error) => {
                     state.push_error(error);
                     next.push(candidate);
@@ -2559,8 +2677,8 @@ fn expand_expression_children(
         }
         ExpressionKind::Quote(_) => {}
         ExpressionKind::Identifier(_)
-        | ExpressionKind::NumberLiteral(_)
-        | ExpressionKind::BigIntLiteral(_)
+        | ExpressionKind::IntLiteral(_)
+        | ExpressionKind::FloatLiteral(_)
         | ExpressionKind::StringLiteral(_)
         | ExpressionKind::BooleanLiteral(_)
         | ExpressionKind::NullLiteral
@@ -2637,7 +2755,10 @@ fn expand_class_members(
         }
 
         let mut current = vec![member];
-        for (annotation, reference, declaration) in macro_calls {
+        let macro_count = macro_calls.len();
+        for (macro_index, (annotation, reference, declaration)) in
+            macro_calls.into_iter().enumerate()
+        {
             let mut next = Vec::new();
             for mut candidate in current {
                 candidate.annotations.retain(|item| item != &annotation);
@@ -2650,7 +2771,17 @@ fn expand_class_members(
                     &mut candidate,
                     state,
                 ) {
-                    Ok(mut values) => next.append(&mut values),
+                    Ok(MacroOutcome::Keep(updated)) => next.push(updated),
+                    Ok(MacroOutcome::Replace(mut values)) => {
+                        if values.len() > 1 && macro_index + 1 < macro_count {
+                            state.push_error(MacroError::new(
+                                annotation.span,
+                                "macro-expansion",
+                                "a macro that expands to multiple class members cannot be followed by another macro on the same target",
+                            ));
+                        }
+                        next.append(&mut values);
+                    }
                     Err(error) => {
                         state.push_error(error);
                         next.push(candidate);
@@ -2756,7 +2887,10 @@ fn expand_interface_members(
         }
 
         let mut current = vec![member];
-        for (annotation, reference, declaration) in macro_calls {
+        let macro_count = macro_calls.len();
+        for (macro_index, (annotation, reference, declaration)) in
+            macro_calls.into_iter().enumerate()
+        {
             let mut next = Vec::new();
             for mut candidate in current {
                 candidate.annotations.retain(|item| item != &annotation);
@@ -2769,7 +2903,17 @@ fn expand_interface_members(
                     &mut candidate,
                     state,
                 ) {
-                    Ok(mut values) => next.append(&mut values),
+                    Ok(MacroOutcome::Keep(updated)) => next.push(updated),
+                    Ok(MacroOutcome::Replace(mut values)) => {
+                        if values.len() > 1 && macro_index + 1 < macro_count {
+                            state.push_error(MacroError::new(
+                                annotation.span,
+                                "macro-expansion",
+                                "a macro that expands to multiple interface members cannot be followed by another macro on the same target",
+                            ));
+                        }
+                        next.append(&mut values);
+                    }
                     Err(error) => {
                         state.push_error(error);
                         next.push(candidate);
@@ -2858,7 +3002,10 @@ fn expand_parameters(
         }
 
         let mut current = vec![parameter];
-        for (annotation, reference, declaration) in macro_calls {
+        let macro_count = macro_calls.len();
+        for (macro_index, (annotation, reference, declaration)) in
+            macro_calls.into_iter().enumerate()
+        {
             let mut next = Vec::new();
             for mut candidate in current {
                 candidate.annotations.retain(|item| item != &annotation);
@@ -2871,7 +3018,17 @@ fn expand_parameters(
                     &mut candidate,
                     state,
                 ) {
-                    Ok(mut values) => next.append(&mut values),
+                    Ok(MacroOutcome::Keep(updated)) => next.push(updated),
+                    Ok(MacroOutcome::Replace(mut values)) => {
+                        if values.len() > 1 && macro_index + 1 < macro_count {
+                            state.push_error(MacroError::new(
+                                annotation.span,
+                                "macro-expansion",
+                                "a macro that expands to multiple parameters cannot be followed by another macro on the same target",
+                            ));
+                        }
+                        next.append(&mut values);
+                    }
                     Err(error) => {
                         state.push_error(error);
                         next.push(candidate);
@@ -2901,6 +3058,18 @@ fn expand_parameter_children(
     }
 }
 
+enum MacroOutcome<T> {
+    Keep(T),
+    Replace(Vec<T>),
+}
+
+fn retained_statement(fallback: &Statement, retained: Option<MacroNode>) -> Statement {
+    match retained {
+        Some(MacroNode::Statement(statement)) => *statement,
+        _ => fallback.clone(),
+    }
+}
+
 fn execute_statement_macro(
     world: &World,
     module: usize,
@@ -2909,8 +3078,8 @@ fn execute_statement_macro(
     annotation: &Annotation,
     target: &mut Statement,
     state: &mut ExpansionState,
-) -> MacroResult<Vec<Statement>> {
-    let value = execute_macro(
+) -> MacroResult<MacroOutcome<Statement>> {
+    let (value, retained) = execute_macro(
         world,
         module,
         *reference,
@@ -2920,7 +3089,10 @@ fn execute_statement_macro(
         state,
     )?;
     validate_macro_return(world, reference.module, declaration, &value)?;
-    macro_value_to_statements(value, annotation.span)
+    if matches!(value, MacroValue::Void | MacroValue::Undefined) {
+        return Ok(MacroOutcome::Keep(retained_statement(target, retained)));
+    }
+    macro_value_to_statements(value, annotation.span).map(MacroOutcome::Replace)
 }
 
 fn execute_class_member_macro(
@@ -2931,8 +3103,8 @@ fn execute_class_member_macro(
     annotation: &Annotation,
     target: &mut ClassMember,
     state: &mut ExpansionState,
-) -> MacroResult<Vec<ClassMember>> {
-    let value = execute_macro(
+) -> MacroResult<MacroOutcome<ClassMember>> {
+    let (value, retained) = execute_macro(
         world,
         module,
         *reference,
@@ -2942,7 +3114,14 @@ fn execute_class_member_macro(
         state,
     )?;
     validate_macro_return(world, reference.module, declaration, &value)?;
-    macro_value_to_class_members(value, annotation.span)
+    if matches!(value, MacroValue::Void | MacroValue::Undefined) {
+        let retained = match retained {
+            Some(MacroNode::ClassMember(member)) => member,
+            _ => target.clone(),
+        };
+        return Ok(MacroOutcome::Keep(retained));
+    }
+    macro_value_to_class_members(value, annotation.span).map(MacroOutcome::Replace)
 }
 
 fn execute_interface_member_macro(
@@ -2953,8 +3132,8 @@ fn execute_interface_member_macro(
     annotation: &Annotation,
     target: &mut InterfaceMember,
     state: &mut ExpansionState,
-) -> MacroResult<Vec<InterfaceMember>> {
-    let value = execute_macro(
+) -> MacroResult<MacroOutcome<InterfaceMember>> {
+    let (value, retained) = execute_macro(
         world,
         module,
         *reference,
@@ -2964,7 +3143,14 @@ fn execute_interface_member_macro(
         state,
     )?;
     validate_macro_return(world, reference.module, declaration, &value)?;
-    macro_value_to_interface_members(value, annotation.span)
+    if matches!(value, MacroValue::Void | MacroValue::Undefined) {
+        let retained = match retained {
+            Some(MacroNode::InterfaceMember(member)) => member,
+            _ => target.clone(),
+        };
+        return Ok(MacroOutcome::Keep(retained));
+    }
+    macro_value_to_interface_members(value, annotation.span).map(MacroOutcome::Replace)
 }
 
 fn execute_parameter_macro(
@@ -2975,8 +3161,8 @@ fn execute_parameter_macro(
     annotation: &Annotation,
     target: &mut Parameter,
     state: &mut ExpansionState,
-) -> MacroResult<Vec<Parameter>> {
-    let value = execute_macro(
+) -> MacroResult<MacroOutcome<Parameter>> {
+    let (value, retained) = execute_macro(
         world,
         module,
         *reference,
@@ -2986,7 +3172,14 @@ fn execute_parameter_macro(
         state,
     )?;
     validate_macro_return(world, reference.module, declaration, &value)?;
-    macro_value_to_parameters(value, annotation.span)
+    if matches!(value, MacroValue::Void | MacroValue::Undefined) {
+        let retained = match retained {
+            Some(MacroNode::Parameter(parameter)) => parameter,
+            _ => target.clone(),
+        };
+        return Ok(MacroOutcome::Keep(retained));
+    }
+    macro_value_to_parameters(value, annotation.span).map(MacroOutcome::Replace)
 }
 
 fn statement_annotations(statement: &Statement) -> Option<&Vec<Annotation>> {
@@ -3032,12 +3225,23 @@ fn statement_annotations_mut(statement: &mut Statement) -> Option<&mut Vec<Annot
 fn statement_kind_name(kind: &StatementKind) -> &'static str {
     match kind {
         StatementKind::Import(_) => "ImportDeclaration",
-        StatementKind::Export(_) => "ExportDeclaration",
+        StatementKind::Export(export) => match export.kind {
+            ExportKind::DefaultDeclaration(_) | ExportKind::DefaultExpression(_) => {
+                "ExportDefaultDeclaration"
+            }
+            _ => "ExportDeclaration",
+        },
         StatementKind::Function(_) => "FunctionDeclaration",
         StatementKind::Class(_) => "ClassDeclaration",
         StatementKind::Enum(_) => "EnumDeclaration",
         StatementKind::Interface(_) => "InterfaceDeclaration",
-        StatementKind::TypeAlias(_) => "TypeAliasDeclaration",
+        StatementKind::TypeAlias(declaration) => {
+            if declaration.is_computation() {
+                "TypeDeclaration"
+            } else {
+                "TypeStatement"
+            }
+        }
         StatementKind::Namespace(_) => "NamespaceDeclaration",
         StatementKind::Annotation(_) => "AnnotationDeclaration",
         StatementKind::Macro(_) => "MacroDeclaration",
@@ -3053,21 +3257,21 @@ fn statement_kind_name(kind: &StatementKind) -> &'static str {
         StatementKind::Break(_) => "BreakStatement",
         StatementKind::Continue(_) => "ContinueStatement",
         StatementKind::Try(_) => "TryStatement",
-        StatementKind::Using(_) => "UsingStatement",
+        StatementKind::Using(_) => "VariableStatement",
         StatementKind::Block(_) => "BlockStatement",
         StatementKind::Expression(_) => "ExpressionStatement",
-        StatementKind::Empty => "EmptyStatement",
+        StatementKind::Empty => "Statement",
     }
 }
 
 pub(crate) fn class_member_kind_name(kind: &ClassMemberKind) -> &'static str {
     match kind {
         ClassMemberKind::Field(_) => "ClassFieldDeclaration",
-        ClassMemberKind::Method(_) => "MethodDeclaration",
+        ClassMemberKind::Method(_) => "ClassMethodDeclaration",
         ClassMemberKind::Getter(_) => "ClassGetterDeclaration",
         ClassMemberKind::Setter(_) => "ClassSetterDeclaration",
         ClassMemberKind::Constructor(_) => "ClassConstructorDeclaration",
-        ClassMemberKind::IndexSignature(_) => "IndexSignatureDeclaration",
+        ClassMemberKind::IndexSignature(_) => "ClassMember",
         ClassMemberKind::StaticBlock(_) => "StaticBlockDeclaration",
     }
 }
@@ -3078,7 +3282,7 @@ pub(crate) fn interface_member_kind_name(kind: &InterfaceMemberKind) -> &'static
         InterfaceMemberKind::Method(_) => "InterfaceMethodDeclaration",
         InterfaceMemberKind::Getter(_) => "InterfaceGetterDeclaration",
         InterfaceMemberKind::Setter(_) => "InterfaceSetterDeclaration",
-        InterfaceMemberKind::IndexSignature(_) => "IndexSignatureDeclaration",
+        InterfaceMemberKind::IndexSignature(_) => "InterfaceMember",
         InterfaceMemberKind::CallSignature(_) => "InterfaceCallSignature",
         InterfaceMemberKind::ConstructSignature(_) => "InterfaceConstructSignature",
     }
@@ -3087,8 +3291,8 @@ pub(crate) fn interface_member_kind_name(kind: &InterfaceMemberKind) -> &'static
 fn expression_kind_name(kind: &ExpressionKind) -> &'static str {
     match kind {
         ExpressionKind::Identifier(_) => "Identifier",
-        ExpressionKind::NumberLiteral(_) => "NumberLiteral",
-        ExpressionKind::BigIntLiteral(_) => "BigIntLiteral",
+        ExpressionKind::IntLiteral(_) => "IntLiteral",
+        ExpressionKind::FloatLiteral(_) => "FloatLiteral",
         ExpressionKind::StringLiteral(_) => "StringLiteral",
         ExpressionKind::BooleanLiteral(_) => "BooleanLiteral",
         ExpressionKind::NullLiteral => "NullLiteral",
@@ -3106,39 +3310,45 @@ fn expression_kind_name(kind: &ExpressionKind) -> &'static str {
         ExpressionKind::Call { .. } => "CallExpression",
         ExpressionKind::Member { .. } => "MemberExpression",
         ExpressionKind::Index { .. } => "IndexExpression",
-        ExpressionKind::New { .. } => "NewExpression",
+        ExpressionKind::New { .. } => "CallExpression",
         ExpressionKind::Await(_) => "AwaitExpression",
         ExpressionKind::Yield(_) => "YieldExpression",
         ExpressionKind::Arrow(_) => "ArrowFunctionExpression",
-        ExpressionKind::Function(_) => "FunctionExpression",
-        ExpressionKind::Class(_) => "ClassExpression",
+        ExpressionKind::Function(_) => "GeneratorFunctionExpression",
+        ExpressionKind::Class(_) => "Expression",
         ExpressionKind::Import(_) => "ImportExpression",
         ExpressionKind::As { .. } => "AsExpression",
         ExpressionKind::Match(_) => "MatchExpression",
         ExpressionKind::Quote(_) => "QuoteExpression",
         ExpressionKind::Template(_) => "TemplateLiteral",
-        ExpressionKind::Annotation(_) => "AnnotationExpression",
+        ExpressionKind::Annotation(_) => "Annotation",
     }
 }
 
 fn pattern_kind_name(kind: &PatternKind) -> &'static str {
     match kind {
         PatternKind::Wildcard => "WildcardPattern",
-        PatternKind::Hole => "HolePattern",
-        PatternKind::Binding(_) => "BindingPattern",
+        PatternKind::Hole => "WildcardPattern",
+        PatternKind::Binding(_) => "IdentifierPattern",
         PatternKind::Literal(_) => "LiteralPattern",
-        PatternKind::SpecialConstant(_) => "SpecialConstantPattern",
+        PatternKind::FloatConstant(_) => "FloatConstantPattern",
         PatternKind::Type { .. } => "TypePattern",
         PatternKind::Or(_) => "OrPattern",
         PatternKind::Array(_) => "ArrayPattern",
         PatternKind::Enum { .. } => "EnumPattern",
-        PatternKind::Rest(_) => "RestPattern",
+        PatternKind::Rest(_) => "Pattern",
     }
 }
 
 fn type_kind_name(kind: &TypeNodeKind) -> &'static str {
     match kind {
-        TypeNodeKind::Named { .. } => "TypeReference",
+        TypeNodeKind::Named { name, .. } => {
+            if matches!(name.name.as_str(), "unknown" | "never" | "void" | "this") {
+                "KeywordType"
+            } else {
+                "TypeReference"
+            }
+        }
         TypeNodeKind::Qualified { .. } => "TypeReference",
         TypeNodeKind::Array(_) => "ArrayType",
         TypeNodeKind::Tuple(_) => "TupleType",
@@ -3147,14 +3357,1677 @@ fn type_kind_name(kind: &TypeNodeKind) -> &'static str {
         TypeNodeKind::Literal(_) => "LiteralType",
         TypeNodeKind::TypeQuery(_) => "TypeQuery",
         TypeNodeKind::Conditional { .. } => "ConditionalType",
-        TypeNodeKind::Mapped(_) => "MappedType",
-        TypeNodeKind::TemplateLiteral(_) => "TemplateLiteralType",
-        TypeNodeKind::Match(_) => "TypeMatchExpression",
-        TypeNodeKind::Function(_) => "FunctionType",
-        TypeNodeKind::Object(_) => "ObjectType",
+        TypeNodeKind::Match(_) => "TypeMatch",
+        TypeNodeKind::Infer { .. } => "InferType",
         TypeNodeKind::IndexedAccess { .. } => "IndexedAccessType",
+        TypeNodeKind::Parenthesized(_) => "ParenthesizedType",
+        TypeNodeKind::Mapped(_)
+        | TypeNodeKind::TemplateLiteral(_)
+        | TypeNodeKind::Function(_)
+        | TypeNodeKind::Object(_) => "TypeNode",
         _ => "TypeNode",
     }
+}
+
+fn parameter_accepts_node_syntax(world: &World, module: usize, type_node: &TypeNode) -> bool {
+    match &type_node.kind {
+        TypeNodeKind::Parenthesized(inner) | TypeNodeKind::Readonly(inner) => {
+            parameter_accepts_node_syntax(world, module, inner)
+        }
+        TypeNodeKind::Array(element) => parameter_accepts_node_syntax(world, module, element),
+        TypeNodeKind::Named { name, .. } => {
+            if let Some(canonical) = world.modules[module].types.resolve(type_node) {
+                return crate::ast::is_ast_node_type_name(canonical)
+                    || canonical == "Node"
+                    || canonical == "ReadonlyNode";
+            }
+            crate::ast::is_ast_node_type_name(&name.name)
+                || name.name == "Node"
+                || name.name == "ReadonlyNode"
+        }
+        TypeNodeKind::Qualified { name, .. } => name
+            .segments
+            .last()
+            .is_some_and(|segment| crate::ast::is_ast_node_type_name(&segment.name)),
+        _ => false,
+    }
+}
+
+fn parameter_accepts_node_array_syntax(world: &World, module: usize, type_node: &TypeNode) -> bool {
+    match &type_node.kind {
+        TypeNodeKind::Parenthesized(inner) | TypeNodeKind::Readonly(inner) => {
+            parameter_accepts_node_array_syntax(world, module, inner)
+        }
+        TypeNodeKind::Array(element) => parameter_accepts_node_syntax(world, module, element),
+        TypeNodeKind::Named { name, arguments } => {
+            if matches!(name.name.as_str(), "Array" | "ReadonlyArray") {
+                return arguments
+                    .first()
+                    .is_some_and(|element| parameter_accepts_node_syntax(world, module, element));
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn promise_static_method(callee: &Expression) -> Option<&'static str> {
+    let ExpressionKind::Member {
+        object, property, ..
+    } = &callee.kind
+    else {
+        return None;
+    };
+    let is_promise = match &object.kind {
+        ExpressionKind::Identifier(identifier) => identifier.name == "Promise",
+        ExpressionKind::Parenthesized(inner) => {
+            matches!(&inner.kind, ExpressionKind::Identifier(identifier) if identifier.name == "Promise")
+        }
+        _ => false,
+    };
+    if !is_promise {
+        return None;
+    }
+    match property.name.as_str() {
+        "resolve" => Some("resolve"),
+        "reject" => Some("reject"),
+        _ => None,
+    }
+}
+
+fn semantic_std_canonical(name: &str) -> SemanticCanonical {
+    match name {
+        "never" => SemanticCanonical::Never,
+        "unknown" => SemanticCanonical::Unknown,
+        "void" => SemanticCanonical::Void,
+        "null" => SemanticCanonical::Null,
+        "undefined" => SemanticCanonical::Undefined,
+        "Int" => SemanticCanonical::Int,
+        "String" => SemanticCanonical::String,
+        "Boolean" => SemanticCanonical::Boolean,
+        "Float" => SemanticCanonical::Float,
+        "Symbol" => SemanticCanonical::Symbol,
+        "Object" => SemanticCanonical::Object,
+        other => SemanticCanonical::Named(other.to_owned(), Vec::new()),
+    }
+}
+
+fn semantic_hierarchy(world: &World, module: usize) -> std::rc::Rc<HashMap<String, Vec<String>>> {
+    let mut map = HashMap::new();
+    if let Some(module_info) = world.modules.get(module) {
+        semantic_collect_hierarchy(&module_info.source_file.statements, &mut map);
+    }
+    std::rc::Rc::new(map)
+}
+
+fn semantic_collect_hierarchy(statements: &[Statement], map: &mut HashMap<String, Vec<String>>) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    semantic_collect_hierarchy(std::slice::from_ref(inner), map)
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => semantic_collect_hierarchy(&namespace.body, map),
+            StatementKind::Class(class) => {
+                let mut bases = Vec::new();
+                if let Some(ClassHeritage::Type(ty)) = &class.extends {
+                    if let Some(name) = semantic_type_node_name(ty) {
+                        bases.push(name);
+                    }
+                }
+                for ty in &class.implements {
+                    if let Some(name) = semantic_type_node_name(ty) {
+                        bases.push(name);
+                    }
+                }
+                map.insert(class.name.name.clone(), bases);
+            }
+            StatementKind::Interface(interface) => {
+                let bases = interface
+                    .extends
+                    .iter()
+                    .filter_map(semantic_type_node_name)
+                    .collect();
+                map.insert(interface.name.name.clone(), bases);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn semantic_type_node_name(type_node: &TypeNode) -> Option<String> {
+    match &type_node.kind {
+        TypeNodeKind::Named { name, .. } => Some(name.name.clone()),
+        TypeNodeKind::Qualified { name, .. } => {
+            name.segments.last().map(|segment| segment.name.clone())
+        }
+        TypeNodeKind::Parenthesized(inner) => semantic_type_node_name(inner),
+        _ => None,
+    }
+}
+
+fn semantic_hierarchy_contains(
+    hierarchy: &HashMap<String, Vec<String>>,
+    source: &str,
+    target: &str,
+) -> bool {
+    let mut stack = vec![source.to_owned()];
+    let mut seen = HashSet::new();
+    while let Some(name) = stack.pop() {
+        if name == target {
+            return true;
+        }
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        if let Some(bases) = hierarchy.get(&name) {
+            stack.extend(bases.iter().cloned());
+        }
+    }
+    false
+}
+
+fn semantic_type_alias_declaration<'a>(
+    world: &'a World,
+    module: usize,
+    name: &str,
+) -> Option<&'a TypeAliasDeclaration> {
+    let module_info = world.modules.get(module)?;
+    semantic_find_alias_in(&module_info.source_file.statements, name)
+}
+
+fn semantic_find_alias_in<'a>(
+    statements: &'a [Statement],
+    name: &str,
+) -> Option<&'a TypeAliasDeclaration> {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::TypeAlias(alias) if alias.name.name == name => return Some(alias),
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    if let Some(found) = semantic_find_alias_in(std::slice::from_ref(inner), name) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                if let Some(found) = semantic_find_alias_in(&namespace.body, name) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn semantic_canonical_from_type_node(
+    world: &World,
+    module: usize,
+    type_node: &TypeNode,
+    visiting: &mut HashSet<String>,
+) -> SemanticCanonical {
+    match &type_node.kind {
+        TypeNodeKind::Parenthesized(inner) | TypeNodeKind::Readonly(inner) => {
+            semantic_canonical_from_type_node(world, module, inner, visiting)
+        }
+        TypeNodeKind::Optional(inner) => {
+            let inner = semantic_canonical_from_type_node(world, module, inner, visiting);
+            normalize_semantic_union(vec![inner, SemanticCanonical::Undefined])
+        }
+        TypeNodeKind::Array(element) => SemanticCanonical::Named(
+            "Array".to_owned(),
+            vec![semantic_canonical_from_type_node(
+                world, module, element, visiting,
+            )],
+        ),
+        TypeNodeKind::Tuple(elements) => SemanticCanonical::Tuple(
+            elements
+                .iter()
+                .map(|element| semantic_canonical_from_type_node(world, module, element, visiting))
+                .collect(),
+        ),
+        TypeNodeKind::Union(members) => normalize_semantic_union(
+            members
+                .iter()
+                .map(|member| semantic_canonical_from_type_node(world, module, member, visiting))
+                .collect(),
+        ),
+        TypeNodeKind::Intersection(members) => normalize_semantic_intersection(
+            members
+                .iter()
+                .map(|member| semantic_canonical_from_type_node(world, module, member, visiting))
+                .collect(),
+        ),
+        TypeNodeKind::Literal(_) => SemanticCanonical::Literal(type_node_display_name(type_node)),
+        TypeNodeKind::TypeQuery(_) | TypeNodeKind::Infer { .. } | TypeNodeKind::Wildcard => {
+            SemanticCanonical::Unknown
+        }
+        TypeNodeKind::Function(function) => {
+            let parameters = function
+                .parameters
+                .iter()
+                .map(|parameter| {
+                    semantic_canonical_from_type_node(world, module, &parameter.type_node, visiting)
+                })
+                .collect();
+            let return_type =
+                semantic_canonical_from_type_node(world, module, &function.type_node, visiting);
+            SemanticCanonical::Function(parameters, Box::new(return_type))
+        }
+        TypeNodeKind::Named { arguments, .. } | TypeNodeKind::Qualified { arguments, .. } => {
+            let name = semantic_type_node_name(type_node).unwrap_or_else(|| "unknown".to_owned());
+            let resolved = world
+                .modules
+                .get(module)
+                .and_then(|module_info| module_info.types.resolve(type_node))
+                .map(str::to_owned);
+            let canonical_name = resolved.clone().unwrap_or_else(|| name.clone());
+            if let Some(alias) = semantic_type_alias_declaration(world, module, &name) {
+                if visiting.insert(name.clone()) {
+                    let expanded = alias
+                        .alias_type()
+                        .map_or(SemanticCanonical::Unknown, |body| {
+                            semantic_canonical_from_type_node(world, module, body, visiting)
+                        });
+                    visiting.remove(&name);
+                    return expanded;
+                }
+            }
+            if resolved.is_none() {
+                if let Some(alias) = semantic_type_alias_declaration(world, module, &name) {
+                    if visiting.insert(name.clone()) {
+                        let expanded = alias
+                            .alias_type()
+                            .map_or(SemanticCanonical::Unknown, |body| {
+                                semantic_canonical_from_type_node(world, module, body, visiting)
+                            });
+                        visiting.remove(&name);
+                        return expanded;
+                    }
+                }
+            }
+            let args = arguments
+                .iter()
+                .map(|argument| {
+                    semantic_canonical_from_type_node(world, module, argument, visiting)
+                })
+                .collect::<Vec<_>>();
+            match canonical_name.as_str() {
+                "Int" | "String" | "Boolean" | "Float" | "Symbol" | "Object" | "unknown"
+                | "never" | "void" | "null" | "undefined"
+                    if args.is_empty() =>
+                {
+                    semantic_std_canonical(&canonical_name)
+                }
+                "Array" | "ReadonlyArray" if args.len() == 1 => {
+                    SemanticCanonical::Named("Array".to_owned(), args)
+                }
+                other => SemanticCanonical::Named(other.to_owned(), args),
+            }
+        }
+        _ => SemanticCanonical::Other(type_node_display_name(type_node)),
+    }
+}
+
+fn normalize_semantic_union(mut members: Vec<SemanticCanonical>) -> SemanticCanonical {
+    if members
+        .iter()
+        .any(|member| matches!(member, SemanticCanonical::Unknown))
+    {
+        return SemanticCanonical::Unknown;
+    }
+    members.retain(|member| !matches!(member, SemanticCanonical::Never));
+    members.sort();
+    members.dedup();
+    if members.is_empty() {
+        return SemanticCanonical::Never;
+    }
+    if members.len() == 1 {
+        return members.remove(0);
+    }
+    SemanticCanonical::Union(members)
+}
+
+fn normalize_semantic_intersection(mut members: Vec<SemanticCanonical>) -> SemanticCanonical {
+    if members
+        .iter()
+        .any(|member| matches!(member, SemanticCanonical::Never))
+    {
+        return SemanticCanonical::Never;
+    }
+    members.retain(|member| !matches!(member, SemanticCanonical::Unknown));
+    members.sort();
+    members.dedup();
+    if members.is_empty() {
+        return SemanticCanonical::Unknown;
+    }
+    if members.len() == 1 {
+        return members.remove(0);
+    }
+    SemanticCanonical::Intersection(members)
+}
+
+fn semantic_canonical_is_subtype(
+    source: &SemanticCanonical,
+    target: &SemanticCanonical,
+    hierarchy: &HashMap<String, Vec<String>>,
+) -> bool {
+    if source == target {
+        return true;
+    }
+    if matches!(source, SemanticCanonical::Never) || matches!(target, SemanticCanonical::Unknown) {
+        return true;
+    }
+    match target {
+        SemanticCanonical::Union(members) => {
+            return members
+                .iter()
+                .any(|member| semantic_canonical_is_subtype(source, member, hierarchy));
+        }
+        SemanticCanonical::Intersection(members) => {
+            return members
+                .iter()
+                .all(|member| semantic_canonical_is_subtype(source, member, hierarchy));
+        }
+        _ => {}
+    }
+    match source {
+        SemanticCanonical::Union(members) => {
+            return members
+                .iter()
+                .all(|member| semantic_canonical_is_subtype(member, target, hierarchy));
+        }
+        SemanticCanonical::Intersection(members)
+            if members
+                .iter()
+                .any(|member| semantic_canonical_is_subtype(member, target, hierarchy)) =>
+        {
+            return true;
+        }
+        _ => {}
+    }
+    match (source, target) {
+        (SemanticCanonical::Literal(display), SemanticCanonical::String)
+            if display.starts_with('"') || display.starts_with('\'') =>
+        {
+            true
+        }
+        (SemanticCanonical::Literal(display), SemanticCanonical::Int)
+            if display
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_digit() || c == '-') =>
+        {
+            true
+        }
+        (SemanticCanonical::Literal(display), SemanticCanonical::Boolean)
+            if display == "true" || display == "false" =>
+        {
+            true
+        }
+        (SemanticCanonical::Literal(display), SemanticCanonical::Float)
+            if display.ends_with('n') =>
+        {
+            true
+        }
+        (
+            SemanticCanonical::Named(source_name, source_args),
+            SemanticCanonical::Named(target_name, target_args),
+        ) => {
+            semantic_hierarchy_contains(hierarchy, source_name, target_name)
+                || (source_name == target_name
+                    && source_args.len() == target_args.len()
+                    && source_args
+                        .iter()
+                        .zip(target_args.iter())
+                        .all(|(source, target)| {
+                            semantic_canonical_is_subtype(source, target, hierarchy)
+                        }))
+        }
+        (SemanticCanonical::Named(_, _), SemanticCanonical::Object)
+        | (SemanticCanonical::Tuple(_), SemanticCanonical::Object) => true,
+        _ => false,
+    }
+}
+
+fn semantic_ordering(left: &SemanticTypeValue, right: &SemanticTypeValue) -> &'static str {
+    let left_data = left.data.borrow();
+    let right_data = right.data.borrow();
+    let left_canonical = left_data
+        .canonical
+        .clone()
+        .unwrap_or_else(|| SemanticCanonical::Named(left.display.clone(), Vec::new()));
+    let right_canonical = right_data
+        .canonical
+        .clone()
+        .unwrap_or_else(|| SemanticCanonical::Named(right.display.clone(), Vec::new()));
+    if left_canonical == right_canonical {
+        return "Ordering.Equal";
+    }
+    let hierarchy = if left_data.hierarchy.is_empty() {
+        &right_data.hierarchy
+    } else {
+        &left_data.hierarchy
+    };
+    if semantic_canonical_is_subtype(&left_canonical, &right_canonical, hierarchy) {
+        "Ordering.Less"
+    } else if semantic_canonical_is_subtype(&right_canonical, &left_canonical, hierarchy) {
+        "Ordering.Greater"
+    } else {
+        "Ordering.Unordered"
+    }
+}
+
+fn semantic_values_equal_values(left: &MacroValue, right: &MacroValue) -> bool {
+    match (left, right) {
+        (MacroValue::SemanticObject(a), MacroValue::SemanticObject(b)) => {
+            let left_data = a.data.borrow();
+            let right_data = b.data.borrow();
+            let left_canonical = left_data
+                .canonical
+                .clone()
+                .unwrap_or_else(|| SemanticCanonical::Named(a.display.clone(), Vec::new()));
+            let right_canonical = right_data
+                .canonical
+                .clone()
+                .unwrap_or_else(|| SemanticCanonical::Named(b.display.clone(), Vec::new()));
+            left_canonical == right_canonical
+        }
+        _ => false,
+    }
+}
+
+fn semantic_value_canonical(value: &MacroValue) -> Option<SemanticCanonical> {
+    match value {
+        MacroValue::SemanticObject(object) => {
+            Some(
+                object.data.borrow().canonical.clone().unwrap_or_else(|| {
+                    SemanticCanonical::Named(object.display.clone(), Vec::new())
+                }),
+            )
+        }
+        _ => None,
+    }
+}
+
+fn semantic_type_values_compare(left: &MacroValue, right: &MacroValue) -> Option<&'static str> {
+    match (left, right) {
+        (MacroValue::SemanticObject(a), MacroValue::SemanticObject(b)) => {
+            Some(semantic_ordering(a, b))
+        }
+        _ => None,
+    }
+}
+
+fn semantic_hierarchy_for(
+    world: &World,
+    module: usize,
+) -> std::rc::Rc<HashMap<String, Vec<String>>> {
+    semantic_hierarchy(world, module)
+}
+
+fn make_semantic_type(
+    kind: &'static str,
+    display: String,
+    canonical: SemanticCanonical,
+    module: usize,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+    data: SemanticTypeData,
+) -> MacroValue {
+    let mut data = data;
+    data.canonical = Some(canonical);
+    data.hierarchy = hierarchy.clone();
+    let _ = module;
+    MacroValue::SemanticObject(std::rc::Rc::new(SemanticTypeValue {
+        kind,
+        display,
+        data: std::rc::Rc::new(std::cell::RefCell::new(data)),
+    }))
+}
+
+fn semantic_type_for_type_node(
+    world: &World,
+    module: usize,
+    type_node: &TypeNode,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> MacroValue {
+    let canonical =
+        semantic_canonical_from_type_node(world, module, type_node, &mut HashSet::new());
+    let display = type_node_display_name(type_node);
+    let kind = match &canonical {
+        SemanticCanonical::Never
+        | SemanticCanonical::Unknown
+        | SemanticCanonical::Void
+        | SemanticCanonical::Null
+        | SemanticCanonical::Undefined => "Keyword",
+        SemanticCanonical::Literal(_) => "Literal",
+        SemanticCanonical::Union(_) => "Union",
+        SemanticCanonical::Intersection(_) => "Intersection",
+        SemanticCanonical::Tuple(_) => "Tuple",
+        SemanticCanonical::Function(_, _) => "Function",
+        SemanticCanonical::Int
+        | SemanticCanonical::String
+        | SemanticCanonical::Boolean
+        | SemanticCanonical::Float
+        | SemanticCanonical::Object => "Class",
+        SemanticCanonical::Named(name, _) => {
+            if semantic_class_declaration(world, module, name).is_some() {
+                "Class"
+            } else if semantic_interface_declaration(world, module, name).is_some() {
+                "Interface"
+            } else if semantic_enum_declaration(world, module, name).is_some() {
+                "Enum"
+            } else {
+                "Class"
+            }
+        }
+        _ => "Class",
+    };
+    make_semantic_type(
+        kind,
+        display,
+        canonical,
+        module,
+        hierarchy,
+        SemanticTypeData {
+            name: semantic_type_node_name(type_node),
+            ..Default::default()
+        },
+    )
+}
+
+fn semantic_class_declaration<'a>(
+    world: &'a World,
+    module: usize,
+    name: &str,
+) -> Option<&'a ClassDeclaration> {
+    let module_info = world.modules.get(module)?;
+    semantic_find_class_in(&module_info.source_file.statements, name)
+}
+
+fn semantic_find_class_in<'a>(
+    statements: &'a [Statement],
+    name: &str,
+) -> Option<&'a ClassDeclaration> {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Class(class) if class.name.name == name => return Some(class),
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    if let Some(found) = semantic_find_class_in(std::slice::from_ref(inner), name) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                if let Some(found) = semantic_find_class_in(&namespace.body, name) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn semantic_interface_declaration<'a>(
+    world: &'a World,
+    module: usize,
+    name: &str,
+) -> Option<&'a InterfaceDeclaration> {
+    let module_info = world.modules.get(module)?;
+    semantic_find_interface_in(&module_info.source_file.statements, name)
+}
+
+fn semantic_find_interface_in<'a>(
+    statements: &'a [Statement],
+    name: &str,
+) -> Option<&'a InterfaceDeclaration> {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Interface(interface) if interface.name.name == name => {
+                return Some(interface)
+            }
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    if let Some(found) =
+                        semantic_find_interface_in(std::slice::from_ref(inner), name)
+                    {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                if let Some(found) = semantic_find_interface_in(&namespace.body, name) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn semantic_enum_declaration<'a>(
+    world: &'a World,
+    module: usize,
+    name: &str,
+) -> Option<&'a EnumDeclaration> {
+    let module_info = world.modules.get(module)?;
+    semantic_find_enum_in(&module_info.source_file.statements, name)
+}
+
+fn semantic_find_enum_in<'a>(
+    statements: &'a [Statement],
+    name: &str,
+) -> Option<&'a EnumDeclaration> {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Enum(declaration) if declaration.name.name == name => {
+                return Some(declaration)
+            }
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    if let Some(found) = semantic_find_enum_in(std::slice::from_ref(inner), name) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                if let Some(found) = semantic_find_enum_in(&namespace.body, name) {
+                    return Some(found);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn semantic_member_type_from_class(
+    world: &World,
+    module: usize,
+    member: &ClassMember,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> Option<(String, MacroValue, bool, bool, bool, bool, u8)> {
+    let access = |modifiers: &MemberModifiers| match modifiers.access {
+        Some(AccessModifier::Private) => 3,
+        Some(AccessModifier::Protected) => 2,
+        Some(AccessModifier::Public) => 1,
+        None => 1,
+    };
+    match &member.kind {
+        ClassMemberKind::Field(field) => {
+            let name = field.name.as_identifier().map(|id| id.name.clone())?;
+            let ty = if let Some(type_node) = &field.type_node {
+                semantic_type_for_type_node(world, module, type_node, hierarchy)
+            } else if let Some(initializer) = &field.initializer {
+                semantic_type_for_expression(world, module, initializer, hierarchy)
+            } else {
+                semantic_unknown_type(module, hierarchy)
+            };
+            Some((
+                name,
+                ty,
+                field.modifiers.is_static,
+                field.modifiers.is_readonly,
+                field.optional,
+                false,
+                access(&field.modifiers),
+            ))
+        }
+        ClassMemberKind::Method(method) => {
+            let name = method.name.as_identifier().map(|id| id.name.clone())?;
+            let ty = semantic_function_type(
+                world,
+                module,
+                &method.parameters,
+                method.return_type.as_ref(),
+                method.is_async,
+                hierarchy,
+            );
+            Some((
+                name,
+                ty,
+                method.modifiers.is_static,
+                false,
+                false,
+                true,
+                access(&method.modifiers),
+            ))
+        }
+        ClassMemberKind::Getter(getter) => {
+            let name = getter.name.as_identifier().map(|id| id.name.clone())?;
+            let ty = getter.return_type.as_ref().map_or_else(
+                || semantic_unknown_type(module, hierarchy),
+                |ty| semantic_type_for_type_node(world, module, ty, hierarchy),
+            );
+            Some((
+                name,
+                ty,
+                getter.modifiers.is_static,
+                false,
+                false,
+                false,
+                access(&getter.modifiers),
+            ))
+        }
+        ClassMemberKind::Setter(setter) => {
+            let name = setter.name.as_identifier().map(|id| id.name.clone())?;
+            let ty = setter
+                .parameters
+                .first()
+                .and_then(|p| p.type_node.as_ref())
+                .map_or_else(
+                    || semantic_unknown_type(module, hierarchy),
+                    |ty| semantic_type_for_type_node(world, module, ty, hierarchy),
+                );
+            Some((
+                name,
+                ty,
+                setter.modifiers.is_static,
+                false,
+                false,
+                false,
+                access(&setter.modifiers),
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn semantic_member_type_from_interface(
+    world: &World,
+    module: usize,
+    member: &InterfaceMember,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> Option<(String, MacroValue, bool, bool, bool, bool, u8)> {
+    match &member.kind {
+        InterfaceMemberKind::Field(field) => {
+            let name = field.name.as_identifier().map(|id| id.name.clone())?;
+            let ty = semantic_type_for_type_node(world, module, &field.type_node, hierarchy);
+            Some((
+                name,
+                ty,
+                field.modifiers.is_static,
+                field.modifiers.is_readonly,
+                field.optional,
+                false,
+                1,
+            ))
+        }
+        InterfaceMemberKind::Method(method) => {
+            let name = method.name.as_identifier().map(|id| id.name.clone())?;
+            let ty = semantic_function_type(
+                world,
+                module,
+                &method.parameters,
+                method.return_type.as_ref(),
+                method.is_async,
+                hierarchy,
+            );
+            Some((name, ty, false, false, method.optional, true, 1))
+        }
+        _ => None,
+    }
+}
+
+fn semantic_function_type(
+    world: &World,
+    module: usize,
+    parameters: &[Parameter],
+    return_type: Option<&TypeNode>,
+    is_async: bool,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> MacroValue {
+    let parameter_values = parameters
+        .iter()
+        .map(|parameter| {
+            parameter.type_node.as_ref().map_or_else(
+                || semantic_unknown_type(module, hierarchy),
+                |ty| semantic_type_for_type_node(world, module, ty, hierarchy),
+            )
+        })
+        .collect::<Vec<_>>();
+    let return_value = return_type.map_or_else(
+        || semantic_unknown_type(module, hierarchy),
+        |ty| semantic_type_for_type_node(world, module, ty, hierarchy),
+    );
+    let parameter_canonicals = parameter_values
+        .iter()
+        .filter_map(semantic_value_canonical)
+        .collect::<Vec<_>>();
+    let return_canonical =
+        semantic_value_canonical(&return_value).unwrap_or(SemanticCanonical::Unknown);
+    let canonical = SemanticCanonical::Function(parameter_canonicals, Box::new(return_canonical));
+    let parameters = parameter_values
+        .iter()
+        .filter_map(|value| match value {
+            MacroValue::SemanticObject(object) => Some(object.clone()),
+            _ => None,
+        })
+        .collect();
+    let return_ty = match return_value {
+        MacroValue::SemanticObject(object) => Some(object),
+        _ => None,
+    };
+    make_semantic_type(
+        "Function",
+        "Function".to_owned(),
+        canonical,
+        module,
+        hierarchy,
+        SemanticTypeData {
+            is_async,
+            parameters,
+            return_type: return_ty,
+            ..Default::default()
+        },
+    )
+}
+
+fn semantic_unknown_type(
+    module: usize,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> MacroValue {
+    make_semantic_type(
+        "Keyword",
+        "unknown".to_owned(),
+        SemanticCanonical::Unknown,
+        module,
+        hierarchy,
+        SemanticTypeData {
+            name: Some("unknown".to_owned()),
+            ..Default::default()
+        },
+    )
+}
+
+fn semantic_type_for_class(
+    world: &World,
+    module: usize,
+    class: &ClassDeclaration,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> MacroValue {
+    let members = class
+        .members
+        .iter()
+        .filter_map(|member| {
+            let (name, ty, is_static, is_readonly, is_optional, is_method, access) =
+                semantic_member_type_from_class(world, module, member, hierarchy)?;
+            let canonical = semantic_value_canonical(&ty).unwrap_or(SemanticCanonical::Unknown);
+            Some(SemanticMember {
+                name,
+                ty: std::rc::Rc::new(SemanticTypeValue {
+                    kind: "Type",
+                    display: "Type".to_owned(),
+                    data: std::rc::Rc::new(std::cell::RefCell::new(SemanticTypeData {
+                        canonical: Some(canonical),
+                        hierarchy: hierarchy.clone(),
+                        ..Default::default()
+                    })),
+                }),
+                is_static,
+                is_readonly,
+                is_optional,
+                is_method,
+                access,
+                declaration: Some(MacroNode::ClassMember(member.clone())),
+            })
+        })
+        .collect::<Vec<_>>();
+    let _ = members;
+    let canonical = SemanticCanonical::Named(class.name.name.clone(), Vec::new());
+    let node = MacroNode::Statement(Box::new(Statement {
+        span: class.span,
+        kind: StatementKind::Class(class.clone()),
+    }));
+    make_semantic_type(
+        "Class",
+        class.name.name.clone(),
+        canonical,
+        module,
+        hierarchy,
+        SemanticTypeData {
+            name: Some(class.name.name.clone()),
+            declaration: Some(node),
+            hierarchy: hierarchy.clone(),
+            ..Default::default()
+        },
+    )
+}
+
+fn semantic_type_for_interface(
+    world: &World,
+    module: usize,
+    interface: &InterfaceDeclaration,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> MacroValue {
+    let _ = (world, interface, hierarchy);
+    let canonical = SemanticCanonical::Named(interface.name.name.clone(), Vec::new());
+    let node = MacroNode::Statement(Box::new(Statement {
+        span: interface.span,
+        kind: StatementKind::Interface(interface.clone()),
+    }));
+    make_semantic_type(
+        "Interface",
+        interface.name.name.clone(),
+        canonical,
+        module,
+        hierarchy,
+        SemanticTypeData {
+            name: Some(interface.name.name.clone()),
+            declaration: Some(node),
+            hierarchy: hierarchy.clone(),
+            ..Default::default()
+        },
+    )
+}
+
+fn semantic_type_for_enum(
+    module: usize,
+    declaration: &EnumDeclaration,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> MacroValue {
+    let canonical = SemanticCanonical::Named(declaration.name.name.clone(), Vec::new());
+    let node = MacroNode::Statement(Box::new(Statement {
+        span: declaration.span,
+        kind: StatementKind::Enum(declaration.clone()),
+    }));
+    make_semantic_type(
+        "Enum",
+        declaration.name.name.clone(),
+        canonical,
+        module,
+        hierarchy,
+        SemanticTypeData {
+            name: Some(declaration.name.name.clone()),
+            declaration: Some(node),
+            is_tagged: declaration
+                .members
+                .iter()
+                .any(|member| member.fields.is_some()),
+            hierarchy: hierarchy.clone(),
+            ..Default::default()
+        },
+    )
+}
+
+fn semantic_type_for_expression(
+    world: &World,
+    module: usize,
+    expression: &Expression,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> MacroValue {
+    let simple = |canonical: SemanticCanonical, display: &str, kind: &'static str| {
+        make_semantic_type(
+            kind,
+            display.to_owned(),
+            canonical,
+            module,
+            hierarchy,
+            SemanticTypeData::default(),
+        )
+    };
+    match &expression.kind {
+        ExpressionKind::IntLiteral(_) => simple(SemanticCanonical::Int, "Int", "Class"),
+        ExpressionKind::FloatLiteral(_) => simple(SemanticCanonical::Float, "Float", "Class"),
+        ExpressionKind::StringLiteral(_) | ExpressionKind::Template(_) => {
+            simple(SemanticCanonical::String, "String", "Class")
+        }
+        ExpressionKind::BooleanLiteral(_) => simple(SemanticCanonical::Boolean, "Boolean", "Class"),
+        ExpressionKind::NullLiteral => simple(SemanticCanonical::Null, "null", "Keyword"),
+        ExpressionKind::UndefinedLiteral => {
+            simple(SemanticCanonical::Undefined, "undefined", "Keyword")
+        }
+        ExpressionKind::Parenthesized(inner) => {
+            semantic_type_for_expression(world, module, inner, hierarchy)
+        }
+        ExpressionKind::Await(inner) => {
+            let inner_type = semantic_type_for_expression(world, module, inner, hierarchy);
+            if let MacroValue::SemanticObject(object) = inner_type {
+                let canonical = object.data.borrow().canonical.clone();
+                if let Some(SemanticCanonical::Named(name, args)) = canonical {
+                    if name == "Promise" && args.len() == 1 {
+                        return make_semantic_type(
+                            "Type",
+                            args[0].clone_display(),
+                            args[0].clone(),
+                            module,
+                            hierarchy,
+                            SemanticTypeData::default(),
+                        );
+                    }
+                }
+                return MacroValue::SemanticObject(object);
+            }
+            semantic_unknown_type(module, hierarchy)
+        }
+        ExpressionKind::ArrayLiteral(elements) => {
+            let mut member_types = Vec::new();
+            for element in elements {
+                if let ArrayElement::Expression(element) = element {
+                    let element_type =
+                        semantic_type_for_expression(world, module, element, hierarchy);
+                    if let Some(canonical) = semantic_value_canonical(&element_type) {
+                        member_types.push(canonical);
+                    }
+                }
+            }
+            let element = normalize_semantic_union(member_types);
+            simple(
+                SemanticCanonical::Named("Array".to_owned(), vec![element]),
+                "Array",
+                "Class",
+            )
+        }
+        ExpressionKind::Identifier(identifier) => {
+            if let Some((target_module, statement)) =
+                semantic_resolve_declaration(world, module, &identifier.name)
+            {
+                return semantic_type_for_statement(world, target_module, &statement, hierarchy);
+            }
+            semantic_unknown_type(module, hierarchy)
+        }
+        ExpressionKind::As { type_node, .. } => {
+            semantic_type_for_type_node(world, module, type_node, hierarchy)
+        }
+        ExpressionKind::Conditional {
+            when_true,
+            when_false,
+            ..
+        } => {
+            let left = semantic_type_for_expression(world, module, when_true, hierarchy);
+            let right = semantic_type_for_expression(world, module, when_false, hierarchy);
+            if let (Some(a), Some(b)) = (
+                semantic_value_canonical(&left),
+                semantic_value_canonical(&right),
+            ) {
+                let canonical = normalize_semantic_union(vec![a, b]);
+                let display = match &canonical {
+                    SemanticCanonical::Union(_) => "Union".to_owned(),
+                    other => format!("{other:?}"),
+                };
+                return make_semantic_type(
+                    "Union",
+                    display,
+                    canonical,
+                    module,
+                    hierarchy,
+                    SemanticTypeData::default(),
+                );
+            }
+            left
+        }
+        ExpressionKind::Binary {
+            operator,
+            left,
+            right,
+        } => {
+            use BinaryOperator::*;
+            match operator {
+                Equal | StrictEqual | NotEqual | StrictNotEqual | Less | LessEqual | Greater
+                | GreaterEqual => simple(SemanticCanonical::Boolean, "Boolean", "Class"),
+                Add => {
+                    let left_type = semantic_type_for_expression(world, module, left, hierarchy);
+                    let right_type = semantic_type_for_expression(world, module, right, hierarchy);
+                    if matches!(
+                        semantic_value_canonical(&left_type),
+                        Some(SemanticCanonical::String)
+                    ) || matches!(
+                        semantic_value_canonical(&right_type),
+                        Some(SemanticCanonical::String)
+                    ) {
+                        simple(SemanticCanonical::String, "String", "Class")
+                    } else {
+                        simple(SemanticCanonical::Int, "Int", "Class")
+                    }
+                }
+                _ => simple(SemanticCanonical::Int, "Int", "Class"),
+            }
+        }
+        _ => semantic_unknown_type(module, hierarchy),
+    }
+}
+
+impl SemanticCanonical {
+    fn clone_display(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+fn semantic_type_for_statement(
+    world: &World,
+    module: usize,
+    statement: &Statement,
+    hierarchy: &std::rc::Rc<HashMap<String, Vec<String>>>,
+) -> MacroValue {
+    match &statement.kind {
+        StatementKind::Export(export) => match &export.kind {
+            ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                semantic_type_for_statement(world, module, inner, hierarchy)
+            }
+            _ => semantic_unknown_type(module, hierarchy),
+        },
+        StatementKind::Class(class) => semantic_type_for_class(world, module, class, hierarchy),
+        StatementKind::Interface(interface) => {
+            semantic_type_for_interface(world, module, interface, hierarchy)
+        }
+        StatementKind::Enum(declaration) => semantic_type_for_enum(module, declaration, hierarchy),
+        StatementKind::Function(function) => semantic_function_type(
+            world,
+            module,
+            &function.parameters,
+            function.return_type.as_ref(),
+            function.is_async,
+            hierarchy,
+        ),
+        StatementKind::TypeAlias(alias) => match alias.body {
+            TypeAliasBody::Alias(ref type_node) => {
+                semantic_type_for_type_node(world, module, type_node, hierarchy)
+            }
+            TypeAliasBody::Computation(_) => semantic_unknown_type(module, hierarchy),
+        },
+        StatementKind::Variable(variable) => {
+            if let Some(declaration) = variable.declarations.first() {
+                if let Some(type_node) = &declaration.type_node {
+                    return semantic_type_for_type_node(world, module, type_node, hierarchy);
+                }
+                if let Some(initializer) = &declaration.initializer {
+                    return semantic_type_for_expression(world, module, initializer, hierarchy);
+                }
+            }
+            semantic_unknown_type(module, hierarchy)
+        }
+        StatementKind::Namespace(_)
+        | StatementKind::Macro(_)
+        | StatementKind::Annotation(_)
+        | StatementKind::DeclareGlobal(_) => MacroValue::Undefined,
+        StatementKind::Expression(expression) => {
+            semantic_type_for_expression(world, module, &expression.expression, hierarchy)
+        }
+        _ => MacroValue::Undefined,
+    }
+}
+
+fn semantic_find_declaration_in(statements: &[Statement], name: &str) -> Option<Statement> {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    if let Some(found) =
+                        semantic_find_declaration_in(std::slice::from_ref(inner), name)
+                    {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                if namespace
+                    .name
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.name == name)
+                {
+                    return Some(statement.clone());
+                }
+                if let Some(found) = semantic_find_declaration_in(&namespace.body, name) {
+                    return Some(found);
+                }
+            }
+            StatementKind::DeclareGlobal(global) => {
+                if let Some(found) = semantic_find_declaration_in(&global.body, name) {
+                    return Some(found);
+                }
+            }
+            StatementKind::Class(declaration) if declaration.name.name == name => {
+                return Some(statement.clone())
+            }
+            StatementKind::Interface(declaration) if declaration.name.name == name => {
+                return Some(statement.clone())
+            }
+            StatementKind::Enum(declaration) if declaration.name.name == name => {
+                return Some(statement.clone())
+            }
+            StatementKind::Function(declaration) if declaration.name.name == name => {
+                return Some(statement.clone())
+            }
+            StatementKind::TypeAlias(declaration) if declaration.name.name == name => {
+                return Some(statement.clone())
+            }
+            StatementKind::Macro(declaration) if declaration.name.name == name => {
+                return Some(statement.clone())
+            }
+            StatementKind::Annotation(declaration) if declaration.name.name == name => {
+                return Some(statement.clone())
+            }
+            StatementKind::Variable(variable)
+                if variable.declarations.iter().any(|declaration| {
+                    declaration
+                        .pattern
+                        .as_identifier()
+                        .is_some_and(|identifier| identifier.name == name)
+                }) =>
+            {
+                return Some(statement.clone());
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn semantic_import_specifier_for(world: &World, module: usize, name: &str) -> Option<String> {
+    let module_info = world.modules.get(module)?;
+    semantic_find_import_specifier(&module_info.source_file.statements, name)
+}
+
+fn semantic_find_import_specifier(statements: &[Statement], name: &str) -> Option<String> {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    if let Some(found) =
+                        semantic_find_import_specifier(std::slice::from_ref(inner), name)
+                    {
+                        return Some(found);
+                    }
+                }
+                ExportKind::Named {
+                    source: Some(source),
+                    ..
+                }
+                | ExportKind::All { source, .. } => {
+                    let _ = source;
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                if let Some(found) = semantic_find_import_specifier(&namespace.body, name) {
+                    return Some(found);
+                }
+            }
+            StatementKind::Import(import) => {
+                if import
+                    .default_import
+                    .as_ref()
+                    .is_some_and(|id| id.name == name)
+                    || import
+                        .namespace_import
+                        .as_ref()
+                        .is_some_and(|id| id.name == name)
+                {
+                    return Some(import.source.value.clone());
+                }
+                for specifier in &import.named_imports {
+                    let local = specifier
+                        .local
+                        .as_ref()
+                        .map(|id| id.name.as_str())
+                        .unwrap_or_else(|| match &specifier.imported {
+                            ModuleExportName::Identifier(identifier) => identifier.name.as_str(),
+                            ModuleExportName::String(literal) => literal.value.as_str(),
+                        });
+                    if local == name {
+                        return Some(import.source.value.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn semantic_module_index(world: &World, from_module: usize, specifier: &str) -> Option<usize> {
+    if let Some(module) = world
+        .modules
+        .iter()
+        .enumerate()
+        .find(|(_, module)| module.specifier == specifier)
+    {
+        return Some(module.0);
+    }
+    let base = world
+        .modules
+        .get(from_module)
+        .and_then(|module| module.path.as_deref());
+    let resolved = base.and_then(|base| resolve_relative_module_path(base, specifier));
+    resolved.and_then(|path| {
+        world
+            .modules
+            .iter()
+            .enumerate()
+            .find(|(_, module)| module.path.as_ref() == Some(&path))
+            .map(|(index, _)| index)
+    })
+}
+
+fn semantic_resolve_declaration(
+    world: &World,
+    module: usize,
+    name: &str,
+) -> Option<(usize, Statement)> {
+    semantic_resolve_declaration_inner(world, module, name, &mut HashSet::new())
+}
+
+fn semantic_resolve_declaration_inner(
+    world: &World,
+    module: usize,
+    name: &str,
+    visiting: &mut HashSet<(usize, String)>,
+) -> Option<(usize, Statement)> {
+    if !visiting.insert((module, name.to_owned())) {
+        return None;
+    }
+    let module_info = world.modules.get(module)?;
+    if let Some(statement) = semantic_find_declaration_in(&module_info.source_file.statements, name)
+    {
+        return Some((module, statement));
+    }
+    // Follow export specifiers / re-exports that locally define a name.
+    for statement in &module_info.source_file.statements {
+        if let StatementKind::Export(export) = &statement.kind {
+            match &export.kind {
+                ExportKind::Named {
+                    specifiers, source, ..
+                } => {
+                    for specifier in specifiers {
+                        let local_name = module_export_name(&specifier.local);
+                        if local_name == name {
+                            let exported = specifier
+                                .exported
+                                .as_ref()
+                                .map(module_export_name)
+                                .unwrap_or_else(|| local_name.clone());
+                            if let Some(source) = source {
+                                if let Some(target) =
+                                    semantic_module_index(world, module, &source.value)
+                                {
+                                    if let Some(found) = semantic_resolve_declaration_inner(
+                                        world, target, &exported, visiting,
+                                    ) {
+                                        return Some(found);
+                                    }
+                                }
+                            } else if let Some(local) = semantic_resolve_declaration_inner(
+                                world,
+                                module,
+                                &local_name,
+                                visiting,
+                            ) {
+                                return Some(local);
+                            }
+                        }
+                    }
+                }
+                ExportKind::All { source, .. } => {
+                    if let Some(target) = semantic_module_index(world, module, &source.value) {
+                        if let Some(found) =
+                            semantic_resolve_declaration_inner(world, target, name, visiting)
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if let Some(specifier) = semantic_import_specifier_for(world, module, name) {
+        if let Some(target) = semantic_module_index(world, module, &specifier) {
+            return semantic_resolve_declaration_inner(world, target, name, visiting);
+        }
+    }
+    None
+}
+
+fn semantic_annotation_is_inherited(annotation: &Annotation, world: &World, module: usize) -> bool {
+    let name = annotation
+        .name
+        .segments
+        .last()
+        .map(|segment| segment.name.as_str())
+        .unwrap_or_default();
+    if name == "Inherited" {
+        return true;
+    }
+    let Some((target_module, statement)) = semantic_resolve_declaration(world, module, name) else {
+        return false;
+    };
+    let StatementKind::Annotation(declaration) = &statement.kind else {
+        return false;
+    };
+    let _ = target_module;
+    declaration.annotations.iter().any(|item| {
+        item.name
+            .segments
+            .last()
+            .is_some_and(|segment| segment.name == "Inherited")
+    })
+}
+
+fn semantic_filter_annotations(
+    annotations: &[Annotation],
+    world: &World,
+    module: usize,
+    inherited_only: bool,
+) -> Vec<Annotation> {
+    annotations
+        .iter()
+        .filter(|annotation| resolve_annotation_macro(world, module, annotation).is_none())
+        .filter(|annotation| {
+            !inherited_only || semantic_annotation_is_inherited(annotation, world, module)
+        })
+        .cloned()
+        .collect()
+}
+
+fn semantic_collect_annotations(
+    world: &World,
+    module: usize,
+    node: &MacroNode,
+    current_module: usize,
+    inherited_only: bool,
+) -> Vec<Annotation> {
+    let _ = (module, current_module);
+    let mut result = Vec::new();
+    match node {
+        MacroNode::Statement(statement) => match &statement.kind {
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    return semantic_collect_annotations(
+                        world,
+                        module,
+                        &MacroNode::Statement(inner.clone()),
+                        current_module,
+                        inherited_only,
+                    );
+                }
+                _ => {}
+            },
+            StatementKind::Class(class) => {
+                result.extend(semantic_filter_annotations(
+                    &class.annotations,
+                    world,
+                    module,
+                    inherited_only,
+                ));
+                if !inherited_only {
+                    // Inherited class annotations are propagated from base classes.
+                    let mut base_names = Vec::new();
+                    if let Some(ClassHeritage::Type(ty)) = &class.extends {
+                        if let Some(name) = semantic_type_node_name(ty) {
+                            base_names.push(name);
+                        }
+                    }
+                    for base in base_names {
+                        if let Some((base_module, statement)) =
+                            semantic_resolve_declaration(world, module, &base)
+                        {
+                            let inherited = semantic_collect_annotations(
+                                world,
+                                base_module,
+                                &MacroNode::Statement(Box::new(statement)),
+                                base_module,
+                                true,
+                            );
+                            for annotation in inherited {
+                                if !result.contains(&annotation) {
+                                    result.push(annotation);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            StatementKind::Interface(interface) => {
+                result.extend(semantic_filter_annotations(
+                    &interface.annotations,
+                    world,
+                    module,
+                    inherited_only,
+                ));
+            }
+            StatementKind::Enum(declaration) => {
+                result.extend(semantic_filter_annotations(
+                    &declaration.annotations,
+                    world,
+                    module,
+                    inherited_only,
+                ));
+            }
+            StatementKind::Function(declaration) => {
+                result.extend(semantic_filter_annotations(
+                    &declaration.annotations,
+                    world,
+                    module,
+                    inherited_only,
+                ));
+            }
+            StatementKind::TypeAlias(declaration) => {
+                result.extend(semantic_filter_annotations(
+                    &declaration.annotations,
+                    world,
+                    module,
+                    inherited_only,
+                ));
+            }
+            StatementKind::Namespace(declaration) => {
+                result.extend(semantic_filter_annotations(
+                    &declaration.annotations,
+                    world,
+                    module,
+                    inherited_only,
+                ));
+            }
+            StatementKind::Import(declaration) => {
+                result.extend(semantic_filter_annotations(
+                    &declaration.annotations,
+                    world,
+                    module,
+                    inherited_only,
+                ));
+            }
+            StatementKind::Annotation(declaration) => {
+                result.extend(semantic_filter_annotations(
+                    &declaration.annotations,
+                    world,
+                    module,
+                    inherited_only,
+                ));
+            }
+            StatementKind::Macro(declaration) => {
+                result.extend(semantic_filter_annotations(
+                    &declaration.annotations,
+                    world,
+                    module,
+                    inherited_only,
+                ));
+            }
+            _ => {}
+        },
+        MacroNode::ClassMember(member) => {
+            result.extend(semantic_filter_annotations(
+                &member.annotations,
+                world,
+                module,
+                inherited_only,
+            ));
+        }
+        MacroNode::InterfaceMember(member) => {
+            result.extend(semantic_filter_annotations(
+                &member.annotations,
+                world,
+                module,
+                inherited_only,
+            ));
+        }
+        MacroNode::Parameter(parameter) => {
+            result.extend(semantic_filter_annotations(
+                &parameter.annotations,
+                world,
+                module,
+                inherited_only,
+            ));
+        }
+        _ => {}
+    }
+    result
+}
+
+fn semantic_static_import_exists(world: &World, module: usize, specifier: &str) -> bool {
+    let Some(module_info) = world.modules.get(module) else {
+        return false;
+    };
+    semantic_statements_import(&module_info.source_file.statements, specifier)
+}
+
+fn semantic_statements_import(statements: &[Statement], specifier: &str) -> bool {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Import(import) if import.source.value == specifier => return true,
+            StatementKind::Export(export) => {
+                if let ExportKind::Named {
+                    source: Some(source),
+                    ..
+                } = &export.kind
+                {
+                    if source.value == specifier {
+                        return true;
+                    }
+                }
+                if let ExportKind::All { source, .. } = &export.kind {
+                    if source.value == specifier {
+                        return true;
+                    }
+                }
+                match &export.kind {
+                    ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner)
+                        if semantic_statements_import(std::slice::from_ref(inner), specifier) =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            StatementKind::Namespace(namespace)
+                if semantic_statements_import(&namespace.body, specifier) =>
+            {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 fn validate_macro_target(
@@ -3209,7 +5082,23 @@ fn validate_macro_return(
     };
     let types =
         MacroParameterTypes::new(&world.modules[module].types, &declaration.type_parameters);
-    if types.matches(value, return_type) {
+    let expected_type = if declaration.is_async {
+        match &return_type.kind {
+            TypeNodeKind::Named { name, arguments } if name.name == "Promise" => arguments.first(),
+            TypeNodeKind::Qualified { name, arguments }
+                if name
+                    .segments
+                    .last()
+                    .is_some_and(|segment| segment.name == "Promise") =>
+            {
+                arguments.first()
+            }
+            _ => None,
+        }
+    } else {
+        Some(return_type)
+    };
+    if expected_type.is_some_and(|expected| types.matches(value, expected)) {
         Ok(())
     } else {
         Err(MacroError::new(
@@ -3431,7 +5320,6 @@ fn primitive_macro_value_matches(value: &MacroValue, type_name: &str) -> bool {
         MacroValue::Context => type_name == "MacroContext",
         MacroValue::SourceFile(_) => type_name == "SourceFile",
         MacroValue::TypeChecker(_) => type_name == "TypeChecker",
-        MacroValue::SemanticType(_) => type_name == "Type",
         _ => false,
     }
 }
@@ -3441,38 +5329,47 @@ fn macro_value_matches_named_type(value: &MacroValue, type_name: &str) -> bool {
         MacroValue::Node(MacroNode::SourceFile(_)) => type_name == "SourceFile",
         MacroValue::Node(node) => node_matches_type_name(node, type_name),
         MacroValue::String(_) | MacroValue::UnpairedString(_) => type_name == "String",
-        MacroValue::Number(_) => type_name == "Number",
+        MacroValue::Float(_) => type_name == "Float",
         MacroValue::Boolean(_) => type_name == "Boolean",
-        MacroValue::BigInt(_) => type_name == "BigInt",
+        MacroValue::Int(_) => type_name == "Int",
         MacroValue::Null => type_name == "null",
         MacroValue::Undefined => type_name == "undefined",
         MacroValue::Context => type_name == "MacroContext",
         MacroValue::SourceFile(_) => type_name == "SourceFile",
         MacroValue::TypeChecker(_) => type_name == "TypeChecker",
-        MacroValue::SemanticType(_) => type_name == "Type",
+        MacroValue::SemanticObject(_) => type_name == "Type",
         MacroValue::Diagnostic(_) => type_name == "Diagnostic",
         _ => false,
     }
 }
 
 pub(crate) fn node_matches_type_name(node: &MacroNode, expected: &str) -> bool {
+    if crate::ast::is_ast_readonly_node_type_name(expected) {
+        return node_matches_type_name(node, expected.trim_start_matches("Readonly"));
+    }
     let actual = node.syntax_kind().as_str();
+    if expected == "QualifiedName" {
+        return matches!(node, MacroNode::Type(type_node) if matches!(type_node.kind, TypeNodeKind::Qualified { .. }));
+    }
+    if expected == "Interpolation" {
+        return matches!(node, MacroNode::Expression(_));
+    }
     actual == expected
         || type_name_alias_matches(actual, expected)
         || match expected {
             "Node" => true,
-            "SourceFile" | "SourceFileNode" => actual == "SourceFile",
-            "Statement" | "StatementNode" => is_statement_type_name(actual),
-            "Declaration" | "DeclarationNode" => is_declaration_type_name(actual),
-            "Expression" | "ExpressionNode" => is_expression_type_name(actual),
+            "SourceFile" => actual == "SourceFile",
+            "Statement" => is_statement_type_name(actual),
+            "Declaration" => is_declaration_type_name(actual),
+            "IterationStatement" => is_iteration_type_name(actual),
+            "Expression" => is_expression_type_name(actual),
             "Literal" => is_literal_type_name(actual),
             "TypeNode" => is_type_node_type_name(actual),
-            "Pattern" | "PatternNode" => is_pattern_type_name(actual),
+            "Pattern" => is_pattern_type_name(actual),
+            "BindingPattern" => matches!(actual, "IdentifierPattern" | "ArrayPattern"),
             "ClassMember" => is_class_member_type_name(actual),
             "InterfaceMember" => is_interface_member_type_name(actual),
-            "Parameter" => actual == "Parameter",
-            "Identifier" => actual == "Identifier",
-            "Annotation" => actual == "Annotation",
+            "Parameter" | "Identifier" | "Annotation" | "TypeParameter" => actual == expected,
             _ => false,
         }
 }
@@ -3480,7 +5377,7 @@ pub(crate) fn node_matches_type_name(node: &MacroNode, expected: &str) -> bool {
 fn type_name_alias_matches(actual: &str, expected: &str) -> bool {
     matches!(
         (expected, actual),
-        ("NumericLiteral", "NumberLiteral")
+        ("NumericLiteral" | "IntLiteral", "IntLiteral")
             | ("IdentifierExpression", "Identifier")
             | ("ArrayLiteralExpression" | "ArrayExpression", "ArrayLiteral")
             | ("TemplateExpression", "TemplateLiteral")
@@ -3497,18 +5394,22 @@ fn type_name_alias_matches(actual: &str, expected: &str) -> bool {
 fn is_statement_type_name(actual: &str) -> bool {
     matches!(
         actual,
-        "ImportDeclaration"
+        "Statement"
+            | "ImportDeclaration"
             | "ExportDeclaration"
+            | "ExportDefaultDeclaration"
             | "FunctionDeclaration"
             | "ClassDeclaration"
             | "EnumDeclaration"
             | "InterfaceDeclaration"
-            | "TypeAliasDeclaration"
+            | "TypeDeclaration"
+            | "TypeStatement"
             | "NamespaceDeclaration"
             | "AnnotationDeclaration"
             | "MacroDeclaration"
             | "DeclareGlobalDeclaration"
             | "VariableStatement"
+            | "BlockStatement"
             | "ReturnStatement"
             | "IfStatement"
             | "WhileStatement"
@@ -3519,10 +5420,18 @@ fn is_statement_type_name(actual: &str) -> bool {
             | "BreakStatement"
             | "ContinueStatement"
             | "TryStatement"
-            | "UsingStatement"
-            | "BlockStatement"
             | "ExpressionStatement"
-            | "EmptyStatement"
+    )
+}
+
+fn is_iteration_type_name(actual: &str) -> bool {
+    matches!(
+        actual,
+        "WhileStatement"
+            | "DoWhileStatement"
+            | "ForStatement"
+            | "ForInStatement"
+            | "ForOfStatement"
     )
 }
 
@@ -3531,11 +5440,12 @@ fn is_declaration_type_name(actual: &str) -> bool {
         actual,
         "ImportDeclaration"
             | "ExportDeclaration"
+            | "ExportDefaultDeclaration"
             | "FunctionDeclaration"
             | "ClassDeclaration"
             | "EnumDeclaration"
             | "InterfaceDeclaration"
-            | "TypeAliasDeclaration"
+            | "TypeDeclaration"
             | "NamespaceDeclaration"
             | "AnnotationDeclaration"
             | "MacroDeclaration"
@@ -3548,8 +5458,9 @@ fn is_expression_type_name(actual: &str) -> bool {
         actual,
         "Expression"
             | "Identifier"
-            | "NumberLiteral"
-            | "BigIntLiteral"
+            | "IntLiteral"
+            | "RegExpLiteral"
+            | "FloatLiteral"
             | "StringLiteral"
             | "BooleanLiteral"
             | "NullLiteral"
@@ -3557,6 +5468,7 @@ fn is_expression_type_name(actual: &str) -> bool {
             | "ThisExpression"
             | "SuperExpression"
             | "ArrayLiteral"
+            | "SpreadExpression"
             | "ParenthesizedExpression"
             | "UnaryExpression"
             | "UpdateExpression"
@@ -3567,26 +5479,25 @@ fn is_expression_type_name(actual: &str) -> bool {
             | "CallExpression"
             | "MemberExpression"
             | "IndexExpression"
-            | "NewExpression"
             | "AwaitExpression"
             | "YieldExpression"
             | "ArrowFunctionExpression"
-            | "FunctionExpression"
-            | "ClassExpression"
+            | "GeneratorFunctionExpression"
             | "ImportExpression"
             | "AsExpression"
             | "MatchExpression"
             | "TemplateLiteral"
             | "QuoteExpression"
-            | "AnnotationExpression"
+            | "Annotation"
     )
 }
 
 fn is_literal_type_name(actual: &str) -> bool {
     matches!(
         actual,
-        "NumberLiteral"
-            | "BigIntLiteral"
+        "IntLiteral"
+            | "RegExpLiteral"
+            | "FloatLiteral"
             | "StringLiteral"
             | "BooleanLiteral"
             | "NullLiteral"
@@ -3599,15 +5510,14 @@ fn is_pattern_type_name(actual: &str) -> bool {
         actual,
         "Pattern"
             | "BindingPattern"
+            | "IdentifierPattern"
             | "TypePattern"
             | "OrPattern"
             | "ArrayPattern"
             | "EnumPattern"
             | "WildcardPattern"
-            | "HolePattern"
-            | "RestPattern"
             | "LiteralPattern"
-            | "SpecialConstantPattern"
+            | "FloatConstantPattern"
     )
 }
 
@@ -3616,16 +5526,17 @@ fn is_type_node_type_name(actual: &str) -> bool {
         actual,
         "TypeNode"
             | "TypeReference"
+            | "UnionType"
+            | "IntersectionType"
             | "ArrayType"
             | "TupleType"
             | "LiteralType"
+            | "KeywordType"
             | "TypeQuery"
             | "ConditionalType"
-            | "MappedType"
-            | "TemplateLiteralType"
-            | "TypeMatchExpression"
-            | "FunctionType"
-            | "ObjectType"
+            | "TypeMatch"
+            | "InferType"
+            | "ParenthesizedType"
             | "IndexedAccessType"
     )
 }
@@ -3633,12 +5544,12 @@ fn is_type_node_type_name(actual: &str) -> bool {
 fn is_class_member_type_name(actual: &str) -> bool {
     matches!(
         actual,
-        "MethodDeclaration"
+        "ClassMember"
+            | "ClassMethodDeclaration"
             | "ClassFieldDeclaration"
             | "ClassGetterDeclaration"
             | "ClassSetterDeclaration"
             | "ClassConstructorDeclaration"
-            | "IndexSignatureDeclaration"
             | "StaticBlockDeclaration"
     )
 }
@@ -3646,14 +5557,13 @@ fn is_class_member_type_name(actual: &str) -> bool {
 fn is_interface_member_type_name(actual: &str) -> bool {
     matches!(
         actual,
-        "InterfaceFieldDeclaration"
+        "InterfaceMember"
+            | "InterfaceFieldDeclaration"
             | "InterfaceMethodDeclaration"
             | "InterfaceGetterDeclaration"
             | "InterfaceSetterDeclaration"
-            | "IndexSignatureDeclaration"
             | "InterfaceCallSignature"
             | "InterfaceConstructSignature"
-            | "TypeAliasDeclaration"
     )
 }
 
@@ -3828,7 +5738,7 @@ fn execute_macro(
     annotation: &Annotation,
     target: MacroNode,
     state: &mut ExpansionState,
-) -> MacroResult<MacroValue> {
+) -> MacroResult<(MacroValue, Option<MacroNode>)> {
     state.array_writes.release_cycles();
     if declaration.body.span.is_empty()
         && world.modules[reference.module]
@@ -3852,6 +5762,7 @@ fn execute_macro(
         &target,
         annotation.span,
     )?;
+    let mutation_start = state.array_mutations.borrow().len();
     let mut evaluator = Evaluator::new(
         world,
         calling_module,
@@ -3860,19 +5771,80 @@ fn execute_macro(
         state,
     );
     evaluator.bind_macro_parameters(reference.module, declaration, annotation, target)?;
-    match evaluator.execute_block(&declaration.body)? {
-        Flow::MatchYield(_) => Err(MacroError::new(
-            declaration.span,
-            "macro-execution",
-            "yield must belong to a match branch",
-        )),
-        Flow::Return(value) => Ok(value),
-        Flow::Break | Flow::Continue => Err(MacroError::new(
-            declaration.span,
-            "macro-execution",
-            "macro bodies cannot break or continue outside a loop",
-        )),
-        Flow::None => Ok(MacroValue::Void),
+    let first_binding = declaration
+        .parameters
+        .first()
+        .and_then(|parameter| parameter.pattern.as_identifier())
+        .map(|identifier| identifier.name.clone());
+    let flow = evaluator.execute_block(&declaration.body)?;
+    let mut value = match flow {
+        Flow::MatchYield(_) => {
+            return Err(MacroError::new(
+                declaration.span,
+                "macro-execution",
+                "yield must belong to a match branch",
+            ))
+        }
+        Flow::Return(value) => value,
+        Flow::Break | Flow::Continue => {
+            return Err(MacroError::new(
+                declaration.span,
+                "macro-execution",
+                "macro bodies cannot break or continue outside a loop",
+            ))
+        }
+        Flow::None => MacroValue::Void,
+    };
+    if declaration.is_async {
+        value = settle_promise_value(value, annotation.span)?;
+    }
+    let mut retained = if matches!(value, MacroValue::Void | MacroValue::Undefined) {
+        first_binding.and_then(|name| match evaluator.lookup(&name) {
+            Some(Some(MacroValue::Node(updated))) => Some(updated.clone()),
+            _ => None,
+        })
+    } else {
+        None
+    };
+    let mut mutations = evaluator
+        .state
+        .array_mutations
+        .borrow_mut()
+        .split_off(mutation_start);
+    if let MacroValue::Node(node) = &mut value {
+        apply_array_mutations_to_node(node, &mut mutations);
+    }
+    if let Some(node) = &mut retained {
+        apply_array_mutations_to_node(node, &mut mutations);
+    }
+    Ok((value, retained))
+}
+
+fn macro_rejection_message(value: &MacroValue) -> String {
+    match value {
+        MacroValue::String(text) => text.clone(),
+        MacroValue::UnpairedString(text) => text
+            .to_utf8()
+            .unwrap_or_else(|_| "unpaired string".to_owned()),
+        MacroValue::Opaque(text) => text.clone(),
+        other => other.type_description().to_owned(),
+    }
+}
+
+fn settle_promise_value(value: MacroValue, span: Span) -> MacroResult<MacroValue> {
+    match value {
+        MacroValue::Promise(result) => match &*result {
+            Ok(inner) => Ok(inner.clone()),
+            Err(reason) => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "macro Promise rejected: {}",
+                    macro_rejection_message(reason)
+                ),
+            )),
+        },
+        other => Ok(other),
     }
 }
 
@@ -3896,6 +5868,10 @@ enum ChainResult<'e> {
 enum MacroPlace<'a> {
     Binding(&'a Identifier),
     Element(EvalArray<MacroValue>, usize),
+    Property {
+        parent: Box<MacroPlace<'a>>,
+        property: String,
+    },
 }
 
 enum CallTarget<'e> {
@@ -3903,6 +5879,15 @@ enum CallTarget<'e> {
     ContextMethod(Cow<'e, str>),
     SourceFileMethod(usize, Cow<'e, str>),
     TypeCheckerMethod(usize, Cow<'e, str>),
+    NodeMethod(MacroNode, Cow<'e, str>),
+    SemanticMethod(MacroValue, Cow<'e, str>),
+    DiagnosticMethod(
+        std::rc::Rc<std::cell::RefCell<MacroDiagnostic>>,
+        Cow<'e, str>,
+    ),
+    ArrayMethod(EvalArray<MacroValue>, Cow<'e, str>),
+    PrimitiveToString(MacroValue),
+    PrimitiveMethod(MacroValue, Cow<'e, str>),
     Unsupported,
 }
 
@@ -3981,6 +5966,17 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         match &target.kind {
             ExpressionKind::Parenthesized(inner) => self.resolve_place(inner),
             ExpressionKind::Identifier(id) => Ok(MacroPlace::Binding(id)),
+            ExpressionKind::Member {
+                object,
+                property,
+                optional: false,
+            } => {
+                let parent = self.resolve_place(object)?;
+                Ok(MacroPlace::Property {
+                    parent: Box::new(parent),
+                    property: property.name.clone(),
+                })
+            }
             ExpressionKind::Index {
                 object,
                 index,
@@ -4005,6 +6001,37 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         }
     }
 
+    fn read_place_value(&self, place: &MacroPlace<'_>, span: Span) -> MacroResult<MacroValue> {
+        match place {
+            MacroPlace::Binding(id) => match self.lookup(&id.name) {
+                Some(Some(value)) => Ok(value.clone()),
+                Some(None) => Err(MacroError::new(
+                    id.span,
+                    "macro-execution",
+                    format!("macro binding `{}` is uninitialized", id.name),
+                )),
+                None => Err(MacroError::new(
+                    id.span,
+                    "macro-execution",
+                    format!("unknown macro value `{}`", id.name),
+                )),
+            },
+            MacroPlace::Element(array, index) => {
+                array.snapshot().get(*index).cloned().ok_or_else(|| {
+                    MacroError::new(
+                        span,
+                        "macro-execution",
+                        format!("macro array index {index} is out of bounds"),
+                    )
+                })
+            }
+            MacroPlace::Property { parent, property } => {
+                let object = self.read_place_value(parent, span)?;
+                self.read_member(span, object, property)
+            }
+        }
+    }
+
     fn write_place(
         &mut self,
         place: MacroPlace<'_>,
@@ -4018,6 +6045,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 .array_writes
                 .set(&array, index, value)
                 .map_err(|message| MacroError::new(span, "macro-execution", message)),
+            MacroPlace::Property { parent, property } => {
+                let object = self.read_place_value(&parent, span)?;
+                let updated = write_member_property(span, object, &property, value)?;
+                self.write_place(*parent, updated, span)
+            }
         }
     }
 
@@ -4029,8 +6061,19 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         target: MacroValue,
     ) -> MacroResult<()> {
         let mut values = vec![target];
-        for argument in &annotation.arguments {
-            values.extend(self.annotation_argument_values(argument)?);
+        for (index, argument) in annotation.arguments.iter().enumerate() {
+            let parameter = declaration.parameters.get(index + 1);
+            let node_syntax = parameter
+                .and_then(|parameter| parameter.type_node.as_ref())
+                .is_some_and(|type_node| {
+                    self.parameter_accepts_node_syntax(definition_module, type_node)
+                });
+            let array_param = parameter
+                .and_then(|parameter| parameter.type_node.as_ref())
+                .is_some_and(|type_node| {
+                    parameter_accepts_node_array_syntax(self.world, definition_module, type_node)
+                });
+            values.extend(self.annotation_argument_values(argument, node_syntax, array_param)?);
         }
         self.module = definition_module;
         self.bind_parameters(
@@ -4042,17 +6085,53 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         )
     }
 
+    fn parameter_accepts_node_syntax(&self, module: usize, type_node: &TypeNode) -> bool {
+        parameter_accepts_node_syntax(self.world, module, type_node)
+    }
+
+    fn annotation_node_expression(&self, expression: &Expression, array_param: bool) -> MacroValue {
+        let node_expression = |expression: &Expression| {
+            MacroValue::Node(MacroNode::Expression(Box::new(expression.clone())))
+        };
+        if array_param {
+            if let ExpressionKind::ArrayLiteral(elements) = &expression.kind {
+                let mut values = Vec::new();
+                for element in elements {
+                    match element {
+                        ArrayElement::Expression(expression) => {
+                            values.push(node_expression(expression))
+                        }
+                        ArrayElement::Spread(spread) => {
+                            values.push(node_expression(&spread.argument));
+                        }
+                        ArrayElement::Hole => values.push(MacroValue::Undefined),
+                    }
+                }
+                return MacroValue::Array(values.into());
+            }
+        }
+        node_expression(expression)
+    }
+
     fn annotation_argument_values(
         &mut self,
         argument: &AnnotationArgument,
+        node_syntax: bool,
+        array_param: bool,
     ) -> MacroResult<Vec<MacroValue>> {
         match argument {
+            AnnotationArgument::Expression(expression) if node_syntax => Ok(vec![
+                self.annotation_node_expression(expression, array_param)
+            ]),
             AnnotationArgument::Expression(expression) => {
                 Ok(vec![self.evaluate_expression(expression)?])
             }
             AnnotationArgument::Type(type_node) => Ok(vec![MacroValue::Node(MacroNode::Type(
                 Box::new(type_node.clone()),
             ))]),
+            AnnotationArgument::Spread(spread) if node_syntax => {
+                Ok(vec![self.annotation_node_expression(&spread.argument, true)])
+            }
             AnnotationArgument::Spread(spread) => {
                 match self.evaluate_expression(&spread.argument)? {
                     MacroValue::Array(values) => Ok(values.into_iter().collect()),
@@ -4428,10 +6507,6 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     fn evaluate_expression(&mut self, expression: &Expression) -> MacroResult<MacroValue> {
         let result = self.evaluate_chain(expression)?;
         let value = self.chain_value(result)?;
-        if let MacroValue::BigInt(integer) = &value {
-            self.state
-                .charge(expression.span, integer.bits().div_ceil(64) as usize)?;
-        }
         Ok(value)
     }
 
@@ -4469,6 +6544,16 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             Some(ImportBinding::Builtin(builtin)) => {
                 return Ok(ChainResult::Value(MacroValue::Opaque(format!(
                     "builtin:{builtin:?}"
+                ))));
+            }
+            Some(ImportBinding::StdEnum(name)) => {
+                return Ok(ChainResult::Value(MacroValue::Opaque(format!(
+                    "enum:{name}"
+                ))));
+            }
+            Some(ImportBinding::StdNamespace(source)) => {
+                return Ok(ChainResult::Value(MacroValue::Opaque(format!(
+                    "stdns:{source}"
                 ))));
             }
             _ => {}
@@ -4518,6 +6603,13 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 optional,
                 ..
             } => self.evaluate_call(expression.span, callee, arguments, *optional),
+            ExpressionKind::Await(inner) => {
+                let value = self.evaluate_expression(inner)?;
+                Ok(ChainResult::Value(settle_promise_value(
+                    value,
+                    expression.span,
+                )?))
+            }
             _ => self
                 .evaluate_plain_expression(expression)
                 .map(ChainResult::Value),
@@ -4541,25 +6633,37 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         )
                     });
                 }
+                if identifier.name == "Ordering" {
+                    return Ok(MacroValue::Opaque("enum:Ordering".to_owned()));
+                }
                 Err(MacroError::new(
                     identifier.span,
                     "macro-execution",
                     format!("unknown macro value `{}`", identifier.name),
                 ))
             }
-            ExpressionKind::NumberLiteral(value) => {
-                let parsed = value.parse::<f64>().map_err(|_| {
+            ExpressionKind::IntLiteral(value) => {
+                let parsed = crate::annotations::parse_int_literal(value).ok_or_else(|| {
                     MacroError::new(
                         expression.span,
                         "macro-execution",
-                        format!("invalid numeric literal `{value}`"),
+                        format!("invalid integer literal `{value}`"),
                     )
                 })?;
-                Ok(MacroValue::Number(parsed))
+                Ok(MacroValue::Int(parsed))
             }
-            ExpressionKind::BigIntLiteral(value) => bigint::literal(value)
-                .map(MacroValue::BigInt)
-                .map_err(|message| MacroError::bigint(expression.span, message)),
+            ExpressionKind::FloatLiteral(value) => {
+                let parsed = crate::annotations::parse_float_literal(value)
+                    .filter(|value| value.is_finite())
+                    .ok_or_else(|| {
+                        MacroError::new(
+                            expression.span,
+                            "macro-execution",
+                            format!("invalid float literal `{value}`"),
+                        )
+                    })?;
+                Ok(MacroValue::Float(parsed))
+            }
             ExpressionKind::StringLiteral(value) => Ok(MacroValue::String(value.value.clone())),
             ExpressionKind::BooleanLiteral(value) => Ok(MacroValue::Boolean(*value)),
             ExpressionKind::NullLiteral => Ok(MacroValue::Null),
@@ -4595,22 +6699,23 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 let value = self.evaluate_expression(operand)?;
                 match (operator, value) {
                     (UnaryOperator::Not, value) => Ok(MacroValue::Boolean(!truthy(&value))),
-                    (UnaryOperator::Negate, MacroValue::Number(value)) => {
-                        Ok(MacroValue::Number(-value))
+                    (UnaryOperator::Negate, MacroValue::Float(value)) => {
+                        Ok(MacroValue::Float(-value))
                     }
-                    (UnaryOperator::Negate, MacroValue::BigInt(value)) => {
-                        Ok(MacroValue::BigInt(-value))
+                    (UnaryOperator::Negate, MacroValue::Int(value)) => {
+                        value.checked_neg().map(MacroValue::Int).ok_or_else(|| {
+                            MacroError::new(
+                                expression.span,
+                                "macro-execution",
+                                "Int negation overflow",
+                            )
+                        })
                     }
-                    (UnaryOperator::BitwiseNot, MacroValue::BigInt(value)) => {
-                        bigint::bounded(!value)
-                            .map(MacroValue::BigInt)
-                            .map_err(|message| MacroError::bigint(expression.span, message))
+                    (UnaryOperator::BitwiseNot, MacroValue::Int(value)) => {
+                        Ok(MacroValue::Int(!value))
                     }
-                    (UnaryOperator::Positive, MacroValue::Number(value)) => {
-                        Ok(MacroValue::Number(value))
-                    }
-                    (UnaryOperator::BitwiseNot, MacroValue::Number(value)) => {
-                        Ok(MacroValue::Number(!(value as i64) as f64))
+                    (UnaryOperator::Positive, MacroValue::Float(value)) => {
+                        Ok(MacroValue::Float(value))
                     }
                     (operator, value) => Err(MacroError::new(
                         expression.span,
@@ -4666,15 +6771,155 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     self.evaluate_expression(when_false)
                 }
             }
+            ExpressionKind::Update {
+                operator,
+                prefix,
+                operand,
+            } => {
+                let place = self.resolve_place(operand)?;
+                let old_value = self.read_place_value(&place, expression.span)?;
+                let new_value = match (operator, &old_value) {
+                    (UpdateOperator::Increment, MacroValue::Float(value)) => {
+                        MacroValue::Float(*value + 1.0)
+                    }
+                    (UpdateOperator::Decrement, MacroValue::Float(value)) => {
+                        MacroValue::Float(*value - 1.0)
+                    }
+                    (UpdateOperator::Increment, MacroValue::Int(value)) => {
+                        value.checked_add(1).map(MacroValue::Int).ok_or_else(|| {
+                            MacroError::new(
+                                expression.span,
+                                "macro-execution",
+                                "Int increment overflow",
+                            )
+                        })?
+                    }
+                    (UpdateOperator::Decrement, MacroValue::Int(value)) => {
+                        value.checked_sub(1).map(MacroValue::Int).ok_or_else(|| {
+                            MacroError::new(
+                                expression.span,
+                                "macro-execution",
+                                "Int decrement overflow",
+                            )
+                        })?
+                    }
+                    (operator, value) => {
+                        return Err(MacroError::new(
+                            expression.span,
+                            "macro-execution",
+                            format!(
+                                "operator {operator:?} cannot be applied to {} in a macro",
+                                value.type_description()
+                            ),
+                        ));
+                    }
+                };
+                self.write_place(place, new_value.clone(), operand.span)?;
+                if *prefix {
+                    Ok(new_value)
+                } else {
+                    Ok(old_value)
+                }
+            }
             ExpressionKind::Assignment {
                 target,
-                operator: AssignmentOperator::Assign,
+                operator,
                 value,
             } => {
                 let place = self.resolve_place(target)?;
+                match operator {
+                    AssignmentOperator::Assign => {
+                        let value = self.evaluate_expression(value)?;
+                        self.write_place(place, value.clone(), target.span)?;
+                        Ok(value)
+                    }
+                    AssignmentOperator::LogicalAndAssign
+                    | AssignmentOperator::LogicalOrAssign
+                    | AssignmentOperator::NullishAssign => {
+                        let old_value = self.read_place_value(&place, target.span)?;
+                        let short_circuit = match operator {
+                            AssignmentOperator::LogicalAndAssign => !truthy(&old_value),
+                            AssignmentOperator::LogicalOrAssign => truthy(&old_value),
+                            AssignmentOperator::NullishAssign => {
+                                !matches!(old_value, MacroValue::Null | MacroValue::Undefined)
+                            }
+                            _ => unreachable!(),
+                        };
+                        if short_circuit {
+                            Ok(old_value)
+                        } else {
+                            let value = self.evaluate_expression(value)?;
+                            self.write_place(place, value.clone(), target.span)?;
+                            Ok(value)
+                        }
+                    }
+                    _ => {
+                        let old_value = self.read_place_value(&place, target.span)?;
+                        let right = self.evaluate_expression(value)?;
+                        let binary = match operator {
+                            AssignmentOperator::AddAssign => BinaryOperator::Add,
+                            AssignmentOperator::SubtractAssign => BinaryOperator::Subtract,
+                            AssignmentOperator::MultiplyAssign => BinaryOperator::Multiply,
+                            AssignmentOperator::DivideAssign => BinaryOperator::Divide,
+                            AssignmentOperator::RemainderAssign => BinaryOperator::Remainder,
+                            AssignmentOperator::ExponentAssign => BinaryOperator::Exponent,
+                            AssignmentOperator::BitwiseAndAssign => BinaryOperator::BitwiseAnd,
+                            AssignmentOperator::BitwiseOrAssign => BinaryOperator::BitwiseOr,
+                            AssignmentOperator::BitwiseXorAssign => BinaryOperator::BitwiseXor,
+                            AssignmentOperator::ShiftLeftAssign => BinaryOperator::ShiftLeft,
+                            AssignmentOperator::ShiftRightAssign => BinaryOperator::ShiftRight,
+                            AssignmentOperator::UnsignedShiftRightAssign => {
+                                BinaryOperator::UnsignedShiftRight
+                            }
+                            _ => unreachable!(),
+                        };
+                        let new_value = evaluate_binary(expression.span, binary, old_value, right)?;
+                        self.write_place(place, new_value.clone(), target.span)?;
+                        Ok(new_value)
+                    }
+                }
+            }
+            ExpressionKind::InstanceOf { value, type_node } => {
                 let value = self.evaluate_expression(value)?;
-                self.write_place(place, value.clone(), target.span)?;
-                Ok(value)
+                let name = match &type_node.kind {
+                    TypeNodeKind::Named { name, .. } => name.name.clone(),
+                    TypeNodeKind::Qualified { name, .. } => name
+                        .segments
+                        .iter()
+                        .map(|s| s.name.clone())
+                        .collect::<Vec<_>>()
+                        .join("."),
+                    _ => type_node_display_name(type_node),
+                };
+                let mut result =
+                    matches!(&value, MacroValue::Node(node) if node_matches_type_name(node, &name));
+                if let MacroValue::SemanticObject(object) = &value {
+                    result = semantic_matches_type_name(object, &name);
+                }
+                if name == "Type" {
+                    result = matches!(value, MacroValue::SemanticObject(_));
+                }
+                if matches!(&value, MacroValue::Node(_)) && is_ast_type_name(&name) {
+                    result = result
+                        || node_matches_type_name(
+                            match &value {
+                                MacroValue::Node(n) => n,
+                                _ => unreachable!(),
+                            },
+                            &name,
+                        );
+                }
+                if name == "Node" {
+                    result = matches!(value, MacroValue::Node(_) | MacroValue::SourceFile(_));
+                }
+                if name == "Expression" {
+                    result = matches!(
+                        &value,
+                        MacroValue::Node(MacroNode::Expression(_))
+                            | MacroValue::Node(MacroNode::Identifier(_))
+                    );
+                }
+                Ok(MacroValue::Boolean(result))
             }
             ExpressionKind::As {
                 expression: inner,
@@ -4715,6 +6960,32 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     )
                 }),
             ExpressionKind::Quote(quote) => self.evaluate_quote(quote),
+            ExpressionKind::New {
+                callee, arguments, ..
+            } => {
+                if let ExpressionKind::Identifier(identifier) = &callee.kind {
+                    if identifier.name == "Error" || identifier.name == "MacroModuleError" {
+                        let message = match arguments.first() {
+                            Some(CallArgument::Expression(expression)) => {
+                                let value = self.evaluate_expression(expression)?;
+                                macro_value_to_string(&value, expression.span)?
+                                    .to_utf8()
+                                    .unwrap_or_default()
+                            }
+                            _ => String::new(),
+                        };
+                        return Ok(MacroValue::Opaque(format!("Error:{message}")));
+                    }
+                }
+                Err(MacroError::new(
+                    expression.span,
+                    "macro-unsupported",
+                    format!(
+                        "{} is not supported in the synchronous macro interpreter",
+                        expression_kind_name(&expression.kind)
+                    ),
+                ))
+            }
             _ => Err(MacroError::new(
                 expression.span,
                 "macro-unsupported",
@@ -4808,7 +7079,14 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 })
             })
             .transpose()?;
-        Ok(MacroValue::Diagnostic(MacroDiagnostic { message, code }))
+        Ok(MacroValue::Diagnostic(std::rc::Rc::new(
+            std::cell::RefCell::new(MacroDiagnostic {
+                message,
+                code,
+                severity: 1,
+                node: None,
+            }),
+        )))
     }
 
     fn resolve_expression_binding(&self, expression: &Expression) -> Option<ImportBinding> {
@@ -4860,6 +7138,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 self.world.modules[target].exports.get(name).copied()
             }
             ImportBinding::StdNamespace(source) => standard_export_binding(source, name),
+            ImportBinding::Builtin(BuiltinFunction::AstFactory(node)) if name == "create" => {
+                Some(ImportBinding::AstFactoryMethod(node))
+            }
             _ => None,
         }
     }
@@ -4898,6 +7179,16 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         arguments: &[CallArgument],
         optional: bool,
     ) -> MacroResult<ChainResult<'e>> {
+        if let Some(method) = promise_static_method(callee) {
+            let values = self.evaluate_arguments(arguments)?;
+            let value = values.into_iter().next().unwrap_or(MacroValue::Undefined);
+            let promise = if method == "resolve" {
+                MacroValue::Promise(std::rc::Rc::new(Ok(value)))
+            } else {
+                MacroValue::Promise(std::rc::Rc::new(Err(value)))
+            };
+            return Ok(ChainResult::Value(promise));
+        }
         let target = if let Some(binding) = self.resolve_expression_binding(callee) {
             CallTarget::Binding(binding)
         } else {
@@ -4912,6 +7203,32 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 ChainResult::Member(MacroValue::TypeChecker(module), name, _) => {
                     CallTarget::TypeCheckerMethod(module, name)
                 }
+                ChainResult::Member(MacroValue::Node(node), name, _) => {
+                    CallTarget::NodeMethod(node, name)
+                }
+                ChainResult::Member(MacroValue::SemanticObject(value), name, _) => {
+                    CallTarget::SemanticMethod(MacroValue::SemanticObject(value), name)
+                }
+                ChainResult::Member(MacroValue::Diagnostic(diagnostic), name, _) => {
+                    CallTarget::DiagnosticMethod(diagnostic, name)
+                }
+                ChainResult::Member(MacroValue::Array(values), name, _) => {
+                    CallTarget::ArrayMethod(values, name)
+                }
+                ChainResult::Member(
+                    receiver @ (MacroValue::Float(_)
+                    | MacroValue::Boolean(_)
+                    | MacroValue::Int(_)
+                    | MacroValue::String(_)
+                    | MacroValue::UnpairedString(_)),
+                    name,
+                    _,
+                ) if name.as_ref() == "toString" => CallTarget::PrimitiveToString(receiver),
+                ChainResult::Member(
+                    receiver @ (MacroValue::Float(_) | MacroValue::Int(_)),
+                    name,
+                    _,
+                ) => CallTarget::PrimitiveMethod(receiver, name),
                 result => match self.chain_value(result)? {
                     MacroValue::Null | MacroValue::Undefined if optional => {
                         return Ok(ChainResult::ShortCircuit);
@@ -4919,14 +7236,41 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     MacroValue::PreludeClass(name) => {
                         CallTarget::Binding(ImportBinding::PreludeClass(name))
                     }
+                    MacroValue::Opaque(text) => {
+                        if text == "builtin:UseMacroContext" {
+                            CallTarget::Binding(ImportBinding::Builtin(
+                                BuiltinFunction::UseMacroContext,
+                            ))
+                        } else if let Some(factory) = text
+                            .strip_prefix("astfactorymethod:")
+                            .and_then(ast_factory_name)
+                        {
+                            CallTarget::Binding(ImportBinding::AstFactoryMethod(factory))
+                        } else if let Some(factory) =
+                            text.strip_prefix("astfactory:").and_then(ast_factory_name)
+                        {
+                            CallTarget::Binding(ImportBinding::Builtin(
+                                BuiltinFunction::AstFactory(factory),
+                            ))
+                        } else {
+                            CallTarget::Unsupported
+                        }
+                    }
                     _ => CallTarget::Unsupported,
                 },
             }
         };
 
+        if let CallTarget::ArrayMethod(values, name) = &target {
+            return self
+                .call_array_method(span, values.clone(), name, arguments)
+                .map(ChainResult::Value);
+        }
         let arguments = self.evaluate_arguments(arguments)?;
         match target {
             CallTarget::Binding(ImportBinding::Builtin(builtin)) => self.call_builtin(span, builtin, arguments),
+            CallTarget::Binding(ImportBinding::AstFactoryMethod(node)) => self.call_ast_factory(span, node, arguments),
+            CallTarget::Binding(ImportBinding::StdEnum(name)) => Err(MacroError::new(span, "macro-execution", format!("enum `{name}` is not callable"))),
             CallTarget::Binding(ImportBinding::PreludeClass(name)) => self.call_prelude_conversion(span, name, arguments),
             CallTarget::Binding(ImportBinding::Function(reference)) => {
                 let function = &self.world.modules[reference.module].functions[reference.name];
@@ -4940,6 +7284,27 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             CallTarget::ContextMethod(name) => self.call_context_method(span, &name, arguments),
             CallTarget::SourceFileMethod(module, name) => self.call_source_file_method(span, module, &name, arguments),
             CallTarget::TypeCheckerMethod(module, name) => self.call_type_checker_method(span, module, &name, arguments),
+            CallTarget::NodeMethod(node, name) => {
+                let method = name.to_string();
+                let value = self.call_node_method(span, node, &method, arguments)?;
+                if method.starts_with("set") {
+                    if let ExpressionKind::Member { object, .. } = &callee.kind {
+                        if let Ok(place) = self.resolve_place(object) {
+                            self.write_place(place, value.clone(), span)?;
+                        }
+                    }
+                }
+                Ok(value)
+            }
+            CallTarget::SemanticMethod(value, name) => self.call_semantic_method(span, value, &name, arguments),
+            CallTarget::DiagnosticMethod(diagnostic, name) => self.call_diagnostic_method(span, diagnostic, &name, arguments),
+            CallTarget::ArrayMethod(_, _) => Err(MacroError::new(span, "macro-execution", "array method call could not be resolved")),
+            CallTarget::PrimitiveToString(receiver) => {
+                self.call_primitive_to_string(span, receiver, &arguments)
+            }
+            CallTarget::PrimitiveMethod(receiver, name) => {
+                self.call_primitive_method(span, receiver, &name, &arguments)
+            }
             CallTarget::Binding(_) | CallTarget::Unsupported => Err(MacroError::new(
                 span,
                 "macro-execution",
@@ -4955,43 +7320,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         arguments: Vec<MacroValue>,
     ) -> MacroResult<MacroValue> {
         match builtin {
-            BuiltinFunction::ParseAst => self.call_parse_ast(span, arguments),
-            BuiltinFunction::CreateIdentifier => {
-                let Some(value) = arguments.first() else {
-                    return Err(MacroError::new(
-                        span,
-                        "macro-execution",
-                        "`createIdentifier` requires a name argument",
-                    ));
-                };
-                Ok(MacroValue::Node(MacroNode::Identifier(
-                    identifier_from_value(value, span)?,
-                )))
-            }
-            BuiltinFunction::CreateAnnotation => create_annotation_factory(&arguments, span),
-            BuiltinFunction::CreateInterfaceDeclaration => {
-                create_interface_declaration(&arguments, span)
-            }
-            BuiltinFunction::CreateEnumDeclaration => create_enum_declaration(&arguments, span),
-            BuiltinFunction::CreateTypeAliasDeclaration => {
-                create_type_alias_declaration(&arguments, span)
-            }
-            BuiltinFunction::CreateNamespaceDeclaration => {
-                create_namespace_declaration(&arguments, span)
-            }
-            BuiltinFunction::CreateImportDeclaration => create_import_declaration(&arguments, span),
-            BuiltinFunction::CreateExportDeclaration => create_export_declaration(&arguments, span),
-            BuiltinFunction::CreateClassDeclaration => create_class_declaration(&arguments, span),
-            BuiltinFunction::CreateFunctionDeclaration => {
-                create_function_declaration(&arguments, span)
-            }
-            BuiltinFunction::CreateTypeReference => create_type_reference(&arguments, span),
-            BuiltinFunction::CreateCallExpression => create_call_expression(&arguments, span),
-            BuiltinFunction::CreateArrowFunctionExpression => {
-                create_arrow_function_expression(&arguments, span)
-            }
-            BuiltinFunction::CreateReturnStatement => create_return_statement(&arguments, span),
-            BuiltinFunction::CreateBlockStatement => create_block_statement(&arguments, span),
+            BuiltinFunction::AstFactory(node) => self.call_ast_factory(span, node, arguments),
             BuiltinFunction::UseMacroContext => {
                 if arguments.is_empty() {
                     Ok(MacroValue::Context)
@@ -5004,6 +7333,109 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
             }
         }
+    }
+
+    fn call_ast_factory(
+        &mut self,
+        span: Span,
+        node: &str,
+        arguments: Vec<MacroValue>,
+    ) -> MacroResult<MacroValue> {
+        if node == "Diagnostic" {
+            let message = arguments
+                .first()
+                .and_then(|value| value.string_units())
+                .map(|units| units.collect())
+                .ok_or_else(|| {
+                    MacroError::new(
+                        span,
+                        "macro-argument-type",
+                        "Diagnostic.create requires a String message",
+                    )
+                })?;
+            let severity = arguments.get(1).map(enum_variant_number).unwrap_or(1);
+            let code = match arguments.get(2) {
+                None | Some(MacroValue::Undefined) => None,
+                Some(value) => Some(
+                    value
+                        .string_units()
+                        .map(|units| units.collect())
+                        .ok_or_else(|| {
+                            MacroError::new(
+                                span,
+                                "macro-argument-type",
+                                "Diagnostic.create code must be a String",
+                            )
+                        })?,
+                ),
+            };
+            let diagnostic_node = arguments.get(3).cloned().and_then(|value| match value {
+                MacroValue::Node(node) => Some(node),
+                _ => None,
+            });
+            return Ok(MacroValue::Diagnostic(std::rc::Rc::new(
+                std::cell::RefCell::new(MacroDiagnostic {
+                    message,
+                    code,
+                    severity,
+                    node: diagnostic_node,
+                }),
+            )));
+        }
+        if node == "InferType" {
+            let Some(MacroValue::Node(MacroNode::Identifier(name))) = arguments.first() else {
+                return Err(MacroError::new(
+                    span,
+                    "macro-argument-type",
+                    "InferType.create requires an identifier argument",
+                ));
+            };
+            let constraint = match arguments.get(1) {
+                Some(MacroValue::Node(MacroNode::Type(type_node))) => {
+                    Some(Box::new((**type_node).clone()))
+                }
+                _ => None,
+            };
+            return Ok(MacroValue::Node(MacroNode::Type(Box::new(TypeNode {
+                span,
+                kind: TypeNodeKind::Infer {
+                    name: name.clone(),
+                    constraint,
+                },
+            }))));
+        }
+        if node == "Identifier" {
+            let Some(value) = arguments.first() else {
+                return Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    "Identifier.create requires a name argument",
+                ));
+            };
+            let mut identifier = identifier_from_value(value, span)?;
+            if arguments.get(1).is_some_and(truthy) {
+                identifier.name = format!(
+                    "{}__hygiene{}",
+                    identifier.name,
+                    self.state.next_hygiene_id()
+                );
+            }
+            return Ok(MacroValue::Node(MacroNode::Identifier(identifier)));
+        }
+        let source = synthesize_ast_factory_source(node, &arguments, span)?;
+        let category = ast_factory_category(node);
+        let parsed = crate::ast_parse_api::parse_ast_node(&source, category, span, |diagnostic| {
+            if !self.state.diagnostics.contains(&diagnostic) {
+                self.state.diagnostics.push(diagnostic);
+            }
+        });
+        parsed.map(MacroValue::Node).ok_or_else(|| {
+            MacroError::new(
+                span,
+                "macro-execution",
+                format!("`{node}.create` could not build a node from `{source}`"),
+            )
+        })
     }
 
     fn call_prelude_conversion(
@@ -5020,60 +7452,70 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     .transpose()?
                     .unwrap_or_default(),
             )),
-            "Number" => {
+            "Int" => {
                 let value = arguments.first().cloned().unwrap_or(MacroValue::Undefined);
                 let number = match value {
-                    MacroValue::Number(value) => value,
-                    MacroValue::BigInt(value) => bigint::to_number(&value)
-                        .map_err(|message| MacroError::bigint(span, message))?,
-                    MacroValue::String(value) => value.parse::<f64>().map_err(|_| {
+                    MacroValue::Int(value) => value,
+                    MacroValue::Float(value) if value.is_finite() && value.fract() == 0.0 => {
+                        value.to_i64().ok_or_else(|| {
+                            MacroError::new(span, "macro-execution", "`Int` conversion overflowed")
+                        })?
+                    }
+                    MacroValue::String(value) => value.parse::<i64>().map_err(|_| {
                         MacroError::new(
                             span,
                             "macro-execution",
-                            format!("`Number({value:?})` is not a finite macro number"),
+                            format!("`Int({value:?})` is not a valid macro integer"),
                         )
                     })?,
                     MacroValue::Boolean(value) => {
                         if value {
-                            1.0
+                            1
                         } else {
-                            0.0
+                            0
                         }
                     }
                     _ => {
                         return Err(MacroError::new(
                             span,
                             "macro-execution",
-                            "`Number` cannot convert this macro value",
+                            "`Int` cannot convert this macro value",
                         ));
                     }
                 };
-                Ok(MacroValue::Number(number))
+                Ok(MacroValue::Int(number))
+            }
+            "Float" => {
+                let value = arguments.first().cloned().unwrap_or(MacroValue::Undefined);
+                let number = match value {
+                    MacroValue::Float(value) => value,
+                    MacroValue::Int(value) => value as f64,
+                    MacroValue::String(value) => value.parse::<f64>().map_err(|_| {
+                        MacroError::new(
+                            span,
+                            "macro-execution",
+                            format!("`Float({value:?})` is not a valid macro float"),
+                        )
+                    })?,
+                    _ => {
+                        return Err(MacroError::new(
+                            span,
+                            "macro-execution",
+                            "`Float` cannot convert this macro value",
+                        ));
+                    }
+                };
+                Ok(MacroValue::Float(number))
             }
             "Boolean" => Ok(MacroValue::Boolean(arguments.first().is_some_and(truthy))),
-            "BigInt" => {
-                let Some(value) = arguments.first() else {
-                    return Err(MacroError::new(
-                        span,
-                        "macro-execution",
-                        "`BigInt` requires an argument",
-                    ));
-                };
-                match value {
-                    MacroValue::BigInt(value) => Ok(MacroValue::BigInt(value.clone())),
-                    MacroValue::Number(value) => bigint::from_number(*value)
-                        .map(MacroValue::BigInt)
-                        .map_err(|message| MacroError::bigint(span, message)),
-                    MacroValue::String(value) => bigint::from_string(value)
-                        .map(MacroValue::BigInt)
-                        .map_err(|message| MacroError::bigint(span, message)),
-                    MacroValue::Boolean(value) => Ok(MacroValue::BigInt(BigInt::from(*value))),
-                    _ => Err(MacroError::new(
-                        span,
-                        "macro-execution",
-                        "`BigInt` cannot convert this macro value",
-                    )),
-                }
+            "Error" => {
+                let message = arguments
+                    .first()
+                    .map(|value| macro_value_to_string(value, span))
+                    .transpose()?
+                    .and_then(|text| text.to_utf8().ok())
+                    .unwrap_or_default();
+                Ok(MacroValue::Opaque(format!("Error:{message}")))
             }
             _ => Err(MacroError::new(
                 span,
@@ -5083,40 +7525,804 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         }
     }
 
-    fn call_parse_ast(
+    fn call_array_method(
         &mut self,
         span: Span,
-        arguments: Vec<MacroValue>,
+        values: EvalArray<MacroValue>,
+        name: &str,
+        arguments: &[CallArgument],
     ) -> MacroResult<MacroValue> {
-        if arguments.len() != 2 {
+        let evaluated = |this: &mut Self| this.evaluate_arguments(arguments);
+        match name {
+            "push" => {
+                let items = evaluated(self)?;
+                let mut len = values.len();
+                for item in items {
+                    values
+                        .push(item)
+                        .map_err(|message| MacroError::new(span, "macro-execution", message))?;
+                    len += 1;
+                }
+                Ok(MacroValue::Int(len as i64))
+            }
+            "pop" => values
+                .pop()
+                .map(|value| value.unwrap_or(MacroValue::Undefined))
+                .map_err(|message| MacroError::new(span, "macro-execution", message)),
+            "shift" => values
+                .shift()
+                .map(|value| value.unwrap_or(MacroValue::Undefined))
+                .map_err(|message| MacroError::new(span, "macro-execution", message)),
+            "unshift" => {
+                let items = evaluated(self)?;
+                values
+                    .unshift(items)
+                    .map(|len| MacroValue::Int(len as i64))
+                    .map_err(|message| MacroError::new(span, "macro-execution", message))
+            }
+            "join" | "toString" => {
+                let separator = match arguments.first() {
+                    Some(CallArgument::Expression(expression)) => {
+                        let value = self.evaluate_expression(expression)?;
+                        macro_value_to_string(&value, span)?
+                            .to_utf8()
+                            .unwrap_or_default()
+                    }
+                    _ => ",".to_owned(),
+                };
+                let mut parts = Vec::new();
+                for value in values.snapshot().iter() {
+                    parts.push(
+                        macro_value_to_string(value, span)?
+                            .to_utf8()
+                            .unwrap_or_default(),
+                    );
+                }
+                Ok(MacroValue::String(parts.join(&separator)))
+            }
+            "slice" => {
+                let args = evaluated(self)?;
+                let snapshot = values.snapshot();
+                let len = snapshot.len() as i64;
+                let normalize = |value: i64| {
+                    if value < 0 {
+                        (len + value).max(0)
+                    } else {
+                        value.min(len)
+                    }
+                };
+                let start = match args.first() {
+                    Some(MacroValue::Int(value)) => normalize(*value),
+                    Some(MacroValue::Float(value)) => normalize(*value as i64),
+                    _ => 0,
+                };
+                let end = match args.get(1) {
+                    Some(MacroValue::Int(value)) => normalize(*value),
+                    Some(MacroValue::Float(value)) => normalize(*value as i64),
+                    _ => len,
+                };
+                let mut result = Vec::new();
+                if start < end {
+                    result.extend(snapshot[start as usize..end as usize].iter().cloned());
+                }
+                Ok(MacroValue::Array(result.into()))
+            }
+            "concat" => {
+                let args = evaluated(self)?;
+                let mut result: Vec<MacroValue> = values.snapshot().iter().cloned().collect();
+                for arg in args {
+                    match arg {
+                        MacroValue::Array(items) => result.extend(items.snapshot().iter().cloned()),
+                        other => result.push(other),
+                    }
+                }
+                Ok(MacroValue::Array(result.into()))
+            }
+            "includes" | "indexOf" => {
+                let args = evaluated(self)?;
+                let needle = args.first().cloned().unwrap_or(MacroValue::Undefined);
+                let start = match args.get(1) {
+                    Some(MacroValue::Int(value)) => (*value).max(0) as usize,
+                    Some(MacroValue::Float(value)) => (*value as i64).max(0) as usize,
+                    _ => 0,
+                };
+                let found = values
+                    .snapshot()
+                    .iter()
+                    .enumerate()
+                    .skip(start)
+                    .find(|(_, item)| macro_values_equal(item, &needle))
+                    .map(|(index, _)| index);
+                if name == "includes" {
+                    Ok(MacroValue::Boolean(found.is_some()))
+                } else {
+                    Ok(MacroValue::Int(found.map_or(-1, |index| index as i64)))
+                }
+            }
+            "at" => {
+                let args = evaluated(self)?;
+                let snapshot = values.snapshot();
+                let index = match args.first() {
+                    Some(MacroValue::Int(value)) => {
+                        let index = *value;
+                        if index < 0 {
+                            snapshot.len() as i64 + index
+                        } else {
+                            index
+                        }
+                    }
+                    Some(MacroValue::Float(value)) => {
+                        let index = *value as i64;
+                        if index < 0 {
+                            snapshot.len() as i64 + index
+                        } else {
+                            index
+                        }
+                    }
+                    _ => 0,
+                };
+                if index < 0 || index as usize >= snapshot.len() {
+                    Ok(MacroValue::Undefined)
+                } else {
+                    Ok(snapshot[index as usize].clone())
+                }
+            }
+            "reverse" => {
+                let mut snapshot: Vec<MacroValue> = values.snapshot().iter().cloned().collect();
+                snapshot.reverse();
+                values
+                    .replace_elements(snapshot)
+                    .map_err(|message| MacroError::new(span, "macro-execution", message))?;
+                Ok(MacroValue::Array(values))
+            }
+            "map" | "filter" | "forEach" | "some" | "every" | "find" | "findIndex" => {
+                let callback = arguments.first().ok_or_else(|| {
+                    MacroError::new(
+                        span,
+                        "macro-execution",
+                        format!("Array.{name} requires a callback argument"),
+                    )
+                })?;
+                let snapshot = values.snapshot();
+                let mut mapped = Vec::new();
+                let mut found = None;
+                for (index, value) in snapshot.iter().cloned().enumerate() {
+                    self.state.tick(span)?;
+                    let result = self.invoke_callback_argument(
+                        callback,
+                        vec![
+                            value.clone(),
+                            MacroValue::Int(index as i64),
+                            MacroValue::Array(values.clone()),
+                        ],
+                        span,
+                    )?;
+                    match name {
+                        "map" => mapped.push(result),
+                        "filter" => {
+                            if truthy(&result) {
+                                mapped.push(value);
+                            }
+                        }
+                        "forEach" => {}
+                        "some" => {
+                            if truthy(&result) {
+                                found = Some(MacroValue::Boolean(true));
+                                break;
+                            }
+                        }
+                        "every" => {
+                            if !truthy(&result) {
+                                found = Some(MacroValue::Boolean(false));
+                                break;
+                            }
+                        }
+                        "find" => {
+                            if truthy(&result) {
+                                found = Some(value);
+                                break;
+                            }
+                        }
+                        "findIndex" => {
+                            if truthy(&result) {
+                                found = Some(MacroValue::Int(index as i64));
+                                break;
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                Ok(match name {
+                    "map" | "filter" => MacroValue::Array(mapped.into()),
+                    "forEach" => MacroValue::Undefined,
+                    "some" => found.unwrap_or(MacroValue::Boolean(false)),
+                    "every" => found.unwrap_or(MacroValue::Boolean(true)),
+                    "find" => found.unwrap_or(MacroValue::Undefined),
+                    "findIndex" => found.unwrap_or(MacroValue::Int(-1)),
+                    _ => unreachable!(),
+                })
+            }
+            "reduce" => {
+                let callback = arguments.first().ok_or_else(|| {
+                    MacroError::new(
+                        span,
+                        "macro-execution",
+                        "Array.reduce requires a callback argument",
+                    )
+                })?;
+                let snapshot = values.snapshot();
+                let (mut accumulator, start) = match arguments.get(1) {
+                    Some(CallArgument::Expression(expression)) => {
+                        (self.evaluate_expression(expression)?, 0)
+                    }
+                    Some(CallArgument::Spread(spread)) => {
+                        let value = self.evaluate_expression(&spread.argument)?;
+                        (value, 0)
+                    }
+                    None => {
+                        let Some(first) = snapshot.first().cloned() else {
+                            return Err(MacroError::new(
+                                span,
+                                "macro-execution",
+                                "Array.reduce of an empty array requires an initial value",
+                            ));
+                        };
+                        (first, 1)
+                    }
+                };
+                for (index, value) in snapshot.iter().cloned().enumerate().skip(start) {
+                    self.state.tick(span)?;
+                    accumulator = self.invoke_callback_argument(
+                        callback,
+                        vec![
+                            accumulator,
+                            value,
+                            MacroValue::Int(index as i64),
+                            MacroValue::Array(values.clone()),
+                        ],
+                        span,
+                    )?;
+                }
+                Ok(accumulator)
+            }
+            _ => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!("unknown array method {}", name),
+            )),
+        }
+    }
+
+    fn call_primitive_to_string(
+        &self,
+        span: Span,
+        receiver: MacroValue,
+        arguments: &[MacroValue],
+    ) -> MacroResult<MacroValue> {
+        match receiver {
+            MacroValue::String(value) => Ok(MacroValue::String(value)),
+            MacroValue::UnpairedString(value) => Ok(MacroValue::UnpairedString(value)),
+            MacroValue::Boolean(value) => Ok(MacroValue::String(value.to_string())),
+            MacroValue::Int(value) => {
+                let radix = primitive_to_string_radix(span, arguments)?;
+                Ok(MacroValue::String(if radix == 10 {
+                    value.to_string()
+                } else {
+                    let negative = value < 0;
+                    let magnitude = value.unsigned_abs();
+                    let mut digits = String::new();
+                    let mut remaining = magnitude;
+                    loop {
+                        let digit = (remaining % u64::from(radix)) as u32;
+                        digits.push(char::from_digit(digit, radix).unwrap());
+                        remaining /= u64::from(radix);
+                        if remaining == 0 {
+                            break;
+                        }
+                    }
+                    if negative {
+                        digits.push('-');
+                    }
+                    digits.chars().rev().collect()
+                }))
+            }
+            MacroValue::Float(value) => {
+                let radix = primitive_to_string_radix(span, arguments)?;
+                Ok(MacroValue::String(format_number_radix(value, radix)))
+            }
+            other => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "{} does not support `toString` in macros",
+                    other.type_description()
+                ),
+            )),
+        }
+    }
+
+    fn call_primitive_method(
+        &self,
+        span: Span,
+        receiver: MacroValue,
+        name: &str,
+        arguments: &[MacroValue],
+    ) -> MacroResult<MacroValue> {
+        match (receiver, name) {
+            (MacroValue::Int(value), "toFloat") if arguments.is_empty() => {
+                Ok(MacroValue::Float(value as f64))
+            }
+            (MacroValue::Float(value), "toInt") if arguments.is_empty() => {
+                if !value.is_finite()
+                    || value.trunc() < i64::MIN as f64
+                    || value.trunc() > i64::MAX as f64
+                {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "Float.toInt requires a finite value in the Int range",
+                    ));
+                }
+                Ok(MacroValue::Int(value.trunc() as i64))
+            }
+            (MacroValue::Float(value), "isFinite") if arguments.is_empty() => {
+                Ok(MacroValue::Boolean(value.is_finite()))
+            }
+            (MacroValue::Float(value), "isNaN") if arguments.is_empty() => {
+                Ok(MacroValue::Boolean(value.is_nan()))
+            }
+            (MacroValue::Float(value), "isInteger") if arguments.is_empty() => Ok(
+                MacroValue::Boolean(value.is_finite() && value.fract() == 0.0),
+            ),
+            (_, method) => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!("unsupported numeric method `{method}` in a macro"),
+            )),
+        }
+    }
+
+    fn invoke_callback_argument(
+        &mut self,
+        argument: &CallArgument,
+        values: Vec<MacroValue>,
+        span: Span,
+    ) -> MacroResult<MacroValue> {
+        let CallArgument::Expression(expression) = argument else {
             return Err(MacroError::new(
                 span,
                 "macro-execution",
-                "`parseAst` requires a source String and an AST category String",
-            ));
-        }
-        if arguments
-            .iter()
-            .any(|value| matches!(value, MacroValue::UnpairedString(_)))
-        {
-            return Err(unpaired_string_error(span, "`parseAst`"));
-        }
-        let mut arguments = arguments.into_iter();
-        let (Some(MacroValue::String(source)), Some(MacroValue::String(category))) =
-            (arguments.next(), arguments.next())
-        else {
-            return Err(MacroError::new(
-                span,
-                "macro-argument-type",
-                "`parseAst` expects two String arguments",
+                "array callbacks must be arrow functions, function expressions, or function references",
             ));
         };
-        let node = crate::ast_parse_api::parse_ast_node(&source, &category, span, |diagnostic| {
-            if !self.state.diagnostics.contains(&diagnostic) {
-                self.state.diagnostics.push(diagnostic);
+        match &crate::compile_time::strip_parenthesized(expression).kind {
+            ExpressionKind::Arrow(arrow) => self.invoke_arrow_callable(arrow, values, span),
+            ExpressionKind::Function(function) => self.invoke_function_callable(function, values, span),
+            ExpressionKind::Identifier(_) => {
+                if let Some(ImportBinding::Function(reference)) =
+                    self.resolve_expression_binding(expression)
+                {
+                    let function = &self.world.modules[reference.module].functions[reference.name];
+                    self.call_user_function(reference.module, function, values, span)
+                } else {
+                    Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "array callback must reference a macro helper function",
+                    ))
+                }
             }
-        });
-        Ok(node.map(MacroValue::Node).unwrap_or(MacroValue::Undefined))
+            _ => Err(MacroError::new(
+                span,
+                "macro-execution",
+                "array callbacks must be arrow functions, function expressions, or function references",
+            )),
+        }
+    }
+
+    fn bind_callback_parameters(
+        &mut self,
+        parameters: &[Parameter],
+        values: Vec<MacroValue>,
+    ) -> MacroResult<()> {
+        self.scopes.push(HashMap::new());
+        let mut values = values.into_iter();
+        for parameter in parameters {
+            if parameter.is_rest {
+                let rest: Vec<MacroValue> = values.by_ref().collect();
+                self.bind_parameter_pattern(&parameter.pattern, MacroValue::Array(rest.into()))?;
+            } else {
+                let value = self.binding_value(values.next(), parameter.default_value.as_ref())?;
+                self.bind_parameter_pattern(&parameter.pattern, value)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn invoke_arrow_callable(
+        &mut self,
+        arrow: &ArrowFunctionExpression,
+        values: Vec<MacroValue>,
+        span: Span,
+    ) -> MacroResult<MacroValue> {
+        if self.call_depth >= MAX_MACRO_CALL_DEPTH {
+            return Err(MacroError::new(
+                arrow.span,
+                "macro-recursion-limit",
+                format!("macro function calls exceeded the depth limit of {MAX_MACRO_CALL_DEPTH}"),
+            ));
+        }
+        let mut evaluator = Evaluator {
+            world: self.world,
+            module: self.module,
+            invocation_module: self.invocation_module,
+            type_parameters: self.type_parameters.clone(),
+            scopes: vec![HashMap::new()],
+            state: &mut *self.state,
+            call_depth: self.call_depth + 1,
+            invocation_span: self.invocation_span,
+        };
+        evaluator.bind_callback_parameters(&arrow.parameters, values)?;
+        match &arrow.body {
+            ArrowFunctionBody::Expression(expression) => evaluator.evaluate_expression(expression),
+            ArrowFunctionBody::Block(block) => match evaluator.execute_block(block)? {
+                Flow::Return(value) | Flow::MatchYield(value) => Ok(value),
+                Flow::None => Ok(MacroValue::Undefined),
+                Flow::Break | Flow::Continue => Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    "array callback cannot break or continue outside a loop",
+                )),
+            },
+        }
+    }
+
+    fn invoke_function_callable(
+        &mut self,
+        function: &FunctionExpression,
+        values: Vec<MacroValue>,
+        span: Span,
+    ) -> MacroResult<MacroValue> {
+        if function.is_async {
+            return Err(MacroError::new(
+                function.span,
+                "macro-unsupported",
+                "async functions cannot run in the synchronous macro interpreter",
+            ));
+        }
+        if self.call_depth >= MAX_MACRO_CALL_DEPTH {
+            return Err(MacroError::new(
+                function.span,
+                "macro-recursion-limit",
+                format!("macro function calls exceeded the depth limit of {MAX_MACRO_CALL_DEPTH}"),
+            ));
+        }
+        let mut evaluator = Evaluator {
+            world: self.world,
+            module: self.module,
+            invocation_module: self.invocation_module,
+            type_parameters: self.type_parameters.clone(),
+            scopes: vec![HashMap::new()],
+            state: &mut *self.state,
+            call_depth: self.call_depth + 1,
+            invocation_span: self.invocation_span,
+        };
+        evaluator.bind_callback_parameters(&function.parameters, values)?;
+        match evaluator.execute_block(&function.body)? {
+            Flow::Return(value) | Flow::MatchYield(value) => Ok(value),
+            Flow::None => Ok(MacroValue::Undefined),
+            Flow::Break | Flow::Continue => Err(MacroError::new(
+                span,
+                "macro-execution",
+                "array callback cannot break or continue outside a loop",
+            )),
+        }
+    }
+
+    fn call_node_method(
+        &mut self,
+        span: Span,
+        node: MacroNode,
+        name: &str,
+        arguments: Vec<MacroValue>,
+    ) -> MacroResult<MacroValue> {
+        match name {
+            "getSourcePosition" => {
+                let s = node_span(&node);
+                let line = 1 + self.world.modules.get(self.module).map_or(0, |m| {
+                    m.source[..s.start.min(m.source.len())]
+                        .matches('\n')
+                        .count()
+                });
+                let column = 1 + self.world.modules.get(self.module).map_or(0, |m| {
+                    m.source[..s.start.min(m.source.len())]
+                        .rsplit('\n')
+                        .next()
+                        .unwrap_or("")
+                        .len()
+                });
+                let data = SemanticTypeData {
+                    value: Some(MacroValue::String(format!("{},{},{}", line, column, s.end))),
+                    ..Default::default()
+                };
+                Ok(MacroValue::SemanticObject(std::rc::Rc::new(
+                    SemanticTypeValue {
+                        kind: "SourcePosition",
+                        display: "SourcePosition".to_owned(),
+                        data: std::rc::Rc::new(std::cell::RefCell::new(data)),
+                    },
+                )))
+            }
+            "clone" => Ok(MacroValue::Node(node)),
+            "toString" => Ok(MacroValue::String(node_to_source(&node))),
+            "getIdentifier" => Ok(node_identifier(&node)
+                .map(|id| MacroValue::Node(MacroNode::Identifier(id)))
+                .unwrap_or(MacroValue::Undefined)),
+            "getExpression" | "getCondition" | "getCallee" | "getTarget" | "getBody"
+            | "getValue" | "getReturnType" | "getType" | "getInitializer" | "getPattern"
+            | "getMessage" | "getSeverity" | "getCode" | "getNode" | "getDeclaration"
+            | "getMembers" | "getParameters" | "getArguments" | "getStatements"
+            | "getAnnotations" | "getLeft" | "getRight" | "getFrom" | "getDefaultImport"
+            | "getNamespaceImport" | "getLocal" | "getExported" | "getImported" | "getLabel"
+            | "getFinally" | "getGuard" | "getThenBranch" | "getElseBranch" | "getConstraint"
+            | "getDefault" | "getElementType" | "getTag" | "getQuasis" | "getInterpolations"
+            | "getTypeArguments" | "getVariableKind" | "getAccessModifier" | "getBound"
+            | "getSourcePath" | "getSourceText" | "getInterface" | "getBaseType"
+            | "getBaseInterfaces" | "getInterfaces" | "getMember" => {
+                read_node_method_value(&node, name, &arguments, span)
+            }
+            "setName" | "setMessage" | "setSeverity" | "setCode" | "setNode" | "setValue"
+            | "setType" | "setTarget" | "setCallee" | "setFrom" | "setBody" | "setIdentifier"
+            | "setVariableKind" | "setTypeArguments" | "setParameters" | "setArguments"
+            | "setCondition" | "setThenBranch" | "setElseBranch" | "setInitializer"
+            | "setExpression" | "setDefaultValue" | "setPattern" | "setReturnType"
+            | "setAnnotations" | "setStatements" | "setMembers" => {
+                mutate_node(&node, name, &arguments, span).map(MacroValue::Node)
+            }
+            "getName" => Ok(MacroValue::String(match &node {
+                MacroNode::Identifier(id) => id.name.clone(),
+                MacroNode::Statement(statement) => {
+                    declaration_name(statement).unwrap_or_default().to_owned()
+                }
+                _ => String::new(),
+            })),
+            "getStart" | "getEnd" | "getLine" | "getColumn" => {
+                let span = node_span(&node);
+                let source = self
+                    .world
+                    .modules
+                    .get(self.module)
+                    .map_or("", |module| module.source.as_str());
+                let start = span.start.min(source.len());
+                match name {
+                    "getStart" => Ok(MacroValue::Int(span.start as i64)),
+                    "getEnd" => Ok(MacroValue::Int(span.end as i64)),
+                    "getLine" => Ok(MacroValue::Int(
+                        (1 + source[..start].matches('\n').count()) as i64,
+                    )),
+                    _ => Ok(MacroValue::Int(
+                        (1 + source[..start].rsplit('\n').next().unwrap_or("").len()) as i64,
+                    )),
+                }
+            }
+            _ => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!("unknown AST node method `{name}`"),
+            )),
+        }
+    }
+
+    fn call_diagnostic_method(
+        &mut self,
+        span: Span,
+        diagnostic: std::rc::Rc<std::cell::RefCell<MacroDiagnostic>>,
+        name: &str,
+        arguments: Vec<MacroValue>,
+    ) -> MacroResult<MacroValue> {
+        match name {
+            "getMessage" => {
+                let text = diagnostic.borrow().message.clone();
+                Ok(MacroValue::from_utf16_string(text))
+            }
+            "setMessage" => {
+                let Some(MacroValue::String(text)) = arguments.first() else {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-argument-type",
+                        "setMessage expects a String",
+                    ));
+                };
+                diagnostic.borrow_mut().message = Utf16String::from(text.as_str());
+                Ok(MacroValue::Diagnostic(diagnostic))
+            }
+            "getSeverity" => Ok(MacroValue::Int(diagnostic.borrow().severity as i64)),
+            "setSeverity" => {
+                diagnostic.borrow_mut().severity =
+                    arguments.first().map(enum_variant_number).unwrap_or(1);
+                Ok(MacroValue::Diagnostic(diagnostic))
+            }
+            "getCode" => Ok(diagnostic
+                .borrow()
+                .code
+                .clone()
+                .map(MacroValue::from_utf16_string)
+                .unwrap_or(MacroValue::Undefined)),
+            "setCode" => {
+                let code = match arguments.first() {
+                    Some(MacroValue::String(text)) => Some(Utf16String::from(text.as_str())),
+                    _ => None,
+                };
+                diagnostic.borrow_mut().code = code;
+                Ok(MacroValue::Diagnostic(diagnostic))
+            }
+            "getNode" => Ok(diagnostic
+                .borrow()
+                .node
+                .clone()
+                .map(MacroValue::Node)
+                .unwrap_or(MacroValue::Undefined)),
+            "setNode" => {
+                let node = match arguments.first() {
+                    Some(MacroValue::Node(node)) => Some(node.clone()),
+                    _ => None,
+                };
+                diagnostic.borrow_mut().node = node;
+                Ok(MacroValue::Diagnostic(diagnostic))
+            }
+            _ => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!("unknown Diagnostic method `{name}`"),
+            )),
+        }
+    }
+
+    fn call_semantic_method(
+        &mut self,
+        span: Span,
+        value: MacroValue,
+        name: &str,
+        arguments: Vec<MacroValue>,
+    ) -> MacroResult<MacroValue> {
+        let MacroValue::SemanticObject(object) = value else {
+            return Err(MacroError::new(
+                span,
+                "macro-execution",
+                "expected a semantic Type",
+            ));
+        };
+        let data = object.data.borrow().clone();
+        match name {
+            "toString" => Ok(MacroValue::String(object.display.clone())),
+            "equals" => {
+                let other = arguments.first().cloned().unwrap_or(MacroValue::Undefined);
+                Ok(MacroValue::Boolean(semantic_values_equal_values(
+                    &MacroValue::SemanticObject(object.clone()),
+                    &other,
+                )))
+            }
+            "compareTo" => {
+                let other = arguments.first().cloned().unwrap_or(MacroValue::Undefined);
+                let ordering = semantic_type_values_compare(
+                    &MacroValue::SemanticObject(object.clone()),
+                    &other,
+                )
+                .unwrap_or("Ordering.Unordered");
+                Ok(MacroValue::Opaque(ordering.to_owned()))
+            }
+            "getName" => Ok(MacroValue::String(data.name.unwrap_or_default())),
+            "getValue" => Ok(data.value.unwrap_or(MacroValue::Undefined)),
+            "getDeclaration" => Ok(data
+                .declaration
+                .map(MacroValue::Node)
+                .unwrap_or(MacroValue::Undefined)),
+            "getMembers" => Ok(MacroValue::Array(
+                data.members
+                    .iter()
+                    .map(|member| {
+                        MacroValue::SemanticObject(std::rc::Rc::new(SemanticTypeValue {
+                            kind: "Member",
+                            display: member.name.clone(),
+                            data: std::rc::Rc::new(std::cell::RefCell::new(SemanticTypeData {
+                                name: Some(member.name.clone()),
+                                value: Some(MacroValue::SemanticObject(member.ty.clone())),
+                                is_static: member.is_static,
+                                is_readonly_member: member.is_readonly,
+                                is_optional: member.is_optional,
+                                is_method: member.is_method,
+                                access: member.access,
+                                declaration: member.declaration.clone(),
+                                ..Default::default()
+                            })),
+                        }))
+                    })
+                    .collect(),
+            )),
+            "getMember" => {
+                let wanted = match arguments.first() {
+                    Some(MacroValue::String(text)) => text.as_str(),
+                    _ => "",
+                };
+                Ok(data
+                    .members
+                    .iter()
+                    .find(|member| member.name == wanted)
+                    .map(|member| {
+                        MacroValue::SemanticObject(std::rc::Rc::new(SemanticTypeValue {
+                            kind: "Member",
+                            display: member.name.clone(),
+                            data: std::rc::Rc::new(std::cell::RefCell::new(SemanticTypeData {
+                                name: Some(member.name.clone()),
+                                value: Some(MacroValue::SemanticObject(member.ty.clone())),
+                                is_static: member.is_static,
+                                is_readonly_member: member.is_readonly,
+                                is_optional: member.is_optional,
+                                is_method: member.is_method,
+                                access: member.access,
+                                declaration: member.declaration.clone(),
+                                ..Default::default()
+                            })),
+                        }))
+                    })
+                    .unwrap_or(MacroValue::Undefined))
+            }
+            "getBaseType" | "getReturnType" | "getConstraint" => {
+                let inner = if name == "getBaseType" {
+                    data.base
+                } else if name == "getReturnType" {
+                    data.return_type
+                } else {
+                    data.constraint
+                };
+                Ok(inner
+                    .map(MacroValue::SemanticObject)
+                    .unwrap_or(MacroValue::Undefined))
+            }
+            "getInterfaces" | "getBaseInterfaces" => Ok(MacroValue::Array(
+                data.interfaces
+                    .into_iter()
+                    .map(MacroValue::SemanticObject)
+                    .collect(),
+            )),
+            "getType" => Ok(data.value.unwrap_or_else(|| {
+                MacroValue::SemanticObject(std::rc::Rc::new(empty_semantic_type("unknown")))
+            })),
+            "getAccessModifier" => Ok(MacroValue::Int(data.access as i64)),
+            "getStart" => Ok(MacroValue::Int(0)),
+            "getLine" => match data.value {
+                Some(MacroValue::String(text)) => Ok(MacroValue::Int(
+                    text.split(',')
+                        .next()
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(1),
+                )),
+                _ => Ok(MacroValue::Int(1)),
+            },
+            "getColumn" => match data.value {
+                Some(MacroValue::String(text)) => Ok(MacroValue::Int(
+                    text.split(',')
+                        .nth(1)
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(1),
+                )),
+                _ => Ok(MacroValue::Int(1)),
+            },
+            "getEnd" => match data.value {
+                Some(MacroValue::String(text)) => Ok(MacroValue::Int(
+                    text.split(',')
+                        .nth(2)
+                        .and_then(|v| v.parse().ok())
+                        .unwrap_or(0),
+                )),
+                _ => Ok(MacroValue::Int(0)),
+            },
+            _ => Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!("unknown Type method `{name}`"),
+            )),
+        }
     }
 
     fn call_context_method(
@@ -5151,6 +8357,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                         ),
                     ));
                 };
+                let diagnostic = diagnostic.borrow();
+                let severity = macro_diagnostic_severity(diagnostic.severity);
                 let message = diagnostic.message.to_utf8();
                 let code = diagnostic
                     .code
@@ -5167,7 +8375,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     self.invocation_span,
                     code.as_deref().unwrap_or("macro-reported"),
                     message,
-                );
+                )
+                .with_severity_value(severity);
                 if !self.state.diagnostics.contains(&reported) {
                     self.state.diagnostics.push(reported);
                 }
@@ -5193,6 +8402,8 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 Ok(MacroValue::SourceFile(self.invocation_module))
             }
+            "getPlatformTarget" => Ok(MacroValue::String("MacOS".to_owned())),
+            "getArchitectureTarget" => Ok(MacroValue::String("ARM64".to_owned())),
             _ => Err(MacroError::new(
                 span,
                 "macro-execution",
@@ -5221,9 +8432,19 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             .get(module)
             .ok_or_else(|| MacroError::new(span, "macro-execution", "unknown SourceFile"))?;
         match name {
-            "getPath" => Ok(MacroValue::String(source_file.source_path())),
-            "getText" => Ok(MacroValue::String(source_file.source.clone())),
-            "getStatementCount" => Ok(MacroValue::Number(
+            "getPath" | "getSourcePath" => Ok(MacroValue::String(source_file.source_path())),
+            "getText" | "getSourceText" => Ok(MacroValue::String(source_file.source.clone())),
+            "getStatements" => Ok(MacroValue::Array(
+                source_file
+                    .source_file
+                    .statements
+                    .iter()
+                    .cloned()
+                    .map(|statement| MacroValue::Node(MacroNode::Statement(Box::new(statement))))
+                    .collect(),
+            )),
+            "getStart" | "getEnd" | "getLine" | "getColumn" => Ok(MacroValue::Int(0)),
+            "getStatementCount" => Ok(MacroValue::Float(
                 source_file.source_file.statements.len() as f64
             )),
             "getAstSummary" => Ok(MacroValue::String(module_ast_summary(source_file))),
@@ -5242,63 +8463,179 @@ impl<'a, 'b> Evaluator<'a, 'b> {
         name: &str,
         arguments: Vec<MacroValue>,
     ) -> MacroResult<MacroValue> {
+        let require_one = |arguments: &[MacroValue]| -> MacroResult<MacroValue> {
+            if arguments.len() != 1 {
+                return Err(MacroError::new(
+                    span,
+                    "macro-execution",
+                    format!("TypeChecker.{} accepts exactly one argument", name),
+                ));
+            }
+            Ok(arguments[0].clone())
+        };
         match name {
-            "getTypeOf" => {
-                let Some(value) = arguments.first() else {
-                    return Err(MacroError::new(
-                        span,
-                        "macro-execution",
-                        "`TypeChecker.getTypeOf` requires an AST node or macro value",
-                    ));
+            "typeOf" => {
+                let value = require_one(&arguments)?;
+                let hierarchy = semantic_hierarchy_for(self.world, module);
+                let result = match value {
+                    MacroValue::Node(node) => match &node {
+                        MacroNode::Expression(expression) => {
+                            semantic_type_for_expression(self.world, module, expression, &hierarchy)
+                        }
+                        MacroNode::Type(type_node) => {
+                            semantic_type_for_type_node(self.world, module, type_node, &hierarchy)
+                        }
+                        MacroNode::Statement(statement) => {
+                            semantic_type_for_statement(self.world, module, statement, &hierarchy)
+                        }
+                        MacroNode::ClassMember(member) => match semantic_member_type_from_class(
+                            self.world, module, member, &hierarchy,
+                        ) {
+                            Some((_, ty, ..)) => ty,
+                            None => MacroValue::Undefined,
+                        },
+                        MacroNode::InterfaceMember(member) => {
+                            match semantic_member_type_from_interface(
+                                self.world, module, member, &hierarchy,
+                            ) {
+                                Some((_, ty, ..)) => ty,
+                                None => MacroValue::Undefined,
+                            }
+                        }
+                        MacroNode::Parameter(parameter) => {
+                            parameter.type_node.as_ref().map_or_else(
+                                || semantic_unknown_type(module, &hierarchy),
+                                |ty| {
+                                    semantic_type_for_type_node(self.world, module, ty, &hierarchy)
+                                },
+                            )
+                        }
+                        _ => MacroValue::Undefined,
+                    },
+                    _ => MacroValue::Undefined,
                 };
-                if arguments.len() > 1 {
+                Ok(result)
+            }
+            "resolveDeclaration" => {
+                let value = require_one(&arguments)?;
+                let MacroValue::Node(node) = value else {
+                    return Ok(MacroValue::Undefined);
+                };
+                let resolved = match &node {
+                    MacroNode::Identifier(identifier) => {
+                        semantic_resolve_declaration(self.world, module, &identifier.name)
+                    }
+                    MacroNode::Expression(expression) => match &expression.kind {
+                        ExpressionKind::Identifier(identifier) => {
+                            semantic_resolve_declaration(self.world, module, &identifier.name)
+                        }
+                        _ => None,
+                    },
+                    MacroNode::Type(type_node) => {
+                        let target_name = semantic_type_node_name(type_node);
+                        let is_named = matches!(
+                            type_node.kind,
+                            TypeNodeKind::Named { .. } | TypeNodeKind::Qualified { .. }
+                        );
+                        if !is_named {
+                            None
+                        } else {
+                            target_name.and_then(|name| {
+                                semantic_resolve_declaration(self.world, module, &name)
+                            })
+                        }
+                    }
+                    _ => None,
+                };
+                Ok(resolved
+                    .map(|(_, statement)| {
+                        MacroValue::Node(MacroNode::Statement(Box::new(statement)))
+                    })
+                    .unwrap_or(MacroValue::Undefined))
+            }
+            "getImportedSourceFile" => {
+                if arguments.is_empty() || arguments.len() > 2 {
                     return Err(MacroError::new(
                         span,
                         "macro-execution",
-                        "`TypeChecker.getTypeOf` accepts exactly one argument",
+                        "TypeChecker.getImportedSourceFile expects a module specifier and optional relative source file",
                     ));
                 }
-                Ok(MacroValue::SemanticType(type_name_for_macro_value(value)))
+                let MacroValue::String(from) = arguments[0].clone() else {
+                    return Ok(MacroValue::Undefined);
+                };
+                let origin = match arguments.get(1) {
+                    None | Some(MacroValue::Undefined) => module,
+                    Some(MacroValue::SourceFile(index)) => *index,
+                    Some(_) => return Ok(MacroValue::Undefined),
+                };
+                if !semantic_static_import_exists(self.world, origin, &from) {
+                    return Ok(MacroValue::Undefined);
+                }
+                let Some(target) = semantic_module_index(self.world, origin, &from) else {
+                    return Ok(MacroValue::Undefined);
+                };
+                Ok(MacroValue::SourceFile(target))
+            }
+            "getAnnotations" => {
+                let value = require_one(&arguments)?;
+                let MacroValue::Node(node) = value else {
+                    return Ok(MacroValue::Array(Vec::new().into()));
+                };
+                let annotations =
+                    semantic_collect_annotations(self.world, module, &node, module, false);
+                Ok(MacroValue::Array(
+                    annotations
+                        .into_iter()
+                        .map(|annotation| MacroValue::Node(MacroNode::Annotation(annotation)))
+                        .collect(),
+                ))
             }
             "getTypeOfName" => {
-                let Some(MacroValue::String(name)) = arguments.first() else {
+                let Some(MacroValue::String(type_name)) = arguments.first() else {
                     return Err(MacroError::new(
                         span,
                         "macro-execution",
-                        "`TypeChecker.getTypeOfName` requires a String name",
+                        "TypeChecker.getTypeOfName requires a String name",
                     ));
                 };
                 if arguments.len() > 1 {
                     return Err(MacroError::new(
                         span,
                         "macro-execution",
-                        "`TypeChecker.getTypeOfName` accepts exactly one argument",
+                        "TypeChecker.getTypeOfName accepts exactly one argument",
                     ));
                 }
-                let source_module = self.world.modules.get(module).ok_or_else(|| {
-                    MacroError::new(span, "macro-execution", "unknown TypeChecker module")
-                })?;
-                Ok(MacroValue::SemanticType(declaration_type_name(
-                    source_module,
-                    name,
-                )))
+                let hierarchy = semantic_hierarchy_for(self.world, module);
+                let canonical = semantic_std_canonical(type_name);
+                Ok(make_semantic_type(
+                    "Type",
+                    type_name.clone(),
+                    canonical,
+                    module,
+                    &hierarchy,
+                    SemanticTypeData {
+                        name: Some(type_name.clone()),
+                        ..Default::default()
+                    },
+                ))
             }
             "getProjectModuleCount" => {
                 if !arguments.is_empty() {
                     return Err(MacroError::new(
                         span,
                         "macro-execution",
-                        "`TypeChecker.getProjectModuleCount` does not accept arguments",
+                        "TypeChecker.getProjectModuleCount does not accept arguments",
                     ));
                 }
-                Ok(MacroValue::Number(self.world.modules.len() as f64))
+                Ok(MacroValue::Float(self.world.modules.len() as f64))
             }
             "getProjectModulePaths" => {
                 if !arguments.is_empty() {
                     return Err(MacroError::new(
                         span,
                         "macro-execution",
-                        "`TypeChecker.getProjectModulePaths` does not accept arguments",
+                        "TypeChecker.getProjectModulePaths does not accept arguments",
                     ));
                 }
                 Ok(MacroValue::Array(
@@ -5314,7 +8651,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                     return Err(MacroError::new(
                         span,
                         "macro-execution",
-                        "`TypeChecker.getSourceFile` does not accept arguments",
+                        "TypeChecker.getSourceFile does not accept arguments",
                     ));
                 }
                 Ok(MacroValue::SourceFile(module))
@@ -5322,7 +8659,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             _ => Err(MacroError::new(
                 span,
                 "macro-execution",
-                format!("unknown TypeChecker method `{name}`"),
+                format!("unknown TypeChecker method {}", name),
             )),
         }
     }
@@ -5384,27 +8721,70 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     fn read_member(&self, span: Span, object: MacroValue, name: &str) -> MacroResult<MacroValue> {
         if name == "length" {
             if let Some(units) = object.string_units() {
-                return Ok(MacroValue::Number(units.count() as f64));
+                return Ok(MacroValue::Int(units.count() as i64));
             }
         }
         match object {
             MacroValue::Array(values) if name == "length" => {
-                Ok(MacroValue::Number(values.len() as f64))
+                Ok(MacroValue::Int(values.len() as i64))
             }
             MacroValue::Node(MacroNode::Identifier(identifier)) if name == "name" => {
                 Ok(MacroValue::String(identifier.name))
             }
             MacroValue::Node(MacroNode::Statement(statement)) => {
-                read_statement_member(span, &statement, name)
+                let value = read_statement_member(span, &statement, name)?;
+                register_array_mutation(
+                    &self.state.array_mutations,
+                    &MacroNode::Statement(statement.clone()),
+                    name,
+                    &value,
+                );
+                Ok(value)
             }
             MacroValue::Node(MacroNode::Import(import)) if name == "source" => {
                 Ok(MacroValue::String(import.source.value))
             }
             MacroValue::Node(MacroNode::ClassMember(member)) => {
-                read_class_member(span, &member, name)
+                let value = read_class_member(span, &member, name)?;
+                register_array_mutation(
+                    &self.state.array_mutations,
+                    &MacroNode::ClassMember(member.clone()),
+                    name,
+                    &value,
+                );
+                Ok(value)
             }
             MacroValue::Node(MacroNode::Type(type_node)) => {
                 read_type_member(span, &type_node, name)
+            }
+            MacroValue::Node(MacroNode::Expression(expression)) => {
+                let call_arguments = match &expression.kind {
+                    ExpressionKind::Call { arguments, .. } => arguments
+                        .iter()
+                        .filter_map(|argument| match argument {
+                            CallArgument::Expression(inner) => Some(MacroValue::Node(
+                                MacroNode::Expression(Box::new(inner.clone())),
+                            )),
+                            _ => None,
+                        })
+                        .collect::<Vec<MacroValue>>(),
+                    _ => Vec::new(),
+                };
+                let value = match name {
+                    "arguments" => Ok(MacroValue::Array(EvalArray::from(call_arguments))),
+                    other => Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        format!("unknown AST node field `{other}`"),
+                    )),
+                }?;
+                register_array_mutation(
+                    &self.state.array_mutations,
+                    &MacroNode::Expression(expression.clone()),
+                    name,
+                    &value,
+                );
+                Ok(value)
             }
             MacroValue::Node(MacroNode::Parameter(parameter)) if name == "type" => Ok(parameter
                 .type_node
@@ -5412,7 +8792,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 .map(|type_node| MacroValue::Node(MacroNode::Type(Box::new(type_node))))
                 .unwrap_or(MacroValue::Undefined)),
             MacroValue::Node(MacroNode::SourceFile(parsed)) => match name {
-                "statementCount" => Ok(MacroValue::Number(parsed.statements.len() as f64)),
+                "statementCount" => Ok(MacroValue::Float(parsed.statements.len() as f64)),
                 "statements" => Ok(MacroValue::Array(
                     parsed
                         .statements
@@ -5436,11 +8816,11 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 match name {
                     "path" => Ok(MacroValue::String(source_file.source_path())),
                     "text" => Ok(MacroValue::String(source_file.source.clone())),
-                    "statementCount" => Ok(MacroValue::Number(
+                    "statementCount" => Ok(MacroValue::Float(
                         source_file.source_file.statements.len() as f64,
                     )),
-                    "macroCount" => Ok(MacroValue::Number(source_file.macros.len() as f64)),
-                    "functionCount" => Ok(MacroValue::Number(source_file.functions.len() as f64)),
+                    "macroCount" => Ok(MacroValue::Float(source_file.macros.len() as f64)),
+                    "functionCount" => Ok(MacroValue::Float(source_file.functions.len() as f64)),
                     "astSummary" => Ok(MacroValue::String(module_ast_summary(source_file))),
                     "statements" => Ok(MacroValue::Array(
                         source_file
@@ -5465,19 +8845,102 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 "macro-execution",
                 format!("TypeChecker does not expose macro field `{name}`"),
             )),
-            MacroValue::Diagnostic(diagnostic) => match name {
-                "message" => Ok(MacroValue::from_utf16_string(diagnostic.message)),
-                "code" => Ok(diagnostic
-                    .code
-                    .map(MacroValue::from_utf16_string)
-                    .unwrap_or(MacroValue::Undefined)),
-                _ => Err(MacroError::new(
-                    span,
-                    "macro-execution",
-                    format!("Diagnostic does not expose macro field `{name}`"),
-                )),
-            },
-            MacroValue::Opaque(name) => Ok(MacroValue::Opaque(name)),
+            MacroValue::SemanticObject(object) => {
+                let data = object.data.borrow();
+                match name {
+                    "kind" => Ok(MacroValue::String(object.kind.to_owned())),
+                    "isAsync" => Ok(MacroValue::Boolean(data.is_async)),
+                    "isTagged" => Ok(MacroValue::Boolean(data.is_tagged)),
+                    "isReadonly" => Ok(MacroValue::Boolean(
+                        data.is_readonly || data.is_readonly_member,
+                    )),
+                    "isStatic" => Ok(MacroValue::Boolean(data.is_static)),
+                    "isOptional" => Ok(MacroValue::Boolean(data.is_optional)),
+                    "isMethod" => Ok(MacroValue::Boolean(data.is_method)),
+                    "parameters" => Ok(MacroValue::Array(
+                        data.parameters
+                            .iter()
+                            .cloned()
+                            .map(MacroValue::SemanticObject)
+                            .collect(),
+                    )),
+                    "typeArguments" => Ok(MacroValue::Array(
+                        data.type_arguments
+                            .iter()
+                            .cloned()
+                            .map(MacroValue::SemanticObject)
+                            .collect(),
+                    )),
+                    "members" => Ok(MacroValue::Array(
+                        data.members
+                            .iter()
+                            .cloned()
+                            .map(|m| MacroValue::String(m.name))
+                            .collect(),
+                    )),
+                    "elements" => Ok(MacroValue::Array(
+                        data.elements
+                            .iter()
+                            .cloned()
+                            .map(MacroValue::SemanticObject)
+                            .collect(),
+                    )),
+                    _ => Ok(MacroValue::Undefined),
+                }
+            }
+            MacroValue::Diagnostic(diagnostic) => {
+                let diagnostic = diagnostic.borrow();
+                match name {
+                    "severity" => Ok(MacroValue::Float(diagnostic.severity as f64)),
+                    "message" => Ok(MacroValue::from_utf16_string(diagnostic.message.clone())),
+                    "node" => Ok(diagnostic
+                        .node
+                        .clone()
+                        .map(MacroValue::Node)
+                        .unwrap_or(MacroValue::Undefined)),
+                    "code" => Ok(diagnostic
+                        .code
+                        .clone()
+                        .map(MacroValue::from_utf16_string)
+                        .unwrap_or(MacroValue::Undefined)),
+                    _ => Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        format!("Diagnostic does not expose macro field `{name}`"),
+                    )),
+                }
+            }
+            MacroValue::Opaque(text) => {
+                if let Some(enum_name) = text.strip_prefix("enum:") {
+                    return Ok(MacroValue::Opaque(format!("{enum_name}.{name}")));
+                }
+                if let Some(source) = text.strip_prefix("stdns:") {
+                    if source == "std/ast" {
+                        if name == "useMacroContext" {
+                            return Ok(MacroValue::Opaque("builtin:UseMacroContext".to_owned()));
+                        }
+                        if let Some(factory) = ast_factory_name(name) {
+                            return Ok(MacroValue::Opaque(format!("astfactory:{factory}")));
+                        }
+                        if AST_ENUM_NAMES.contains(&name) {
+                            return Ok(MacroValue::Opaque(format!("enum:{name}")));
+                        }
+                        if let Some(factory) = ast_factory_name(name) {
+                            return Ok(MacroValue::Opaque(format!("astfactory:{factory}")));
+                        }
+                    }
+                    return Ok(MacroValue::Undefined);
+                }
+                if let Some(factory) = text.strip_prefix("astfactory:") {
+                    if name == "create" {
+                        return Ok(MacroValue::Opaque(format!("astfactorymethod:{factory}")));
+                    }
+                }
+                if text.starts_with("astfactorymethod:") {
+                    return Ok(MacroValue::Opaque(text));
+                }
+                Ok(MacroValue::Opaque(text))
+            }
             other => Err(MacroError::new(
                 span,
                 "macro-execution",
@@ -5497,7 +8960,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
     ) -> MacroResult<MacroValue> {
         if let Some(units) = object.string_units() {
             let index = match index {
-                MacroValue::Number(index) => Some(index),
+                MacroValue::Int(index) => Some(index),
                 _ => None,
             };
             return index_utf16_string(units, index)
@@ -5613,7 +9076,7 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 Ok(true)
             }
-            PatternKind::SpecialConstant(identifier) => special_constant_matches(identifier, value),
+            PatternKind::FloatConstant(identifier) => special_constant_matches(identifier, value),
             _ => Ok(false),
         }
     }
@@ -6426,8 +9889,8 @@ impl<'a> Hygienizer<'a> {
         }
         match &mut expression.kind {
             ExpressionKind::Identifier(identifier) => self.identifier(identifier),
-            ExpressionKind::NumberLiteral(_)
-            | ExpressionKind::BigIntLiteral(_)
+            ExpressionKind::IntLiteral(_)
+            | ExpressionKind::FloatLiteral(_)
             | ExpressionKind::StringLiteral(_)
             | ExpressionKind::BooleanLiteral(_)
             | ExpressionKind::NullLiteral
@@ -6581,7 +10044,7 @@ impl<'a> Hygienizer<'a> {
             PatternKind::Wildcard
             | PatternKind::Hole
             | PatternKind::Literal(_)
-            | PatternKind::SpecialConstant(_) => {}
+            | PatternKind::FloatConstant(_) => {}
             PatternKind::Binding(identifier) => {
                 self.declare_value(identifier, false);
                 self.rename_binding(identifier);
@@ -6871,125 +10334,13 @@ fn module_ast_summary(module: &ModuleInfo) -> String {
     )
 }
 
-fn type_name_for_macro_value(value: &MacroValue) -> String {
-    match value {
-        MacroValue::Undefined => "undefined".to_owned(),
-        MacroValue::Void => "void".to_owned(),
-        MacroValue::Null => "null".to_owned(),
-        MacroValue::Boolean(_) => "Boolean".to_owned(),
-        MacroValue::Number(_) => "Number".to_owned(),
-        MacroValue::String(_) | MacroValue::UnpairedString(_) => "String".to_owned(),
-        MacroValue::BigInt(_) => "BigInt".to_owned(),
-        MacroValue::PreludeClass(_) => "Class".to_owned(),
-        MacroValue::Array(_) => "Array".to_owned(),
-        MacroValue::Node(MacroNode::SourceFile(_)) => "SourceFile".to_owned(),
-        MacroValue::Node(node) => type_name_for_macro_node(node),
-        MacroValue::Context => "MacroContext".to_owned(),
-        MacroValue::SourceFile(_) => "SourceFile".to_owned(),
-        MacroValue::TypeChecker(_) => "TypeChecker".to_owned(),
-        MacroValue::Diagnostic(_) => "Diagnostic".to_owned(),
-        MacroValue::SemanticType(_) => "Type".to_owned(),
-        MacroValue::Opaque(name) => name.clone(),
-    }
-}
-
-fn type_name_for_macro_node(node: &MacroNode) -> String {
-    match node {
-        MacroNode::SourceFile(_) => return "SourceFile".to_owned(),
-        MacroNode::Expression(expression) => {
-            return match &expression.kind {
-                ExpressionKind::NumberLiteral(_) => "Number",
-                ExpressionKind::BigIntLiteral(_) => "BigInt",
-                ExpressionKind::StringLiteral(_) => "String",
-                ExpressionKind::BooleanLiteral(_) => "Boolean",
-                ExpressionKind::NullLiteral => "null",
-                ExpressionKind::UndefinedLiteral => "undefined",
-                ExpressionKind::ArrayLiteral(_) => "Array",
-                _ => "unknown",
-            }
-            .to_owned();
-        }
-        MacroNode::Type(type_node) => return type_node_display_name(type_node),
-        MacroNode::Parameter(parameter) => {
-            return parameter
-                .type_node
-                .as_ref()
-                .map(type_node_display_name)
-                .unwrap_or_else(|| "unknown".to_owned());
-        }
-        _ => {}
-    }
-    node.kind_name().to_owned()
-}
-
-fn declaration_type_name(module: &ModuleInfo, name: &str) -> String {
-    if module.macro_names.contains_key(name) {
-        return "Macro".to_owned();
-    }
-    if module.function_names.contains_key(name) {
-        return "Function".to_owned();
-    }
-    if let Some(binding) = module.imports.get(name) {
-        return match binding {
-            ImportBinding::Macro(_) => "Macro",
-            ImportBinding::Function(_) | ImportBinding::Builtin(_) => "Function",
-            ImportBinding::PreludeClass(_) => "Class",
-            ImportBinding::Namespace(_) | ImportBinding::StdNamespace(_) => "Namespace",
-            ImportBinding::Unknown => "unknown",
-        }
-        .to_owned();
-    }
-    module
-        .source_file
-        .statements
-        .iter()
-        .find_map(|statement| match &statement.kind {
-            StatementKind::Class(declaration) if declaration.name.name == name => Some("Class"),
-            StatementKind::Interface(declaration) if declaration.name.name == name => {
-                Some("Interface")
-            }
-            StatementKind::Enum(declaration) if declaration.name.name == name => Some("Enum"),
-            StatementKind::TypeAlias(declaration) if declaration.name.name == name => {
-                Some("TypeAlias")
-            }
-            StatementKind::Namespace(declaration)
-                if declaration
-                    .name
-                    .segments
-                    .last()
-                    .is_some_and(|segment| segment.name == name) =>
-            {
-                Some("Namespace")
-            }
-            StatementKind::Annotation(declaration) if declaration.name.name == name => {
-                Some("Annotation")
-            }
-            StatementKind::Export(export) => match &export.kind {
-                ExportKind::Declaration(declaration)
-                | ExportKind::DefaultDeclaration(declaration) => match &declaration.kind {
-                    StatementKind::Class(declaration) if declaration.name.name == name => {
-                        Some("Class")
-                    }
-                    StatementKind::Function(declaration) if declaration.name.name == name => {
-                        Some("Function")
-                    }
-                    _ => None,
-                },
-                _ => None,
-            },
-            _ => None,
-        })
-        .unwrap_or("unknown")
-        .to_owned()
-}
-
 fn truthy(value: &MacroValue) -> bool {
     match value {
         MacroValue::Undefined | MacroValue::Void | MacroValue::Null => false,
         MacroValue::Boolean(value) => *value,
-        MacroValue::Number(value) => *value != 0.0 && !value.is_nan(),
+        MacroValue::Float(value) => *value != 0.0 && !value.is_nan(),
         MacroValue::String(value) => !value.is_empty(),
-        MacroValue::BigInt(value) => !value.is_zero(),
+        MacroValue::Int(value) => *value != 0,
         MacroValue::UnpairedString(_)
         | MacroValue::Array(_)
         | MacroValue::Node(_)
@@ -6998,14 +10349,15 @@ fn truthy(value: &MacroValue) -> bool {
         | MacroValue::SourceFile(_)
         | MacroValue::TypeChecker(_)
         | MacroValue::Diagnostic(_)
-        | MacroValue::SemanticType(_)
+        | MacroValue::SemanticObject(_)
+        | MacroValue::Promise(_)
         | MacroValue::Opaque(_) => true,
     }
 }
 
 fn macro_number(value: &MacroValue) -> Option<f64> {
     match value {
-        MacroValue::Number(value) => Some(*value),
+        MacroValue::Float(value) => Some(*value),
         MacroValue::Boolean(value) => Some(if *value { 1.0 } else { 0.0 }),
         _ => None,
     }
@@ -7017,19 +10369,60 @@ fn evaluate_binary(
     left: MacroValue,
     right: MacroValue,
 ) -> MacroResult<MacroValue> {
-    if let (MacroValue::BigInt(left), MacroValue::BigInt(right)) = (&left, &right) {
+    if let (MacroValue::Int(left), MacroValue::Int(right)) = (&left, &right) {
         if crate::operator::is_arithmetic_operator(operator)
             || crate::operator::is_bitwise_operator(operator)
         {
-            return bigint::arithmetic(operator, left, right)
-                .map(MacroValue::BigInt)
-                .map_err(|message| MacroError::bigint(span, message));
+            use BinaryOperator::*;
+            let overflow = || MacroError::new(span, "macro-execution", "Int arithmetic overflow");
+            let divide_by_zero =
+                || MacroError::new(span, "macro-execution", "Int cannot divide by zero");
+            let result = match operator {
+                Add => left.checked_add(*right).ok_or_else(overflow)?,
+                Subtract => left.checked_sub(*right).ok_or_else(overflow)?,
+                Multiply => left.checked_mul(*right).ok_or_else(overflow)?,
+                Divide | Remainder if *right == 0 => return Err(divide_by_zero()),
+                Divide => left.checked_div(*right).ok_or_else(overflow)?,
+                Remainder => left.checked_rem(*right).ok_or_else(overflow)?,
+                Exponent if *right < 0 => {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "Int exponent must be non-negative",
+                    ))
+                }
+                Exponent => {
+                    let exponent = u32::try_from(*right).map_err(|_| overflow())?;
+                    left.checked_pow(exponent).ok_or_else(overflow)?
+                }
+                ShiftLeft | ShiftRight | UnsignedShiftRight if *right < 0 || *right >= 64 => {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "Int shift count must be between 0 and 63",
+                    ))
+                }
+                ShiftLeft => left << (*right as u32),
+                ShiftRight => left >> (*right as u32),
+                UnsignedShiftRight => ((*left as u64) >> (*right as u32)) as i64,
+                BitwiseAnd => left & right,
+                BitwiseOr => left | right,
+                BitwiseXor => left ^ right,
+                _ => {
+                    return Err(MacroError::new(
+                        span,
+                        "macro-execution",
+                        "unsupported Int binary operator",
+                    ))
+                }
+            };
+            return Ok(MacroValue::Int(result));
         }
     }
     match operator {
         BinaryOperator::Add => match (left, right) {
-            (MacroValue::Number(left), MacroValue::Number(right)) => {
-                Ok(MacroValue::Number(left + right))
+            (MacroValue::Float(left), MacroValue::Float(right)) => {
+                Ok(MacroValue::Float(left + right))
             }
             (MacroValue::String(left), MacroValue::String(right)) => {
                 Ok(MacroValue::String(left + &right))
@@ -7087,7 +10480,7 @@ fn evaluate_binary(
                     "macro numeric operation did not produce a finite Number",
                 ));
             }
-            Ok(MacroValue::Number(result))
+            Ok(MacroValue::Float(result))
         }
         BinaryOperator::Equal | BinaryOperator::StrictEqual => {
             Ok(MacroValue::Boolean(macro_values_equal(&left, &right)))
@@ -7099,9 +10492,22 @@ fn evaluate_binary(
         | BinaryOperator::LessEqual
         | BinaryOperator::Greater
         | BinaryOperator::GreaterEqual => {
+            if let Some(ordering) = semantic_type_values_compare(&left, &right) {
+                return Ok(MacroValue::Boolean(match operator {
+                    BinaryOperator::Less => ordering == "Ordering.Less",
+                    BinaryOperator::LessEqual => {
+                        ordering == "Ordering.Less" || ordering == "Ordering.Equal"
+                    }
+                    BinaryOperator::Greater => ordering == "Ordering.Greater",
+                    BinaryOperator::GreaterEqual => {
+                        ordering == "Ordering.Greater" || ordering == "Ordering.Equal"
+                    }
+                    _ => unreachable!(),
+                }));
+            }
             let ordering = match (&left, &right) {
-                (MacroValue::Number(left), MacroValue::Number(right)) => left.partial_cmp(right),
-                (MacroValue::BigInt(left), MacroValue::BigInt(right)) => Some(left.cmp(right)),
+                (MacroValue::Float(left), MacroValue::Float(right)) => left.partial_cmp(right),
+                (MacroValue::Int(left), MacroValue::Int(right)) => Some(left.cmp(right)),
                 _ => {
                     let (Some(left_units), Some(right_units)) =
                         (left.string_units(), right.string_units())
@@ -7146,7 +10552,7 @@ fn binary_type_error(
 }
 
 fn macro_array_index(key: &MacroValue, span: Span) -> MacroResult<usize> {
-    let MacroValue::Number(index) = key else {
+    let MacroValue::Int(index) = key else {
         return Err(MacroError::new(
             span,
             "macro-execution",
@@ -7164,12 +10570,19 @@ fn macro_values_equal(left: &MacroValue, right: &MacroValue) -> bool {
         | (MacroValue::Null, MacroValue::Null) => true,
         (MacroValue::Array(left), MacroValue::Array(right)) => left.identical(right),
         (MacroValue::Boolean(left), MacroValue::Boolean(right)) => left == right,
-        (MacroValue::Number(left), MacroValue::Number(right)) => left == right,
+        (MacroValue::Float(left), MacroValue::Float(right)) => left == right,
+        (MacroValue::Int(left), MacroValue::Int(right)) => left == right,
         (MacroValue::String(left), MacroValue::String(right)) => left == right,
         (MacroValue::UnpairedString(left), MacroValue::UnpairedString(right)) => left == right,
-        (MacroValue::BigInt(left), MacroValue::BigInt(right)) => left == right,
         (MacroValue::PreludeClass(left), MacroValue::PreludeClass(right)) => left == right,
-        (MacroValue::SemanticType(left), MacroValue::SemanticType(right)) => left == right,
+        (MacroValue::SemanticObject(_), MacroValue::SemanticObject(_)) => {
+            semantic_values_equal_values(left, right)
+        }
+        (MacroValue::Opaque(left), MacroValue::Opaque(right)) => {
+            let left = left.strip_prefix("enum:").unwrap_or(left);
+            let right = right.strip_prefix("enum:").unwrap_or(right);
+            left == right
+        }
         (MacroValue::Node(left), MacroValue::Node(right)) => {
             left.kind_name() == right.kind_name() && macro_nodes_equal(left, right)
         }
@@ -7192,8 +10605,8 @@ fn macro_value_to_string(value: &MacroValue, span: Span) -> MacroResult<Utf16Str
     match value {
         MacroValue::String(value) => Ok(value.as_str().into()),
         MacroValue::UnpairedString(value) => Ok(value.clone()),
-        MacroValue::Number(value) => Ok(format_number(*value).into()),
-        MacroValue::BigInt(value) => Ok(value.to_string().into()),
+        MacroValue::Float(value) => Ok(format_number(*value).into()),
+        MacroValue::Int(value) => Ok(value.to_string().into()),
         MacroValue::Boolean(value) => Ok(value.to_string().into()),
         MacroValue::Null => Ok("null".into()),
         MacroValue::Undefined | MacroValue::Void => Ok("undefined".into()),
@@ -7224,6 +10637,73 @@ fn format_number(value: f64) -> String {
     }
 }
 
+fn primitive_to_string_radix(span: Span, arguments: &[MacroValue]) -> MacroResult<u32> {
+    let value = match arguments.first() {
+        None | Some(MacroValue::Undefined) => return Ok(10),
+        Some(MacroValue::Int(value)) => *value as f64,
+        Some(MacroValue::Float(value)) => *value,
+        Some(other) => {
+            return Err(MacroError::new(
+                span,
+                "macro-argument-type",
+                format!(
+                    "`toString` radix must be a Number, got {}",
+                    other.type_description()
+                ),
+            ));
+        }
+    };
+    let radix = if value.is_finite() {
+        value.trunc()
+    } else {
+        f64::NAN
+    };
+    if !(2.0..=36.0).contains(&radix) {
+        return Err(MacroError::new(
+            span,
+            "macro-execution",
+            "`toString` radix must be between 2 and 36",
+        ));
+    }
+    Ok(radix as u32)
+}
+
+fn format_number_radix(value: f64, radix: u32) -> String {
+    if value.is_nan() {
+        return "NaN".to_owned();
+    }
+    if value == f64::INFINITY {
+        return "Infinity".to_owned();
+    }
+    if value == f64::NEG_INFINITY {
+        return "-Infinity".to_owned();
+    }
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if radix == 10 {
+        return format_number(value);
+    }
+    let integer = value.trunc() as i128;
+    let negative = integer < 0;
+    let mut value = integer.unsigned_abs();
+    let mut digits = Vec::new();
+    while value != 0 {
+        let digit = (value % radix as u128) as u8;
+        digits.push(char::from(
+            b"0123456789abcdefghijklmnopqrstuvwxyz"[digit as usize],
+        ));
+        value /= radix as u128;
+    }
+    if digits.is_empty() {
+        digits.push('0');
+    }
+    if negative {
+        digits.push('-');
+    }
+    digits.iter().rev().collect()
+}
+
 fn identifier_from_value(value: &MacroValue, span: Span) -> MacroResult<Identifier> {
     match value {
         MacroValue::String(name) => Ok(Identifier::new(span, name.clone())),
@@ -7240,678 +10720,2467 @@ fn identifier_from_value(value: &MacroValue, span: Span) -> MacroResult<Identifi
     }
 }
 
-fn factory_name(arguments: &[MacroValue], span: Span, factory: &str) -> MacroResult<Identifier> {
-    let Some(value) = arguments.first() else {
-        return Err(MacroError::new(
-            span,
-            "macro-execution",
-            format!("`{factory}` requires a name argument"),
-        ));
-    };
-    identifier_from_value(value, span)
+fn node_identifier(node: &MacroNode) -> Option<Identifier> {
+    match node {
+        MacroNode::Identifier(id) => Some(id.clone()),
+        MacroNode::Statement(statement) => match &statement.kind {
+            StatementKind::Class(d) => Some(d.name.clone()),
+            StatementKind::Interface(d) => Some(d.name.clone()),
+            StatementKind::Enum(d) => Some(d.name.clone()),
+            StatementKind::Function(d) => Some(d.name.clone()),
+            StatementKind::TypeAlias(d) => Some(d.name.clone()),
+            StatementKind::Macro(d) => Some(d.name.clone()),
+            _ => None,
+        },
+        MacroNode::ClassMember(member) => match &member.kind {
+            ClassMemberKind::Field(f) => f.name.as_identifier().cloned(),
+            ClassMemberKind::Method(m) => m.name.as_identifier().cloned(),
+            ClassMemberKind::Getter(g) | ClassMemberKind::Setter(g) => {
+                g.name.as_identifier().cloned()
+            }
+            _ => None,
+        },
+        MacroNode::InterfaceMember(member) => match &member.kind {
+            InterfaceMemberKind::Field(f) => f.name.as_identifier().cloned(),
+            InterfaceMemberKind::Method(m)
+            | InterfaceMemberKind::Getter(m)
+            | InterfaceMemberKind::Setter(m) => m.name.as_identifier().cloned(),
+            _ => None,
+        },
+        MacroNode::Parameter(p) => p.pattern.as_identifier().cloned(),
+        MacroNode::Annotation(a) => a.name.segments.last().cloned(),
+        MacroNode::Type(t) => match &t.kind {
+            TypeNodeKind::Named { name, .. } => Some(name.clone()),
+            _ => None,
+        },
+        MacroNode::Import(i) => i.named_imports.first().and_then(|s| {
+            s.local
+                .clone()
+                .or_else(|| s.imported.as_identifier().cloned())
+        }),
+        _ => None,
+    }
 }
 
-fn statement_list(
-    arguments: &[MacroValue],
+fn read_node_method_value(
+    node: &MacroNode,
+    name: &str,
+    _arguments: &[MacroValue],
     span: Span,
-    factory: &str,
-) -> MacroResult<Vec<Statement>> {
-    match arguments.get(1) {
-        Some(MacroValue::Array(values)) => values
-            .snapshot()
-            .iter()
-            .map(|value| match value {
-                MacroValue::Node(MacroNode::Statement(statement)) => Ok((**statement).clone()),
-                other => Err(MacroError::new(
+) -> MacroResult<MacroValue> {
+    let collection = |items: Vec<MacroNode>| {
+        Ok(MacroValue::Array(
+            items.into_iter().map(MacroValue::Node).collect(),
+        ))
+    };
+    match node {
+        MacroNode::Statement(statement) => match (&statement.kind, name) {
+            (StatementKind::Class(class), "getExpression" | "getIdentifier") => {
+                Ok(MacroValue::Node(MacroNode::Identifier(class.name.clone())))
+            }
+            (StatementKind::Class(class), "getMembers") => collection(
+                class
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(MacroNode::ClassMember)
+                    .collect(),
+            ),
+            (StatementKind::Class(class), "getTypeParameters") => collection(
+                class
+                    .type_parameters
+                    .iter()
+                    .map(|tp| {
+                        MacroNode::Type(Box::new(TypeNode {
+                            span: tp.span,
+                            kind: TypeNodeKind::Named {
+                                name: tp.name.clone(),
+                                arguments: Vec::new(),
+                            },
+                        }))
+                    })
+                    .collect(),
+            ),
+            (StatementKind::Class(class), "getAnnotations") => collection(
+                class
+                    .annotations
+                    .iter()
+                    .cloned()
+                    .map(MacroNode::Annotation)
+                    .collect(),
+            ),
+            (StatementKind::Class(class), "getExtends") => Ok(class
+                .extends
+                .as_ref()
+                .map(|heritage| match heritage {
+                    ClassHeritage::Type(t) => {
+                        MacroValue::Node(MacroNode::Type(Box::new(t.clone())))
+                    }
+                    ClassHeritage::Expression(e) => {
+                        MacroValue::Node(MacroNode::Expression(Box::new(e.clone())))
+                    }
+                })
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::Interface(interface), "getIdentifier") => Ok(MacroValue::Node(
+                MacroNode::Identifier(interface.name.clone()),
+            )),
+            (StatementKind::Interface(interface), "getMembers") => collection(
+                interface
+                    .members
+                    .iter()
+                    .cloned()
+                    .map(MacroNode::InterfaceMember)
+                    .collect(),
+            ),
+            (StatementKind::Interface(interface), "getExtends") => collection(
+                interface
+                    .extends
+                    .iter()
+                    .cloned()
+                    .map(|t| MacroNode::Type(Box::new(t)))
+                    .collect(),
+            ),
+            (StatementKind::Interface(interface), "getAnnotations") => collection(
+                interface
+                    .annotations
+                    .iter()
+                    .cloned()
+                    .map(MacroNode::Annotation)
+                    .collect(),
+            ),
+            (StatementKind::Enum(decl), "getIdentifier") => {
+                Ok(MacroValue::Node(MacroNode::Identifier(decl.name.clone())))
+            }
+            (StatementKind::Enum(decl), "getMembers") => collection(
+                decl.members
+                    .iter()
+                    .cloned()
+                    .map(|m| {
+                        MacroNode::Statement(Box::new(Statement {
+                            span: m.span,
+                            kind: StatementKind::Enum(EnumDeclaration {
+                                span: m.span,
+                                annotations: Vec::new(),
+                                name: m.name.clone(),
+                                type_parameters: Vec::new(),
+                                members: vec![m],
+                            }),
+                        }))
+                    })
+                    .collect(),
+            ),
+            (StatementKind::Function(function), "getIdentifier") => Ok(MacroValue::Node(
+                MacroNode::Identifier(function.name.clone()),
+            )),
+            (StatementKind::Function(function), "getParameters") => collection(
+                function
+                    .parameters
+                    .iter()
+                    .cloned()
+                    .map(MacroNode::Parameter)
+                    .collect(),
+            ),
+            (StatementKind::Function(function), "getReturnType") => Ok(function
+                .return_type
+                .clone()
+                .map(|t| MacroValue::Node(MacroNode::Type(Box::new(t))))
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::Function(function), "getBody") => Ok(MacroValue::Node(
+                MacroNode::Statement(Box::new(Statement {
+                    span: function.body.span,
+                    kind: StatementKind::Block(function.body.clone()),
+                })),
+            )),
+            (StatementKind::Function(function), "getAnnotations") => collection(
+                function
+                    .annotations
+                    .iter()
+                    .cloned()
+                    .map(MacroNode::Annotation)
+                    .collect(),
+            ),
+            (StatementKind::Macro(macro_declaration), "getIdentifier") => Ok(MacroValue::Node(
+                MacroNode::Identifier(macro_declaration.name.clone()),
+            )),
+            (StatementKind::Macro(macro_declaration), "getParameters") => collection(
+                macro_declaration
+                    .parameters
+                    .iter()
+                    .cloned()
+                    .map(MacroNode::Parameter)
+                    .collect(),
+            ),
+            (StatementKind::Macro(macro_declaration), "getReturnType") => Ok(macro_declaration
+                .return_type
+                .clone()
+                .map(|t| MacroValue::Node(MacroNode::Type(Box::new(t))))
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::Macro(macro_declaration), "getBody") => {
+                Ok(block_as_statement(&macro_declaration.body))
+            }
+            (StatementKind::Macro(macro_declaration), "getAnnotations") => collection(
+                macro_declaration
+                    .annotations
+                    .iter()
+                    .cloned()
+                    .map(MacroNode::Annotation)
+                    .collect(),
+            ),
+            (StatementKind::Block(block), "getStatements") => collection(
+                block
+                    .statements
+                    .iter()
+                    .cloned()
+                    .map(|s| MacroNode::Statement(Box::new(s)))
+                    .collect(),
+            ),
+            (StatementKind::Variable(variable), "getPattern") => Ok(variable
+                .declarations
+                .first()
+                .map(|d| {
+                    MacroValue::Node(MacroNode::Identifier(
+                        d.pattern
+                            .as_identifier()
+                            .cloned()
+                            .unwrap_or_else(|| Identifier::new(variable.span, "")),
+                    ))
+                })
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::Variable(variable), "getType") => Ok(variable
+                .declarations
+                .first()
+                .and_then(|d| d.type_node.as_ref())
+                .map(|t| MacroValue::Node(MacroNode::Type(Box::new(t.clone()))))
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::Variable(variable), "getInitializer") => Ok(variable
+                .declarations
+                .first()
+                .and_then(|d| d.initializer.as_ref())
+                .map(|e| MacroValue::Node(MacroNode::Expression(Box::new(e.clone()))))
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::Variable(variable), "getVariableKind") => Ok(MacroValue::String(
+                if variable.kind == VariableKind::Const {
+                    "VariableKind.Const"
+                } else {
+                    "VariableKind.Let"
+                }
+                .to_owned(),
+            )),
+            (StatementKind::Expression(expr), "getExpression") => Ok(MacroValue::Node(
+                MacroNode::Expression(Box::new(expr.expression.clone())),
+            )),
+            (StatementKind::Return(ret), "getValue") => Ok(ret
+                .argument
+                .as_ref()
+                .map(|e| MacroValue::Node(MacroNode::Expression(Box::new(e.clone()))))
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::If(branch), "getCondition") => Ok(MacroValue::Node(
+                MacroNode::Expression(Box::new(branch.condition.clone())),
+            )),
+            (StatementKind::If(branch), "getThenBranch") => Ok(MacroValue::Node(
+                MacroNode::Statement(branch.then_branch.clone()),
+            )),
+            (StatementKind::If(branch), "getElseBranch") => Ok(branch
+                .else_branch
+                .as_ref()
+                .map(|s| MacroValue::Node(MacroNode::Statement(s.clone())))
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::While(loop_statement), "getCondition") => Ok(MacroValue::Node(
+                MacroNode::Expression(Box::new(loop_statement.condition.clone())),
+            )),
+            (StatementKind::While(loop_statement), "getBody") => Ok(MacroValue::Node(
+                MacroNode::Statement(loop_statement.body.clone()),
+            )),
+            (StatementKind::Import(import), "getFrom") => {
+                Ok(MacroValue::String(import.source.value.clone()))
+            }
+            (StatementKind::Import(import), "getDefaultImport") => Ok(import
+                .default_import
+                .clone()
+                .map(|id| MacroValue::Node(MacroNode::Identifier(id)))
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::Import(import), "getNamespaceImport") => Ok(import
+                .namespace_import
+                .clone()
+                .map(|id| MacroValue::Node(MacroNode::Identifier(id)))
+                .unwrap_or(MacroValue::Undefined)),
+            (StatementKind::Import(import), "getSpecifiers") => collection(
+                import
+                    .named_imports
+                    .iter()
+                    .cloned()
+                    .map(|s| {
+                        MacroNode::Statement(Box::new(Statement {
+                            span: s.span,
+                            kind: StatementKind::Import(ImportDeclaration {
+                                span: s.span,
+                                annotations: Vec::new(),
+                                is_type_only: false,
+                                default_import: None,
+                                namespace_import: None,
+                                named_imports: vec![s],
+                                source: StringLiteral {
+                                    span: Span::empty(0),
+                                    value: String::new(),
+                                },
+                            }),
+                        }))
+                    })
+                    .collect(),
+            ),
+            _ => read_statement_member(
+                span,
+                &Statement {
+                    span: statement.span,
+                    kind: statement.kind.clone(),
+                },
+                name,
+            )
+            .map_err(|_| {
+                MacroError::new(
                     span,
                     "macro-execution",
-                    format!(
-                        "`{factory}` body arrays cannot contain {}",
-                        other.type_description()
-                    ),
-                )),
-            })
-            .collect(),
-        Some(MacroValue::Undefined) | None => Ok(Vec::new()),
-        Some(other) => Err(MacroError::new(
-            span,
-            "macro-execution",
-            format!(
-                "the second `{factory}` argument must be an array, got {}",
-                other.type_description()
+                    format!("unknown AST node method `{name}`"),
+                )
+            }),
+        },
+        MacroNode::Expression(expression) => match (&expression.kind, name) {
+            (ExpressionKind::Call { callee, .. }, "getCallee") => {
+                Ok(MacroValue::Node(MacroNode::Expression(callee.clone())))
+            }
+            (
+                ExpressionKind::Call {
+                    arguments: args, ..
+                },
+                "getArguments",
+            ) => collection(
+                args.iter()
+                    .filter_map(|a| match a {
+                        CallArgument::Expression(e) => {
+                            Some(MacroNode::Expression(Box::new(e.clone())))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
             ),
+            (ExpressionKind::Call { type_arguments, .. }, "getTypeArguments") => collection(
+                type_arguments
+                    .iter()
+                    .cloned()
+                    .map(|t| MacroNode::Type(Box::new(t)))
+                    .collect(),
+            ),
+            (ExpressionKind::Member { object, .. }, "getObject" | "getExpression") => {
+                Ok(MacroValue::Node(MacroNode::Expression(object.clone())))
+            }
+            (ExpressionKind::Member { property, .. }, "getProperty" | "getIdentifier") => {
+                Ok(MacroValue::Node(MacroNode::Identifier(property.clone())))
+            }
+            (ExpressionKind::Index { object, .. }, "getObject") => {
+                Ok(MacroValue::Node(MacroNode::Expression(object.clone())))
+            }
+            (ExpressionKind::Index { index, .. }, "getIndex") => {
+                Ok(MacroValue::Node(MacroNode::Expression(index.clone())))
+            }
+            (ExpressionKind::Binary { left, .. }, "getLeft") => {
+                Ok(MacroValue::Node(MacroNode::Expression(left.clone())))
+            }
+            (ExpressionKind::Binary { right, .. }, "getRight") => {
+                Ok(MacroValue::Node(MacroNode::Expression(right.clone())))
+            }
+            (ExpressionKind::Assignment { target, .. }, "getTarget") => {
+                Ok(MacroValue::Node(MacroNode::Expression(target.clone())))
+            }
+            (ExpressionKind::Assignment { value, .. }, "getValue") => {
+                Ok(MacroValue::Node(MacroNode::Expression(value.clone())))
+            }
+            (ExpressionKind::Conditional { condition, .. }, "getCondition") => {
+                Ok(MacroValue::Node(MacroNode::Expression(condition.clone())))
+            }
+            (ExpressionKind::Conditional { when_true, .. }, "getThen") => {
+                Ok(MacroValue::Node(MacroNode::Expression(when_true.clone())))
+            }
+            (ExpressionKind::Conditional { when_false, .. }, "getElse") => {
+                Ok(MacroValue::Node(MacroNode::Expression(when_false.clone())))
+            }
+            (ExpressionKind::ArrayLiteral(elements), "getElements") => collection(
+                elements
+                    .iter()
+                    .filter_map(|e| match e {
+                        ArrayElement::Expression(e) => {
+                            Some(MacroNode::Expression(Box::new(e.clone())))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            (ExpressionKind::Identifier(id), "getIdentifier" | "getExpression") => {
+                Ok(MacroValue::Node(MacroNode::Identifier(id.clone())))
+            }
+            (
+                ExpressionKind::As {
+                    expression: inner, ..
+                },
+                "getExpression",
+            ) => Ok(MacroValue::Node(MacroNode::Expression(inner.clone()))),
+            (ExpressionKind::As { type_node, .. }, "getType" | "getTypeNode") => Ok(
+                MacroValue::Node(MacroNode::Type(Box::new(type_node.clone()))),
+            ),
+            (ExpressionKind::InstanceOf { value, .. }, "getExpression") => {
+                Ok(MacroValue::Node(MacroNode::Expression(value.clone())))
+            }
+            (ExpressionKind::InstanceOf { type_node, .. }, "getType" | "getTypeNode") => Ok(
+                MacroValue::Node(MacroNode::Type(Box::new(type_node.clone()))),
+            ),
+            (ExpressionKind::Unary { operand, .. }, "getExpression") => {
+                Ok(MacroValue::Node(MacroNode::Expression(operand.clone())))
+            }
+            (ExpressionKind::Update { operand, .. }, "getExpression") => {
+                Ok(MacroValue::Node(MacroNode::Expression(operand.clone())))
+            }
+            (ExpressionKind::Parenthesized(inner), "getExpression") => {
+                Ok(MacroValue::Node(MacroNode::Expression(inner.clone())))
+            }
+            (ExpressionKind::This, "toString") => Ok(MacroValue::String("this".to_owned())),
+            (ExpressionKind::Super, "toString") => Ok(MacroValue::String("super".to_owned())),
+            _ => Ok(MacroValue::String(node_to_source(node))),
+        },
+        MacroNode::Type(type_node) => match (&type_node.kind, name) {
+            (TypeNodeKind::Named { arguments, .. }, "getTypeArguments") => collection(
+                arguments
+                    .iter()
+                    .cloned()
+                    .map(|t| MacroNode::Type(Box::new(t)))
+                    .collect(),
+            ),
+            (TypeNodeKind::Named { name: id, .. }, "getTarget" | "getIdentifier") => {
+                Ok(MacroValue::Node(MacroNode::Identifier(id.clone())))
+            }
+            (TypeNodeKind::Array(_) | TypeNodeKind::Readonly(_), "getElementType") => {
+                Ok(MacroValue::String(node_to_source(node)))
+            }
+            (
+                TypeNodeKind::Union(types)
+                | TypeNodeKind::Intersection(types)
+                | TypeNodeKind::Tuple(types),
+                "getTypes" | "getElements",
+            ) => collection(
+                types
+                    .iter()
+                    .cloned()
+                    .map(|t| MacroNode::Type(Box::new(t)))
+                    .collect(),
+            ),
+            _ => Ok(MacroValue::String(node_to_source(node))),
+        },
+        MacroNode::ClassMember(member) => match name {
+            "getIdentifier" | "getName" => Ok(node_identifier(node)
+                .map(|id| MacroValue::Node(MacroNode::Identifier(id)))
+                .unwrap_or_else(|| MacroValue::String(String::new()))),
+            _ => read_class_member(span, member, name),
+        },
+        MacroNode::InterfaceMember(_member) => match name {
+            "getIdentifier" | "getName" => Ok(node_identifier(node)
+                .map(|id| MacroValue::Node(MacroNode::Identifier(id)))
+                .unwrap_or_else(|| MacroValue::String(String::new()))),
+            _ => Ok(MacroValue::String(node_to_source(node))),
+        },
+        MacroNode::Parameter(parameter) => match name {
+            "getPattern" => Ok(MacroValue::Node(MacroNode::Identifier(
+                parameter
+                    .pattern
+                    .as_identifier()
+                    .cloned()
+                    .unwrap_or_else(|| Identifier::new(parameter.span, "")),
+            ))),
+            "getType" => Ok(parameter
+                .type_node
+                .clone()
+                .map(|t| MacroValue::Node(MacroNode::Type(Box::new(t))))
+                .unwrap_or(MacroValue::Undefined)),
+            "getDefaultValue" => Ok(parameter
+                .default_value
+                .clone()
+                .map(|e| MacroValue::Node(MacroNode::Expression(Box::new(e))))
+                .unwrap_or(MacroValue::Undefined)),
+            _ => Ok(MacroValue::String(node_to_source(node))),
+        },
+        MacroNode::Annotation(annotation) => match name {
+            "getExpression" => Ok(MacroValue::Node(MacroNode::Identifier(
+                annotation
+                    .name
+                    .segments
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| Identifier::new(annotation.span, "")),
+            ))),
+            "getArguments" => collection(
+                annotation
+                    .arguments
+                    .iter()
+                    .filter_map(|a| match a {
+                        AnnotationArgument::Expression(e) => {
+                            Some(MacroNode::Expression(Box::new(e.clone())))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            _ => Ok(MacroValue::String(node_to_source(node))),
+        },
+        MacroNode::Import(import) => match name {
+            "getFrom" => Ok(MacroValue::String(import.source.value.clone())),
+            _ => Ok(MacroValue::String(node_to_source(node))),
+        },
+        MacroNode::SourceFile(file) => match name {
+            "getStatements" => collection(
+                file.statements
+                    .iter()
+                    .cloned()
+                    .map(|s| MacroNode::Statement(Box::new(s)))
+                    .collect(),
+            ),
+            _ => Ok(MacroValue::String(node_to_source(node))),
+        },
+        MacroNode::Identifier(id) => match name {
+            "getName" => Ok(MacroValue::String(id.name.clone())),
+            _ => Ok(MacroValue::String(id.name.clone())),
+        },
+        MacroNode::Pattern(pattern) => Ok(MacroValue::String(pattern_to_source(pattern))),
+    }
+}
+
+fn mutate_node(
+    node: &MacroNode,
+    name: &str,
+    arguments: &[MacroValue],
+    span: Span,
+) -> MacroResult<MacroNode> {
+    let mut node = node.clone();
+    let string_arg = || {
+        arguments.first().and_then(|value| match value {
+            MacroValue::String(text) => Some(text.clone()),
+            _ => None,
+        })
+    };
+    let node_arg = || {
+        arguments.first().cloned().and_then(|value| match value {
+            MacroValue::Node(n) => Some(n),
+            _ => None,
+        })
+    };
+    match (&mut node, name) {
+        (MacroNode::Identifier(id), "setName") | (MacroNode::Identifier(id), "setValue") => {
+            if let Some(text) = string_arg() {
+                id.name = text;
+            }
+        }
+        (MacroNode::Statement(statement), "setName") => match &mut statement.kind {
+            StatementKind::Class(d) => {
+                if let Some(t) = string_arg() {
+                    d.name.name = t;
+                }
+            }
+            StatementKind::Interface(d) => {
+                if let Some(t) = string_arg() {
+                    d.name.name = t;
+                }
+            }
+            StatementKind::Enum(d) => {
+                if let Some(t) = string_arg() {
+                    d.name.name = t;
+                }
+            }
+            StatementKind::Function(d) => {
+                if let Some(t) = string_arg() {
+                    d.name.name = t;
+                }
+            }
+            StatementKind::Macro(d) => {
+                if let Some(t) = string_arg() {
+                    d.name.name = t;
+                }
+            }
+            StatementKind::TypeAlias(d) => {
+                if let Some(t) = string_arg() {
+                    d.name.name = t;
+                }
+            }
+            _ => {}
+        },
+        (MacroNode::Statement(statement), "setType") => {
+            if let StatementKind::TypeAlias(a) = &mut statement.kind {
+                if let Some(MacroNode::Type(t)) = node_arg() {
+                    a.body = TypeAliasBody::Alias(*t);
+                }
+            }
+        }
+        (MacroNode::Statement(statement), "setIdentifier") => {
+            if let (Some(MacroNode::Identifier(id)), StatementKind::Class(c)) =
+                (node_arg(), &mut statement.kind)
+            {
+                c.name = id;
+            }
+        }
+        (MacroNode::Statement(statement), "setExpression") => match &mut statement.kind {
+            StatementKind::Expression(e) => {
+                if let Some(MacroNode::Expression(x)) = node_arg() {
+                    e.expression = *x;
+                }
+            }
+            StatementKind::Return(r) => {
+                if let Some(MacroNode::Expression(x)) = node_arg() {
+                    r.argument = Some(*x);
+                }
+            }
+            _ => {}
+        },
+        (MacroNode::Statement(statement), "setCondition") => {
+            if let (Some(MacroNode::Expression(x)), StatementKind::If(i)) =
+                (node_arg(), &mut statement.kind)
+            {
+                i.condition = *x;
+            }
+        }
+        (MacroNode::Statement(statement), "setThenBranch") => {
+            if let (Some(MacroNode::Statement(x)), StatementKind::If(i)) =
+                (node_arg(), &mut statement.kind)
+            {
+                i.then_branch = x;
+            }
+        }
+        (MacroNode::Statement(statement), "setFunctionBody") => {
+            let _ = statement;
+        }
+        (MacroNode::Expression(expression), "setValue") => {
+            let value = arguments.first().cloned().unwrap_or(MacroValue::Undefined);
+            match &mut expression.kind {
+                ExpressionKind::IntLiteral(text) => {
+                    if let MacroValue::Int(n) = value {
+                        *text = n.to_string();
+                    }
+                }
+                ExpressionKind::FloatLiteral(text) => {
+                    if let MacroValue::Float(n) = value {
+                        *text = format_number(n);
+                    }
+                }
+                ExpressionKind::StringLiteral(s) => {
+                    if let MacroValue::String(t) = value {
+                        s.value = t;
+                    }
+                }
+                ExpressionKind::BooleanLiteral(b) => *b = truthy(&value),
+                ExpressionKind::Identifier(id) => {
+                    if let MacroValue::String(t) = value {
+                        id.name = t;
+                    }
+                }
+                _ => {}
+            }
+        }
+        (MacroNode::Expression(expression), "setCallee") => {
+            if let (Some(MacroNode::Expression(x)), ExpressionKind::Call { callee, .. }) =
+                (node_arg(), &mut expression.kind)
+            {
+                *callee = x;
+            }
+        }
+        (MacroNode::Expression(expression), "setExpression") => match &mut expression.kind {
+            ExpressionKind::Await(inner) | ExpressionKind::Parenthesized(inner) => {
+                if let Some(MacroNode::Expression(x)) = node_arg() {
+                    *inner = x;
+                }
+            }
+            _ => {}
+        },
+        (MacroNode::Type(type_node), "setTarget") => {
+            if let (Some(MacroNode::Identifier(x)), TypeNodeKind::Named { name, .. }) =
+                (node_arg(), &mut type_node.kind)
+            {
+                *name = x;
+            }
+        }
+        (MacroNode::Type(type_node), "setTypeArguments") => {
+            if let (Some(MacroValue::Array(values)), TypeNodeKind::Named { arguments, .. }) =
+                (arguments.first().cloned(), &mut type_node.kind)
+            {
+                arguments.clear();
+                for value in values.snapshot().iter() {
+                    if let MacroValue::Node(MacroNode::Type(t)) = value {
+                        arguments.push((**t).clone());
+                    }
+                }
+            }
+        }
+        (MacroNode::ClassMember(member), "setName") => {
+            if let Some(text) = string_arg() {
+                if let Some(id) = node_identifier(&MacroNode::ClassMember(member.clone())) {
+                    let _ = id;
+                    match &mut member.kind {
+                        ClassMemberKind::Field(f) => {
+                            if let MemberName::Identifier(id) = &mut f.name {
+                                id.name = text;
+                            }
+                        }
+                        ClassMemberKind::Method(m) => {
+                            if let MemberName::Identifier(id) = &mut m.name {
+                                id.name = text;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        _ => {
+            let _ = span;
+        }
+    }
+    Ok(node)
+}
+
+fn node_span(node: &MacroNode) -> Span {
+    match node {
+        MacroNode::SourceFile(file) => file.span,
+        MacroNode::Statement(statement) => statement.span,
+        MacroNode::Import(import) => import.span,
+        MacroNode::Type(type_node) => type_node.span,
+        MacroNode::Expression(expression) => expression.span,
+        MacroNode::Pattern(pattern) => pattern.span,
+        MacroNode::Identifier(identifier) => identifier.span,
+        MacroNode::Annotation(annotation) => annotation.span,
+        MacroNode::ClassMember(member) => member.span,
+        MacroNode::InterfaceMember(member) => member.span,
+        MacroNode::Parameter(parameter) => parameter.span,
+    }
+}
+
+fn empty_semantic_type(kind: &str) -> SemanticTypeValue {
+    let static_kind: &'static str = match kind {
+        "Class" => "Class",
+        "Keyword" => "Keyword",
+        "Literal" => "Literal",
+        "Function" => "Function",
+        "Union" => "Union",
+        "Intersection" => "Intersection",
+        "Tuple" => "Tuple",
+        "Enum" => "Enum",
+        "Interface" => "Interface",
+        _ => "Keyword",
+    };
+    SemanticTypeValue {
+        kind: static_kind,
+        display: kind.to_owned(),
+        data: std::rc::Rc::new(std::cell::RefCell::new(SemanticTypeData::default())),
+    }
+}
+
+/// Maps a macro-level severity number onto the compiler severity.
+///
+/// `std/ast` declares `DiagnosticSeverity` with `Info = 0`,
+/// `Error = 1` and `Warning = 2`; unknown numbers are treated as errors
+/// because an unrecognized severity must never silently downgrade a failure.
+fn macro_diagnostic_severity(severity: u8) -> DiagnosticSeverity {
+    match severity {
+        0 => DiagnosticSeverity::Info,
+        2 => DiagnosticSeverity::Warning,
+        _ => DiagnosticSeverity::Error,
+    }
+}
+
+fn enum_variant_number(value: &MacroValue) -> u8 {
+    match value {
+        MacroValue::Float(number) => *number as u8,
+        MacroValue::String(text) => match text.rsplit('.').next().unwrap_or(text) {
+            "Info" => 0,
+            "Error" | "Public" | "Let" | "Positive" | "Increment" | "Assign" | "This" => 1,
+            "Warning" | "Protected" | "Const" | "Negation" | "Decrement" => 2,
+            "Private" | "LogicalNot" => 3,
+            _ => 0,
+        },
+        MacroValue::Opaque(text) => enum_variant_number(&MacroValue::String(text.clone())),
+        _ => 1,
+    }
+}
+
+fn enum_variant_name(value: &MacroValue) -> Option<String> {
+    match value {
+        MacroValue::String(text) => Some(text.rsplit('.').next().unwrap_or(text).to_owned()),
+        MacroValue::Opaque(text) => Some(text.rsplit('.').next().unwrap_or(text).to_owned()),
+        _ => None,
+    }
+}
+
+fn ast_factory_category(node: &str) -> &'static str {
+    match node {
+        "Identifier" | "QualifiedName" => "Identifier",
+        "Annotation" => "Annotation",
+        "Parameter" => "Parameter",
+        "ClassDeclaration"
+        | "InterfaceDeclaration"
+        | "EnumDeclaration"
+        | "TypeDeclaration"
+        | "FunctionDeclaration"
+        | "NamespaceDeclaration"
+        | "ImportDeclaration"
+        | "ExportDeclaration"
+        | "ExportDefaultDeclaration" => "Declaration",
+        "BlockStatement"
+        | "VariableStatement"
+        | "TypeStatement"
+        | "ReturnStatement"
+        | "BreakStatement"
+        | "ContinueStatement"
+        | "IfStatement"
+        | "WhileStatement"
+        | "DoWhileStatement"
+        | "ForStatement"
+        | "ForInStatement"
+        | "ForOfStatement"
+        | "TryStatement"
+        | "ExpressionStatement" => "Statement",
+        "IntLiteral"
+        | "StringLiteral"
+        | "BooleanLiteral"
+        | "FloatLiteral"
+        | "NullLiteral"
+        | "UndefinedLiteral"
+        | "ArrayLiteral"
+        | "TemplateLiteral"
+        | "SpreadExpression"
+        | "CallExpression"
+        | "MemberExpression"
+        | "IndexExpression"
+        | "BinaryExpression"
+        | "UnaryExpression"
+        | "UpdateExpression"
+        | "AssignmentExpression"
+        | "ConditionalExpression"
+        | "InstanceOfExpression"
+        | "AsExpression"
+        | "ArrowFunctionExpression" => "Expression",
+        "TypeReference" | "ArrayType" | "UnionType" | "IntersectionType" | "TupleType"
+        | "LiteralType" | "KeywordType" => "TypeNode",
+        "IdentifierPattern"
+        | "WildcardPattern"
+        | "LiteralPattern"
+        | "FloatConstantPattern"
+        | "TypePattern"
+        | "OrPattern"
+        | "ArrayPattern"
+        | "EnumPattern" => "Pattern",
+        "AnnotationDeclaration" | "DeclareGlobalDeclaration" => "Declaration",
+        "ClassFieldDeclaration"
+        | "ClassMethodDeclaration"
+        | "ClassGetterDeclaration"
+        | "ClassSetterDeclaration"
+        | "ClassConstructorDeclaration"
+        | "StaticBlockDeclaration" => "ClassMember",
+        "InterfaceFieldDeclaration"
+        | "InterfaceMethodDeclaration"
+        | "InterfaceGetterDeclaration"
+        | "InterfaceSetterDeclaration"
+        | "InterfaceCallSignature"
+        | "InterfaceConstructSignature" => "InterfaceMember",
+        "GeneratorFunctionExpression"
+        | "MatchExpression"
+        | "AwaitExpression"
+        | "YieldExpression"
+        | "ImportExpression"
+        | "QuoteExpression" => "Expression",
+        "TypeQuery" | "IndexedAccessType" | "InferType" | "TypeMatch" | "ConditionalType"
+        | "ParenthesizedType" => "TypeNode",
+        "MatchArm" | "TypeMatchArm" => "Node",
+        _ => "Node",
+    }
+}
+
+fn ast_factory_source_arg(
+    arguments: &[MacroValue],
+    index: usize,
+    span: Span,
+) -> MacroResult<String> {
+    let value = arguments.get(index).ok_or_else(|| {
+        MacroError::new(
+            span,
+            "macro-argument-type",
+            format!("missing factory argument #{}", index + 1),
+        )
+    })?;
+    macro_value_source(value, span)
+}
+
+fn macro_value_source(value: &MacroValue, span: Span) -> MacroResult<String> {
+    Ok(match value {
+        MacroValue::String(text) => format!("{:?}", text),
+        MacroValue::UnpairedString(_) => return Err(unpaired_string_error(span, "AST factory")),
+        MacroValue::Float(number) => format_number(*number),
+        MacroValue::Int(value) => value.to_string(),
+        MacroValue::Boolean(value) => value.to_string(),
+        MacroValue::Null => "null".to_owned(),
+        MacroValue::Undefined | MacroValue::Void => "undefined".to_owned(),
+        MacroValue::Node(node) => node_to_source(node),
+        MacroValue::Array(values) => {
+            let mut items = Vec::new();
+            for value in values.snapshot().iter() {
+                items.push(macro_value_source(value, span)?);
+            }
+            format!("[{}]", items.join(", "))
+        }
+        other => enum_variant_name(other).unwrap_or_else(|| other.type_description().to_owned()),
+    })
+}
+
+fn synthesize_ast_factory_source(
+    node: &str,
+    args: &[MacroValue],
+    span: Span,
+) -> MacroResult<String> {
+    let a = |i: usize| ast_factory_source_arg(args, i, span);
+    let opt = |i: usize| -> MacroResult<Option<String>> {
+        match args.get(i) {
+            None | Some(MacroValue::Undefined) | Some(MacroValue::Null) => Ok(None),
+            _ => a(i).map(Some),
+        }
+    };
+    let boolean = |i: usize| args.get(i).is_some_and(truthy);
+    let id = |i: usize| match args.get(i) {
+        Some(MacroValue::String(s)) => Ok(s.clone()),
+        _ => a(i),
+    };
+    let ok = |source: String| Ok(source);
+    let array_sources = |i: usize| -> Vec<String> {
+        match args.get(i) {
+            Some(MacroValue::Array(list)) => list
+                .snapshot()
+                .iter()
+                .filter_map(|value| match value {
+                    MacroValue::Node(node) => Some(node_to_source(node)),
+                    MacroValue::String(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    };
+    let parameters = |i: usize| -> String { array_sources(i).join(", ") };
+    match node {
+        "QualifiedName" => ok(format!("{}::{}", a(0)?, a(1)?)),
+        "Interpolation" => ok(format!("${}{}", if boolean(1) { "..." } else { "" }, a(0)?)),
+        "Annotation" => {
+            let mut source = format!("@{}", a(0)?);
+            if let Some(list) = opt(1)? {
+                source.push_str(&list);
+            }
+            ok(source)
+        }
+        "Parameter" => {
+            let mut source = String::new();
+            if args
+                .get(3)
+                .is_some_and(|value| !matches!(value, MacroValue::Undefined))
+            {
+                if let Some(modifier) = enum_variant_name(&args[3]) {
+                    source.push_str(&modifier.to_lowercase());
+                    source.push(' ');
+                }
+            }
+            let pattern = opt(2)?;
+            let pattern_text = a(0)?;
+            source.push_str(&pattern.map_or(pattern_text.clone(), |p| {
+                format!("{} = {}", pattern_text, p)
+            }));
+            if let Some(ty) = opt(1)? {
+                source.push_str(&format!(": {}", ty));
+            }
+            ok(source)
+        }
+        "TypeParameter" => {
+            let mut source = a(0)?;
+            if let Some(c) = opt(1)? {
+                source.push_str(&format!(" extends {}", c));
+            }
+            if let Some(d) = opt(2)? {
+                source.push_str(&format!(" = {}", d));
+            }
+            ok(source)
+        }
+        "ClassDeclaration" => {
+            let mut source = String::from("class ");
+            source.push_str(&id(0)?);
+            if let Some(tp) = opt(2)? {
+                source.push_str(&tp);
+            }
+            source.push_str(" { ");
+            if let Some(m) = opt(1)? {
+                source.push_str(m.trim_matches(|c| c == '[' || c == ']'));
+            }
+            source.push_str(" }");
+            ok(source)
+        }
+        "InterfaceDeclaration" => {
+            let mut source = format!("interface {} ", id(0)?);
+            if let Some(tp) = opt(2)? {
+                source.push_str(&tp);
+                source.push(' ');
+            }
+            source.push_str("{ ");
+            if let Some(m) = opt(1)? {
+                source.push_str(m.trim_matches(|c| c == '[' || c == ']'));
+            }
+            source.push_str(" }");
+            ok(source)
+        }
+        "EnumDeclaration" => ok(format!(
+            "enum {} {{ {} }}",
+            id(0)?,
+            opt(1)?.map_or_else(Default::default, |m| m
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "EnumMember" => ok(format!(
+            "{}{}",
+            id(0)?,
+            opt(2)?.map_or_else(Default::default, |v| format!(" = {}", v))
+        )),
+        "TypeDeclaration" | "TypeStatement" => ok(format!(
+            "type {} = {}",
+            id(0)?,
+            if node == "TypeDeclaration" {
+                a(1)?
+                    .trim_matches(|c| c == '{' || c == '}')
+                    .trim()
+                    .to_owned()
+            } else {
+                a(1)?
+            }
+        )),
+        "FunctionDeclaration" => {
+            let mut source = String::new();
+            if boolean(4) {
+                source.push_str("async ");
+            }
+            source.push_str("function ");
+            if let Some(name) = opt(0)? {
+                source.push_str(&if matches!(args.first(), Some(MacroValue::String(_))) {
+                    id(0)?
+                } else {
+                    name
+                });
+            }
+            if let Some(tp) = opt(3)? {
+                source.push_str(&tp);
+            }
+            source.push('(');
+            if let Some(p) = args.get(1).and_then(|v| v.as_array()) {
+                let mut ps = Vec::new();
+                for v in p.snapshot().iter() {
+                    ps.push(macro_value_source(v, span)?);
+                }
+                source.push_str(&ps.join(", "));
+            }
+            source.push(')');
+            if let Some(r) = opt(4)? {
+                source.push_str(&format!(": {}", r));
+            }
+            source.push(' ');
+            source.push_str(&opt(2)?.unwrap_or_else(|| "{ }".to_owned()));
+            ok(source)
+        }
+        "MacroDeclaration" => {
+            let mut source = String::from("macro ");
+            source.push_str(&id(0)?);
+            if let Some(tp) = opt(3)? {
+                source.push_str(&tp);
+            }
+            source.push('(');
+            if let Some(p) = args.get(1).and_then(|v| v.as_array()) {
+                let mut ps = Vec::new();
+                for v in p.snapshot().iter() {
+                    ps.push(macro_value_source(v, span)?);
+                }
+                source.push_str(&ps.join(", "));
+            }
+            source.push(')');
+            source.push(' ');
+            source.push_str(&opt(2)?.unwrap_or_else(|| "{ }".to_owned()));
+            ok(source)
+        }
+        "NamespaceDeclaration" => ok(format!(
+            "namespace {} {{ {} }}",
+            id(0)?,
+            opt(1)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "ImportDeclaration" => {
+            let mut source = String::from("import ");
+            if boolean(4) {
+                source.push_str("type ");
+            }
+            if let Some(d) = opt(2)? {
+                source.push_str(&d);
+                source.push_str(", ");
+            }
+            if let Some(n) = opt(3)? {
+                source.push_str(&format!("* as {} ", n));
+            }
+            if let Some(s) = opt(1)? {
+                source.push_str(&s);
+            }
+            source.push_str(" from ");
+            source.push_str(&a(0)?);
+            ok(source)
+        }
+        "ImportSpecifier" => {
+            let imported = a(0)?;
+            ok(format!(
+                "{}{}",
+                opt(1)?.map_or(format!("{} as {}", imported, "{local}"), |l| format!(
+                    "{} as {}",
+                    imported, l
+                )),
+                if boolean(2) { " type" } else { "" }
+            )
+            .replace("{local}", &opt(1)?.unwrap_or_default()))
+        }
+        "ExportDeclaration" => {
+            let mut source = String::from("export ");
+            if boolean(1) {
+                source.push_str("type ");
+            }
+            if boolean(2) {
+                source.push('*');
+            } else if let Some(s) = opt(0)? {
+                source.push_str(&s);
+            }
+            if let Some(f) = opt(3)? {
+                source.push_str(&format!(" from {}", f));
+            }
+            ok(source)
+        }
+        "ExportSpecifier" => ok(format!(
+            "{}{}{}",
+            a(0)?,
+            opt(1)?.map_or_else(Default::default, |e| format!(" as {}", e)),
+            if boolean(2) { " type" } else { "" }
+        )),
+        "ExportDefaultDeclaration" => ok(format!("export default {}", a(0)?)),
+        "BlockStatement" => ok(format!(
+            "{{ {} }}",
+            opt(0)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "VariableStatement" => {
+            let kind = args
+                .first()
+                .and_then(enum_variant_name)
+                .unwrap_or_else(|| "let".to_owned())
+                .to_lowercase();
+            let mut source = format!("{} {}", kind, a(1)?);
+            if let Some(t) = opt(2)? {
+                source.push_str(&format!(": {}", t));
+            }
+            if let Some(i) = opt(3)? {
+                source.push_str(&format!(" = {}", i));
+            }
+            ok(source)
+        }
+        "IfStatement" => ok(format!(
+            "if ({}) {} {}",
+            a(0)?,
+            a(1)?,
+            opt(2)?.map_or_else(Default::default, |e| format!("else {}", e))
+        )),
+        "WhileStatement" => ok(format!("while ({}) {}", a(0)?, a(1)?)),
+        "DoWhileStatement" => ok(format!("do {} while ({})", a(1)?, a(0)?)),
+        "ForStatement" => {
+            let init = match args.first() {
+                None | Some(MacroValue::Undefined) | Some(MacroValue::Null) => String::new(),
+                Some(_) => a(0)?,
+            };
+            ok(format!(
+                "for ({}; {}; {}) {}",
+                init,
+                opt(1)?.unwrap_or_default(),
+                opt(2)?.unwrap_or_default(),
+                a(3)?
+            ))
+        }
+        "ForInStatement" => ok(format!("for (const {} in {}) {}", a(0)?, a(1)?, a(2)?)),
+        "ForOfStatement" => ok(format!(
+            "for {}(const {} of {}) {}",
+            if boolean(3) { "await " } else { "" },
+            a(0)?,
+            a(1)?,
+            a(2)?
+        )),
+        "ReturnStatement" => ok(format!(
+            "return{}",
+            opt(0)?.map_or_else(Default::default, |v| format!(" {}", v))
+        )),
+        "BreakStatement" => ok(format!(
+            "break{}",
+            opt(0)?.map_or_else(Default::default, |v| format!(" {}", v))
+        )),
+        "ContinueStatement" => ok(format!(
+            "continue{}",
+            opt(0)?.map_or_else(Default::default, |v| format!(" {}", v))
+        )),
+        "TryStatement" => ok(format!(
+            "try {} {} {}",
+            a(0)?,
+            opt(1)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned()),
+            opt(2)?.map_or_else(Default::default, |f| format!("finally {}", f))
+        )),
+        "CatchClause" => ok(format!(
+            "catch{} {}",
+            opt(0)?.map_or_else(Default::default, |p| format!(" ({})", p)),
+            opt(2)?.unwrap_or_else(|| "{ }".to_owned())
+        )),
+        "ExpressionStatement" => ok(format!("{};", a(0)?)),
+        "IntLiteral" => ok(match args.first() {
+            Some(MacroValue::Int(n)) => n.to_string(),
+            _ => a(0)?,
+        }),
+        "FloatLiteral" => ok(match args.first() {
+            Some(MacroValue::Float(n)) => format_number(*n),
+            _ => a(0)?,
+        }),
+        "StringLiteral" => ok(a(0)?),
+        "BooleanLiteral" => ok(a(0)?),
+        "RegExpLiteral" => {
+            let pattern = match args.first() {
+                Some(MacroValue::String(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let flags = match args.get(1) {
+                Some(MacroValue::String(s)) => s.clone(),
+                _ => String::new(),
+            };
+            ok(format!("/{}/{}", pattern, flags))
+        }
+        "NullLiteral" => ok("null".to_owned()),
+        "UndefinedLiteral" => ok("undefined".to_owned()),
+        "ArrayLiteral" => ok(format!(
+            "[{}]",
+            opt(0)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "TemplateLiteral" => {
+            let quasis = match args.first().and_then(|v| v.as_array()) {
+                Some(list) => list
+                    .snapshot()
+                    .iter()
+                    .filter_map(|v| match v {
+                        MacroValue::String(s) => Some(s.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>(),
+                None => Vec::new(),
+            };
+            let interps = match args.get(1) {
+                Some(MacroValue::Array(list)) => list
+                    .snapshot()
+                    .iter()
+                    .filter_map(|v| {
+                        if let MacroValue::Node(n) = v {
+                            Some(node_to_source(n))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect::<Vec<String>>(),
+                _ => Vec::new(),
+            };
+            let mut source = String::from("`");
+            for (i, q) in quasis.iter().enumerate() {
+                source.push_str(q);
+                if let Some(e) = interps.get(i) {
+                    source.push_str("${");
+                    source.push_str(e);
+                    source.push('}');
+                }
+            }
+            source.push('`');
+            ok(source)
+        }
+        "SpreadExpression" => ok(format!("...{}", a(0)?)),
+        "ThisExpression" => ok("this".to_owned()),
+        "SuperExpression" => ok("super".to_owned()),
+        "ParenthesizedExpression" => ok(format!("({})", a(0)?)),
+        "UnaryExpression" => {
+            let op = match args.first().and_then(enum_variant_name).as_deref() {
+                Some("Positive") => "+",
+                Some("Negation") => "-",
+                Some("LogicalNot") => "!",
+                Some("BitwiseNot") => "~",
+                _ => "~",
+            };
+            ok(format!("{}{}", op, a(1)?))
+        }
+        "UpdateExpression" => {
+            let op = if enum_variant_name(args.first().unwrap_or(&MacroValue::Undefined)).as_deref()
+                == Some("Decrement")
+            {
+                "--"
+            } else {
+                "++"
+            };
+            ok(if boolean(2) {
+                format!("{}{}", op, a(1)?)
+            } else {
+                format!("{}{}", a(1)?, op)
+            })
+        }
+        "BinaryExpression" => {
+            let op = match args.get(1).and_then(enum_variant_name).as_deref() {
+                Some("Add") => "+",
+                Some("Subtract") => "-",
+                Some("Multiply") => "*",
+                Some("Divide") => "/",
+                Some("Remainder") => "%",
+                Some("Exponent") => "**",
+                Some("Equal") | Some("NotEqual") => {
+                    if args.get(3).is_some_and(truthy) {
+                        if enum_variant_name(&args[1]).as_deref() == Some("Equal") {
+                            "==="
+                        } else {
+                            "!=="
+                        }
+                    } else if enum_variant_name(&args[1]).as_deref() == Some("Equal") {
+                        "=="
+                    } else {
+                        "!="
+                    }
+                }
+                Some("Less") => "<",
+                Some("LessEqual") => "<=",
+                Some("Greater") => ">",
+                Some("GreaterEqual") => ">=",
+                Some("LogicalAnd") => "&&",
+                Some("LogicalOr") => "||",
+                Some("NullishCoalescing") => "??",
+                _ => "+",
+            };
+            ok(format!("{} {} {}", a(0)?, op, a(2)?))
+        }
+        "AssignmentExpression" => {
+            let op = match args.get(1).and_then(enum_variant_name).as_deref() {
+                Some("AddAssign") => "+=",
+                Some("SubtractAssign") => "-=",
+                _ => "=",
+            };
+            ok(format!("{} {} {}", a(0)?, op, a(2)?))
+        }
+        "ConditionalExpression" => ok(format!("{} ? {} : {}", a(0)?, a(1)?, a(2)?)),
+        "InstanceOfExpression" => ok(format!("{} instanceof {}", a(0)?, a(1)?)),
+        "AsExpression" => ok(format!("{} as {}", a(0)?, a(1)?)),
+        "MemberExpression" => ok(format!(
+            "{}{}{}",
+            a(0)?,
+            if boolean(2) { "?." } else { "." },
+            a(1)?
+        )),
+        "IndexExpression" => ok(format!(
+            "{}{}[{}]",
+            a(0)?,
+            if boolean(2) { "?." } else { "" },
+            a(1)?
+        )),
+        "CallExpression" => ok(format!(
+            "{}({})",
+            a(0)?,
+            opt(1)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "ArrowFunctionExpression" => {
+            let mut ps = Vec::new();
+            if let Some(MacroValue::Array(list)) = args.first() {
+                for p in list.snapshot().iter() {
+                    ps.push(macro_value_source(p, span)?);
+                }
+            }
+            let body = opt(1)?.unwrap_or_else(|| "{}".to_owned());
+            ok(format!(
+                "{}({}) => {}",
+                if boolean(3) { "async " } else { "" },
+                ps.join(", "),
+                body
+            ))
+        }
+        "TypeReference" => {
+            let mut source = match args.first() {
+                Some(MacroValue::String(name)) => name.clone(),
+                _ => a(0)?,
+            };
+            if let Some(ta) = opt(1)? {
+                source.push_str(&ta);
+            }
+            ok(source)
+        }
+        "UnionType" => ok(format!(
+            "({})",
+            opt(0)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "IntersectionType" => ok(format!(
+            "({})",
+            opt(0)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "ArrayType" => ok(format!(
+            "{}{}",
+            if boolean(1) { "readonly " } else { "" },
+            match a(0)? {
+                s if s.ends_with(')') => s,
+                s => format!("({})", s),
+            }
+        ) + "[]"),
+        "TupleType" => ok(format!(
+            "{}[{}{}]",
+            if boolean(1) { "readonly " } else { "" },
+            "",
+            opt(0)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "TupleElement" => ok(format!(
+            "{}{}{}",
+            if boolean(2) { "..." } else { "" },
+            a(0)?,
+            if boolean(1) { "?" } else { "" }
+        )),
+        "LiteralType" => ok(a(0)?),
+        "KeywordType" => {
+            let kind = args
+                .first()
+                .and_then(enum_variant_name)
+                .unwrap_or_else(|| "unknown".to_owned());
+            ok(match kind.as_str() {
+                "Unknown" => "unknown",
+                "Never" => "never",
+                "Void" => "void",
+                "This" => "this",
+                _ => "unknown",
+            }
+            .to_owned())
+        }
+        "IdentifierPattern" => ok(format!(
+            "{}{}",
+            if boolean(1) { "mut " } else { "" },
+            id(0)?
+        )),
+        "WildcardPattern" => ok("_".to_owned()),
+        "LiteralPattern" => ok(a(0)?),
+        "FloatConstantPattern" => ok(match args.first().and_then(enum_variant_name).as_deref() {
+            Some("NaN") => "NaN",
+            Some("Infinity") => "Infinity",
+            Some("NegativeInfinity") => "-Infinity",
+            _ => "NaN",
+        }
+        .to_owned()),
+        "TypePattern" => {
+            let mut source = if boolean(2) {
+                "mut ".to_owned()
+            } else {
+                String::new()
+            };
+            if let Some(id) = opt(1)? {
+                source.push_str(&format!("{}: ", id));
+            }
+            let _ = a(0);
+            source.push_str(&a(0)?);
+            ok(source)
+        }
+        "OrPattern" => ok(format!(
+            "|{}",
+            opt(0)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "ArrayPattern" => ok(format!(
+            "[{}]",
+            opt(0)?.map_or_else(Default::default, |s| s
+                .trim_matches(|c| c == '[' || c == ']')
+                .to_owned())
+        )),
+        "EnumPattern" => {
+            let mut source = a(0)?;
+            if let Some(p) = opt(1)? {
+                source.push_str(&format!(
+                    "({})",
+                    p.trim_matches(|c| c == '[' || c == ']').to_owned()
+                ));
+            }
+            ok(source)
+        }
+        "AnnotationDeclaration" => {
+            let mut source = String::new();
+            for annotation in array_sources(2) {
+                source.push_str(&annotation);
+                source.push(' ');
+            }
+            source.push_str("annotation ");
+            source.push_str(&id(0)?);
+            if let Some(list) = opt(1)? {
+                source.push_str(list.trim_matches(|c| c == '[' || c == ']'));
+            }
+            source.push_str(" { }");
+            ok(source)
+        }
+        "DeclareGlobalDeclaration" => {
+            let mut source = String::from("declare global { ");
+            for statement in array_sources(0) {
+                source.push_str(&statement);
+                source.push(' ');
+            }
+            source.push('}');
+            ok(source)
+        }
+        "ClassFieldDeclaration" => {
+            let mut source = id(0)?;
+            if let Some(type_node) = opt(1)? {
+                source.push_str(&format!(": {type_node}"));
+            }
+            if let Some(initializer) = opt(2)? {
+                source.push_str(&format!(" = {initializer}"));
+            }
+            ok(source)
+        }
+        "ClassMethodDeclaration" => {
+            let mut source = id(0)?;
+            source.push('(');
+            source.push_str(&parameters(1));
+            source.push(')');
+            if let Some(return_type) = opt(3)? {
+                source.push_str(&format!(": {return_type}"));
+            }
+            source.push(' ');
+            source.push_str(&opt(2)?.unwrap_or_else(|| "{ }".to_owned()));
+            ok(source)
+        }
+        "ClassGetterDeclaration" => {
+            let mut source = format!("get {}", id(0)?);
+            if let Some(return_type) = opt(2)? {
+                source.push_str(&format!("(): {return_type}"));
+            }
+            source.push(' ');
+            source.push_str(&opt(1)?.unwrap_or_else(|| "{ }".to_owned()));
+            ok(source)
+        }
+        "ClassSetterDeclaration" => {
+            let mut source = format!("set {}", id(0)?);
+            source.push('(');
+            source.push_str(&parameters(1));
+            source.push(')');
+            source.push(' ');
+            source.push_str(&opt(2)?.unwrap_or_else(|| "{ }".to_owned()));
+            ok(source)
+        }
+        "ClassConstructorDeclaration" => {
+            let mut source = String::from("constructor(");
+            source.push_str(&parameters(0));
+            source.push(')');
+            source.push(' ');
+            source.push_str(&opt(1)?.unwrap_or_else(|| "{ }".to_owned()));
+            ok(source)
+        }
+        "StaticBlockDeclaration" => ok(format!(
+            "static {}",
+            opt(0)?.unwrap_or_else(|| "{ }".to_owned())
+        )),
+        "InterfaceFieldDeclaration" => ok(format!("{}: {}", id(0)?, a(1)?)),
+        "InterfaceMethodDeclaration" => {
+            let mut source = id(0)?;
+            source.push('(');
+            source.push_str(&parameters(1));
+            source.push(')');
+            if let Some(return_type) = opt(2)? {
+                source.push_str(&format!(": {return_type}"));
+            }
+            ok(source)
+        }
+        "InterfaceGetterDeclaration" => {
+            let mut source = format!("get {}", id(0)?);
+            if let Some(return_type) = opt(1)? {
+                source.push_str(&format!("(): {return_type}"));
+            }
+            ok(source)
+        }
+        "InterfaceSetterDeclaration" => {
+            let mut source = format!("set {}", id(0)?);
+            source.push('(');
+            source.push_str(&parameters(1));
+            source.push(')');
+            ok(source)
+        }
+        "InterfaceCallSignature" => {
+            let mut source = String::from("(");
+            source.push_str(&parameters(0));
+            source.push(')');
+            if let Some(return_type) = opt(1)? {
+                source.push_str(&format!(": {return_type}"));
+            }
+            ok(source)
+        }
+        "InterfaceConstructSignature" => {
+            let mut source = String::from("new (");
+            source.push_str(&parameters(0));
+            source.push(')');
+            if let Some(return_type) = opt(1)? {
+                source.push_str(&format!(": {return_type}"));
+            }
+            ok(source)
+        }
+        "GeneratorFunctionExpression" => {
+            let mut source = String::new();
+            if boolean(3) {
+                source.push_str("async ");
+            }
+            source.push_str("function*");
+            if let Some(type_parameters) = opt(2)? {
+                if !type_parameters
+                    .trim_matches(|c| c == '[' || c == ']')
+                    .is_empty()
+                {
+                    source.push_str(&type_parameters);
+                }
+            }
+            source.push('(');
+            source.push_str(&parameters(0));
+            source.push(')');
+            source.push(' ');
+            source.push_str(&opt(1)?.unwrap_or_else(|| "{ }".to_owned()));
+            ok(source)
+        }
+        "MatchExpression" => {
+            let mut source = format!("match ({}) {{ ", a(0)?);
+            source.push_str(&array_sources(1).join(", "));
+            source.push_str(" }");
+            ok(source)
+        }
+        "MatchArm" => {
+            let mut source = a(0)?;
+            if let Some(guard) = opt(2)? {
+                source.push_str(&format!(" if {guard}"));
+            }
+            source.push_str(" => ");
+            source.push_str(&a(1)?);
+            ok(source)
+        }
+        "AwaitExpression" => ok(format!("await {}", a(0)?)),
+        "YieldExpression" => {
+            let mut source = String::from("yield");
+            if boolean(1) {
+                source.push('*');
+            }
+            if let Some(value) = opt(0)? {
+                source.push(' ');
+                source.push_str(&value);
+            }
+            ok(source)
+        }
+        "ImportExpression" => ok(format!("import({})", a(0)?)),
+        "QuoteExpression" => ok(format!("quote {{ {} }}", a(0)?)),
+        "TypeQuery" => ok(format!("typeof {}", id(0)?)),
+        "IndexedAccessType" => ok(format!("{}[{}]", a(0)?, a(1)?)),
+        "InferType" => {
+            let mut source = format!("infer {}", id(0)?);
+            if let Some(constraint) = opt(1)? {
+                source.push_str(&format!(" extends {constraint}"));
+            }
+            ok(source)
+        }
+        "TypeMatch" => {
+            let mut source = format!("match ({}) {{ ", a(0)?);
+            source.push_str(&array_sources(1).join(", "));
+            source.push_str(" }");
+            ok(source)
+        }
+        "TypeMatchArm" => {
+            let mut source = a(0)?;
+            if let Some(guard) = opt(2)? {
+                source.push_str(&format!(" if {guard}"));
+            }
+            source.push_str(" => ");
+            source.push_str(&a(1)?);
+            ok(source)
+        }
+        "ConditionalType" => ok(format!(
+            "{} extends {} ? {} : {}",
+            a(0)?,
+            a(1)?,
+            a(2)?,
+            a(3)?
+        )),
+        "ParenthesizedType" => ok(format!("({})", a(0)?)),
+        _ => Err(MacroError::new(
+            span,
+            "macro-unsupported",
+            format!("unknown AST factory `{node}.create`"),
         )),
     }
 }
 
-fn create_annotation_factory(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let value = arguments.first().ok_or_else(|| {
-        MacroError::new(
-            span,
-            "macro-execution",
-            "`createAnnotation` requires an Annotation node",
-        )
-    })?;
-    let MacroValue::Node(MacroNode::Annotation(annotation)) = value else {
-        return Err(MacroError::new(
+fn node_to_source(node: &MacroNode) -> String {
+    match node {
+        MacroNode::Identifier(identifier) => identifier.name.clone(),
+        MacroNode::SourceFile(file) => file
+            .statements
+            .iter()
+            .map(|statement| node_to_source(&MacroNode::Statement(Box::new(statement.clone()))))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        MacroNode::Type(type_node) => type_node_to_source(type_node),
+        MacroNode::Pattern(pattern) => pattern_to_source(pattern),
+        MacroNode::Annotation(annotation) => format!(
+            "@{}",
+            expression_to_source(&Expression {
+                span: annotation.span,
+                kind: ExpressionKind::Identifier(
+                    annotation
+                        .name
+                        .segments
+                        .last()
+                        .cloned()
+                        .unwrap_or_else(|| Identifier::new(annotation.span, ""))
+                )
+            })
+        ),
+        MacroNode::Parameter(parameter) => parameter_to_source(parameter),
+        MacroNode::ClassMember(member) => class_member_to_source(member),
+        MacroNode::InterfaceMember(member) => interface_member_to_source(member),
+        MacroNode::Import(import) => format!("import \"{}\"", import.source.value),
+        MacroNode::Statement(statement) => statement_to_source(statement),
+        MacroNode::Expression(expression) => expression_to_source(expression),
+    }
+}
+
+fn literal_to_source(literal: &ExpressionKind) -> Option<String> {
+    Some(match literal {
+        ExpressionKind::IntLiteral(text) => text.clone(),
+        ExpressionKind::FloatLiteral(text) => text.clone(),
+        ExpressionKind::StringLiteral(text) => format!("{:?}", text.value),
+        ExpressionKind::BooleanLiteral(value) => value.to_string(),
+        ExpressionKind::NullLiteral => "null".to_owned(),
+        ExpressionKind::UndefinedLiteral => "undefined".to_owned(),
+        _ => return None,
+    })
+}
+
+/// Records an in-place array mutation so it can be written back onto the
+/// node that owns the array once the macro finishes.
+fn register_array_mutation(
+    mutations: &std::rc::Rc<std::cell::RefCell<Vec<ArrayMutation>>>,
+    container: &MacroNode,
+    property: &str,
+    value: &MacroValue,
+) {
+    let MacroValue::Array(array) = value else {
+        return;
+    };
+    if !matches!(
+        property,
+        "statements" | "members" | "parameters" | "arguments"
+    ) {
+        return;
+    }
+    mutations.borrow_mut().push(ArrayMutation {
+        container: node_to_source(container),
+        property: property.to_owned(),
+        array: array.clone(),
+    });
+}
+
+fn take_array_mutations(mutations: &mut Vec<ArrayMutation>, container: &str) -> Vec<ArrayMutation> {
+    let matching = mutations
+        .iter()
+        .filter(|mutation| mutation.container == container)
+        .cloned()
+        .collect();
+    mutations.retain(|mutation| mutation.container != container);
+    matching
+}
+
+fn collect_statements(array: &EvalArray<MacroValue>) -> Vec<Statement> {
+    array
+        .snapshot()
+        .iter()
+        .filter_map(|value| match value {
+            MacroValue::Node(MacroNode::Statement(statement)) => Some((**statement).clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn collect_class_members(array: &EvalArray<MacroValue>) -> Vec<ClassMember> {
+    array
+        .snapshot()
+        .iter()
+        .filter_map(|value| match value {
+            MacroValue::Node(MacroNode::ClassMember(member)) => Some(member.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn collect_parameters(array: &EvalArray<MacroValue>) -> Vec<Parameter> {
+    array
+        .snapshot()
+        .iter()
+        .filter_map(|value| match value {
+            MacroValue::Node(MacroNode::Parameter(parameter)) => Some(parameter.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn collect_call_arguments(array: &EvalArray<MacroValue>) -> Vec<CallArgument> {
+    array
+        .snapshot()
+        .iter()
+        .filter_map(|value| match value {
+            MacroValue::Node(MacroNode::Expression(expression)) => {
+                Some(CallArgument::Expression((**expression).clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Writes every pending in-place array mutation back onto `node`.
+fn apply_array_mutations_to_node(node: &mut MacroNode, mutations: &mut Vec<ArrayMutation>) {
+    match node {
+        MacroNode::Statement(statement) => apply_array_mutations_to_statement(statement, mutations),
+        MacroNode::ClassMember(member) => apply_array_mutations_to_class_member(member, mutations),
+        MacroNode::Expression(expression) => {
+            apply_array_mutations_to_expression(expression, mutations)
+        }
+        _ => {}
+    }
+}
+
+fn apply_array_mutations_to_statement(
+    statement: &mut Statement,
+    mutations: &mut Vec<ArrayMutation>,
+) {
+    let container = statement_to_source(statement);
+    for mutation in take_array_mutations(mutations, &container) {
+        match (&mut statement.kind, mutation.property.as_str()) {
+            (StatementKind::Block(block), "statements") => {
+                block.statements = collect_statements(&mutation.array);
+            }
+            (StatementKind::Class(class), "members") => {
+                class.members = collect_class_members(&mutation.array);
+            }
+            (StatementKind::Function(function), "parameters") => {
+                function.parameters = collect_parameters(&mutation.array);
+            }
+            _ => {}
+        }
+    }
+    match &mut statement.kind {
+        StatementKind::Block(block) => {
+            for child in &mut block.statements {
+                apply_array_mutations_to_statement(child, mutations);
+            }
+        }
+        StatementKind::Class(class) => {
+            for member in &mut class.members {
+                apply_array_mutations_to_class_member(member, mutations);
+            }
+        }
+        StatementKind::Function(function) => {
+            apply_array_mutations_to_block(&mut function.body, mutations);
+        }
+        StatementKind::Macro(macro_declaration) => {
+            apply_array_mutations_to_block(&mut macro_declaration.body, mutations);
+        }
+        StatementKind::Expression(expression) => {
+            apply_array_mutations_to_expression(&mut expression.expression, mutations);
+        }
+        _ => {}
+    }
+}
+
+fn apply_array_mutations_to_block(block: &mut BlockStatement, mutations: &mut Vec<ArrayMutation>) {
+    let container = statement_to_source(&Statement {
+        span: block.span,
+        kind: StatementKind::Block(block.clone()),
+    });
+    for mutation in take_array_mutations(mutations, &container) {
+        if mutation.property == "statements" {
+            block.statements = collect_statements(&mutation.array);
+        }
+    }
+    for child in &mut block.statements {
+        apply_array_mutations_to_statement(child, mutations);
+    }
+}
+
+fn apply_array_mutations_to_class_member(
+    member: &mut ClassMember,
+    mutations: &mut Vec<ArrayMutation>,
+) {
+    let container = node_to_source(&MacroNode::ClassMember(member.clone()));
+    for mutation in take_array_mutations(mutations, &container) {
+        if mutation.property == "parameters" {
+            if let ClassMemberKind::Method(method) = &mut member.kind {
+                method.parameters = collect_parameters(&mutation.array);
+            }
+        }
+    }
+    if let ClassMemberKind::Method(method) = &mut member.kind {
+        apply_array_mutations_to_block(&mut method.body, mutations);
+    }
+}
+
+fn apply_array_mutations_to_expression(
+    expression: &mut Expression,
+    mutations: &mut Vec<ArrayMutation>,
+) {
+    let container = expression_to_source(expression);
+    for mutation in take_array_mutations(mutations, &container) {
+        if mutation.property == "arguments" {
+            if let ExpressionKind::Call { arguments, .. } = &mut expression.kind {
+                *arguments = collect_call_arguments(&mutation.array);
+            }
+        }
+    }
+}
+
+fn statement_to_source(statement: &Statement) -> String {
+    match &statement.kind {
+        StatementKind::Expression(expr) => format!("{};", expression_to_source(&expr.expression)),
+        StatementKind::Return(ret) => format!(
+            "return{};",
+            ret.argument
+                .as_ref()
+                .map_or_else(Default::default, |value| format!(
+                    " {}",
+                    expression_to_source(value)
+                ))
+        ),
+        StatementKind::Block(block) => format!(
+            "{{ {} }}",
+            block
+                .statements
+                .iter()
+                .map(statement_to_source)
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        StatementKind::Function(function) => format!(
+            "{}function {}({}) {{ {} }}",
+            if function.is_async { "async " } else { "" },
+            function.name.name,
+            function
+                .parameters
+                .iter()
+                .map(parameter_to_source)
+                .collect::<Vec<_>>()
+                .join(", "),
+            function
+                .body
+                .statements
+                .iter()
+                .map(statement_to_source)
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        StatementKind::Macro(macro_declaration) => {
+            let mut source = String::new();
+            if macro_declaration.is_async {
+                source.push_str("async ");
+            }
+            source.push_str("macro ");
+            source.push_str(&macro_declaration.name.name);
+            if !macro_declaration.type_parameters.is_empty() {
+                source.push('<');
+                source.push_str(
+                    &macro_declaration
+                        .type_parameters
+                        .iter()
+                        .map(|parameter| {
+                            let mut text = parameter.name.name.clone();
+                            if let Some(constraint) = &parameter.constraint {
+                                text.push_str(" extends ");
+                                text.push_str(&type_node_to_source(constraint));
+                            }
+                            if let Some(default) = &parameter.default {
+                                text.push_str(" = ");
+                                text.push_str(&type_node_to_source(default));
+                            }
+                            text
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                );
+                source.push('>');
+            }
+            source.push('(');
+            source.push_str(
+                &macro_declaration
+                    .parameters
+                    .iter()
+                    .map(parameter_to_source)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            );
+            source.push(')');
+            if let Some(return_type) = &macro_declaration.return_type {
+                source.push_str(": ");
+                source.push_str(&type_node_to_source(return_type));
+            }
+            if !(macro_declaration.body.span.is_empty()
+                && macro_declaration.body.statements.is_empty())
+            {
+                source.push_str(" { ");
+                source.push_str(
+                    &macro_declaration
+                        .body
+                        .statements
+                        .iter()
+                        .map(statement_to_source)
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                );
+                source.push_str(" }");
+            }
+            source
+        }
+        StatementKind::Class(class) => format!(
+            "{}class {} {{ {} }}",
+            if class.is_abstract { "abstract " } else { "" },
+            class.name.name,
+            class
+                .members
+                .iter()
+                .map(class_member_to_source)
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        StatementKind::Interface(interface) => format!(
+            "interface {} {{ {} }}",
+            interface.name.name,
+            interface
+                .members
+                .iter()
+                .map(interface_member_to_source)
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+        StatementKind::Variable(variable) => {
+            let keyword = if variable.kind == VariableKind::Const {
+                "const"
+            } else {
+                "let"
+            };
+            let mut binding = String::new();
+            if let Some(d) = variable.declarations.first() {
+                if let Some(id) = d.pattern.as_identifier() {
+                    binding.push_str(&id.name);
+                }
+                if let Some(t) = &d.type_node {
+                    binding.push_str(": ");
+                    binding.push_str(&type_node_to_source(t));
+                }
+                if let Some(i) = &d.initializer {
+                    binding.push_str(" = ");
+                    binding.push_str(&expression_to_source(i));
+                }
+            }
+            format!("{} {}", keyword, binding)
+        }
+        StatementKind::Import(import) => {
+            node_to_source(&MacroNode::Import(Box::new(import.clone())))
+        }
+        StatementKind::If(branch) => format!(
+            "if ({}) {}",
+            expression_to_source(&branch.condition),
+            statement_to_source(&branch.then_branch)
+        ),
+        StatementKind::While(loop_statement) => format!(
+            "while ({}) {}",
+            expression_to_source(&loop_statement.condition),
+            statement_to_source(&loop_statement.body)
+        ),
+        StatementKind::Empty => String::new(),
+        _ => String::new(),
+    }
+}
+
+fn parameter_to_source(parameter: &Parameter) -> String {
+    let mut source = String::new();
+    if parameter.is_rest {
+        source.push_str("...");
+    }
+    source.push_str(&binding_pattern_to_source(&parameter.pattern));
+    if parameter.optional {
+        source.push('?');
+    }
+    if let Some(ty) = &parameter.type_node {
+        source.push_str(&format!(": {}", type_node_to_source(ty)));
+    }
+    if let Some(default) = &parameter.default_value {
+        source.push_str(&format!(" = {}", expression_to_source(default)));
+    }
+    source
+}
+fn binding_pattern_to_source(pattern: &BindingPattern) -> String {
+    match pattern {
+        BindingPattern::Identifier(id) => id.name.clone(),
+        BindingPattern::Array(array) => format!(
+            "[{}]",
+            array
+                .elements
+                .iter()
+                .map(|e| match e {
+                    ArrayBindingElement::Binding { pattern, .. } =>
+                        binding_pattern_to_source(pattern),
+                    ArrayBindingElement::Hole(_) => "_".to_owned(),
+                    ArrayBindingElement::Rest(rest) =>
+                        format!("...{}", binding_pattern_to_source(&rest.pattern)),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    }
+}
+fn type_node_to_source(type_node: &TypeNode) -> String {
+    match &type_node.kind {
+        TypeNodeKind::Named { name, arguments } => format!(
+            "{}{}",
+            name.name,
+            if arguments.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<{}>",
+                    arguments
+                        .iter()
+                        .map(type_node_to_source)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        ),
+        TypeNodeKind::Qualified { name, arguments } => {
+            let mut s = name
+                .segments
+                .iter()
+                .map(|id| id.name.clone())
+                .collect::<Vec<_>>()
+                .join(".");
+            if !arguments.is_empty() {
+                s.push_str(&format!(
+                    "<{}>",
+                    arguments
+                        .iter()
+                        .map(type_node_to_source)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+            }
+            s
+        }
+        TypeNodeKind::Array(element) => format!("{}[]", type_node_to_source(element)),
+        TypeNodeKind::Readonly(element) => format!("readonly {}", type_node_to_source(element)),
+        TypeNodeKind::Union(types) => types
+            .iter()
+            .map(type_node_to_source)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        TypeNodeKind::Intersection(types) => types
+            .iter()
+            .map(type_node_to_source)
+            .collect::<Vec<_>>()
+            .join(" & "),
+        TypeNodeKind::Tuple(elements) => format!(
+            "[{}]",
+            elements
+                .iter()
+                .map(type_node_to_source)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        TypeNodeKind::Optional(inner) => format!("{}?", type_node_to_source(inner)),
+        TypeNodeKind::Parenthesized(inner) => format!("({})", type_node_to_source(inner)),
+        TypeNodeKind::Literal(literal) => match literal {
+            TypeLiteral::String(s) => format!("{:?}", s.value),
+            TypeLiteral::Int(n) => n.clone(),
+            TypeLiteral::Float(n) => format!("{n}n"),
+            TypeLiteral::Boolean(b) => b.to_string(),
+            TypeLiteral::Null => "null".to_owned(),
+            TypeLiteral::Undefined => "undefined".to_owned(),
+        },
+        _ => expression_kind_name(&ExpressionKind::NullLiteral).to_owned(),
+    }
+}
+fn pattern_to_source(pattern: &Pattern) -> String {
+    match &pattern.kind {
+        PatternKind::Wildcard | PatternKind::Hole => "_".to_owned(),
+        PatternKind::Binding(id) => id.name.clone(),
+        PatternKind::Literal(PatternLiteral::String(s)) => format!("{:?}", s.value),
+        PatternKind::Literal(PatternLiteral::Int(n))
+        | PatternKind::Literal(PatternLiteral::Float(n)) => n.clone(),
+        PatternKind::Literal(PatternLiteral::Boolean(b)) => b.to_string(),
+        PatternKind::Literal(PatternLiteral::Null) => "null".to_owned(),
+        PatternKind::Literal(PatternLiteral::Undefined) => "undefined".to_owned(),
+        PatternKind::Type { binding, type_node } => {
+            binding
+                .as_ref()
+                .map_or_else(Default::default, |b| format!("{}: ", b.name))
+                + &type_node_to_source(type_node)
+        }
+        PatternKind::Or(patterns) => patterns
+            .iter()
+            .map(pattern_to_source)
+            .collect::<Vec<_>>()
+            .join(" | "),
+        PatternKind::Array(array) => format!(
+            "[{}]",
+            array
+                .elements
+                .iter()
+                .map(pattern_to_source)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        PatternKind::Enum { member, .. } => member.name.clone(),
+        PatternKind::Rest(inner) => format!("...{}", pattern_to_source(inner)),
+        PatternKind::FloatConstant(id) => id.name.clone(),
+    }
+}
+fn expression_to_source(expression: &Expression) -> String {
+    if let Some(literal) = literal_to_source(&expression.kind) {
+        return literal;
+    }
+    match &expression.kind {
+        ExpressionKind::Identifier(id) => id.name.clone(),
+        ExpressionKind::This => "this".to_owned(),
+        ExpressionKind::Super => "super".to_owned(),
+        ExpressionKind::Member {
+            object,
+            property,
+            optional,
+        } => format!(
+            "{}{}{}",
+            expression_to_source(object),
+            if *optional { "?." } else { "." },
+            property.name
+        ),
+        ExpressionKind::Index {
+            object,
+            index,
+            optional,
+        } => format!(
+            "{}{}[{}]",
+            expression_to_source(object),
+            if *optional { "?." } else { "" },
+            expression_to_source(index)
+        ),
+        ExpressionKind::Call {
+            callee, arguments, ..
+        } => format!(
+            "{}({})",
+            expression_to_source(callee),
+            arguments
+                .iter()
+                .map(|argument| match argument {
+                    CallArgument::Expression(e) => expression_to_source(e),
+                    CallArgument::Spread(s) => format!("...{}", expression_to_source(&s.argument)),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        ExpressionKind::Binary {
+            left,
+            operator,
+            right,
+        } => format!(
+            "{} {:?} {}",
+            expression_to_source(left),
+            operator,
+            expression_to_source(right)
+        ),
+        ExpressionKind::Unary { operator, operand } => {
+            format!("{:?} {}", operator, expression_to_source(operand))
+        }
+        ExpressionKind::Parenthesized(inner) => format!("({})", expression_to_source(inner)),
+        ExpressionKind::ArrayLiteral(elements) => format!(
+            "[{}]",
+            elements
+                .iter()
+                .filter_map(|e| match e {
+                    ArrayElement::Expression(e) => Some(expression_to_source(e)),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        ExpressionKind::Arrow(arrow) => format!(
+            "({}) => {}",
+            arrow
+                .parameters
+                .iter()
+                .map(parameter_to_source)
+                .collect::<Vec<_>>()
+                .join(", "),
+            match &arrow.body {
+                ArrowFunctionBody::Expression(e) => expression_to_source(e),
+                ArrowFunctionBody::Block(b) => format!(
+                    "{{ {} }}",
+                    b.statements
+                        .iter()
+                        .map(statement_to_source)
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                ),
+            }
+        ),
+        ExpressionKind::As {
+            expression,
+            type_node,
+        } => format!(
+            "{} as {}",
+            expression_to_source(expression),
+            type_node_to_source(type_node)
+        ),
+        ExpressionKind::Template(template) => {
+            let mut s = String::from("`");
+            for (i, quasi) in template.quasis.iter().enumerate() {
+                s.push_str(&quasi.raw);
+                if let Some(e) = template.expressions.get(i) {
+                    s.push_str("${");
+                    s.push_str(&expression_to_source(e));
+                    s.push('}');
+                }
+            }
+            s.push('`');
+            s
+        }
+        _ => String::new(),
+    }
+}
+fn class_member_to_source(member: &ClassMember) -> String {
+    match &member.kind {
+        ClassMemberKind::Field(field) => format!(
+            "{};",
+            field
+                .name
+                .as_identifier()
+                .map_or_else(Default::default, |id| id.name.clone())
+        ),
+        ClassMemberKind::Method(method) => format!(
+            "{}({}) {{ }}",
+            method
+                .name
+                .as_identifier()
+                .map_or_else(Default::default, |id| id.name.clone()),
+            method
+                .parameters
+                .iter()
+                .map(parameter_to_source)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        _ => String::new(),
+    }
+}
+fn interface_member_to_source(member: &InterfaceMember) -> String {
+    match &member.kind {
+        InterfaceMemberKind::Field(field) => format!(
+            "{}: {};",
+            field
+                .name
+                .as_identifier()
+                .map_or_else(Default::default, |id| id.name.clone()),
+            type_node_to_source(&field.type_node)
+        ),
+        InterfaceMemberKind::Method(method) => format!(
+            "{}({}): {};",
+            method
+                .name
+                .as_identifier()
+                .map_or_else(Default::default, |id| id.name.clone()),
+            method
+                .parameters
+                .iter()
+                .map(parameter_to_source)
+                .collect::<Vec<_>>()
+                .join(", "),
+            method
+                .return_type
+                .as_ref()
+                .map_or_else(|| "void".to_owned(), type_node_to_source)
+        ),
+        _ => String::new(),
+    }
+}
+fn semantic_matches_type_name(value: &SemanticTypeValue, name: &str) -> bool {
+    match value.kind {
+        "Keyword" => name == "Type" || (name == "Type.Keyword"),
+        "Literal" => name == "Type" || name == "Type.Literal",
+        "Class" => name == "Type" || name == "Type.Class",
+        "Interface" => name == "Type" || name == "Type.Interface",
+        "Enum" => name == "Type" || name == "Type.Enum",
+        "Function" => name == "Type" || name == "Type.Function",
+        "Union" => name == "Type" || name == "Type.Union",
+        "Intersection" => name == "Type" || name == "Type.Intersection",
+        "Tuple" => name == "Type" || name == "Type.Tuple",
+        "TypeParameter" => name == "Type" || name == "Type.TypeParameter",
+        "Member" => name == "Type.Member",
+        _ => false,
+    }
+}
+
+fn write_member_property(
+    span: Span,
+    object: MacroValue,
+    property: &str,
+    value: MacroValue,
+) -> MacroResult<MacroValue> {
+    match object {
+        MacroValue::Node(MacroNode::Statement(mut statement)) => {
+            match &mut statement.kind {
+                StatementKind::Macro(declaration) if property == "isAsync" => {
+                    declaration.is_async = truthy(&value);
+                    return Ok(MacroValue::Node(MacroNode::Statement(statement)));
+                }
+                StatementKind::Function(function) if property == "isAsync" => {
+                    function.is_async = truthy(&value);
+                    return Ok(MacroValue::Node(MacroNode::Statement(statement)));
+                }
+                _ => {}
+            }
+            Err(MacroError::new(
+                span,
+                "macro-execution",
+                format!(
+                    "{} does not allow assigning macro field `{property}`",
+                    statement_kind_name(&statement.kind)
+                ),
+            ))
+        }
+        other => Err(MacroError::new(
             span,
             "macro-execution",
             format!(
-                "`createAnnotation` requires an Annotation, got {}",
-                value.type_description()
+                "{} does not allow assigning macro field `{property}`",
+                other.type_description()
             ),
-        ));
-    };
-    Ok(MacroValue::Node(MacroNode::Annotation(annotation.clone())))
-}
-
-fn create_interface_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let name = factory_name(arguments, span, "createInterfaceDeclaration")?;
-    let members = match arguments.get(1) {
-        Some(MacroValue::Array(values)) => values
-            .snapshot()
-            .iter()
-            .map(|value| match value {
-                MacroValue::Node(MacroNode::InterfaceMember(member)) => Ok(member.clone()),
-                other => Err(MacroError::new(
-                    span,
-                    "macro-execution",
-                    format!(
-                        "interface member arrays cannot contain {}",
-                        other.type_description()
-                    ),
-                )),
-            })
-            .collect::<MacroResult<Vec<_>>>()?,
-        Some(MacroValue::Undefined) | None => Vec::new(),
-        Some(other) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "the second `createInterfaceDeclaration` argument must be an array, got {}",
-                    other.type_description()
-                ),
-            ))
-        }
-    };
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span,
-            kind: StatementKind::Interface(InterfaceDeclaration {
-                span,
-                annotations: Vec::new(),
-                name,
-                type_parameters: Vec::new(),
-                extends: Vec::new(),
-                members,
-            }),
-        },
-    ))))
-}
-
-fn create_enum_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let name = factory_name(arguments, span, "createEnumDeclaration")?;
-    let members = match arguments.get(1) {
-        Some(MacroValue::Array(values)) => values
-            .snapshot()
-            .iter()
-            .map(|value| match value {
-                MacroValue::Node(MacroNode::Identifier(identifier)) => Ok(EnumMember {
-                    span,
-                    name: identifier.clone(),
-                    fields: None,
-                    initializer: None,
-                }),
-                other => Err(MacroError::new(
-                    span,
-                    "macro-execution",
-                    format!(
-                        "enum member arrays cannot contain {}",
-                        other.type_description()
-                    ),
-                )),
-            })
-            .collect::<MacroResult<Vec<_>>>()?,
-        Some(MacroValue::Undefined) | None => Vec::new(),
-        Some(other) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "the second `createEnumDeclaration` argument must be an array, got {}",
-                    other.type_description()
-                ),
-            ))
-        }
-    };
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span,
-            kind: StatementKind::Enum(EnumDeclaration {
-                span,
-                annotations: Vec::new(),
-                name,
-                type_parameters: Vec::new(),
-                members,
-            }),
-        },
-    ))))
-}
-
-fn create_type_alias_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let name = factory_name(arguments, span, "createTypeAliasDeclaration")?;
-    let type_node = arguments
-        .get(1)
-        .cloned()
-        .map(|value| value_to_type_node(value, span))
-        .transpose()?
-        .unwrap_or(TypeNode {
-            span,
-            kind: TypeNodeKind::Named {
-                name: Identifier::new(span, "void"),
-                arguments: Vec::new(),
-            },
-        });
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span,
-            kind: StatementKind::TypeAlias(TypeAliasDeclaration {
-                span,
-                annotations: Vec::new(),
-                name,
-                type_parameters: Vec::new(),
-                return_type: None,
-                body: TypeAliasBody::Alias(type_node),
-            }),
-        },
-    ))))
-}
-
-fn create_namespace_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let name = match arguments.first() {
-        Some(MacroValue::Node(MacroNode::Identifier(identifier))) => identifier.clone(),
-        Some(MacroValue::String(value)) => Identifier::new(span, value.clone()),
-        Some(MacroValue::UnpairedString(_)) => {
-            return Err(unpaired_string_error(span, "`createNamespaceDeclaration`"));
-        }
-        Some(value) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "`createNamespaceDeclaration` requires a name, got {}",
-                    value.type_description()
-                ),
-            ))
-        }
-        None => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                "`createNamespaceDeclaration` requires a name",
-            ))
-        }
-    };
-    let body = statement_list(arguments, span, "createNamespaceDeclaration")?;
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span,
-            kind: StatementKind::Namespace(NamespaceDeclaration {
-                span,
-                annotations: Vec::new(),
-                name: EntityName {
-                    span,
-                    segments: vec![name],
-                },
-                body,
-            }),
-        },
-    ))))
-}
-
-fn create_import_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let source = match arguments.first() {
-        Some(MacroValue::String(value)) => StringLiteral {
-            span,
-            value: value.clone(),
-        },
-        Some(MacroValue::UnpairedString(_)) => {
-            return Err(unpaired_string_error(span, "`createImportDeclaration`"));
-        }
-        Some(value) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "`createImportDeclaration` requires a source string, got {}",
-                    value.type_description()
-                ),
-            ))
-        }
-        None => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                "`createImportDeclaration` requires a source string",
-            ))
-        }
-    };
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span,
-            kind: StatementKind::Import(ImportDeclaration {
-                span,
-                annotations: Vec::new(),
-                is_type_only: false,
-                default_import: None,
-                namespace_import: None,
-                named_imports: Vec::new(),
-                source,
-            }),
-        },
-    ))))
-}
-
-fn create_export_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let statement = match arguments.first() {
-        Some(MacroValue::Node(MacroNode::Statement(statement))) => (**statement).clone(),
-        Some(value) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "`createExportDeclaration` requires a declaration statement, got {}",
-                    value.type_description()
-                ),
-            ))
-        }
-        None => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                "`createExportDeclaration` requires a declaration statement",
-            ))
-        }
-    };
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span,
-            kind: StatementKind::Export(ExportDeclaration {
-                span,
-                kind: ExportKind::Declaration(Box::new(statement)),
-            }),
-        },
-    ))))
-}
-
-fn create_class_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    if arguments.len() == 1 {
-        if let MacroValue::Node(MacroNode::Statement(statement)) = &arguments[0] {
-            if matches!(statement.kind, StatementKind::Class(_)) {
-                return Ok(arguments[0].clone());
-            }
-        }
+        )),
     }
-    let Some(first) = arguments.first() else {
-        return Err(MacroError::new(
-            span,
-            "macro-execution",
-            "`createClassDeclaration` requires a class name or an existing class declaration",
-        ));
-    };
-    let name = identifier_from_value(first, span)?;
-    let members = match arguments.get(1) {
-        Some(MacroValue::Array(values)) => values
-            .snapshot()
-            .iter()
-            .map(|value| match value {
-                MacroValue::Node(MacroNode::ClassMember(member)) => Ok(member.clone()),
-                other => Err(MacroError::new(
-                    span,
-                    "macro-execution",
-                    format!(
-                        "class member arrays cannot contain {}",
-                        other.type_description()
-                    ),
-                )),
-            })
-            .collect::<MacroResult<Vec<_>>>()?,
-        Some(MacroValue::Undefined) | None => Vec::new(),
-        Some(other) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "the second `createClassDeclaration` argument must be an array, got {}",
-                    other.type_description()
-                ),
-            ));
-        }
-    };
-    let class_span = Span::new(name.span.start, name.span.end);
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span: class_span,
-            kind: StatementKind::Class(ClassDeclaration {
-                span: class_span,
-                annotations: Vec::new(),
-                name,
-                is_abstract: false,
-                type_parameters: Vec::new(),
-                extends: None,
-                implements: Vec::new(),
-                members,
-            }),
-        },
-    ))))
-}
-
-fn create_function_declaration(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    if arguments.len() == 1 {
-        if let MacroValue::Node(MacroNode::Statement(statement)) = &arguments[0] {
-            if matches!(statement.kind, StatementKind::Function(_)) {
-                return Ok(arguments[0].clone());
-            }
-        }
-    }
-    let Some(first) = arguments.first() else {
-        return Err(MacroError::new(
-            span,
-            "macro-execution",
-            "`createFunctionDeclaration` requires a function name or an existing function declaration",
-        ));
-    };
-    let name = identifier_from_value(first, span)?;
-    let mut parameters = Vec::new();
-    let mut return_type = None;
-    let mut body = BlockStatement {
-        span: Span::empty(name.span.end),
-        statements: Vec::new(),
-    };
-    for argument in arguments.iter().skip(1) {
-        match argument {
-            MacroValue::Array(values)
-                if values
-                    .snapshot()
-                    .iter()
-                    .all(|value| matches!(value, MacroValue::Node(MacroNode::Parameter(_)))) =>
-            {
-                parameters = values
-                    .snapshot()
-                    .iter()
-                    .filter_map(|value| match value {
-                        MacroValue::Node(MacroNode::Parameter(parameter)) => {
-                            Some(parameter.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect();
-            }
-            MacroValue::Node(MacroNode::Type(type_node)) => {
-                return_type = Some((**type_node).clone());
-            }
-            MacroValue::Node(MacroNode::Statement(statement)) => {
-                if let StatementKind::Block(block) = &statement.kind {
-                    body = block.clone();
-                } else {
-                    return Err(MacroError::new(
-                        span,
-                        "macro-execution",
-                        "a function body factory argument must be a BlockStatement",
-                    ));
-                }
-            }
-            MacroValue::Undefined => {}
-            other => {
-                return Err(MacroError::new(
-                    span,
-                    "macro-execution",
-                    format!(
-                        "unsupported `createFunctionDeclaration` argument {}",
-                        other.type_description()
-                    ),
-                ));
-            }
-        }
-    }
-    let function_span = Span::new(name.span.start, body.span.end.max(name.span.end));
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span: function_span,
-            kind: StatementKind::Function(FunctionDeclaration {
-                span: function_span,
-                annotations: Vec::new(),
-                name,
-                type_parameters: Vec::new(),
-                parameters,
-                return_type,
-                body,
-                is_async: false,
-                is_generator: false,
-            }),
-        },
-    ))))
-}
-
-fn create_type_reference(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    if arguments.len() == 1 {
-        if let MacroValue::Node(MacroNode::Type(type_node)) = &arguments[0] {
-            if matches!(type_node.kind, TypeNodeKind::Named { .. }) {
-                return Ok(arguments[0].clone());
-            }
-        }
-    }
-    let Some(first) = arguments.first() else {
-        return Err(MacroError::new(
-            span,
-            "macro-execution",
-            "`createTypeReference` requires a name or an existing named type node",
-        ));
-    };
-    let name = identifier_from_value(first, span)?;
-    let arguments = match arguments.get(1) {
-        Some(MacroValue::Array(values)) => values
-            .snapshot()
-            .iter()
-            .cloned()
-            .map(|value| value_to_type_node(value, span))
-            .collect::<MacroResult<Vec<_>>>()?,
-        Some(MacroValue::Undefined) | None => Vec::new(),
-        Some(other) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "the second `createTypeReference` argument must be an array, got {}",
-                    other.type_description()
-                ),
-            ));
-        }
-    };
-    let node_span = Span::new(
-        name.span.start,
-        arguments
-            .last()
-            .map_or(name.span.end, |argument| argument.span.end),
-    );
-    Ok(MacroValue::Node(MacroNode::Type(Box::new(TypeNode {
-        span: node_span,
-        kind: TypeNodeKind::Named { name, arguments },
-    }))))
-}
-
-fn create_call_expression(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let Some(callee) = arguments.first() else {
-        return Err(MacroError::new(
-            span,
-            "macro-execution",
-            "`createCallExpression` requires a callee argument",
-        ));
-    };
-    let callee = value_to_expression(callee.clone(), span)?;
-    let arguments = match arguments.get(1) {
-        Some(MacroValue::Array(values)) => values
-            .snapshot()
-            .iter()
-            .cloned()
-            .map(|value| value_to_expression(value, span).map(CallArgument::Expression))
-            .collect::<MacroResult<Vec<_>>>()?,
-        Some(MacroValue::Undefined) | None => Vec::new(),
-        Some(other) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "the second `createCallExpression` argument must be an array, got {}",
-                    other.type_description()
-                ),
-            ));
-        }
-    };
-    let end = arguments
-        .last()
-        .map_or(callee.span.end, |argument| match argument {
-            CallArgument::Expression(expression) => expression.span.end,
-            CallArgument::Spread(spread) => spread.span.end,
-        });
-    Ok(MacroValue::Node(MacroNode::Expression(Box::new(
-        Expression {
-            span: Span::new(callee.span.start, end),
-            kind: ExpressionKind::Call {
-                callee: Box::new(callee),
-                type_arguments: Vec::new(),
-                arguments,
-                trailing_closure: None,
-                optional: false,
-            },
-        },
-    ))))
-}
-
-fn create_arrow_function_expression(
-    arguments: &[MacroValue],
-    span: Span,
-) -> MacroResult<MacroValue> {
-    let parameters = match arguments.first() {
-        Some(MacroValue::Array(values)) => values
-            .snapshot()
-            .iter()
-            .map(|value| match value {
-                MacroValue::Node(MacroNode::Parameter(parameter)) => Ok(parameter.clone()),
-                other => Err(MacroError::new(
-                    span,
-                    "macro-execution",
-                    format!(
-                        "arrow parameter arrays cannot contain {}",
-                        other.type_description()
-                    ),
-                )),
-            })
-            .collect::<MacroResult<Vec<_>>>()?,
-        Some(MacroValue::Undefined) | None => Vec::new(),
-        Some(other) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "the first `createArrowFunctionExpression` argument must be an array, got {}",
-                    other.type_description()
-                ),
-            ));
-        }
-    };
-    let Some(body) = arguments.get(1) else {
-        return Err(MacroError::new(
-            span,
-            "macro-execution",
-            "`createArrowFunctionExpression` requires a body argument",
-        ));
-    };
-    let body = match body.clone() {
-        MacroValue::Node(MacroNode::Statement(statement)) => match statement.kind {
-            StatementKind::Block(block) => ArrowFunctionBody::Block(block),
-            _ => {
-                return Err(MacroError::new(
-                    span,
-                    "macro-execution",
-                    "an arrow body factory argument must be a BlockStatement or an expression",
-                ));
-            }
-        },
-        value => ArrowFunctionBody::Expression(Box::new(value_to_expression(value, span)?)),
-    };
-    let end = match &body {
-        ArrowFunctionBody::Block(block) => block.span.end,
-        ArrowFunctionBody::Expression(expression) => expression.span.end,
-    };
-    Ok(MacroValue::Node(MacroNode::Expression(Box::new(
-        Expression {
-            span: Span::new(span.start, end),
-            kind: ExpressionKind::Arrow(Box::new(ArrowFunctionExpression {
-                span: Span::new(span.start, end),
-                parameter_list_end: None,
-                type_parameters: Vec::new(),
-                parameters,
-                return_type: None,
-                body,
-                is_async: false,
-            })),
-        },
-    ))))
-}
-
-fn create_return_statement(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let argument = match arguments.first() {
-        Some(MacroValue::Undefined) | None => None,
-        Some(value) => Some(value_to_expression(value.clone(), span)?),
-    };
-    let end = argument
-        .as_ref()
-        .map_or(span.end, |expression| expression.span.end);
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span: Span::new(span.start, end),
-            kind: StatementKind::Return(ReturnStatement {
-                span: Span::new(span.start, end),
-                argument,
-            }),
-        },
-    ))))
-}
-
-fn create_block_statement(arguments: &[MacroValue], span: Span) -> MacroResult<MacroValue> {
-    let statements = match arguments.first() {
-        Some(MacroValue::Array(values)) => values
-            .snapshot()
-            .iter()
-            .cloned()
-            .map(|value| value_to_statement(value, span))
-            .collect::<MacroResult<Vec<_>>>()?,
-        Some(MacroValue::Undefined) | None => Vec::new(),
-        Some(other) => {
-            return Err(MacroError::new(
-                span,
-                "macro-execution",
-                format!(
-                    "the first `createBlockStatement` argument must be an array, got {}",
-                    other.type_description()
-                ),
-            ));
-        }
-    };
-    let end = statements
-        .last()
-        .map_or(span.end, |statement| statement.span.end);
-    Ok(MacroValue::Node(MacroNode::Statement(Box::new(
-        Statement {
-            span: Span::new(span.start, end),
-            kind: StatementKind::Block(BlockStatement {
-                span: Span::new(span.start, end),
-                statements,
-            }),
-        },
-    ))))
 }
 
 fn read_statement_member(span: Span, statement: &Statement, name: &str) -> MacroResult<MacroValue> {
@@ -7958,6 +13227,31 @@ fn read_statement_member(span: Span, statement: &Statement, name: &str) -> Macro
                 .map(|type_node| MacroValue::Node(MacroNode::Type(Box::new(type_node))))
                 .collect(),
         )),
+        (StatementKind::Macro(macro_declaration), "name") => Ok(MacroValue::Node(
+            MacroNode::Identifier(macro_declaration.name.clone()),
+        )),
+        (StatementKind::Macro(macro_declaration), "isAsync") => {
+            Ok(MacroValue::Boolean(macro_declaration.is_async))
+        }
+        (StatementKind::Macro(macro_declaration), "parameters") => Ok(MacroValue::Array(
+            macro_declaration
+                .parameters
+                .iter()
+                .cloned()
+                .map(|parameter| MacroValue::Node(MacroNode::Parameter(parameter)))
+                .collect(),
+        )),
+        (StatementKind::Macro(macro_declaration), "typeParameters") => {
+            Ok(type_parameters_value(&macro_declaration.type_parameters))
+        }
+        (StatementKind::Macro(macro_declaration), "returnType") => Ok(macro_declaration
+            .return_type
+            .clone()
+            .map(|type_node| MacroValue::Node(MacroNode::Type(Box::new(type_node))))
+            .unwrap_or(MacroValue::Undefined)),
+        (StatementKind::Macro(macro_declaration), "body") => {
+            Ok(block_as_statement(&macro_declaration.body))
+        }
         (StatementKind::Import(import), "source") => {
             Ok(MacroValue::String(import.source.value.clone()))
         }
@@ -8051,7 +13345,7 @@ fn member_name_value(name: &MemberName) -> MacroValue {
         MemberName::Number { span, text } => {
             MacroValue::Node(MacroNode::Expression(Box::new(Expression {
                 span: *span,
-                kind: ExpressionKind::NumberLiteral(text.clone()),
+                kind: ExpressionKind::IntLiteral(text.clone()),
             })))
         }
         MemberName::Computed(expression) => {
@@ -8083,11 +13377,11 @@ fn block_as_statement(block: &BlockStatement) -> MacroValue {
 
 fn pattern_literal_matches(literal: &PatternLiteral, value: &MacroValue) -> bool {
     match (literal, value) {
-        (PatternLiteral::Number(left), MacroValue::Number(right)) => {
-            left.parse::<f64>().is_ok_and(|left| left == *right)
+        (PatternLiteral::Int(left), MacroValue::Int(right)) => {
+            crate::annotations::parse_int_literal(left).is_some_and(|left| left == *right)
         }
-        (PatternLiteral::BigInt(left), MacroValue::BigInt(right)) => {
-            bigint::literal(left).is_ok_and(|literal| literal == *right)
+        (PatternLiteral::Float(left), MacroValue::Float(right)) => {
+            crate::annotations::parse_float_literal(left).is_some_and(|left| left == *right)
         }
         (PatternLiteral::String(left), MacroValue::String(right)) => left.value == *right,
         (PatternLiteral::Boolean(left), MacroValue::Boolean(right)) => left == right,
@@ -8099,7 +13393,7 @@ fn pattern_literal_matches(literal: &PatternLiteral, value: &MacroValue) -> bool
 
 fn special_constant_matches(identifier: &Identifier, value: &MacroValue) -> MacroResult<bool> {
     Ok(match identifier.name.as_str() {
-        "NaN" | "Infinity" | "-Infinity" => matches!(value, MacroValue::Number(number)
+        "NaN" | "Infinity" | "-Infinity" => matches!(value, MacroValue::Float(number)
             if crate::pattern_values::matches_special_number(&identifier.name, *number)),
         "undefined" => matches!(value, MacroValue::Undefined),
         "null" => matches!(value, MacroValue::Null),
@@ -8422,8 +13716,8 @@ fn value_to_expression(value: MacroValue, span: Span) -> MacroResult<Expression>
             };
             let kind = match literal {
                 TypeLiteral::String(string) => ExpressionKind::StringLiteral(string),
-                TypeLiteral::Number(number) => ExpressionKind::NumberLiteral(number),
-                TypeLiteral::BigInt(bigint) => ExpressionKind::BigIntLiteral(bigint),
+                TypeLiteral::Int(number) => ExpressionKind::IntLiteral(number),
+                TypeLiteral::Float(bigint) => ExpressionKind::FloatLiteral(bigint),
                 TypeLiteral::Boolean(boolean) => ExpressionKind::BooleanLiteral(boolean),
                 TypeLiteral::Null => ExpressionKind::NullLiteral,
                 TypeLiteral::Undefined => ExpressionKind::UndefinedLiteral,
@@ -8464,8 +13758,8 @@ fn value_to_type_node(value: MacroValue, span: Span) -> MacroResult<TypeNode> {
         MacroValue::Node(MacroNode::Expression(expression)) => {
             let literal = match expression.kind {
                 ExpressionKind::StringLiteral(string) => TypeLiteral::String(string),
-                ExpressionKind::NumberLiteral(number) => TypeLiteral::Number(number),
-                ExpressionKind::BigIntLiteral(bigint) => TypeLiteral::BigInt(bigint),
+                ExpressionKind::IntLiteral(number) => TypeLiteral::Int(number),
+                ExpressionKind::FloatLiteral(bigint) => TypeLiteral::Float(bigint),
                 ExpressionKind::BooleanLiteral(boolean) => TypeLiteral::Boolean(boolean),
                 ExpressionKind::NullLiteral => TypeLiteral::Null,
                 ExpressionKind::UndefinedLiteral => TypeLiteral::Undefined,
@@ -9308,8 +14602,8 @@ fn substitute_expression(
         ExpressionKind::Identifier(identifier) => {
             ExpressionKind::Identifier(substitute_identifier(identifier, interpolations)?)
         }
-        ExpressionKind::NumberLiteral(value) => ExpressionKind::NumberLiteral(value),
-        ExpressionKind::BigIntLiteral(value) => ExpressionKind::BigIntLiteral(value),
+        ExpressionKind::IntLiteral(value) => ExpressionKind::IntLiteral(value),
+        ExpressionKind::FloatLiteral(value) => ExpressionKind::FloatLiteral(value),
         ExpressionKind::StringLiteral(value) => ExpressionKind::StringLiteral(value),
         ExpressionKind::BooleanLiteral(value) => ExpressionKind::BooleanLiteral(value),
         ExpressionKind::NullLiteral => ExpressionKind::NullLiteral,
@@ -10000,8 +15294,8 @@ fn substitute_pattern(
             PatternKind::Binding(substitute_identifier(identifier, interpolations)?)
         }
         PatternKind::Literal(literal) => PatternKind::Literal(literal),
-        PatternKind::SpecialConstant(identifier) => {
-            PatternKind::SpecialConstant(substitute_identifier(identifier, interpolations)?)
+        PatternKind::FloatConstant(identifier) => {
+            PatternKind::FloatConstant(substitute_identifier(identifier, interpolations)?)
         }
         PatternKind::Type { binding, type_node } => PatternKind::Type {
             binding: binding

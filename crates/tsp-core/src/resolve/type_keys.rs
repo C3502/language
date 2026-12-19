@@ -387,8 +387,8 @@ pub fn entity_name_key(name: &EntityName) -> String {
 fn type_literal_key(literal: &TypeLiteral) -> String {
     match literal {
         TypeLiteral::String(value) => format!("string({:?})", value.value),
-        TypeLiteral::Number(value) => format!("number({})", value),
-        TypeLiteral::BigInt(value) => format!("bigint({})", value),
+        TypeLiteral::Int(value) => format!("number({})", value),
+        TypeLiteral::Float(value) => format!("bigint({})", value),
         TypeLiteral::Boolean(value) => format!("boolean({})", value),
         TypeLiteral::Null => "null".to_owned(),
         TypeLiteral::Undefined => "undefined".to_owned(),

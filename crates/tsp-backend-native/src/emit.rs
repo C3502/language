@@ -11,7 +11,7 @@
 //! # Representation
 //!
 //! Every TSP value is carried as a single 64-bit word (`i64`):
-//! - integers and `BigInt` values are unboxed signed `i64`;
+//! - integer values are unboxed signed `i64`;
 //! - floats are IEEE-754 `double` bitcast to/from `i64`;
 //! - booleans are `0` (`false`) or `1` (`true`);
 //! - `null` and `undefined` are `0`;
@@ -125,7 +125,10 @@ fn emit_source_file(
     source_file: &SourceFile,
     _options: &EmitOptions,
 ) -> Result<String, Vec<Diagnostic>> {
-    let lower = mir::lower(source_file, &mir::LowerOptions::default());
+    // Standalone native executables have no external ESM importer, so only
+    // top-level side effects of the entry file are observable roots.
+    let shaken = tsp::tree_shake_file(source_file, tsp::TreeShakeRoots::EntrySideEffectsOnly);
+    let lower = mir::lower_unshaken(&shaken, &mir::LowerOptions::default());
     emit_lower_result(lower)
 }
 
@@ -133,7 +136,10 @@ fn emit_loaded_modules(
     modules: &[crate::modules::LoadedModule],
     _options: &EmitOptions,
 ) -> Result<String, Vec<Diagnostic>> {
-    let lower = mir::lower_modules(modules, &mir::LowerOptions::default());
+    // Shake the whole module graph before MIR lowering so dropped pure
+    // modules never reach MIR or LLVM IR.
+    let shaken = crate::modules::tree_shake_loaded_modules(modules);
+    let lower = mir::lower_modules_unshaken(&shaken, &mir::LowerOptions::default());
     emit_lower_result(lower)
 }
 
@@ -211,10 +217,10 @@ fn user_vtable_symbol(name: &str) -> String {
 fn mir_kind_code(kind: MirValueKind) -> i64 {
     match kind {
         MirValueKind::Unknown => 0,
-        MirValueKind::Number | MirValueKind::Float => 1,
+        MirValueKind::Int => 1,
+        MirValueKind::Float => 3,
         MirValueKind::String => 2,
-        MirValueKind::Boolean => 3,
-        MirValueKind::BigInt => 4,
+        MirValueKind::Boolean => 4,
         MirValueKind::Array => 5,
         MirValueKind::Null => 6,
         MirValueKind::Undefined => 7,
@@ -1577,9 +1583,22 @@ ret_false:
             MirExpression::Binary { op, left, right } => {
                 let left_val = self.emit_expression(left);
                 let right_val = self.emit_expression(right);
+                let left_kind = self.expression_value_kind(left);
+                let right_kind = self.expression_value_kind(right);
+                if matches!(op.as_str(), "==" | "===" | "!=" | "!==")
+                    && ((self.is_optional_string_code_point(left)
+                        && right_kind == MirValueKind::Undefined)
+                        || (self.is_optional_string_code_point(right)
+                            && left_kind == MirValueKind::Undefined))
+                {
+                    let value = if self.is_optional_string_code_point(left) {
+                        left_val
+                    } else {
+                        right_val
+                    };
+                    return self.emit_optional_undefined_compare(&value, &op);
+                }
                 if op == "+" && self.binary_add_is_string(left, right) {
-                    let left_kind = self.expression_value_kind(left);
-                    let right_kind = self.expression_value_kind(right);
                     let left_str = self.emit_value_to_string(&left_val, left_kind);
                     let right_str = self.emit_value_to_string(&right_val, right_kind);
                     self.emit_string_concat(&left_str, &right_str)
@@ -1590,11 +1609,9 @@ ret_false:
                     && self.expression_value_kind(right) == MirValueKind::String
                 {
                     self.emit_string_compare(&op, &left_val, &right_val)
-                } else if self.expression_value_kind(left) == MirValueKind::Float
-                    || self.expression_value_kind(right) == MirValueKind::Float
-                {
-                    let left_is_float = self.expression_value_kind(left) == MirValueKind::Float;
-                    let right_is_float = self.expression_value_kind(right) == MirValueKind::Float;
+                } else if left_kind == MirValueKind::Float || right_kind == MirValueKind::Float {
+                    let left_is_float = left_kind == MirValueKind::Float;
+                    let right_is_float = right_kind == MirValueKind::Float;
                     self.emit_float_binary(
                         &op,
                         &left_val,
@@ -1646,10 +1663,14 @@ ret_false:
                     }
                 };
                 let old = self.load_var(&name);
-                let inst = if op == "++" { "add" } else { "sub" };
                 let updated = self.fn_ctx.fresh_reg();
+                let helper = if op == "++" {
+                    "@tsp_int_add_checked"
+                } else {
+                    "@tsp_int_sub_checked"
+                };
                 self.fn_ctx
-                    .push_inst(&format!("{updated} = {inst} i64 {old}, 1"));
+                    .push_inst(&format!("{updated} = call i64 {helper}(i64 {old}, i64 1)"));
                 self.store_var(&name, &updated);
                 if prefix {
                     updated
@@ -1686,9 +1707,14 @@ ret_false:
                     self.bitcast_double_to_i64(&updated_f)
                 } else {
                     let updated = self.fn_ctx.fresh_reg();
-                    let inst = if op == "++" { "add" } else { "sub" };
-                    self.fn_ctx
-                        .push_inst(&format!("{updated} = {inst} i64 {old}, {one}"));
+                    let helper = if op == "++" {
+                        "@tsp_int_add_checked"
+                    } else {
+                        "@tsp_int_sub_checked"
+                    };
+                    self.fn_ctx.push_inst(&format!(
+                        "{updated} = call i64 {helper}(i64 {old}, i64 {one})"
+                    ));
                     updated
                 };
                 self.emit_array_set(&obj_word, &idx_val, &delta);
@@ -1711,10 +1737,14 @@ ret_false:
                     "{slot_ptr} = getelementptr inbounds i64, ptr {obj_ptr}, i64 {offset}"
                 ));
                 let old = self.load_i64(&slot_ptr);
-                let inst = if op == "++" { "add" } else { "sub" };
                 let updated = self.fn_ctx.fresh_reg();
+                let helper = if op == "++" {
+                    "@tsp_int_add_checked"
+                } else {
+                    "@tsp_int_sub_checked"
+                };
                 self.fn_ctx
-                    .push_inst(&format!("{updated} = {inst} i64 {old}, 1"));
+                    .push_inst(&format!("{updated} = call i64 {helper}(i64 {old}, i64 1)"));
                 self.fn_ctx
                     .push_inst(&format!("store i64 {updated}, ptr {slot_ptr}"));
                 if prefix {
@@ -1758,18 +1788,15 @@ ret_false:
                     val
                 } else if let Some(target) = target_kind {
                     let compatible = match target {
-                        MirValueKind::Number => matches!(
+                        MirValueKind::Int => matches!(
                             known_kind,
-                            MirValueKind::Number | MirValueKind::Float | MirValueKind::Unknown
+                            MirValueKind::Int | MirValueKind::Float | MirValueKind::Unknown
                         ),
                         MirValueKind::String => {
                             matches!(known_kind, MirValueKind::String | MirValueKind::Unknown)
                         }
                         MirValueKind::Boolean => {
                             matches!(known_kind, MirValueKind::Boolean | MirValueKind::Unknown)
-                        }
-                        MirValueKind::BigInt => {
-                            matches!(known_kind, MirValueKind::BigInt | MirValueKind::Unknown)
                         }
                         MirValueKind::Null | MirValueKind::Undefined => {
                             matches!(known_kind, MirValueKind::Unknown)
@@ -2321,10 +2348,7 @@ ret_false:
 
     fn emit_literal(&mut self, literal: &MirLiteral) -> String {
         match literal {
-            MirLiteral::Number(value) => match as_integer(*value) {
-                Some(integer) => integer.to_string(),
-                None => (value.to_bits() as i64).to_string(),
-            },
+            MirLiteral::Int(value) => value.to_string(),
             MirLiteral::Float(value) => (value.to_bits() as i64).to_string(),
             MirLiteral::Boolean(value) => if *value { "1" } else { "0" }.to_owned(),
             MirLiteral::String(value) => {
@@ -2332,7 +2356,6 @@ ret_false:
                 self.ptrtoint(&sym)
             }
             MirLiteral::Null | MirLiteral::Undefined => "0".to_owned(),
-            MirLiteral::BigInt(raw) => parse_bigint_literal(raw).unwrap_or(0).to_string(),
         }
     }
 
@@ -2504,24 +2527,16 @@ ret_false:
 
     fn emit_int_binary(&mut self, op: &str, left: &str, right: &str) -> String {
         match op {
-            "+" => self.emit_simple_binop("add", left, right),
-            "-" => self.emit_simple_binop("sub", left, right),
-            "*" => self.emit_simple_binop("mul", left, right),
+            "+" => self.emit_checked_int_call("@tsp_int_add_checked", left, right),
+            "-" => self.emit_checked_int_call("@tsp_int_sub_checked", left, right),
+            "*" => self.emit_checked_int_call("@tsp_int_mul_checked", left, right),
             "/" | "%" => {
-                let is_zero = self.fn_ctx.fresh_reg();
-                self.fn_ctx
-                    .push_inst(&format!("{is_zero} = icmp eq i64 {right}, 0"));
-                let ok_lbl = self.fn_ctx.fresh_label("div_ok");
-                let trap_lbl = self.fn_ctx.fresh_label("div_trap");
-                self.fn_ctx.emit_cond_br(&is_zero, &trap_lbl, &ok_lbl);
-                self.fn_ctx.emit_label(&trap_lbl);
-                self.fn_ctx
-                    .push_inst("call void @tsp_trap(ptr @.tsp_trap_div0_str)");
-                self.fn_ctx.push_inst("unreachable");
-                self.fn_ctx.terminated = true;
-                self.fn_ctx.emit_label(&ok_lbl);
-                let inst = if op == "/" { "sdiv" } else { "srem" };
-                self.emit_simple_binop(inst, left, right)
+                let helper = if op == "/" {
+                    "@tsp_int_div_checked"
+                } else {
+                    "@tsp_int_rem_checked"
+                };
+                self.emit_checked_int_call(helper, left, right)
             }
             "&" => self.emit_simple_binop("and", left, right),
             "|" => self.emit_simple_binop("or", left, right),
@@ -2541,7 +2556,7 @@ ret_false:
             "**" => {
                 let res = self.fn_ctx.fresh_reg();
                 self.fn_ctx.push_inst(&format!(
-                    "{res} = call i64 @tsp_pow(i64 {left}, i64 {right})"
+                    "{res} = call i64 @tsp_int_pow_checked(i64 {left}, i64 {right})"
                 ));
                 res
             }
@@ -2556,6 +2571,14 @@ ret_false:
                 "0".to_owned()
             }
         }
+    }
+
+    fn emit_checked_int_call(&mut self, helper: &str, left: &str, right: &str) -> String {
+        let result = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{result} = call i64 {helper}(i64 {left}, i64 {right})"
+        ));
+        result
     }
 
     fn emit_simple_binop(&mut self, inst: &str, left: &str, right: &str) -> String {
@@ -2598,7 +2621,8 @@ ret_false:
         match op {
             "-" => {
                 let res = self.fn_ctx.fresh_reg();
-                self.fn_ctx.push_inst(&format!("{res} = sub i64 0, {val}"));
+                self.fn_ctx
+                    .push_inst(&format!("{res} = call i64 @tsp_int_neg_checked(i64 {val})"));
                 res
             }
             "+" => val.to_owned(),
@@ -3166,7 +3190,7 @@ ret_false:
                         args.iter().copied().map(MirCallArg::Value).collect();
                     return self.emit_closure_call_with_args(&clos_word, &call_args, None);
                 }
-                self.unsupported("只支持 `Console.log` 和 `Number.toString` 调用");
+                self.unsupported("只支持 `Console.log` 和 primitive `toString` 调用");
                 "0".to_owned()
             }
             MirExpression::Local { name } => {
@@ -3246,6 +3270,66 @@ ret_false:
         }
     }
 
+    fn emit_parse_promise(
+        &mut self,
+        helper: &str,
+        value_args: &[String],
+        error_message: &str,
+    ) -> String {
+        let value_slot = self.fn_ctx.alloc_slot();
+        let result_slot = self.fn_ctx.alloc_slot();
+        let mut call_args = value_args.to_vec();
+        call_args.push(format!("ptr {value_slot}"));
+        let status = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{status} = call i64 {helper}({})",
+            call_args.join(", ")
+        ));
+        let ok = self.is_nonzero(&status);
+        let success = self.fn_ctx.fresh_label("parse_success");
+        let failure = self.fn_ctx.fresh_label("parse_failure");
+        let end = self.fn_ctx.fresh_label("parse_end");
+        self.fn_ctx.emit_cond_br(&ok, &success, &failure);
+        self.fn_ctx.emit_label(&failure);
+        let error = self.emit_std_i64("@tsp_error_new", &[format!("ptr {error_message}")]);
+        let rejected = self.emit_std_i64("@tsp_promise_reject", &[format!("i64 {error}")]);
+        self.fn_ctx
+            .push_inst(&format!("store i64 {rejected}, ptr {result_slot}"));
+        self.fn_ctx.emit_br(&end);
+        self.fn_ctx.emit_label(&success);
+        let value = self.load_i64(&value_slot);
+        let fulfilled = self.emit_std_i64("@tsp_promise_resolve", &[format!("i64 {value}")]);
+        self.fn_ctx
+            .push_inst(&format!("store i64 {fulfilled}, ptr {result_slot}"));
+        self.fn_ctx.emit_label(&end);
+        self.load_i64(&result_slot)
+    }
+
+    fn emit_int_parse_promise(&mut self, args: &[mir::MirExprId], min: i64, max: i64) -> String {
+        let text = self.std_word(args, 0, "0");
+        let kind = args
+            .first()
+            .map(|id| self.expression_value_kind(*id))
+            .unwrap_or(MirValueKind::String);
+        let text = if kind == MirValueKind::String || kind == MirValueKind::Unknown {
+            text
+        } else {
+            self.emit_value_to_string(&text, kind)
+        };
+        let radix = self.std_word(args, 1, "10");
+        let text_ptr = self.inttoptr(&text);
+        self.emit_parse_promise(
+            "@tsp_parse_int_range_checked",
+            &[
+                format!("ptr {text_ptr}"),
+                format!("i64 {radix}"),
+                format!("i64 {min}"),
+                format!("i64 {max}"),
+            ],
+            "@.tsp_invalid_int_str",
+        )
+    }
+
     fn emit_std_array_slice(&mut self, arr_word: &str, start_word: &str, end_word: &str) -> String {
         let arr_ptr = self.inttoptr(arr_word);
         let len = self.load_i64(&arr_ptr);
@@ -3310,6 +3394,90 @@ ret_false:
     }
 
     fn emit_stdlib_call(&mut self, op: &str, args: &[mir::MirExprId]) -> String {
+        for prefix in [
+            "Int_Int8_",
+            "Int_Int16_",
+            "Int_Int32_",
+            "Int_UInt8_",
+            "Int_UInt16_",
+            "Int_UInt32_",
+            "Int_UInt64_",
+        ] {
+            if let Some(method) = op.strip_prefix(prefix) {
+                if method == "getMinValue" || method == "getMaxValue" {
+                    let (min, max) = match &op[..op.len() - method.len() - 1] {
+                        "Int_Int8" => (-128, 127),
+                        "Int_Int16" => (-32768, 32767),
+                        "Int_Int32" => (-2147483648, 2147483647),
+                        "Int_UInt8" => (0, 255),
+                        "Int_UInt16" => (0, 65535),
+                        "Int_UInt32" => (0, 4294967295),
+                        "Int_UInt64" => (0, i64::MAX),
+                        _ => unreachable!(),
+                    };
+                    return if method == "getMinValue" {
+                        min.to_string()
+                    } else {
+                        max.to_string()
+                    };
+                }
+                if method == "parse" {
+                    let (min, max) = match &op[..op.len() - method.len() - 1] {
+                        "Int_Int8" => (-128, 127),
+                        "Int_Int16" => (-32768, 32767),
+                        "Int_Int32" => (-2147483648, 2147483647),
+                        "Int_UInt8" => (0, 255),
+                        "Int_UInt16" => (0, 65535),
+                        "Int_UInt32" => (0, 4294967295),
+                        "Int_UInt64" => (0, i64::MAX),
+                        _ => unreachable!(),
+                    };
+                    return self.emit_int_parse_promise(args, min, max);
+                }
+                return self.emit_stdlib_call(&format!("Int_{method}"), args);
+            }
+        }
+        if let Some(method) = op.strip_prefix("Float_Float32_") {
+            if matches!(
+                method,
+                "getEpsilon"
+                    | "getMinValue"
+                    | "getMaxValue"
+                    | "getNaN"
+                    | "getPositiveInfinity"
+                    | "getNegativeInfinity"
+            ) {
+                let value = match method {
+                    "getEpsilon" => f32::EPSILON as f64,
+                    "getMinValue" => f32::from_bits(1) as f64,
+                    "getMaxValue" => f32::MAX as f64,
+                    "getNaN" => f32::NAN as f64,
+                    "getPositiveInfinity" => f32::INFINITY as f64,
+                    "getNegativeInfinity" => f32::NEG_INFINITY as f64,
+                    _ => unreachable!(),
+                };
+                return (value.to_bits() as i64).to_string();
+            }
+            if method == "parse" {
+                let text = self.std_word(args, 0, "0");
+                let kind = args
+                    .first()
+                    .map(|id| self.expression_value_kind(*id))
+                    .unwrap_or(MirValueKind::String);
+                let text = if kind == MirValueKind::String || kind == MirValueKind::Unknown {
+                    text
+                } else {
+                    self.emit_value_to_string(&text, kind)
+                };
+                let text_ptr = self.inttoptr(&text);
+                return self.emit_parse_promise(
+                    "@tsp_parse_float32_checked",
+                    &[format!("ptr {text_ptr}")],
+                    "@.tsp_invalid_float_str",
+                );
+            }
+            return self.emit_stdlib_call(&format!("Float_{method}"), args);
+        }
         // Static constants
         match op {
             "Math_PI" => return (std::f64::consts::PI.to_bits() as i64).to_string(),
@@ -3317,14 +3485,14 @@ ret_false:
             "Math_LN2" => return (std::f64::consts::LN_2.to_bits() as i64).to_string(),
             "Math_LN10" => return (std::f64::consts::LN_10.to_bits() as i64).to_string(),
             "Math_SQRT2" => return (std::f64::consts::SQRT_2.to_bits() as i64).to_string(),
-            "Number_NaN" => return (f64::NAN.to_bits() as i64).to_string(),
-            "Number_POSITIVE_INFINITY" => return (f64::INFINITY.to_bits() as i64).to_string(),
-            "Number_NEGATIVE_INFINITY" => return (f64::NEG_INFINITY.to_bits() as i64).to_string(),
-            "Number_EPSILON" => return (f64::EPSILON.to_bits() as i64).to_string(),
-            "Number_MAX_SAFE_INTEGER" => return "9007199254740991".to_owned(),
-            "Number_MIN_SAFE_INTEGER" => return "-9007199254740991".to_owned(),
-            "Number_MAX_VALUE" => return (f64::MAX.to_bits() as i64).to_string(),
-            "Number_MIN_VALUE" => return (f64::MIN_POSITIVE.to_bits() as i64).to_string(),
+            "Float_getNaN" => return (f64::NAN.to_bits() as i64).to_string(),
+            "Float_getPositiveInfinity" => return (f64::INFINITY.to_bits() as i64).to_string(),
+            "Float_getNegativeInfinity" => return (f64::NEG_INFINITY.to_bits() as i64).to_string(),
+            "Float_getEpsilon" => return (f64::EPSILON.to_bits() as i64).to_string(),
+            "Float_getMaxValue" => return (f64::MAX.to_bits() as i64).to_string(),
+            "Float_getMinValue" => return (f64::from_bits(1).to_bits() as i64).to_string(),
+            "Int_getMinValue" => return i64::MIN.to_string(),
+            "Int_getMaxValue" => return i64::MAX.to_string(),
             _ => {}
         }
         if let Some(sym) = op.strip_prefix("Symbol_") {
@@ -3444,7 +3612,7 @@ ret_false:
                 let k = args
                     .first()
                     .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
+                    .unwrap_or(MirValueKind::Int);
                 let d = self.std_to_double(&w, k);
                 let r = self.fn_ctx.fresh_reg();
                 self.fn_ctx
@@ -3456,7 +3624,7 @@ ret_false:
                 let k = args
                     .first()
                     .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
+                    .unwrap_or(MirValueKind::Int);
                 let d = self.std_to_double(&w, k);
                 let pos = self.fn_ctx.fresh_reg();
                 self.fn_ctx
@@ -3477,7 +3645,7 @@ ret_false:
                 let k = args
                     .first()
                     .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
+                    .unwrap_or(MirValueKind::Int);
                 let d = self.std_to_double(&w, k);
                 let shifted = self.fn_ctx.fresh_reg();
                 self.fn_ctx
@@ -3492,7 +3660,7 @@ ret_false:
                 let k = args
                     .first()
                     .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
+                    .unwrap_or(MirValueKind::Int);
                 let d = self.std_to_double(&w, k);
                 let fl = self.fn_ctx.fresh_reg();
                 self.fn_ctx
@@ -3529,7 +3697,7 @@ ret_false:
                 let k = args
                     .first()
                     .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
+                    .unwrap_or(MirValueKind::Int);
                 let d = self.std_to_double(&w, k);
                 let r = self.fn_ctx.fresh_reg();
                 self.fn_ctx
@@ -3541,12 +3709,12 @@ ret_false:
                 let ka = args
                     .first()
                     .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
+                    .unwrap_or(MirValueKind::Int);
                 let wb = self.std_word(args, 1, "0");
                 let kb = args
                     .get(1)
                     .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
+                    .unwrap_or(MirValueKind::Int);
                 let da = self.std_to_double(&wa, ka);
                 let db = self.std_to_double(&wb, kb);
                 let f = if fname == "pow" { "@pow" } else { "@atan2" };
@@ -3558,6 +3726,59 @@ ret_false:
             return "0".to_owned();
         }
         match op {
+            "Int_parse" => {
+                let text = self.std_word(args, 0, "0");
+                let kind = args
+                    .first()
+                    .map(|id| self.expression_value_kind(*id))
+                    .unwrap_or(MirValueKind::String);
+                let text = if kind == MirValueKind::String || kind == MirValueKind::Unknown {
+                    text
+                } else {
+                    self.emit_value_to_string(&text, kind)
+                };
+                let radix = self.std_word(args, 1, "10");
+                let text_ptr = self.inttoptr(&text);
+                return self.emit_parse_promise(
+                    "@tsp_parse_int_checked",
+                    &[format!("ptr {text_ptr}"), format!("i64 {radix}")],
+                    "@.tsp_invalid_int_str",
+                );
+            }
+            "Float_parse" => {
+                let text = self.std_word(args, 0, "0");
+                let kind = args
+                    .first()
+                    .map(|id| self.expression_value_kind(*id))
+                    .unwrap_or(MirValueKind::String);
+                let text = if kind == MirValueKind::String || kind == MirValueKind::Unknown {
+                    text
+                } else {
+                    self.emit_value_to_string(&text, kind)
+                };
+                let text_ptr = self.inttoptr(&text);
+                return self.emit_parse_promise(
+                    "@tsp_parse_float_checked",
+                    &[format!("ptr {text_ptr}")],
+                    "@.tsp_invalid_float_str",
+                );
+            }
+            "RegExp_parse" => {
+                let pattern = self.std_word(args, 0, "0");
+                let flags = self.std_word(args, 1, "0");
+                let pattern_ptr = self.inttoptr(&pattern);
+                let flags_ptr = self.inttoptr(&flags);
+                return self.emit_parse_promise(
+                    "@tsp_regexp_parse_checked",
+                    &[format!("ptr {pattern_ptr}"), format!("ptr {flags_ptr}")],
+                    "@.tsp_invalid_regexp_str",
+                );
+            }
+            "RegExp_escape" => {
+                let text = self.std_word(args, 0, "0");
+                let ptr = self.inttoptr(&text);
+                return self.emit_std_ptr("@tsp_regexp_escape", &[format!("ptr {ptr}")]);
+            }
             "Console_log" | "Console_info" | "Console_debug" | "Console_warn" | "Console_error" => {
                 self.emit_console_log_call(args);
                 return "0".to_owned();
@@ -3570,8 +3791,8 @@ ret_false:
                     .unwrap_or(MirValueKind::String);
                 return match k {
                     MirValueKind::String | MirValueKind::Unknown => w,
-                    MirValueKind::Number | MirValueKind::BigInt => {
-                        self.emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {w}")])
+                    MirValueKind::Int => {
+                        self.emit_std_ptr("@tsp_int_to_string_heap", &[format!("i64 {w}")])
                     }
                     MirValueKind::Float => {
                         let d = self.bitcast_i64_to_double(&w);
@@ -3588,34 +3809,6 @@ ret_false:
                     MirValueKind::Null => self.ptrtoint("@.tsp_null_str"),
                     MirValueKind::Undefined => self.ptrtoint("@.tsp_undefined_str"),
                     MirValueKind::Array => self.emit_value_to_string(&w, MirValueKind::Array),
-                };
-            }
-            "Number" => {
-                let w = self.std_word(args, 0, "0");
-                let k = args
-                    .first()
-                    .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
-                return match k {
-                    MirValueKind::String => {
-                        let p = self.inttoptr(&w);
-                        self.emit_std_i64("@tsp_parse_float", &[format!("ptr {p}")])
-                    }
-                    MirValueKind::Boolean => {
-                        let b = self.is_nonzero(&w);
-                        let r = self.fn_ctx.fresh_reg();
-                        self.fn_ctx.push_inst(&format!("{r} = zext i1 {b} to i64"));
-                        r
-                    }
-                    MirValueKind::Null | MirValueKind::Undefined => "0".to_owned(),
-                    MirValueKind::Float => {
-                        let d = self.bitcast_i64_to_double(&w);
-                        let r = self.fn_ctx.fresh_reg();
-                        self.fn_ctx
-                            .push_inst(&format!("{r} = fptosi double {d} to i64"));
-                        r
-                    }
-                    _ => w,
                 };
             }
             "Boolean" => {
@@ -3655,33 +3848,6 @@ ret_false:
                     }
                 };
             }
-            "BigInt" => {
-                let w = self.std_word(args, 0, "0");
-                let k = args
-                    .first()
-                    .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::BigInt);
-                return match k {
-                    MirValueKind::String => {
-                        let p = self.inttoptr(&w);
-                        self.emit_std_i64("@tsp_parse_int10", &[format!("ptr {p}")])
-                    }
-                    MirValueKind::Float => {
-                        let d = self.bitcast_i64_to_double(&w);
-                        let r = self.fn_ctx.fresh_reg();
-                        self.fn_ctx
-                            .push_inst(&format!("{r} = fptosi double {d} to i64"));
-                        r
-                    }
-                    MirValueKind::Boolean => {
-                        let b = self.is_nonzero(&w);
-                        let r = self.fn_ctx.fresh_reg();
-                        self.fn_ctx.push_inst(&format!("{r} = zext i1 {b} to i64"));
-                        r
-                    }
-                    _ => w,
-                };
-            }
             "Symbol" => {
                 let desc = if let Some(id) = args.first() {
                     let w = self.emit_expression(*id);
@@ -3711,10 +3877,6 @@ ret_false:
                 };
                 return self.emit_std_i64("@tsp_error_new", &[msg]);
             }
-            "WeakRef" => {
-                let w = self.std_word(args, 0, "0");
-                return self.emit_std_i64("@tsp_weakref_new", &[format!("i64 {w}")]);
-            }
             "Map" | "Set" => {
                 let func = if op == "Map" {
                     "@tsp_map_init"
@@ -3739,61 +3901,6 @@ ret_false:
                         format!("i64 {len}"),
                     ],
                 );
-            }
-            "parseInt" => {
-                let w = self.std_word(args, 0, "0");
-                let k = args
-                    .first()
-                    .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::String);
-                let sw = if k == MirValueKind::String || k == MirValueKind::Unknown {
-                    w
-                } else {
-                    self.emit_value_to_string(&w, k)
-                };
-                let radix = self.std_word(args, 1, "10");
-                let p = self.inttoptr(&sw);
-                return self.emit_std_i64(
-                    "@tsp_parse_int_radix",
-                    &[format!("ptr {p}"), format!("i64 {radix}")],
-                );
-            }
-            "parseFloat" => {
-                let w = self.std_word(args, 0, "0");
-                let k = args
-                    .first()
-                    .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::String);
-                let sw = if k == MirValueKind::String || k == MirValueKind::Unknown {
-                    w
-                } else {
-                    self.emit_value_to_string(&w, k)
-                };
-                let p = self.inttoptr(&sw);
-                return self.emit_std_i64("@tsp_parse_float", &[format!("ptr {p}")]);
-            }
-            "isNaN" | "isFinite" => {
-                let w = self.std_word(args, 0, "0");
-                let k = args
-                    .first()
-                    .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Float);
-                if k == MirValueKind::Float {
-                    let f = if op == "isNaN" {
-                        "@tsp_is_nan"
-                    } else {
-                        "@tsp_double_is_finite"
-                    };
-                    return self.emit_std_i64(f, &[format!("i64 {w}")]);
-                }
-                if k == MirValueKind::Number {
-                    return if op == "isNaN" {
-                        "0".to_owned()
-                    } else {
-                        "1".to_owned()
-                    };
-                }
-                return "0".to_owned();
             }
             "Object_is" => {
                 let aw = self.std_word(args, 0, "0");
@@ -3825,97 +3932,6 @@ ret_false:
                 self.fn_ctx.push_inst(&format!("{r} = zext i1 {eq} to i64"));
                 return r;
             }
-            "Number_parseInt" => {
-                let w = self.std_word(args, 0, "0");
-                let k = args
-                    .first()
-                    .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::String);
-                let sw = if k == MirValueKind::String || k == MirValueKind::Unknown {
-                    w
-                } else {
-                    self.emit_to_string(&w, k)
-                };
-                let radix = self.std_word(args, 1, "10");
-                let p = self.inttoptr(&sw);
-                return self.emit_std_i64(
-                    "@tsp_parse_int_radix",
-                    &[format!("ptr {p}"), format!("i64 {radix}")],
-                );
-            }
-            "Number_parseFloat" => {
-                let w = self.std_word(args, 0, "0");
-                let k = args
-                    .first()
-                    .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::String);
-                let sw = if k == MirValueKind::String || k == MirValueKind::Unknown {
-                    w
-                } else {
-                    self.emit_to_string(&w, k)
-                };
-                let p = self.inttoptr(&sw);
-                return self.emit_std_i64("@tsp_parse_float", &[format!("ptr {p}")]);
-            }
-            "Number_isNaN" | "Number_isFinite" | "Number_isInteger" | "Number_isSafeInteger" => {
-                let w = self.std_word(args, 0, "0");
-                let k = args
-                    .first()
-                    .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
-                if k == MirValueKind::Float {
-                    return match op {
-                        "Number_isNaN" => self.emit_std_i64("@tsp_is_nan", &[format!("i64 {w}")]),
-                        "Number_isFinite" => {
-                            self.emit_std_i64("@tsp_double_is_finite", &[format!("i64 {w}")])
-                        }
-                        "Number_isInteger" => {
-                            self.emit_std_i64("@tsp_double_is_integer", &[format!("i64 {w}")])
-                        }
-                        _ => {
-                            let isint =
-                                self.emit_std_i64("@tsp_double_is_integer", &[format!("i64 {w}")]);
-                            let d = self.bitcast_i64_to_double(&w);
-                            let abs = self.fn_ctx.fresh_reg();
-                            self.fn_ctx
-                                .push_inst(&format!("{abs} = call double @fabs(double {d})"));
-                            let lim = self.fn_ctx.fresh_reg();
-                            self.fn_ctx.push_inst(&format!(
-                                "{lim} = fcmp ole double {abs}, 9007199254740991.0"
-                            ));
-                            let limi = self.fn_ctx.fresh_reg();
-                            self.fn_ctx
-                                .push_inst(&format!("{limi} = zext i1 {lim} to i64"));
-                            let both = self.fn_ctx.fresh_reg();
-                            self.fn_ctx
-                                .push_inst(&format!("{both} = and i64 {isint}, {limi}"));
-                            both
-                        }
-                    };
-                }
-                if k == MirValueKind::Number || k == MirValueKind::BigInt {
-                    if op == "Number_isNaN" {
-                        return "0".to_owned();
-                    }
-                    if op == "Number_isInteger" || op == "Number_isFinite" {
-                        return "1".to_owned();
-                    }
-                    let lt = self.fn_ctx.fresh_reg();
-                    self.fn_ctx
-                        .push_inst(&format!("{lt} = icmp slt i64 {w}, -9007199254740991"));
-                    let gt = self.fn_ctx.fresh_reg();
-                    self.fn_ctx
-                        .push_inst(&format!("{gt} = icmp sgt i64 {w}, 9007199254740991"));
-                    let out = self.fn_ctx.fresh_reg();
-                    self.fn_ctx.push_inst(&format!("{out} = or i1 {lt}, {gt}"));
-                    let ok = self.fn_ctx.fresh_reg();
-                    self.fn_ctx.push_inst(&format!("{ok} = xor i1 {out}, true"));
-                    let r = self.fn_ctx.fresh_reg();
-                    self.fn_ctx.push_inst(&format!("{r} = zext i1 {ok} to i64"));
-                    return r;
-                }
-                return "0".to_owned();
-            }
             "Array_isArray" => {
                 let k = args
                     .first()
@@ -3927,10 +3943,9 @@ ret_false:
                 if matches!(
                     k,
                     MirValueKind::String
-                        | MirValueKind::Number
+                        | MirValueKind::Int
                         | MirValueKind::Float
                         | MirValueKind::Boolean
-                        | MirValueKind::BigInt
                         | MirValueKind::Null
                         | MirValueKind::Undefined
                 ) {
@@ -3994,10 +4009,6 @@ ret_false:
                     acc = self.emit_string_concat(&acc, &cw);
                 }
                 return acc;
-            }
-            "BigInt_asIntN" | "BigInt_asUintN" => {
-                let w = self.std_word(args, 1, "0");
-                return w;
             }
             "ta_get" => {
                 let ta = self.std_word(args, 0, "0");
@@ -4128,9 +4139,9 @@ ret_false:
             let p = self.emit_std_ptr("@tsp_float_to_string_heap", &[format!("double {d}")]);
             return p;
         }
-        if kind == MirValueKind::Number || kind == MirValueKind::BigInt {
+        if kind == MirValueKind::Int {
             let w = self.emit_expression(id);
-            return self.emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {w}")]);
+            return self.emit_std_ptr("@tsp_int_to_string_heap", &[format!("i64 {w}")]);
         }
         if kind == MirValueKind::Boolean {
             let w = self.emit_expression(id);
@@ -4199,9 +4210,7 @@ ret_false:
                             self.ptrtoint(&p)
                         }
                         MirValueKind::Null => self.ptrtoint("@.tsp_null_str"),
-                        _ => {
-                            self.emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {fw}")])
-                        }
+                        _ => self.emit_std_ptr("@tsp_int_to_string_heap", &[format!("i64 {fw}")]),
                     };
                     acc = self.emit_string_concat(&acc, &rendered);
                 }
@@ -4240,6 +4249,14 @@ ret_false:
                 let p = self.inttoptr(&recv);
                 return self.emit_std_i64(
                     "@tsp_string_char_code_at",
+                    &[format!("ptr {p}"), format!("i64 {idx}")],
+                );
+            }
+            ("String", "codePointAt") => {
+                let idx = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_i64(
+                    "@tsp_string_code_point_at",
                     &[format!("ptr {p}"), format!("i64 {idx}")],
                 );
             }
@@ -4689,11 +4706,11 @@ ret_false:
                     &[format!("ptr {p}"), format!("i64 {clos}")],
                 );
             }
-            ("Number", "toString") => {
+            ("Int", "toString") => {
                 let kind = args
                     .first()
                     .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
+                    .unwrap_or(MirValueKind::Int);
                 if args.len() >= 2 {
                     let radix = self.std_word(args, 1, "10");
                     let v = if kind == MirValueKind::Float {
@@ -4715,47 +4732,85 @@ ret_false:
                     return self
                         .emit_std_ptr("@tsp_float_to_string_heap", &[format!("double {d}")]);
                 }
-                return self.emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {recv}")]);
+                return self.emit_std_ptr("@tsp_int_to_string_heap", &[format!("i64 {recv}")]);
             }
-            ("Number", "toFixed") | ("Number", "toPrecision") | ("Number", "toExponential") => {
-                if method != "toFixed" {
-                    let kind = args
-                        .first()
-                        .map(|a| self.expression_value_kind(*a))
-                        .unwrap_or(MirValueKind::Number);
-                    if kind == MirValueKind::Float {
-                        let d = self.bitcast_i64_to_double(&recv);
-                        return self
-                            .emit_std_ptr("@tsp_float_to_string_heap", &[format!("double {d}")]);
-                    }
-                    return self
-                        .emit_std_ptr("@tsp_number_to_string_heap", &[format!("i64 {recv}")]);
-                }
-                let digits = self.std_word(args, 1, "0");
-                let kind = args
-                    .first()
-                    .map(|a| self.expression_value_kind(*a))
-                    .unwrap_or(MirValueKind::Number);
-                let bits = if kind == MirValueKind::Float {
-                    recv.clone()
-                } else {
-                    let d = self.sitofp_i64_to_double(&recv);
-                    self.bitcast_double_to_i64(&d)
+            ("Int", "toInt") => return recv,
+            ("Int", "toFloat") => {
+                let d = self.sitofp_i64_to_double(&recv);
+                return self.bitcast_double_to_i64(&d);
+            }
+            ("Int", "toInt8")
+            | ("Int", "toInt16")
+            | ("Int", "toInt32")
+            | ("Int", "toUInt8")
+            | ("Int", "toUInt16")
+            | ("Int", "toUInt32")
+            | ("Int", "toUInt64") => {
+                let (min, max) = match method {
+                    "toInt8" => (-128, 127),
+                    "toInt16" => (-32768, 32767),
+                    "toInt32" => (-2147483648, 2147483647),
+                    "toUInt8" => (0, 255),
+                    "toUInt16" => (0, 65535),
+                    "toUInt32" => (0, 4294967295),
+                    "toUInt64" => (0, i64::MAX),
+                    _ => unreachable!(),
                 };
-                return self.emit_std_ptr(
-                    "@tsp_double_to_fixed",
-                    &[format!("i64 {bits}"), format!("i64 {digits}")],
+                return self.emit_std_i64(
+                    "@tsp_int_cast_checked",
+                    &[
+                        format!("i64 {recv}"),
+                        format!("i64 {min}"),
+                        format!("i64 {max}"),
+                    ],
                 );
             }
-            ("Number", "valueOf") => return recv,
-            ("BigInt", "toString") => {
-                let radix = self.std_word(args, 1, "10");
-                return self.emit_std_ptr(
-                    "@tsp_int_to_base",
-                    &[format!("i64 {recv}"), format!("i64 {radix}")],
-                );
+            ("Float", "isFinite") => {
+                return self.emit_std_i64("@tsp_double_is_finite", &[format!("i64 {recv}")]);
             }
-            ("BigInt", "valueOf") => return recv,
+            ("Float", "isNaN") => {
+                return self.emit_std_i64("@tsp_is_nan", &[format!("i64 {recv}")]);
+            }
+            ("Float", "isInteger") => {
+                return self.emit_std_i64("@tsp_double_is_integer", &[format!("i64 {recv}")]);
+            }
+            ("Float", "toInt") => {
+                return self.emit_std_i64("@tsp_float_to_int_checked", &[format!("i64 {recv}")]);
+            }
+            ("Float", "toFloat") => return recv,
+            ("Float", "toFloat32") => {
+                let d = self.bitcast_i64_to_double(&recv);
+                let f32_value = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{f32_value} = fptrunc double {d} to float"));
+                let rounded = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{rounded} = fpext float {f32_value} to double"));
+                return self.bitcast_double_to_i64(&rounded);
+            }
+            ("Float", "toFixed") | ("Float", "toPrecision") | ("Float", "toExponential") => {
+                let digits = self.std_word(args, 1, "6");
+                let helper = match method {
+                    "toFixed" => "@tsp_double_to_fixed",
+                    "toPrecision" => "@tsp_double_to_precision",
+                    _ => "@tsp_double_to_exponential",
+                };
+                return self
+                    .emit_std_ptr(helper, &[format!("i64 {recv}"), format!("i64 {digits}")]);
+            }
+            ("Float", "toString") => {
+                if args.len() > 1 {
+                    let integer =
+                        self.emit_std_i64("@tsp_float_to_int_checked", &[format!("i64 {recv}")]);
+                    let radix = self.std_word(args, 1, "10");
+                    return self.emit_std_ptr(
+                        "@tsp_int_to_base",
+                        &[format!("i64 {integer}"), format!("i64 {radix}")],
+                    );
+                }
+                let d = self.bitcast_i64_to_double(&recv);
+                return self.emit_std_ptr("@tsp_float_to_string_heap", &[format!("double {d}")]);
+            }
             ("Boolean", "toString") => {
                 let t = self.is_nonzero(&recv);
                 let p = self.fn_ctx.fresh_reg();
@@ -4780,9 +4835,6 @@ ret_false:
             }
             ("Error", "name") => {
                 return self.emit_std_ptr("@tsp_error_name", &[format!("i64 {recv}")]);
-            }
-            ("WeakRef", "deref") => {
-                return self.emit_std_i64("@tsp_weakref_deref", &[format!("i64 {recv}")]);
             }
             ("Map", "set") => {
                 let key = self.std_word(args, 1, "0");
@@ -5184,10 +5236,10 @@ ret_false:
                 ));
                 self.ptrtoint(&ptr)
             }
-            MirValueKind::Number | MirValueKind::BigInt => {
+            MirValueKind::Int => {
                 let ptr = self.fn_ctx.fresh_reg();
                 self.fn_ctx.push_inst(&format!(
-                    "{ptr} = call ptr @tsp_number_to_string_heap(i64 {val})"
+                    "{ptr} = call ptr @tsp_int_to_string_heap(i64 {val})"
                 ));
                 self.ptrtoint(&ptr)
             }
@@ -5234,7 +5286,7 @@ ret_false:
 
     fn emit_to_string(&mut self, val: &str, kind: MirValueKind) -> String {
         match kind {
-            MirValueKind::Unknown => self.emit_value_to_string(val, MirValueKind::Number),
+            MirValueKind::Unknown => self.emit_value_to_string(val, MirValueKind::Int),
             other => self.emit_value_to_string(val, other),
         }
     }
@@ -5297,7 +5349,7 @@ ret_false:
                 let kind = self.expression_value_kind(*part);
                 let rendered = match kind {
                     MirValueKind::Unknown => {
-                        self.emit_value_to_string(&part_val, MirValueKind::Number)
+                        self.emit_value_to_string(&part_val, MirValueKind::Int)
                     }
                     other => self.emit_value_to_string(&part_val, other),
                 };
@@ -5313,6 +5365,46 @@ ret_false:
             .get(id.index())
             .copied()
             .unwrap_or(MirValueKind::Unknown)
+    }
+
+    fn is_optional_string_code_point(&self, id: mir::MirExprId) -> bool {
+        let (MirExpression::Call { callee, .. }
+        | MirExpression::SpreadCall { callee, .. }
+        | MirExpression::OptionalCall { callee, .. }) = self.module.expression(id)
+        else {
+            return false;
+        };
+        matches!(
+            self.module.expression(*callee),
+            MirExpression::Local { name }
+                if matches!(
+                    name.as_str(),
+                    "$std:String_charCodeAt" | "$std:String_codePointAt"
+                )
+        )
+    }
+
+    fn emit_optional_undefined_compare(&mut self, value: &str, op: &str) -> String {
+        let is_zero = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{is_zero} = icmp eq i64 {value}, 0"));
+        let undefined = self.ptrtoint("@.tsp_undefined_str");
+        let is_sentinel = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{is_sentinel} = icmp eq i64 {value}, {undefined}"));
+        let matches_undefined = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{matches_undefined} = or i1 {is_zero}, {is_sentinel}"
+        ));
+        let equal = self.zext_i1_to_i64(&matches_undefined);
+        if matches!(op, "==" | "===") {
+            equal
+        } else {
+            let result = self.fn_ctx.fresh_reg();
+            self.fn_ctx
+                .push_inst(&format!("{result} = xor i64 {equal}, 1"));
+            result
+        }
     }
 
     fn binary_add_is_string(&self, left: mir::MirExprId, right: mir::MirExprId) -> bool {
@@ -5466,51 +5558,5 @@ ret_false:
         self.fn_ctx
             .push_inst(&format!("{res} = sitofp i64 {val} to double"));
         res
-    }
-}
-
-/// Parses a numeric literal into the integer representation the backend uses.
-fn as_integer(value: f64) -> Option<i64> {
-    if value.fract() != 0.0 || value.is_nan() || value.is_infinite() {
-        return None;
-    }
-    Some(value as i64)
-}
-
-/// Parses a BigInt literal text (`123n`, `0xffn`, `-42n`, etc.) into a 64-bit integer.
-fn parse_bigint_literal(raw: &str) -> Option<i64> {
-    let cleaned = raw.trim_end_matches(['n', 'N']).replace('_', "");
-    if let Some(hex) = cleaned
-        .strip_prefix("0x")
-        .or_else(|| cleaned.strip_prefix("0X"))
-    {
-        return u64::from_str_radix(hex, 16).ok().map(|v| v as i64);
-    }
-    if let Some(bin) = cleaned
-        .strip_prefix("0b")
-        .or_else(|| cleaned.strip_prefix("0B"))
-    {
-        return u64::from_str_radix(bin, 2).ok().map(|v| v as i64);
-    }
-    if let Some(oct) = cleaned
-        .strip_prefix("0o")
-        .or_else(|| cleaned.strip_prefix("0O"))
-    {
-        return u64::from_str_radix(oct, 8).ok().map(|v| v as i64);
-    }
-    let (negative, digits) = if let Some(rest) = cleaned.strip_prefix('-') {
-        (true, rest)
-    } else if let Some(rest) = cleaned.strip_prefix('+') {
-        (false, rest)
-    } else {
-        (false, cleaned.as_str())
-    };
-    match digits.parse::<i64>() {
-        Ok(v) => Some(if negative {
-            v.checked_neg().unwrap_or(v)
-        } else {
-            v
-        }),
-        Err(_) => digits.parse::<u64>().ok().map(|v| v as i64),
     }
 }

@@ -31,7 +31,7 @@ type Box<T> = Array<T>
 type Pair<A, B extends Object = Object> = [first: A, second: B]
 
 namespace Geometry {
-  export type Radius = Number
+  export type Radius = Int
 }
 
 export type Result<T, E extends Error = never> = [ok: T, error: E]
@@ -121,8 +121,8 @@ fn rejects_local_type_aliases_inside_interfaces() {
     let messages = parse_error_messages(
         r#"
 interface ObjectContract {
-  type Hidden = Number
-  value: Number
+  type Hidden = Int
+  value: Int
 }
 "#,
     );
@@ -150,7 +150,7 @@ fn rejects_type_level_variables_and_duplicate_type_declarations() {
 
     let diagnostics = resolve_source(
         r#"
-type Value = Number
+type Value = Int
 interface Value {}
 "#,
     )
@@ -177,7 +177,7 @@ const value = type()
 fn exports_type_aliases_and_type_only_imports_through_export_lists() {
     resolve_source(
         r#"
-type Value = Number
+type Value = Int
 export { Value }
 "#,
     )

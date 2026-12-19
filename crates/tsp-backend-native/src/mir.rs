@@ -561,21 +561,19 @@ pub struct MirMatchArm {
 pub enum MirValueKind {
     #[default]
     Unknown,
-    Number,
+    Int,
     Float,
     String,
     Boolean,
     Array,
-    BigInt,
     Null,
     Undefined,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum MirLiteral {
-    Number(f64),
+    Int(i64),
     Float(f64),
-    BigInt(String),
     String(String),
     Boolean(bool),
     Null,
@@ -723,6 +721,10 @@ pub struct MirBuilder {
     import_aliases: BTreeMap<String, String>,
     /// Active module's resolved relative import specifiers (`specifier -> dep_module_id`).
     current_module_imports: BTreeMap<String, usize>,
+    /// Active module's relative specifiers whose bindings are all
+    /// compile-time-only declarations in the target module. Such imports are
+    /// erased instead of demanding a runtime binding.
+    current_compile_time_imports: BTreeSet<String>,
     /// Interface declaration keys in registration order (interface_id = index + 1).
     interface_order: Vec<String>,
     /// Static RTTI descriptors registered during lowering.
@@ -751,9 +753,9 @@ pub enum StdKind {
     ArrayBuffer,
     TypedArray(u8),
     DataView,
-    WeakRef,
     Error,
     Symbol,
+    RegExp,
 }
 
 impl MirBuilder {
@@ -802,6 +804,7 @@ impl MirBuilder {
             module_exports: BTreeMap::new(),
             import_aliases: BTreeMap::new(),
             current_module_imports: BTreeMap::new(),
+            current_compile_time_imports: BTreeSet::new(),
             interface_order: Vec::new(),
             type_descs: Vec::new(),
             function_type_params: BTreeMap::new(),
@@ -1131,8 +1134,7 @@ impl MirBuilder {
         for slot in self.locals.iter_mut().rev() {
             if slot.name == name {
                 if slot.value_kind == MirValueKind::Unknown
-                    || (slot.value_kind == MirValueKind::Number
-                        && value_kind == MirValueKind::Float)
+                    || (slot.value_kind == MirValueKind::Int && value_kind == MirValueKind::Float)
                 {
                     slot.value_kind = value_kind;
                 }
@@ -1146,7 +1148,7 @@ impl MirBuilder {
             .entry(name.to_owned())
             .or_insert(MirValueKind::Unknown);
         if *entry == MirValueKind::Unknown
-            || (*entry == MirValueKind::Number && value_kind == MirValueKind::Float)
+            || (*entry == MirValueKind::Int && value_kind == MirValueKind::Float)
         {
             *entry = value_kind;
         }
@@ -1173,11 +1175,10 @@ impl MirBuilder {
     /// right code generation strategy; anything ambiguous stays `Unknown`.
     fn infer_value_kind(&self, id: MirExprId) -> MirValueKind {
         match self.expression(id) {
-            MirExpression::Literal(MirLiteral::Number(_)) => MirValueKind::Number,
+            MirExpression::Literal(MirLiteral::Int(_)) => MirValueKind::Int,
             MirExpression::Literal(MirLiteral::Float(_)) => MirValueKind::Float,
             MirExpression::Literal(MirLiteral::String(_)) => MirValueKind::String,
             MirExpression::Literal(MirLiteral::Boolean(_)) => MirValueKind::Boolean,
-            MirExpression::Literal(MirLiteral::BigInt(_)) => MirValueKind::BigInt,
             MirExpression::Literal(MirLiteral::Null) => MirValueKind::Null,
             MirExpression::Literal(MirLiteral::Undefined) => MirValueKind::Undefined,
             MirExpression::ArrayLiteral { .. } | MirExpression::ArrayConcat { .. } => {
@@ -1219,7 +1220,7 @@ impl MirBuilder {
                 if property == "length"
                     && self.local_value_kind_of_expr(*object) == MirValueKind::Array =>
             {
-                MirValueKind::Number
+                MirValueKind::Int
             }
             _ => MirValueKind::Unknown,
         }
@@ -1294,10 +1295,8 @@ impl MirBuilder {
                     MirValueKind::String
                 } else if left_kind == MirValueKind::Float || right_kind == MirValueKind::Float {
                     MirValueKind::Float
-                } else if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
-                    MirValueKind::BigInt
                 } else {
-                    MirValueKind::Number
+                    MirValueKind::Int
                 }
             }
             MirExpression::Binary {
@@ -1307,23 +1306,15 @@ impl MirBuilder {
                 let right_kind = self.infer_expr_value_kind(*right);
                 if left_kind == MirValueKind::Float || right_kind == MirValueKind::Float {
                     MirValueKind::Float
-                } else if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
-                    MirValueKind::BigInt
                 } else {
-                    MirValueKind::Number
+                    MirValueKind::Int
                 }
             }
-            // Binary bitwise ops preserve BigInt
-            MirExpression::Binary {
-                op, left, right, ..
-            } if matches!(op.as_str(), "&" | "|" | "^" | "<<" | ">>" | ">>>") => {
-                let left_kind = self.infer_expr_value_kind(*left);
-                let right_kind = self.infer_expr_value_kind(*right);
-                if left_kind == MirValueKind::BigInt || right_kind == MirValueKind::BigInt {
-                    MirValueKind::BigInt
-                } else {
-                    MirValueKind::Number
-                }
+            // Binary bitwise ops preserve the integer value model.
+            MirExpression::Binary { op, .. }
+                if matches!(op.as_str(), "&" | "|" | "^" | "<<" | ">>" | ">>>") =>
+            {
+                MirValueKind::Int
             }
             MirExpression::Unary { op, operand } if matches!(op.as_str(), "-" | "+" | "~") => {
                 self.infer_expr_value_kind(*operand)
@@ -1335,7 +1326,7 @@ impl MirBuilder {
                         MirValueKind::Array | MirValueKind::String
                     ) =>
             {
-                MirValueKind::Number
+                MirValueKind::Int
             }
             MirExpression::Call { callee, .. }
             | MirExpression::SpreadCall { callee, .. }
@@ -1379,7 +1370,7 @@ impl MirBuilder {
                             | MirValueKind::Unknown
                     ) =>
             {
-                MirValueKind::Number
+                MirValueKind::Int
             }
             MirExpression::PromiseResolve { .. }
             | MirExpression::PromiseReject { .. }
@@ -1398,7 +1389,7 @@ impl MirBuilder {
                     MirValueKind::Unknown
                 }
             }
-            MirExpression::SetTimeout { .. } => MirValueKind::Number,
+            MirExpression::SetTimeout { .. } => MirValueKind::Int,
             MirExpression::ClearTimeout { .. } | MirExpression::AsCastDesc { .. } => {
                 MirValueKind::Unknown
             }
@@ -1417,25 +1408,56 @@ impl MirBuilder {
                 MirExpression::PromiseResolve { value } => self.infer_expr_value_kind(*value),
                 MirExpression::Call { callee, .. }
                 | MirExpression::SpreadCall { callee, .. }
-                | MirExpression::OptionalCall { callee, .. } => match self.expression(*callee) {
-                    MirExpression::Local { name } => self
-                        .async_return_kinds
-                        .get(name)
-                        .or_else(|| {
-                            self.function_aliases
-                                .get(name)
-                                .and_then(|target| self.async_return_kinds.get(target))
-                        })
+                | MirExpression::OptionalCall { callee, .. } => {
+                    let awaited_std_kind = match self.expression(*callee) {
+                        MirExpression::Local { name } => match name.as_str() {
+                            "$std:Int_parse"
+                            | "$std:Int_Int8_parse"
+                            | "$std:Int_Int16_parse"
+                            | "$std:Int_Int32_parse"
+                            | "$std:Int_UInt8_parse"
+                            | "$std:Int_UInt16_parse"
+                            | "$std:Int_UInt32_parse"
+                            | "$std:Int_UInt64_parse" => Some(MirValueKind::Int),
+                            "$std:Float_parse" | "$std:Float_Float32_parse" => {
+                                Some(MirValueKind::Float)
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    if let Some(kind) = awaited_std_kind {
+                        return kind;
+                    }
+                    let direct_kind = self
+                        .expression_value_kinds
+                        .get(operand.0)
                         .copied()
-                        .unwrap_or(MirValueKind::Unknown),
-                    _ => MirValueKind::Unknown,
-                },
+                        .unwrap_or(MirValueKind::Unknown);
+                    if direct_kind != MirValueKind::Unknown {
+                        direct_kind
+                    } else {
+                        match self.expression(*callee) {
+                            MirExpression::Local { name } => self
+                                .async_return_kinds
+                                .get(name)
+                                .or_else(|| {
+                                    self.function_aliases
+                                        .get(name)
+                                        .and_then(|target| self.async_return_kinds.get(target))
+                                })
+                                .copied()
+                                .unwrap_or(MirValueKind::Unknown),
+                            _ => MirValueKind::Unknown,
+                        }
+                    }
+                }
                 _ => MirValueKind::Unknown,
             },
             MirExpression::TemplateConcat { .. } => MirValueKind::String,
             MirExpression::Update { operand, .. } => self.infer_expr_value_kind(*operand),
             MirExpression::UpdateField { .. } | MirExpression::UpdateIndex { .. } => {
-                MirValueKind::Number
+                MirValueKind::Int
             }
             // A match yields whichever arm body runs, so its kind is the common
             // kind of every arm body when they agree, and `Unknown` otherwise.
@@ -1514,6 +1536,7 @@ impl MirBuilder {
             let prefix = (!is_entry).then(|| format!("$m{}", loaded.id));
             self.namespace_prefix = prefix.clone();
             self.current_module_imports = loaded.resolved_imports.clone();
+            self.current_compile_time_imports = loaded.compile_time_imports.clone();
             self.import_aliases.clear();
 
             self.populate_module_imports(&loaded.source_file.statements);
@@ -1544,6 +1567,7 @@ impl MirBuilder {
             }
             self.namespace_prefix = None;
             self.current_module_imports.clear();
+            self.current_compile_time_imports.clear();
             self.import_aliases.clear();
         }
         self.finish();
@@ -3135,21 +3159,21 @@ impl MirBuilder {
             for member in &decl.members {
                 let lit = match &member.initializer {
                     Some(expr) => match eval_const_enum_expr(expr) {
-                        Some(MirLiteral::Number(n)) => {
-                            next_int = (n as i64).wrapping_add(1);
-                            MirLiteral::Number(n)
+                        Some(MirLiteral::Int(n)) => {
+                            next_int = n.saturating_add(1);
+                            MirLiteral::Int(n)
                         }
                         Some(other) => other,
                         None => {
                             let v = next_int;
-                            next_int = next_int.wrapping_add(1);
-                            MirLiteral::Number(v as f64)
+                            next_int = next_int.saturating_add(1);
+                            MirLiteral::Int(v)
                         }
                     },
                     None => {
                         let v = next_int;
-                        next_int = next_int.wrapping_add(1);
-                        MirLiteral::Number(v as f64)
+                        next_int = next_int.saturating_add(1);
+                        MirLiteral::Int(v)
                     }
                 };
                 values.insert(member.name.name.clone(), lit);
@@ -3586,6 +3610,20 @@ impl MirBuilder {
                 source: None,
                 ..
             } => {}
+            // Re-exports of compile-time-only modules are erased, and
+            // re-exports from relative modules are resolved by the module
+            // graph.
+            ast::ExportKind::Named {
+                is_type_only: false,
+                source: Some(src),
+                ..
+            }
+            | ast::ExportKind::All {
+                is_type_only: false,
+                source: src,
+                ..
+            } if is_compile_time_only_std_module(&src.value)
+                || crate::modules::is_relative_specifier(&src.value) => {}
             ast::ExportKind::Named {
                 is_type_only: false,
                 source: Some(src),
@@ -3620,10 +3658,27 @@ impl MirBuilder {
         {
             return;
         }
+        // `std/ast` and `std/types` are compile-time-only standard
+        // library modules (spec 1.13.4 / 1.13.5): they expose the compiler
+        // AST surface and pure type contracts, so importing them never
+        // produces a runtime binding. The import is erased instead of being
+        // reported as unsupported.
+        if is_compile_time_only_std_module(&import.source.value) {
+            return;
+        }
         // Relative module imports are resolved during multi-module graph lowering.
         if self
             .current_module_imports
             .contains_key(&import.source.value)
+        {
+            return;
+        }
+        // A relative import that only binds compile-time declarations (macros,
+        // annotations, interfaces or types) is erased: importing a macro must
+        // not require the target module at runtime.
+        if self
+            .current_compile_time_imports
+            .contains(&import.source.value)
         {
             return;
         }
@@ -3677,10 +3732,10 @@ impl MirBuilder {
                 if imported.name == "Ordering" {
                     let local = specifier.local.as_ref().unwrap_or(imported);
                     let mut values = BTreeMap::new();
-                    values.insert("Less".to_owned(), MirLiteral::Number(0.0));
-                    values.insert("Equal".to_owned(), MirLiteral::Number(1.0));
-                    values.insert("Greater".to_owned(), MirLiteral::Number(2.0));
-                    values.insert("Unordered".to_owned(), MirLiteral::Number(3.0));
+                    values.insert("Less".to_owned(), MirLiteral::Int(0));
+                    values.insert("Equal".to_owned(), MirLiteral::Int(1));
+                    values.insert("Greater".to_owned(), MirLiteral::Int(2));
+                    values.insert("Unordered".to_owned(), MirLiteral::Int(3));
                     self.const_enums.insert(local.name.clone(), values);
                 }
             }
@@ -3748,6 +3803,14 @@ impl MirBuilder {
                     None
                 }
             };
+            let annotated_kind = declarator
+                .type_node
+                .as_ref()
+                .map(value_kind_from_type_node)
+                .filter(|kind| *kind != MirValueKind::Unknown);
+            if let (Some(initializer), Some(target_kind)) = (lowered_initializer, annotated_kind) {
+                self.adapt_numeric_literal(initializer, target_kind);
+            }
             match &declarator.pattern {
                 ast::BindingPattern::Identifier(identifier) => {
                     let bound_name = self.qual_name(&identifier.name);
@@ -3792,6 +3855,9 @@ impl MirBuilder {
                             initializer,
                             LocalKind::Mutable,
                         );
+                        if let Some(kind) = annotated_kind {
+                            self.update_local_value_kind(&bound_name, kind);
+                        }
                         if let Some(cls) = annotated_class {
                             self.update_local_class_name(&bound_name, Some(cls));
                         }
@@ -3825,6 +3891,17 @@ impl MirBuilder {
                 }
             }
         }
+    }
+
+    fn adapt_numeric_literal(&mut self, id: MirExprId, target_kind: MirValueKind) {
+        if target_kind != MirValueKind::Float {
+            return;
+        }
+        let MirExpression::Literal(MirLiteral::Int(value)) = self.expression(id).clone() else {
+            return;
+        };
+        self.expressions[id.0] = MirExpression::Literal(MirLiteral::Float(value as f64));
+        self.expression_value_kinds[id.0] = MirValueKind::Float;
     }
 
     /// Lowers `let [a, b = 2, ...rest] = init` into plain index reads and, for
@@ -3874,8 +3951,7 @@ impl MirBuilder {
                     let object = self.expression_id(MirExpression::Local {
                         name: source.clone(),
                     });
-                    let index = self
-                        .expression_id(MirExpression::Literal(MirLiteral::Number(index as f64)));
+                    let index = self.expression_id(MirExpression::Literal(MirLiteral::Int(index)));
                     let len_object = self.expression_id(MirExpression::Local {
                         name: source.clone(),
                     });
@@ -3918,9 +3994,8 @@ impl MirBuilder {
                     // index is rejected by `_tsp_array_index` (returns zero), but
                     // the length arithmetic must clamp it too so `start` beyond
                     // the end yields an empty array instead of a huge copy.
-                    let start = self.expression_id(MirExpression::Literal(MirLiteral::Number(
-                        next_index as f64,
-                    )));
+                    let start =
+                        self.expression_id(MirExpression::Literal(MirLiteral::Int(next_index)));
                     let source_local = self.expression_id(MirExpression::Local {
                         name: source.clone(),
                     });
@@ -3937,7 +4012,7 @@ impl MirBuilder {
                     // comparison in `??`-free arithmetic: a negative difference
                     // would corrupt the copy, so `max(0, ..)` goes through an
                     // explicit conditional instead.
-                    let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+                    let zero = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
                     let negative = self.expression_id(MirExpression::Binary {
                         op: "<".to_owned(),
                         left: length_minus_start,
@@ -4414,7 +4489,7 @@ impl MirBuilder {
         let state_ref = self.expression_id(MirExpression::Local {
             name: "$gen_state".to_owned(),
         });
-        let neg_one = self.expression_id(MirExpression::Literal(MirLiteral::Number(-1.0)));
+        let neg_one = self.expression_id(MirExpression::Literal(MirLiteral::Int(-1)));
         let done_cond = self.expression_id(MirExpression::Binary {
             op: "==".to_owned(),
             left: state_ref,
@@ -4435,7 +4510,7 @@ impl MirBuilder {
             let state = self.expression_id(MirExpression::Local {
                 name: "$gen_state".to_owned(),
             });
-            let lit = self.expression_id(MirExpression::Literal(MirLiteral::Number(id as f64)));
+            let lit = self.expression_id(MirExpression::Literal(MirLiteral::Int(id as i64)));
             let cond = self.expression_id(MirExpression::Binary {
                 op: "==".to_owned(),
                 left: state,
@@ -4675,15 +4750,11 @@ impl MirBuilder {
             if let Some(icls) = iterator_class {
                 self.update_local_class_name(&it_temp, Some(icls));
             }
-            self.declare_local_with_kind(
-                done_temp.clone(),
-                LocalKind::Mutable,
-                MirValueKind::Number,
-            );
+            self.declare_local_with_kind(done_temp.clone(), LocalKind::Mutable, MirValueKind::Int);
             self.declare_local(res_temp.clone(), LocalKind::Mutable);
             self.declare_local(ret_temp.clone(), LocalKind::Mutable);
-            let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
-            let zero2 = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+            let zero = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
+            let zero2 = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
             let mut out = vec![
                 MirStatement::Let {
                     name: it_temp.clone(),
@@ -4704,7 +4775,7 @@ impl MirBuilder {
             let done_ref = self.expression_id(MirExpression::Local {
                 name: done_temp.clone(),
             });
-            let zero_cmp = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+            let zero_cmp = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
             let loop_cond = self.expression_id(MirExpression::Binary {
                 op: "==".to_owned(),
                 left: done_ref,
@@ -4730,7 +4801,7 @@ impl MirBuilder {
                 object: res_ref,
                 offset: 0,
             });
-            let zero_tag = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+            let zero_tag = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
             let is_yield = self.expression_id(MirExpression::Binary {
                 op: "==".to_owned(),
                 left: tag_load,
@@ -4756,7 +4827,7 @@ impl MirBuilder {
                 },
                 value: done_value,
             };
-            let one = self.expression_id(MirExpression::Literal(MirLiteral::Number(1.0)));
+            let one = self.expression_id(MirExpression::Literal(MirLiteral::Int(1)));
             let done_set = MirStatement::Assign {
                 target: MirTarget::Local {
                     name: done_temp.clone(),
@@ -4790,8 +4861,8 @@ impl MirBuilder {
         let element_kinds = self.local_array_element_kinds(iterable).cloned();
         self.declare_local_with_kind(arr_temp.clone(), LocalKind::Mutable, MirValueKind::Array);
         self.update_local_array_element_kinds(&arr_temp, element_kinds);
-        self.declare_local_with_kind(idx_temp.clone(), LocalKind::Mutable, MirValueKind::Number);
-        let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+        self.declare_local_with_kind(idx_temp.clone(), LocalKind::Mutable, MirValueKind::Int);
+        let zero = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
         let arr_ref_cond = self.expression_id(MirExpression::Local {
             name: arr_temp.clone(),
         });
@@ -5582,11 +5653,7 @@ impl MirBuilder {
             if let Some(icls) = iterator_class {
                 self.update_local_class_name(&it_temp, Some(icls));
             }
-            self.declare_local_with_kind(
-                done_temp.clone(),
-                LocalKind::Mutable,
-                MirValueKind::Number,
-            );
+            self.declare_local_with_kind(done_temp.clone(), LocalKind::Mutable, MirValueKind::Int);
             self.declare_local(res_temp.clone(), LocalKind::Mutable);
             let mut out = vec![
                 MirStatement::Let {
@@ -5597,7 +5664,7 @@ impl MirBuilder {
                 MirStatement::Let {
                     name: done_temp.clone(),
                     initializer: Some(
-                        self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0))),
+                        self.expression_id(MirExpression::Literal(MirLiteral::Int(0))),
                     ),
                     mutable: true,
                 },
@@ -5605,7 +5672,7 @@ impl MirBuilder {
             let done_ref = self.expression_id(MirExpression::Local {
                 name: done_temp.clone(),
             });
-            let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+            let zero = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
             let loop_cond = self.expression_id(MirExpression::Binary {
                 op: "==".to_owned(),
                 left: done_ref,
@@ -5631,7 +5698,7 @@ impl MirBuilder {
                 object: res_ref,
                 offset: 0,
             });
-            let zero_tag = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+            let zero_tag = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
             let is_yield = self.expression_id(MirExpression::Binary {
                 op: "==".to_owned(),
                 left: tag_load,
@@ -5660,7 +5727,7 @@ impl MirBuilder {
                 target: MirTarget::Local {
                     name: done_temp.clone(),
                 },
-                value: self.expression_id(MirExpression::Literal(MirLiteral::Number(1.0))),
+                value: self.expression_id(MirExpression::Literal(MirLiteral::Int(1))),
             };
             let loop_body = vec![
                 MirStatement::Let {
@@ -5698,7 +5765,7 @@ impl MirBuilder {
             },
         );
         self.update_local_array_element_kinds(&arr_temp, element_kinds);
-        self.declare_local_with_kind(idx_temp.clone(), LocalKind::Mutable, MirValueKind::Number);
+        self.declare_local_with_kind(idx_temp.clone(), LocalKind::Mutable, MirValueKind::Int);
         let arr_ref_cond = self.expression_id(MirExpression::Local {
             name: arr_temp.clone(),
         });
@@ -5736,11 +5803,10 @@ impl MirBuilder {
         let value_expr = if statement.is_await
             && !matches!(
                 read_kind,
-                MirValueKind::Number
+                MirValueKind::Int
                     | MirValueKind::Float
                     | MirValueKind::String
                     | MirValueKind::Boolean
-                    | MirValueKind::BigInt
                     | MirValueKind::Array
             ) {
             self.expression_id(MirExpression::Await { operand: read })
@@ -5752,7 +5818,7 @@ impl MirBuilder {
             value: value_expr,
         }];
         loop_body.extend(tail_body);
-        let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+        let zero = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
         let init = vec![
             MirStatement::Let {
                 name: arr_temp,
@@ -5804,7 +5870,7 @@ impl MirBuilder {
 
         let iterable = self.lower_expression(&statement.expression);
         self.declare_local_with_kind(arr_temp.clone(), LocalKind::Mutable, MirValueKind::Array);
-        self.declare_local_with_kind(idx_temp.clone(), LocalKind::Mutable, MirValueKind::Number);
+        self.declare_local_with_kind(idx_temp.clone(), LocalKind::Mutable, MirValueKind::Int);
         self.declare_local_with_kind(key_name.clone(), LocalKind::Mutable, MirValueKind::String);
 
         let arr_ref = self.expression_id(MirExpression::Local {
@@ -5847,7 +5913,7 @@ impl MirBuilder {
             mutable: true,
         }];
         body.extend(self.lower_statements(std::slice::from_ref(&statement.body)));
-        let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+        let zero = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
         vec![
             MirStatement::Let {
                 name: arr_temp,
@@ -5930,10 +5996,10 @@ impl MirBuilder {
     /// Maps a primitive type name to its runtime RTTI primitive code.
     fn primitive_desc_code(name: &str) -> Option<i64> {
         match name {
-            "number" | "Number" | "float" | "Float" => Some(1),
+            "Int" | "number" => Some(1),
+            "Float" | "float" => Some(3),
             "string" | "String" => Some(2),
-            "boolean" | "Boolean" => Some(3),
-            "bigint" | "BigInt" => Some(4),
+            "boolean" | "Boolean" => Some(4),
             "Array" | "array" => Some(5),
             "null" | "Null" => Some(6),
             "undefined" | "Undefined" | "void" => Some(7),
@@ -6134,10 +6200,10 @@ impl MirBuilder {
             }
         }
         let code = match self.infer_expr_value_kind(arg) {
-            MirValueKind::Number | MirValueKind::Float => 1,
+            MirValueKind::Int => 1,
+            MirValueKind::Float => 3,
             MirValueKind::String => 2,
-            MirValueKind::Boolean => 3,
-            MirValueKind::BigInt => 4,
+            MirValueKind::Boolean => 4,
             MirValueKind::Array => 5,
             MirValueKind::Null => 6,
             MirValueKind::Undefined => 7,
@@ -6164,40 +6230,16 @@ impl MirBuilder {
                     name: identifier.name.clone(),
                 })
             }
-            ast::ExpressionKind::NumberLiteral(text) => {
+            ast::ExpressionKind::IntLiteral(text) => {
                 let cleaned = text.replace('_', "");
-                let literal = if let Some(hex) = cleaned
-                    .strip_prefix("0x")
-                    .or_else(|| cleaned.strip_prefix("0X"))
-                {
-                    let v = i64::from_str_radix(hex, 16)
-                        .or_else(|_| u64::from_str_radix(hex, 16).map(|u| u as i64))
-                        .unwrap_or(0);
-                    MirLiteral::Number(v as f64)
-                } else if let Some(bin) = cleaned
-                    .strip_prefix("0b")
-                    .or_else(|| cleaned.strip_prefix("0B"))
-                {
-                    let v = i64::from_str_radix(bin, 2).unwrap_or(0);
-                    MirLiteral::Number(v as f64)
-                } else if let Some(oct) = cleaned
-                    .strip_prefix("0o")
-                    .or_else(|| cleaned.strip_prefix("0O"))
-                {
-                    let v = i64::from_str_radix(oct, 8).unwrap_or(0);
-                    MirLiteral::Number(v as f64)
-                } else if cleaned.contains('.') || cleaned.contains('e') || cleaned.contains('E') {
-                    MirLiteral::Float(cleaned.parse::<f64>().unwrap_or(0.0))
-                } else if cleaned.parse::<i64>().is_ok() {
-                    MirLiteral::Number(cleaned.parse::<f64>().unwrap_or(0.0))
-                } else {
-                    MirLiteral::Float(cleaned.parse::<f64>().unwrap_or(0.0))
-                };
+                let literal = parse_int_literal(&cleaned)
+                    .map(MirLiteral::Int)
+                    .unwrap_or_else(|| MirLiteral::Float(cleaned.parse::<f64>().unwrap_or(0.0)));
                 self.expression_id(MirExpression::Literal(literal))
             }
-            ast::ExpressionKind::BigIntLiteral(text) => {
-                self.expression_id(MirExpression::Literal(MirLiteral::BigInt(text.clone())))
-            }
+            ast::ExpressionKind::FloatLiteral(text) => self.expression_id(MirExpression::Literal(
+                MirLiteral::Float(text.replace('_', "").parse::<f64>().unwrap_or(0.0)),
+            )),
             ast::ExpressionKind::StringLiteral(literal) => self.expression_id(
                 MirExpression::Literal(MirLiteral::String(literal.value.clone())),
             ),
@@ -6261,7 +6303,7 @@ impl MirBuilder {
                     .classes
                     .get(&class_key)
                     .map_or(0, |layout| layout.class_id);
-                self.expression_id(MirExpression::Literal(MirLiteral::Number(class_id as f64)))
+                self.expression_id(MirExpression::Literal(MirLiteral::Int(class_id)))
             }
             ast::ExpressionKind::New {
                 callee,
@@ -6801,7 +6843,7 @@ impl MirBuilder {
                                     delay,
                                     args: extra,
                                 },
-                                MirValueKind::Number,
+                                MirValueKind::Int,
                                 None,
                             );
                         }
@@ -7542,7 +7584,7 @@ impl MirBuilder {
                         let kind = if code >= 7 {
                             MirValueKind::Float
                         } else {
-                            MirValueKind::Number
+                            MirValueKind::Int
                         };
                         return self.stdlib_make_call(
                             "ta_get".to_owned(),
@@ -7643,22 +7685,13 @@ impl MirBuilder {
             }
             ast::ExpressionKind::Await(inner) => {
                 let lowered = self.lower_expression(inner);
-                let kind = self.infer_expr_value_kind(lowered);
-                if matches!(
-                    kind,
-                    MirValueKind::Number
-                        | MirValueKind::Float
-                        | MirValueKind::String
-                        | MirValueKind::Boolean
-                        | MirValueKind::BigInt
-                        | MirValueKind::Null
-                        | MirValueKind::Undefined
-                        | MirValueKind::Array
-                ) {
-                    lowered
-                } else {
-                    self.expression_id(MirExpression::Await { operand: lowered })
+                let awaited = self.expression_id(MirExpression::Await { operand: lowered });
+                let kind = self.infer_expr_value_kind(awaited);
+                self.expression_value_kinds[awaited.0] = kind;
+                if let Some(std_kind) = self.stdlib_expr_kinds.get(&lowered.0).copied() {
+                    self.stdlib_expr_kinds.insert(awaited.0, std_kind);
                 }
+                awaited
             }
             ast::ExpressionKind::Match(match_expr) => self.lower_match(match_expr),
             other => {
@@ -7773,9 +7806,9 @@ impl MirBuilder {
                 });
                 (Some(test), Vec::new())
             }
-            ast::PatternKind::SpecialConstant(identifier) => match identifier.name.as_str() {
+            ast::PatternKind::FloatConstant(identifier) => match identifier.name.as_str() {
                 "null" | "undefined" => {
-                    let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+                    let zero = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
                     let test = self.expression_id(MirExpression::Binary {
                         op: "==".to_owned(),
                         left: subject,
@@ -7855,7 +7888,7 @@ impl MirBuilder {
                     .get(&enum_key)
                     .and_then(|variants| variants.get(&member.name))
                 {
-                    let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+                    let zero = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
                     let non_null = self.expression_id(MirExpression::Binary {
                         op: "!=".to_owned(),
                         left: subject,
@@ -7866,7 +7899,7 @@ impl MirBuilder {
                         offset: 0,
                     });
                     let expected_tag =
-                        self.expression_id(MirExpression::Literal(MirLiteral::Number(tag as f64)));
+                        self.expression_id(MirExpression::Literal(MirLiteral::Int(tag)));
                     let tag_eq = self.expression_id(MirExpression::Binary {
                         op: "==".to_owned(),
                         left: tag_load,
@@ -7914,7 +7947,7 @@ impl MirBuilder {
                         fixed_pats.push(elem);
                     }
                 }
-                let zero = self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+                let zero = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
                 let non_null = self.expression_id(MirExpression::Binary {
                     op: "!=".to_owned(),
                     left: subject,
@@ -7924,8 +7957,8 @@ impl MirBuilder {
                     object: subject,
                     property: "length".to_owned(),
                 });
-                let expected_len = self.expression_id(MirExpression::Literal(MirLiteral::Number(
-                    fixed_pats.len() as f64,
+                let expected_len = self.expression_id(MirExpression::Literal(MirLiteral::Int(
+                    fixed_pats.len() as i64,
                 )));
                 let len_op = if rest_pat.is_some() { ">=" } else { "==" };
                 let len_check = self.expression_id(MirExpression::Binary {
@@ -7941,7 +7974,7 @@ impl MirBuilder {
                 let mut bindings = Vec::new();
                 for (idx, sub_pat) in fixed_pats.iter().enumerate() {
                     let idx_expr =
-                        self.expression_id(MirExpression::Literal(MirLiteral::Number(idx as f64)));
+                        self.expression_id(MirExpression::Literal(MirLiteral::Int(idx as i64)));
                     let elem_expr = self.expression_id(MirExpression::Index {
                         object: subject,
                         index: idx_expr,
@@ -7957,8 +7990,8 @@ impl MirBuilder {
                     bindings.extend(sub_bindings);
                 }
                 if let Some(rest_inner) = rest_pat {
-                    let start = self.expression_id(MirExpression::Literal(MirLiteral::Number(
-                        fixed_pats.len() as f64,
+                    let start = self.expression_id(MirExpression::Literal(MirLiteral::Int(
+                        fixed_pats.len() as i64,
                     )));
                     let len_for_slice = self.expression_id(MirExpression::Member {
                         object: subject,
@@ -7995,7 +8028,7 @@ impl MirBuilder {
                     let test =
                         if matches!(target_kind, MirValueKind::Null | MirValueKind::Undefined) {
                             let zero =
-                                self.expression_id(MirExpression::Literal(MirLiteral::Number(0.0)));
+                                self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
                             Some(self.expression_id(MirExpression::Binary {
                                 op: "==".to_owned(),
                                 left: subject,
@@ -8082,14 +8115,14 @@ impl MirBuilder {
     /// Lowers a pattern literal into a MIR literal expression.
     fn lower_pattern_literal(&mut self, literal: &ast::PatternLiteral) -> MirExprId {
         match literal {
-            ast::PatternLiteral::Number(text) => {
+            ast::PatternLiteral::Int(text) => {
                 let cleaned = text.replace('_', "");
-                let value = cleaned.parse::<f64>().unwrap_or(0.0);
-                self.expression_id(MirExpression::Literal(MirLiteral::Number(value)))
+                let value = parse_int_literal(&cleaned).unwrap_or(0);
+                self.expression_id(MirExpression::Literal(MirLiteral::Int(value)))
             }
-            ast::PatternLiteral::BigInt(text) => {
-                self.expression_id(MirExpression::Literal(MirLiteral::BigInt(text.clone())))
-            }
+            ast::PatternLiteral::Float(text) => self.expression_id(MirExpression::Literal(
+                MirLiteral::Float(text.replace('_', "").parse::<f64>().unwrap_or(0.0)),
+            )),
             ast::PatternLiteral::String(literal) => self.expression_id(MirExpression::Literal(
                 MirLiteral::String(literal.value.clone()),
             )),
@@ -8159,7 +8192,6 @@ impl MirBuilder {
             "Set" => Some(StdKind::Set),
             "ArrayBuffer" => Some(StdKind::ArrayBuffer),
             "DataView" => Some(StdKind::DataView),
-            "WeakRef" => Some(StdKind::WeakRef),
             "Error" => Some(StdKind::Error),
             "Symbol" => Some(StdKind::Symbol),
             "Int8Array" => Some(StdKind::TypedArray(0)),
@@ -8206,14 +8238,14 @@ impl MirBuilder {
                 "Math.PI" | "Math.E" | "Math.LN2" | "Math.LN10" | "Math.SQRT2" => {
                     Some((path.replace('.', "_"), MirValueKind::Float, None))
                 }
-                "Number.NaN"
-                | "Number.POSITIVE_INFINITY"
-                | "Number.NEGATIVE_INFINITY"
-                | "Number.EPSILON" => Some((path.replace('.', "_"), MirValueKind::Float, None)),
-                "Number.MAX_SAFE_INTEGER"
-                | "Number.MIN_SAFE_INTEGER"
-                | "Number.MAX_VALUE"
-                | "Number.MIN_VALUE" => Some((path.replace('.', "_"), MirValueKind::Number, None)),
+                "Float.getEpsilon"
+                | "Float.getMinValue"
+                | "Float.getMaxValue"
+                | "Float.getNaN"
+                | "Float.getPositiveInfinity"
+                | "Float.getNegativeInfinity" => {
+                    Some((path.replace('.', "_"), MirValueKind::Float, None))
+                }
                 _ => None,
             };
             if let Some((op, kind, sk)) = op {
@@ -8235,16 +8267,16 @@ impl MirBuilder {
         }
         if let Some(sk) = self.stdlib_expr_kinds.get(&obj.0).copied() {
             let (op, kind, res_std) = match (sk, property) {
-                (StdKind::Map, "size") => ("Map_size", MirValueKind::Number, None),
-                (StdKind::Set, "size") => ("Set_size", MirValueKind::Number, None),
+                (StdKind::Map, "size") => ("Map_size", MirValueKind::Int, None),
+                (StdKind::Set, "size") => ("Set_size", MirValueKind::Int, None),
                 (StdKind::TypedArray(_), "length") => {
-                    ("TypedArray_length", MirValueKind::Number, None)
+                    ("TypedArray_length", MirValueKind::Int, None)
                 }
                 (StdKind::TypedArray(_), "byteLength") => {
-                    ("TypedArray_byteLength", MirValueKind::Number, None)
+                    ("TypedArray_byteLength", MirValueKind::Int, None)
                 }
                 (StdKind::TypedArray(_), "byteOffset") => {
-                    ("TypedArray_byteOffset", MirValueKind::Number, None)
+                    ("TypedArray_byteOffset", MirValueKind::Int, None)
                 }
                 (StdKind::TypedArray(_), "buffer") => (
                     "TypedArray_buffer",
@@ -8252,13 +8284,13 @@ impl MirBuilder {
                     Some(StdKind::ArrayBuffer),
                 ),
                 (StdKind::ArrayBuffer, "byteLength") => {
-                    ("ArrayBuffer_byteLength", MirValueKind::Number, None)
+                    ("ArrayBuffer_byteLength", MirValueKind::Int, None)
                 }
                 (StdKind::DataView, "byteLength") => {
-                    ("DataView_byteLength", MirValueKind::Number, None)
+                    ("DataView_byteLength", MirValueKind::Int, None)
                 }
                 (StdKind::DataView, "byteOffset") => {
-                    ("DataView_byteOffset", MirValueKind::Number, None)
+                    ("DataView_byteOffset", MirValueKind::Int, None)
                 }
                 (StdKind::DataView, "buffer") => (
                     "DataView_buffer",
@@ -8295,40 +8327,21 @@ impl MirBuilder {
         if matches!(
             path.as_str(),
             "String"
-                | "Number"
+                | "Int"
+                | "Float"
                 | "Boolean"
-                | "BigInt"
                 | "Symbol"
                 | "Error"
                 | "Map"
                 | "Set"
-                | "WeakRef"
                 | "ArrayBuffer"
                 | "DataView"
-                | "parseInt"
-                | "parseFloat"
-                | "isNaN"
-                | "isFinite"
         ) || Self::stdlib_constructor_kind(&path).is_some()
         {
             let args = self.lower_stdlib_args(arguments)?;
             let kind = match path.as_str() {
                 "String" => MirValueKind::String,
-                "parseInt" => MirValueKind::Number,
-                "parseFloat" => MirValueKind::Float,
-                "Boolean" | "isNaN" | "isFinite" => MirValueKind::Boolean,
-                "BigInt" => MirValueKind::BigInt,
-                "Number" => {
-                    let argkind = args
-                        .first()
-                        .map(|a| self.infer_expr_value_kind(*a))
-                        .unwrap_or(MirValueKind::Number);
-                    if matches!(argkind, MirValueKind::String) {
-                        MirValueKind::Float
-                    } else {
-                        argkind
-                    }
-                }
+                "Boolean" => MirValueKind::Boolean,
                 _ => MirValueKind::Unknown,
             };
             let kind = if path.ends_with("Array") && Self::stdlib_constructor_kind(&path).is_some()
@@ -8368,11 +8381,12 @@ impl MirBuilder {
                 "Math"
                     | "JSON"
                     | "Console"
-                    | "Number"
+                    | "Int"
+                    | "Float"
+                    | "RegExp"
                     | "Object"
                     | "Array"
                     | "String"
-                    | "BigInt"
                     | "Symbol"
                     | "Boolean"
             );
@@ -8380,25 +8394,47 @@ impl MirBuilder {
                 let args = self.lower_stdlib_args(arguments)?;
                 let op = path.replace('.', "_");
                 let (kind, stdkind) = match op.as_str() {
-                    "Math_clz32" | "Math_imul" => (MirValueKind::Number, None),
+                    "Math_clz32" | "Math_imul" => (MirValueKind::Int, None),
                     "Math_abs" | "Math_floor" | "Math_ceil" | "Math_round" | "Math_trunc"
                     | "Math_sign" | "Math_min" | "Math_max" | "Math_pow" | "Math_sqrt"
                     | "Math_cbrt" | "Math_sin" | "Math_cos" | "Math_tan" | "Math_asin"
                     | "Math_acos" | "Math_atan" | "Math_atan2" | "Math_log" | "Math_log2"
-                    | "Math_log10" | "Math_exp" | "Math_hypot" | "Math_random"
-                    | "Number_parseFloat" => (MirValueKind::Float, None),
-                    "Number_isNaN"
-                    | "Number_isFinite"
-                    | "Number_isInteger"
-                    | "Number_isSafeInteger"
-                    | "Object_is"
-                    | "Array_isArray"
-                    | "String_fromCharCode"
-                    | "String_fromCodePoint" => (MirValueKind::Boolean, None),
-                    "Number_parseInt" => (MirValueKind::Number, None),
-                    "JSON_stringify" | "String_fromCharCode_" => (MirValueKind::String, None),
+                    | "Math_log10" | "Math_exp" | "Math_hypot" | "Math_random" => {
+                        (MirValueKind::Float, None)
+                    }
+                    "Object_is" | "Array_isArray" => (MirValueKind::Boolean, None),
+                    "String_fromCharCode" | "String_fromCodePoint" => (MirValueKind::String, None),
+                    "JSON_stringify" => (MirValueKind::String, None),
                     "Array_from" | "Array_of" => (MirValueKind::Array, None),
-                    "BigInt_asIntN" | "BigInt_asUintN" => (MirValueKind::BigInt, None),
+                    "Int_getMinValue" | "Int_getMaxValue" => (MirValueKind::Int, None),
+                    "Int_Int8_getMinValue"
+                    | "Int_Int8_getMaxValue"
+                    | "Int_Int16_getMinValue"
+                    | "Int_Int16_getMaxValue"
+                    | "Int_Int32_getMinValue"
+                    | "Int_Int32_getMaxValue"
+                    | "Int_UInt8_getMinValue"
+                    | "Int_UInt8_getMaxValue"
+                    | "Int_UInt16_getMinValue"
+                    | "Int_UInt16_getMaxValue"
+                    | "Int_UInt32_getMinValue"
+                    | "Int_UInt32_getMaxValue"
+                    | "Int_UInt64_getMinValue"
+                    | "Int_UInt64_getMaxValue" => (MirValueKind::Int, None),
+                    "Int_parse" => (MirValueKind::Unknown, None),
+                    "Int_Int8_parse" | "Int_Int16_parse" | "Int_Int32_parse"
+                    | "Int_UInt8_parse" | "Int_UInt16_parse" | "Int_UInt32_parse"
+                    | "Int_UInt64_parse" => (MirValueKind::Unknown, None),
+                    "Float_getEpsilon"
+                    | "Float_getMinValue"
+                    | "Float_getMaxValue"
+                    | "Float_getNaN"
+                    | "Float_getPositiveInfinity"
+                    | "Float_getNegativeInfinity" => (MirValueKind::Float, None),
+                    "Float_parse" => (MirValueKind::Unknown, None),
+                    "Float_Float32_parse" => (MirValueKind::Unknown, None),
+                    "RegExp_parse" => (MirValueKind::Unknown, Some(StdKind::RegExp)),
+                    "RegExp_escape" => (MirValueKind::String, None),
                     _ => (MirValueKind::Unknown, None),
                 };
                 let kind = if op == "String_fromCharCode" || op == "String_fromCodePoint" {
@@ -8433,38 +8469,35 @@ impl MirBuilder {
                     StdKind::ArrayBuffer => "ArrayBuffer",
                     StdKind::TypedArray(_) => "TypedArray",
                     StdKind::DataView => "DataView",
-                    StdKind::WeakRef => "WeakRef",
                     StdKind::Error => "Error",
                     StdKind::Symbol => "Symbol",
+                    StdKind::RegExp => "RegExp",
                 };
                 (rn, MirValueKind::Unknown)
             } else {
                 match self.infer_expr_value_kind(obj) {
                     MirValueKind::String => ("String", MirValueKind::Unknown),
                     MirValueKind::Array => ("Array", MirValueKind::Unknown),
-                    MirValueKind::Number | MirValueKind::Float => ("Number", MirValueKind::Unknown),
+                    MirValueKind::Int => ("Int", MirValueKind::Unknown),
+                    MirValueKind::Float => ("Float", MirValueKind::Unknown),
                     MirValueKind::Boolean => ("Boolean", MirValueKind::Unknown),
-                    MirValueKind::BigInt => ("BigInt", MirValueKind::Unknown),
                     _ => return None,
                 }
             };
         let method = property.name.as_str();
         let result_kind = match receiver_name {
             "String" => match method {
-                "length" | "charCodeAt" | "indexOf" | "lastIndexOf" => MirValueKind::Number,
+                "length" | "indexOf" | "lastIndexOf" => MirValueKind::Int,
+                "charCodeAt" | "codePointAt" => MirValueKind::Unknown,
                 "includes" | "startsWith" | "endsWith" => MirValueKind::Boolean,
                 "charAt" | "at" | "slice" | "substring" | "toLowerCase" | "toUpperCase"
                 | "trim" | "trimStart" | "trimEnd" | "repeat" | "padStart" | "padEnd"
-                | "replace" | "replaceAll" | "concat" | "toString" | "valueOf" => {
-                    MirValueKind::String
-                }
+                | "replace" | "replaceAll" | "concat" | "toString" => MirValueKind::String,
                 "split" => MirValueKind::Array,
                 _ => return None,
             },
             "Array" => match method {
-                "push" | "unshift" | "indexOf" | "lastIndexOf" | "findIndex" => {
-                    MirValueKind::Number
-                }
+                "push" | "unshift" | "indexOf" | "lastIndexOf" | "findIndex" => MirValueKind::Int,
                 "includes" | "some" | "every" => MirValueKind::Boolean,
                 "join" => MirValueKind::String,
                 "slice" | "concat" | "map" | "filter" | "reverse" | "fill" | "splice" | "flat"
@@ -8476,24 +8509,27 @@ impl MirBuilder {
                 }
                 _ => return None,
             },
-            "Number" => match method {
-                "toString" | "toFixed" | "toPrecision" | "toExponential" => MirValueKind::String,
-                "valueOf" => self.infer_expr_value_kind(obj),
+            "Int" => match method {
+                "toString" => MirValueKind::String,
+                "toInt" => MirValueKind::Int,
+                "toFloat" => MirValueKind::Float,
+                "toInt8" | "toInt16" | "toInt32" | "toUInt8" | "toUInt16" | "toUInt32"
+                | "toUInt64" => MirValueKind::Int,
                 _ => return None,
             },
-            "BigInt" => match method {
-                "toString" => MirValueKind::String,
-                "valueOf" => MirValueKind::BigInt,
+            "Float" => match method {
+                "isFinite" | "isNaN" | "isInteger" => MirValueKind::Boolean,
+                "toExponential" | "toFixed" | "toPrecision" | "toString" => MirValueKind::String,
+                "toInt" => MirValueKind::Int,
+                "toFloat" | "toFloat32" => MirValueKind::Float,
                 _ => return None,
             },
             "Boolean" => match method {
                 "toString" => MirValueKind::String,
-                "valueOf" => MirValueKind::Boolean,
                 _ => return None,
             },
             "Symbol" => match method {
                 "toString" => MirValueKind::String,
-                "valueOf" => MirValueKind::Unknown,
                 "description" => MirValueKind::Unknown,
                 _ => return None,
             },
@@ -8516,17 +8552,13 @@ impl MirBuilder {
                 "values" | "keys" => MirValueKind::Array,
                 _ => return None,
             },
-            "WeakRef" => match method {
-                "deref" => MirValueKind::Unknown,
-                _ => return None,
-            },
             "ArrayBuffer" => match method {
                 "slice" => MirValueKind::Unknown,
                 _ => return None,
             },
             "DataView" => match method {
                 "getInt8" | "getUint8" | "getInt16" | "getUint16" | "getInt32" | "getUint32" => {
-                    MirValueKind::Number
+                    MirValueKind::Int
                 }
                 "getFloat32" | "getFloat64" => MirValueKind::Float,
                 "setInt8" | "setUint8" | "setInt16" | "setUint16" | "setInt32" | "setUint32"
@@ -8591,16 +8623,16 @@ impl MirBuilder {
                         vtable_slot: vslot,
                         args: vec![MirCallArg::Value(right)],
                     },
-                    MirValueKind::Number,
+                    MirValueKind::Int,
                     None,
                 );
                 // Ordering: Less = 0, Equal = 1, Greater = 2, Unordered = 3.
-                let lit = |builder: &mut Self, n: f64| {
-                    builder.expression_id(MirExpression::Literal(MirLiteral::Number(n)))
+                let lit = |builder: &mut Self, n: i64| {
+                    builder.expression_id(MirExpression::Literal(MirLiteral::Int(n)))
                 };
                 match op {
                     "<" => {
-                        let z = lit(self, 0.0);
+                        let z = lit(self, 0);
                         Some(self.expression_id(MirExpression::Binary {
                             op: "==".to_owned(),
                             left: ord,
@@ -8608,7 +8640,7 @@ impl MirBuilder {
                         }))
                     }
                     ">" => {
-                        let two = lit(self, 2.0);
+                        let two = lit(self, 2);
                         Some(self.expression_id(MirExpression::Binary {
                             op: "==".to_owned(),
                             left: ord,
@@ -8616,8 +8648,8 @@ impl MirBuilder {
                         }))
                     }
                     "<=" => {
-                        let z = lit(self, 0.0);
-                        let one = lit(self, 1.0);
+                        let z = lit(self, 0);
+                        let one = lit(self, 1);
                         let is_lt = self.expression_id(MirExpression::Binary {
                             op: "==".to_owned(),
                             left: ord,
@@ -8635,8 +8667,8 @@ impl MirBuilder {
                         }))
                     }
                     ">=" => {
-                        let one = lit(self, 1.0);
-                        let two = lit(self, 2.0);
+                        let one = lit(self, 1);
+                        let two = lit(self, 2);
                         let is_eq = self.expression_id(MirExpression::Binary {
                             op: "==".to_owned(),
                             left: ord,
@@ -8704,14 +8736,14 @@ fn is_stdlib_ambient(name: &str) -> bool {
     matches!(
         name,
         "String"
-            | "Number"
+            | "Int"
+            | "Float"
+            | "RegExp"
             | "Boolean"
-            | "BigInt"
             | "Symbol"
             | "Error"
             | "Map"
             | "Set"
-            | "WeakRef"
             | "ArrayBuffer"
             | "DataView"
             | "Int8Array"
@@ -8728,10 +8760,6 @@ fn is_stdlib_ambient(name: &str) -> bool {
             | "Object"
             | "Array"
             | "Console"
-            | "parseInt"
-            | "parseFloat"
-            | "isNaN"
-            | "isFinite"
     )
 }
 
@@ -8768,15 +8796,29 @@ fn type_node_is_named(ty: &ast::TypeNode, expected: &str) -> bool {
 fn primitive_kind_from_type_node(type_node: &ast::TypeNode) -> Option<MirValueKind> {
     match &type_node.kind {
         ast::TypeNodeKind::Named { name, .. } => match name.name.as_str() {
-            "number" | "Number" => Some(MirValueKind::Number),
+            "Int" | "number" => Some(MirValueKind::Int),
+            "Float" | "float" => Some(MirValueKind::Float),
             "string" | "String" => Some(MirValueKind::String),
             "boolean" | "Boolean" => Some(MirValueKind::Boolean),
-            "bigint" | "BigInt" => Some(MirValueKind::BigInt),
             "null" | "Null" => Some(MirValueKind::Null),
             "undefined" | "Undefined" | "void" | "Void" => Some(MirValueKind::Undefined),
             "Array" | "ReadonlyArray" => Some(MirValueKind::Array),
             _ => None,
         },
+        ast::TypeNodeKind::Qualified { name, .. } => {
+            let qualified = name
+                .segments
+                .iter()
+                .map(|segment| segment.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            match qualified.as_str() {
+                "Int.Int8" | "Int.Int16" | "Int.Int32" | "Int.UInt8" | "Int.UInt16"
+                | "Int.UInt32" | "Int.UInt64" => Some(MirValueKind::Int),
+                "Float.Float32" => Some(MirValueKind::Float),
+                _ => None,
+            }
+        }
         _ => None,
     }
 }
@@ -8790,10 +8832,7 @@ fn primitive_type_pattern_kind(type_node: &ast::TypeNode) -> Option<MirValueKind
 
 fn kind_matches_pattern(actual: MirValueKind, target: MirValueKind) -> bool {
     match target {
-        MirValueKind::Number => matches!(
-            actual,
-            MirValueKind::Number | MirValueKind::Float | MirValueKind::Unknown
-        ),
+        MirValueKind::Int => matches!(actual, MirValueKind::Int | MirValueKind::Unknown),
         _ => actual == target,
     }
 }
@@ -9084,16 +9123,71 @@ fn promise_inner_type_node(type_node: &ast::TypeNode) -> Option<&ast::TypeNode> 
     }
 }
 
+fn parse_int_literal(text: &str) -> Option<i64> {
+    let cleaned = text.trim().replace('_', "");
+    let (negative, digits) = if let Some(rest) = cleaned.strip_prefix('-') {
+        (true, rest)
+    } else if let Some(rest) = cleaned.strip_prefix('+') {
+        (false, rest)
+    } else {
+        (false, cleaned.as_str())
+    };
+    let (radix, digits) = if let Some(rest) = digits
+        .strip_prefix("0x")
+        .or_else(|| digits.strip_prefix("0X"))
+    {
+        (16, rest)
+    } else if let Some(rest) = digits
+        .strip_prefix("0b")
+        .or_else(|| digits.strip_prefix("0B"))
+    {
+        (2, rest)
+    } else if let Some(rest) = digits
+        .strip_prefix("0o")
+        .or_else(|| digits.strip_prefix("0O"))
+    {
+        (8, rest)
+    } else {
+        (10, digits)
+    };
+    let magnitude = u64::from_str_radix(digits, radix).ok()?;
+    if negative {
+        if magnitude == (i64::MAX as u64) + 1 {
+            Some(i64::MIN)
+        } else {
+            i64::try_from(magnitude).ok()?.checked_neg()
+        }
+    } else {
+        i64::try_from(magnitude).ok()
+    }
+}
+
 fn value_kind_from_type_node(type_node: &ast::TypeNode) -> MirValueKind {
     match &type_node.kind {
         ast::TypeNodeKind::Named { name, .. } => match name.name.as_str() {
-            "number" | "Number" => MirValueKind::Number,
+            "Int" | "number" => MirValueKind::Int,
+            "Float" | "float" => MirValueKind::Float,
             "string" | "String" => MirValueKind::String,
             "boolean" | "Boolean" => MirValueKind::Boolean,
-            "bigint" | "BigInt" => MirValueKind::BigInt,
+            "Int8" | "Int16" | "Int32" | "Int.UInt8" | "Int.UInt16" | "Int.UInt32"
+            | "Int.UInt64" => MirValueKind::Int,
             "Array" | "ReadonlyArray" => MirValueKind::Array,
             _ => MirValueKind::Unknown,
         },
+        ast::TypeNodeKind::Qualified { name, .. } => {
+            let qualified = name
+                .segments
+                .iter()
+                .map(|segment| segment.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            match qualified.as_str() {
+                "Int.Int8" | "Int.Int16" | "Int.Int32" | "Int.UInt8" | "Int.UInt16"
+                | "Int.UInt32" | "Int.UInt64" => MirValueKind::Int,
+                "Float.Float32" => MirValueKind::Float,
+                _ => MirValueKind::Unknown,
+            }
+        }
         ast::TypeNodeKind::Array(_) | ast::TypeNodeKind::Tuple(_) => MirValueKind::Array,
         _ => MirValueKind::Unknown,
     }
@@ -9102,34 +9196,34 @@ fn value_kind_from_type_node(type_node: &ast::TypeNode) -> MirValueKind {
 fn eval_const_enum_expr(expr: &ast::Expression) -> Option<MirLiteral> {
     match &expr.kind {
         ast::ExpressionKind::Parenthesized(inner) => eval_const_enum_expr(inner),
-        ast::ExpressionKind::NumberLiteral(text) => {
+        ast::ExpressionKind::IntLiteral(text) => {
             let cleaned = text.replace('_', "");
             let v = if let Some(hex) = cleaned
                 .strip_prefix("0x")
                 .or_else(|| cleaned.strip_prefix("0X"))
             {
-                i64::from_str_radix(hex, 16).ok().map(|n| n as f64)?
+                i64::from_str_radix(hex, 16).ok()?
             } else if let Some(bin) = cleaned
                 .strip_prefix("0b")
                 .or_else(|| cleaned.strip_prefix("0B"))
             {
-                i64::from_str_radix(bin, 2).ok().map(|n| n as f64)?
+                i64::from_str_radix(bin, 2).ok()?
             } else if let Some(oct) = cleaned
                 .strip_prefix("0o")
                 .or_else(|| cleaned.strip_prefix("0O"))
             {
-                i64::from_str_radix(oct, 8).ok().map(|n| n as f64)?
+                i64::from_str_radix(oct, 8).ok()?
             } else {
-                cleaned.parse::<f64>().ok()?
+                parse_int_literal(&cleaned)?
             };
-            Some(MirLiteral::Number(v))
+            Some(MirLiteral::Int(v))
         }
         ast::ExpressionKind::StringLiteral(s) => Some(MirLiteral::String(s.value.clone())),
         ast::ExpressionKind::Unary {
             operator: UnaryOperator::Negate,
             operand,
         } => match eval_const_enum_expr(operand)? {
-            MirLiteral::Number(n) => Some(MirLiteral::Number(-n)),
+            MirLiteral::Int(n) => Some(MirLiteral::Int(n.checked_neg()?)),
             _ => None,
         },
         ast::ExpressionKind::Unary {
@@ -9160,10 +9254,25 @@ fn collect_binding_names(pattern: &ast::BindingPattern, out: &mut Vec<String>) {
 }
 
 pub fn lower(source_file: &ast::SourceFile, options: &LowerOptions) -> LowerResult {
+    let shaken = tsp::tree_shake_file(source_file, tsp::TreeShakeRoots::EntrySideEffectsOnly);
+    lower_unshaken(&shaken, options)
+}
+
+/// Lowers an AST that has already passed through the tree shaking pass.
+pub(crate) fn lower_unshaken(source_file: &ast::SourceFile, options: &LowerOptions) -> LowerResult {
     MirBuilder::new(options).lower(source_file)
 }
 
 pub fn lower_modules(
+    modules: &[crate::modules::LoadedModule],
+    options: &LowerOptions,
+) -> LowerResult {
+    let shaken = crate::modules::tree_shake_loaded_modules(modules);
+    lower_modules_unshaken(&shaken, options)
+}
+
+/// Lowers a module graph that has already passed through the tree shaking pass.
+pub(crate) fn lower_modules_unshaken(
     modules: &[crate::modules::LoadedModule],
     options: &LowerOptions,
 ) -> LowerResult {
@@ -9221,6 +9330,17 @@ fn compound_assignment_operator_text(operator: AssignmentOperator) -> &'static s
     }
 }
 
+/// Returns true for standard library modules that only exist at compile
+/// time.
+///
+/// `std/ast` exposes the compiler AST surface used by macros and `std/types`
+/// exposes pure type contracts. Neither module has a runtime representation,
+/// so importing them must not trigger a runtime module initialisation and must
+/// not demand a runtime binding (spec 1.13.4 / 1.13.5).
+fn is_compile_time_only_std_module(module: &str) -> bool {
+    matches!(module, "std/ast" | "std/types")
+}
+
 fn is_compile_time_statement(statement: &ast::Statement) -> bool {
     matches!(
         statement.kind,
@@ -9266,8 +9386,8 @@ fn statement_kind_name(kind: &ast::StatementKind) -> &'static str {
 fn expression_kind_name(kind: &ast::ExpressionKind) -> &'static str {
     match kind {
         ast::ExpressionKind::Identifier(_) => "identifier",
-        ast::ExpressionKind::NumberLiteral(_) => "number",
-        ast::ExpressionKind::BigIntLiteral(_) => "bigint",
+        ast::ExpressionKind::IntLiteral(_) => "integer",
+        ast::ExpressionKind::FloatLiteral(_) => "float",
         ast::ExpressionKind::StringLiteral(_) => "string",
         ast::ExpressionKind::BooleanLiteral(_) => "boolean",
         ast::ExpressionKind::NullLiteral => "null",
@@ -9308,7 +9428,7 @@ fn match_pattern_kind_name(kind: &ast::PatternKind) -> &'static str {
         ast::PatternKind::Hole => "hole",
         ast::PatternKind::Binding(_) => "binding",
         ast::PatternKind::Literal(_) => "literal",
-        ast::PatternKind::SpecialConstant(_) => "special-constant",
+        ast::PatternKind::FloatConstant(_) => "special-constant",
         ast::PatternKind::Type { .. } => "type",
         ast::PatternKind::Or(_) => "or",
         ast::PatternKind::Array(_) => "array",

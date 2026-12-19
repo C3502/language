@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -206,6 +207,48 @@ fn assert_project_parity(name: &str, files: &[(&str, &str)], entry: &str, expect
     assert_outputs(name, &javascript, &llvm_ir, expected);
 }
 
+/// Emits a whole project through both backends and returns the generated
+/// JavaScript module together with the generated LLVM IR.
+fn emit_project_outputs(name: &str, files: &[(&str, &str)], entry: &str) -> (String, String) {
+    let root = unique_stem(name);
+    fs::create_dir_all(&root).expect("create temporary project");
+    for (relative, content) in files {
+        let path = root.join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create project directory");
+        }
+        fs::write(&path, content).expect("write project file");
+    }
+
+    let js_result = tsp_backend_js::emit_project(&root, entry);
+    let native_result = tsp_backend_native::emit_project(&root, entry);
+    let _ = fs::remove_dir_all(&root);
+
+    let javascript = js_result.unwrap_or_else(|diagnostics| {
+        panic!("JavaScript project emission failed for {name}:\n{diagnostics:#?}")
+    });
+    let llvm_ir = native_result.unwrap_or_else(|diagnostics| {
+        panic!("native project emission failed for {name}:\n{diagnostics:#?}")
+    });
+    (javascript, llvm_ir)
+}
+
+/// Collects the runtime module variables (`__tsp_module_<id>`) a generated
+/// JavaScript module refers to. A module that is only imported for its
+/// compile-time declarations never becomes one of them.
+fn runtime_module_ids(javascript: &str) -> BTreeSet<String> {
+    const MARKER: &str = "__tsp_module_";
+
+    let mut ids = BTreeSet::new();
+    let mut rest = javascript;
+    while let Some(index) = rest.find(MARKER) {
+        rest = &rest[index + MARKER.len()..];
+        let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+        ids.insert(digits);
+    }
+    ids
+}
+
 fn assert_trap_parity(name: &str, source: &str) {
     let javascript = emit_javascript(name, source);
     let llvm_ir = emit_llvm(name, source);
@@ -270,18 +313,18 @@ fn parity_floating_point_arithmetic() {
         "floats",
         r#"import { Console } from "std/process"
 
-function half(n: Number): Number {
+function half(n: Float): Float {
   return n / 2.0
 }
 
 function main(): void {
   Console.log((3.5 + 1.5).toString())
   Console.log((-2.25 + 1e2).toString())
-  Console.log((10 + 0.5).toString())
-  Console.log((7 / 2.0).toString())
-  Console.log((2.5 * 4).toString())
+  Console.log((10.0 + 0.5).toString())
+  Console.log((7.0 / 2.0).toString())
+  Console.log((2.5 * 4.0).toString())
   Console.log((5.5 % 2.0).toString())
-  Console.log((2.0 ** 3).toString())
+  Console.log((2.0 ** 3.0).toString())
   Console.log((0.5 - 3.5).toString())
   Console.log((1.5 < 2.0).toString())
   Console.log((2.5 > 2.5).toString())
@@ -291,11 +334,11 @@ function main(): void {
   let f = 1.5
   f += 2.5
   Console.log(f.toString())
-  f *= 2
+  f *= 2.0
   Console.log(f.toString())
-  f /= 4
+  f /= 4.0
   Console.log(f.toString())
-  Console.log(half(7).toString())
+  Console.log(half(7.0).toString())
   Console.log(half(3.5).toString())
 }
 
@@ -306,38 +349,154 @@ main()
 }
 
 #[test]
-fn parity_bigint_arithmetic() {
+fn parity_int64_arithmetic() {
     assert_parity(
         "bigint",
         r#"import { Console } from "std/process"
 
 function main(): void {
-  let a = 0n
-  let b = 42n
-  let c = -100n
-  let d = 1_000_000n
-  let h = 0xffn
+  let a = 0
+  let b = 42
+  let c = -100
+  let d = 1_000_000
+  let h = 0xff
   Console.log(a.toString())
   Console.log(b.toString())
   Console.log(c.toString())
   Console.log(d.toString())
   Console.log(h.toString())
-  Console.log((b + 8n).toString())
-  Console.log((d - 1n).toString())
-  Console.log((6n * 7n).toString())
-  Console.log((100n / 3n).toString())
-  Console.log((100n % 3n).toString())
-  Console.log((2n ** 10n).toString())
-  Console.log((h & 0x0fn).toString())
-  Console.log((1n << 8n).toString())
-  Console.log((b == 42n).toString())
-  Console.log((b < 100n).toString())
-  Console.log((b != 42n).toString())
+  Console.log((b + 8).toString())
+  Console.log((d - 1).toString())
+  Console.log((6 * 7).toString())
+  Console.log((100 / 3).toString())
+  Console.log((100 % 3).toString())
+  Console.log((2 ** 10).toString())
+  Console.log((h & 0x0f).toString())
+  Console.log((1 << 8).toString())
+  Console.log((b == 42).toString())
+  Console.log((b < 100).toString())
+  Console.log((b != 42).toString())
 }
 
 main()
 "#,
         "0\n42\n-100\n1000000\n255\n50\n999999\n42\n33\n1\n1024\n15\n256\ntrue\ntrue\nfalse\n",
+    );
+}
+
+#[test]
+fn parity_int_float_integer_semantics_and_conversions() {
+    assert_parity(
+        "int-float-semantics",
+        r#"import { Console } from "std/process"
+
+let intValue: Int = 42
+let floatValue: Float = 3.75
+let wide = 1 << 62
+let max = Int.getMaxValue()
+
+Console.log(
+  (7 / 2).toString(),
+  (-7 / 2).toString(),
+  (7 % 2).toString(),
+  (-7 % 2).toString()
+)
+Console.log(
+  (wide & max).toString(),
+  (wide | 3).toString(),
+  (wide ^ 3).toString(),
+  (wide >> 60).toString(),
+  ((-1) >>> 1).toString()
+)
+Console.log(intValue.toFloat().toString(), (127).toInt8().toString())
+Console.log(floatValue.toInt().toString(), (1.5).toFloat32().toString())
+"#,
+        "3 -3 1 -1\n4611686018427387904 4611686018427387907 4611686018427387907 4 9223372036854775807\n42 127\n3 1.5\n",
+    );
+}
+
+#[test]
+fn parity_int_float_and_regexp_parse_success_and_failure() {
+    assert_parity(
+        "int-float-regexp-parse",
+        r#"import { Console } from "std/process"
+
+let parsedInt = await Int.parse("7f", 16)
+let parsedFloat = await Float.parse("3.5")
+let parsedRegExp = await RegExp.parse("a+")
+Console.log(parsedInt.toString(), parsedFloat.toString())
+Console.log("regexp parse succeeded")
+
+try {
+  await Int.parse("not an integer")
+  Console.log("unexpected int success")
+} catch (error: Error) {
+  Console.log("caught Int.parse error")
+}
+
+try {
+  await Float.parse("not a float")
+  Console.log("unexpected float success")
+} catch (error: Error) {
+  Console.log("caught Float.parse error")
+}
+
+try {
+  await RegExp.parse("[")
+  Console.log("unexpected regexp success")
+} catch (error: Error) {
+  Console.log("caught RegExp.parse error")
+}
+
+if (parsedRegExp === undefined) {
+  Console.log("unexpected regexp value")
+}
+"#,
+        "127 3.5\nregexp parse succeeded\ncaught Int.parse error\ncaught Float.parse error\ncaught RegExp.parse error\n",
+    );
+}
+
+#[test]
+fn parity_string_code_unit_and_code_point_optionals() {
+    assert_parity(
+        "string-code-indexes",
+        r#"import { Console } from "std/process"
+
+let text = "A"
+Console.log(text.charCodeAt(0), text.codePointAt(0))
+Console.log(
+  (text.charCodeAt(99) === undefined).toString(),
+  (text.codePointAt(99) === undefined).toString()
+)
+"#,
+        "65 65\ntrue true\n",
+    );
+}
+
+#[test]
+fn parity_int_division_by_zero_traps() {
+    assert_trap_parity(
+        "int-division-by-zero",
+        r#"function divide(value: Int, divisor: Int): Int {
+  return value / divisor
+}
+
+divide(7, 0)
+"#,
+    );
+}
+
+#[test]
+fn parity_int_min_division_overflow_traps() {
+    assert_trap_parity(
+        "int-min-division-overflow",
+        r#"function divideByNegativeOne(value: Int): Int {
+  let divisor: Int = -1
+  return value / divisor
+}
+
+divideByNegativeOne(Int.getMinValue())
+"#,
     );
 }
 
@@ -452,7 +611,7 @@ fn parity_update_expressions_on_locals_fields_and_indices() {
         r#"import { Console } from "std/process"
 
 class Box {
-  constructor(public n: Number) {}
+  constructor(public n: Int) {}
 }
 
 let local = 5
@@ -579,31 +738,31 @@ fn parity_functions_defaults_optional_rest_spread_and_destructuring() {
         r#"import { Console } from "std/process"
 
 function collect(
-  first: Number,
-  second: Number = 5,
-  ...rest: Number[]
+  first: Int,
+  second: Int = 5,
+  ...rest: Int[]
 ): String {
   return first.toString() + ":" + second.toString() + ":" + rest.length.toString()
 }
 
-function destructured([a, , b = 9, ...rest]: Number[]): String {
+function destructured([a, , b = 9, ...rest]: Int[]): String {
   return a.toString() + ":" + b.toString() + ":" + rest.length.toString()
 }
 
-function addPair([a, b]: Number[]): Number {
+function addPair([a, b]: Int[]): Int {
   return a + b
 }
 
-function scale(base: Number, factor?: Number): Number {
+function scale(base: Int, factor?: Int): Int {
   let chosen = factor ? factor : 1
   return base * chosen
 }
 
-function divide(value: Number, factor: Number = 2): Number {
+function divide(value: Int, factor: Int = 2): Int {
   return value / factor
 }
 
-function sumAll(base: Number, ...nums: Number[]): Number {
+function sumAll(base: Int, ...nums: Int[]): Int {
   let total = base
   for (let n of nums) {
     total += n
@@ -637,15 +796,15 @@ fn parity_closures_first_class_functions_and_trailing_closures() {
         "closures",
         r#"import { Console } from "std/process"
 
-function double(x: Number): Number {
+function double(x: Int): Int {
   return x * 2
 }
 
-function apply(x: Number, fn: (n: Number) => Number): Number {
+function apply(x: Int, fn: (n: Int) => Int): Int {
   return fn(x)
 }
 
-function makeCounter(start: Number): () => Number {
+function makeCounter(start: Int): () => Int {
   let count = start
   return () => {
     count += 1
@@ -653,11 +812,11 @@ function makeCounter(start: Number): () => Number {
   }
 }
 
-function makeAdder(a: Number): (b: Number) => Number {
-  return (b: Number) => a + b
+function makeAdder(a: Int): (b: Int) => Int {
+  return (b: Int) => a + b
 }
 
-function runThunk(fn: () => Number): Number {
+function runThunk(fn: () => Int): Int {
   return fn()
 }
 
@@ -667,7 +826,7 @@ Console.log(makeAdder(7)(8).toString())
 Console.log(apply(21, double).toString())
 let base = 5
 Console.log(runThunk { base * base }.toString())
-let cube = (n: Number) => {
+let cube = (n: Int) => {
   n * n * n
 }
 Console.log(cube(3).toString())
@@ -683,7 +842,7 @@ fn parity_classes_inheritance_vtables_getters_setters_and_statics() {
         r#"import { Console } from "std/process"
 
 class Animal {
-  static count: Number = 10
+  static count: Int = 10
 
   constructor(public name: String) {
     Animal.count += 1
@@ -693,13 +852,13 @@ class Animal {
     return "..."
   }
 
-  static total(): Number {
+  static total(): Int {
     return Animal.count
   }
 }
 
 class Dog extends Animal {
-  private _energy: Number = 5
+  private _energy: Int = 5
 
   constructor(name: String, public breed: String) {
     super(name)
@@ -709,11 +868,11 @@ class Dog extends Animal {
     return this.name + ":" + super.speak() + ":woof"
   }
 
-  get energy(): Number {
+  get energy(): Int {
     return this._energy
   }
 
-  set energy(v: Number) {
+  set energy(v: Int) {
     this._energy = v
   }
 }
@@ -781,21 +940,21 @@ fn parity_callable_constructors_and_spread_arguments() {
         r#"import { Console } from "std/process"
 
 enum Pair {
-  Make(left: Number, right: Number),
+  Make(left: Int, right: Int),
 }
 
 class Point {
-  constructor(public x: Number, public y: Number) {}
-  sum(): Number {
+  constructor(public x: Int, public y: Int) {}
+  sum(): Int {
     return this.x + this.y
   }
 }
 
 class Point3D extends Point {
-  constructor(x: Number, y: Number, public z: Number) {
+  constructor(x: Int, y: Int, public z: Int) {
     super(...[x, y])
   }
-  total(): Number {
+  total(): Int {
     return this.sum() + this.z
   }
 }
@@ -828,11 +987,11 @@ enum Color {
 }
 
 enum Option {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 
-function unwrapOr(opt: Option, fallback: Number): Number {
+function unwrapOr(opt: Option, fallback: Int): Int {
   return match (opt) {
     Option.Some(v) if (v > 0) => v * 10,
     Option.Some(v) => v,
@@ -864,7 +1023,7 @@ fn parity_match_literals_wildcards_bindings_guards_or_arrays_and_blocks() {
         "match-core",
         r#"import { Console } from "std/process"
 
-function classify(n: Number): String {
+function classify(n: Int): String {
   return match (n) {
     (1 || 2) => "small",
     x if (x > 10) => {
@@ -875,7 +1034,7 @@ function classify(n: Number): String {
   }
 }
 
-function describe(xs: Number[]): Number {
+function describe(xs: Int[]): Int {
   return match (xs) {
     [] => 0,
     [single] => single,
@@ -960,13 +1119,13 @@ fn parity_namespaces_nested_merged_and_mutable_state() {
 
 namespace Counter {
   export let value = 10
-  export function inc(step: Number): Number {
+  export function inc(step: Int): Int {
     value += step
     return value
   }
   export namespace Inner {
     export const factor = 3
-    export function triple(n: Number): Number {
+    export function triple(n: Int): Int {
       return n * factor
     }
   }
@@ -974,7 +1133,7 @@ namespace Counter {
 
 namespace Counter {
   export let extra = 1
-  export function bumpExtra(step: Number): Number {
+  export function bumpExtra(step: Int): Int {
     extra += step
     return extra
   }
@@ -1062,7 +1221,7 @@ for (let v of nums()) {
 Console.log(sum)
 
 class Range {
-  constructor(public limit: Number) {}
+  constructor(public limit: Int) {}
   *values() {
     yield 10
     yield 20
@@ -1103,7 +1262,7 @@ class Guard {
   }
 }
 
-function work(): Number {
+function work(): Int {
   using first = new Guard("A")
   using second = new Guard("B")
   Console.log("body")
@@ -1132,7 +1291,7 @@ class AsyncRes {
   }
 }
 
-async function run(): Promise<Number> {
+async function run(): Promise<Int> {
   await using a = new AsyncRes("first")
   await using b = new AsyncRes("second")
   let items = [Promise.resolve(10), Promise.resolve(20), Promise.resolve(30)]
@@ -1160,7 +1319,7 @@ import { Error } from "std"
 
 async function main(): Promise<void> {
   let order = ""
-  Promise.resolve(1).then((v: Number) => {
+  Promise.resolve(1).then((v: Int) => {
     order = order + "a"
   })
   order = order + "sync"
@@ -1168,8 +1327,8 @@ async function main(): Promise<void> {
   Console.log(order)
 
   let chained = Promise.resolve(10)
-    .then((v: Number) => v + 5)
-    .then((v: Number) => v * 2)
+    .then((v: Int) => v + 5)
+    .then((v: Int) => v * 2)
   Console.log((await chained).toString())
 
   let caught = Promise.reject(new Error("boom"))
@@ -1231,7 +1390,7 @@ async function main(): Promise<void> {
   ])
   Console.log(any.toString())
 
-  let pending = Promise.withResolvers<Number>()
+  let pending = Promise.withResolvers<Int>()
   pending.resolve(11)
   Console.log((await pending.promise).toString())
 }
@@ -1302,7 +1461,7 @@ import { Promise } from "std/async"
 import { Error } from "std"
 
 class NetError extends Error {
-  constructor(message: String, public code: Number) {
+  constructor(message: String, public code: Int) {
     super(message)
   }
 }
@@ -1313,7 +1472,7 @@ class AuthError extends Error {
   }
 }
 
-async function fetchUrl(kind: Number): Promise<String, Error> {
+async function fetchUrl(kind: Int): Promise<String, Error> {
   if (kind == 1) {
     await Promise.reject(new NetError("missing", 404))
   }
@@ -1326,7 +1485,7 @@ async function fetchUrl(kind: Number): Promise<String, Error> {
   return "ok"
 }
 
-async function runCase(kind: Number): Promise<String> {
+async function runCase(kind: Int): Promise<String> {
   try {
     let val = await fetchUrl(kind)
     return "val:" + val
@@ -1390,10 +1549,10 @@ Console.log(
   (r instanceof Runner).toString()
 )
 
-let bn = new Box<Number>(1)
+let bn = new Box<Int>(1)
 let bs = new Box<String>("hi")
-Console.log((bn instanceof Box<Number>).toString() + " " + (bn instanceof Box<String>).toString())
-Console.log((bs instanceof Box<String>).toString() + " " + (bs instanceof Box<Number>).toString())
+Console.log((bn instanceof Box<Int>).toString() + " " + (bn instanceof Box<String>).toString())
+Console.log((bs instanceof Box<String>).toString() + " " + (bs instanceof Box<Int>).toString())
 
 Console.log(
   (d instanceof (Animal & Runner)).toString() + " " +
@@ -1423,7 +1582,7 @@ import { Ordering } from "std/operator"
 import type { Addition, Equatable, Comparable, Negation } from "std/operator"
 
 class Vec implements Addition<Vec, Vec>, Equatable<Vec>, Comparable<Vec>, Negation<Vec> {
-  constructor(public x: Number, public y: Number) {}
+  constructor(public x: Int, public y: Int) {}
   add(other: Vec): Vec {
     return new Vec(this.x + other.x, this.y + other.y)
   }
@@ -1472,13 +1631,13 @@ fn parity_trap_failed_checked_as_cast() {
         r#"import { Console } from "std/process"
 
 class A {
-  a(): Number {
+  a(): Int {
     return 1
   }
 }
 
 class B {
-  b(): Number {
+  b(): Int {
     return 2
   }
 }
@@ -1535,20 +1694,20 @@ fn parity_multi_file_project_imports_reexports_inheritance_and_enums() {
                 "math.tsp",
                 r#"export let counter = 10
 
-export function add(a: Number, b: Number): Number {
+export function add(a: Int, b: Int): Int {
   return a + b
 }
 
-export function bump(delta: Number): Number {
+export function bump(delta: Int): Int {
   counter += delta
   return counter
 }
 
-export function current(): Number {
+export function current(): Int {
   return counter
 }
 
-export default function triple(n: Number): Number {
+export default function triple(n: Int): Int {
   return n * 3
 }
 "#,
@@ -1562,14 +1721,14 @@ export default function triple(n: Number): Number {
 }
 
 export enum Opt {
-  Some(value: Number),
+  Some(value: Int),
   None(),
 }
 
 export class Point {
-  constructor(public x: Number, public y: Number) {}
+  constructor(public x: Int, public y: Int) {}
 
-  sum(): Number {
+  sum(): Int {
     return this.x + this.y
   }
 }
@@ -1593,11 +1752,11 @@ import * as Barrel from "./barrel"
 import { plus, bump, current, Point, Color, Opt, MathNS } from "./barrel"
 
 class Point3D extends Point {
-  constructor(x: Number, y: Number, public z: Number) {
+  constructor(x: Int, y: Int, public z: Int) {
     super(x, y)
   }
 
-  override sum(): Number {
+  override sum(): Int {
     return super.sum() + this.z
   }
 }
@@ -1636,7 +1795,7 @@ fn parity_multi_file_project_nested_directories_and_namespaces() {
                 "shared/value.tsp",
                 r#"export const base = 7
 
-export function twice(n: Number): Number {
+export function twice(n: Int): Int {
   return n * 2
 }
 "#,
@@ -1656,9 +1815,9 @@ export const offset = 3
 }
 
 export class Box {
-  constructor(public value: Number) {}
+  constructor(public value: Int) {}
 
-  doubled(): Number {
+  doubled(): Int {
     return this.value * 2
   }
 }
@@ -1797,46 +1956,55 @@ Console.log(parts.length, parts.join("|"))
 Console.log("hello world".replace("o", "0"))
 Console.log("hello world".replaceAll("o", "0"))
 Console.log("ab".concat("!", "?"))
-Console.log(String(42), String(3.5), String(true), String(null), String(undefined))
-Console.log(String(BigInt(255)))
+Console.log((42).toString(), (3.5).toString(), true.toString(), "null", "undefined")
 Console.log("abc".length, "abc".toString())
 "#,
-        "Hello World\n[hi  ] [  hi]\n5 e 104 o\n2 3\ntrue true true\nell lo el\nabc ABC\nababab\n00042 ab**\n3 a|b|c\nhell0 world\nhell0 w0rld\nab!?\n42 3.5 true null undefined\n255\n3 abc\n",
+        "Hello World\n[hi  ] [  hi]\n5 e 104 o\n2 3\ntrue true true\nell lo el\nabc ABC\nababab\n00042 ab**\n3 a|b|c\nhell0 world\nhell0 w0rld\nab!?\n42 3.5 true null undefined\n3 abc\n",
     );
 }
 
 #[test]
-fn parity_stdlib_number_bigint_symbol_object_error_weakref() {
+fn parity_stdlib_values_symbol_object_and_error() {
     assert_parity(
         "stdlib-values",
         r#"import { Console } from "std/process"
-import { Error, WeakRef } from "std"
+import { Error } from "std"
 
 Console.log(
-  Number.isNaN(Number.NaN),
-  Number.isNaN(0),
-  Number.isFinite(1.5),
-  Number.isFinite(Number.POSITIVE_INFINITY)
+  Float.getNaN().isNaN(),
+  (0.0).isNaN(),
+  (1.5).isFinite(),
+  Float.getPositiveInfinity().isFinite()
 )
-Console.log(Number.isInteger(2.0), Number.isInteger(2.5))
-Console.log(Number.parseInt("ff", 16), Number.parseFloat("3.25"))
-let n: number = 255
+Console.log((2.0).isInteger(), (2.5).isInteger())
+let parsedInt = await Int.parse("ff", 16)
+let parsedFloat = await Float.parse("3.25")
+Console.log(parsedInt, parsedFloat)
+let n: Int = 255
 Console.log(n.toString(16), n.toString(2))
-let f: number = 3.14159
+let f: Float = 3.14159
 Console.log(f.toFixed(2))
-let b = BigInt(255)
-Console.log(b.toString(16), b.toString(10))
 let s1 = Symbol("tag")
 let s2 = Symbol("tag")
 Console.log(s1 == s2, s1 == s1, s1.description)
 Console.log(Symbol.iterator == Symbol.iterator)
 let e = new Error("boom")
-Console.log(e.message, e.name, e.toString())
-let w = new WeakRef("kept")
-Console.log(w.deref())
-Console.log(Object.is(0.0, -0.0), Object.is(0.0, 0.0), Object.is(Number.NaN, Number.NaN))
+Console.log(e.message, e.toString())
+try {
+  await Int.parse("not an integer")
+  Console.log("unexpected")
+} catch (error: Error) {
+  Console.log("caught parse error")
+}
+try {
+  await Float.parse("not a float")
+  Console.log("unexpected")
+} catch (error: Error) {
+  Console.log("caught parse error")
+}
+Console.log(Object.is(0.0, -0.0), Object.is(0.0, 0.0), Object.is(Float.getNaN(), Float.getNaN()))
 "#,
-        "true false true false\ntrue false\n255 3.25\nff 11111111\n3.14\nff 255\nfalse true tag\ntrue\nboom Error Error: boom\nkept\nfalse true true\n",
+        "true false true false\ntrue false\n255 3.25\nff 11111111\n3.14\nfalse true tag\ntrue\nboom Error: boom\ncaught parse error\ncaught parse error\nfalse true true\n",
     );
 }
 
@@ -1863,19 +2031,19 @@ q.unshift(0)
 Console.log(q.join(","))
 Console.log(q.shift(), q.join(","))
 let nums = [1, 2, 3, 4, 5]
-let doubled = nums.map((x: number) => x * 2)
+let doubled = nums.map((x: Int) => x * 2)
 Console.log(doubled.join(","))
-let evens = nums.filter((x: number) => x % 2 == 0)
+let evens = nums.filter((x: Int) => x % 2 == 0)
 Console.log(evens.join(","))
-Console.log(nums.reduce((acc: number, x: number) => acc + x, 0))
-nums.forEach((x: number) => Console.log("v" + x.toString()))
-Console.log(nums.find((x: number) => x > 3), nums.findIndex((x: number) => x > 3))
-Console.log(nums.some((x: number) => x == 5), nums.every((x: number) => x > 0))
+Console.log(nums.reduce((acc: Int, x: Int) => acc + x, 0))
+nums.forEach((x: Int) => Console.log("v" + x.toString()))
+Console.log(nums.find((x: Int) => x > 3), nums.findIndex((x: Int) => x > 3))
+Console.log(nums.some((x: Int) => x == 5), nums.every((x: Int) => x > 0))
 let nested = [[1, 2], [3, [4]]]
 Console.log(nested.flat(2).join(","))
-let fm = [1, 2].flatMap((x: number) => [x, x * 10])
+let fm = [1, 2].flatMap((x: Int) => [x, x * 10])
 Console.log(fm.join(","))
-let sorted = [3, 1, 2].sort((x: number, y: number) => x - y)
+let sorted = [3, 1, 2].sort((x: Int, y: Int) => x - y)
 Console.log(sorted.join(","))
 Console.log(Array.isArray([1]), Array.isArray("x"), Array.isArray(3))
 Console.log(Array.of(7, 8).join(","))
@@ -1898,7 +2066,7 @@ Console.log(m.size, m.has("a"), m.has("c"), m.get("a"))
 m.set("a", 9)
 Console.log(m.get("a"), m.size)
 let acc = ""
-m.forEach((v: number, k: string) => {
+m.forEach((v: Int, k: String) => {
   acc += k + "=" + v.toString() + ";"
 })
 Console.log(acc)
@@ -1911,7 +2079,7 @@ s.add(2)
 s.add(2)
 Console.log(s.size, s.has(1), s.has(3))
 let sum = 0
-s.forEach((v: number) => {
+s.forEach((v: Int) => {
   sum += v
 })
 Console.log(sum)
@@ -1937,8 +2105,8 @@ Console.log(
   Math.round(2.5),
   Math.trunc(-3.9)
 )
-Console.log(Math.min(3, 7, 2), Math.max(3, 7, 2))
-Console.log(Math.pow(2, 8), Math.sqrt(81), Math.sign(-7), Math.imul(3, 4), Math.clz32(1))
+Console.log(Math.min(3.0, 7.0, 2.0), Math.max(3.0, 7.0, 2.0))
+Console.log(Math.pow(2.0, 8.0), Math.sqrt(81.0), Math.sign(-7.0), Math.imul(3, 4), Math.clz32(1))
 Console.log(JSON.stringify("hi"))
 Console.log(JSON.stringify([1, "a", true]))
 Console.log(JSON.parse("42"), JSON.parse("\"ok\""))
@@ -2002,11 +2170,11 @@ fn parity_project_parent_relative_imports_and_live_reexports() {
                 "shared/a.tsp",
                 r#"export let counter = 10
 export const base = 7
-export function bump(delta: Number): Number {
+export function bump(delta: Int): Int {
   counter += delta
   return counter
 }
-export function twice(n: Number): Number {
+export function twice(n: Int): Int {
   return n * 2
 }
 "#,
@@ -2054,7 +2222,7 @@ namespace Counter {
   export function reset() {
     value = 0
   }
-  export function bump(step: Number): Number {
+  export function bump(step: Int): Int {
     value += step
     return value
   }
@@ -2075,18 +2243,18 @@ fn parity_match_type_patterns_and_interface_dispatch() {
         r#"import { Console } from "std/process"
 
 interface Named {
-  name(): string
+  name(): String
 }
 
 class Dog implements Named {
-  constructor(public label: string) {}
-  name(): string { return this.label }
+  constructor(public label: String) {}
+  name(): String { return this.label }
 }
 
 class Cat implements Named {
-  constructor(public label: string) {}
-  greet(): string { return "hi" }
-  name(): string { return this.label }
+  constructor(public label: String) {}
+  greet(): String { return "hi" }
+  name(): String { return this.label }
 }
 
 let n = 7
@@ -2094,7 +2262,7 @@ let s = "hi"
 Console.log(match (n) {
   (dog: Dog) => "dog",
   (named: Named) => "named",
-  (x: number) => "number",
+  (x: Int) => "number",
   _ => "other",
 })
 Console.log(match (s) {
@@ -2127,8 +2295,8 @@ import type { Equatable } from "std/operator"
 import { IteratorResult } from "std/collections"
 
 class Box implements Equatable<Box> {
-  constructor(public value: number) {}
-  equals(other: Box): boolean { return this.value == other.value }
+  constructor(public value: Int) {}
+  equals(other: Box): Boolean { return this.value == other.value }
 }
 
 let a = new Box(1)
@@ -2172,5 +2340,399 @@ Console.log(match (g.next()) {
 })
 "#,
         "true true true true false false\ny1\nd3\ndundefined\ndundefined\n",
+    );
+}
+
+#[test]
+fn parity_macro_returning_export_on_exported_declaration() {
+    assert_project_parity(
+        "macro-export-replace",
+        &[
+            (
+                "helper.tsp",
+                r#"import type { FunctionDeclaration } from "std/ast"
+import { Console } from "std/process"
+
+macro Replace(_node: FunctionDeclaration) {
+  return quote {
+    export function greet(text: String) {
+      Console.log("replaced:" + text)
+    }
+  }
+}
+
+@Replace
+export function greet(text: String) {
+  Console.log("original:" + text)
+}
+"#,
+            ),
+            (
+                "main.tsp",
+                r#"import { greet } from "./helper"
+
+greet("ok")
+"#,
+            ),
+        ],
+        "main.tsp",
+        "replaced:ok\n",
+    );
+}
+
+/// A single file that mixes the compile-time standard library (`std/ast`,
+/// `std/types`) with runtime code: the macro context, diagnostics, AST
+/// factories, `quote`, in-place mutation, declaration removal and an async
+/// macro must behave identically on the JavaScript and the native backend.
+#[test]
+fn parity_single_file_macros_and_std_ast() {
+    let source = r#"import { useMacroContext, Identifier, Diagnostic, DiagnosticSeverity, type FunctionDeclaration } from "std/ast"
+import type { Optional } from "std/types"
+import { Console } from "std/process"
+
+export macro Trace(target: FunctionDeclaration): void {
+  const context = useMacroContext()
+  const identifier = Identifier.create("v", true)
+  for (let i: Int = 0; i < 3; i++) {
+    if (i >= 0) {
+      context.report(Diagnostic.create("macro info", DiagnosticSeverity.Info))
+    }
+  }
+  target.getBody().statements.push(quote { Console.log("injected"); })
+}
+
+export macro Remove(target: FunctionDeclaration): FunctionDeclaration[] {
+  return []
+}
+
+export async macro TraceAsync(target: FunctionDeclaration): Promise<void> {
+  const context = useMacroContext()
+  const resolved = await Promise.resolve("async")
+  context.report(Diagnostic.create("macro info " + resolved, DiagnosticSeverity.Info))
+}
+
+export function optional(value: Optional<Int>): String {
+  return "optional"
+}
+
+@Trace
+export function traced(): void {
+  Console.log("traced body")
+}
+
+@Remove
+export function removed(): void {
+  Console.log("removed body")
+}
+
+@TraceAsync
+export function tracedAsync(): void {
+  Console.log("traced async body")
+}
+
+traced()
+tracedAsync()
+"#;
+    let javascript = emit_javascript("macro-std-ast-single-file", source);
+    let llvm_ir = emit_llvm("macro-std-ast-single-file", source);
+
+    for erased in [
+        "std/ast",
+        "std/types",
+        "useMacroContext",
+        "DiagnosticSeverity",
+        "Identifier",
+        "Optional",
+    ] {
+        assert!(
+            !javascript.contains(erased),
+            "{erased} should have been erased from the JavaScript module:\n{javascript}"
+        );
+    }
+    for erased in [
+        "std/ast",
+        "std/types",
+        "useMacroContext",
+        "DiagnosticSeverity",
+    ] {
+        assert!(
+            !llvm_ir.contains(erased),
+            "{erased} should have been erased from the native module:\n{llvm_ir}"
+        );
+    }
+
+    assert_outputs(
+        "macro-std-ast-single-file",
+        &javascript,
+        &llvm_ir,
+        "traced body\ninjected\ntraced async body\n",
+    );
+}
+
+/// A macro that only lives in another module must expand on both backends and
+/// must not turn its module into a runtime initialisation.
+#[test]
+fn parity_cross_module_macros_and_std_ast() {
+    let (javascript, llvm_ir) = emit_project_outputs(
+        "macro-std-ast-cross-module",
+        &[
+            (
+                "macros.tsp",
+                r#"import { useMacroContext, Identifier, Diagnostic, DiagnosticSeverity, type FunctionDeclaration } from "std/ast"
+import type { Optional } from "std/types"
+
+export macro InjectLog(target: FunctionDeclaration): void {
+  const context = useMacroContext()
+  const identifier = Identifier.create("v", true)
+  for (let i: Int = 0; i < 3; i++) {
+    if (i >= 0) {
+      context.report(Diagnostic.create("macro info", DiagnosticSeverity.Info))
+    }
+  }
+  target.getBody().statements.push(quote { Console.log("injected"); })
+}
+"#,
+            ),
+            (
+                "main.tsp",
+                r#"import { InjectLog } from "./macros"
+import { Console } from "std/process"
+
+@InjectLog
+export function run(): void {
+  Console.log("cross module body")
+}
+
+run()
+"#,
+            ),
+        ],
+        "main.tsp",
+    );
+
+    for erased in [
+        "macros",
+        "InjectLog",
+        "std/ast",
+        "std/types",
+        "useMacroContext",
+    ] {
+        assert!(
+            !javascript.contains(erased),
+            "{erased} should have been erased from the JavaScript module:\n{javascript}"
+        );
+    }
+    for erased in [
+        "macros",
+        "InjectLog",
+        "std/ast",
+        "std/types",
+        "useMacroContext",
+        "$m0",
+    ] {
+        assert!(
+            !llvm_ir.contains(erased),
+            "{erased} should have been erased from the native module:\n{llvm_ir}"
+        );
+    }
+
+    // The macro module only holds compile-time declarations, so it must never
+    // become a runtime module that the program initialises.
+    let module_ids = runtime_module_ids(&javascript);
+    assert_eq!(
+        module_ids.len(),
+        1,
+        "the compile-time only macro module must not be initialised at runtime:\n{javascript}"
+    );
+    assert!(
+        !llvm_ir.contains("$m0"),
+        "the compile-time only macro module must not be initialised at runtime:\n{llvm_ir}"
+    );
+
+    assert_outputs(
+        "macro-std-ast-cross-module",
+        &javascript,
+        &llvm_ir,
+        "cross module body\ninjected\n",
+    );
+}
+
+/// Tree shaking must behave identically on the JavaScript and the native
+/// backend. A single file mixes dead code that has to disappear (an unused
+/// function, a dead class, a pure constant, an unmatched overload and a dead
+/// private method on a live class) with code that has to survive (a live
+/// function, the matched overload, `Console.log` and a trap-prone read whose
+/// result is unused but whose bounds check must still run).
+#[test]
+fn parity_single_file_tree_shaking_prunes_dead_code_and_keeps_side_effects_and_traps() {
+    let source = r#"import { Console } from "std/process"
+
+function deadShakenFunction(): Int { return 1 }
+
+class DeadShakenClass {
+  deadShakenMember(): void {}
+}
+
+const deadShakenConstant: Int = 7
+
+function pickOverload(value: Int): Int { return value }
+function pickOverload(value: String): String { return "unused-overload-marker" }
+
+class LiveShakenClass {
+  private deadShakenPrivate(): void {}
+  liveShakenMethod(): Int { return 3 }
+}
+
+const items: Int[] = [10, 20, 30]
+
+function trapProneRead(values: Int[]): Int {
+  return values[0]
+}
+
+trapProneRead(items)
+
+function liveShakenFunction(): Int {
+  let live = new LiveShakenClass()
+  return pickOverload(1) + live.liveShakenMethod()
+}
+
+Console.log(items[0].toString())
+Console.log(liveShakenFunction().toString())
+"#;
+
+    let javascript = emit_javascript("tree-shake-single-file", source);
+    let llvm_ir = emit_llvm("tree-shake-single-file", source);
+
+    let dead_names = [
+        // dead function
+        "deadShakenFunction",
+        // dead class and its member
+        "DeadShakenClass",
+        "deadShakenMember",
+        // pure dead constant
+        "deadShakenConstant",
+        // unmatched `String` overload (its literal only exists in that overload)
+        "unused-overload-marker",
+        // dead private method on a class that is otherwise live
+        "deadShakenPrivate",
+    ];
+    for dead in dead_names {
+        assert!(
+            !javascript.contains(dead),
+            "{dead} should have been tree-shaken out of the JavaScript module:\n{javascript}"
+        );
+        assert!(
+            !llvm_ir.contains(dead),
+            "{dead} should have been tree-shaken out of the native module:\n{llvm_ir}"
+        );
+    }
+
+    // Positive control: the live declarations, the matched overload and the
+    // trap-prone read must not be pruned on either backend.
+    let kept_names = [
+        "liveShakenFunction",
+        "pickOverload",
+        "LiveShakenClass",
+        "liveShakenMethod",
+        "trapProneRead",
+    ];
+    for kept in kept_names {
+        assert!(
+            javascript.contains(kept),
+            "{kept} should have been kept in the JavaScript module:\n{javascript}"
+        );
+        assert!(
+            llvm_ir.contains(kept),
+            "{kept} should have been kept in the native module:\n{llvm_ir}"
+        );
+    }
+
+    // `items[0]` is read with a valid index, so the retained trap-prone read
+    // succeeds and both backends print the same values.
+    assert_outputs("tree-shake-single-file", &javascript, &llvm_ir, "10\n4\n");
+}
+
+/// A multi-file project whose entry imports a pure dead module, a partially
+/// used module and a side-effect-only module. Both backends must drop the pure
+/// dead module and every unused export while keeping the side-effect import's
+/// initialisation before the entry's own output.
+#[test]
+fn parity_multi_file_tree_shaking_drops_pure_dead_modules_and_keeps_side_effect_imports() {
+    let (javascript, llvm_ir) = emit_project_outputs(
+        "tree-shake-multi-file",
+        &[
+            (
+                "dead.tsp",
+                r#"export function deadModuleFunction(): Int { return 1 }
+export class DeadModuleClass {}
+"#,
+            ),
+            (
+                "math.tsp",
+                r#"export function usedAdd(a: Int, b: Int): Int { return a + b }
+export function unusedSub(a: Int, b: Int): Int { return a - b }
+"#,
+            ),
+            (
+                "init.tsp",
+                r#"import { Console } from "std/process"
+
+Console.log("init ran")
+
+export function unusedInitHelper(): Int { return 1 }
+"#,
+            ),
+            (
+                "main.tsp",
+                r#"import { Console } from "std/process"
+import "./dead"
+import { usedAdd } from "./math"
+import "./init"
+
+Console.log(usedAdd(20, 22).toString())
+"#,
+            ),
+        ],
+        "main.tsp",
+    );
+
+    let dropped_names = [
+        // the pure dead module itself and its declarations
+        "dead.tsp",
+        "deadModuleFunction",
+        "DeadModuleClass",
+        // the unused export of the partially imported module
+        "unusedSub",
+        // the unused export of the side-effect module
+        "unusedInitHelper",
+    ];
+    for dropped in dropped_names {
+        assert!(
+            !javascript.contains(dropped),
+            "{dropped} should have been tree-shaken out of the JavaScript project:\n{javascript}"
+        );
+        assert!(
+            !llvm_ir.contains(dropped),
+            "{dropped} should have been tree-shaken out of the native project:\n{llvm_ir}"
+        );
+    }
+
+    for kept in ["usedAdd", "init ran"] {
+        assert!(
+            javascript.contains(kept),
+            "{kept} should have been kept in the JavaScript project:\n{javascript}"
+        );
+        assert!(
+            llvm_ir.contains(kept),
+            "{kept} should have been kept in the native project:\n{llvm_ir}"
+        );
+    }
+
+    // The side-effect module must run before the entry prints its result.
+    assert_outputs(
+        "tree-shake-multi-file",
+        &javascript,
+        &llvm_ir,
+        "init ran\n42\n",
     );
 }

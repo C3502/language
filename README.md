@@ -164,7 +164,7 @@ node hello.mjs
 ## 语言服务
 
 编辑器中的语言服务器位于 `packages/language-server`，通过 `tsp-native` 的
-napi-rs 绑定调用 `tsp-core::parse()`、`resolve()` 和 `tsp-lsp` 的轻量分析索引。
+napi-rs 绑定复用 `tsp-core` 的解析和名称解析，以及 `tsp-lsp` 的轻量分析索引。
 它支持原生 `.node` 后端，并在不可用时回退到 WASI。`crates/tsp-lsp` 仍保留为
 Rust 参考实现和 CLI 入口。当前支持：
 
@@ -175,13 +175,19 @@ Rust 参考实现和 CLI 入口。当前支持：
   选择范围、重命名和 `prepareRename`。
   Node 语言服务器会解析相对模块路径，在导入、命名导出、默认导出、
   `export *` 和重命名再导出之间跨文件追踪定义。
-- 折叠范围、相对模块文档链接，以及未闭合调用/括号下的容错分析与签名帮助。
+- 折叠范围、相对模块文档链接。遇到局部语法错误时，语言服务器保留错误诊断，并
+  尽量继续为可解析的代码提供悬停、补全、签名帮助和内联提示。
+- `quote` 主体支持语义高亮、悬停、定义跳转、引用、补全及签名帮助。
+  引用片段内的局部符号按片段作用域解析，插值表达式使用外层作用域。
 - 文档符号大纲和跨已打开文档的 `workspace/symbol` 搜索。
 - 单文件内的词法作用域、类/interface/enum 成员、`type` 别名和类型参数索引，
   以及跨文件 import/export 绑定元数据。
-- 全量 semantic tokens（UTF-16 编码，包含声明、引用、关键字、注解和标准库
-  enum 成员）及失败时清空旧 token 的恢复策略。
-- 标准库模块、导出、enum 成员和 `std` 内建宏的补全与悬停。
+- 全量语义标记采用 UTF-16 编码，覆盖声明、引用、注解和标准库成员。`Console`、
+  `Math`、`JSON` 使用命名空间标记。`function`、`const`、`let` 等关键字由
+  TextMate 语法着色，沿用主题对 TypeScript 关键字作用域的样式。
+- 标准库模块路径和导出支持补全。标准库导出、枚举成员和内置宏支持悬停。
+- VS Code 扩展在键入 `/**` 后补齐 ` */`，回车展开并续写行首 `*`。
+  `/` 触发的补全仅用于模块路径。
 - `@` 补全只列出本地注解/宏，以及已从 `std` 显式导入的标准注解/宏；未导入的
   内建名称不会作为全局补全出现。
 - 打包语言服务器后扫描运行时 chunk，禁止重新引入 `@tsp/stdlib` 运行时依赖；
@@ -338,8 +344,8 @@ cargo run -p tsp-cli -- lsp
 - `src/stdlib.rs`：标准库模块、导出、enum 成员和内建宏身份表。
 
 测试按词法、声明、类型、结构语法、模式、控制流、模块、元编程和名称解析拆分；
-`crates/tsp-core/tests/fixtures/spec_confirmed.tsp` 汇总规范 Confirmed 区的
-全部 30 个代码块。`crates/tsp-core/tests/type_aliases.rs` 覆盖 `type` 别名的
+`crates/tsp-core/tests/spec_confirmed.rs` 直接解析[语言规范](language-design.md)
+第 1 章的每段代码示例。`crates/tsp-core/tests/type_aliases.rs` 覆盖 `type` 别名的
 声明、作用域、导出与 `quote` 结构；`crates/tsp-core/tests/heritage_validation.rs`
 覆盖泛型重名、重复父类型和循环继承；
 `crates/tsp-core/tests/implements_contracts.rs` 覆盖接口成员契约；
