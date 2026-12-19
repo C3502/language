@@ -1411,9 +1411,9 @@ import { Error } from "std"
 
 async function main(): Promise<void> {
   let order = ""
-  setTimeout(() => {
+  let late = setTimeout(() => {
     order = order + "late"
-  }, 20)
+  }, 500)
   let cancelled = setTimeout(() => {
     order = order + "cancel"
   }, 5)
@@ -1435,6 +1435,7 @@ async function main(): Promise<void> {
   })
   await second
   Console.log(order)
+  clearTimeout(late)
 
   let ctrl = new AbortController()
   Console.log(ctrl.signal.aborted.toString())
