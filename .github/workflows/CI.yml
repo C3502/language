@@ -387,11 +387,11 @@ jobs:
           smoke_dir="$smoke_root/absolute path smoke"
           mkdir -p "$smoke_dir"
           cat > "$smoke_dir/dep.tsp" <<'TSP'
-          export const value: Number = 1
+          export const value: Int = 1
           TSP
           cat > "$smoke_dir/main.tsp" <<'TSP'
           import { value } from "./dep"
-          const result: Number = value
+          const result: Int = value
           TSP
           test "${smoke_dir#/}" != "$smoke_dir"
           version="$("$binary" --version)"
@@ -413,10 +413,10 @@ jobs:
           $smokeRoot = [System.IO.Path]::GetFullPath([System.IO.Path]::Combine($env:RUNNER_TEMP, "tsp-cli-smoke-$env:CLI_TARGET"))
           $smokeDir = [System.IO.Path]::Combine($smokeRoot, 'absolute path smoke')
           New-Item -ItemType Directory -Force -Path $smokeDir | Out-Null
-          Set-Content -Path (Join-Path $smokeDir 'dep.tsp') -Value 'export const value: Number = 1' -Encoding utf8NoBOM
+          Set-Content -Path (Join-Path $smokeDir 'dep.tsp') -Value 'export const value: Int = 1' -Encoding utf8NoBOM
           Set-Content -Path (Join-Path $smokeDir 'main.tsp') -Value @(
             'import { value } from "./dep"'
-            'const result: Number = value'
+            'const result: Int = value'
           ) -Encoding utf8NoBOM
           if ($smokeDir -notmatch '^[A-Za-z]:\\') {
             throw "Expected a Windows drive path, got: $smokeDir"
@@ -528,11 +528,11 @@ jobs:
           smoke_dir="$smoke_root/absolute path smoke"
           mkdir -p "$smoke_dir"
           cat > "$smoke_dir/dep.tsp" <<'TSP'
-          export const value: Number = 1
+          export const value: Int = 1
           TSP
           cat > "$smoke_dir/main.tsp" <<'TSP'
           import { value } from "./dep"
-          const result: Number = value
+          const result: Int = value
           TSP
           test "${smoke_dir#/}" != "$smoke_dir"
           version="$("$binary" --version)"
