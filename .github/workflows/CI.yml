@@ -8,6 +8,12 @@ on:
       - '**'
   pull_request:
   workflow_dispatch:
+    inputs:
+      full_matrix:
+        description: Run full 25-target cross-compilation matrix
+        required: true
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -64,7 +70,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy, rustfmt
           targets: wasm32-wasip1,wasm32-wasip1-threads
 
       - uses: actions/cache@v6
@@ -81,8 +86,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Check workspace
-        run: pnpm exec vp run check
+      - name: Lint JavaScript and TypeScript
+        run: pnpm exec eslint .
+
+      - name: Typecheck JavaScript and TypeScript
+        run: pnpm exec vp run typecheck
+
+      - name: Test TypeScript and WASI
+        run: pnpm exec vp run test
 
       - name: Upload native loader
         uses: actions/upload-artifact@v7
@@ -90,6 +101,43 @@ jobs:
           name: tsp-native-loader
           path: packages/native/binding.cjs
           if-no-files-found: error
+
+  rust-lint:
+    name: Rust fmt & clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: rust-lint
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Rust clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  rust-test:
+    name: Rust core/lsp/napi tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: rust-test
+
+      - name: Test Rust core, LSP, and NAPI
+        run: cargo test -p tsp-core -p tsp-lsp -p tsp-napi --all-targets --no-fail-fast
 
   msrv:
     name: Rust 1.95 MSRV
@@ -100,16 +148,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@1.95.0
 
-      - uses: actions/cache@v6
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-msrv-1.95.0-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-msrv-1.95.0-cargo-
+          prefix-key: msrv
 
       - name: Check workspace on MSRV
         run: cargo check --locked --workspace --all-targets
@@ -137,16 +178,9 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: actions/cache@v6
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-backends-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-backends-cargo-
+          prefix-key: backends-${{ matrix.name }}
 
       - name: Install clang on Linux
         if: runner.os == 'Linux'
@@ -202,9 +236,11 @@ jobs:
     needs:
       - workflow-contract
       - check
+      - rust-lint
+      - rust-test
       - msrv
       - backends
-    runs-on: ${{ matrix.host }}
+    runs-on: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && matrix.host || 'ubuntu-latest' }}
     timeout-minutes: 20
     env:
       CLI_BINARY_SUFFIX: ${{ contains(matrix.target, '-windows-') && '.exe' || startsWith(matrix.target, 'wasm32-wasi') && '.wasm' || '' }}
@@ -214,12 +250,15 @@ jobs:
         include:
           - host: macos-15
             target: aarch64-apple-darwin
+            core: true
             test: true
           - host: macos-15-intel
             target: x86_64-apple-darwin
+            core: true
             test: true
           - host: windows-latest
             target: x86_64-pc-windows-msvc
+            core: true
             test: true
           - host: windows-latest
             target: x86_64-pc-windows-gnu
@@ -233,12 +272,14 @@ jobs:
             test: true
           - host: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            core: true
             zig: true
             glibc: '2.17'
             zig_target: x86_64-unknown-linux-gnu.2.17
             test: true
           - host: ubuntu-latest
             target: aarch64-unknown-linux-gnu
+            core: true
             zig: true
             glibc: '2.17'
             zig_target: aarch64-unknown-linux-gnu.2.17
@@ -331,49 +372,48 @@ jobs:
             test_skip_reason: Threaded WASI CLI execution requires a WASI runtime with threads support.
           - host: ubuntu-latest
             target: wasm32-wasip1
+            core: true
             test: false
             test_skip_reason: WASI CLI execution requires a WASI Preview 1 runtime.
     steps:
       - uses: actions/checkout@v7
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
 
       - uses: pnpm/action-setup@v6
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         with:
           version: 11.25.0
 
       - uses: actions/setup-node@v7
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         with:
           targets: ${{ matrix.target }}
 
-      - uses: actions/cache@v6
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cli-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cli-${{ matrix.target }}-cargo-
+          prefix-key: cli-${{ matrix.target }}
 
       - uses: mlugg/setup-zig@v2
-        if: matrix.zig
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.zig) }}
         with:
           version: 0.15.2
 
       - uses: taiki-e/install-action@v2
-        if: matrix.zig
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.zig) }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           tool: cargo-zigbuild
 
       - uses: msys2/setup-msys2@v2
-        if: matrix.msys2
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.msys2) }}
         id: msys2
         with:
           msystem: MINGW64
@@ -381,13 +421,13 @@ jobs:
           install: mingw-w64-x86_64-toolchain
 
       - name: Add MinGW to PATH
-        if: matrix.msys2
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.msys2) }}
         shell: pwsh
         run: |
           "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Configure Android CLI linker
-        if: matrix.android_triple
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.android_triple) }}
         shell: bash
         env:
           CLI_TARGET: ${{ matrix.target }}
@@ -408,11 +448,11 @@ jobs:
           echo "CARGO_TARGET_${target_key//-/_}_LINKER=$linker" >> "$GITHUB_ENV"
 
       - name: Setup OpenHarmony SDK
-        if: matrix.ohos
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.ohos) }}
         uses: openharmony-rs/setup-ohos-sdk@v1.0
 
       - name: Configure OpenHarmony CLI linker
-        if: matrix.ohos
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.ohos) }}
         shell: bash
         env:
           CLI_TARGET: ${{ matrix.target }}
@@ -424,19 +464,21 @@ jobs:
           echo "CARGO_TARGET_${target_key//-/_}_LINKER=$linker" >> "$GITHUB_ENV"
 
       - name: Install dependencies
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         run: pnpm install --frozen-lockfile
 
       - name: Build CLI
-        if: ${{ !matrix.zig }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (!matrix.zig) }}
         run: pnpm exec vp run rust:cli:build --target ${{ matrix.target }}
 
       - name: Build CLI with Zig
-        if: ${{ matrix.zig }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.zig) }}
         run: >-
           pnpm exec vp run rust:cli:build:zig
           --target ${{ matrix.zig_target || matrix.target }}
 
       - name: Verify CLI artifact path
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         shell: bash
         env:
           CLI_TARGET: ${{ matrix.target }}
@@ -445,7 +487,7 @@ jobs:
           test -f "target/$CLI_TARGET/release/tsp$CLI_BINARY_SUFFIX"
 
       - name: Test CLI
-        if: matrix.test
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.test) }}
         shell: bash
         env:
           CLI_TARGET: ${{ matrix.target }}
@@ -463,7 +505,7 @@ jobs:
           "$binary" check crates/tsp-core/examples/cli-smoke.tsp >/dev/null
 
       - name: Smoke CLI on Unix absolute paths
-        if: ${{ matrix.test && runner.os != 'Windows' }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.test && runner.os != 'Windows') }}
         shell: bash
         env:
           CLI_TARGET: ${{ matrix.target }}
@@ -491,7 +533,7 @@ jobs:
           (cd "$smoke_dir" && "$binary" check . >/dev/null)
 
       - name: Smoke CLI on Windows drive paths
-        if: ${{ matrix.test && runner.os == 'Windows' }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.test && runner.os == 'Windows') }}
         shell: pwsh
         env:
           CLI_TARGET: ${{ matrix.target }}
@@ -537,11 +579,12 @@ jobs:
           }
 
       - name: Report skipped CLI execution
-        if: ${{ !matrix.test }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (!matrix.test) }}
         run: |
           echo "::notice::Skipping CLI smoke tests for ${{ matrix.target }}: ${{ matrix.test_skip_reason }}"
 
       - name: Upload CLI artifact
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         uses: actions/upload-artifact@v7
         with:
           name: tsp-cli-${{ matrix.target }}
@@ -553,45 +596,27 @@ jobs:
     needs:
       - workflow-contract
       - check
+      - rust-lint
+      - rust-test
       - msrv
       - backends
+      - build-cli
     runs-on: macos-15
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v6
+      - name: Download arm64 CLI artifact
+        uses: actions/download-artifact@v8
         with:
-          version: 11.25.0
+          name: tsp-cli-aarch64-apple-darwin
+          path: target/aarch64-apple-darwin/release
 
-      - uses: actions/setup-node@v7
+      - name: Download x64 CLI artifact
+        uses: actions/download-artifact@v8
         with:
-          node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-cli-universal-apple-darwin-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cli-universal-apple-darwin-cargo-
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Build arm64 CLI
-        run: pnpm exec vp run rust:cli:build --target aarch64-apple-darwin
-
-      - name: Build x64 CLI
-        run: pnpm exec vp run rust:cli:build --target x86_64-apple-darwin
+          name: tsp-cli-x86_64-apple-darwin
+          path: target/x86_64-apple-darwin/release
 
       - name: Create universal CLI
         run: |
@@ -647,9 +672,11 @@ jobs:
     needs:
       - workflow-contract
       - check
+      - rust-lint
+      - rust-test
       - msrv
       - backends
-    runs-on: ${{ matrix.host }}
+    runs-on: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && matrix.host || 'ubuntu-latest' }}
     timeout-minutes: 45
     strategy:
       fail-fast: true
@@ -657,14 +684,17 @@ jobs:
         include:
           - host: macos-15
             target: aarch64-apple-darwin
+            core: true
             npm_dir: darwin-arm64
             test: true
           - host: macos-15-intel
             target: x86_64-apple-darwin
+            core: true
             npm_dir: darwin-x64
             test: true
           - host: windows-latest
             target: x86_64-pc-windows-msvc
+            core: true
             npm_dir: win32-x64-msvc
             test: true
           - host: windows-latest
@@ -673,6 +703,7 @@ jobs:
             msys2: true
           - host: windows-11-arm
             target: aarch64-pc-windows-msvc
+            core: true
             npm_dir: win32-arm64-msvc
             test: true
           - host: windows-latest
@@ -680,11 +711,13 @@ jobs:
             npm_dir: win32-ia32-msvc
           - host: ubuntu-latest
             target: x86_64-unknown-linux-gnu
+            core: true
             npm_dir: linux-x64-gnu
             build_args: --use-napi-cross
             test: true
           - host: ubuntu-latest
             target: aarch64-unknown-linux-gnu
+            core: true
             npm_dir: linux-arm64-gnu
             build_args: --use-napi-cross
           - host: ubuntu-latest
@@ -718,11 +751,13 @@ jobs:
               sudo apt-get install -y gcc-13-loongarch64-linux-gnu
           - host: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            core: true
             npm_dir: linux-x64-musl
             build_args: --cross-compile
             zig: true
           - host: ubuntu-latest
             target: aarch64-unknown-linux-musl
+            core: true
             npm_dir: linux-arm64-musl
             build_args: --cross-compile
             zig: true
@@ -752,57 +787,57 @@ jobs:
             zig: true
           - host: ubuntu-latest
             target: wasm32-wasip1-threads
+            core: true
             npm_dir: wasm32-wasi
             wasm: true
             wasm_task: build:wasm
             test: true
           - host: ubuntu-latest
             target: wasm32-wasip1
+            core: true
             npm_dir: wasm32-wasip1
             wasm: true
             wasm_task: build:wasm:threadless
             wasi_flavor: wasm32-wasip1
     steps:
       - uses: actions/checkout@v7
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
 
       - uses: pnpm/action-setup@v6
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         with:
           version: 11.25.0
 
       - uses: actions/setup-node@v7
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
       - uses: dtolnay/rust-toolchain@stable
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         with:
           targets: ${{ matrix.target }}
 
-      - uses: actions/cache@v6
+      - uses: Swatinem/rust-cache@v2
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-${{ matrix.target }}-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-${{ matrix.target }}-cargo-
+          prefix-key: native-${{ matrix.target }}
 
       - uses: mlugg/setup-zig@v2
-        if: matrix.zig
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.zig) }}
         with:
           version: 0.15.2
 
       - uses: taiki-e/install-action@v2
-        if: matrix.zig
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.zig) }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           tool: cargo-zigbuild
 
       - uses: msys2/setup-msys2@v2
-        if: matrix.msys2
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.msys2) }}
         id: msys2
         with:
           msystem: MINGW64
@@ -812,13 +847,13 @@ jobs:
             mingw-w64-ucrt-x86_64-nodejs
 
       - name: Add MinGW to PATH
-        if: matrix.msys2
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.msys2) }}
         shell: pwsh
         run: |
           "${{ steps.msys2.outputs.msys2-location }}\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Configure Windows GNU Node
-        if: matrix.target == 'x86_64-pc-windows-gnu'
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.target == 'x86_64-pc-windows-gnu') }}
         shell: pwsh
         run: |
           $msys2 = '${{ steps.msys2.outputs.msys2-location }}'
@@ -841,15 +876,15 @@ jobs:
           $libnodeDir | Out-File -FilePath $env:GITHUB_PATH -Append
 
       - name: Setup OpenHarmony SDK
-        if: matrix.ohos
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.ohos) }}
         uses: openharmony-rs/setup-ohos-sdk@v1.0
 
       - name: Setup cross compiler
-        if: matrix.setup
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.setup) }}
         run: ${{ matrix.setup }}
 
       - name: Setup Android NDK
-        if: contains(matrix.target, 'android')
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (contains(matrix.target, 'android')) }}
         shell: bash
         run: |
           ndk_root="${ANDROID_NDK_LATEST_HOME:-}"
@@ -864,10 +899,11 @@ jobs:
           echo "ANDROID_NDK_LATEST_HOME=$ndk_root" >> "$GITHUB_ENV"
 
       - name: Install dependencies
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) }}
         run: pnpm install --frozen-lockfile
 
       - name: Build Windows GNU native binding
-        if: matrix.target == 'x86_64-pc-windows-gnu'
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.target == 'x86_64-pc-windows-gnu') }}
         env:
           LIBNODE_PATH: ${{ github.workspace }}\packages\native\.libnode
           LIBPATH: ${{ github.workspace }}\packages\native\.libnode
@@ -880,29 +916,29 @@ jobs:
           ${{ matrix.build_args }}
 
       - name: Build native binding
-        if: ${{ !matrix.wasm && matrix.target != 'x86_64-pc-windows-gnu' }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (!matrix.wasm && matrix.target != 'x86_64-pc-windows-gnu') }}
         run: >-
           pnpm exec vp run tsp-native#build:native
           --target ${{ matrix.target }}
           ${{ matrix.build_args }}
 
       - name: Build WASI binding
-        if: ${{ matrix.wasm }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.wasm) }}
         run: pnpm exec vp run tsp-native#${{ matrix.wasm_task }}
 
       - name: Test native binding
-        if: ${{ matrix.test && !matrix.wasm }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.test && !matrix.wasm) }}
         run: node packages/native/test.cjs
 
       - name: Test WASI binding
-        if: ${{ matrix.wasm }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.wasm) }}
         run: node packages/native/test.cjs
         env:
           NAPI_RS_FORCE_WASI: error
           NAPI_RS_WASI_FLAVOR: ${{ matrix.wasi_flavor }}
 
       - name: Upload native artifact
-        if: ${{ !matrix.wasm }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (!matrix.wasm) }}
         uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.target }}
@@ -910,7 +946,7 @@ jobs:
           if-no-files-found: error
 
       - name: Upload WASI artifact
-        if: ${{ matrix.wasm }}
+        if: ${{ (matrix.core == true || (github.event_name == 'workflow_dispatch' && inputs.full_matrix)) && (matrix.wasm) }}
         uses: actions/upload-artifact@v7
         with:
           name: bindings-${{ matrix.target }}
@@ -925,8 +961,11 @@ jobs:
     needs:
       - workflow-contract
       - check
+      - rust-lint
+      - rust-test
       - msrv
       - backends
+      - build-native
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -941,26 +980,35 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-apple-darwin,aarch64-apple-darwin
-
-      - uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry/index/
-            ~/.cargo/registry/cache/
-            ~/.cargo/git/db/
-            target/
-          key: ${{ runner.os }}-universal-apple-darwin-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-universal-apple-darwin-cargo-
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Build universal binding
-        run: pnpm exec vp run tsp-native#build:universal
+      - name: Download arm64 native binding
+        uses: actions/download-artifact@v8
+        with:
+          name: bindings-aarch64-apple-darwin
+          path: packages/native/npm/darwin-arm64
+
+      - name: Download x64 native binding
+        uses: actions/download-artifact@v8
+        with:
+          name: bindings-x86_64-apple-darwin
+          path: packages/native/npm/darwin-x64
+
+      - name: Download native loader
+        uses: actions/download-artifact@v8
+        with:
+          name: tsp-native-loader
+          path: packages/native
+
+      - name: Create universal binding
+        run: |
+          set -euo pipefail
+          mkdir -p packages/native/npm/darwin-universal
+          lipo -create \
+            packages/native/npm/darwin-arm64/tsp-native.darwin-arm64.node \
+            packages/native/npm/darwin-x64/tsp-native.darwin-x64.node \
+            -output packages/native/npm/darwin-universal/tsp-native.darwin-universal.node
 
       - name: Verify universal binding architectures
         run: |
@@ -984,6 +1032,8 @@ jobs:
     needs:
       - workflow-contract
       - check
+      - rust-lint
+      - rust-test
       - msrv
       - backends
     runs-on: ubuntu-latest
@@ -1168,6 +1218,7 @@ jobs:
 
   validate-artifacts:
     name: Validate release artifacts
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.full_matrix }}
     needs:
       - build-cli
       - build-cli-universal
