@@ -723,6 +723,7 @@ jobs:
             build_args: --use-napi-cross
           - host: ubuntu-latest
             target: armv7-unknown-linux-gnueabihf
+            core: true
             npm_dir: linux-arm-gnueabihf
             build_args: --use-napi-cross
           - host: ubuntu-latest
