@@ -3313,13 +3313,7 @@ describe('tsp language server', () => {
 
       expect(hoverValue(output, 6)).toContain('function answer')
 
-      const links = output.find(message => message.id === 7)?.result
-      expect(links).toContainEqual(
-        expect.objectContaining({ target: modelsUri }),
-      )
-      expect(links).toContainEqual(
-        expect.objectContaining({ target: scratchUri }),
-      )
+      expect(output.find(message => message.id === 7)?.result).toEqual([])
 
       expect(referencesResult(output, 8)).toEqual(
         expect.arrayContaining([
@@ -3358,7 +3352,7 @@ describe('tsp language server', () => {
     }
   }, 15_000)
 
-  it('provides folding ranges and module document links', async () => {
+  it('provides folding ranges without import/export document links', async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-links-'))
     const modulePath = path.join(directory, 'module.tsp')
     const mainPath = path.join(directory, 'main.tsp')
@@ -3427,12 +3421,7 @@ describe('tsp language server', () => {
       })
 
       const links = output.find(message => message.id === 3)
-      expect(links?.result?.[0]?.target).toBe(
-        url.pathToFileURL(modulePath).href,
-      )
-      expect(links?.result?.[0]?.range?.start).toEqual(
-        positionOf(text, '"./module"'),
-      )
+      expect(links?.result).toEqual([])
 
       const selection = output.find(message => message.id === 4)
       expect(selection?.result?.[0]?.range?.start).toEqual({
@@ -4519,27 +4508,27 @@ describe('tsp language server', () => {
       { name: 'FunctionParameterDeclaration', kind: 'constant', value: 14 },
     ])
     expect(stdEnumMembers('std', 'EvaluationTarget')).toEqual([
-      { name: 'CompileTime', kind: 'constant', value: 'compile-time' },
-      { name: 'Runtime', kind: 'constant', value: 'runtime' },
+      { name: 'CompileTime', kind: 'constant', value: 0 },
+      { name: 'Runtime', kind: 'constant', value: 1 },
     ])
     expect(stdEnumMembers('std', 'PlatformTarget')).toEqual([
-      { name: 'Windows', kind: 'constant', value: 'windows' },
-      { name: 'MacOS', kind: 'constant', value: 'macos' },
-      { name: 'Linux', kind: 'constant', value: 'linux' },
-      { name: 'Android', kind: 'constant', value: 'android' },
-      { name: 'IOS', kind: 'constant', value: 'ios' },
-      { name: 'HarmonyOS', kind: 'constant', value: 'harmonyos' },
-      { name: 'OpenHarmony', kind: 'constant', value: 'openharmony' },
-      { name: 'FreeBSD', kind: 'constant', value: 'freebsd' },
+      { name: 'Windows', kind: 'constant', value: 0 },
+      { name: 'MacOS', kind: 'constant', value: 1 },
+      { name: 'Linux', kind: 'constant', value: 2 },
+      { name: 'Android', kind: 'constant', value: 3 },
+      { name: 'IOS', kind: 'constant', value: 4 },
+      { name: 'HarmonyOS', kind: 'constant', value: 5 },
+      { name: 'OpenHarmony', kind: 'constant', value: 6 },
+      { name: 'FreeBSD', kind: 'constant', value: 7 },
     ])
     expect(stdEnumMembers('std', 'ArchitectureTarget')).toEqual([
-      { name: 'X64', kind: 'constant', value: 'x64' },
-      { name: 'ARM64', kind: 'constant', value: 'arm64' },
-      { name: 'X86', kind: 'constant', value: 'x86' },
-      { name: 'ARM', kind: 'constant', value: 'arm' },
-      { name: 'RISCV64', kind: 'constant', value: 'riscv64' },
-      { name: 'WASM32', kind: 'constant', value: 'wasm32' },
-      { name: 'WASM64', kind: 'constant', value: 'wasm64' },
+      { name: 'X64', kind: 'constant', value: 0 },
+      { name: 'ARM64', kind: 'constant', value: 1 },
+      { name: 'X86', kind: 'constant', value: 2 },
+      { name: 'ARM', kind: 'constant', value: 3 },
+      { name: 'RISCV64', kind: 'constant', value: 4 },
+      { name: 'WASM32', kind: 'constant', value: 5 },
+      { name: 'WASM64', kind: 'constant', value: 6 },
     ])
     expect(stdEnumMembers('std/types', 'Awaitable')).toBeUndefined()
     expect(stdEnumMembers('std', 'Union')).toBeUndefined()
@@ -5130,7 +5119,7 @@ describe('tsp language server', () => {
     const member = hoverValue(output, 4)
     expect(member).toContain('interface TypeNode')
 
-    expect(hoverValue(output, 5)).toBeUndefined()
+    expect(hoverValue(output, 5)).toContain('```tsp\nmodule "std/ast"\n```')
   }, 15_000)
 
   it('completes and hovers standard enum members', async () => {
@@ -6257,7 +6246,12 @@ describe('tsp language server', () => {
         && message.params?.uri === uri,
     )
     expect(reports.length).toBeGreaterThanOrEqual(2)
-    expect(reports[0]?.params?.diagnostics).toEqual([])
+    expect(reports[0]?.params?.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'unused-import' }),
+        expect.objectContaining({ code: 'inactive-target' }),
+      ]),
+    )
     const diagnostics = reports.at(-1)?.params?.diagnostics ?? []
     expect(
       diagnostics.some(
@@ -6378,7 +6372,12 @@ describe('tsp language server', () => {
         message.method === 'textDocument/publishDiagnostics'
         && message.params?.uri === uri,
     )
-    expect(reports[0]?.params?.diagnostics).toEqual([])
+    expect(reports[0]?.params?.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'unused-import' }),
+        expect.objectContaining({ code: 'inactive-target' }),
+      ]),
+    )
     expect(
       reports.some(
         report =>
@@ -6388,7 +6387,12 @@ describe('tsp language server', () => {
           ),
       ),
     ).toBe(true)
-    expect(reports.at(-1)?.params?.diagnostics).toEqual([])
+    expect(reports.at(-1)?.params?.diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ code: 'unused-import' }),
+        expect.objectContaining({ code: 'inactive-target' }),
+      ]),
+    )
   }, 15_000)
 
   it('applies platform and evaluation targets to every analysis surface', async () => {
@@ -6732,6 +6736,247 @@ describe('tsp language server', () => {
       notification('exit', {}),
     ])
     expect(completionItems(output, 2).map(item => item.label)).toContain('log')
+  }, 15_000)
+
+  it('hovers and defines import/export module specifiers without document links', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'tsp-lsp-module-hover-'))
+    const uri = (name: string) => url.pathToFileURL(path.join(directory, name)).href
+    const mainUri = uri('main.tsp')
+    const localUri = uri('local.tsp')
+    const diskUri = uri('disk.tsp')
+    const localSource = [
+      '/**',
+      ' * Local module documentation.',
+      ' */',
+      '',
+      'export const value = 1',
+      '',
+    ].join('\n')
+    const diskSource = [
+      '// This comment must not appear in module hover.',
+      'export const value = 2',
+      '',
+    ].join('\n')
+    const source = [
+      'import { Console } from "std/process"',
+      'import { setTimeout } from "std/async"',
+      'import { PlatformTarget } from "std"',
+      'import { value } from "./local"',
+      'import { value as diskValue } from "./disk"',
+      'export { value } from "./local"',
+      'const result = value + diskValue',
+    ].join('\n')
+    fs.writeFileSync(path.join(directory, 'disk.tsp'), diskSource)
+
+    try {
+      const output = await runSession([
+        request(1, 'initialize', {
+          processId: null,
+          rootUri: null,
+          capabilities: {},
+          workspaceFolders: null,
+        }),
+        notification('initialized', {}),
+        ...openDocuments([
+          [mainUri, source],
+          [localUri, localSource],
+        ]),
+        request(2, 'textDocument/hover', {
+          textDocument: { uri: mainUri },
+          position: positionOf(source, 'std/process'),
+        }),
+        request(3, 'textDocument/hover', {
+          textDocument: { uri: mainUri },
+          position: positionOf(source, '"std"'),
+        }),
+        request(4, 'textDocument/hover', {
+          textDocument: { uri: mainUri },
+          position: positionOf(source, './local'),
+        }),
+        request(5, 'textDocument/hover', {
+          textDocument: { uri: mainUri },
+          position: positionOf(source, './disk'),
+        }),
+        request(6, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(source, 'std/process'),
+        }),
+        request(7, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(source, '"std"'),
+        }),
+        request(8, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(source, './local'),
+        }),
+        request(9, 'textDocument/definition', {
+          textDocument: { uri: mainUri },
+          position: positionOf(source, './disk'),
+        }),
+        request(10, 'textDocument/documentLink', {
+          textDocument: { uri: mainUri },
+        }),
+        request(11, 'shutdown'),
+        notification('exit', {}),
+      ])
+
+      expect(hoverValue(output, 2)).toContain('```tsp\nmodule "std/process"\n```')
+      expect(hoverValue(output, 2)).toContain('Process standard library module')
+      expect(hoverValue(output, 3)).toContain('```tsp\nmodule "std"\n```')
+      expect(hoverValue(output, 3)).toContain('Core standard library module')
+      expect(hoverValue(output, 4)).toContain('```tsp\nmodule "./local"\n```')
+      expect(hoverValue(output, 4)).toContain('Local module documentation.')
+      expect(hoverValue(output, 5)).toContain('```tsp\nmodule "./disk"\n```')
+      expect(hoverValue(output, 5)).not.toContain('This comment must not appear')
+
+      expect(output.find(message => message.id === 6)?.result?.uri).toBe(
+        url.pathToFileURL(path.resolve(__dirname, '../../../stdlib/std/process.d.tsp')).href,
+      )
+      expect(output.find(message => message.id === 7)?.result?.uri).toBe(
+        url.pathToFileURL(path.resolve(__dirname, '../../../stdlib/std/index.d.tsp')).href,
+      )
+      expect(output.find(message => message.id === 8)?.result).toEqual({
+        uri: localUri,
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+      })
+      expect(output.find(message => message.id === 9)?.result).toEqual({
+        uri: diskUri,
+        range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } },
+      })
+      expect(output.find(message => message.id === 10)?.result).toEqual([])
+    }
+    finally {
+      fs.rmSync(directory, { recursive: true, force: true })
+    }
+  }, 15_000)
+
+  it('publishes unused imports as unnecessary hints and keeps used imports clear', async () => {
+    const uri = 'file:///language-server-unused-imports.tsp'
+    const declarationUri = 'file:///language-server-unused-imports.d.tsp'
+    const source = [
+      'import { Console } from "std/process"',
+      'import { setTimeout } from "std/async"',
+      'Console.log("ready")',
+      '',
+    ].join('\n')
+    const declarationSource = 'import { Console } from "std/process"\n'
+    const output = await runDiagnosticSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      ...openDocuments([
+        [uri, source],
+        [declarationUri, declarationSource],
+      ]),
+      request(2, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const diagnosticsFor = (documentUri: string) =>
+      output
+        .filter(message =>
+          message.method === 'textDocument/publishDiagnostics'
+          && message.params?.uri === documentUri,
+        )
+        .at(-1)
+        ?.params
+        ?.diagnostics ?? []
+    const unused = diagnosticsFor(uri).filter(
+      (diagnostic: { code?: string }) => diagnostic.code === 'unused-import',
+    )
+    expect(unused).toEqual([
+      {
+        range: rangeOf(source, 'setTimeout'),
+        severity: 4,
+        tags: [1],
+        source: 'tsp',
+        code: 'unused-import',
+        message: '`setTimeout` is declared but its value is never read',
+      },
+    ])
+    expect(diagnosticsFor(uri).some(
+      (diagnostic: { code?: string }) => diagnostic.code === 'unused-import'
+        && diagnostic.message?.includes('Console'),
+    )).toBe(false)
+    expect(diagnosticsFor(declarationUri).some(
+      (diagnostic: { code?: string }) => diagnostic.code === 'unused-import',
+    )).toBe(false)
+  }, 15_000)
+
+  it('publishes inactive platform, architecture and evaluation spans for the host target', async () => {
+    const uri = 'file:///language-server-inactive-targets.tsp'
+    const platform = process.platform === 'darwin'
+      ? { active: 'MacOS', inactive: 'Windows', normalized: 'macos' }
+      : process.platform === 'win32'
+        ? { active: 'Windows', inactive: 'MacOS', normalized: 'windows' }
+        : { active: 'Linux', inactive: 'Windows', normalized: 'linux' }
+    const architecture = process.arch === 'arm64'
+      ? { active: 'ARM64', inactive: 'X64', normalized: 'arm64' }
+      : { active: 'X64', inactive: 'ARM64', normalized: 'x64' }
+    const source = [
+      'import { Architecture, ArchitectureTarget, Evaluation, EvaluationTarget, Platform, PlatformTarget } from "std"',
+      '',
+      `@Platform(PlatformTarget.${platform.inactive})`,
+      'function inactivePlatform(): Int { return 1 }',
+      `@Platform(PlatformTarget.${platform.active})`,
+      'function activePlatform(): Int { return 2 }',
+      '',
+      `@Architecture(ArchitectureTarget.${architecture.inactive})`,
+      'function inactiveArchitecture(): Int { return 3 }',
+      `@Architecture(ArchitectureTarget.${architecture.active})`,
+      'function activeArchitecture(): Int { return 4 }',
+      '',
+      '@Evaluation(EvaluationTarget.CompileTime)',
+      'function inactiveEvaluation(): Int { return 5 }',
+      '@Evaluation(EvaluationTarget.Runtime)',
+      'function activeEvaluation(): Int { return 6 }',
+      '',
+    ].join('\n')
+    const output = await runDiagnosticSession([
+      request(1, 'initialize', {
+        processId: null,
+        rootUri: null,
+        capabilities: {},
+        workspaceFolders: null,
+      }),
+      notification('initialized', {}),
+      ...openDocuments([[uri, source]]),
+      request(2, 'shutdown'),
+      notification('exit', {}),
+    ])
+
+    const diagnostics = output
+      .filter(message =>
+        message.method === 'textDocument/publishDiagnostics'
+        && message.params?.uri === uri,
+      )
+      .at(-1)
+      ?.params
+      ?.diagnostics ?? []
+    const inactive = diagnostics.filter(
+      (diagnostic: { code?: string }) => diagnostic.code === 'inactive-target',
+    )
+    expect(inactive).toHaveLength(3)
+    expect(inactive.every((diagnostic: any) => {
+      return diagnostic.severity === 4
+        && diagnostic.tags?.[0] === 1
+        && diagnostic.source === 'tsp'
+        && diagnostic.message === `code is inactive for target ${platform.normalized}/${architecture.normalized}`
+    })).toBe(true)
+    expect(inactive.map((diagnostic: any) => diagnostic.range.start.line)).toEqual([
+      2,
+      7,
+      12,
+    ])
+    expect(diagnostics.some(
+      (diagnostic: any) => diagnostic.range.start.line === 4
+        || diagnostic.range.start.line === 9
+        || diagnostic.range.start.line === 14,
+    )).toBe(false)
   }, 15_000)
 })
 

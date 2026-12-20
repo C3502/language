@@ -105,6 +105,7 @@ import {
   createStdDefinitionResolver,
 
 } from './stdlib-definitions'
+import { compilationTargetFrom as defaultCompilationTargetFrom } from './target'
 
 function compilationTargetFrom(
   value: unknown,
@@ -183,7 +184,10 @@ export function startServer(): void {
   const externalDocuments = new Map<string, OpenDocument>()
   const workspaceRoots = new Set<string>()
   let supportsFolderChanges = false
-  let compilationTarget: CompilationTargetOptions = {}
+  let compilationTarget: CompilationTargetOptions = defaultCompilationTargetFrom(
+    undefined,
+    undefined,
+  )
   const stdDefinitions: StdDefinitionResolver = createStdDefinitionResolver()
   const hoversWithDocumentation = new WeakSet<object>()
   const symbols = createCrossFileSymbols(
@@ -371,9 +375,18 @@ export function startServer(): void {
     if (!document) {
       return null
     }
-    const offset = document.offsetAt(params.position)
-    const analysis = analysisAt(document, offset)
     const text = document.getText()
+    const offset = document.offsetAt(params.position)
+    const moduleContext = moduleSpecifierContextAtAtPosition(document, offset)
+    if (moduleContext) {
+      return moduleHover(
+        document,
+        moduleContext.specifier,
+        moduleContext.start,
+        moduleContext.end,
+      )
+    }
+    const analysis = analysisAt(document, offset)
     if (!analysis) {
       const start = wordPrefixStart(text, offset)
       const label = /^[\w$]+/.exec(text.slice(start))?.[0]
@@ -555,25 +568,53 @@ export function startServer(): void {
     return hoverForDeclaration(document, word, external?.declaration ?? declaration)
   }
 
+  function moduleHover(
+    document: TextDocument,
+    specifier: string,
+    start: number,
+    end: number,
+  ): Hover {
+    const target = isStdSpecifier(specifier)
+      ? stdDefinitions.resolveModuleUri(specifier)
+      : symbols.resolveModuleUri(document.uri, specifier)
+    const source = target
+      ? isStdSpecifier(specifier)
+        ? stdDefinitions.documentForSpecifier(specifier)?.getText()
+        : documents.get(target)?.getText() ?? symbols.sourceForUri(target)
+      : undefined
+    const docs = source
+      ? analyzeSource(source, target ?? document.uri).moduleDocComment
+      : undefined
+    const code = `\`\`\`tsp\nmodule "${specifier}"\n\`\`\``
+    return {
+      contents: {
+        kind: MarkupKind.Markdown,
+        value: docs ? `${code}\n\n${docs}` : code,
+      },
+      range: spanRange(document, { start, end }),
+    }
+  }
+
+  function moduleSpecifierContextAtAtPosition(
+    document: TextDocument,
+    offset: number,
+  ) {
+    const text = document.getText()
+    return moduleSpecifierContextAt(text, offset)
+      ?? (
+        text[offset] === '"' || text[offset] === '\''
+          ? moduleSpecifierContextAt(text, offset + 1)
+          : undefined
+      )
+  }
+
   connection.onDefinition((params): Location | Location[] | null => {
     const document = documents.get(params.textDocument.uri)
-    const analysis = document && analysisAt(document, document.offsetAt(params.position))
-    if (!document || !analysis) {
+    if (!document) {
       return null
     }
     const offset = document.offsetAt(params.position)
-    const operatorTargets = analysis.operators?.filter(site => site.span.start <= offset && offset < site.span.end)
-      .flatMap(({ protocol }) => {
-        const target = stdDefinitions.resolve('std/operator', protocol)
-        return target ? [symbols.locationFromStdTarget(target)] : []
-      })
-    if (operatorTargets?.length) {
-      return operatorTargets.length === 1 ? operatorTargets[0]! : operatorTargets
-    }
-    const moduleContext = moduleSpecifierContextAt(
-      document.getText(),
-      offset,
-    )
+    const moduleContext = moduleSpecifierContextAtAtPosition(document, offset)
     if (moduleContext) {
       if (isStdSpecifier(moduleContext.specifier)) {
         const target = stdDefinitions.resolveModuleUri(moduleContext.specifier)
@@ -597,6 +638,18 @@ export function startServer(): void {
             },
           }
         : null
+    }
+    const analysis = analysisAt(document, offset)
+    if (!analysis) {
+      return null
+    }
+    const operatorTargets = analysis.operators?.filter(site => site.span.start <= offset && offset < site.span.end)
+      .flatMap(({ protocol }) => {
+        const target = stdDefinitions.resolve('std/operator', protocol)
+        return target ? [symbols.locationFromStdTarget(target)] : []
+      })
+    if (operatorTargets?.length) {
+      return operatorTargets.length === 1 ? operatorTargets[0]! : operatorTargets
     }
     const word = wordAt(analysis, offset)
     const stdTarget = symbols.stdDefinitionAt(analysis, word, offset, document)
@@ -870,25 +923,24 @@ export function startServer(): void {
     if (!document || !analysis) {
       return null
     }
-    return moduleReferencesForAnalysis(analysis).map((reference) => {
-      const link: DocumentLink = {
-        range: spanRange(document, reference.span),
-      }
-      const target = symbols.resolveModuleUri(
-        document.uri,
-        reference.source,
-      )
-      if (target) {
-        link.target = target
-      }
-      if (reference.isTypeOnly) {
-        link.tooltip = 'Type-only module reference'
-      }
-      else if (reference.isDynamic) {
-        link.tooltip = 'Dynamic module reference'
-      }
-      return link
-    })
+    return moduleReferencesForAnalysis(analysis)
+      .filter(reference => reference.isDynamic)
+      .map((reference) => {
+        const link: DocumentLink = {
+          range: spanRange(document, reference.span),
+        }
+        const target = symbols.resolveModuleUri(
+          document.uri,
+          reference.source,
+        )
+        if (target) {
+          link.target = target
+        }
+        link.tooltip = reference.isTypeOnly
+          ? 'Type-only module reference'
+          : 'Dynamic module reference'
+        return link
+      })
   })
 
   connection.onCodeAction((params): CodeAction[] | null => {

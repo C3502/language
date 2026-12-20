@@ -72,29 +72,29 @@ const ITERATOR_RESULT_MEMBERS: readonly StdEnumMember[] = [
 ]
 
 const EVALUATION_TARGET_MEMBERS: readonly StdEnumMember[] = [
-  constantStringMember('CompileTime', 'compile-time'),
-  constantStringMember('Runtime', 'runtime'),
+  constantNumberMember('CompileTime', 0),
+  constantNumberMember('Runtime', 1),
 ]
 
 const PLATFORM_TARGET_MEMBERS: readonly StdEnumMember[] = [
-  constantStringMember('Windows', 'windows'),
-  constantStringMember('MacOS', 'macos'),
-  constantStringMember('Linux', 'linux'),
-  constantStringMember('Android', 'android'),
-  constantStringMember('IOS', 'ios'),
-  constantStringMember('HarmonyOS', 'harmonyos'),
-  constantStringMember('OpenHarmony', 'openharmony'),
-  constantStringMember('FreeBSD', 'freebsd'),
+  constantNumberMember('Windows', 0),
+  constantNumberMember('MacOS', 1),
+  constantNumberMember('Linux', 2),
+  constantNumberMember('Android', 3),
+  constantNumberMember('IOS', 4),
+  constantNumberMember('HarmonyOS', 5),
+  constantNumberMember('OpenHarmony', 6),
+  constantNumberMember('FreeBSD', 7),
 ]
 
 const ARCHITECTURE_TARGET_MEMBERS: readonly StdEnumMember[] = [
-  constantStringMember('X64', 'x64'),
-  constantStringMember('ARM64', 'arm64'),
-  constantStringMember('X86', 'x86'),
-  constantStringMember('ARM', 'arm'),
-  constantStringMember('RISCV64', 'riscv64'),
-  constantStringMember('WASM32', 'wasm32'),
-  constantStringMember('WASM64', 'wasm64'),
+  constantNumberMember('X64', 0),
+  constantNumberMember('ARM64', 1),
+  constantNumberMember('X86', 2),
+  constantNumberMember('ARM', 3),
+  constantNumberMember('RISCV64', 4),
+  constantNumberMember('WASM32', 5),
+  constantNumberMember('WASM64', 6),
 ]
 
 const ANNOTATION_TARGET_MEMBERS: readonly StdEnumMember[] = [

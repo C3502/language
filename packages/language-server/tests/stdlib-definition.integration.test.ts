@@ -60,7 +60,7 @@ describe('std definitions over LSP', () => {
       uri: fileUri('index.d.tsp'),
       range: rangeWithin(
         fs.readFileSync(file('index.d.tsp'), 'utf8'),
-        'Windows = "windows"',
+        '  Windows,',
         'Windows',
       ),
     })

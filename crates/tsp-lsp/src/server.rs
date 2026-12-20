@@ -571,6 +571,13 @@ impl Server {
                 .into_iter()
                 .map(|(d, phase)| lsp_diagnostic(&document.line_index, &document.text, d, phase))
                 .collect::<Vec<_>>();
+            let mut diagnostics = diagnostics;
+            append_hint_diagnostics(
+                &mut diagnostics,
+                &document.line_index,
+                &document.text,
+                &document.hint_diagnostics,
+            );
             published.insert(document.uri.clone());
             notifications.push(notification(
                 "textDocument/publishDiagnostics",
@@ -589,6 +596,10 @@ impl Server {
                 .into_iter()
                 .map(|(d, phase)| lsp_diagnostic(&index, &source.source, d, phase))
                 .collect::<Vec<_>>();
+            let hints =
+                editor_hint_diagnostics(&source.source, &source.path, self.compilation_target);
+            let mut diagnostics = diagnostics;
+            append_hint_diagnostics(&mut diagnostics, &index, &source.source, &hints);
             published.insert(uri.clone());
             notifications.push(notification(
                 "textDocument/publishDiagnostics",
@@ -772,6 +783,13 @@ impl Server {
                 .into_iter()
                 .map(|(d, phase)| lsp_diagnostic(&document.line_index, &document.text, d, phase))
                 .collect::<Vec<_>>();
+            let mut diagnostics = diagnostics;
+            append_hint_diagnostics(
+                &mut diagnostics,
+                &document.line_index,
+                &document.text,
+                &document.hint_diagnostics,
+            );
             published.insert(document.uri.clone());
             notifications.push(notification(
                 "textDocument/publishDiagnostics",
@@ -790,6 +808,10 @@ impl Server {
                 .into_iter()
                 .map(|(d, phase)| lsp_diagnostic(&index, &source.source, d, phase))
                 .collect::<Vec<_>>();
+            let hints =
+                editor_hint_diagnostics(&source.source, &source.path, self.compilation_target);
+            let mut diagnostics = diagnostics;
+            append_hint_diagnostics(&mut diagnostics, &index, &source.source, &hints);
             published.insert(uri.clone());
             notifications.push(notification(
                 "textDocument/publishDiagnostics",
@@ -1067,6 +1089,23 @@ impl Server {
         let Some(offset) = document.offset(&params) else {
             return Ok(Value::Null);
         };
+        if let Some(specifier) = analysis::module_specifier_at(&document.text, offset) {
+            let doc_comment = self
+                .module_source(&document.uri, &specifier.value)
+                .and_then(|source| tsp::extract_module_doc_comment(&source));
+            let mut value = format!("```tsp\nmodule \"{}\"\n```", specifier.value);
+            if let Some(doc_comment) = doc_comment {
+                value.push_str("\n\n");
+                value.push_str(&doc_comment);
+            }
+            return Ok(json!({
+                "contents": {
+                    "kind": "markdown",
+                    "value": value
+                },
+                "range": document.range_json(specifier.span)
+            }));
+        }
         let Some(word) = document.navigation_word_at(offset) else {
             return Ok(Value::Null);
         };
@@ -1172,8 +1211,8 @@ impl Server {
             .flat_map(|analysis| &analysis.module_references)
             .find(|reference| reference.span.start <= offset && offset < reference.span.end)
         {
-            return Ok(self
-                .module_target(&document.uri, &reference.source)
+            let target = self.module_target(&document.uri, &reference.source);
+            return Ok(target
                 .map(|uri| json!({"uri": uri, "range": document.range_json(Span::empty(0))}))
                 .unwrap_or(Value::Null));
         }
@@ -1415,38 +1454,8 @@ impl Server {
     }
 
     fn document_links(&self, params: Value) -> Result<Value, String> {
-        let Some(document) = self.document_for_params(&params) else {
-            return Ok(Value::Null);
-        };
-        let links = document
-            .analysis
-            .as_ref()
-            .map(|analysis| {
-                analysis
-                    .module_references
-                    .iter()
-                    .map(|reference| {
-                        let mut link = Map::new();
-                        link.insert("range".to_owned(), document.range_json(reference.span));
-                        if let Some(target) = self.module_target(&document.uri, &reference.source) {
-                            link.insert("target".to_owned(), Value::String(target));
-                        }
-                        link.insert(
-                            "tooltip".to_owned(),
-                            Value::String(if reference.is_dynamic {
-                                "Dynamic module reference".to_owned()
-                            } else if reference.is_type_only {
-                                "Type-only module reference".to_owned()
-                            } else {
-                                "Module reference".to_owned()
-                            }),
-                        );
-                        Value::Object(link)
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        Ok(Value::Array(links))
+        let _ = params;
+        Ok(json!([]))
     }
 
     fn completion(&self, params: Value) -> Result<Value, String> {
@@ -1942,15 +1951,38 @@ impl Server {
     }
 
     fn module_target(&self, from_uri: &str, specifier: &str) -> Option<String> {
-        relative_module_candidates(from_uri, specifier)?
-            .into_iter()
-            .find_map(|candidate| {
-                self.documents
-                    .keys()
-                    .find(|uri| canonical_uri(uri) == candidate)
-                    .cloned()
-                    .or_else(|| file_uri_path(&candidate)?.is_file().then_some(candidate))
-            })
+        if tsp::stdlib::is_std_specifier(specifier) {
+            return stdlib_files::file_uri(specifier);
+        }
+        let candidates = relative_module_candidates(from_uri, specifier)?;
+        candidates.into_iter().find_map(|candidate| {
+            let canonical = canonical_uri(&candidate);
+            self.documents
+                .keys()
+                .find(|uri| canonical_uri(uri) == canonical)
+                .cloned()
+                .or_else(|| {
+                    self.workspace_documents
+                        .keys()
+                        .find(|uri| canonical_uri(uri) == canonical)
+                        .cloned()
+                })
+                .or_else(|| file_uri_path(&candidate)?.is_file().then_some(candidate))
+        })
+    }
+
+    fn module_source(&self, from_uri: &str, specifier: &str) -> Option<String> {
+        if tsp::stdlib::is_std_specifier(specifier) {
+            return stdlib_files::file(specifier).map(|file| file.source.to_owned());
+        }
+        let uri = self.module_target(from_uri, specifier)?;
+        let canonical = canonical_uri(&uri);
+        self.documents
+            .values()
+            .chain(self.workspace_documents.values())
+            .find(|document| canonical_uri(&document.uri) == canonical)
+            .map(|document| document.text.clone())
+            .or_else(|| file_uri_path(&uri).and_then(|path| std::fs::read_to_string(path).ok()))
     }
 
     fn semantic_workspace(&self) -> Arc<SemanticWorkspace> {
@@ -2098,6 +2130,67 @@ fn lsp_diagnostic(
 }
 
 #[derive(Debug, Clone)]
+struct HintDiagnostic {
+    span: Span,
+    code: &'static str,
+    message: String,
+}
+
+fn editor_hint_diagnostics(
+    source: &str,
+    path: &Path,
+    target: CompilationTarget,
+) -> Vec<HintDiagnostic> {
+    if path.to_string_lossy().ends_with(".d.tsp") {
+        return Vec::new();
+    }
+    let Ok(source_file) = parse_syntax_for_path(source, path) else {
+        return Vec::new();
+    };
+    let mut diagnostics = tsp::find_unused_imports(&source_file)
+        .into_iter()
+        .map(|unused| HintDiagnostic {
+            span: unused.span,
+            code: "unused-import",
+            message: format!("`{}` is declared but its value is never read", unused.name),
+        })
+        .collect::<Vec<_>>();
+    diagnostics.extend(
+        tsp::find_inactive_target_spans(&source_file, target)
+            .into_iter()
+            .map(|inactive| HintDiagnostic {
+                span: inactive.span,
+                code: "inactive-target",
+                message: inactive.reason,
+            }),
+    );
+    diagnostics.sort_by_key(|diagnostic| (diagnostic.span.start, diagnostic.span.end));
+    diagnostics
+}
+
+fn append_hint_diagnostics(
+    diagnostics: &mut Vec<Value>,
+    index: &LineIndex,
+    source: &str,
+    hints: &[HintDiagnostic],
+) {
+    diagnostics.extend(hints.iter().map(|diagnostic| {
+        let ((line, character), (end_line, end_character)) = index.range(source, diagnostic.span);
+        json!({
+            "range": {
+                "start": { "line": line, "character": character },
+                "end": { "line": end_line, "character": end_character },
+            },
+            "severity": 4,
+            "tags": [1],
+            "source": "tsp",
+            "message": diagnostic.message,
+            "code": diagnostic.code,
+        })
+    }));
+}
+
+#[derive(Debug, Clone)]
 struct Document {
     uri: String,
     source_path: PathBuf,
@@ -2108,6 +2201,7 @@ struct Document {
     analysis_source: String,
     snapshot: Option<Arc<SymbolSnapshot>>,
     diagnostics: Vec<(Diagnostic, CheckPhase)>,
+    hint_diagnostics: Vec<HintDiagnostic>,
 }
 
 impl Document {
@@ -2122,6 +2216,7 @@ impl Document {
             analysis_source: String::new(),
             snapshot: None,
             diagnostics: Vec::new(),
+            hint_diagnostics: Vec::new(),
         };
         document.reparse(target);
         document
@@ -2142,6 +2237,7 @@ impl Document {
         self.line_index = LineIndex::new(&self.text);
         self.analysis = None;
         self.snapshot = None;
+        self.hint_diagnostics.clear();
         self.analysis_source.clone_from(&self.text);
         let mut parse_diagnostics = Vec::new();
         let source_file = match self.parse_syntax() {
@@ -2160,6 +2256,7 @@ impl Document {
                 }
             }
         };
+        self.hint_diagnostics = editor_hint_diagnostics(&self.text, &self.source_path, target);
         let filtered = filter_source_file(&source_file, target);
         self.analysis_source = filtered.masked_source(&self.text);
         if !parse_diagnostics.is_empty() {
@@ -5761,9 +5858,6 @@ fn initialize_result() -> Value {
             "documentHighlightProvider": true,
             "foldingRangeProvider": true,
             "selectionRangeProvider": true,
-            "documentLinkProvider": {
-                "resolveProvider": false
-            },
             "completionProvider": {
                 "triggerCharacters": ["@", ".", "?"]
             },
@@ -6888,6 +6982,9 @@ mod tests {
                     .flatten()
             })
             .filter_map(|diagnostic| {
+                if diagnostic.get("severity") == Some(&json!(4)) {
+                    return None;
+                }
                 diagnostic
                     .get("code")
                     .and_then(Value::as_str)
@@ -8144,11 +8241,7 @@ customAnnotated()
                 "textDocument": {"uri": "file:///main.tsp"}
             }
         }));
-        assert_eq!(
-            links[0].pointer("/result/0/range/start"),
-            Some(&json!({"line": 0, "character": 22}))
-        );
-        assert!(links[0].pointer("/result/0/target").is_none());
+        assert_eq!(links[0].pointer("/result"), Some(&json!([])));
 
         let selection = server.handle_message(json!({
             "jsonrpc": "2.0",
@@ -8195,19 +8288,17 @@ customAnnotated()
                 "textDocument": {"uri": "file:///workspace/main.tsp"}
             }
         }));
-        let quoted = "\"./😀/types\"";
-        let quote_start = source.find(quoted).unwrap();
-        let (start_line, start_character) = position_of(source, quote_start);
-        let (end_line, end_character) = position_of(source, quote_start + quoted.len());
-        assert_eq!(
-            links[0].pointer("/result/0/range"),
-            Some(&json!({
-                "start": {"line": start_line, "character": start_character},
-                "end": {"line": end_line, "character": end_character}
-            }))
+        assert_eq!(links[0].pointer("/result"), Some(&json!([])));
+        let definition = language_request_at(
+            &mut server,
+            2,
+            "textDocument/definition",
+            "file:///workspace/main.tsp",
+            source,
+            source.find("./😀/types").unwrap(),
         );
         assert_eq!(
-            links[0].pointer("/result/0/target"),
+            definition.pointer("/result/uri"),
             Some(&json!("file:///workspace/%F0%9F%98%80/types.tsp"))
         );
     }
@@ -8460,7 +8551,10 @@ customAnnotated()
                 "position": {"line": line, "character": character}
             }
         }));
-        assert_eq!(module_hover[0].get("result"), Some(&Value::Null));
+        assert!(module_hover[0]
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.starts_with("```tsp\nmodule \"std/collections\"\n```")));
 
         let source = "import { Value } from \"./types\";\nconst copy = Value;\n";
         server.handle_message(json!({
@@ -9115,7 +9209,10 @@ customAnnotated()
                 "position": {"line": line, "character": character}
             }
         }));
-        assert_eq!(hover[0].get("result"), Some(&Value::Null));
+        assert!(hover[0]
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.starts_with("```tsp\nmodule \"std/collections\"\n```")));
         let (line, character) = position_of(side_effect, specifier_start + "std/c".len());
         let completion = server.handle_message(json!({
             "jsonrpc": "2.0",
@@ -9147,7 +9244,10 @@ customAnnotated()
                 "position": {"line": line, "character": character}
             }
         }));
-        assert_eq!(hover[0].get("result"), Some(&Value::Null));
+        assert!(hover[0]
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.starts_with("```tsp\nmodule \"std/ast\"\n```")));
         let (line, character) = position_of(dynamic, dynamic_start + "std/a".len());
         let completion = server.handle_message(json!({
             "jsonrpc": "2.0",
@@ -9195,7 +9295,10 @@ customAnnotated()
                 "position": {"line": line, "character": character}
             }
         }));
-        assert_eq!(hover[0].get("result"), Some(&Value::Null));
+        assert!(hover[0]
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .is_some_and(|value| value.starts_with("```tsp\nmodule \"std/async\"\n```")));
     }
 
     #[test]
@@ -10814,23 +10917,20 @@ customAnnotated()
                 "textDocument": {"uri": main_uri}
             }
         }));
-        let links = links[0]
-            .pointer("/result")
-            .and_then(Value::as_array)
-            .expect("document links");
-        assert_eq!(links.len(), 1, "{links:?}");
-        assert_eq!(
-            links[0].pointer("/tooltip"),
-            Some(&json!("Dynamic module reference"))
+        assert_eq!(links[0]["result"], json!([]));
+        let definition = language_request_at(
+            &mut server,
+            98,
+            "textDocument/definition",
+            &main_uri,
+            main_text,
+            main_text.find("./lazy").unwrap(),
         );
-        assert_eq!(
-            links[0].pointer("/target").and_then(Value::as_str),
-            Some(lazy_uri.as_str())
-        );
+        assert_eq!(definition["result"]["uri"], lazy_uri);
 
         let symbols = server.handle_message(json!({
             "jsonrpc": "2.0",
-            "id": 98,
+            "id": 99,
             "method": "workspace/symbol",
             "params": {"query": "lazyValue"}
         }));
@@ -11897,7 +11997,7 @@ class Admin extends User {}
         );
         assert_eq!(definition["result"]["uri"], dep_uri);
         let links = server.handle_message(json!({"id":5,"method":"textDocument/documentLink","params":{"textDocument":{"uri":uri}}}));
-        assert_eq!(links[0]["result"][0]["target"], definition["result"]["uri"]);
+        assert_eq!(links[0]["result"], json!([]));
         server.handle_message(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"removed":[second_folder],"added":[]}}}));
         assert_eq!(query(&mut server, "Other"), json!([]));
         server.handle_message(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"removed":[],"added":[second_folder]}}}));

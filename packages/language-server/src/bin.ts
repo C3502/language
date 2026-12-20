@@ -2,6 +2,7 @@
 
 import process from 'node:process'
 import { startServer } from './server'
+
 import { stdlibDirectory } from './stdlib-definitions'
 
 try {

@@ -1,7 +1,9 @@
-//! Utility standard library module (`std/utils`).
-//!
-//! Import these utilities explicitly. The declarations describe runtime
-//! contracts adapted from ECMAScript.
+/**
+ * Utility standard library module (`std/utils`).
+ *
+ * Import these utilities explicitly. The declarations describe runtime
+ * contracts adapted from ECMAScript.
+ */
 
 import type { Error } from "std"
 import type { Nullable, Optional } from "std/types"

@@ -278,7 +278,7 @@ fn serves_parameter_name_inlay_hints_over_stdio() {
 }
 
 #[test]
-fn serves_std_completions_and_relative_module_links() {
+fn serves_std_completions_and_relative_module_definitions_without_links() {
     let source = concat!(
         "import {  } from \"std\";\n",
         "import * as Collections from \"std/collections\";\n",
@@ -368,13 +368,7 @@ fn serves_std_completions_and_relative_module_links() {
         .iter()
         .find(|message| message.get("id") == Some(&json!(4)))
         .expect("document links");
-    let relative = links["result"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|link| link.pointer("/range/start/line") == Some(&json!(2)))
-        .expect("link for missing relative module");
-    assert!(relative.get("target").is_none());
+    assert_eq!(links["result"], json!([]));
 }
 
 #[test]

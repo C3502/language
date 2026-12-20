@@ -358,6 +358,7 @@ fn analyze_prepared_project(
             &source,
             macro_path,
             &macro_modules,
+            target,
         );
         let mut expansion_failures = Vec::new();
         for diagnostic in expansion.diagnostics {
@@ -769,8 +770,13 @@ fn check_source_ast(
         }
     }
 
-    let expansion =
-        crate::macros::expand_file_with_source(&filtered.source_file, source, None, modules);
+    let expansion = crate::macros::expand_file_with_source(
+        &filtered.source_file,
+        source,
+        None,
+        modules,
+        target,
+    );
     if !expansion.diagnostics.is_empty() {
         return check_result(CheckPhase::Expand, expansion.diagnostics);
     }

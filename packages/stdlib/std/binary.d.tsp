@@ -1,5 +1,8 @@
-//! Binary standard library module (`std/binary`).
-//!
+/**
+ * Binary standard library module (`std/binary`).
+ *
+ */
+
 import type { Error } from "std"
 import type { Optional } from "std/types"
 import type { Promise } from "std/async"

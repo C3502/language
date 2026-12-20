@@ -1,21 +1,23 @@
-//! Compiler AST standard library module (std/ast).
-//!
-//! This module is the compile-time AST surface used by macros. Every concrete
-//! AST node is an interface merged with a namespace that exposes an Xxx.create
-//! factory. Syntax is created through those factories or through quote; nodes
-//! are inspected and updated in place through getters, setters, writable
-//! boolean flags, and mutable readonly-declared node arrays.
-//!
-//! @example
-//! ```tsp
-//! import type { ClassDeclaration } from "std/ast"
-//! import { Identifier } from "std/ast"
-//!
-//! const name = Identifier.create("User")
-//! const declaration: ClassDeclaration = quote {
-//!   class ${name} {}
-//! }
-//! ```
+/**
+ * Compiler AST standard library module (std/ast).
+ *
+ * This module is the compile-time AST surface used by macros. Every concrete
+ * AST node is an interface merged with a namespace that exposes an Xxx.create
+ * factory. Syntax is created through those factories or through quote; nodes
+ * are inspected and updated in place through getters, setters, writable
+ * boolean flags, and mutable readonly-declared node arrays.
+ *
+ * @example
+ * ```tsp
+ * import type { ClassDeclaration } from "std/ast"
+ * import { Identifier } from "std/ast"
+ *
+ * const name = Identifier.create("User")
+ * const declaration: ClassDeclaration = quote {
+ *   class ${name} {}
+ * }
+ * ```
+ */
 
 import type { Optional, Cloneable } from "std/types"
 import type { PlatformTarget, ArchitectureTarget } from "std"

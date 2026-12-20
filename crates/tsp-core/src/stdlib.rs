@@ -451,29 +451,29 @@ const ITERATOR_RESULT_MEMBERS: &[StdEnumMember] = &[
 ];
 
 const EVALUATION_TARGET_MEMBERS: &[StdEnumMember] = &[
-    StdEnumMember::string("CompileTime", "compile-time"),
-    StdEnumMember::string("Runtime", "runtime"),
+    StdEnumMember::number("CompileTime", 0),
+    StdEnumMember::number("Runtime", 1),
 ];
 
 const PLATFORM_TARGET_MEMBERS: &[StdEnumMember] = &[
-    StdEnumMember::string("Windows", "windows"),
-    StdEnumMember::string("MacOS", "macos"),
-    StdEnumMember::string("Linux", "linux"),
-    StdEnumMember::string("Android", "android"),
-    StdEnumMember::string("IOS", "ios"),
-    StdEnumMember::string("HarmonyOS", "harmonyos"),
-    StdEnumMember::string("OpenHarmony", "openharmony"),
-    StdEnumMember::string("FreeBSD", "freebsd"),
+    StdEnumMember::number("Windows", 0),
+    StdEnumMember::number("MacOS", 1),
+    StdEnumMember::number("Linux", 2),
+    StdEnumMember::number("Android", 3),
+    StdEnumMember::number("IOS", 4),
+    StdEnumMember::number("HarmonyOS", 5),
+    StdEnumMember::number("OpenHarmony", 6),
+    StdEnumMember::number("FreeBSD", 7),
 ];
 
 const ARCHITECTURE_TARGET_MEMBERS: &[StdEnumMember] = &[
-    StdEnumMember::string("X64", "x64"),
-    StdEnumMember::string("ARM64", "arm64"),
-    StdEnumMember::string("X86", "x86"),
-    StdEnumMember::string("ARM", "arm"),
-    StdEnumMember::string("RISCV64", "riscv64"),
-    StdEnumMember::string("WASM32", "wasm32"),
-    StdEnumMember::string("WASM64", "wasm64"),
+    StdEnumMember::number("X64", 0),
+    StdEnumMember::number("ARM64", 1),
+    StdEnumMember::number("X86", 2),
+    StdEnumMember::number("ARM", 3),
+    StdEnumMember::number("RISCV64", 4),
+    StdEnumMember::number("WASM32", 5),
+    StdEnumMember::number("WASM64", 6),
 ];
 
 const ANNOTATION_TARGET_MEMBERS: &[StdEnumMember] = &[

@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod analysis;
 mod annotations;
 pub mod ast;
 mod ast_parse_api;
@@ -26,6 +27,10 @@ mod validation;
 
 use std::path::{Path, PathBuf};
 
+pub use analysis::{
+    extract_module_doc_comment, find_inactive_target_spans, find_unused_imports, InactiveCodeSpan,
+    UnusedImportSpan,
+};
 pub use check::{
     check, check_path, check_project, check_project_sources, check_project_sources_with_target,
     check_project_with_target, check_source_file, check_source_file_with_modules,
@@ -79,7 +84,15 @@ pub fn expand_with_modules(
             None,
             context,
             CompilationTarget::default(),
-            || macros::expand_file_with_source(&files[0].1, source, None, modules),
+            || {
+                macros::expand_file_with_source(
+                    &files[0].1,
+                    source,
+                    None,
+                    modules,
+                    CompilationTarget::default(),
+                )
+            },
         )
     })
 }
@@ -131,7 +144,7 @@ pub fn expand_project_with_target(
             Some(imports),
             context,
             target,
-            || macros::expand_project_file(&filtered.source_file, &source, &path),
+            || macros::expand_project_file(&filtered.source_file, &source, &path, target),
         )
     })
 }
@@ -198,7 +211,7 @@ pub fn resolve_source_with_kind_and_target(
     let files = [(main.clone(), source_file)];
     let expanded = compile_time::with_program(&files, &main, target, |context, _| {
         validate_expansion(&filtered.source_file, None, context, target, || {
-            macros::expand_file_with_source(&filtered.source_file, source, None, &[])
+            macros::expand_file_with_source(&filtered.source_file, source, None, &[], target)
         })
     })?;
     let filtered = target::FilteredSource {

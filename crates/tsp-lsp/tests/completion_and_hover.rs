@@ -7,6 +7,10 @@ use tsp_lsp::server::Server;
 const URI: &str = "file:///completion-and-hover.tsp";
 
 fn open(source: &str) -> Server {
+    open_at(URI, source)
+}
+
+fn open_at(uri: &str, source: &str) -> Server {
     let mut server = Server::new();
     server.handle_message(json!({
         "jsonrpc": "2.0",
@@ -14,19 +18,23 @@ fn open(source: &str) -> Server {
         "method": "initialize",
         "params": {"capabilities": {}}
     }));
+    let _ = open_existing(&mut server, uri, source);
+    server
+}
+
+fn open_existing(server: &mut Server, uri: &str, source: &str) -> Vec<Value> {
     server.handle_message(json!({
         "jsonrpc": "2.0",
         "method": "textDocument/didOpen",
         "params": {
             "textDocument": {
-                "uri": URI,
+                "uri": uri,
                 "version": 1,
                 "languageId": "tsp",
                 "text": source
             }
         }
-    }));
-    server
+    }))
 }
 
 fn position(source: &str, offset: usize) -> (usize, usize) {
@@ -37,6 +45,10 @@ fn position(source: &str, offset: usize) -> (usize, usize) {
 }
 
 fn request(server: &mut Server, method: &str, source: &str, offset: usize) -> Value {
+    request_at(server, URI, method, source, offset)
+}
+
+fn request_at(server: &mut Server, uri: &str, method: &str, source: &str, offset: usize) -> Value {
     let (line, character) = position(source, offset);
     server
         .handle_message(json!({
@@ -44,7 +56,7 @@ fn request(server: &mut Server, method: &str, source: &str, offset: usize) -> Va
             "id": 2,
             "method": method,
             "params": {
-                "textDocument": {"uri": URI},
+                "textDocument": {"uri": uri},
                 "position": {"line": line, "character": character},
                 "context": {"triggerKind": 1}
             }
@@ -511,4 +523,236 @@ fn completion_performance_stays_within_the_millisecond_budget() {
             "import completion took {import:?}"
         );
     }
+}
+
+#[test]
+fn module_specifiers_hover_define_and_have_no_document_links() {
+    let directory = std::env::temp_dir().join(format!(
+        "tsp-lsp-module-hover-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&directory).expect("create module test directory");
+    let main_path = directory.join("main.tsp");
+    let doc_path = directory.join("doc.tsp");
+    let plain_path = directory.join("plain.tsp");
+    let main_uri = format!("file://{}", main_path.to_string_lossy());
+    let doc_uri = format!("file://{}", doc_path.to_string_lossy());
+    let plain_uri = format!("file://{}", plain_path.to_string_lossy());
+    let source = concat!(
+        "import \"std/process\";\n",
+        "import \"std\";\n",
+        "import { value } from \"./doc\";\n",
+        "import { plain } from \"./plain\";\n",
+    );
+    let doc_source = "/**\n * Local module documentation.\n */\n\nexport const value = 1;\n";
+    let plain_source = "// ordinary module comment\nexport const plain = 1;\n";
+    fs::write(&main_path, source).expect("write main module");
+    fs::write(&doc_path, doc_source).expect("write documented module");
+    fs::write(&plain_path, plain_source).expect("write ordinary-comment module");
+
+    let mut server = open_at(&main_uri, source);
+    open_existing(&mut server, &doc_uri, doc_source);
+    open_existing(&mut server, &plain_uri, plain_source);
+
+    for (specifier, expected_uri) in [
+        ("std/process", "/std/process.d.tsp"),
+        ("std", "/std/index.d.tsp"),
+    ] {
+        let offset = source
+            .find(&format!("\"{specifier}\""))
+            .map(|offset| offset + 1)
+            .expect("standard module specifier");
+        let hover = request_at(&mut server, &main_uri, "textDocument/hover", source, offset);
+        let hover_text = hover
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .expect("standard module hover");
+        assert!(hover_text.starts_with(&format!("```tsp\nmodule \"{specifier}\"\n```")));
+        let definition = request_at(
+            &mut server,
+            &main_uri,
+            "textDocument/definition",
+            source,
+            offset,
+        );
+        let uri = definition
+            .pointer("/result/uri")
+            .and_then(Value::as_str)
+            .expect("standard module definition");
+        assert!(uri.ends_with(expected_uri), "{definition}");
+    }
+
+    for (specifier, expected_uri, expected_doc) in [
+        (
+            "./doc",
+            doc_uri.as_str(),
+            Some("Local module documentation."),
+        ),
+        ("./plain", plain_uri.as_str(), None),
+    ] {
+        let offset = source.find(specifier).expect("local module specifier");
+        let hover = request_at(&mut server, &main_uri, "textDocument/hover", source, offset);
+        let hover_text = hover
+            .pointer("/result/contents/value")
+            .and_then(Value::as_str)
+            .expect("local module hover");
+        assert!(hover_text.starts_with(&format!("```tsp\nmodule \"{specifier}\"\n```")));
+        if let Some(expected_doc) = expected_doc {
+            assert!(hover_text.contains(expected_doc), "{hover_text}");
+        } else {
+            assert!(
+                !hover_text.contains("ordinary module comment"),
+                "{hover_text}"
+            );
+        }
+        let definition = request_at(
+            &mut server,
+            &main_uri,
+            "textDocument/definition",
+            source,
+            offset,
+        );
+        assert_eq!(
+            definition.pointer("/result/uri").and_then(Value::as_str),
+            Some(expected_uri)
+        );
+    }
+
+    let links = request_at(
+        &mut server,
+        &main_uri,
+        "textDocument/documentLink",
+        source,
+        0,
+    );
+    assert_eq!(links.pointer("/result"), Some(&json!([])));
+    fs::remove_dir_all(directory).expect("remove module test directory");
+}
+
+#[test]
+fn unused_imports_report_hints_for_only_unread_bindings() {
+    let directory = std::env::temp_dir().join(format!(
+        "tsp-lsp-unused-imports-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&directory).expect("create unused import test directory");
+    let dependency_path = directory.join("dependency.tsp");
+    let main_path = directory.join("main.tsp");
+    let dependency_uri = format!("file://{}", dependency_path.to_string_lossy());
+    let main_uri = format!("file://{}", main_path.to_string_lossy());
+    let dependency = concat!(
+        "export const UsedValue = 1;\n",
+        "export interface UsedType {}\n",
+        "export const UnusedValue = 2;\n",
+    );
+    let source = concat!(
+        "import { UsedValue } from \"./dependency\";\n",
+        "import type { UsedType } from \"./dependency\";\n",
+        "import { UnusedValue } from \"./dependency\";\n",
+        "const value = UsedValue;\n",
+        "type Alias = UsedType;\n",
+        "export { UsedValue };\n",
+    );
+    fs::write(&dependency_path, dependency).expect("write dependency");
+    fs::write(&main_path, source).expect("write main");
+    let mut server = open_at(&main_uri, source);
+    open_existing(&mut server, &dependency_uri, dependency);
+    let opened = open_existing(&mut server, &main_uri, source);
+    let diagnostics = opened
+        .iter()
+        .find(|message| {
+            message.get("method") == Some(&json!("textDocument/publishDiagnostics"))
+                && message.pointer("/params/uri") == Some(&json!(main_uri))
+        })
+        .and_then(|message| message.pointer("/params/diagnostics"))
+        .and_then(Value::as_array)
+        .expect("unused import diagnostics");
+    let unused = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.get("code") == Some(&json!("unused-import")))
+        .collect::<Vec<_>>();
+    assert_eq!(unused.len(), 1, "{diagnostics:?}");
+    assert_eq!(unused[0]["severity"], 4);
+    assert_eq!(unused[0]["tags"], json!([1]));
+    assert_eq!(
+        unused[0]["message"],
+        "`UnusedValue` is declared but its value is never read"
+    );
+    fs::remove_dir_all(directory).expect("remove unused import test directory");
+}
+
+#[test]
+fn inactive_target_spans_report_hints_for_platform_and_architecture() {
+    let source = concat!(
+        "import { Architecture, ArchitectureTarget, Platform, PlatformTarget } from \"std\";\n",
+        "@Platform(PlatformTarget.Windows)\n",
+        "export function windowsOnly() {}\n",
+        "@Architecture(ArchitectureTarget.ARM64)\n",
+        "export function armOnly() {}\n",
+        "@Platform(PlatformTarget.MacOS)\n",
+        "export function macOnly() {}\n",
+        "@Architecture(ArchitectureTarget.X64)\n",
+        "export function x64Only() {}\n",
+    );
+    let mut server = Server::new();
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "initializationOptions": {
+                "platform": "macos",
+                "architecture": "x64",
+                "evaluation": "runtime"
+            }
+        }
+    }));
+    let opened = server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "method": "textDocument/didOpen",
+        "params": {
+            "textDocument": {
+                "uri": URI,
+                "version": 1,
+                "languageId": "tsp",
+                "text": source
+            }
+        }
+    }));
+    let diagnostics = opened
+        .iter()
+        .find(|message| message.get("method") == Some(&json!("textDocument/publishDiagnostics")))
+        .and_then(|message| message.pointer("/params/diagnostics"))
+        .and_then(Value::as_array)
+        .expect("inactive target diagnostics");
+    let inactive = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.get("code") == Some(&json!("inactive-target")))
+        .collect::<Vec<_>>();
+    assert_eq!(inactive.len(), 2, "{diagnostics:?}");
+    for diagnostic in inactive {
+        assert_eq!(diagnostic["severity"], 4);
+        assert_eq!(diagnostic["tags"], json!([1]));
+        assert!(diagnostic["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("macos/x64")));
+    }
+    let inactive_lines = diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.get("code") == Some(&json!("inactive-target")))
+        .filter_map(|diagnostic| {
+            diagnostic
+                .pointer("/range/start/line")
+                .and_then(Value::as_u64)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(inactive_lines, [1, 3], "{diagnostics:?}");
 }

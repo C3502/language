@@ -1,7 +1,9 @@
-//! Shared utility types and core protocol interfaces (`std/types`).
-//!
-//! Type aliases and interfaces in this module are compile-time declarations:
-//! they introduce no runtime entities and carry no wrapper semantics.
+/**
+ * Shared utility types and core protocol interfaces (`std/types`).
+ *
+ * Type aliases and interfaces in this module are compile-time declarations:
+ * they introduce no runtime entities and carry no wrapper semantics.
+ */
 
 import type { Error } from "std"
 import type { Equatable } from "std/operator"

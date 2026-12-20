@@ -667,14 +667,14 @@ export function greet() {}
 ### 1.13.7 条件实现与内置宏
 
 ```ts
-enum EvaluationTarget { CompileTime = "compile-time", Runtime = "runtime" }
+enum EvaluationTarget { CompileTime, Runtime }
 enum PlatformTarget {
-  Windows = "windows", MacOS = "macos", Linux = "linux", Android = "android",
-  IOS = "ios", HarmonyOS = "harmonyos", OpenHarmony = "openharmony", FreeBSD = "freebsd"
+  Windows, MacOS, Linux, Android,
+  IOS, HarmonyOS, OpenHarmony, FreeBSD
 }
 enum ArchitectureTarget {
-  X64 = "x64", ARM64 = "arm64", X86 = "x86", ARM = "arm",
-  RISCV64 = "riscv64", WASM32 = "wasm32", WASM64 = "wasm64"
+  X64, ARM64, X86, ARM,
+  RISCV64, WASM32, WASM64
 }
 ```
 

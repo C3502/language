@@ -2432,6 +2432,15 @@ fn conditional_set(annotations: &[Annotation], semantics: &AnnotationSemantics) 
     condition
 }
 
+pub(crate) fn conditional_is_active(
+    annotations: &[Annotation],
+    target: CompilationTarget,
+    semantics: &AnnotationSemantics,
+) -> bool {
+    let condition = conditional_set(annotations, semantics);
+    !condition.explicit || condition.matches_import(target)
+}
+
 fn evaluation_phase(member: &str) -> Option<EvaluationPhase> {
     match member {
         "CompileTime" => Some(EvaluationPhase::CompileTime),

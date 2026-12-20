@@ -585,3 +585,56 @@ function hidden(): Int {
         "{windows:?}"
     );
 }
+
+#[test]
+fn macro_context_returns_numeric_target_enum_members() {
+    use std::fs;
+
+    use tsp::ast::StatementKind;
+    use tsp::expand_project_with_target;
+
+    let root = std::env::temp_dir().join(format!(
+        "tsp-conditional-target-macro-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&root).expect("create temporary project");
+    let source = r#"
+import type { ClassDeclaration } from "std/ast"
+import { useMacroContext } from "std/ast"
+import { ArchitectureTarget, PlatformTarget } from "std"
+
+macro Pick(target: ClassDeclaration): ClassDeclaration {
+  const context = useMacroContext()
+  if (context.getPlatformTarget() === PlatformTarget.MacOS &&
+      context.getArchitectureTarget() === ArchitectureTarget.ARM64) {
+    return quote { class MacArm {} }
+  }
+  return quote { class Other {} }
+}
+
+@Pick
+class Original {}
+"#;
+    fs::write(root.join("main.tsp"), source).expect("write temporary project");
+
+    let expanded = expand_project_with_target(
+        &root,
+        "main.tsp",
+        CompilationTarget {
+            platform: Platform::MacOS,
+            architecture: Architecture::ARM64,
+            evaluation: EvaluationPhase::Runtime,
+        },
+    )
+    .expect("expand macro with explicit target");
+    let names = expanded
+        .statements
+        .iter()
+        .filter_map(|statement| match &statement.kind {
+            StatementKind::Class(class) => Some(class.name.name.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"MacArm"), "{names:?}");
+    let _ = fs::remove_dir_all(root);
+}

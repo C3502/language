@@ -1,7 +1,9 @@
-//! Collection standard library module (`std/collections`).
-//!
-//! This file is an ambient declaration surface. Every exported entity is a
-//! signature only; runtime behavior is supplied by the compiler/runtime.
+/**
+ * Collection standard library module (`std/collections`).
+ *
+ * This file is an ambient declaration surface. Every exported entity is a
+ * signature only; runtime behavior is supplied by the compiler/runtime.
+ */
 
 import type { Optional } from "std/types"
 import type { IndexReadable, IndexWritable } from "std/operator"

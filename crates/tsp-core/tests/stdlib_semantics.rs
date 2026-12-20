@@ -61,28 +61,6 @@ fn assert_constant_number_members(specifier: &str, enum_name: &str, expected: &[
     }
 }
 
-fn assert_constant_string_members(
-    specifier: &str,
-    enum_name: &str,
-    expected: &[(&'static str, &'static str)],
-) {
-    assert_eq!(
-        enum_member_names(specifier, enum_name),
-        expected.iter().map(|(name, _)| *name).collect::<Vec<_>>()
-    );
-    for &(name, value) in expected {
-        let member = enum_member(specifier, enum_name, name);
-        assert_eq!(member.kind, StdEnumMemberKind::Constant);
-        assert_eq!(
-            member.value,
-            Some(StdEnumMemberValue::String(value)),
-            "unexpected value for `{enum_name}.{name}`"
-        );
-        assert!(member.type_name.is_none());
-        assert!(member.fields.is_empty());
-    }
-}
-
 #[test]
 fn invalid_std_imports_do_not_leave_bindings() {
     for (source, import_error, binding_error) in [
@@ -492,36 +470,36 @@ fn std_enum_member_tables_match_v0_1_57_declarations() {
             ("FunctionParameterDeclaration", 14),
         ],
     );
-    assert_constant_string_members(
+    assert_constant_number_members(
         "std",
         "EvaluationTarget",
-        &[("CompileTime", "compile-time"), ("Runtime", "runtime")],
+        &[("CompileTime", 0), ("Runtime", 1)],
     );
-    assert_constant_string_members(
+    assert_constant_number_members(
         "std",
         "PlatformTarget",
         &[
-            ("Windows", "windows"),
-            ("MacOS", "macos"),
-            ("Linux", "linux"),
-            ("Android", "android"),
-            ("IOS", "ios"),
-            ("HarmonyOS", "harmonyos"),
-            ("OpenHarmony", "openharmony"),
-            ("FreeBSD", "freebsd"),
+            ("Windows", 0),
+            ("MacOS", 1),
+            ("Linux", 2),
+            ("Android", 3),
+            ("IOS", 4),
+            ("HarmonyOS", 5),
+            ("OpenHarmony", 6),
+            ("FreeBSD", 7),
         ],
     );
-    assert_constant_string_members(
+    assert_constant_number_members(
         "std",
         "ArchitectureTarget",
         &[
-            ("X64", "x64"),
-            ("ARM64", "arm64"),
-            ("X86", "x86"),
-            ("ARM", "arm"),
-            ("RISCV64", "riscv64"),
-            ("WASM32", "wasm32"),
-            ("WASM64", "wasm64"),
+            ("X64", 0),
+            ("ARM64", 1),
+            ("X86", 2),
+            ("ARM", 3),
+            ("RISCV64", 4),
+            ("WASM32", 5),
+            ("WASM64", 6),
         ],
     );
 

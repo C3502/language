@@ -123,6 +123,9 @@ export interface AnalyzeResult {
   memberReceivers?: { span: SourceSpan; expression: SourceSpan; type: string | null; isPath?: boolean }[];
   arrowReturns?: { offset: number; type: string }[];
   macroReturns?: { offset: number; type: string }[];
+  moduleDocComment: string | null;
+  unusedImports: { name: string; span: SourceSpan }[];
+  inactiveTargetSpans: { span: SourceSpan; reason: string }[];
 }
 
 export interface SignatureParameter {

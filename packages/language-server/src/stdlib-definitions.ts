@@ -106,6 +106,9 @@ export function createStdDefinitionResolver(rootDirectory = stdlibDirectory()) {
 
   return {
     rootDirectory,
+    documentForSpecifier(specifier: string): TextDocument | undefined {
+      return loadModule(specifier)?.document
+    },
     documentForUri(uri: string): TextDocument | undefined {
       return modulesByUri.get(uri)?.document
     },

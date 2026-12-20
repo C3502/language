@@ -1,5 +1,8 @@
-//! Asynchronous standard library module (`std/async`).
-//!
+/**
+ * Asynchronous standard library module (`std/async`).
+ *
+ */
+
 import type { Error } from "std"
 import type { Awaitable, Awaited, AwaitedError, Disposable, Nullable, Nullish, Optional } from "std/types"
 import type { Array, Iterable } from "std/collections"

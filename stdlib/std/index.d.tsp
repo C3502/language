@@ -1,13 +1,15 @@
-//! Core standard library module (`std`).
-//!
-//! This file is an ambient declaration surface. Every exported entity is a
-//! signature only: there are no function bodies, constructors with runtime
-//! statements or initialized variables. Implementations are supplied by the
-//! compiler/runtime and are not part of this source file.
-//!
-//! `Int`, `Float`, `String`, `Boolean`, `Object`, and `RegExp` are Prelude
-//! members. They are available without an import, but an explicit import
-//! aliases the same canonical declarations.
+/**
+ * Core standard library module (`std`).
+ *
+ * This file is an ambient declaration surface. Every exported entity is a
+ * signature only: there are no function bodies, constructors with runtime
+ * statements or initialized variables. Implementations are supplied by the
+ * compiler/runtime and are not part of this source file.
+ *
+ * `Int`, `Float`, `String`, `Boolean`, `Object`, and `RegExp` are Prelude
+ * members. They are available without an import, but an explicit import
+ * aliases the same canonical declarations.
+ */
 
 import type { Node } from "std/ast"
 import type {
@@ -3190,11 +3192,11 @@ export enum EvaluationTarget {
   /**
    * Evaluates the annotated declaration or static import at compile time.
    */
-  CompileTime = "compile-time",
+  CompileTime,
   /**
    * Activates the annotated declaration or static import in the runtime target.
    */
-  Runtime = "runtime",
+  Runtime,
 }
 
 /**
@@ -3204,35 +3206,35 @@ export enum PlatformTarget {
   /**
    * The Microsoft Windows platform.
    */
-  Windows = "windows",
+  Windows,
   /**
    * The Apple macOS platform.
    */
-  MacOS = "macos",
+  MacOS,
   /**
    * The Linux platform.
    */
-  Linux = "linux",
+  Linux,
   /**
    * The Android platform.
    */
-  Android = "android",
+  Android,
   /**
    * The Apple iOS platform.
    */
-  IOS = "ios",
+  IOS,
   /**
    * The HarmonyOS platform.
    */
-  HarmonyOS = "harmonyos",
+  HarmonyOS,
   /**
    * The OpenHarmony platform.
    */
-  OpenHarmony = "openharmony",
+  OpenHarmony,
   /**
    * The FreeBSD platform.
    */
-  FreeBSD = "freebsd",
+  FreeBSD,
 }
 
 /**
@@ -3242,31 +3244,31 @@ export enum ArchitectureTarget {
   /**
    * The 64-bit x86 (x86-64) architecture.
    */
-  X64 = "x64",
+  X64,
   /**
    * The 64-bit ARM (AArch64) architecture.
    */
-  ARM64 = "arm64",
+  ARM64,
   /**
    * The 32-bit x86 architecture.
    */
-  X86 = "x86",
+  X86,
   /**
    * The 32-bit ARM architecture.
    */
-  ARM = "arm",
+  ARM,
   /**
    * The 64-bit RISC-V architecture.
    */
-  RISCV64 = "riscv64",
+  RISCV64,
   /**
    * The 32-bit WebAssembly target.
    */
-  WASM32 = "wasm32",
+  WASM32,
   /**
    * The 64-bit WebAssembly target.
    */
-  WASM64 = "wasm64",
+  WASM64,
 }
 
 /**

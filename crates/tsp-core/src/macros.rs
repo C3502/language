@@ -491,10 +491,15 @@ pub(crate) struct ExpansionState {
     next_hygiene_id: usize,
     quote_modules: BTreeSet<QuoteModule>,
     array_mutations: std::rc::Rc<std::cell::RefCell<Vec<ArrayMutation>>>,
+    target: crate::CompilationTarget,
 }
 
 impl ExpansionState {
     pub(crate) fn new() -> Self {
+        Self::new_with_target(crate::CompilationTarget::default())
+    }
+
+    pub(crate) fn new_with_target(target: crate::CompilationTarget) -> Self {
         Self {
             array_writes: crate::evaluation::ArrayWrites::new(MacroValue::as_array, || {
                 MacroValue::Undefined
@@ -504,6 +509,7 @@ impl ExpansionState {
             next_hygiene_id: 0,
             quote_modules: BTreeSet::new(),
             array_mutations: std::rc::Rc::new(std::cell::RefCell::new(Vec::new())),
+            target,
         }
     }
 
@@ -615,6 +621,7 @@ pub(crate) fn expand_file_with_source(
     source: &str,
     path: Option<&Path>,
     modules: &[MacroModule],
+    target: crate::CompilationTarget,
 ) -> MacroExpansion {
     expand_loaded_source(
         source_file.clone(),
@@ -622,6 +629,7 @@ pub(crate) fn expand_file_with_source(
         path.map(normalized_absolute_path),
         modules,
         true,
+        target,
     )
 }
 
@@ -632,6 +640,7 @@ pub(crate) fn expand_checked_project_module(
     source: &str,
     path: Option<&Path>,
     modules: &[MacroModule],
+    target: crate::CompilationTarget,
 ) -> MacroExpansion {
     expand_loaded_source(
         file.clone(),
@@ -639,6 +648,7 @@ pub(crate) fn expand_checked_project_module(
         path.map(normalized_absolute_path),
         modules,
         false,
+        target,
     )
 }
 
@@ -646,6 +656,7 @@ pub(crate) fn expand_project_file(
     source_file: &SourceFile,
     source: &str,
     path: &Path,
+    target: crate::CompilationTarget,
 ) -> MacroExpansion {
     expand_loaded_source(
         source_file.clone(),
@@ -653,6 +664,7 @@ pub(crate) fn expand_project_file(
         Some(normalized_absolute_path(path)),
         &[],
         true,
+        target,
     )
 }
 
@@ -676,12 +688,13 @@ fn expand_loaded_source(
     root_path: Option<PathBuf>,
     explicit_modules: &[MacroModule],
     check_cycles: bool,
+    target: crate::CompilationTarget,
 ) -> MacroExpansion {
     let mut loader = ModuleLoader::new(root, root_source, root_path, explicit_modules);
     loader.discover();
     let diagnostics = std::mem::take(&mut loader.diagnostics);
     let world = build_world(std::mem::take(&mut loader.modules));
-    let mut state = ExpansionState::new();
+    let mut state = ExpansionState::new_with_target(target);
     state.diagnostics.extend(diagnostics);
     if check_cycles {
         state.diagnostics.extend(
@@ -1400,7 +1413,17 @@ fn prelude_binding(name: &str) -> Option<ImportBinding> {
 
 fn standard_value_binding(source: &str, name: &str) -> ImportBinding {
     match source {
-        "std" => prelude_binding(name),
+        "std" => match name {
+            "EvaluationTarget" | "PlatformTarget" | "ArchitectureTarget" => {
+                Some(ImportBinding::StdEnum(match name {
+                    "EvaluationTarget" => "EvaluationTarget",
+                    "PlatformTarget" => "PlatformTarget",
+                    "ArchitectureTarget" => "ArchitectureTarget",
+                    _ => unreachable!(),
+                }))
+            }
+            _ => prelude_binding(name),
+        },
         "std/ast" => BuiltinFunction::from_ast_name(name)
             .map(ImportBinding::Builtin)
             .or_else(|| {
@@ -8402,8 +8425,25 @@ impl<'a, 'b> Evaluator<'a, 'b> {
                 }
                 Ok(MacroValue::SourceFile(self.invocation_module))
             }
-            "getPlatformTarget" => Ok(MacroValue::String("MacOS".to_owned())),
-            "getArchitectureTarget" => Ok(MacroValue::String("ARM64".to_owned())),
+            "getPlatformTarget" => Ok(MacroValue::Int(match self.state.target.platform {
+                crate::Platform::Windows => 0,
+                crate::Platform::MacOS => 1,
+                crate::Platform::Linux => 2,
+                crate::Platform::Android => 3,
+                crate::Platform::IOS => 4,
+                crate::Platform::HarmonyOS => 5,
+                crate::Platform::OpenHarmony => 6,
+                crate::Platform::FreeBSD => 7,
+            })),
+            "getArchitectureTarget" => Ok(MacroValue::Int(match self.state.target.architecture {
+                crate::Architecture::X64 => 0,
+                crate::Architecture::ARM64 => 1,
+                crate::Architecture::X86 => 2,
+                crate::Architecture::ARM => 3,
+                crate::Architecture::RISCV64 => 4,
+                crate::Architecture::WASM32 => 5,
+                crate::Architecture::WASM64 => 6,
+            })),
             _ => Err(MacroError::new(
                 span,
                 "macro-execution",
@@ -8912,6 +8952,9 @@ impl<'a, 'b> Evaluator<'a, 'b> {
             }
             MacroValue::Opaque(text) => {
                 if let Some(enum_name) = text.strip_prefix("enum:") {
+                    if let Some(value) = std_numeric_enum_member(enum_name, name) {
+                        return Ok(MacroValue::Int(value));
+                    }
                     return Ok(MacroValue::Opaque(format!("{enum_name}.{name}")));
                 }
                 if let Some(source) = text.strip_prefix("stdns:") {
@@ -11502,6 +11545,28 @@ fn enum_variant_number(value: &MacroValue) -> u8 {
         MacroValue::Opaque(text) => enum_variant_number(&MacroValue::String(text.clone())),
         _ => 1,
     }
+}
+
+fn std_numeric_enum_member(enum_name: &str, member_name: &str) -> Option<i64> {
+    let members: &[&str] = match enum_name {
+        "EvaluationTarget" => &["CompileTime", "Runtime"],
+        "PlatformTarget" => &[
+            "Windows",
+            "MacOS",
+            "Linux",
+            "Android",
+            "IOS",
+            "HarmonyOS",
+            "OpenHarmony",
+            "FreeBSD",
+        ],
+        "ArchitectureTarget" => &["X64", "ARM64", "X86", "ARM", "RISCV64", "WASM32", "WASM64"],
+        _ => return None,
+    };
+    members
+        .iter()
+        .position(|candidate| *candidate == member_name)
+        .map(|index| index as i64)
 }
 
 fn enum_variant_name(value: &MacroValue) -> Option<String> {

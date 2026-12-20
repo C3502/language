@@ -82,6 +82,8 @@ pub fn analyze(
                 &offsets,
                 &analysis_source,
                 &analysis,
+                &source_file,
+                target,
                 true,
                 false,
                 diagnostics,
@@ -101,6 +103,8 @@ pub fn analyze(
                     &offsets,
                     &analysis_source,
                     &analysis,
+                    &source_file,
+                    target,
                     true,
                     true,
                     diagnostics_json(&offsets, &diagnostics, CheckPhase::Parse),
@@ -119,6 +123,9 @@ pub fn analyze(
                     "memberReceivers": [],
                     "arrowReturns": [],
                     "macroReturns": [],
+                    "moduleDocComment": null,
+                    "unusedImports": [],
+                    "inactiveTargetSpans": [],
                 })
             }
         }
@@ -290,6 +297,8 @@ pub fn check_editor_project(
             &Utf16Offsets::new(&source.source),
             &text,
             &analysis,
+            &file,
+            target,
             true,
             false,
             Vec::new(),
@@ -363,14 +372,35 @@ fn semantic_token_type_name(token_type: SemanticTokenType) -> &'static str {
     analysis::SEMANTIC_TOKEN_TYPES[token_type.index() as usize]
 }
 
+#[allow(clippy::too_many_arguments)]
 fn analysis_json(
     source: &Utf16Offsets<'_>,
     analysis_source: &str,
     analysis: &analysis::Analysis,
+    source_file: &tsp::ast::SourceFile,
+    target: CompilationTarget,
     ok: bool,
     recovered: bool,
     diagnostics: Vec<Value>,
 ) -> Value {
+    let unused_imports = tsp::find_unused_imports(source_file)
+        .into_iter()
+        .map(|item| {
+            json!({
+                "name": item.name,
+                "span": span_json(source, item.span),
+            })
+        })
+        .collect::<Vec<_>>();
+    let inactive_target_spans = tsp::find_inactive_target_spans(source_file, target)
+        .into_iter()
+        .map(|item| {
+            json!({
+                "span": span_json(source, item.span),
+                "reason": item.reason,
+            })
+        })
+        .collect::<Vec<_>>();
     json!({
         "ok": ok,
         "recovered": recovered,
@@ -441,6 +471,9 @@ fn analysis_json(
                     .collect::<Vec<_>>(),
             }))
             .collect::<Vec<_>>(),
+        "moduleDocComment": tsp::extract_module_doc_comment(source.source),
+        "unusedImports": unused_imports,
+        "inactiveTargetSpans": inactive_target_spans,
         "words": analysis.navigation_words(analysis_source)
             .into_iter()
             .map(|word| json!({

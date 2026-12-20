@@ -1,7 +1,9 @@
-//! Operator protocol standard library module (`std/operator`).
-//!
-//! This file is an ambient declaration surface. Every exported entity is a
-//! signature only; runtime behavior is supplied by the compiler/runtime.
+/**
+ * Operator protocol standard library module (`std/operator`).
+ *
+ * This file is an ambient declaration surface. Every exported entity is a
+ * signature only; runtime behavior is supplied by the compiler/runtime.
+ */
 
 /**
  * Addition protocol for `a + b`. The left operand supplies the receiver and

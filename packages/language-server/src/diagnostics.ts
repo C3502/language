@@ -5,6 +5,7 @@ import path from 'node:path'
 import url from 'node:url'
 import workerThreads from 'node:worker_threads'
 import { TextDocument } from 'vscode-languageserver-textdocument'
+import { DiagnosticSeverity, DiagnosticTag } from 'vscode-languageserver/node'
 import { loadBinding } from './binding'
 
 export interface CompilationTargetOptions {
@@ -80,21 +81,65 @@ export function checkDiagnostics({ documents, target }: DiagnosticRequest): Diag
     const issues = input.filePath
       ? byPath.get(path.resolve(input.filePath)) ?? []
       : binding.analyze(input.source, platform, architecture, evaluation).diagnostics
-    if (input.version === undefined && !issues.length) {
+    const analysis = input.filePath
+      ? analyses.get(input.uri)
+      ?? binding.analyze(
+        input.source,
+        platform,
+        architecture,
+        evaluation,
+        input.filePath,
+      )
+      : binding.analyze(
+          input.source,
+          platform,
+          architecture,
+          evaluation,
+        )
+    const enhancedDiagnostics = [
+      ...(!input.filePath?.endsWith('.d.tsp')
+        ? analysis.unusedImports.map(item => ({
+            range: item.span,
+            severity: DiagnosticSeverity.Hint,
+            tags: [DiagnosticTag.Unnecessary],
+            source: 'tsp',
+            code: 'unused-import',
+            message: `\`${item.name}\` is declared but its value is never read`,
+          }))
+        : []),
+      ...analysis.inactiveTargetSpans.map(item => ({
+        range: item.span,
+        severity: DiagnosticSeverity.Hint,
+        tags: [DiagnosticTag.Unnecessary],
+        source: 'tsp',
+        code: 'inactive-target',
+        message: item.reason,
+      })),
+    ]
+    if (input.version === undefined && !issues.length && !enhancedDiagnostics.length) {
       continue
     }
     const document = TextDocument.create(input.uri, 'tsp', input.version ?? 0, input.source)
     reports.push({
       uri: input.uri,
       version: input.version,
-      diagnostics: issues.map(issue => ({
-        range: { start: document.positionAt(issue.span.start), end: document.positionAt(issue.span.end) },
-        severity: 1,
-        source: 'tsp',
-        code: issue.code,
-        message: issue.message,
-        data: { phase: issue.phase },
-      })),
+      diagnostics: [
+        ...issues.map(issue => ({
+          range: { start: document.positionAt(issue.span.start), end: document.positionAt(issue.span.end) },
+          severity: 1,
+          source: 'tsp',
+          code: issue.code,
+          message: issue.message,
+          data: { phase: issue.phase },
+        })),
+        ...enhancedDiagnostics.map(diagnostic => ({
+          ...diagnostic,
+          range: {
+            start: document.positionAt(diagnostic.range.start),
+            end: document.positionAt(diagnostic.range.end),
+          },
+        })),
+      ],
     })
   }
   return { reports, analyses }

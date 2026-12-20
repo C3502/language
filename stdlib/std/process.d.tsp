@@ -1,11 +1,13 @@
-//! Process standard library module (`std/process`).
-//!
-//! Import these declarations explicitly. They describe the host process
-//! surface that a compiled program can observe: standard output. The module
-//! has no ambient members and does not participate in the Prelude.
-//!
-//! Only the surface required by a standalone executable is declared here.
-//! File, network, and environment access remain deferred.
+/**
+ * Process standard library module (`std/process`).
+ *
+ * Import these declarations explicitly. They describe the host process
+ * surface that a compiled program can observe: standard output. The module
+ * has no ambient members and does not participate in the Prelude.
+ *
+ * Only the surface required by a standalone executable is declared here.
+ * File, network, and environment access remain deferred.
+ */
 
 /**
  * Standard output and diagnostics for a standalone program.
