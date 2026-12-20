@@ -126,7 +126,7 @@ export function checkDiagnostics({ documents, target }: DiagnosticRequest): Diag
       diagnostics: [
         ...issues.map(issue => ({
           range: { start: document.positionAt(issue.span.start), end: document.positionAt(issue.span.end) },
-          severity: 1,
+          severity: DiagnosticSeverity.Error,
           source: 'tsp',
           code: issue.code,
           message: issue.message,

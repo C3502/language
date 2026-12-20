@@ -6899,7 +6899,7 @@ describe('tsp language server', () => {
       },
     ])
     expect(diagnosticsFor(uri).some(
-      (diagnostic: { code?: string }) => diagnostic.code === 'unused-import'
+      (diagnostic: { code?: string, message?: string }) => diagnostic.code === 'unused-import'
         && diagnostic.message?.includes('Console'),
     )).toBe(false)
     expect(diagnosticsFor(declarationUri).some(

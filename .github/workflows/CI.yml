@@ -626,6 +626,7 @@ jobs:
             target/aarch64-apple-darwin/release/tsp \
             target/x86_64-apple-darwin/release/tsp \
             -output dist/tsp-universal-apple-darwin
+          chmod +x dist/tsp-universal-apple-darwin
           lipo -info dist/tsp-universal-apple-darwin
           lipo dist/tsp-universal-apple-darwin -verify_arch arm64
           lipo dist/tsp-universal-apple-darwin -verify_arch x86_64
