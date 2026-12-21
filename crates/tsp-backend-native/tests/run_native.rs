@@ -3396,3 +3396,141 @@ Console.log(match (g.next()) {
         "y1\nd3\ndundefined\ndundefined\n",
     );
 }
+
+#[test]
+fn map_and_set_use_hashable_equals_and_hash_code_for_protocol_keys() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import type { Hashable } from "std/types"
+
+class Key implements Hashable {
+  constructor(public id: Int) {}
+
+  equals(other: Key): Boolean {
+    return this.id == other.id
+  }
+
+  hashCode(): Int {
+    return this.id * 31
+  }
+}
+
+let k1 = new Key(1)
+let k1b = new Key(1)
+let k2 = new Key(2)
+
+let m = new Map()
+m.set(k1, "one")
+Console.log(m.size, m.has(k1b), m.get(k1b), m.has(k2))
+m.set(k1b, "uno")
+Console.log(m.size, m.get(k1), m.keys().length)
+Console.log(m.delete(k1b), m.size)
+m.set(k2, "two")
+Console.log(m.keys().length, m.values().join(","))
+
+let s = new Set()
+s.add(k1)
+s.add(k1b)
+s.add(k2)
+Console.log(s.size, s.has(new Key(1)), s.has(new Key(3)))
+Console.log(s.delete(new Key(2)), s.size, s.values().length)
+"#,
+        "1 true one false\n1 uno 1\ntrue 0\n1 two\n2 true false\ntrue 1 1\n",
+    );
+}
+
+#[test]
+fn map_and_set_keep_identity_for_equatable_only_reference_keys() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import type { Equatable } from "std/operator"
+
+class EqKey implements Equatable<EqKey> {
+  constructor(public id: Int) {}
+
+  equals(other: EqKey): Boolean {
+    return this.id == other.id
+  }
+}
+
+let a = new EqKey(1)
+let b = new EqKey(1)
+let m = new Map()
+m.set(a, "a")
+Console.log(m.size, m.has(a), m.has(b), m.has(new EqKey(1)))
+
+let s = new Set()
+s.add(a)
+s.add(b)
+Console.log(s.size, s.has(a), s.has(b), s.has(new EqKey(1)))
+"#,
+        "1 true false false\n2 true true false\n",
+    );
+}
+
+#[test]
+fn hashable_protocol_propagates_through_interfaces_and_inheritance() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import type { Hashable } from "std/types"
+
+interface Identified extends Hashable {
+  id(): Int
+}
+
+class BaseKey implements Identified {
+  constructor(public value: Int) {}
+
+  id(): Int {
+    return this.value
+  }
+
+  equals(other: BaseKey): Boolean {
+    return this.value == other.value
+  }
+
+  hashCode(): Int {
+    return this.value
+  }
+}
+
+class ChildKey extends BaseKey {
+  constructor(value: Int) {
+    super(value)
+  }
+}
+
+let m = new Map()
+m.set(new ChildKey(7), "seven")
+Console.log(m.has(new ChildKey(7)), m.get(new BaseKey(7)))
+
+let s = new Set()
+s.add(new ChildKey(8))
+s.add(new BaseKey(8))
+Console.log(s.size, s.has(new ChildKey(8)))
+"#,
+        "true seven\n1 true\n",
+    );
+}
+
+#[test]
+fn map_and_set_use_same_value_zero_for_float_keys() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let nan: Float = Float.getNaN()
+let m = new Map()
+m.set(nan, "nan")
+m.set(0.0, "zero")
+Console.log(m.has(nan), m.get(Float.getNaN()), m.has(-0.0))
+
+let s = new Set()
+s.add(nan)
+s.add(Float.getNaN())
+s.add(0.0)
+s.add(-0.0)
+Console.log(s.size, s.has(nan))
+"#,
+        "true nan true\n2 true\n",
+    );
+}

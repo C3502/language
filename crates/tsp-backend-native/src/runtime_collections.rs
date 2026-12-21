@@ -990,4 +990,388 @@ outer_next:
 done:
   ret ptr %arr
 }
+
+; ===== Hashable Map / Set key protocol helpers =====
+define internal i64 @tsp_class_slot(i64 %w, ptr %slots) {
+entry:
+  %zero = icmp eq i64 %w, 0
+  br i1 %zero, label %ret_neg, label %check_heap
+check_heap:
+  %heap = call i64 @tsp_is_heap_ptr(i64 %w)
+  %is_heap = icmp ne i64 %heap, 0
+  br i1 %is_heap, label %read_cid, label %ret_neg
+read_cid:
+  %obj = inttoptr i64 %w to ptr
+  %cid = load i64, ptr %obj
+  %gt = icmp sgt i64 %cid, 0
+  %len = load i64, ptr @.tsp_class_table_len
+  %lt = icmp slt i64 %cid, %len
+  %ok = and i1 %gt, %lt
+  br i1 %ok, label %check_vtable, label %ret_neg
+check_vtable:
+  %vt_field = getelementptr inbounds i64, ptr %obj, i64 1
+  %vt = load ptr, ptr %vt_field
+  %expected_slot = getelementptr inbounds ptr, ptr @.tsp_class_vtables, i64 %cid
+  %expected = load ptr, ptr %expected_slot
+  %same_vt = icmp eq ptr %vt, %expected
+  br i1 %same_vt, label %load_slot, label %ret_neg
+load_slot:
+  %slot_p = getelementptr inbounds i64, ptr %slots, i64 %cid
+  %slot = load i64, ptr %slot_p
+  ret i64 %slot
+ret_neg:
+  ret i64 -1
+}
+
+define internal i64 @tsp_hashable_eq_slot(i64 %w) {
+entry:
+  %slot = call i64 @tsp_class_slot(i64 %w, ptr @.tsp_class_hashable_eq_slots)
+  ret i64 %slot
+}
+
+define internal i64 @tsp_hashable_hash_slot(i64 %w) {
+entry:
+  %slot = call i64 @tsp_class_slot(i64 %w, ptr @.tsp_class_hashable_hash_slots)
+  ret i64 %slot
+}
+
+define internal i64 @tsp_hashable_hash(i64 %w) {
+entry:
+  %slot = call i64 @tsp_hashable_hash_slot(i64 %w)
+  %missing = icmp slt i64 %slot, 0
+  br i1 %missing, label %ret_zero, label %do_call
+do_call:
+  %obj = inttoptr i64 %w to ptr
+  %vt_field = getelementptr inbounds i64, ptr %obj, i64 1
+  %vt = load ptr, ptr %vt_field
+  %fn_slot = getelementptr inbounds ptr, ptr %vt, i64 %slot
+  %fn = load ptr, ptr %fn_slot
+  %argv = alloca [1 x i64]
+  %a0 = getelementptr inbounds [1 x i64], ptr %argv, i64 0, i64 0
+  store i64 %w, ptr %a0
+  %ap = getelementptr inbounds [1 x i64], ptr %argv, i64 0, i64 0
+  %res = call i64 %fn(ptr null, i64 1, ptr %ap)
+  ret i64 %res
+ret_zero:
+  ret i64 0
+}
+
+define internal i64 @tsp_hashable_equals(i64 %a, i64 %b) {
+entry:
+  %slot = call i64 @tsp_hashable_eq_slot(i64 %a)
+  %missing = icmp slt i64 %slot, 0
+  br i1 %missing, label %ret_zero, label %do_call
+do_call:
+  %obj = inttoptr i64 %a to ptr
+  %vt_field = getelementptr inbounds i64, ptr %obj, i64 1
+  %vt = load ptr, ptr %vt_field
+  %fn_slot = getelementptr inbounds ptr, ptr %vt, i64 %slot
+  %fn = load ptr, ptr %fn_slot
+  %argv = alloca [2 x i64]
+  %a0 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  store i64 %a, ptr %a0
+  %a1 = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 1
+  store i64 %b, ptr %a1
+  %ap = getelementptr inbounds [2 x i64], ptr %argv, i64 0, i64 0
+  %res = call i64 %fn(ptr null, i64 2, ptr %ap)
+  %truthy = icmp ne i64 %res, 0
+  %out = zext i1 %truthy to i64
+  ret i64 %out
+ret_zero:
+  ret i64 0
+}
+
+define internal i64 @tsp_key_eq(i64 %a, i64 %b, i64 %kind) {
+entry:
+  %is_str = icmp eq i64 %kind, 2
+  br i1 %is_str, label %str_cmp, label %not_str
+str_cmp:
+  %ap0 = inttoptr i64 %a to ptr
+  %bp0 = inttoptr i64 %b to ptr
+  %an = icmp eq ptr %ap0, null
+  %bn = icmp eq ptr %bp0, null
+  br i1 %an, label %a_null, label %b_chk
+a_null:
+  br i1 %bn, label %ret_true, label %ret_false
+b_chk:
+  br i1 %bn, label %ret_false, label %s_do
+s_do:
+  %sc = call i32 @strcmp(ptr %ap0, ptr %bp0)
+  %seq = icmp eq i32 %sc, 0
+  %sr = zext i1 %seq to i64
+  ret i64 %sr
+not_str:
+  %is_float = icmp eq i64 %kind, 3
+  br i1 %is_float, label %float_cmp, label %hard
+float_cmp:
+  %af = bitcast i64 %a to double
+  %bf = bitcast i64 %b to double
+  %a_nan = fcmp uno double %af, %af
+  %b_nan = fcmp uno double %bf, %bf
+  %both_nan = and i1 %a_nan, %b_nan
+  %feq = fcmp oeq double %af, %bf
+  %fres = or i1 %feq, %both_nan
+  %fr = zext i1 %fres to i64
+  ret i64 %fr
+hard:
+  %same = icmp eq i64 %a, %b
+  br i1 %same, label %ret_true, label %try_hashable
+try_hashable:
+  %a_slot = call i64 @tsp_hashable_eq_slot(i64 %a)
+  %b_slot = call i64 @tsp_hashable_eq_slot(i64 %b)
+  %a_ok = icmp sge i64 %a_slot, 0
+  %b_ok = icmp sge i64 %b_slot, 0
+  %both = and i1 %a_ok, %b_ok
+  br i1 %both, label %cmp_hash, label %ret_false
+cmp_hash:
+  %ah = call i64 @tsp_hashable_hash(i64 %a)
+  %bh = call i64 @tsp_hashable_hash(i64 %b)
+  %heq = icmp eq i64 %ah, %bh
+  br i1 %heq, label %call_equals, label %ret_false
+call_equals:
+  %eqr = call i64 @tsp_hashable_equals(i64 %a, i64 %b)
+  ret i64 %eqr
+ret_true:
+  ret i64 1
+ret_false:
+  ret i64 0
+}
+
+define internal i64 @tsp_map_find_h(ptr %m, i64 %key, i64 %kind) {
+entry:
+  %len = load i64, ptr %m
+  %kslot = getelementptr inbounds i64, ptr %m, i64 2
+  %tslot = getelementptr inbounds i64, ptr %m, i64 4
+  %kw = load i64, ptr %kslot
+  %tw = load i64, ptr %tslot
+  %keys = inttoptr i64 %kw to ptr
+  %kinds = inttoptr i64 %tw to ptr
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %more = icmp slt i64 %i, %len
+  br i1 %more, label %body, label %notfound
+body:
+  %kp = getelementptr inbounds i64, ptr %keys, i64 %i
+  %kv = load i64, ptr %kp
+  %tp = getelementptr inbounds i64, ptr %kinds, i64 %i
+  %kvkind = load i64, ptr %tp
+  %eq = call i64 @tsp_key_eq(i64 %kv, i64 %key, i64 %kvkind)
+  %is = icmp ne i64 %eq, 0
+  br i1 %is, label %found, label %next
+found:
+  ret i64 %i
+next:
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %loop
+notfound:
+  ret i64 -1
+}
+
+define internal i64 @tsp_map_set_h(ptr %m, i64 %key, i64 %val, i64 %kind) {
+entry:
+  %idx = call i64 @tsp_map_find_h(ptr %m, i64 %key, i64 %kind)
+  %found = icmp sge i64 %idx, 0
+  br i1 %found, label %update, label %insert
+update:
+  %vslot = getelementptr inbounds i64, ptr %m, i64 3
+  %vw = load i64, ptr %vslot
+  %vals = inttoptr i64 %vw to ptr
+  %vp = getelementptr inbounds i64, ptr %vals, i64 %idx
+  store i64 %val, ptr %vp
+  %mw = ptrtoint ptr %m to i64
+  ret i64 %mw
+insert:
+  call void @tsp_map_grow(ptr %m)
+  %len = load i64, ptr %m
+  %kslot = getelementptr inbounds i64, ptr %m, i64 2
+  %vslot2 = getelementptr inbounds i64, ptr %m, i64 3
+  %tslot = getelementptr inbounds i64, ptr %m, i64 4
+  %kw = load i64, ptr %kslot
+  %vw2 = load i64, ptr %vslot2
+  %tw = load i64, ptr %tslot
+  %keys = inttoptr i64 %kw to ptr
+  %vals2 = inttoptr i64 %vw2 to ptr
+  %kinds = inttoptr i64 %tw to ptr
+  %kp = getelementptr inbounds i64, ptr %keys, i64 %len
+  %vp2 = getelementptr inbounds i64, ptr %vals2, i64 %len
+  %tp = getelementptr inbounds i64, ptr %kinds, i64 %len
+  store i64 %key, ptr %kp
+  store i64 %val, ptr %vp2
+  store i64 %kind, ptr %tp
+  %nl = add i64 %len, 1
+  store i64 %nl, ptr %m
+  %mw2 = ptrtoint ptr %m to i64
+  ret i64 %mw2
+}
+
+define internal i64 @tsp_map_get_h(ptr %m, i64 %key, i64 %kind) {
+entry:
+  %idx = call i64 @tsp_map_find_h(ptr %m, i64 %key, i64 %kind)
+  %found = icmp sge i64 %idx, 0
+  br i1 %found, label %getv, label %missing
+getv:
+  %vslot = getelementptr inbounds i64, ptr %m, i64 3
+  %vw = load i64, ptr %vslot
+  %vals = inttoptr i64 %vw to ptr
+  %vp = getelementptr inbounds i64, ptr %vals, i64 %idx
+  %v = load i64, ptr %vp
+  ret i64 %v
+missing:
+  ret i64 0
+}
+
+define internal i64 @tsp_map_has_h(ptr %m, i64 %key, i64 %kind) {
+entry:
+  %idx = call i64 @tsp_map_find_h(ptr %m, i64 %key, i64 %kind)
+  %found = icmp sge i64 %idx, 0
+  %r = zext i1 %found to i64
+  ret i64 %r
+}
+
+define internal i64 @tsp_map_delete_h(ptr %m, i64 %key, i64 %kind) {
+entry:
+  %idx = call i64 @tsp_map_find_h(ptr %m, i64 %key, i64 %kind)
+  %found = icmp sge i64 %idx, 0
+  br i1 %found, label %del, label %no
+del:
+  %len = load i64, ptr %m
+  %nl = sub i64 %len, 1
+  %kslot = getelementptr inbounds i64, ptr %m, i64 2
+  %vslot = getelementptr inbounds i64, ptr %m, i64 3
+  %tslot = getelementptr inbounds i64, ptr %m, i64 4
+  %kw = load i64, ptr %kslot
+  %vw = load i64, ptr %vslot
+  %tw = load i64, ptr %tslot
+  %keys = inttoptr i64 %kw to ptr
+  %vals = inttoptr i64 %vw to ptr
+  %kinds = inttoptr i64 %tw to ptr
+  %shift = sub i64 %nl, %idx
+  %bytes = shl i64 %shift, 3
+  %has = icmp sgt i64 %shift, 0
+  br i1 %has, label %move, label %setlen
+move:
+  %src_idx = add i64 %idx, 1
+  %kdst = getelementptr inbounds i64, ptr %keys, i64 %idx
+  %ksrc = getelementptr inbounds i64, ptr %keys, i64 %src_idx
+  %vdst = getelementptr inbounds i64, ptr %vals, i64 %idx
+  %vsrc = getelementptr inbounds i64, ptr %vals, i64 %src_idx
+  %tdst = getelementptr inbounds i64, ptr %kinds, i64 %idx
+  %tsrc = getelementptr inbounds i64, ptr %kinds, i64 %src_idx
+  call void @llvm.memmove.p0.p0.i64(ptr %kdst, ptr %ksrc, i64 %bytes, i1 false)
+  call void @llvm.memmove.p0.p0.i64(ptr %vdst, ptr %vsrc, i64 %bytes, i1 false)
+  call void @llvm.memmove.p0.p0.i64(ptr %tdst, ptr %tsrc, i64 %bytes, i1 false)
+  br label %setlen
+setlen:
+  store i64 %nl, ptr %m
+  ret i64 1
+no:
+  ret i64 0
+}
+
+define internal i64 @tsp_set_find_h(ptr %s, i64 %val, i64 %kind) {
+entry:
+  %len = load i64, ptr %s
+  %vslot = getelementptr inbounds i64, ptr %s, i64 2
+  %tslot = getelementptr inbounds i64, ptr %s, i64 3
+  %vw = load i64, ptr %vslot
+  %tw = load i64, ptr %tslot
+  %vals = inttoptr i64 %vw to ptr
+  %kinds = inttoptr i64 %tw to ptr
+  %ip = alloca i64
+  store i64 0, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %more = icmp slt i64 %i, %len
+  br i1 %more, label %body, label %notfound
+body:
+  %vp = getelementptr inbounds i64, ptr %vals, i64 %i
+  %vv = load i64, ptr %vp
+  %tp = getelementptr inbounds i64, ptr %kinds, i64 %i
+  %vk = load i64, ptr %tp
+  %eq = call i64 @tsp_key_eq(i64 %vv, i64 %val, i64 %vk)
+  %is = icmp ne i64 %eq, 0
+  br i1 %is, label %found, label %next
+found:
+  ret i64 %i
+next:
+  %ni = add i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %loop
+notfound:
+  ret i64 -1
+}
+
+define internal i64 @tsp_set_add_h(ptr %s, i64 %val, i64 %kind) {
+entry:
+  %idx = call i64 @tsp_set_find_h(ptr %s, i64 %val, i64 %kind)
+  %found = icmp sge i64 %idx, 0
+  br i1 %found, label %ret_s, label %insert
+ret_s:
+  %sw1 = ptrtoint ptr %s to i64
+  ret i64 %sw1
+insert:
+  call void @tsp_set_grow(ptr %s)
+  %len = load i64, ptr %s
+  %vslot = getelementptr inbounds i64, ptr %s, i64 2
+  %tslot = getelementptr inbounds i64, ptr %s, i64 3
+  %vw = load i64, ptr %vslot
+  %tw = load i64, ptr %tslot
+  %vals = inttoptr i64 %vw to ptr
+  %kinds = inttoptr i64 %tw to ptr
+  %vp = getelementptr inbounds i64, ptr %vals, i64 %len
+  %tp = getelementptr inbounds i64, ptr %kinds, i64 %len
+  store i64 %val, ptr %vp
+  store i64 %kind, ptr %tp
+  %nl = add i64 %len, 1
+  store i64 %nl, ptr %s
+  %sw2 = ptrtoint ptr %s to i64
+  ret i64 %sw2
+}
+
+define internal i64 @tsp_set_has_h(ptr %s, i64 %val, i64 %kind) {
+entry:
+  %idx = call i64 @tsp_set_find_h(ptr %s, i64 %val, i64 %kind)
+  %found = icmp sge i64 %idx, 0
+  %r = zext i1 %found to i64
+  ret i64 %r
+}
+
+define internal i64 @tsp_set_delete_h(ptr %s, i64 %val, i64 %kind) {
+entry:
+  %idx = call i64 @tsp_set_find_h(ptr %s, i64 %val, i64 %kind)
+  %found = icmp sge i64 %idx, 0
+  br i1 %found, label %del, label %no
+del:
+  %len = load i64, ptr %s
+  %nl = sub i64 %len, 1
+  %vslot = getelementptr inbounds i64, ptr %s, i64 2
+  %tslot = getelementptr inbounds i64, ptr %s, i64 3
+  %vw = load i64, ptr %vslot
+  %tw = load i64, ptr %tslot
+  %vals = inttoptr i64 %vw to ptr
+  %kinds = inttoptr i64 %tw to ptr
+  %shift = sub i64 %nl, %idx
+  %bytes = shl i64 %shift, 3
+  %has = icmp sgt i64 %shift, 0
+  br i1 %has, label %move, label %setlen
+move:
+  %src_idx = add i64 %idx, 1
+  %vdst = getelementptr inbounds i64, ptr %vals, i64 %idx
+  %vsrc = getelementptr inbounds i64, ptr %vals, i64 %src_idx
+  %tdst = getelementptr inbounds i64, ptr %kinds, i64 %idx
+  %tsrc = getelementptr inbounds i64, ptr %kinds, i64 %src_idx
+  call void @llvm.memmove.p0.p0.i64(ptr %vdst, ptr %vsrc, i64 %bytes, i1 false)
+  call void @llvm.memmove.p0.p0.i64(ptr %tdst, ptr %tsrc, i64 %bytes, i1 false)
+  br label %setlen
+setlen:
+  store i64 %nl, ptr %s
+  ret i64 1
+no:
+  ret i64 0
+}
 "#;

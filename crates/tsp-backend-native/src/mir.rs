@@ -90,6 +90,10 @@ pub struct MirClassInfo {
     pub type_params: Vec<String>,
     /// Ordered field layout: (name, slot, value kind, class name).
     pub field_layout: Vec<(String, usize, MirValueKind, Option<String>)>,
+    /// Vtable slot of `equals` when the class implements `Hashable`, else `-1`.
+    pub hashable_eq_slot: i64,
+    /// Vtable slot of `hashCode` when the class implements `Hashable`, else `-1`.
+    pub hashable_hash_slot: i64,
 }
 
 impl MirModule {
@@ -677,6 +681,9 @@ struct ClassLayout {
     implemented_interfaces: Vec<i64>,
     /// Generic type parameter names.
     type_params: Vec<String>,
+    /// True when the class implements `Hashable` (directly, through an
+    /// interface, or by inheriting from a `Hashable` class).
+    hashable: bool,
 }
 
 #[derive(Debug)]
@@ -729,6 +736,8 @@ pub struct MirBuilder {
     global_class_names: BTreeMap<String, String>,
     /// Interface declarations (key -> (extends names, members)).
     interfaces: BTreeMap<String, (Vec<String>, Vec<ast::InterfaceMember>)>,
+    /// Interfaces that directly extend the standard `Hashable` protocol.
+    hashable_interfaces: BTreeSet<String>,
     /// Default methods attached to classes that implement an interface.
     interface_defaults: BTreeMap<String, Vec<ast::ClassMember>>,
     /// Generator function key -> synthetic iterator class name.
@@ -850,6 +859,7 @@ impl MirBuilder {
             async_return_classes: BTreeMap::new(),
             global_class_names: BTreeMap::new(),
             interfaces: BTreeMap::new(),
+            hashable_interfaces: BTreeSet::new(),
             interface_defaults: BTreeMap::new(),
             generator_classes: BTreeMap::new(),
             async_generator_classes: BTreeSet::new(),
@@ -925,6 +935,22 @@ impl MirBuilder {
                 vtable_methods: layout.vtable_methods.clone(),
                 interfaces: layout.implemented_interfaces.clone(),
                 type_params: layout.type_params.clone(),
+                hashable_eq_slot: if layout.hashable {
+                    layout
+                        .methods
+                        .get("equals")
+                        .map_or(-1, |(slot, _, _, _)| *slot as i64)
+                } else {
+                    -1
+                },
+                hashable_hash_slot: if layout.hashable {
+                    layout
+                        .methods
+                        .get("hashCode")
+                        .map_or(-1, |(slot, _, _, _)| *slot as i64)
+                } else {
+                    -1
+                },
                 field_layout: layout
                     .fields
                     .iter()
@@ -1911,6 +1937,7 @@ impl MirBuilder {
                 ctor_fn: "Error$ctor".to_owned(),
                 implemented_interfaces: Vec::new(),
                 type_params: Vec::new(),
+                hashable: false,
             },
         );
         // Emit `Error$ctor($this, message)` which stores `message` into field 0 (word 2).
@@ -1992,6 +2019,10 @@ impl MirBuilder {
             Some(p) => format!("{p}${}", decl.name.name),
             None => decl.name.name.clone(),
         };
+        let hashable = decl
+            .extends
+            .iter()
+            .any(|ty| self.type_node_mentions_hashable(ty, prefix));
         let extends = decl
             .extends
             .iter()
@@ -1999,6 +2030,9 @@ impl MirBuilder {
             .collect();
         if !self.interfaces.contains_key(&key) {
             self.interface_order.push(key.clone());
+        }
+        if hashable {
+            self.hashable_interfaces.insert(key.clone());
         }
         self.interfaces.insert(key, (extends, decl.members.clone()));
     }
@@ -2065,6 +2099,56 @@ impl MirBuilder {
             }
             _ => None,
         }
+    }
+
+    /// Whether a type node names the standard `Hashable` protocol (directly
+    /// or through a user interface that extends it).
+    fn type_node_mentions_hashable(&self, ty: &ast::TypeNode, prefix: Option<&str>) -> bool {
+        match &ty.kind {
+            ast::TypeNodeKind::Named { name, .. } => {
+                if let Some(key) = self.resolve_interface_key(ty, prefix) {
+                    if self.interface_is_hashable(&key) {
+                        return true;
+                    }
+                    // A locally declared interface that merely shares the name
+                    // `Hashable` is not the standard protocol.
+                    if key == name.name || key.ends_with(&format!("${}", name.name)) {
+                        return false;
+                    }
+                }
+                name.name == "Hashable"
+            }
+            ast::TypeNodeKind::Qualified { name, .. } => name
+                .segments
+                .last()
+                .is_some_and(|segment| segment.name == "Hashable"),
+            ast::TypeNodeKind::Parenthesized(inner) | ast::TypeNodeKind::Readonly(inner) => {
+                self.type_node_mentions_hashable(inner, prefix)
+            }
+            _ => false,
+        }
+    }
+
+    fn interface_is_hashable(&self, key: &str) -> bool {
+        let mut visited = BTreeSet::new();
+        self.interface_is_hashable_inner(key, &mut visited)
+    }
+
+    fn interface_is_hashable_inner(&self, key: &str, visited: &mut BTreeSet<String>) -> bool {
+        if !visited.insert(key.to_owned()) {
+            return false;
+        }
+        if self.hashable_interfaces.contains(key) {
+            return true;
+        }
+        if let Some((extends, _)) = self.interfaces.get(key) {
+            for base in extends {
+                if self.interface_is_hashable_inner(base, visited) {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn collect_interface_default_methods(
@@ -2259,7 +2343,18 @@ impl MirBuilder {
             .iter()
             .map(|p| p.name.name.clone())
             .collect();
-        self.register_class_layout(&key, parent_name, &members, iface_ids, type_params);
+        let hashable = decl
+            .implements
+            .iter()
+            .any(|ty| self.type_node_mentions_hashable(ty, prefix));
+        self.register_class_layout(
+            &key,
+            parent_name,
+            &members,
+            iface_ids,
+            type_params,
+            hashable,
+        );
     }
 
     fn resolve_heritage_class_name(
@@ -2380,11 +2475,17 @@ impl MirBuilder {
         members: &[ast::ClassMember],
         iface_ids: Vec<i64>,
         type_params: Vec<String>,
+        hashable: bool,
     ) {
         if self.classes.contains_key(class_key) {
             return;
         }
         let class_id = (self.class_order.len() + 1) as i64;
+        let parent_hashable = parent_name
+            .as_deref()
+            .and_then(|p| self.classes.get(p))
+            .is_some_and(|layout| layout.hashable);
+        let hashable = hashable || parent_hashable;
         let (
             parent_id,
             mut fields,
@@ -2637,6 +2738,7 @@ impl MirBuilder {
                 ctor_fn,
                 implemented_interfaces,
                 type_params,
+                hashable,
             },
         );
     }
@@ -4702,6 +4804,7 @@ impl MirBuilder {
                 ctor_fn: ctor_fn.clone(),
                 implemented_interfaces: Vec::new(),
                 type_params: Vec::new(),
+                hashable: false,
             },
         );
         self.generator_field_maps
@@ -6469,12 +6572,16 @@ impl MirBuilder {
                     .iter()
                     .map(|p| p.name.name.clone())
                     .collect();
+                let hashable = cls_expr.implements.iter().any(|ty| {
+                    self.type_node_mentions_hashable(ty, self.namespace_prefix.as_deref())
+                });
                 self.register_class_layout(
                     &class_key,
                     parent_name,
                     &cls_expr.members,
                     iface_ids,
                     type_params,
+                    hashable,
                 );
                 let mut static_inits = Vec::new();
                 self.lower_class(

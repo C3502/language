@@ -597,10 +597,19 @@ impl<'a> Codegen<'a> {
 
     fn emit_class_tables(&self, out: &mut String) {
         out.push_str("; Class vtables, hierarchy, interface table and RTTI descriptors\n");
-        let mut parents = vec![0i64; self.module.classes.len().max(1) + 1];
+        let table_len = self.module.classes.len().max(1) + 1;
+        let mut parents = vec![0i64; table_len];
+        let mut class_vtables = vec!["ptr null".to_owned(); table_len];
+        let mut hashable_eq_slots = vec!["i64 -1".to_owned(); table_len];
+        let mut hashable_hash_slots = vec!["i64 -1".to_owned(); table_len];
         for cls in &self.module.classes {
             if (cls.class_id as usize) < parents.len() {
                 parents[cls.class_id as usize] = cls.parent_id;
+                class_vtables[cls.class_id as usize] =
+                    format!("ptr {}", user_vtable_symbol(&cls.name));
+                hashable_eq_slots[cls.class_id as usize] = format!("i64 {}", cls.hashable_eq_slot);
+                hashable_hash_slots[cls.class_id as usize] =
+                    format!("i64 {}", cls.hashable_hash_slot);
             }
             let vtable_sym = user_vtable_symbol(&cls.name);
             if cls.vtable_methods.is_empty() {
@@ -625,9 +634,23 @@ impl<'a> Codegen<'a> {
             .map(|p| format!("i64 {p}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let table_len = parents.len();
         out.push_str(&format!(
             "@.tsp_class_parents = private constant [{table_len} x i64] [ {parent_entries} ]\n"
+        ));
+        out.push_str(&format!(
+            "@.tsp_class_table_len = private constant i64 {table_len}\n"
+        ));
+        out.push_str(&format!(
+            "@.tsp_class_vtables = private constant [{table_len} x ptr] [ {} ]\n",
+            class_vtables.join(", ")
+        ));
+        out.push_str(&format!(
+            "@.tsp_class_hashable_eq_slots = private constant [{table_len} x i64] [ {} ]\n",
+            hashable_eq_slots.join(", ")
+        ));
+        out.push_str(&format!(
+            "@.tsp_class_hashable_hash_slots = private constant [{table_len} x i64] [ {} ]\n",
+            hashable_hash_slots.join(", ")
         ));
         let mut pairs: Vec<(i64, i64)> = Vec::new();
         for cls in &self.module.classes {
@@ -5101,7 +5124,7 @@ ret_false:
                 let kind = self.std_kind_code(args, 1);
                 let mp = self.inttoptr(&recv);
                 return self.emit_std_i64(
-                    "@tsp_map_set",
+                    "@tsp_map_set_h",
                     &[
                         format!("ptr {mp}"),
                         format!("i64 {key}"),
@@ -5115,9 +5138,9 @@ ret_false:
                 let kind = self.std_kind_code(args, 1);
                 let mp = self.inttoptr(&recv);
                 let fname = match method {
-                    "get" => "@tsp_map_get",
-                    "has" => "@tsp_map_has",
-                    _ => "@tsp_map_delete",
+                    "get" => "@tsp_map_get_h",
+                    "has" => "@tsp_map_has_h",
+                    _ => "@tsp_map_delete_h",
                 };
                 return self.emit_std_i64(
                     fname,
@@ -5160,7 +5183,7 @@ ret_false:
                 let kind = self.std_kind_code(args, 1);
                 let sp = self.inttoptr(&recv);
                 return self.emit_std_i64(
-                    "@tsp_set_add",
+                    "@tsp_set_add_h",
                     &[
                         format!("ptr {sp}"),
                         format!("i64 {val}"),
@@ -5173,9 +5196,9 @@ ret_false:
                 let kind = self.std_kind_code(args, 1);
                 let sp = self.inttoptr(&recv);
                 let fname = if method == "has" {
-                    "@tsp_set_has"
+                    "@tsp_set_has_h"
                 } else {
-                    "@tsp_set_delete"
+                    "@tsp_set_delete_h"
                 };
                 return self.emit_std_i64(
                     fname,
