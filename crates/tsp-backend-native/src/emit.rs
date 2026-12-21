@@ -2688,8 +2688,13 @@ ret_false:
         let left_ptr = self.inttoptr(left);
         let right_ptr = self.inttoptr(right);
         let cmp_i32 = self.fn_ctx.fresh_reg();
+        let helper = if matches!(op, "==" | "===" | "!=" | "!==") {
+            "@strcmp"
+        } else {
+            "@tsp_string_compare_utf16"
+        };
         self.fn_ctx.push_inst(&format!(
-            "{cmp_i32} = call i32 @strcmp(ptr {left_ptr}, ptr {right_ptr})"
+            "{cmp_i32} = call i32 {helper}(ptr {left_ptr}, ptr {right_ptr})"
         ));
         let pred = match op {
             "==" | "===" => "eq",
@@ -2912,6 +2917,26 @@ ret_false:
             ));
             self.fn_ctx
                 .push_inst(&format!("store i64 {elem_val}, ptr {slot_ptr}"));
+        }
+        self.ptrtoint(&arr_ptr)
+    }
+
+    fn emit_word_array(&mut self, values: &[String]) -> String {
+        let count = values.len();
+        let bytes = 8 + count * 8;
+        let arr_ptr = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{arr_ptr} = call ptr @tsp_alloc(i64 {bytes})"));
+        self.fn_ctx
+            .push_inst(&format!("store i64 {count}, ptr {arr_ptr}"));
+        for (index, value) in values.iter().enumerate() {
+            let slot_ptr = self.fn_ctx.fresh_reg();
+            self.fn_ctx.push_inst(&format!(
+                "{slot_ptr} = getelementptr inbounds i64, ptr {arr_ptr}, i64 {}",
+                index + 1
+            ));
+            self.fn_ctx
+                .push_inst(&format!("store i64 {value}, ptr {slot_ptr}"));
         }
         self.ptrtoint(&arr_ptr)
     }
@@ -4099,10 +4124,7 @@ ret_false:
                     );
                 }
                 if ak == MirValueKind::String && bk == MirValueKind::String {
-                    return self.emit_std_i64(
-                        "@tsp_string_equal",
-                        &[format!("i64 {aw}"), format!("i64 {bw}")],
-                    );
+                    return self.emit_string_compare("==", &aw, &bw);
                 }
                 let eq = self.fn_ctx.fresh_reg();
                 self.fn_ctx
@@ -4199,6 +4221,138 @@ ret_false:
                     acc = self.emit_string_concat(&acc, &code_point);
                 }
                 return acc;
+            }
+            "String_raw" => {
+                let Some(&template) = args.first() else {
+                    return self.ptrtoint("@.tsp_empty_str");
+                };
+                let Some(template_class) = self
+                    .module
+                    .expression_class_names
+                    .get(template.index())
+                    .cloned()
+                    .flatten()
+                else {
+                    self.unsupported("String.raw 的模板对象");
+                    return self.ptrtoint("@.tsp_empty_str");
+                };
+                let Some(layout) = self
+                    .module
+                    .classes
+                    .iter()
+                    .find(|class| class.name == template_class)
+                else {
+                    self.unsupported("String.raw 的模板对象");
+                    return self.ptrtoint("@.tsp_empty_str");
+                };
+                let template_word = self.emit_expression(template);
+                let (raw_word, raw_kind, raw_class) =
+                    if let Some((_, raw_slot, raw_kind, raw_class)) = layout
+                        .field_layout
+                        .iter()
+                        .find(|(name, _, _, _)| name == "raw")
+                    {
+                        let template_ptr = self.inttoptr(&template_word);
+                        let raw_slot_ptr = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!(
+                        "{raw_slot_ptr} = getelementptr inbounds i64, ptr {template_ptr}, i64 {}",
+                        2 + raw_slot
+                    ));
+                        (self.load_i64(&raw_slot_ptr), *raw_kind, raw_class.clone())
+                    } else {
+                        let getter_name = format!("{template_class}$get$raw");
+                        let Some(raw_slot) = layout
+                            .vtable_methods
+                            .iter()
+                            .position(|name| name == &getter_name)
+                        else {
+                            self.unsupported("String.raw 的模板对象缺少 raw 字段");
+                            return self.ptrtoint("@.tsp_empty_str");
+                        };
+                        (
+                            self.emit_virtual_call_with_word(&template_word, raw_slot, &[]),
+                            self.module
+                                .function_return_kinds
+                                .get(&getter_name)
+                                .copied()
+                                .unwrap_or(MirValueKind::Unknown),
+                            self.module
+                                .function_return_classes
+                                .get(&getter_name)
+                                .cloned(),
+                        )
+                    };
+                let raw_ptr = self.inttoptr(&raw_word);
+                let (raw_mode, length_thunk, get_thunk) = if raw_kind == MirValueKind::Array {
+                    ("1".to_owned(), "null".to_owned(), "null".to_owned())
+                } else if let Some(raw_class) = raw_class {
+                    let Some(raw_layout) = self
+                        .module
+                        .classes
+                        .iter()
+                        .find(|class| class.name == raw_class)
+                    else {
+                        self.unsupported("String.raw 的 raw 源类型");
+                        return self.ptrtoint("@.tsp_empty_str");
+                    };
+                    let length_name = format!("{raw_class}$get$length");
+                    let Some(length_slot) = raw_layout
+                        .vtable_methods
+                        .iter()
+                        .position(|name| name == &length_name)
+                    else {
+                        self.unsupported("String.raw 的 raw 源缺少 length");
+                        return self.ptrtoint("@.tsp_empty_str");
+                    };
+                    let get_name = format!("{raw_class}$get");
+                    let Some(get_slot) = raw_layout
+                        .vtable_methods
+                        .iter()
+                        .position(|name| name == &get_name)
+                    else {
+                        self.unsupported("String.raw 的 raw 源缺少 get");
+                        return self.ptrtoint("@.tsp_empty_str");
+                    };
+                    let vtable_slot = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{vtable_slot} = getelementptr inbounds i64, ptr {raw_ptr}, i64 1"
+                    ));
+                    let vtable = self.load_ptr(&vtable_slot);
+                    let length_slot_ptr = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{length_slot_ptr} = getelementptr inbounds ptr, ptr {vtable}, i64 {length_slot}"
+                    ));
+                    let length_thunk = self.load_ptr(&length_slot_ptr);
+                    let get_slot_ptr = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{get_slot_ptr} = getelementptr inbounds ptr, ptr {vtable}, i64 {get_slot}"
+                    ));
+                    let get_thunk = self.load_ptr(&get_slot_ptr);
+                    ("0".to_owned(), length_thunk, get_thunk)
+                } else {
+                    self.unsupported("String.raw 的 raw 源类型");
+                    return self.ptrtoint("@.tsp_empty_str");
+                };
+
+                let substitutions = args[1..]
+                    .iter()
+                    .map(|&arg| {
+                        let value = self.emit_expression(arg);
+                        self.emit_value_to_string(&value, self.expression_value_kind(arg))
+                    })
+                    .collect::<Vec<_>>();
+                let substitutions_word = self.emit_word_array(&substitutions);
+                let substitutions_ptr = self.inttoptr(&substitutions_word);
+                return self.emit_std_ptr(
+                    "@tsp_string_raw",
+                    &[
+                        format!("ptr {raw_ptr}"),
+                        format!("i64 {raw_mode}"),
+                        format!("ptr {length_thunk}"),
+                        format!("ptr {get_thunk}"),
+                        format!("ptr {substitutions_ptr}"),
+                    ],
+                );
             }
             "ta_get" => {
                 let ta = self.std_word(args, 0, "0");
@@ -4422,6 +4576,81 @@ ret_false:
     ) -> String {
         let recv = self.std_word(args, 0, "0");
         match (recv_kind, method) {
+            ("Int" | "Boolean", "hashCode") => return recv,
+            ("Float", "hashCode") => {
+                let value = self.bitcast_i64_to_double(&recv);
+                let is_zero = self.emit_fcmp("oeq", &value, "0.0");
+                let zero = self.is_nonzero(&is_zero);
+                let hash = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{hash} = select i1 {zero}, i64 0, i64 {recv}"));
+                return hash;
+            }
+            ("Int" | "Float", "compareTo") => {
+                let rhs = self.std_word(args, 1, "0");
+                let helper = if recv_kind == "Float" {
+                    let rhs_kind = self.expression_value_kind(args[1]);
+                    let rhs = self.std_to_double(&rhs, rhs_kind);
+                    let lhs = self.bitcast_i64_to_double(&recv);
+                    return self.emit_std_i64(
+                        "@tsp_float_compare",
+                        &[format!("double {lhs}"), format!("double {rhs}")],
+                    );
+                } else {
+                    "@tsp_int_compare"
+                };
+                return self.emit_std_i64(helper, &[format!("i64 {recv}"), format!("i64 {rhs}")]);
+            }
+            ("String", "equals") => {
+                let rhs = self.std_word(args, 1, "0");
+                return self.emit_string_compare("==", &recv, &rhs);
+            }
+            ("String", "compareTo") => {
+                let rhs = self.std_word(args, 1, "0");
+                let lhs_ptr = self.inttoptr(&recv);
+                let rhs_ptr = self.inttoptr(&rhs);
+                let cmp = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{cmp} = call i32 @tsp_string_compare_utf16(ptr {lhs_ptr}, ptr {rhs_ptr})"
+                ));
+                let order = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{order} = add i32 {cmp}, 1"));
+                let word = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{word} = zext i32 {order} to i64"));
+                return word;
+            }
+            ("String", "hashCode") => {
+                let ptr = self.inttoptr(&recv);
+                return self.emit_std_i64("@tsp_string_hash", &[format!("ptr {ptr}")]);
+            }
+            ("String", "get") => {
+                let index = self.std_word(args, 1, "0");
+                return self.emit_index(args[0], &recv, &index);
+            }
+            ("String", "iterator") => {
+                let class = self
+                    .module
+                    .classes
+                    .iter()
+                    .find(|class| class.name == "$StringIterator")
+                    .expect("the String iterator class is registered before lowering");
+                let class_id = class.class_id;
+                let vtable = user_vtable_symbol(&class.name);
+                let text = self.inttoptr(&recv);
+                return self.emit_std_i64(
+                    "@tsp_string_iterator_new",
+                    &[
+                        format!("ptr {text}"),
+                        format!("i64 {class_id}"),
+                        format!("ptr {vtable}"),
+                    ],
+                );
+            }
+            ("StringIterator", "next") => {
+                return self.emit_std_i64("@tsp_string_iterator_next", &[format!("i64 {recv}")]);
+            }
             ("String", "length") => {
                 let p = self.inttoptr(&recv);
                 return self.emit_std_i64("@tsp_strlen", &[format!("ptr {p}")]);
@@ -5812,6 +6041,13 @@ ret_false:
         let reg = self.fn_ctx.fresh_reg();
         self.fn_ctx
             .push_inst(&format!("{reg} = load i64, ptr {ptr}"));
+        reg
+    }
+
+    fn load_ptr(&mut self, ptr: &str) -> String {
+        let reg = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{reg} = load ptr, ptr {ptr}"));
         reg
     }
 

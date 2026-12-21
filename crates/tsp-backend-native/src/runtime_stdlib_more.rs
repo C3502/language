@@ -491,10 +491,33 @@ entry:
   ret ptr %d
 }
 
+; Ordering: Less = 0, Equal = 1, Greater = 2, Unordered = 3.
+define internal i64 @tsp_int_compare(i64 %a, i64 %b) {
+entry:
+  %eq = icmp eq i64 %a, %b
+  %lt = icmp slt i64 %a, %b
+  %ordered = select i1 %lt, i64 0, i64 2
+  %result = select i1 %eq, i64 1, i64 %ordered
+  ret i64 %result
+}
+
+define internal i64 @tsp_float_compare(double %a, double %b) {
+entry:
+  %unordered = fcmp uno double %a, %b
+  %eq = fcmp oeq double %a, %b
+  %lt = fcmp olt double %a, %b
+  %different = select i1 %lt, i64 0, i64 2
+  %ordered = select i1 %eq, i64 1, i64 %different
+  %result = select i1 %unordered, i64 3, i64 %ordered
+  ret i64 %result
+}
+
 define internal i64 @tsp_error_new(ptr %message, i64 %cause) {
 entry:
   %p = call ptr @tsp_alloc(i64 48)
   store i64 1, ptr %p
+  %vtable = getelementptr inbounds i64, ptr %p, i64 1
+  store ptr @"tsp_vtable_Error", ptr %vtable
   %mslot = getelementptr inbounds i64, ptr %p, i64 2
   %mw = ptrtoint ptr %message to i64
   store i64 %mw, ptr %mslot
@@ -515,7 +538,9 @@ entry:
   %mslot = getelementptr inbounds i64, ptr %p, i64 2
   %mw = load i64, ptr %mslot
   %m = inttoptr i64 %mw to ptr
-  ret ptr %m
+  %missing = icmp eq ptr %m, null
+  %message = select i1 %missing, ptr @.tsp_empty_str, ptr %m
+  ret ptr %message
 }
 
 define internal ptr @tsp_error_name(i64 %err) {
@@ -547,12 +572,15 @@ define internal ptr @tsp_error_to_string(i64 %err) {
 entry:
   %n = call ptr @tsp_error_name(i64 %err)
   %m = call ptr @tsp_error_message(i64 %err)
-  %mn = icmp eq ptr %m, null
-  br i1 %mn, label %justname, label %chklen
-chklen:
-  %len = call i64 @strlen(ptr %m)
-  %zero = icmp eq i64 %len, 0
-  br i1 %zero, label %justname, label %both
+  %first_name_byte = load i8, ptr %n
+  %name_empty = icmp eq i8 %first_name_byte, 0
+  br i1 %name_empty, label %justmessage, label %checkmessage
+justmessage:
+  ret ptr %m
+checkmessage:
+  %first_message_byte = load i8, ptr %m
+  %message_empty = icmp eq i8 %first_message_byte, 0
+  br i1 %message_empty, label %justname, label %both
 both:
   %c = call ptr @tsp_string_concat(ptr %n, ptr @.tsp_err_colon)
   %out = call ptr @tsp_string_concat(ptr %c, ptr %m)
