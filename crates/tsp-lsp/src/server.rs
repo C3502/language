@@ -1436,18 +1436,30 @@ impl Server {
                 }
             }
         }
-        let Some(declaration) = document.declaration_for_word(word) else {
+        if let Some(declaration) = document.declaration_for_word(word) {
+            return Ok(json!({
+                "contents": {
+                    "kind": "markdown",
+                    "value": format!(
+                        "{} `{}`\n\n```tsp\n{}\n```",
+                        declaration.kind.label(),
+                        declaration.name,
+                        declaration.detail
+                    )
+                },
+                "range": document.range_json(word.span)
+            }));
+        }
+        let Some(documentation) = (!word.member)
+            .then(|| analysis::keyword_documentation(&word.text))
+            .flatten()
+        else {
             return Ok(Value::Null);
         };
         Ok(json!({
             "contents": {
                 "kind": "markdown",
-                "value": format!(
-                    "{} `{}`\n\n```tsp\n{}\n```",
-                    declaration.kind.label(),
-                    declaration.name,
-                    declaration.detail
-                )
+                "value": documentation
             },
             "range": document.range_json(word.span)
         }))

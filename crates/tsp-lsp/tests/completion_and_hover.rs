@@ -1602,3 +1602,25 @@ fn member_completion_uses_inferred_function_return_type() {
     let labels = completion_labels(&mut server, incomplete, incomplete.len() - 1);
     assert_contains(&labels, &["count"]);
 }
+
+#[test]
+fn hover_shows_keyword_documentation() {
+    let source = "function choose(flag: Boolean): void {}\n";
+    let mut server = open(source);
+    let text = hover_text(
+        &mut server,
+        source,
+        source.find("function").expect("keyword"),
+    );
+    assert!(
+        text.contains("声明函数"),
+        "unexpected keyword hover: {text}"
+    );
+    let class_source = "class Box {}\n";
+    let mut server = open(class_source);
+    let text = hover_text(&mut server, class_source, 0);
+    assert!(
+        text.contains("声明具有构造器"),
+        "unexpected keyword hover: {text}"
+    );
+}
