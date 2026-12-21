@@ -1209,6 +1209,8 @@ jobs:
 
       - name: Verify VSIX layout
         if: matrix.web != true
+        env:
+          TARGET: ${{ matrix.target }}
         run: |
           vsix="packages/vscode/tsp-vscode-${{ matrix.target }}.vsix"
           unzip -l "$vsix" | grep -Fq "server/native/node_modules/${{ matrix.native_package }}/${{ matrix.native_binary }}"
@@ -1216,13 +1218,13 @@ jobs:
           unzip -l "$vsix" | grep -Fq "server/native/node_modules/tsp-native-wasm32-wasi/tsp-native.wasm32-wasi.wasm"
           unzip -l "$vsix" | grep -Fq "server/native/node_modules/tsp-native-wasm32-wasip1/tsp-native.wasm32-wasip1.wasm"
           rust_server="server/language-server/tsp"
-          if [[ "${{ matrix.target }}" == win32-* ]]; then
-            rust_server="${rust_server}.exe"
-          fi
           rust_server_lsp="server/language-server/tsp-lsp"
-          if [[ "${{ matrix.target }}" == win32-* ]]; then
-            rust_server_lsp="${rust_server_lsp}.exe"
-          fi
+          case "$TARGET" in
+            win32-*)
+              rust_server="${rust_server}.exe"
+              rust_server_lsp="${rust_server_lsp}.exe"
+              ;;
+          esac
           if ! unzip -l "$vsix" | grep -Fq "$rust_server" \
             && ! unzip -l "$vsix" | grep -Fq "$rust_server_lsp"; then
             echo "VSIX is missing the Rust language server binary" >&2

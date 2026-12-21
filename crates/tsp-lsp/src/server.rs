@@ -4449,7 +4449,7 @@ impl SemanticWorkspace {
             SemanticTarget::Std(target) => {
                 let file = stdlib_files::file(&target.module)?;
                 file.has_declaration_of_kind(&target.name, stdlib_files::DeclarationKind::Namespace)
-                    .then(|| NamespaceReceiver::Namespace {
+                    .then_some(NamespaceReceiver::Namespace {
                         uri: target.uri,
                         path: target.name,
                     })
@@ -8092,7 +8092,7 @@ mod tests {
             Some(&json!("**/*.tsp"))
         );
 
-        let opened = server.handle_message(json!({
+        server.handle_message(json!({
             "jsonrpc": "2.0",
             "id": "__test_initialize__",
             "method": "initialize",
@@ -8323,7 +8323,7 @@ function platformName(): Int {
 
 platformName()
 "#;
-        let opened = server.handle_message(json!({
+        server.handle_message(json!({
             "jsonrpc": "2.0",
             "id": "__test_initialize__",
             "method": "initialize",
@@ -8415,7 +8415,7 @@ native()
 const selected = native
 "#;
         let uri = "file:///target-e2e.tsp";
-        let opened = server.handle_message(json!({
+        server.handle_message(json!({
             "jsonrpc": "2.0",
             "id": "__test_initialize__",
             "method": "initialize",
@@ -8613,7 +8613,7 @@ function customAnnotated(): Int {
 customAnnotated()
 "#;
         let uri = "file:///shadowed-target-annotation.tsp";
-        let opened = server.handle_message(json!({
+        server.handle_message(json!({
             "jsonrpc": "2.0",
             "id": "__test_initialize__",
             "method": "initialize",
@@ -8653,7 +8653,7 @@ customAnnotated()
     fn keeps_analysis_for_validation_diagnostics() {
         let mut server = Server::new();
         let source = "class Box {\n  value: Int;\n  value: String;\n}\n";
-        let opened = server.handle_message(json!({
+        server.handle_message(json!({
             "jsonrpc": "2.0",
             "id": "__test_initialize__",
             "method": "initialize",
@@ -12249,7 +12249,7 @@ customAnnotated()
         let dependency_uri = path_to_file_uri(&dependency_path);
         let main_uri = path_to_file_uri(&main_path);
         let mut server = Server::new();
-        let opened = server.handle_message(json!({
+        server.handle_message(json!({
             "jsonrpc": "2.0",
             "id": "__test_initialize__",
             "method": "initialize",
@@ -12823,7 +12823,7 @@ customAnnotated()
         );
         let uri = "file:///published-match-diagnostic.tsp";
         let mut server = Server::new();
-        let opened = server.handle_message(json!({
+        server.handle_message(json!({
             "jsonrpc": "2.0",
             "id": "__test_initialize__",
             "method": "initialize",

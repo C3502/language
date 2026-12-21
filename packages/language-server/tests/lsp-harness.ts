@@ -71,7 +71,8 @@ export class LspSession {
           this.pending.delete(message.id)
           resolve(message)
         }
-      } else if (message.method) {
+      }
+      else if (message.method) {
         this.notifications.push(message)
       }
     }
