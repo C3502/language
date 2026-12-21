@@ -1746,8 +1746,36 @@ impl Server {
     }
 
     fn document_links(&self, params: Value) -> Result<Value, String> {
-        let _ = params;
-        Ok(json!([]))
+        let Some(document) = self.document_for_params(&params) else {
+            return Ok(json!([]));
+        };
+        let Ok(source_file) = document.parse_syntax() else {
+            return Ok(json!([]));
+        };
+        let mut links = Vec::new();
+        let mut static_links: Vec<(String, Span)> = Vec::new();
+        collect_static_module_links(&source_file.statements, &mut static_links);
+        let dynamic_links: Vec<(String, Span)> = scan_dynamic_import_literals(&document.text)
+            .into_iter()
+            .map(|(s, span)| (s.to_owned(), span))
+            .collect();
+        let all_links: Vec<(String, Span)> =
+            static_links.into_iter().chain(dynamic_links).collect();
+        for (source, span) in all_links {
+            let Some(target) = self.module_target(&document.uri, &source) else {
+                continue;
+            };
+            let ((start_line, start_character), (end_line, end_character)) =
+                document.line_index.range(&document.text, span);
+            links.push(json!({
+                "range": {
+                    "start": { "line": start_line, "character": start_character },
+                    "end": { "line": end_line, "character": end_character }
+                },
+                "target": target,
+            }));
+        }
+        Ok(Value::Array(links))
     }
 
     fn completion(&self, params: Value) -> Result<Value, String> {
@@ -6665,6 +6693,7 @@ fn initialize_result() -> Value {
             "documentHighlightProvider": true,
             "foldingRangeProvider": true,
             "selectionRangeProvider": true,
+            "documentLinkProvider": true,
             "completionProvider": {
                 "triggerCharacters": ["@", ".", "?", "/", "\"", "'"]
             },
@@ -7608,6 +7637,133 @@ fn collect_imports<'statement>(
     }
 }
 
+/// Collects `(specifier, literal-span)` pairs for every static module
+/// reference: `import ... from "..."` and re-exports
+/// (`export ... from "..."`, `export * [as Name] from "..."`), recursing
+/// into namespaces, `declare global` and exported declarations.
+fn collect_static_module_links(statements: &[Statement], out: &mut Vec<(String, Span)>) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Import(import) => {
+                out.push((import.source.value.clone(), import.source.span));
+            }
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(declaration)
+                | ExportKind::DefaultDeclaration(declaration) => {
+                    collect_static_module_links(std::slice::from_ref(declaration.as_ref()), out);
+                }
+                ExportKind::Named {
+                    source: Some(source),
+                    ..
+                } => {
+                    out.push((source.value.clone(), source.span));
+                }
+                ExportKind::All { source, .. } => {
+                    out.push((source.value.clone(), source.span));
+                }
+                ExportKind::DefaultExpression(_) | ExportKind::Named { source: None, .. } => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                collect_static_module_links(&namespace.body, out);
+            }
+            StatementKind::DeclareGlobal(declare_global) => {
+                collect_static_module_links(&declare_global.body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Finds literal dynamic imports `import("...")` / `import ('...')` in the
+/// raw text, skipping comments and unrelated string contents. Only the
+/// specifier and its literal span are returned; resolution is left to the
+/// caller so non-literal arguments are ignored by construction.
+fn scan_dynamic_import_literals(text: &str) -> Vec<(&str, Span)> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        // Skip line and block comments.
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'/' {
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        // Skip string / template literals so `import(` inside them is ignored.
+        if bytes[i] == b'"' || bytes[i] == b'\'' || bytes[i] == b'`' {
+            let quote = bytes[i];
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i = (i + 2).min(bytes.len());
+                } else if bytes[i] == quote {
+                    i += 1;
+                    break;
+                } else {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+        if text[i..].starts_with("import") {
+            let after = i + "import".len();
+            let mut j = after;
+            while j < bytes.len() && matches!(bytes[j], b' ' | b'\t' | b'\r' | b'\n') {
+                j += 1;
+            }
+            if j < bytes.len() && bytes[j] == b'(' {
+                let mut k = j + 1;
+                while k < bytes.len() && matches!(bytes[k], b' ' | b'\t' | b'\r' | b'\n') {
+                    k += 1;
+                }
+                if k < bytes.len() && (bytes[k] == b'"' || bytes[k] == b'\'') {
+                    let quote = bytes[k];
+                    let start = k;
+                    k += 1;
+                    let value_start = k;
+                    let mut escaped = false;
+                    while k < bytes.len() {
+                        if escaped {
+                            escaped = false;
+                        } else if bytes[k] == b'\\' {
+                            escaped = true;
+                        } else if bytes[k] == quote {
+                            break;
+                        }
+                        k += 1;
+                    }
+                    if k < bytes.len() {
+                        let mut m = k + 1;
+                        while m < bytes.len() && matches!(bytes[m], b' ' | b'\t' | b'\r' | b'\n') {
+                            m += 1;
+                        }
+                        if m < bytes.len() && bytes[m] == b')' {
+                            if let Some(value) = text.get(value_start..k) {
+                                out.push((value, Span { start, end: k + 1 }));
+                            }
+                            i = m + 1;
+                            continue;
+                        }
+                    }
+                }
+            }
+            i = after;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
 fn module_export_name_text(name: &ModuleExportName) -> String {
     match name {
         ModuleExportName::Identifier(identifier) => identifier.name.clone(),
@@ -7767,7 +7923,7 @@ mod tests {
         file_uri_path, file_uri_path_for_style, path_to_file_uri, path_to_file_uri_with_style,
         PathUriStyle,
     };
-    use super::Server;
+    use super::{scan_dynamic_import_literals, Server};
     use serde_json::{json, Value};
     use std::collections::BTreeSet;
     use std::fs;
@@ -9095,7 +9251,23 @@ customAnnotated()
                 "textDocument": {"uri": "file:///workspace/main.tsp"}
             }
         }));
-        assert_eq!(links[0].pointer("/result"), Some(&json!([])));
+        let link_result = links[0]
+            .pointer("/result")
+            .and_then(Value::as_array)
+            .expect("document links");
+        assert_eq!(link_result.len(), 1, "{links:?}");
+        assert_eq!(
+            link_result[0]["target"],
+            json!("file:///workspace/%F0%9F%98%80/types.tsp")
+        );
+        assert_eq!(
+            link_result[0]["range"]["start"],
+            json!({"line": 0, "character": 22})
+        );
+        assert_eq!(
+            link_result[0]["range"]["end"],
+            json!({"line": 0, "character": 34})
+        );
         let definition = language_request_at(
             &mut server,
             2,
@@ -9108,6 +9280,25 @@ customAnnotated()
             definition.pointer("/result/uri"),
             Some(&json!("file:///workspace/%F0%9F%98%80/types.tsp"))
         );
+    }
+
+    #[test]
+    fn scans_only_literal_dynamic_imports() {
+        let text = concat!(
+            "// import(\"./commented\")\n",
+            "const s = \"import(\\'./in-string\\')\"\n",
+            "const a = import(\"./real\")\n",
+            "const b = import( './spaced' )\n",
+            "const c = import(path)\n",
+            "const d = import(\"./unterminated\n",
+        );
+        let found = scan_dynamic_import_literals(text);
+        assert_eq!(
+            found.iter().map(|(source, _)| *source).collect::<Vec<_>>(),
+            ["./real", "./spaced"]
+        );
+        assert_eq!(&text[found[0].1.start..found[0].1.end], "\"./real\"");
+        assert_eq!(&text[found[1].1.start..found[1].1.end], "'./spaced'");
     }
 
     #[test]
@@ -11721,7 +11912,13 @@ customAnnotated()
                 "textDocument": {"uri": main_uri}
             }
         }));
-        assert_eq!(links[0]["result"], json!([]));
+        let link_result = links[0]["result"].as_array().expect("document links");
+        assert_eq!(link_result.len(), 1, "{links:?}");
+        assert_eq!(link_result[0]["target"], json!(lazy_uri));
+        assert_eq!(
+            link_result[0]["range"]["start"],
+            json!({"line": 0, "character": 20})
+        );
         let definition = language_request_at(
             &mut server,
             98,
@@ -12801,7 +12998,14 @@ class Admin extends User {}
         );
         assert_eq!(definition["result"]["uri"], dep_uri);
         let links = server.handle_message(json!({"id":5,"method":"textDocument/documentLink","params":{"textDocument":{"uri":uri}}}));
-        assert_eq!(links[0]["result"], json!([]));
+        let link_result = links[0]["result"].as_array().expect("document links");
+        assert!(!link_result.is_empty(), "{links:?}");
+        assert!(
+            link_result
+                .iter()
+                .all(|link| link["target"] == json!(dep_uri)),
+            "{link_result:?}"
+        );
         server.handle_message(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"removed":[second_folder],"added":[]}}}));
         assert_eq!(query(&mut server, "Other"), json!([]));
         server.handle_message(json!({"method":"workspace/didChangeWorkspaceFolders","params":{"event":{"removed":[],"added":[second_folder]}}}));

@@ -1322,7 +1322,7 @@ fn fallback_prelude_completion_survives_other_incomplete_member_lines() {
 }
 
 #[test]
-fn module_specifiers_hover_define_and_have_no_document_links() {
+fn module_specifiers_hover_define_and_have_document_links() {
     let directory = std::env::temp_dir().join(format!(
         "tsp-lsp-module-hover-{}-{}",
         std::process::id(),
@@ -1425,7 +1425,13 @@ fn module_specifiers_hover_define_and_have_no_document_links() {
         source,
         0,
     );
-    assert_eq!(links.pointer("/result"), Some(&json!([])));
+    let link_array = links.pointer("/result").and_then(Value::as_array).expect("document links");
+    assert_eq!(link_array.len(), 4, "{links:?}");
+    let targets: Vec<&str> = link_array.iter().filter_map(|link| link["target"].as_str()).collect();
+    assert!(targets.iter().any(|target| target.ends_with("std/process.d.tsp")), "{targets:?}");
+    assert!(targets.iter().any(|target| target.ends_with("std/index.d.tsp")), "{targets:?}");
+    assert!(targets.contains(&doc_uri.as_str()), "{targets:?}");
+    assert!(targets.contains(&plain_uri.as_str()), "{targets:?}");
     fs::remove_dir_all(directory).expect("remove module test directory");
 }
 
