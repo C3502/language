@@ -5,6 +5,54 @@ pub(crate) fn stdlib_collections_runtime_ir() -> &'static str {
 }
 
 const STD_COLLECTIONS_IR: &str = r#"
+@.tsp_runtime_strings = private constant [6 x ptr] [
+  ptr @.tsp_empty_str,
+  ptr @.tsp_comma_str,
+  ptr @.tsp_null_str,
+  ptr @.tsp_undefined_str,
+  ptr @.tsp_true_str,
+  ptr @.tsp_false_str
+]
+
+define internal i64 @tsp_is_static_string_ptr(i64 %v) {
+entry:
+  br label %runtime_loop
+runtime_loop:
+  %ri = phi i64 [ 0, %entry ], [ %rnext, %runtime_next ]
+  %rdone = icmp sge i64 %ri, 6
+  br i1 %rdone, label %module_init, label %runtime_check
+runtime_check:
+  %rslot = getelementptr inbounds [6 x ptr], ptr @.tsp_runtime_strings, i64 0, i64 %ri
+  %rptr = load ptr, ptr %rslot
+  %rword = ptrtoint ptr %rptr to i64
+  %req = icmp eq i64 %rword, %v
+  br i1 %req, label %yes, label %runtime_next
+runtime_next:
+  %rnext = add i64 %ri, 1
+  br label %runtime_loop
+module_init:
+  %mhead = load ptr, ptr @.tsp_module_strings
+  br label %module_loop
+module_loop:
+  %mnode = phi ptr [ %mhead, %module_init ], [ %mnext, %module_next ]
+  %mdone = icmp eq ptr %mnode, null
+  br i1 %mdone, label %no, label %module_check
+module_check:
+  %mptrslot = getelementptr inbounds { ptr, ptr }, ptr %mnode, i64 0, i32 0
+  %mptr = load ptr, ptr %mptrslot
+  %mword = ptrtoint ptr %mptr to i64
+  %meq = icmp eq i64 %mword, %v
+  br i1 %meq, label %yes, label %module_next
+module_next:
+  %mnextslot = getelementptr inbounds { ptr, ptr }, ptr %mnode, i64 0, i32 1
+  %mnext = load ptr, ptr %mnextslot
+  br label %module_loop
+yes:
+  ret i64 1
+no:
+  ret i64 0
+}
+
 ; ===== Array helpers =====
 define internal i64 @tsp_array_pop(ptr %arr) {
 entry:
@@ -186,8 +234,12 @@ entry:
 
 define internal ptr @tsp_value_to_string_heuristic(i64 %v) {
 entry:
-  %isptr = icmp ugt i64 %v, 65536
-  br i1 %isptr, label %asstr, label %asnum
+  %heap = call i64 @tsp_is_heap_ptr(i64 %v)
+  %static = call i64 @tsp_is_static_string_ptr(i64 %v)
+  %hasheap = icmp ne i64 %heap, 0
+  %hasstatic = icmp ne i64 %static, 0
+  %hasptr = or i1 %hasheap, %hasstatic
+  br i1 %hasptr, label %asstr, label %asnum
 asstr:
   %p = inttoptr i64 %v to ptr
   ret ptr %p
@@ -724,8 +776,16 @@ entry:
 
 define internal i64 @tsp_cmp_values(i64 %a, i64 %b) {
 entry:
-  %ap = icmp ugt i64 %a, 65536
-  %bp = icmp ugt i64 %b, 65536
+  %aheap = call i64 @tsp_is_heap_ptr(i64 %a)
+  %bheap = call i64 @tsp_is_heap_ptr(i64 %b)
+  %astatic = call i64 @tsp_is_static_string_ptr(i64 %a)
+  %bstatic = call i64 @tsp_is_static_string_ptr(i64 %b)
+  %ahasptr = icmp ne i64 %aheap, 0
+  %bhasptr = icmp ne i64 %bheap, 0
+  %ahasstatic = icmp ne i64 %astatic, 0
+  %bhasstatic = icmp ne i64 %bstatic, 0
+  %ap = or i1 %ahasptr, %ahasstatic
+  %bp = or i1 %bhasptr, %bhasstatic
   %bothp = and i1 %ap, %bp
   br i1 %bothp, label %strcmpb, label %numcmp
 strcmpb:

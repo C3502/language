@@ -248,9 +248,6 @@ impl StringTable {
     }
 
     fn emit(&self, out: &mut String) {
-        if self.entries.is_empty() {
-            return;
-        }
         out.push_str("\n; Module string constants\n");
         for (symbol, bytes) in &self.entries {
             let len = bytes.len() + 1;
@@ -267,6 +264,25 @@ impl StringTable {
             }
             out.push_str("\\00\"\n");
         }
+        for index in (0..self.entries.len()).rev() {
+            let symbol = &self.entries[index].0;
+            let next = if index + 1 < self.entries.len() {
+                format!("@.tsp_module_string_node_{}", index + 1)
+            } else {
+                "null".to_owned()
+            };
+            out.push_str(&format!(
+                "@.tsp_module_string_node_{index} = private constant {{ ptr, ptr }} {{ ptr {symbol}, ptr {next} }}\n"
+            ));
+        }
+        let head = if self.entries.is_empty() {
+            "null".to_owned()
+        } else {
+            "@.tsp_module_string_node_0".to_owned()
+        };
+        out.push_str(&format!(
+            "@.tsp_module_strings = private global ptr {head}\n"
+        ));
     }
 }
 

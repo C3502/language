@@ -3043,6 +3043,19 @@ Console.log(Array.from([4, 5]).join(","))
 }
 
 #[test]
+fn handles_large_integer_array_join_and_default_sort_without_dereferencing_integers() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+Console.log([70000].join(" "))
+Console.log([70001, 70000].sort().join(" "))
+Console.log(["x", "y"].join(","))
+"#,
+        "70000\n70000 70001\nx,y\n",
+    );
+}
+
+#[test]
 fn runs_stdlib_map_and_set() {
     assert_native_stdout(
         r#"import { Console } from "std/process"
