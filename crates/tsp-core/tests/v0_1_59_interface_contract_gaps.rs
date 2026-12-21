@@ -354,7 +354,7 @@ const expected: Expected = actual
 fn generic_callbacks_unions_and_generic_class_returns_are_signature_compatible() {
     assert_ok(
         r#"
-import { Optional } from "std/types"
+import type { Optional } from "std/types"
 
 interface Callback<T, R, Source> {
   (value: T, source: Source): R

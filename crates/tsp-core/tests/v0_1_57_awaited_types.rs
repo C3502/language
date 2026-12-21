@@ -130,7 +130,7 @@ fn distributes_awaited_types_over_transparent_enum_members() {
     resolve_ok(
         r#"
 import { Promise } from "std/async"
-import { Awaitable } from "std/types"
+import type { Awaitable } from "std/types"
 import { Error } from "std"
 import type { Awaited, AwaitedError } from "std/types"
 
@@ -147,7 +147,7 @@ const outerError: AwaitedError<Nested> = new ErrB()
 
     assert_code(
         r#"
-import { Awaitable } from "std/types"
+import type { Awaitable } from "std/types"
 import { Error } from "std"
 import type { AwaitedError } from "std/types"
 class ErrA extends Error {}

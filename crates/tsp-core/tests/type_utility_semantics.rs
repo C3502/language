@@ -30,7 +30,7 @@ fn awaited_types_flatten_nested_promises_and_transparent_unions() {
         r#"
 import { Error } from "std"
 import { Promise } from "std/async"
-import { Awaitable } from "std/types"
+import type { Awaitable } from "std/types"
 import type { Awaited as Unwrap, AwaitedError as UnwrapError } from "std/types"
 
 class ErrA extends Error {}

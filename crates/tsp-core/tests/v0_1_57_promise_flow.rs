@@ -356,7 +356,7 @@ async function closeWithoutEffect<Resource extends Disposable<Promise<void, Clos
 fn flattens_nested_promises_and_awaitable_unions() {
     assert_ok(&source(
         r#"
-import { Awaitable } from "std/types"
+import type { Awaitable } from "std/types"
 
 function pick(flag: Boolean): Awaitable<Int, Error> {
   if (flag) return 1

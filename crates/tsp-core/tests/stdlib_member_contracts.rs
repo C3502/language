@@ -28,7 +28,10 @@ fn exposes_required_collection_and_string_members() {
     let array = contract("Array");
     assert_eq!(array.specifier, "std/collections");
     assert_eq!(array.index_read, Some("T"));
-    assert_eq!(array.bases, &["IndexReadable", "IndexWritable"]);
+    assert_eq!(
+        array.bases,
+        &["IndexReadable", "IndexWritable", "ReadonlyArray"]
+    );
     assert_eq!(
         member_names("Array", false),
         vec!["at", "length", "iterator", "pop", "push"]
@@ -74,6 +77,17 @@ fn exposes_required_collection_and_string_members() {
     let string = contract("String");
     assert_eq!(string.specifier, "std");
     assert_eq!(string.index_read, Some("String"));
+    assert_eq!(
+        string.bases,
+        &[
+            "Addition",
+            "Equatable",
+            "Comparable",
+            "Hashable",
+            "IndexReadable",
+            "Iterable"
+        ]
+    );
     for name in ["length", "iterator"] {
         assert!(
             string.members.iter().any(|member| member.name == name),
@@ -98,6 +112,7 @@ fn exposes_map_and_set_collection_members() {
     assert_eq!(map.specifier, "std/collections");
     assert_eq!(map.type_parameters, &["K", "V"]);
     assert_eq!(map.index_read, Some("Optional<V>"));
+    assert_eq!(map.bases, &["ReadonlyMap"]);
     assert_eq!(
         member_names("Map", false),
         vec![
@@ -132,6 +147,7 @@ fn exposes_map_and_set_collection_members() {
     let set = contract("Set");
     assert_eq!(set.specifier, "std/collections");
     assert_eq!(set.type_parameters, &["T"]);
+    assert_eq!(set.bases, &["ReadonlySet"]);
     assert_eq!(
         member_names("Set", false),
         vec!["constructor", "size", "add", "clear", "delete", "has"]
@@ -390,6 +406,170 @@ fn exposes_abort_controller_as_a_disposable_contract() {
             .0
             .name,
         "AbortController"
+    );
+}
+
+#[test]
+fn exposes_core_prelude_contracts_and_collection_base_contracts() {
+    let indexed_array_source = contract("IndexedArraySource");
+    assert_eq!(indexed_array_source.bases, &["IndexReadable"]);
+    assert_eq!(
+        member("IndexedArraySource", "length", false).signature,
+        "readonly length: Int"
+    );
+
+    assert_eq!(
+        contract("ReadonlyArray").bases,
+        &["IndexedArraySource", "Iterable"]
+    );
+    assert_eq!(
+        contract("ReadonlyMap").bases,
+        &["IndexReadable", "ReadonlySetLike", "Iterable"]
+    );
+    assert_eq!(
+        contract("ReadonlySet").bases,
+        &["ReadonlySetLike", "Iterable"]
+    );
+    assert!(contract("ReadonlySetLike").members.is_empty());
+
+    let int = contract("Int");
+    assert_eq!(
+        int.bases,
+        &[
+            "Addition",
+            "Subtraction",
+            "Multiplication",
+            "Division",
+            "Remainder",
+            "Exponentiation",
+            "BitwiseAnd",
+            "BitwiseOr",
+            "BitwiseXor",
+            "LeftShift",
+            "RightShift",
+            "UnsignedRightShift",
+            "Positive",
+            "Negation",
+            "BitwiseNot",
+            "Equatable",
+            "Comparable",
+            "Hashable"
+        ]
+    );
+    for (name, signature) in [
+        ("getMinValue", "getMinValue(): Int"),
+        ("getMaxValue", "getMaxValue(): Int"),
+        (
+            "parse",
+            "parse(text: String, radix?: Int): Promise<Int, Error>",
+        ),
+    ] {
+        assert_eq!(member("Int", name, true).signature, signature);
+    }
+    for (name, signature) in [
+        ("toString", "toString(radix?: Int): String"),
+        ("toFloat", "toFloat(): Float"),
+        ("toInt8", "toInt8(): Int.Int8"),
+        ("toInt16", "toInt16(): Int.Int16"),
+        ("toInt32", "toInt32(): Int.Int32"),
+        ("toUInt8", "toUInt8(): Int.UInt8"),
+        ("toUInt16", "toUInt16(): Int.UInt16"),
+        ("toUInt32", "toUInt32(): Int.UInt32"),
+        ("toUInt64", "toUInt64(): Int.UInt64"),
+        ("add", "add(operand: Int): Int"),
+        ("subtract", "subtract(operand: Int): Int"),
+        ("multiply", "multiply(operand: Int): Int"),
+        ("divide", "divide(operand: Int): Int"),
+        ("remainder", "remainder(operand: Int): Int"),
+        ("exponentiate", "exponentiate(operand: Int): Int"),
+        ("bitwiseAnd", "bitwiseAnd(operand: Int): Int"),
+        ("bitwiseOr", "bitwiseOr(operand: Int): Int"),
+        ("bitwiseXor", "bitwiseXor(operand: Int): Int"),
+        ("leftShift", "leftShift(operand: Int): Int"),
+        ("rightShift", "rightShift(operand: Int): Int"),
+        (
+            "unsignedRightShift",
+            "unsignedRightShift(operand: Int): Int",
+        ),
+        ("positive", "positive(): Int"),
+        ("negate", "negate(): Int"),
+        ("bitwiseNot", "bitwiseNot(): Int"),
+        ("equals", "equals(operand: Int): Boolean"),
+        ("compareTo", "compareTo(operand: Int): Ordering"),
+        ("hashCode", "hashCode(): Int"),
+    ] {
+        assert_eq!(member("Int", name, false).signature, signature);
+    }
+
+    let float = contract("Float");
+    assert_eq!(
+        float.bases,
+        &[
+            "Addition",
+            "Subtraction",
+            "Multiplication",
+            "Division",
+            "Remainder",
+            "Exponentiation",
+            "Positive",
+            "Negation",
+            "Equatable",
+            "Comparable",
+            "Hashable"
+        ]
+    );
+    for (name, signature) in [
+        ("getEpsilon", "getEpsilon(): Float"),
+        ("getMinValue", "getMinValue(): Float"),
+        ("getMaxValue", "getMaxValue(): Float"),
+        ("getNaN", "getNaN(): Float"),
+        ("getPositiveInfinity", "getPositiveInfinity(): Float"),
+        ("getNegativeInfinity", "getNegativeInfinity(): Float"),
+        ("parse", "parse(text: String): Promise<Float, Error>"),
+    ] {
+        assert_eq!(member("Float", name, true).signature, signature);
+    }
+    for (name, signature) in [
+        ("isFinite", "isFinite(): Boolean"),
+        ("isNaN", "isNaN(): Boolean"),
+        ("isInteger", "isInteger(): Boolean"),
+        (
+            "toExponential",
+            "toExponential(fractionDigits?: Int): String",
+        ),
+        ("toFixed", "toFixed(fractionDigits?: Int): String"),
+        ("toPrecision", "toPrecision(precision?: Int): String"),
+        ("toString", "toString(radix?: Int): String"),
+        ("toInt", "toInt(): Int"),
+        ("add", "add(operand: Float): Float"),
+        ("subtract", "subtract(operand: Float): Float"),
+        ("multiply", "multiply(operand: Float): Float"),
+        ("divide", "divide(operand: Float): Float"),
+        ("remainder", "remainder(operand: Float): Float"),
+        ("exponentiate", "exponentiate(operand: Float): Float"),
+        ("positive", "positive(): Float"),
+        ("negate", "negate(): Float"),
+        ("equals", "equals(operand: Float): Boolean"),
+        ("compareTo", "compareTo(operand: Float): Ordering"),
+        ("hashCode", "hashCode(): Int"),
+    ] {
+        assert_eq!(member("Float", name, false).signature, signature);
+    }
+
+    let boolean = contract("Boolean");
+    assert_eq!(boolean.bases, &["LogicalNot", "Equatable", "Hashable"]);
+    for (name, signature) in [
+        ("toString", "toString(): String"),
+        ("not", "not(): Boolean"),
+        ("equals", "equals(operand: Boolean): Boolean"),
+        ("hashCode", "hashCode(): Int"),
+    ] {
+        assert_eq!(member("Boolean", name, false).signature, signature);
+    }
+
+    assert_eq!(
+        member("Error", "toString", false).signature,
+        "toString(): String"
     );
 }
 

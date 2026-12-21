@@ -199,7 +199,7 @@ const value: Missing = 1
 fn evaluates_mapped_types_over_finite_key_unions() {
     resolve_ok(
         r#"
-import { Optional } from "std/types"
+import type { Optional } from "std/types"
 
 type Keys = "a" | "b"
 type Flags = { [K in Keys]?: Boolean }
