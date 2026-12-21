@@ -2999,6 +2999,25 @@ Console.log("abc".length, "abc".toString())
 }
 
 #[test]
+fn runs_stdlib_string_well_formed_and_error_fields() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+Console.log("abc".isWellFormed(), "a💡".isWellFormed(), "".isWellFormed())
+Console.log("a💡".toWellFormed())
+let root = new Error("root")
+let e = new Error("outer", root)
+Console.log(e.message, e.name, e.toString(), e.cause?.message)
+e.name = "Custom"
+e.message = "changed"
+e.cause = undefined
+Console.log(e.name, e.message, e.toString(), e.cause == undefined, e.stack == undefined)
+"#,
+        "true true true\na💡\nouter Error Error: outer root\nCustom changed Custom: changed true true\n",
+    );
+}
+
+#[test]
 fn runs_stdlib_float_math_and_json() {
     assert_native_stdout(
         r#"import { Console } from "std/process"

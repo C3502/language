@@ -533,6 +533,18 @@ empty:
   ret ptr @.tsp_empty_str
 }
 
+define internal i64 @tsp_string_is_well_formed(ptr %s) {
+entry:
+  ret i64 1
+}
+
+define internal ptr @tsp_string_to_well_formed(ptr %s) {
+entry:
+  %isn = icmp eq ptr %s, null
+  %safe = select i1 %isn, ptr @.tsp_empty_str, ptr %s
+  ret ptr %safe
+}
+
 define internal i64 @tsp_string_index_of(ptr %s, ptr %sub, i64 %from) {
 entry:
   %sn = icmp eq ptr %s, null

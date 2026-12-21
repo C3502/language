@@ -3452,7 +3452,10 @@ ret_false:
         let end = self.fn_ctx.fresh_label("parse_end");
         self.fn_ctx.emit_cond_br(&ok, &success, &failure);
         self.fn_ctx.emit_label(&failure);
-        let error = self.emit_std_i64("@tsp_error_new", &[format!("ptr {error_message}")]);
+        let error = self.emit_std_i64(
+            "@tsp_error_new",
+            &[format!("ptr {error_message}"), "i64 0".to_owned()],
+        );
         let rejected = self.emit_std_i64("@tsp_promise_reject", &[format!("i64 {error}")]);
         self.fn_ctx
             .push_inst(&format!("store i64 {rejected}, ptr {result_slot}"));
@@ -4044,9 +4047,14 @@ ret_false:
                         format!("ptr {p}")
                     }
                 } else {
-                    "ptr null".to_owned()
+                    "ptr @.tsp_empty_str".to_owned()
                 };
-                return self.emit_std_i64("@tsp_error_new", &[msg]);
+                let cause = if args.get(1).is_some() {
+                    self.std_word(args, 1, "0")
+                } else {
+                    "0".to_owned()
+                };
+                return self.emit_std_i64("@tsp_error_new", &[msg, format!("i64 {cause}")]);
             }
             "Map" | "Set" => {
                 let func = if op == "Map" {
@@ -4538,6 +4546,14 @@ ret_false:
                     "@tsp_string_case",
                     &[format!("ptr {p}"), format!("i64 {upper}")],
                 );
+            }
+            ("String", "isWellFormed") => {
+                let p = self.inttoptr(&recv);
+                return self.emit_std_i64("@tsp_string_is_well_formed", &[format!("ptr {p}")]);
+            }
+            ("String", "toWellFormed") => {
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr("@tsp_string_to_well_formed", &[format!("ptr {p}")]);
             }
             ("String", "trim") | ("String", "trimStart") | ("String", "trimEnd") => {
                 let p = self.inttoptr(&recv);
@@ -5117,6 +5133,12 @@ ret_false:
             }
             ("Error", "name") => {
                 return self.emit_std_ptr("@tsp_error_name", &[format!("i64 {recv}")]);
+            }
+            ("Error", "cause") => {
+                return self.emit_std_i64("@tsp_error_cause", &[format!("i64 {recv}")]);
+            }
+            ("Error", "stack") => {
+                return self.emit_std_i64("@tsp_error_stack", &[format!("i64 {recv}")]);
             }
             ("Map", "set") => {
                 let key = self.std_word(args, 1, "0");

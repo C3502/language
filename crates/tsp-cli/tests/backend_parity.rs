@@ -2166,6 +2166,27 @@ Console.log(Array.from([1, 2], (x: Int) => x * 10).join(","))
 }
 
 #[test]
+fn parity_stdlib_string_well_formed_and_error_fields() {
+    assert_parity(
+        "stdlib-string-wellformed-error",
+        r#"import { Console } from "std/process"
+
+Console.log("abc".isWellFormed(), "a💡".isWellFormed(), "".isWellFormed())
+Console.log("a💡".toWellFormed())
+let root = new Error("root")
+let e = new Error("outer", root)
+Console.log(e.message, e.name, e.toString())
+Console.log(e.cause == root, e.cause?.message)
+e.name = "Custom"
+e.message = "changed"
+e.cause = undefined
+Console.log(e.name, e.message, e.toString(), e.cause == undefined)
+"#,
+        "true true true\na💡\nouter Error Error: outer\ntrue root\nCustom changed Custom: changed true\n",
+    );
+}
+
+#[test]
 fn parity_stdlib_map_and_set() {
     assert_parity(
         "stdlib-map-set",

@@ -1911,8 +1911,14 @@ impl MirBuilder {
     fn register_builtin_errors(&mut self) {
         let mut fields = BTreeMap::new();
         fields.insert("message".to_owned(), 0usize);
+        fields.insert("name".to_owned(), 1usize);
+        fields.insert("cause".to_owned(), 2usize);
+        fields.insert("stack".to_owned(), 3usize);
         let mut field_kinds = BTreeMap::new();
         field_kinds.insert("message".to_owned(), MirValueKind::String);
+        field_kinds.insert("name".to_owned(), MirValueKind::String);
+        field_kinds.insert("cause".to_owned(), MirValueKind::Unknown);
+        field_kinds.insert("stack".to_owned(), MirValueKind::Unknown);
 
         let error_id = (self.class_order.len() + 1) as i64;
         self.class_order.push("Error".to_owned());
@@ -1940,35 +1946,60 @@ impl MirBuilder {
                 hashable: false,
             },
         );
-        // Emit `Error$ctor($this, message)` which stores `message` into field 0 (word 2).
+        // Emit `Error$ctor($this, message, cause)` which stores `name`,
+        // `message`, and `cause` into words 3, 2, and 4.
         let this_ref = self.expression_id(MirExpression::Local {
             name: "$this".to_owned(),
         });
         let msg_ref = self.expression_id(MirExpression::Local {
             name: "message".to_owned(),
         });
+        let cause_ref = self.expression_id(MirExpression::Local {
+            name: "cause".to_owned(),
+        });
+        let name_ref = self.expression_id(MirExpression::Literal(MirLiteral::String(
+            "Error".to_owned(),
+        )));
         let store = self.expression_id(MirExpression::HeapStore {
             object: this_ref,
             offset: 2,
             value: msg_ref,
         });
+        let store_name = self.expression_id(MirExpression::HeapStore {
+            object: this_ref,
+            offset: 3,
+            value: name_ref,
+        });
+        let store_cause = self.expression_id(MirExpression::HeapStore {
+            object: this_ref,
+            offset: 4,
+            value: cause_ref,
+        });
         self.function_param_counts
-            .insert("Error$ctor".to_owned(), 2);
+            .insert("Error$ctor".to_owned(), 3);
         self.function_has_rest
             .insert("Error$ctor".to_owned(), false);
         self.module
             .statements
             .push(MirStatement::FunctionDecl(MirFunctionDecl {
                 name: "Error$ctor".to_owned(),
-                parameters: vec!["$this".to_owned(), "message".to_owned()],
+                parameters: vec!["$this".to_owned(), "message".to_owned(), "cause".to_owned()],
                 type_parameters: Vec::new(),
-                parameters_optional: vec![false, true],
+                parameters_optional: vec![false, true, true],
                 has_rest: false,
                 is_async: false,
                 captures: Vec::new(),
                 boxed_locals: BTreeSet::new(),
                 return_type: "void".to_owned(),
-                body: vec![MirStatement::Expression { expression: store }],
+                body: vec![
+                    MirStatement::Expression {
+                        expression: store_name,
+                    },
+                    MirStatement::Expression { expression: store },
+                    MirStatement::Expression {
+                        expression: store_cause,
+                    },
+                ],
                 span: None,
             }));
     }
@@ -6964,6 +6995,41 @@ impl MirBuilder {
                     }
                     if self.resolve_qualified_name(target).is_none() {
                         let obj = self.lower_expression(object);
+                        if matches!(
+                            self.stdlib_expr_kinds.get(&obj.0).copied(),
+                            Some(StdKind::Error)
+                        ) {
+                            let offset = match property.name.as_str() {
+                                "message" => Some(2usize),
+                                "name" => Some(3usize),
+                                "cause" => Some(4usize),
+                                "stack" => Some(5usize),
+                                _ => None,
+                            };
+                            if let Some(offset) = offset {
+                                let rhs = match operator {
+                                    AssignmentOperator::Assign => self.lower_expression(value),
+                                    other => {
+                                        let cur = self.expression_id(MirExpression::HeapLoad {
+                                            object: obj,
+                                            offset,
+                                        });
+                                        let r = self.lower_expression(value);
+                                        let bin_op = compound_assignment_operator_text(*other);
+                                        self.expression_id(MirExpression::Binary {
+                                            op: bin_op.to_owned(),
+                                            left: cur,
+                                            right: r,
+                                        })
+                                    }
+                                };
+                                return self.expression_id(MirExpression::HeapStore {
+                                    object: obj,
+                                    offset,
+                                    value: rhs,
+                                });
+                            }
+                        }
                         if let Some(cls_name) = self.expr_class_name(obj) {
                             let layout = self.classes.get(&cls_name).cloned();
                             if let Some(layout) = layout {
@@ -7816,6 +7882,36 @@ impl MirBuilder {
                     }
                 }
                 let lowered_obj = self.lower_expression(object);
+                if *optional {
+                    if let Some(sk) = self.stdlib_expr_kinds.get(&lowered_obj.0).copied() {
+                        if let Some((op, kind, res_std)) =
+                            Self::std_member_op(sk, property.name.as_str())
+                        {
+                            let undefined =
+                                self.expression_id(MirExpression::Literal(MirLiteral::Undefined));
+                            let condition = self.expression_id(MirExpression::Binary {
+                                op: "!=".to_owned(),
+                                left: lowered_obj,
+                                right: undefined,
+                            });
+                            let when_true = self.stdlib_make_call(
+                                op.to_owned(),
+                                vec![lowered_obj],
+                                kind,
+                                res_std,
+                            );
+                            return self.expression_id_with_meta(
+                                MirExpression::Conditional {
+                                    condition,
+                                    when_true,
+                                    when_false: undefined,
+                                },
+                                kind,
+                                None,
+                            );
+                        }
+                    }
+                }
                 if !*optional {
                     if let Some(cls_name) = self.expr_class_name(lowered_obj) {
                         if let Some(layout) = self.classes.get(&cls_name).cloned() {
@@ -8574,47 +8670,52 @@ impl MirBuilder {
             return None;
         }
         if let Some(sk) = self.stdlib_expr_kinds.get(&obj.0).copied() {
-            let (op, kind, res_std) = match (sk, property) {
-                (StdKind::Map, "size") => ("Map_size", MirValueKind::Int, None),
-                (StdKind::Set, "size") => ("Set_size", MirValueKind::Int, None),
-                (StdKind::TypedArray(_), "length") => {
-                    ("TypedArray_length", MirValueKind::Int, None)
-                }
-                (StdKind::TypedArray(_), "byteLength") => {
-                    ("TypedArray_byteLength", MirValueKind::Int, None)
-                }
-                (StdKind::TypedArray(_), "byteOffset") => {
-                    ("TypedArray_byteOffset", MirValueKind::Int, None)
-                }
-                (StdKind::TypedArray(_), "buffer") => (
-                    "TypedArray_buffer",
-                    MirValueKind::Unknown,
-                    Some(StdKind::ArrayBuffer),
-                ),
-                (StdKind::ArrayBuffer, "byteLength") => {
-                    ("ArrayBuffer_byteLength", MirValueKind::Int, None)
-                }
-                (StdKind::DataView, "byteLength") => {
-                    ("DataView_byteLength", MirValueKind::Int, None)
-                }
-                (StdKind::DataView, "byteOffset") => {
-                    ("DataView_byteOffset", MirValueKind::Int, None)
-                }
-                (StdKind::DataView, "buffer") => (
-                    "DataView_buffer",
-                    MirValueKind::Unknown,
-                    Some(StdKind::ArrayBuffer),
-                ),
-                (StdKind::Error, "message") => ("Error_message", MirValueKind::String, None),
-                (StdKind::Error, "name") => ("Error_name", MirValueKind::String, None),
-                (StdKind::Symbol, "description") => {
-                    ("Symbol_description", MirValueKind::String, None)
-                }
-                _ => return None,
-            };
-            return Some(self.stdlib_make_call(op.to_owned(), vec![obj], kind, res_std));
+            if let Some((op, kind, res_std)) = Self::std_member_op(sk, property) {
+                return Some(self.stdlib_make_call(op.to_owned(), vec![obj], kind, res_std));
+            }
         }
         None
+    }
+
+    fn std_member_op(
+        sk: StdKind,
+        property: &str,
+    ) -> Option<(&'static str, MirValueKind, Option<StdKind>)> {
+        let op = match (sk, property) {
+            (StdKind::Map, "size") => ("Map_size", MirValueKind::Int, None),
+            (StdKind::Set, "size") => ("Set_size", MirValueKind::Int, None),
+            (StdKind::TypedArray(_), "length") => ("TypedArray_length", MirValueKind::Int, None),
+            (StdKind::TypedArray(_), "byteLength") => {
+                ("TypedArray_byteLength", MirValueKind::Int, None)
+            }
+            (StdKind::TypedArray(_), "byteOffset") => {
+                ("TypedArray_byteOffset", MirValueKind::Int, None)
+            }
+            (StdKind::TypedArray(_), "buffer") => (
+                "TypedArray_buffer",
+                MirValueKind::Unknown,
+                Some(StdKind::ArrayBuffer),
+            ),
+            (StdKind::ArrayBuffer, "byteLength") => {
+                ("ArrayBuffer_byteLength", MirValueKind::Int, None)
+            }
+            (StdKind::DataView, "byteLength") => ("DataView_byteLength", MirValueKind::Int, None),
+            (StdKind::DataView, "byteOffset") => ("DataView_byteOffset", MirValueKind::Int, None),
+            (StdKind::DataView, "buffer") => (
+                "DataView_buffer",
+                MirValueKind::Unknown,
+                Some(StdKind::ArrayBuffer),
+            ),
+            (StdKind::Error, "message") => ("Error_message", MirValueKind::String, None),
+            (StdKind::Error, "name") => ("Error_name", MirValueKind::String, None),
+            (StdKind::Error, "cause") => {
+                ("Error_cause", MirValueKind::Unknown, Some(StdKind::Error))
+            }
+            (StdKind::Error, "stack") => ("Error_stack", MirValueKind::Unknown, None),
+            (StdKind::Symbol, "description") => ("Symbol_description", MirValueKind::String, None),
+            _ => return None,
+        };
+        Some(op)
     }
 
     fn lower_stdlib_call(
@@ -8798,9 +8899,12 @@ impl MirBuilder {
                 "length" | "indexOf" | "lastIndexOf" => MirValueKind::Int,
                 "charCodeAt" | "codePointAt" => MirValueKind::Unknown,
                 "includes" | "startsWith" | "endsWith" => MirValueKind::Boolean,
+                "isWellFormed" => MirValueKind::Boolean,
                 "charAt" | "at" | "slice" | "substring" | "toLowerCase" | "toUpperCase"
                 | "trim" | "trimStart" | "trimEnd" | "repeat" | "padStart" | "padEnd"
-                | "replace" | "replaceAll" | "concat" | "toString" => MirValueKind::String,
+                | "replace" | "replaceAll" | "concat" | "toString" | "toWellFormed" => {
+                    MirValueKind::String
+                }
                 "split" => MirValueKind::Array,
                 _ => return None,
             },
