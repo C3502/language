@@ -37,6 +37,7 @@ pub(crate) const DISPOSE: &str = "dispose";
 pub(crate) const DISPOSE_AWAIT: &str = "dispose_await";
 pub(crate) const CAST: &str = "cast";
 pub(crate) const STD: &str = "std";
+pub(crate) const AWAIT: &str = "await";
 
 const ORDER: &[(&str, &str)] = &[
     (GLOBAL, "__tsp_global"),
@@ -69,6 +70,7 @@ const ORDER: &[(&str, &str)] = &[
     (DISPOSE_AWAIT, "__tsp_dispose_await"),
     (CAST, "__tsp_cast"),
     (STD, "__tsp_std"),
+    (AWAIT, "__tsp_await"),
 ];
 
 fn dependencies(key: &str) -> &'static [&'static str] {
@@ -89,18 +91,23 @@ fn dependencies(key: &str) -> &'static [&'static str] {
         ITERATOR_RESULT => &[VARIANT, GLOBAL],
         GEN | ASYNC_GEN => &[ITERATOR_RESULT],
         ITER => &[TRAP, GLOBAL],
-        ASYNC_ITER => &[TRAP, GLOBAL],
-        DISPOSE | DISPOSE_AWAIT | CAST => &[TRAP],
+        ASYNC_ITER => &[TRAP, GLOBAL, AWAIT],
+        DISPOSE | CAST => &[TRAP],
+        DISPOSE_AWAIT => &[TRAP, AWAIT],
         STD => &[
             GLOBAL,
             IFACES,
+            IFACE_HAS,
             VARIANT,
             ITERATOR_RESULT,
             ITER,
             TRAP,
+            IS_TRAP,
             INT,
             ORDERING,
+            AWAIT,
         ],
+        AWAIT => &[GLOBAL, STD],
         _ => &[],
     }
 }
@@ -750,7 +757,7 @@ function %current_fn_targ_d%(index) {
                 ASYNC_ITER => {
                     r#"async function* %async_iter%(source) {
   if (%global%.Array.isArray(source)) {
-    for (let index = 0; index < source.length; index += 1) yield await source[index];
+    for (let index = 0; index < source.length; index += 1) yield (await %await%(source[index])).value;
     return;
   }
   if (typeof source === "string") {
@@ -767,14 +774,14 @@ function %current_fn_targ_d%(index) {
   let exhausted = false;
   try {
     while (true) {
-      const result = await iterator.next();
+      const result = (await %await%(iterator.next())).value;
       if (result !== null && typeof result === "object") {
         if (result.__tsp_tag_name === "IteratorResult.Done") {
           exhausted = true;
           return result.value;
         }
         if (result.__tsp_tag_name === "IteratorResult.Yield") {
-          yield await result.value;
+          yield (await %await%(result.value)).value;
           continue;
         }
         if ("done" in result) {
@@ -782,7 +789,7 @@ function %current_fn_targ_d%(index) {
             exhausted = true;
             return result.value;
           }
-          yield await result.value;
+          yield (await %await%(result.value)).value;
           continue;
         }
       }
@@ -790,7 +797,7 @@ function %current_fn_targ_d%(index) {
     }
   } finally {
     if (!exhausted && iterator && typeof iterator.dispose === "function") {
-      await iterator.dispose();
+      (await %await%(iterator.dispose())).value;
     }
   }
 }"#
@@ -810,7 +817,7 @@ function %current_fn_targ_d%(index) {
   if (typeof resource.dispose !== "function") {
     %trap%("resource does not implement dispose()");
   }
-  await resource.dispose();
+  (await %await%(resource.dispose())).value;
 }"#
                 }
                 CAST => {
@@ -822,12 +829,79 @@ function %current_fn_targ_d%(index) {
                 STD => {
                     r#"const %std% = (() => {
   const g = %global%;
+  const BasePromise = g.Promise;
+  const baseThen = BasePromise.prototype.then;
+  const box_marker = g.Symbol.for("tsp.box");
+  const is_boxed = (value) =>
+    value !== null && typeof value === "object" && value[box_marker] === true;
+  const unbox_value = (value) => (is_boxed(value) ? value.value : value);
+  const box_value = (value) => {
+    if (value !== null && (typeof value === "object" || typeof value === "function") &&
+        !is_boxed(value) &&
+        !(value instanceof BasePromise) &&
+        typeof value.then === "function") {
+      return { [box_marker]: true, value };
+    }
+    return value;
+  };
+  const ensure_boxed = (value) => (is_boxed(value) ? value : box_value(value));
+  const await_value = (value) => %await%(value);
+  const read_step = (result) => {
+    if (result !== null && typeof result === "object") {
+      if (result.__tsp_tag_name === "IteratorResult.Done") return { done: true, value: result.value };
+      if (result.__tsp_tag_name === "IteratorResult.Yield") return { done: false, value: result.value };
+      if ("done" in result) return { done: !!result.done, value: result.value };
+    }
+    %trap%("iterator.next() did not return an IteratorResult");
+  };
+  const normalize_limit = (limit) => {
+    const value = typeof limit === "bigint" ? Number(limit) : Number(limit);
+    if (g.Number.isNaN(value)) %trap%("limit must not be NaN");
+    const truncated = value === g.Number.POSITIVE_INFINITY ? value : g.Math.trunc(value);
+    if (truncated < 0) %trap%("limit must be nonnegative");
+    return truncated;
+  };
+  const normalize_key = (key) => (typeof key === "number" && key === 0) ? 0 : key;
+  const key_eq = (left, right) => {
+    if (left === right) return true;
+    if (typeof left === "number" && typeof right === "number") {
+      return left !== left && right !== right;
+    }
+    if (left === null || left === undefined || right === null || right === undefined) return false;
+    const leftKind = typeof left;
+    const rightKind = typeof right;
+    if ((leftKind !== "object" && leftKind !== "function") ||
+        (rightKind !== "object" && rightKind !== "function")) {
+      return false;
+    }
+    if (%iface_has%(left, "Hashable") && %iface_has%(right, "Hashable")) {
+      const leftHash = left.hashCode();
+      const rightHash = right.hashCode();
+      if (leftHash !== rightHash) return false;
+      return !!left.equals(right);
+    }
+    return false;
+  };
+  const has_helpers = (value) => value !== null && value !== undefined &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof value.next === "function" &&
+    typeof value.iterator === "function" &&
+    typeof value.toArray === "function" &&
+    typeof value.map === "function" &&
+    typeof value.filter === "function";
+  const iter_ifaces = new g.Set(["Iterator", "Iterable", "IteratorObject", "Disposable"]);
   const make_iter = (inner) => {
     let finished = false;
+    const release = () => {
+      if (finished) return;
+      finished = true;
+      if (inner && typeof inner.dispose === "function") inner.dispose();
+      else if (inner && typeof inner.return === "function") inner.return();
+    };
     const wrapper = {
       next() {
         if (finished) return %iterator_result%.Done(void 0);
-        const step = inner.next();
+        const step = read_step(inner.next());
         if (step.done) {
           finished = true;
           return %iterator_result%.Done(step.value);
@@ -836,14 +910,458 @@ function %current_fn_targ_d%(index) {
       },
       iterator() { return wrapper; },
       [g.Symbol.iterator]() { return wrapper; },
-      dispose() {
-        if (finished) return;
-        finished = true;
-        if (typeof inner.return === "function") inner.return();
+      dispose() { release(); },
+      toArray() {
+        const out = [];
+        for (const value of %iter%(wrapper)) out[out.length] = value;
+        return out;
+      },
+      map(mapper) {
+        const source = wrapper;
+        return make_iter((function* () {
+          let index = 0n;
+          for (const value of %iter%(source)) {
+            yield mapper(value, index);
+            index += 1n;
+          }
+        })());
+      },
+      filter(predicate) {
+        const source = wrapper;
+        return make_iter((function* () {
+          let index = 0n;
+          for (const value of %iter%(source)) {
+            if (predicate(value, index)) yield value;
+            index += 1n;
+          }
+        })());
+      },
+      flatMap(mapper) {
+        const source = wrapper;
+        return make_iter((function* () {
+          let index = 0n;
+          for (const value of %iter%(source)) {
+            const inner = mapper(value, index);
+            index += 1n;
+            yield* %iter%(inner);
+          }
+        })());
+      },
+      take(limit) {
+        const source = wrapper;
+        const maximum = normalize_limit(limit);
+        return make_iter((function* () {
+          if (maximum === 0) {
+            source.dispose();
+            return;
+          }
+          let count = 0;
+          for (const value of %iter%(source)) {
+            yield value;
+            count += 1;
+            if (count >= maximum) return;
+          }
+        })());
+      },
+      drop(limit) {
+        const source = wrapper;
+        const maximum = normalize_limit(limit);
+        return make_iter((function* () {
+          let skipped = 0;
+          for (const value of %iter%(source)) {
+            if (skipped < maximum) {
+              skipped += 1;
+              continue;
+            }
+            yield value;
+          }
+        })());
+      },
+      forEach(procedure) {
+        let index = 0n;
+        for (const value of %iter%(wrapper)) {
+          procedure(value, index);
+          index += 1n;
+        }
+      },
+      find(predicate) {
+        let index = 0n;
+        for (const value of %iter%(wrapper)) {
+          if (predicate(value, index)) return value;
+          index += 1n;
+        }
+        return void 0;
+      },
+      some(predicate) {
+        let index = 0n;
+        for (const value of %iter%(wrapper)) {
+          if (predicate(value, index)) return true;
+          index += 1n;
+        }
+        return false;
+      },
+      every(predicate) {
+        let index = 0n;
+        for (const value of %iter%(wrapper)) {
+          if (!predicate(value, index)) return false;
+          index += 1n;
+        }
+        return true;
+      },
+      reduce(reducer, ...rest) {
+        const hasInitial = rest.length > 0;
+        let accumulator = hasInitial ? rest[0] : void 0;
+        let hasAccumulator = hasInitial;
+        let index = 0n;
+        for (const value of %iter%(wrapper)) {
+          if (!hasAccumulator) {
+            accumulator = value;
+            hasAccumulator = true;
+            index = 1n;
+            continue;
+          }
+          accumulator = reducer(accumulator, value, index);
+          index += 1n;
+        }
+        if (!hasAccumulator) %trap%("reduce of empty iterator with no initial value");
+        return accumulator;
       },
     };
+    g.Object.defineProperty(wrapper, %ifaces%, { value: iter_ifaces, configurable: true });
     return wrapper;
   };
+  const define_ifaces = (target, names) => {
+    if (target && !target[%ifaces%]) {
+      g.Object.defineProperty(target, %ifaces%, { value: new g.Set(names), configurable: true });
+    }
+  };
+  const Iterator = function Iterator() {};
+  g.Object.defineProperty(Iterator, g.Symbol.hasInstance, {
+    value: (value) => %iface_has%(value, "Iterator"),
+  });
+  Iterator.from = function (source) {
+    if (source === null || source === undefined) {
+      %trap%("Iterator.from requires an iterable or iterator");
+    }
+    let cursor;
+    if (typeof source === "string") {
+      cursor = source[g.Symbol.iterator]();
+    } else if (typeof source.iterator === "function") {
+      cursor = source.iterator();
+    } else if (typeof source.next === "function") {
+      cursor = source;
+    } else {
+      %trap%("Iterator.from requires an iterable or iterator");
+    }
+    if (has_helpers(cursor)) return cursor;
+    return make_iter(cursor);
+  };
+  Iterator.concat = function (...items) {
+    const open = (source) => {
+      if (source === null || source === undefined) {
+        %trap%("Iterator.concat requires iterable sources");
+      }
+      if (typeof source === "string") return source[g.Symbol.iterator]();
+      if (typeof source.iterator === "function") return source.iterator();
+      if (typeof source.next === "function") return source;
+      %trap%("Iterator.concat requires iterable sources");
+    };
+    return make_iter((function* () {
+      for (const source of items) {
+        const cursor = open(source);
+        let exhausted = false;
+        try {
+          while (true) {
+            const step = read_step(cursor.next());
+            if (step.done) {
+              exhausted = true;
+              break;
+            }
+            yield step.value;
+          }
+        } finally {
+          if (!exhausted && cursor) {
+            if (typeof cursor.dispose === "function") cursor.dispose();
+            else if (typeof cursor.return === "function") cursor.return();
+          }
+        }
+      }
+    })());
+  };
+  const read_set_like_size = (other) => {
+    if (other === null || other === undefined) %trap%("set-like operand is nullish");
+    return Number(other.size);
+  };
+  class TSPSet {
+    constructor(iterable) {
+      this._entries = [];
+      this._size = 0;
+      if (iterable !== null && iterable !== undefined) {
+        for (const value of %iter%(iterable)) this.add(value);
+      }
+    }
+    get size() { return g.BigInt(this._size); }
+    _find(normalized) {
+      for (let index = 0; index < this._entries.length; index += 1) {
+        const entry = this._entries[index];
+        if (entry.active && key_eq(entry.value, normalized)) return index;
+      }
+      return -1;
+    }
+    add(value) {
+      const normalized = normalize_key(value);
+      if (this._find(normalized) < 0) {
+        this._entries.push({ value: normalized, active: true });
+        this._size += 1;
+      }
+      return this;
+    }
+    clear() {
+      for (const entry of this._entries) entry.active = false;
+      this._size = 0;
+    }
+    delete(value) {
+      const index = this._find(normalize_key(value));
+      if (index < 0) return false;
+      this._entries[index].active = false;
+      this._size -= 1;
+      return true;
+    }
+    has(value) { return this._find(normalize_key(value)) >= 0; }
+    entries() {
+      const self = this;
+      return make_iter((function* () {
+        let index = 0;
+        while (index < self._entries.length) {
+          const entry = self._entries[index];
+          index += 1;
+          if (entry.active) yield [entry.value, entry.value];
+        }
+      })());
+    }
+    keys() {
+      const self = this;
+      return make_iter((function* () {
+        let index = 0;
+        while (index < self._entries.length) {
+          const entry = self._entries[index];
+          index += 1;
+          if (entry.active) yield entry.value;
+        }
+      })());
+    }
+    values() { return this.keys(); }
+    iterator() { return this.keys(); }
+    [g.Symbol.iterator]() { return this.keys(); }
+    forEach(callback) {
+      for (let index = 0; index < this._entries.length; index += 1) {
+        const entry = this._entries[index];
+        if (entry.active) callback(entry.value, entry.value, this);
+      }
+    }
+    difference(other) {
+      const result = new TSPSet();
+      const otherSize = read_set_like_size(other);
+      if (this._size <= otherSize) {
+        for (const entry of this._entries) {
+          if (entry.active && !other.has(entry.value)) result.add(entry.value);
+        }
+      } else {
+        for (const entry of this._entries) {
+          if (entry.active) result.add(entry.value);
+        }
+        for (const value of %iter%(other.keys())) result.delete(value);
+      }
+      return result;
+    }
+    intersection(other) {
+      const result = new TSPSet();
+      const otherSize = read_set_like_size(other);
+      if (this._size <= otherSize) {
+        for (const entry of this._entries) {
+          if (entry.active && other.has(entry.value)) result.add(entry.value);
+        }
+      } else {
+        for (const value of %iter%(other.keys())) {
+          if (this.has(value)) result.add(value);
+        }
+      }
+      return result;
+    }
+    isDisjointFrom(other) {
+      const otherSize = read_set_like_size(other);
+      if (this._size <= otherSize) {
+        for (const entry of this._entries) {
+          if (entry.active && other.has(entry.value)) return false;
+        }
+        return true;
+      }
+      for (const value of %iter%(other.keys())) {
+        if (this.has(value)) return false;
+      }
+      return true;
+    }
+    isSubsetOf(other) {
+      const otherSize = read_set_like_size(other);
+      if (this._size > otherSize) return false;
+      for (const entry of this._entries) {
+        if (entry.active && !other.has(entry.value)) return false;
+      }
+      return true;
+    }
+    isSupersetOf(other) {
+      const otherSize = read_set_like_size(other);
+      if (this._size < otherSize) return false;
+      for (const value of %iter%(other.keys())) {
+        if (!this.has(value)) return false;
+      }
+      return true;
+    }
+    union(other) {
+      const result = new TSPSet();
+      for (const entry of this._entries) {
+        if (entry.active) result.add(entry.value);
+      }
+      for (const value of %iter%(other.keys())) result.add(value);
+      return result;
+    }
+    symmetricDifference(other) {
+      const result = new TSPSet();
+      for (const entry of this._entries) {
+        if (entry.active && !other.has(entry.value)) result.add(entry.value);
+      }
+      for (const value of %iter%(other.keys())) {
+        if (!this.has(value)) result.add(value);
+      }
+      return result;
+    }
+  }
+  define_ifaces(TSPSet.prototype, ["Iterable", "ReadonlySet", "Equatable"]);
+  class TSPMap {
+    constructor(iterable) {
+      this._entries = [];
+      this._size = 0;
+      if (iterable !== null && iterable !== undefined) {
+        for (const pair of %iter%(iterable)) this.set(pair[0], pair[1]);
+      }
+    }
+    get size() { return g.BigInt(this._size); }
+    _find(normalized) {
+      for (let index = 0; index < this._entries.length; index += 1) {
+        const entry = this._entries[index];
+        if (entry.active && key_eq(entry.key, normalized)) return index;
+      }
+      return -1;
+    }
+    clear() {
+      for (const entry of this._entries) entry.active = false;
+      this._size = 0;
+    }
+    delete(key) {
+      const index = this._find(normalize_key(key));
+      if (index < 0) return false;
+      this._entries[index].active = false;
+      this._size -= 1;
+      return true;
+    }
+    get(key) {
+      const index = this._find(normalize_key(key));
+      return index < 0 ? undefined : this._entries[index].value;
+    }
+    has(key) { return this._find(normalize_key(key)) >= 0; }
+    set(key, value) {
+      const normalized = normalize_key(key);
+      const index = this._find(normalized);
+      if (index >= 0) {
+        this._entries[index].value = value;
+      } else {
+        this._entries.push({ key: normalized, value, active: true });
+        this._size += 1;
+      }
+      return this;
+    }
+    getOrInsert(key, value) {
+      const normalized = normalize_key(key);
+      const index = this._find(normalized);
+      if (index >= 0) return this._entries[index].value;
+      this._entries.push({ key: normalized, value, active: true });
+      this._size += 1;
+      return value;
+    }
+    getOrInsertComputed(key, callback) {
+      const normalized = normalize_key(key);
+      const index = this._find(normalized);
+      if (index >= 0) return this._entries[index].value;
+      const computed = callback(normalized);
+      const after = this._find(normalized);
+      if (after >= 0) {
+        this._entries[after].value = computed;
+      } else {
+        this._entries.push({ key: normalized, value: computed, active: true });
+        this._size += 1;
+      }
+      return computed;
+    }
+    entries() {
+      const self = this;
+      return make_iter((function* () {
+        let index = 0;
+        while (index < self._entries.length) {
+          const entry = self._entries[index];
+          index += 1;
+          if (entry.active) yield [entry.key, entry.value];
+        }
+      })());
+    }
+    keys() {
+      const self = this;
+      return make_iter((function* () {
+        let index = 0;
+        while (index < self._entries.length) {
+          const entry = self._entries[index];
+          index += 1;
+          if (entry.active) yield entry.key;
+        }
+      })());
+    }
+    values() {
+      const self = this;
+      return make_iter((function* () {
+        let index = 0;
+        while (index < self._entries.length) {
+          const entry = self._entries[index];
+          index += 1;
+          if (entry.active) yield entry.value;
+        }
+      })());
+    }
+    iterator() { return this.entries(); }
+    [g.Symbol.iterator]() { return this.entries(); }
+    forEach(callback) {
+      for (let index = 0; index < this._entries.length; index += 1) {
+        const entry = this._entries[index];
+        if (entry.active) callback(entry.value, entry.key, this);
+      }
+    }
+    static groupBy(items, callback) {
+      const map = new TSPMap();
+      let index = 0n;
+      for (const value of %iter%(items)) {
+        const key = callback(value, index);
+        const group = map.get(key);
+        if (group === undefined) {
+          const created = [];
+          created[0] = value;
+          map.set(key, created);
+        } else {
+          group[group.length] = value;
+        }
+        index += 1n;
+      }
+      return map;
+    }
+  }
+  define_ifaces(TSPMap.prototype, ["Iterable", "IndexReadable", "ReadonlyMap", "Equatable"]);
   const patch = (target, name, value) => {
     if (target && !g.Object.prototype.hasOwnProperty.call(target, name)) {
       g.Object.defineProperty(target, name, { value, configurable: true, writable: true });
@@ -981,6 +1499,9 @@ function %current_fn_targ_d%(index) {
   const nativeStringLastIndexOf = g.String.prototype.lastIndexOf;
   const nativeStringPadStart = g.String.prototype.padStart;
   const nativeStringPadEnd = g.String.prototype.padEnd;
+  const nativeStringNormalize = g.String.prototype.normalize;
+  const nativeStringIsWellFormed = g.String.prototype.isWellFormed;
+  const nativeStringToWellFormed = g.String.prototype.toWellFormed;
   const nativeStringSearch = g.String.prototype.search;
   const nativeStringSplit = g.String.prototype.split;
   const nativeStringSlice = g.String.prototype.slice;
@@ -989,6 +1510,8 @@ function %current_fn_targ_d%(index) {
   const nativeStringRepeat = g.String.prototype.repeat;
   const nativeArrayAt = g.Array.prototype.at;
   const nativeArraySlice = g.Array.prototype.slice;
+  const nativeArrayPush = g.Array.prototype.push;
+  const nativeArrayUnshift = g.Array.prototype.unshift;
   const nativeArrayFlat = g.Array.prototype.flat;
   const nativeArraySort = g.Array.prototype.sort;
   const nativeArrayCopyWithin = g.Array.prototype.copyWithin;
@@ -1149,6 +1672,15 @@ function %current_fn_targ_d%(index) {
   replace(g.String.prototype, "padEnd", function (targetLength, padString) {
     return nativeStringPadEnd.call(this, asNumber(targetLength), padString);
   });
+  replace(g.String.prototype, "normalize", function (form) {
+    return nativeStringNormalize.call(this, form);
+  });
+  replace(g.String.prototype, "isWellFormed", function () {
+    return nativeStringIsWellFormed.call(this);
+  });
+  replace(g.String.prototype, "toWellFormed", function () {
+    return nativeStringToWellFormed.call(this);
+  });
   replace(g.String.prototype, "search", function (pattern) {
     return g.BigInt(nativeStringSearch.call(this, pattern));
   });
@@ -1192,6 +1724,100 @@ function %current_fn_targ_d%(index) {
   });
   patch(g.String.prototype, "iterator", function () {
     return make_iter(this[g.Symbol.iterator]());
+  });
+  replace(g.Array.prototype, "push", function (...items) {
+    return g.BigInt(nativeArrayPush.apply(this, items));
+  });
+  replace(g.Array.prototype, "unshift", function (...items) {
+    return g.BigInt(nativeArrayUnshift.apply(this, items));
+  });
+  replace(g.Array, "fromAsync", function (items, mapper) {
+    return new TSPPromise((resolve, reject) => {
+      const run = async () => {
+        const hasMapper = typeof mapper === "function";
+        const limit = 4294967295;
+        const out = [];
+        const append = (value) => {
+          if (out.length >= limit) throw new g.Error("array length limit exceeded");
+          out[out.length] = value;
+        };
+        try {
+          if (typeof items === "string") {
+            let index = 0n;
+            for (const codePoint of items) {
+              let value = codePoint;
+              if (hasMapper) value = (await await_value(mapper(value, index))).value;
+              append(value);
+              index += 1n;
+            }
+            resolve(out);
+            return;
+          }
+          if (items === null || items === undefined) {
+            throw new g.Error("cannot collect a nullish value");
+          }
+          if (typeof items.iterator === "function" || typeof items.next === "function") {
+            const cursor = typeof items.iterator === "function" ? items.iterator() : items;
+            let index = 0n;
+            let exhausted = false;
+            try {
+              while (true) {
+                const step = read_step((await await_value(cursor.next())).value);
+                if (step.done) {
+                  exhausted = true;
+                  break;
+                }
+                let value = (await await_value(step.value)).value;
+                if (hasMapper) value = (await await_value(mapper(value, index))).value;
+                append(value);
+                index += 1n;
+              }
+            } catch (error) {
+              const release = !exhausted && cursor
+                ? (typeof cursor.dispose === "function"
+                    ? () => cursor.dispose()
+                    : (typeof cursor.return === "function" ? () => cursor.return() : null))
+                : null;
+              if (release !== null) {
+                try {
+                  (await await_value(release())).value;
+                } catch (releaseError) {
+                  throw releaseError;
+                }
+              }
+              throw error;
+            }
+            resolve(out);
+            return;
+          }
+          const rawLength = items.length;
+          const length = typeof rawLength === "bigint" ? Number(rawLength) : Number(rawLength);
+          if (!g.Number.isFinite(length) || length < 0 || g.Math.trunc(length) !== length) {
+            throw new g.Error("invalid array source length");
+          }
+          if (length > limit) throw new g.Error("array length limit exceeded");
+          let index = 0n;
+          for (let position = 0; position < length; position += 1) {
+            const raw = typeof items.get === "function" ? items.get(index) : items[position];
+            let value = (await await_value(raw)).value;
+            if (hasMapper) value = (await await_value(mapper(value, index))).value;
+            append(value);
+            index += 1n;
+          }
+          resolve(out);
+        } catch (error) {
+          if (%is_trap%(error)) throw error;
+          reject(error);
+        }
+      };
+      run().catch((error) => {
+        if (%is_trap%(error)) {
+          g.setTimeout(() => { throw error; }, 0);
+        } else {
+          reject(error);
+        }
+      });
+    });
   });
   replace(g.Array.prototype, "at", function (index) {
     return nativeArrayAt.call(this, asNumber(index));
@@ -1337,8 +1963,122 @@ function %current_fn_targ_d%(index) {
     for (const value of %iter%(values)) out.push(value);
     return out;
   };
-  const BasePromise = g.Promise;
   class TSPPromise extends BasePromise {
+    constructor(executor) {
+      let locked = false;
+      super((resolve, reject) => {
+        const settle_reject = (reason) => {
+          if (locked) return;
+          locked = true;
+          reject(reason);
+        };
+        const settle_resolve = (value) => {
+          if (locked) return;
+          locked = true;
+          if (value instanceof BasePromise) {
+            baseThen.call(value, (internal) => {
+              resolve(ensure_boxed(internal));
+            }, (reason) => {
+              reject(reason);
+            });
+            return;
+          }
+          resolve(box_value(value));
+        };
+        try {
+          executor(settle_resolve, settle_reject);
+        } catch (error) {
+          settle_reject(error);
+        }
+      });
+    }
+    static resolve(value) {
+      if (value instanceof TSPPromise) return value;
+      return new TSPPromise((resolve) => { resolve(value); });
+    }
+    static reject(reason) {
+      return new TSPPromise((_, reject) => { reject(reason); });
+    }
+    static try(callback, ...args) {
+      let result;
+      try {
+        result = callback(...args);
+      } catch (error) {
+        if (%is_trap%(error)) throw error;
+        return TSPPromise.reject(error);
+      }
+      return new TSPPromise((resolve) => { resolve(result); });
+    }
+    then(onFulfilled, onRejected) {
+      return new TSPPromise((resolve, reject) => {
+        baseThen.call(this, (internal) => {
+          const value = unbox_value(internal);
+          if (typeof onFulfilled !== "function") {
+            resolve(value);
+            return;
+          }
+          let result;
+          try {
+            result = onFulfilled(value);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          resolve(result);
+        }, (reason) => {
+          if (typeof onRejected !== "function") {
+            reject(reason);
+            return;
+          }
+          let result;
+          try {
+            result = onRejected(reason);
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          resolve(result);
+        });
+      });
+    }
+    catch(onRejected) {
+      return this.then(void 0, onRejected);
+    }
+    finally(onFinally) {
+      if (typeof onFinally !== "function") {
+        return this.then();
+      }
+      return new TSPPromise((resolve, reject) => {
+        baseThen.call(this, (internal) => {
+          const value = unbox_value(internal);
+          let cleanup;
+          try {
+            cleanup = onFinally();
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          if (cleanup instanceof BasePromise) {
+            baseThen.call(cleanup, () => resolve(value), (reason) => reject(reason));
+          } else {
+            resolve(value);
+          }
+        }, (reason) => {
+          let cleanup;
+          try {
+            cleanup = onFinally();
+          } catch (error) {
+            reject(error);
+            return;
+          }
+          if (cleanup instanceof BasePromise) {
+            baseThen.call(cleanup, () => reject(reason), (cleanupReason) => reject(cleanupReason));
+          } else {
+            reject(reason);
+          }
+        });
+      });
+    }
     static all(values) {
       const items = to_array(values);
       if (items.length === 0) return new TSPPromise(() => {});
@@ -1434,6 +2174,9 @@ function %current_fn_targ_d%(index) {
     rawJSON(text) { return g.JSON.rawJSON ? g.JSON.rawJSON(text) : text; },
     isRawJSON(value) { return g.JSON.isRawJSON ? g.JSON.isRawJSON(value) : false; },
   };
+  class TSPAbortController extends g.AbortController {
+    dispose() { this.abort(); }
+  }
   return {
     Object: g.Object,
     Int,
@@ -1444,12 +2187,13 @@ function %current_fn_targ_d%(index) {
     Error: g.Error,
     RegExp: g.RegExp,
     Array: g.Array,
-    Map: g.Map,
-    Set: g.Set,
+    Map: TSPMap,
+    Set: TSPSet,
     WeakMap: g.WeakMap,
     WeakSet: g.WeakSet,
     Promise: TSPPromise,
     PromiseSettledResult: SRS,
+    Iterator,
     IteratorResult: %iterator_result%,
     Ordering: %ordering%,
     Math: g.Math,
@@ -1471,12 +2215,42 @@ function %current_fn_targ_d%(index) {
     Atomics: g.Atomics,
     TextEncoder: g.TextEncoder,
     TextDecoder: g.TextDecoder,
-    AbortController: g.AbortController,
+    AbortController: TSPAbortController,
     AbortSignal: g.AbortSignal,
     setTimeout(callback, delay, ...args) { return g.setTimeout(callback, asNumber(delay), ...args); },
     clearTimeout: g.clearTimeout,
     setInterval: g.setInterval,
     clearInterval: g.clearInterval,
+  };
+})();"#
+                }
+                AWAIT => {
+                    r#"const %await% = (() => {
+  const std = %std%;
+  const TSPPromise = std.Promise;
+  const BasePromise = %global%.Promise;
+  const baseThen = BasePromise.prototype.then;
+  const box_marker = %global%.Symbol.for("tsp.box");
+  const unbox = (value) => (
+    value !== null && typeof value === "object" && value[box_marker] === true
+      ? value.value
+      : value
+  );
+  const box_await = (value) => ({ [box_marker]: true, value });
+  return (value) => {
+    if (value instanceof TSPPromise) {
+      return new BasePromise((resolve, reject) => {
+        baseThen.call(value, (item) => resolve(box_await(unbox(item))), reject);
+      });
+    }
+    if (value instanceof BasePromise) {
+      return new BasePromise((resolve, reject) => {
+        baseThen.call(value, (item) => resolve(box_await(unbox(item))), reject);
+      });
+    }
+    return new BasePromise((resolve) => {
+      baseThen.call(BasePromise.resolve(), () => resolve(box_await(value)));
+    });
   };
 })();"#
                 }
