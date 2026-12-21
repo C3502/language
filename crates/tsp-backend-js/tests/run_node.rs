@@ -946,6 +946,129 @@ Console.log(sum.x + ":" + sum.y + "|" + neg.x + "|" + a.x + ":" + a.y + "|" + ne
 }
 
 #[test]
+fn runs_core_std_primitive_protocols_string_statics_and_error_fields() {
+    assert_run(
+        r#"
+import { Error } from "std"
+import type { Array } from "std/collections"
+
+class Template implements String.RawTemplate {
+  raw: Array<String>
+  constructor(raw: Array<String>) { this.raw = raw }
+}
+
+Console.log(
+  (7).add(2).toString() + "|" +
+  (7).subtract(2).toString() + "|" +
+  (7).multiply(2).toString() + "|" +
+  (7).divide(2).toString() + "|" +
+  (7).remainder(2).toString() + "|" +
+  (2).exponentiate(3).toString()
+)
+Console.log(
+  (7).bitwiseAnd(3).toString() + "|" +
+  (7).bitwiseOr(8).toString() + "|" +
+  (7).bitwiseXor(3).toString() + "|" +
+  (1).leftShift(3).toString() + "|" +
+  (8).rightShift(2).toString() + "|" +
+  (-1).unsignedRightShift(1).toString() + "|" +
+  (7).positive().toString() + "|" +
+  (-7).negate().toString() + "|" +
+  (7).bitwiseNot().toString()
+)
+Console.log(
+  ((7).equals(7)).toString() + "|" +
+  ((7).equals(8)).toString() + "|" +
+  (7).compareTo(8).toString() + "|" +
+  (8).compareTo(7).toString() + "|" +
+  (7).compareTo(7).toString() + "|" +
+  (7).hashCode().toString()
+)
+Console.log(
+  (1.5).add(0.5).toString() + "|" +
+  (1.5).subtract(0.5).toString() + "|" +
+  (1.5).multiply(2.0).toString() + "|" +
+  (3.0).divide(2.0).toString() + "|" +
+  (5.5).remainder(2.0).toString() + "|" +
+  (2.0).exponentiate(3.0).toString() + "|" +
+  (-1.5).positive().toString() + "|" +
+  (1.5).negate().toString()
+)
+Console.log(
+  ((0.0).equals(-0.0)).toString() + "|" +
+  (Float.getNaN().equals(Float.getNaN())).toString() + "|" +
+  Float.getNaN().compareTo(1.0).toString() + "|" +
+  (1.5).compareTo(2.0).toString() + "|" +
+  (1.5).hashCode().equals((1.5).hashCode()).toString()
+)
+Console.log(
+  ("a").add("b") + "|" +
+  (("a").equals("a")).toString() + "|" +
+  (("a").equals("b")).toString() + "|" +
+  ("a").compareTo("b").toString() + "|" +
+  ("b").compareTo("a").toString() + "|" +
+  ("a").compareTo("a").toString() + "|" +
+  ("a").hashCode().equals(("a").hashCode()).toString()
+)
+Console.log(
+  true.not().toString() + "|" +
+  true.equals(false).toString() + "|" +
+  false.equals(false).toString() + "|" +
+  true.hashCode().toString() + "|" +
+  false.hashCode().toString()
+)
+Console.log(String.fromCharCode(65) + "|" + String.fromCodePoint(0x1f600))
+Console.log(String.raw(new Template(["a\\n", "b"]), 5))
+
+let root = new Error("root")
+let error = new Error("boom", root)
+Console.log(error.name + "|" + error.message + "|" + error.toString() + "|" + (error.cause == root).toString() + "|" + (error.stack != undefined).toString())
+error.name = "Custom"
+error.message = "changed"
+error.cause = undefined
+Console.log(error.toString() + "|" + (error.cause == undefined).toString())
+"#,
+        "9|5|14|3|1|8\n3|15|4|8|2|9223372036854775807|7|7|-8\ntrue|false|0|2|1|7\n2|1|3|1.5|1.5|8|-1.5|-1.5\ntrue|false|3|0|true\nab|true|false|0|2|1|true\nfalse|false|true|1|0\nA|😀\na\\n5b\nError|boom|Error: boom|true|true\nCustom: changed|true\n",
+    );
+}
+
+#[test]
+fn traps_on_invalid_core_std_arguments() {
+    let javascript = run_tsh("Console.log(String.fromCodePoint(0x110000))\n");
+    let Some(output) = run_node(&javascript) else {
+        return;
+    };
+    assert!(!output.status.success(), "invalid code point must trap");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("invalid Unicode code point"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let javascript = run_tsh("Console.log(\"x\".repeat(-1))\n");
+    let Some(output) = run_node(&javascript) else {
+        return;
+    };
+    assert!(!output.status.success(), "negative repeat count must trap");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("repeat count must be nonnegative"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let javascript = run_tsh("Console.log((7).toString(1))\n");
+    let Some(output) = run_node(&javascript) else {
+        return;
+    };
+    assert!(!output.status.success(), "invalid radix must trap");
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("radix must be between 2 and 36"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn runs_generic_rtti_interfaces_and_casts() {
     assert_run(
         r#"
