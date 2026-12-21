@@ -292,6 +292,19 @@ pub enum MirExpression {
         object: MirExprId,
         index: MirExprId,
     },
+    /// Reads one Unicode code point from a string at a UTF-16 code-unit index.
+    /// This is used by `for...of`, whose iteration unit differs from indexing.
+    StringCodePointAt {
+        object: MirExprId,
+        index: MirExprId,
+    },
+    /// Returns the number of UTF-16 code units consumed by the code point at
+    /// the given string index. This keeps native `for...of` aligned with
+    /// JavaScript when a code point is represented by a surrogate pair.
+    StringCodePointStep {
+        object: MirExprId,
+        index: MirExprId,
+    },
     Conditional {
         condition: MirExprId,
         when_true: MirExprId,
@@ -1222,6 +1235,8 @@ impl MirBuilder {
             {
                 MirValueKind::Int
             }
+            MirExpression::StringCodePointAt { .. } => MirValueKind::String,
+            MirExpression::StringCodePointStep { .. } => MirValueKind::Int,
             _ => MirValueKind::Unknown,
         }
     }
@@ -5784,21 +5799,43 @@ impl MirBuilder {
         let idx_ref_upd = self.expression_id(MirExpression::Local {
             name: idx_temp.clone(),
         });
-        let update = self.expression_id(MirExpression::Update {
-            op: "++".to_owned(),
-            prefix: true,
-            operand: idx_ref_upd,
-        });
+        let update = if iter_kind == MirValueKind::String {
+            let arr_ref_update = self.expression_id(MirExpression::Local {
+                name: arr_temp.clone(),
+            });
+            let step = self.expression_id(MirExpression::StringCodePointStep {
+                object: arr_ref_update,
+                index: idx_ref_upd,
+            });
+            self.expression_id(MirExpression::Assign {
+                target: idx_temp.clone(),
+                op: Some("+".to_owned()),
+                value: step,
+            })
+        } else {
+            self.expression_id(MirExpression::Update {
+                op: "++".to_owned(),
+                prefix: true,
+                operand: idx_ref_upd,
+            })
+        };
         let arr_ref_body = self.expression_id(MirExpression::Local {
             name: arr_temp.clone(),
         });
         let idx_ref_body = self.expression_id(MirExpression::Local {
             name: idx_temp.clone(),
         });
-        let read = self.expression_id(MirExpression::Index {
-            object: arr_ref_body,
-            index: idx_ref_body,
-        });
+        let read = if iter_kind == MirValueKind::String {
+            self.expression_id(MirExpression::StringCodePointAt {
+                object: arr_ref_body,
+                index: idx_ref_body,
+            })
+        } else {
+            self.expression_id(MirExpression::Index {
+                object: arr_ref_body,
+                index: idx_ref_body,
+            })
+        };
         let read_kind = self.infer_expr_value_kind(read);
         let value_expr = if statement.is_await
             && !matches!(

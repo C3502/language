@@ -103,73 +103,334 @@ zero:
   ret ptr %buf
 }
 
-define internal ptr @tsp_string_char_at2(ptr %s, i64 %idx) {
+define internal i64 @tsp_utf8_width(ptr %s, i64 %idx) {
+entry:
+  %p = getelementptr inbounds i8, ptr %s, i64 %idx
+  %raw = load i8, ptr %p
+  %b0 = zext i8 %raw to i64
+  %two = icmp ult i64 %b0, 224
+  %three = icmp ult i64 %b0, 240
+  %one = icmp ult i64 %b0, 128
+  %w23 = select i1 %three, i64 3, i64 4
+  %wmulti = select i1 %two, i64 2, i64 %w23
+  %width = select i1 %one, i64 1, i64 %wmulti
+  ret i64 %width
+}
+
+define internal i64 @tsp_utf8_code_point(ptr %s, i64 %idx) {
+entry:
+  %p0 = getelementptr inbounds i8, ptr %s, i64 %idx
+  %raw0 = load i8, ptr %p0
+  %b0 = zext i8 %raw0 to i64
+  %one = icmp ult i64 %b0, 128
+  br i1 %one, label %ret_one, label %multi
+ret_one:
+  ret i64 %b0
+multi:
+  %w = call i64 @tsp_utf8_width(ptr %s, i64 %idx)
+  %p1off = add i64 %idx, 1
+  %p1 = getelementptr inbounds i8, ptr %s, i64 %p1off
+  %raw1 = load i8, ptr %p1
+  %b1 = zext i8 %raw1 to i64
+  %b1v = and i64 %b1, 63
+  %two = icmp eq i64 %w, 2
+  br i1 %two, label %ret_two, label %three_or_four
+ret_two:
+  %cp2a = shl i64 %b0, 6
+  %cp2b = and i64 %cp2a, 1984
+  %cp2 = or i64 %cp2b, %b1v
+  ret i64 %cp2
+three_or_four:
+  %p2off = add i64 %idx, 2
+  %p2 = getelementptr inbounds i8, ptr %s, i64 %p2off
+  %raw2 = load i8, ptr %p2
+  %b2 = zext i8 %raw2 to i64
+  %b2v = and i64 %b2, 63
+  %three = icmp eq i64 %w, 3
+  br i1 %three, label %ret_three, label %ret_four
+ret_three:
+  %cp3a = shl i64 %b0, 12
+  %cp3b = and i64 %cp3a, 61440
+  %cp3c = shl i64 %b1v, 6
+  %cp3 = or i64 %cp3b, %cp3c
+  %cp3d = or i64 %cp3, %b2v
+  ret i64 %cp3d
+ret_four:
+  %p3off = add i64 %idx, 3
+  %p3 = getelementptr inbounds i8, ptr %s, i64 %p3off
+  %raw3 = load i8, ptr %p3
+  %b3 = zext i8 %raw3 to i64
+  %b3v = and i64 %b3, 63
+  %cp4a = shl i64 %b0, 18
+  %cp4b = and i64 %cp4a, 1835008
+  %cp4c = shl i64 %b1v, 12
+  %cp4d = shl i64 %b2v, 6
+  %cp4e = or i64 %cp4b, %cp4c
+  %cp4f = or i64 %cp4e, %cp4d
+  %cp4 = or i64 %cp4f, %b3v
+  ret i64 %cp4
+}
+
+define internal i64 @tsp_string_utf16_length(ptr %s) {
+entry:
+  %isn = icmp eq ptr %s, null
+  br i1 %isn, label %zero, label %loop
+loop:
+  %byte = phi i64 [ 0, %entry ], [ %next_byte, %next ]
+  %units = phi i64 [ 0, %entry ], [ %next_units, %next ]
+  %bytes = call i64 @strlen(ptr %s)
+  %done = icmp sge i64 %byte, %bytes
+  br i1 %done, label %ret, label %body
+body:
+  %cp = call i64 @tsp_utf8_code_point(ptr %s, i64 %byte)
+  %width = call i64 @tsp_utf8_width(ptr %s, i64 %byte)
+  %wide = icmp ugt i64 %cp, 65535
+  %increment = select i1 %wide, i64 2, i64 1
+  %next_byte = add i64 %byte, %width
+  %next_units = add i64 %units, %increment
+  br label %next
+next:
+  br label %loop
+ret:
+  ret i64 %units
+zero:
+  ret i64 0
+}
+
+define internal i64 @tsp_string_code_unit_at(ptr %s, i64 %idx) {
 entry:
   %isn = icmp eq ptr %s, null
   %neg = icmp slt i64 %idx, 0
   %bad = or i1 %isn, %neg
-  br i1 %bad, label %empty, label %chk
-chk:
-  %len = call i64 @strlen(ptr %s)
-  %ge = icmp sge i64 %idx, %len
-  br i1 %ge, label %empty, label %get
-get:
-  %buf = call ptr @tsp_alloc(i64 2)
-  %p = getelementptr inbounds i8, ptr %s, i64 %idx
-  %c = load i8, ptr %p
-  store i8 %c, ptr %buf
-  %nul = getelementptr inbounds i8, ptr %buf, i64 1
-  store i8 0, ptr %nul
+  br i1 %bad, label %missing, label %loop
+loop:
+  %byte = phi i64 [ 0, %entry ], [ %next_byte, %next ]
+  %units = phi i64 [ 0, %entry ], [ %next_units, %next ]
+  %bytes = call i64 @strlen(ptr %s)
+  %done = icmp sge i64 %byte, %bytes
+  br i1 %done, label %missing, label %body
+body:
+  %cp = call i64 @tsp_utf8_code_point(ptr %s, i64 %byte)
+  %width = call i64 @tsp_utf8_width(ptr %s, i64 %byte)
+  %wide = icmp ugt i64 %cp, 65535
+  %count = select i1 %wide, i64 2, i64 1
+  %end_units = add i64 %units, %count
+  %contains = icmp ult i64 %idx, %end_units
+  br i1 %contains, label %found, label %next
+found:
+  %relative = sub i64 %idx, %units
+  br i1 %wide, label %surrogates, label %ret_cp
+surrogates:
+  %base = sub i64 %cp, 65536
+  %high_bits = lshr i64 %base, 10
+  %high = add i64 %high_bits, 55296
+  %low_bits = and i64 %base, 1023
+  %low = add i64 %low_bits, 56320
+  %is_low = icmp eq i64 %relative, 1
+  %surrogate = select i1 %is_low, i64 %low, i64 %high
+  ret i64 %surrogate
+ret_cp:
+  ret i64 %cp
+next:
+  %next_byte = add i64 %byte, %width
+  %next_units = add i64 %units, %count
+  br label %loop
+missing:
+  ret i64 -1
+}
+
+define internal i64 @tsp_string_code_point_at_utf16(ptr %s, i64 %idx) {
+entry:
+  %isn = icmp eq ptr %s, null
+  %neg = icmp slt i64 %idx, 0
+  %bad = or i1 %isn, %neg
+  br i1 %bad, label %missing, label %loop
+loop:
+  %byte = phi i64 [ 0, %entry ], [ %next_byte, %next ]
+  %units = phi i64 [ 0, %entry ], [ %next_units, %next ]
+  %bytes = call i64 @strlen(ptr %s)
+  %done = icmp sge i64 %byte, %bytes
+  br i1 %done, label %missing, label %body
+body:
+  %cp = call i64 @tsp_utf8_code_point(ptr %s, i64 %byte)
+  %width = call i64 @tsp_utf8_width(ptr %s, i64 %byte)
+  %wide = icmp ugt i64 %cp, 65535
+  %count = select i1 %wide, i64 2, i64 1
+  %end_units = add i64 %units, %count
+  %contains = icmp ult i64 %idx, %end_units
+  br i1 %contains, label %found, label %next
+found:
+  %relative = sub i64 %idx, %units
+  %base = sub i64 %cp, 65536
+  %high_bits = lshr i64 %base, 10
+  %high = add i64 %high_bits, 55296
+  %low_bits = and i64 %base, 1023
+  %low = add i64 %low_bits, 56320
+  %is_low = icmp eq i64 %relative, 1
+  %surrogate = select i1 %is_low, i64 %low, i64 %high
+  %result = select i1 %is_low, i64 %low, i64 %cp
+  ret i64 %result
+next:
+  %next_byte = add i64 %byte, %width
+  %next_units = add i64 %units, %count
+  br label %loop
+missing:
+  ret i64 -1
+}
+
+define internal i64 @tsp_string_code_point_step(ptr %s, i64 %idx) {
+entry:
+  %unit = call i64 @tsp_string_code_unit_at(ptr %s, i64 %idx)
+  %hi = icmp uge i64 %unit, 55296
+  %lo = icmp ule i64 %unit, 56319
+  %high_surrogate = and i1 %hi, %lo
+  %step = select i1 %high_surrogate, i64 2, i64 1
+  ret i64 %step
+}
+
+define internal ptr @tsp_utf8_encode(i64 %cp) {
+entry:
+  %one = icmp ule i64 %cp, 127
+  br i1 %one, label %encode_one, label %two_or_more
+encode_one:
+  %buf1 = call ptr @tsp_alloc(i64 2)
+  %b1 = trunc i64 %cp to i8
+  store i8 %b1, ptr %buf1
+  %n1 = getelementptr inbounds i8, ptr %buf1, i64 1
+  store i8 0, ptr %n1
+  ret ptr %buf1
+two_or_more:
+  %two = icmp ule i64 %cp, 2047
+  br i1 %two, label %encode_two, label %three_or_four
+encode_two:
+  %buf2 = call ptr @tsp_alloc(i64 3)
+  %x2 = lshr i64 %cp, 6
+  %y2 = and i64 %cp, 63
+  %a2 = or i64 %x2, 192
+  %b2 = or i64 %y2, 128
+  %a2b = trunc i64 %a2 to i8
+  %b2b = trunc i64 %b2 to i8
+  store i8 %a2b, ptr %buf2
+  %p2 = getelementptr inbounds i8, ptr %buf2, i64 1
+  store i8 %b2b, ptr %p2
+  %n2 = getelementptr inbounds i8, ptr %buf2, i64 2
+  store i8 0, ptr %n2
+  ret ptr %buf2
+three_or_four:
+  %three = icmp ule i64 %cp, 65535
+  br i1 %three, label %encode_three, label %encode_four
+encode_three:
+  %buf3 = call ptr @tsp_alloc(i64 4)
+  %x3 = lshr i64 %cp, 12
+  %y3shift = lshr i64 %cp, 6
+  %y3 = and i64 %y3shift, 63
+  %z3 = and i64 %cp, 63
+  %a3 = or i64 %x3, 224
+  %b3 = or i64 %y3, 128
+  %c3 = or i64 %z3, 128
+  %a3b = trunc i64 %a3 to i8
+  %b3b = trunc i64 %b3 to i8
+  %c3b = trunc i64 %c3 to i8
+  store i8 %a3b, ptr %buf3
+  %p3 = getelementptr inbounds i8, ptr %buf3, i64 1
+  store i8 %b3b, ptr %p3
+  %p3b = getelementptr inbounds i8, ptr %buf3, i64 2
+  store i8 %c3b, ptr %p3b
+  %n3 = getelementptr inbounds i8, ptr %buf3, i64 3
+  store i8 0, ptr %n3
+  ret ptr %buf3
+encode_four:
+  %buf4 = call ptr @tsp_alloc(i64 5)
+  %x4 = lshr i64 %cp, 18
+  %y4shift = lshr i64 %cp, 12
+  %y4 = and i64 %y4shift, 63
+  %z4shift = lshr i64 %cp, 6
+  %z4 = and i64 %z4shift, 63
+  %w4 = and i64 %cp, 63
+  %a4 = or i64 %x4, 240
+  %b4 = or i64 %y4, 128
+  %c4 = or i64 %z4, 128
+  %d4 = or i64 %w4, 128
+  %a4b = trunc i64 %a4 to i8
+  %b4b = trunc i64 %b4 to i8
+  %c4b = trunc i64 %c4 to i8
+  %d4b = trunc i64 %d4 to i8
+  store i8 %a4b, ptr %buf4
+  %p4 = getelementptr inbounds i8, ptr %buf4, i64 1
+  store i8 %b4b, ptr %p4
+  %p4b = getelementptr inbounds i8, ptr %buf4, i64 2
+  store i8 %c4b, ptr %p4b
+  %p4c = getelementptr inbounds i8, ptr %buf4, i64 3
+  store i8 %d4b, ptr %p4c
+  %n4 = getelementptr inbounds i8, ptr %buf4, i64 4
+  store i8 0, ptr %n4
+  ret ptr %buf4
+}
+
+define internal ptr @tsp_string_code_unit_string(ptr %s, i64 %idx) {
+entry:
+  %unit = call i64 @tsp_string_code_unit_at(ptr %s, i64 %idx)
+  %missing = icmp eq i64 %unit, -1
+  br i1 %missing, label %empty, label %encode
+encode:
+  %hi = icmp uge i64 %unit, 55296
+  %lo = icmp ule i64 %unit, 57343
+  %surrogate = and i1 %hi, %lo
+  %safe = select i1 %surrogate, i64 65533, i64 %unit
+  %buf = call ptr @tsp_utf8_encode(i64 %safe)
   ret ptr %buf
 empty:
   ret ptr @.tsp_empty_str
 }
 
+define internal ptr @tsp_string_char_at2(ptr %s, i64 %idx) {
+  %result = call ptr @tsp_string_code_unit_string(ptr %s, i64 %idx)
+  ret ptr %result
+}
+
 define internal i64 @tsp_string_char_code_at(ptr %s, i64 %idx) {
-entry:
-  %isn = icmp eq ptr %s, null
-  %neg = icmp slt i64 %idx, 0
-  %bad = or i1 %isn, %neg
-  br i1 %bad, label %zero, label %chk
-chk:
-  %len = call i64 @strlen(ptr %s)
-  %ge = icmp sge i64 %idx, %len
-  br i1 %ge, label %zero, label %get
-get:
-  %p = getelementptr inbounds i8, ptr %s, i64 %idx
-  %c = load i8, ptr %p
-  %r = zext i8 %c to i64
-  ret i64 %r
-zero:
-  ret i64 ptrtoint (ptr @.tsp_undefined_str to i64)
+  %unit = call i64 @tsp_string_code_unit_at(ptr %s, i64 %idx)
+  %missing = icmp eq i64 %unit, -1
+  %undef = ptrtoint ptr @.tsp_undefined_str to i64
+  %result = select i1 %missing, i64 %undef, i64 %unit
+  ret i64 %result
 }
 
 define internal i64 @tsp_string_code_point_at(ptr %s, i64 %idx) {
-entry:
-  %value = call i64 @tsp_string_char_code_at(ptr %s, i64 %idx)
-  ret i64 %value
+  %point = call i64 @tsp_string_code_point_at_utf16(ptr %s, i64 %idx)
+  %missing = icmp eq i64 %point, -1
+  %undef = ptrtoint ptr @.tsp_undefined_str to i64
+  %result = select i1 %missing, i64 %undef, i64 %point
+  ret i64 %result
 }
 
 define internal ptr @tsp_string_at(ptr %s, i64 %idx) {
 entry:
-  %isn = icmp eq ptr %s, null
-  br i1 %isn, label %empty, label %calc
-calc:
-  %len = call i64 @strlen(ptr %s)
-  %neg = icmp slt i64 %idx, 0
-  %adj = add i64 %len, %idx
-  %eff = select i1 %neg, i64 %adj, i64 %idx
-  %lt0 = icmp slt i64 %eff, 0
-  %ge = icmp sge i64 %eff, %len
-  %bad = or i1 %lt0, %ge
-  br i1 %bad, label %empty, label %get
-get:
-  %buf = call ptr @tsp_alloc(i64 2)
-  %p = getelementptr inbounds i8, ptr %s, i64 %eff
-  %c = load i8, ptr %p
-  store i8 %c, ptr %buf
-  %nul = getelementptr inbounds i8, ptr %buf, i64 1
-  store i8 0, ptr %nul
+  %len = call i64 @tsp_string_utf16_length(ptr %s)
+  %negative = icmp slt i64 %idx, 0
+  %adjusted = add i64 %len, %idx
+  %effective = select i1 %negative, i64 %adjusted, i64 %idx
+  %unit = call i64 @tsp_string_code_unit_at(ptr %s, i64 %effective)
+  %missing = icmp eq i64 %unit, -1
+  br i1 %missing, label %empty, label %encode
+encode:
+  %hi = icmp uge i64 %unit, 55296
+  %lo = icmp ule i64 %unit, 57343
+  %surrogate = and i1 %hi, %lo
+  %safe = select i1 %surrogate, i64 65533, i64 %unit
+  %buf = call ptr @tsp_utf8_encode(i64 %safe)
+  ret ptr %buf
+empty:
+  ret ptr @.tsp_empty_str
+}
+
+define internal ptr @tsp_string_code_point_string_at(ptr %s, i64 %idx) {
+entry:
+  %point = call i64 @tsp_string_code_point_at_utf16(ptr %s, i64 %idx)
+  %missing = icmp eq i64 %point, -1
+  br i1 %missing, label %empty, label %encode
+encode:
+  %buf = call ptr @tsp_utf8_encode(i64 %point)
   ret ptr %buf
 empty:
   ret ptr @.tsp_empty_str

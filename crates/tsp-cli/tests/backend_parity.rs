@@ -474,6 +474,32 @@ Console.log(
 }
 
 #[test]
+fn parity_unicode_string_code_units_and_code_points() {
+    assert_parity(
+        "unicode-string-semantics",
+        r#"import { Console } from "std/process"
+
+const text = "é😀a"
+Console.log(text.length.toString())
+Console.log(text[0] + "|" + text[1] + "|" + text[2] + "|" + text[3])
+Console.log(text.charAt(0) + "|" + text.charAt(1) + "|" + (text.at(-1) ?? ""))
+Console.log(
+  (text.charCodeAt(0) ?? -1).toString() + "|" +
+  (text.charCodeAt(1) ?? -1).toString() + "|" +
+  (text.codePointAt(1) ?? -1).toString()
+)
+
+let out = ""
+for (const ch of text) {
+  out = out + "[" + ch + "]"
+}
+Console.log(out)
+"#,
+        "4\né|�|�|a\né|�|a\n233|55357|128512\n[é][😀][a]\n",
+    );
+}
+
+#[test]
 fn parity_int_division_by_zero_traps() {
     assert_trap_parity(
         "int-division-by-zero",

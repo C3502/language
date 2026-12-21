@@ -1968,6 +1968,25 @@ ret_false:
                 let idx_val = self.emit_expression(index);
                 self.emit_index(object, &obj_val, &idx_val)
             }
+            MirExpression::StringCodePointAt { object, index } => {
+                let obj_val = self.emit_expression(object);
+                let idx_val = self.emit_expression(index);
+                let obj_ptr = self.inttoptr(&obj_val);
+                let result = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{result} = call ptr @tsp_string_code_point_string_at(ptr {obj_ptr}, i64 {idx_val})"
+                ));
+                self.ptrtoint(&result)
+            }
+            MirExpression::StringCodePointStep { object, index } => {
+                let obj_val = self.emit_expression(object);
+                let idx_val = self.emit_expression(index);
+                let obj_ptr = self.inttoptr(&obj_val);
+                self.emit_std_i64(
+                    "@tsp_string_code_point_step",
+                    &[format!("ptr {obj_ptr}"), format!("i64 {idx_val}")],
+                )
+            }
             MirExpression::OptionalMember { object, property } => {
                 let result_slot = self.fn_ctx.alloc_slot();
                 let obj_val = self.emit_expression(object);

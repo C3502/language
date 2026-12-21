@@ -175,7 +175,7 @@ entry:
 ret_zero:
   ret i64 0
 measure:
-  %len = call i64 @strlen(ptr %s)
+  %len = call i64 @tsp_string_utf16_length(ptr %s)
   ret i64 %len
 }
 
@@ -481,16 +481,11 @@ entry:
   %bad = or i1 %is_null, %neg
   br i1 %bad, label %ret_empty, label %check_len
 check_len:
-  %len = call i64 @strlen(ptr %s)
+  %len = call i64 @tsp_string_utf16_length(ptr %s)
   %oob = icmp sge i64 %idx, %len
   br i1 %oob, label %ret_empty, label %extract
 extract:
-  %buf = call ptr @tsp_alloc(i64 2)
-  %src = getelementptr inbounds i8, ptr %s, i64 %idx
-  %ch = load i8, ptr %src
-  store i8 %ch, ptr %buf
-  %nul = getelementptr inbounds i8, ptr %buf, i64 1
-  store i8 0, ptr %nul
+  %buf = call ptr @tsp_string_code_unit_string(ptr %s, i64 %idx)
   ret ptr %buf
 ret_empty:
   ret ptr @.tsp_empty_str
@@ -504,16 +499,11 @@ check_bounds:
   %neg = icmp slt i64 %idx, 0
   br i1 %neg, label %trap_oob, label %check_len
 check_len:
-  %len = call i64 @strlen(ptr %s)
+  %len = call i64 @tsp_string_utf16_length(ptr %s)
   %oob = icmp sge i64 %idx, %len
   br i1 %oob, label %trap_oob, label %extract
 extract:
-  %buf = call ptr @tsp_alloc(i64 2)
-  %src = getelementptr inbounds i8, ptr %s, i64 %idx
-  %ch = load i8, ptr %src
-  store i8 %ch, ptr %buf
-  %nul = getelementptr inbounds i8, ptr %buf, i64 1
-  store i8 0, ptr %nul
+  %buf = call ptr @tsp_string_code_unit_string(ptr %s, i64 %idx)
   ret ptr %buf
 trap_oob:
   call void @tsp_trap(ptr @.tsp_trap_oob_str)
