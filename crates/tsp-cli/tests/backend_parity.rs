@@ -2143,6 +2143,22 @@ Console.log(JSON.parse("42"), JSON.parse("\"ok\""))
 }
 
 #[test]
+fn parity_math_imul_uses_signed_int32_wraparound() {
+    assert_parity(
+        "math-imul-int32-wraparound",
+        r#"import { Console } from "std/process"
+import { Math } from "std/utils"
+
+Console.log(Math.imul(0xffffffff, 5))
+Console.log(Math.imul(0x100000001, 2))
+Console.log(Math.imul(0x7fffffff, 2))
+Console.log(Math.imul(0x80000000, -1))
+"#,
+        "-5\n2\n-2\n-2147483648\n",
+    );
+}
+
+#[test]
 fn parity_stdlib_binary_typed_arrays_and_dataview() {
     assert_parity(
         "stdlib-binary",

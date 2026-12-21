@@ -3555,9 +3555,19 @@ ret_false:
                 let a = self.std_word(args, 0, "0");
                 let b = self.std_word(args, 1, "0");
                 if fname == "imul" {
-                    let res = self.fn_ctx.fresh_reg();
-                    self.fn_ctx.push_inst(&format!("{res} = mul i64 {a}, {b}"));
-                    return res;
+                    let a32 = self.fn_ctx.fresh_reg();
+                    self.fn_ctx
+                        .push_inst(&format!("{a32} = trunc i64 {a} to i32"));
+                    let b32 = self.fn_ctx.fresh_reg();
+                    self.fn_ctx
+                        .push_inst(&format!("{b32} = trunc i64 {b} to i32"));
+                    let product32 = self.fn_ctx.fresh_reg();
+                    self.fn_ctx
+                        .push_inst(&format!("{product32} = mul i32 {a32}, {b32}"));
+                    let result = self.fn_ctx.fresh_reg();
+                    self.fn_ctx
+                        .push_inst(&format!("{result} = sext i32 {product32} to i64"));
+                    return result;
                 }
                 let a32 = self.fn_ctx.fresh_reg();
                 self.fn_ctx

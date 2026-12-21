@@ -37,6 +37,7 @@ pub(crate) struct Emitter {
     interfaces: InterfaceDefaults,
     interface_names: BTreeSet<String>,
     class_names: BTreeSet<String>,
+    method_names: BTreeSet<String>,
     enums: HashMap<String, bool>,
     existing_values: BTreeSet<String>,
     compile_time_names: BTreeSet<String>,
@@ -83,6 +84,7 @@ impl Emitter {
         interfaces: InterfaceDefaults,
         interface_names: BTreeSet<String>,
         class_names: BTreeSet<String>,
+        method_names: BTreeSet<String>,
         enums: HashMap<String, bool>,
         existing_values: BTreeSet<String>,
         compile_time_names: BTreeSet<String>,
@@ -103,6 +105,7 @@ impl Emitter {
             interfaces,
             interface_names,
             class_names,
+            method_names,
             enums,
             existing_values,
             compile_time_names,
@@ -2374,6 +2377,7 @@ impl Emitter {
                 property,
                 optional,
             } => {
+                let is_super = matches!(object.kind, ExpressionKind::Super);
                 let object = self.emit_expression(object);
                 if matches!(
                     property.name.as_str(),
@@ -2423,6 +2427,23 @@ impl Emitter {
                 if property.name == "length" {
                     let global = self.need(GLOBAL);
                     return format!("{global}.BigInt({object}.length)");
+                }
+                if matches!(property.name.as_str(), "prototype") {
+                    if *optional {
+                        return format!("{object}?.{}", property.name);
+                    }
+                    return format!("{object}.{}", property.name);
+                }
+                let should_bind = !is_super && self.method_names.contains(&property.name);
+                if should_bind {
+                    let bind_method = self.need(BIND_METHOD);
+                    let key = js_string(&property.name);
+                    if *optional {
+                        return format!(
+                            "({object} == null ? void 0 : {bind_method}({object}, {key}))"
+                        );
+                    }
+                    return format!("{bind_method}({object}, {key})");
                 }
                 if *optional {
                     format!("{object}?.{}", property.name)

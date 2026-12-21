@@ -26,6 +26,7 @@ pub(crate) const BINOP: &str = "binop";
 pub(crate) const UNOP: &str = "unop";
 pub(crate) const INDEX_GET: &str = "index_get";
 pub(crate) const INDEX_SET: &str = "index_set";
+pub(crate) const BIND_METHOD: &str = "bind_method";
 pub(crate) const VARIANT: &str = "variant";
 pub(crate) const ITERATOR_RESULT: &str = "iterator_result";
 pub(crate) const GEN: &str = "gen";
@@ -57,6 +58,7 @@ const ORDER: &[(&str, &str)] = &[
     (UNOP, "__tsp_unop"),
     (INDEX_GET, "__tsp_index_get"),
     (INDEX_SET, "__tsp_index_set"),
+    (BIND_METHOD, "__tsp_bind_method"),
     (VARIANT, "__tsp_variant"),
     (ITERATOR_RESULT, "__tsp_iterator_result"),
     (GEN, "__tsp_gen"),
@@ -82,6 +84,7 @@ fn dependencies(key: &str) -> &'static [&'static str] {
         UNOP => &[TRAP, IFACE_HAS, INT],
         INDEX_GET => &[TRAP, IFACE_HAS, GLOBAL],
         INDEX_SET => &[TRAP, IFACE_HAS],
+        BIND_METHOD => &[GLOBAL],
         VARIANT => &[TRAP, GLOBAL],
         ITERATOR_RESULT => &[VARIANT, GLOBAL],
         GEN | ASYNC_GEN => &[ITERATOR_RESULT],
@@ -580,13 +583,40 @@ function %current_fn_targ_d%(index) {
     object.set(key, value);
     return value;
   }
-  if (typeof object.set === "function" && !%global%.Array.isArray(object)) {
+  if (typeof object.set === "function" && !%global%.Array.isArray(object) && !%global%.ArrayBuffer.isView(object)) {
     object.set(key, value);
+    return value;
+  }
+  if (%global%.ArrayBuffer.isView(object) && !(object instanceof %global%.DataView)) {
+    object[typeof key === "bigint" ? Number(key) : key] = typeof value === "bigint" ? Number(value) : value;
     return value;
   }
   object[typeof key === "bigint" ? Number(key) : key] = value;
   return value;
 }"#
+                }
+                BIND_METHOD => {
+                    r#"const %bind_method% = (() => {
+  const cache = new %global%.WeakMap();
+  return (object, key) => {
+    const value = object[key];
+    if (typeof value !== "function") return value;
+    if (object === null || object === undefined) return value;
+    const kind = typeof object;
+    if (kind !== "object" && kind !== "function") return value.bind(object);
+    let methods = cache.get(object);
+    if (methods === undefined) {
+      methods = new %global%.Map();
+      cache.set(object, methods);
+    }
+    let bound = methods.get(key);
+    if (bound === undefined) {
+      bound = value.bind(object);
+      methods.set(key, bound);
+    }
+    return bound;
+  };
+})();"#
                 }
                 VARIANT => {
                     r#"function %variant%(enumName, memberName, fields) {

@@ -214,6 +214,7 @@ pub fn emit_project(
     let mut interfaces = modules::InterfaceDefaults::default();
     let mut interface_names = BTreeSet::new();
     let mut class_names = BTreeSet::new();
+    let mut method_names = BTreeSet::new();
     let mut enums = HashMap::new();
     let mut existing_values = BTreeSet::new();
     let mut compile_time_names = BTreeSet::new();
@@ -222,6 +223,7 @@ pub fn emit_project(
         interfaces.merge(modules::InterfaceDefaults::collect(&unit.source_file));
         modules::collect_interface_names(&unit.source_file, &mut interface_names);
         modules::collect_class_names(&unit.source_file, &mut class_names);
+        modules::collect_method_names(&unit.source_file, &mut method_names);
         enums.extend(modules::collect_enum_categories(&unit.source_file));
         existing_values.extend(modules::collect_top_level_value_names(&unit.source_file));
         compile_time_names.extend(modules::collect_compile_time_names(&unit.source_file));
@@ -277,6 +279,7 @@ pub fn emit_project(
             interfaces.clone(),
             interface_names.clone(),
             class_names.clone(),
+            method_names.clone(),
             enums.clone(),
             existing_values.clone(),
             compile_time_names.clone(),
@@ -842,6 +845,8 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
     modules::collect_interface_names(source_file, &mut interface_names);
     let mut class_names = BTreeSet::new();
     modules::collect_class_names(source_file, &mut class_names);
+    let mut method_names = BTreeSet::new();
+    modules::collect_method_names(source_file, &mut method_names);
     let enums = modules::collect_enum_categories(source_file);
     let existing_values = modules::collect_top_level_value_names(source_file);
     let compile_time_names = modules::collect_compile_time_names(source_file);
@@ -853,6 +858,7 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
         interfaces,
         interface_names,
         class_names,
+        method_names,
         enums,
         existing_values,
         compile_time_names,

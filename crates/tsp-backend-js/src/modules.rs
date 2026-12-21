@@ -504,6 +504,51 @@ pub(crate) fn collect_class_names(source_file: &SourceFile, out: &mut BTreeSet<S
     collect_class_statements(&source_file.statements, out);
 }
 
+/// Collects user-defined method names so member reads can apply the language's
+/// automatic instance-method binding without changing field reads.
+pub(crate) fn collect_method_names(source_file: &SourceFile, out: &mut BTreeSet<String>) {
+    collect_method_statements(&source_file.statements, out);
+}
+
+fn collect_method_statements(statements: &[Statement], out: &mut BTreeSet<String>) {
+    for statement in statements {
+        match &statement.kind {
+            StatementKind::Class(declaration) => {
+                for member in &declaration.members {
+                    if let ClassMemberKind::Method(method) = &member.kind {
+                        if let Some(name) = class_member_name_text(&method.name) {
+                            out.insert(name);
+                        }
+                    }
+                }
+            }
+            StatementKind::Interface(declaration) => {
+                for member in &declaration.members {
+                    let name = match &member.kind {
+                        InterfaceMemberKind::Method(method)
+                        | InterfaceMemberKind::Getter(method)
+                        | InterfaceMemberKind::Setter(method) => member_name_text(&method.name),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        out.insert(name);
+                    }
+                }
+            }
+            StatementKind::Export(export) => match &export.kind {
+                ExportKind::Declaration(inner) | ExportKind::DefaultDeclaration(inner) => {
+                    collect_method_statements(std::slice::from_ref(inner.as_ref()), out);
+                }
+                _ => {}
+            },
+            StatementKind::Namespace(namespace) => {
+                collect_method_statements(&namespace.body, out);
+            }
+            _ => {}
+        }
+    }
+}
+
 fn collect_class_statements(statements: &[Statement], out: &mut BTreeSet<String>) {
     for statement in statements {
         match &statement.kind {

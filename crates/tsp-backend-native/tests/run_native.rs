@@ -2925,6 +2925,20 @@ Console.log(JSON.parse("42"), JSON.parse("\"ok\""))
 }
 
 #[test]
+fn runs_math_imul_with_int32_wraparound() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+Console.log(Math.imul(0xffffffff, 5))
+Console.log(Math.imul(0x100000001, 2))
+Console.log(Math.imul(0x7fffffff, 2))
+Console.log(Math.imul(0x80000000, -1))
+"#,
+        "-5\n2\n-2\n-2147483648\n",
+    );
+}
+
+#[test]
 fn runs_stdlib_int_symbol_object_error() {
     assert_native_stdout(
         r#"import { Console } from "std/process"

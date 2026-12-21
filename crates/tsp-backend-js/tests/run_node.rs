@@ -233,6 +233,27 @@ Console.log(
 }
 
 #[test]
+fn binds_extracted_instance_methods_and_reuses_the_reference() {
+    assert_run(
+        r#"
+class Counter {
+  value: Int = 0
+  increment(): void {
+    this.value += 1
+  }
+}
+
+const counter = new Counter()
+const first = counter.increment
+const second = counter.increment
+first()
+Console.log(counter.value + ":" + (first === second).toString())
+"#,
+        "1:true\n",
+    );
+}
+
+#[test]
 fn runs_classes_with_implicit_protected_super_and_private_factories() {
     assert_run(
         r#"
@@ -885,6 +906,29 @@ Console.log(
 )
 "#,
         "a1b2|123|3|ab|2|[1,2]|2|7|3|2|4|boom|9|true|true|true|2|0|true\n",
+    );
+}
+
+#[test]
+fn writes_typed_array_elements_through_index_assignment() {
+    assert_run(
+        r#"
+import { Console } from "std/process"
+import { Uint8Array, Int32Array, Float64Array } from "std/binary"
+
+const bytes = new Uint8Array(2)
+bytes[0] = 258
+bytes[1] = 4
+
+const ints = new Int32Array(1)
+ints[0] = -7
+
+const floats = new Float64Array(1)
+floats[0] = 1.5
+
+Console.log(bytes[0], bytes[1], ints[0], floats[0])
+"#,
+        "2 4 -7 1.5\n",
     );
 }
 
