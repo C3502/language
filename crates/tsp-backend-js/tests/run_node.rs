@@ -1161,6 +1161,226 @@ Console.log(
 }
 
 #[test]
+fn runs_hashable_collections_and_core_collection_adapters() {
+    assert_run(
+        r#"
+import { Map, Set, Iterator, IteratorResult, Array } from "std/collections"
+import type { Hashable } from "std/types"
+import type { Equatable } from "std/operator"
+
+class Key implements Hashable {
+  constructor(public id: Int) {}
+  equals(other: Key): Boolean { return this.id == other.id }
+  hashCode(): Int { return this.id * 31 }
+}
+
+class EqKey implements Equatable<EqKey> {
+  constructor(public id: Int) {}
+  equals(other: EqKey): Boolean { return this.id == other.id }
+}
+
+class BaseKey implements Hashable {
+  constructor(public id: Int) {}
+  equals(other: BaseKey): Boolean { return this.id == other.id }
+  hashCode(): Int { return this.id }
+}
+
+class ChildKey extends BaseKey {}
+
+const first = new Key(1)
+const equal = new Key(1)
+const second = new Key(2)
+const map = new Map<Key, String>()
+map.set(first, "one")
+map.set(equal, "uno")
+map.set(second, "two")
+
+const identityMap = new Map<EqKey, String>()
+const identityFirst = new EqKey(1)
+identityMap.set(identityFirst, "first")
+
+const inheritedMap = new Map<BaseKey, String>()
+inheritedMap.set(new ChildKey(7), "seven")
+
+const set = new Set<Key>()
+set.add(first)
+set.add(equal)
+set.add(second)
+const setCursor = set.entries()
+const setEntries = setCursor.toArray()
+
+const primitive = new Map<Float, String>()
+primitive.set(Float.getNaN(), "nan")
+primitive.set(0.0, "zero")
+primitive.set(-0.0, "negative-zero")
+
+const groups = Map.groupBy([1, 2, 3, 4], (value, index) => value % 2)
+const inserted = new Map<String, Array<Int>>()
+const firstGroup = inserted.getOrInsert("odd", [1])
+firstGroup.push(3)
+const computed = inserted.getOrInsertComputed("even", () => [2])
+computed.push(4)
+const hit = inserted.getOrInsertComputed("odd", () => [99])
+
+const values = [1]
+const pushed = values.push(2)
+const unshifted = values.unshift(0)
+const iterator = Iterator.concat([1, 2], Iterator.from([3]))
+const iteratorValues = iterator.toArray()
+
+Console.log(
+  map.size.toString() + ":" + map.size.equals(2) + ":" + map.has(equal) + ":" + map.get(first) + ":" +
+  map.delete(equal) + ":" + map.size.toString()
+)
+Console.log(
+  identityMap.has(identityFirst) + ":" + identityMap.has(new EqKey(1)) + ":" +
+  inheritedMap.has(new BaseKey(7))
+)
+Console.log(
+  set.size.toString() + ":" + set.size.equals(2) + ":" + set.has(new Key(1)) + ":" +
+    setEntries[0][0].id + setEntries[0][1].id + ":" + (setEntries[0] instanceof Array) +
+    ":" + (setCursor instanceof Iterator)
+)
+Console.log(
+  primitive.size.toString() + ":" + primitive.has(Float.getNaN()) + ":" +
+  primitive.get(0.0) + ":" + primitive.has(-0.0)
+)
+Console.log(
+  groups.get(1).join(",") + ":" + groups.get(0).join(",") + ":" +
+  inserted.get("odd").join(",") + ":" + inserted.get("even").join(",") + ":" +
+  hit.join(",")
+)
+Console.log(
+  pushed.toString() + ":" + pushed.equals(2) + ":" +
+  unshifted.toString() + ":" + unshifted.equals(3) + ":" +
+  iteratorValues.join(",") + ":" + (iterator instanceof Iterator)
+)
+"#,
+        "2:true:true:uno:true:1\ntrue:false:true\n2:true:true:11:true:true\n2:true:negative-zero:true\n1,3:2,4:1,3:2,4:1,3\n2:true:3:true:1,2,3:true\n",
+    );
+}
+
+#[test]
+fn runs_promise_try_and_preserves_ordinary_thenables() {
+    assert_run(
+        r#"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+class Thenable {
+  then(resolve): void { resolve(99) }
+}
+const thenable = new Thenable()
+
+async function main(): Promise<void> {
+  const tried = await Promise.try((left: Int, right: Int) => left + right, 2, 3)
+  const ordinary = await Promise.resolve(thenable)
+  const thenResult = await Promise.resolve(thenable).then((value) => value instanceof Thenable)
+  const catchResult = await Promise.reject(new Error("rejected")).catch(() => thenable)
+  const finallyResult = await Promise.resolve(7).finally(() => thenable)
+  const genuine = Promise.resolve(8)
+  const adopted = Promise.resolve(genuine)
+  const rejected = await Promise.try(() => "x".normalize("BAD"))
+    .catch((error: Error) => error.name)
+
+  Console.log("" + tried)
+  Console.log(ordinary instanceof Thenable)
+  Console.log(thenResult)
+  Console.log(catchResult instanceof Thenable)
+  Console.log("" + finallyResult)
+  Console.log(adopted === genuine)
+  Console.log(rejected)
+}
+
+await main()
+"#,
+        "5\ntrue\ntrue\ntrue\n7\ntrue\nRangeError\n",
+    );
+}
+
+#[test]
+fn runs_array_from_async_and_iterator_release_paths() {
+    assert_run(
+        r#"
+import { Array, IteratorResult } from "std/collections"
+import { Promise } from "std/async"
+import type { Disposable } from "std/types"
+
+class FailingElement implements Iterable<Promise<Int>, void, IteratorResult<Promise<Int>, void>>, Disposable {
+  done: Boolean = false
+  iterator(): FailingElement { return this }
+  next(): IteratorResult<Promise<Int>, void> {
+    if (this.done) return IteratorResult.Done(undefined)
+    this.done = true
+    return IteratorResult.Yield(Promise.reject(new Error("element")))
+  }
+  dispose(): void { this.done = true }
+}
+
+class FailingRelease implements Iterable<Int>, Disposable<Promise<void, Error>> {
+  current: Int = 0
+  iterator(): FailingRelease { return this }
+  next(): IteratorResult<Int, void> {
+    this.current += 1
+    return IteratorResult.Yield(this.current)
+  }
+  dispose(): Promise<void, Error> {
+    return Promise.reject(new Error("release"))
+  }
+}
+
+async function main(): Promise<void> {
+  const values = await Array.fromAsync([Promise.resolve(1), 2], (value, index) => {
+    return Promise.resolve(value + index)
+  })
+  const codePoints = await Array.fromAsync("a💡")
+  let mapperError = ""
+  let elementError = ""
+  let releaseError = ""
+  try {
+    await Array.fromAsync([1], () => Promise.reject(new Error("mapper")))
+  } catch (error: Error) {
+    mapperError = error.message
+  }
+  try {
+    await Array.fromAsync(new FailingElement())
+  } catch (error: Error) {
+    elementError = error.message
+  }
+  try {
+    await Array.fromAsync(new FailingRelease(), () => Promise.reject(new Error("mapper")))
+  } catch (error: Error) {
+    releaseError = error.message
+  }
+  Console.log(values.join(",") + ":" + codePoints.join(",") + ":" + mapperError + ":" + elementError + ":" + releaseError)
+}
+
+await main()
+"#,
+        "1,3:a,💡:mapper:element:release\n",
+    );
+}
+
+#[test]
+fn runs_abort_dispose_and_string_unicode_adapters() {
+    assert_run(
+        r#"
+import { AbortController } from "std/async"
+
+const controller = new AbortController()
+controller.dispose()
+const composed = "e\u0301".normalize("NFC")
+const malformed = String.fromCharCode(0xD800)
+Console.log(
+  controller.signal.aborted + ":" + composed + ":" +
+  malformed.isWellFormed() + ":" + malformed.toWellFormed()
+)
+"#,
+        "true:é:false:�\n",
+    );
+}
+
+#[test]
 fn writes_typed_array_elements_through_index_assignment() {
     assert_run(
         r#"

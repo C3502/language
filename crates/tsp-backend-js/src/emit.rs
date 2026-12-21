@@ -47,6 +47,7 @@ pub(crate) struct Emitter {
     live_bindings: HashMap<String, String>,
     local_scopes: Vec<BTreeSet<String>>,
     length_receivers: Vec<BTreeSet<String>>,
+    size_receivers: Vec<BTreeSet<String>>,
     match_yield: bool,
     temp_counter: usize,
     operators_enabled: bool,
@@ -120,6 +121,7 @@ impl Emitter {
             live_bindings: HashMap::new(),
             local_scopes: Vec::new(),
             length_receivers: vec![BTreeSet::new()],
+            size_receivers: vec![BTreeSet::new()],
             match_yield: false,
             temp_counter: 0,
             operators_enabled,
@@ -589,11 +591,13 @@ impl Emitter {
     fn push_local_scope(&mut self, names: BTreeSet<String>) {
         self.local_scopes.push(names);
         self.length_receivers.push(BTreeSet::new());
+        self.size_receivers.push(BTreeSet::new());
     }
 
     fn pop_local_scope(&mut self) {
         self.local_scopes.pop();
         self.length_receivers.pop();
+        self.size_receivers.pop();
     }
 
     fn register_length_receiver(&mut self, pattern: &BindingPattern, receiver: bool) {
@@ -602,6 +606,17 @@ impl Emitter {
         }
         if let BindingPattern::Identifier(identifier) = pattern {
             if let Some(scope) = self.length_receivers.last_mut() {
+                scope.insert(identifier.name.clone());
+            }
+        }
+    }
+
+    fn register_size_receiver(&mut self, pattern: &BindingPattern, receiver: bool) {
+        if !receiver {
+            return;
+        }
+        if let BindingPattern::Identifier(identifier) = pattern {
+            if let Some(scope) = self.size_receivers.last_mut() {
                 scope.insert(identifier.name.clone());
             }
         }
@@ -668,6 +683,82 @@ impl Emitter {
                 .rev()
                 .any(|scope| scope.contains(&identifier.name)),
             _ => false,
+        }
+    }
+
+    fn intrinsic_size_type(&self, name: &str) -> bool {
+        !self.class_names.contains(name)
+            && matches!(
+                name,
+                "Map" | "ReadonlyMap" | "Set" | "ReadonlySet" | "ReadonlySetLike"
+            )
+    }
+
+    fn type_has_intrinsic_size(&self, type_node: &TypeNode) -> bool {
+        match &type_node.kind {
+            TypeNodeKind::Named { name, .. } => self.intrinsic_size_type(&name.name),
+            TypeNodeKind::Qualified { name, .. } => name
+                .segments
+                .last()
+                .is_some_and(|segment| self.intrinsic_size_type(&segment.name)),
+            TypeNodeKind::Readonly(inner)
+            | TypeNodeKind::Parenthesized(inner)
+            | TypeNodeKind::Optional(inner) => self.type_has_intrinsic_size(inner),
+            TypeNodeKind::Union(types) => {
+                types.iter().all(|item| self.type_has_intrinsic_size(item))
+            }
+            _ => false,
+        }
+    }
+
+    fn expression_has_intrinsic_size(&self, expression: &Expression) -> bool {
+        match &expression.kind {
+            ExpressionKind::Parenthesized(inner)
+            | ExpressionKind::As {
+                expression: inner, ..
+            } => self.expression_has_intrinsic_size(inner),
+            ExpressionKind::New { callee, .. } => match &callee.kind {
+                ExpressionKind::Identifier(identifier) => {
+                    self.intrinsic_size_type(&identifier.name)
+                }
+                _ => false,
+            },
+            ExpressionKind::Call { callee, .. } => match &callee.kind {
+                ExpressionKind::Member {
+                    object, property, ..
+                } if property.name == "groupBy" => match &object.kind {
+                    ExpressionKind::Identifier(identifier) => {
+                        self.intrinsic_size_type(&identifier.name)
+                    }
+                    _ => false,
+                },
+                _ => false,
+            },
+            ExpressionKind::Identifier(identifier) => self
+                .size_receivers
+                .iter()
+                .rev()
+                .any(|scope| scope.contains(&identifier.name)),
+            _ => false,
+        }
+    }
+
+    fn collect_pattern_size_receivers(&self, pattern: &Pattern, receivers: &mut Vec<String>) {
+        match &pattern.kind {
+            PatternKind::Binding(identifier) => receivers.push(identifier.name.clone()),
+            PatternKind::Type {
+                binding: Some(identifier),
+                type_node,
+            } if self.type_has_intrinsic_size(type_node) => {
+                receivers.push(identifier.name.clone());
+            }
+            PatternKind::Or(patterns) => {
+                for pattern in patterns {
+                    self.collect_pattern_size_receivers(pattern, receivers);
+                }
+            }
+            PatternKind::Rest(inner) => self.collect_pattern_size_receivers(inner, receivers),
+            _ => {}
         }
     }
 
@@ -1111,11 +1202,15 @@ impl Emitter {
                 self.line(&format!("const {} = {std}.IteratorResult;", local.name));
                 continue;
             }
+            if name == "Iterator" {
+                let std = self.need(STD);
+                self.line(&format!("const {} = {std}.Iterator;", local.name));
+                continue;
+            }
             let skip_interface = matches!(
                 name,
                 "Disposable"
                     | "Iterable"
-                    | "Iterator"
                     | "IndexedArraySource"
                     | "ReadonlyArray"
                     | "ReadonlyMap"
@@ -1481,6 +1576,13 @@ impl Emitter {
                             .as_ref()
                             .is_some_and(|type_node| self.type_has_intrinsic_length(type_node)),
                 );
+                self.register_size_receiver(
+                    &parameter.pattern,
+                    parameter
+                        .type_node
+                        .as_ref()
+                        .is_some_and(|type_node| self.type_has_intrinsic_size(type_node)),
+                );
             }
             let captured = self.capture(self.indent + 1, |this| {
                 let saved = this.match_yield;
@@ -1517,6 +1619,13 @@ impl Emitter {
                         .type_node
                         .as_ref()
                         .is_some_and(|type_node| self.type_has_intrinsic_length(type_node)),
+            );
+            self.register_size_receiver(
+                &parameter.pattern,
+                parameter
+                    .type_node
+                    .as_ref()
+                    .is_some_and(|type_node| self.type_has_intrinsic_size(type_node)),
             );
         }
         let saved = self.match_yield;
@@ -1619,6 +1728,17 @@ impl Emitter {
                         .initializer
                         .as_ref()
                         .is_some_and(|expression| self.expression_has_intrinsic_length(expression)),
+            );
+            self.register_size_receiver(
+                &declarator.pattern,
+                declarator
+                    .type_node
+                    .as_ref()
+                    .is_some_and(|type_node| self.type_has_intrinsic_size(type_node))
+                    || declarator
+                        .initializer
+                        .as_ref()
+                        .is_some_and(|expression| self.expression_has_intrinsic_size(expression)),
             );
             match &declarator.initializer {
                 Some(initializer) => {
@@ -2514,6 +2634,15 @@ impl Emitter {
             collect_declared_names(&block.statements, &mut arrow_scope);
         }
         self.push_local_scope(arrow_scope);
+        for parameter in &arrow.parameters {
+            self.register_size_receiver(
+                &parameter.pattern,
+                parameter
+                    .type_node
+                    .as_ref()
+                    .is_some_and(|type_node| self.type_has_intrinsic_size(type_node)),
+            );
+        }
         let rendered = match &arrow.body {
             ArrowFunctionBody::Expression(expression) => {
                 let value = self.emit_expression(expression);
@@ -2552,6 +2681,13 @@ impl Emitter {
                         .type_node
                         .as_ref()
                         .is_some_and(|type_node| self.type_has_intrinsic_length(type_node)),
+            );
+            self.register_size_receiver(
+                &parameter.pattern,
+                parameter
+                    .type_node
+                    .as_ref()
+                    .is_some_and(|type_node| self.type_has_intrinsic_size(type_node)),
             );
         }
         let wrapper = self.need(if expression.is_async { ASYNC_GEN } else { GEN });
@@ -2793,6 +2929,8 @@ impl Emitter {
             } => {
                 let intrinsic_length =
                     property.name == "length" && self.expression_has_intrinsic_length(object);
+                let intrinsic_size =
+                    property.name == "size" && self.expression_has_intrinsic_size(object);
                 let is_super = matches!(object.kind, ExpressionKind::Super);
                 let object = self.emit_expression(object);
                 if matches!(
@@ -2803,6 +2941,15 @@ impl Emitter {
                         | "values"
                         | "get"
                         | "set"
+                        | "push"
+                        | "unshift"
+                        | "fromAsync"
+                        | "groupBy"
+                        | "getOrInsert"
+                        | "getOrInsertComputed"
+                        | "try"
+                        | "from"
+                        | "concat"
                         | "sumPrecise"
                         | "charAt"
                         | "charCodeAt"
@@ -2814,6 +2961,9 @@ impl Emitter {
                         | "lastIndexOf"
                         | "padStart"
                         | "padEnd"
+                        | "normalize"
+                        | "isWellFormed"
+                        | "toWellFormed"
                         | "search"
                         | "split"
                         | "slice"
@@ -2862,6 +3012,10 @@ impl Emitter {
                 if intrinsic_length {
                     let global = self.need(GLOBAL);
                     return format!("{global}.BigInt({object}.length)");
+                }
+                if intrinsic_size {
+                    let global = self.need(GLOBAL);
+                    return format!("{global}.BigInt({object}.size)");
                 }
                 if matches!(property.name.as_str(), "prototype") {
                     if *optional {
@@ -2961,7 +3115,8 @@ impl Emitter {
             }
             ExpressionKind::Await(inner) => {
                 let inner = self.emit_expression(inner);
-                format!("(await {inner})")
+                let helper = self.need(AWAIT);
+                format!("(await {helper}({inner})).value")
             }
             ExpressionKind::Yield(yield_expression) => {
                 if yield_expression.delegate {
@@ -3100,6 +3255,10 @@ impl Emitter {
                 this.collect_pattern_length_receivers(&arm.pattern, &mut length_receivers);
                 this.length_receivers
                     .push(length_receivers.into_iter().collect());
+                let mut size_receivers = Vec::new();
+                this.collect_pattern_size_receivers(&arm.pattern, &mut size_receivers);
+                this.size_receivers
+                    .push(size_receivers.into_iter().collect());
                 match &arm.guard {
                     Some(guard) => {
                         let guard_text = this.emit_expression(guard);
@@ -3112,6 +3271,7 @@ impl Emitter {
                     None => this.emit_match_arm_body(arm),
                 }
                 this.length_receivers.pop();
+                this.size_receivers.pop();
                 this.indent -= 1;
                 this.line("}");
             }
@@ -3354,6 +3514,10 @@ impl Emitter {
                 if let Some(desc) = self.type_parameter_descriptor(text) {
                     let check = self.descriptor_call("instanceof_desc", &format!("{v}, {desc}"));
                     return check;
+                }
+                if text == "Iterator" {
+                    let std = self.need(STD);
+                    return format!("({v} instanceof {std}.Iterator)");
                 }
                 let builtin_primitive = matches!(
                     text,
