@@ -2889,6 +2889,13 @@ impl Emitter {
                 arguments,
                 trailing_closure,
             } => {
+                let error_ctor = matches!(
+                    &callee.kind,
+                    ExpressionKind::Identifier(identifier) if identifier.name == "Error"
+                );
+                let plain_arguments = arguments
+                    .iter()
+                    .all(|argument| matches!(argument, CallArgument::Expression(_)));
                 let callee = self.emit_expression(callee);
                 let mut rendered = Vec::with_capacity(arguments.len() + 1);
                 for argument in arguments {
@@ -2903,6 +2910,18 @@ impl Emitter {
                 }
                 if let Some(arrow) = trailing_closure {
                     rendered.push(self.emit_arrow(arrow));
+                }
+                // TSP declares `constructor(message?: String, cause?: Error)` while
+                // the ECMAScript constructor takes an options object as its second
+                // argument. Route the declared cause through the `cause` field so
+                // both backends observe the same value.
+                if error_ctor && plain_arguments && rendered.len() == 2 && type_arguments.is_empty()
+                {
+                    let message = rendered[0].clone();
+                    let cause = rendered[1].clone();
+                    return format!(
+                        "((e) => {{ e.cause = {cause}; return e; }})(new {callee}({message}))"
+                    );
                 }
                 let constructed = format!("new {callee}({})", rendered.join(", "));
                 if type_arguments.is_empty() {

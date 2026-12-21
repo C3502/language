@@ -491,16 +491,20 @@ entry:
   ret ptr %d
 }
 
-define internal i64 @tsp_error_new(ptr %message) {
+define internal i64 @tsp_error_new(ptr %message, i64 %cause) {
 entry:
-  %p = call ptr @tsp_alloc(i64 32)
+  %p = call ptr @tsp_alloc(i64 48)
   store i64 1, ptr %p
-  %nslot = getelementptr inbounds i64, ptr %p, i64 1
-  %nw = ptrtoint ptr @.tsp_err_name to i64
-  store i64 %nw, ptr %nslot
   %mslot = getelementptr inbounds i64, ptr %p, i64 2
   %mw = ptrtoint ptr %message to i64
   store i64 %mw, ptr %mslot
+  %nslot = getelementptr inbounds i64, ptr %p, i64 3
+  %nw = ptrtoint ptr @.tsp_err_name to i64
+  store i64 %nw, ptr %nslot
+  %cslot = getelementptr inbounds i64, ptr %p, i64 4
+  store i64 %cause, ptr %cslot
+  %sslot = getelementptr inbounds i64, ptr %p, i64 5
+  store i64 0, ptr %sslot
   %w = ptrtoint ptr %p to i64
   ret i64 %w
 }
@@ -517,10 +521,26 @@ entry:
 define internal ptr @tsp_error_name(i64 %err) {
 entry:
   %p = inttoptr i64 %err to ptr
-  %nslot = getelementptr inbounds i64, ptr %p, i64 1
+  %nslot = getelementptr inbounds i64, ptr %p, i64 3
   %nw = load i64, ptr %nslot
   %n = inttoptr i64 %nw to ptr
   ret ptr %n
+}
+
+define internal i64 @tsp_error_cause(i64 %err) {
+entry:
+  %p = inttoptr i64 %err to ptr
+  %cslot = getelementptr inbounds i64, ptr %p, i64 4
+  %cw = load i64, ptr %cslot
+  ret i64 %cw
+}
+
+define internal i64 @tsp_error_stack(i64 %err) {
+entry:
+  %p = inttoptr i64 %err to ptr
+  %sslot = getelementptr inbounds i64, ptr %p, i64 5
+  %sw = load i64, ptr %sslot
+  ret i64 %sw
 }
 
 define internal ptr @tsp_error_to_string(i64 %err) {
