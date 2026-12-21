@@ -325,6 +325,7 @@ jobs:
             test_skip_reason: x64 Ubuntu runner cannot execute LoongArch64 GNU binaries.
           - host: ubuntu-latest
             target: x86_64-unknown-linux-musl
+            core: true
             zig: true
             test: true
           - host: ubuntu-latest
