@@ -686,6 +686,9 @@ struct ClassLayout {
     /// True when the class implements `Hashable` (directly, through an
     /// interface, or by inheriting from a `Hashable` class).
     hashable: bool,
+    /// Static element kind produced by the class's iterator protocol, when
+    /// the class declaration makes it statically known.
+    iterable_element_kind: MirValueKind,
 }
 
 #[derive(Debug)]
@@ -1606,6 +1609,7 @@ impl MirBuilder {
         // `new Error("msg")`, and `catch (e: Error)` work natively.
         self.register_builtin_errors();
         self.register_string_iterator();
+        self.register_collection_iterators();
         self.register_overloads(&source_file.statements);
         self.preregister_declarations(&source_file.statements, None);
         let statements = self.lower_statements(&source_file.statements);
@@ -1620,6 +1624,7 @@ impl MirBuilder {
     fn lower_loaded_modules(&mut self, modules: &[crate::modules::LoadedModule]) -> LowerResult {
         self.register_builtin_errors();
         self.register_string_iterator();
+        self.register_collection_iterators();
         let entry_idx = modules.len().saturating_sub(1);
         for (idx, loaded) in modules.iter().enumerate() {
             let is_entry = idx == entry_idx;
@@ -1952,6 +1957,7 @@ impl MirBuilder {
                 implemented_interfaces: Vec::new(),
                 type_params: Vec::new(),
                 hashable: false,
+                iterable_element_kind: MirValueKind::Unknown,
             },
         );
         // Emit `Error$ctor($this, message, cause)` which stores `name`,
@@ -2046,6 +2052,7 @@ impl MirBuilder {
                 implemented_interfaces: Vec::new(),
                 type_params: Vec::new(),
                 hashable: false,
+                iterable_element_kind: MirValueKind::String,
             },
         );
         self.register_builtin_method(
@@ -2053,6 +2060,74 @@ impl MirBuilder {
             "StringIterator_next",
             MirValueKind::Unknown,
         );
+    }
+
+    fn register_iterator_class(&mut self, name: &str, next_op: &str, dispose_op: &str) {
+        self.class_order.push(name.to_owned());
+        let next_fn = format!("{name}$next");
+        let iter_fn = format!("{name}$iterator");
+        let dispose_fn = format!("{name}$dispose");
+        self.classes.insert(
+            name.to_owned(),
+            ClassLayout {
+                class_id: self.class_order.len() as i64,
+                name: name.to_owned(),
+                parent_name: None,
+                parent_id: 0,
+                fields: BTreeMap::from([
+                    ("source".to_owned(), 0),
+                    ("index".to_owned(), 1),
+                    ("mode".to_owned(), 2),
+                    ("done".to_owned(), 3),
+                ]),
+                field_kinds: BTreeMap::new(),
+                field_classes: BTreeMap::new(),
+                methods: BTreeMap::from([
+                    (
+                        "next".to_owned(),
+                        (0, next_fn.clone(), MirValueKind::Unknown, None),
+                    ),
+                    (
+                        "iterator".to_owned(),
+                        (
+                            1,
+                            iter_fn.clone(),
+                            MirValueKind::Unknown,
+                            Some(name.to_owned()),
+                        ),
+                    ),
+                    (
+                        "dispose".to_owned(),
+                        (2, dispose_fn.clone(), MirValueKind::Unknown, None),
+                    ),
+                ]),
+                vtable_methods: vec![next_fn.clone(), iter_fn.clone(), dispose_fn.clone()],
+                getters: BTreeMap::new(),
+                setters: BTreeMap::new(),
+                static_fields: BTreeMap::new(),
+                static_methods: BTreeMap::new(),
+                static_getters: BTreeMap::new(),
+                static_setters: BTreeMap::new(),
+                ctor_fn: String::new(),
+                implemented_interfaces: Vec::new(),
+                type_params: Vec::new(),
+                hashable: false,
+                iterable_element_kind: MirValueKind::Unknown,
+            },
+        );
+        self.register_builtin_method(&next_fn, next_op, MirValueKind::Unknown);
+        self.register_builtin_method(&iter_fn, "Iterator_self", MirValueKind::Unknown);
+        self.register_builtin_method(&dispose_fn, dispose_op, MirValueKind::Unknown);
+    }
+
+    fn register_collection_iterators(&mut self) {
+        self.register_iterator_class(
+            "$ArrayIterator",
+            "ArrayIterator_next",
+            "ArrayIterator_dispose",
+        );
+        self.register_iterator_class("$MapIterator", "MapIterator_next", "MapIterator_dispose");
+        self.register_iterator_class("$SetIterator", "SetIterator_next", "SetIterator_dispose");
     }
 
     fn register_builtin_method(&mut self, name: &str, op: &str, kind: MirValueKind) {
@@ -2455,6 +2530,7 @@ impl MirBuilder {
             .implements
             .iter()
             .any(|ty| self.type_node_mentions_hashable(ty, prefix));
+        let iterable_element_kind = self.class_declared_iterable_element_kind(decl);
         self.register_class_layout(
             &key,
             parent_name,
@@ -2462,7 +2538,44 @@ impl MirBuilder {
             iface_ids,
             type_params,
             hashable,
+            iterable_element_kind,
         );
+    }
+
+    /// Infers the element kind a class's iterator protocol yields from its
+    /// `keys()`/`next()` return type annotations or implemented interfaces.
+    fn class_declared_iterable_element_kind(&self, decl: &ast::ClassDeclaration) -> MirValueKind {
+        Self::class_iterable_element_kind(&decl.members, &decl.implements)
+    }
+
+    fn class_iterable_element_kind(
+        members: &[ast::ClassMember],
+        implements: &[ast::TypeNode],
+    ) -> MirValueKind {
+        for member in members {
+            let ast::ClassMemberKind::Method(method) = &member.kind else {
+                continue;
+            };
+            let Some(name) = member_name_str(&method.name) else {
+                continue;
+            };
+            if !matches!(name.as_str(), "keys" | "next" | "iterator" | "values") {
+                continue;
+            }
+            if let Some(ty) = &method.return_type {
+                let kind = iterator_result_element_kind(ty);
+                if kind != MirValueKind::Unknown {
+                    return kind;
+                }
+            }
+        }
+        for ty in implements {
+            let kind = iterator_result_element_kind(ty);
+            if kind != MirValueKind::Unknown {
+                return kind;
+            }
+        }
+        MirValueKind::Unknown
     }
 
     fn resolve_heritage_class_name(
@@ -2576,6 +2689,7 @@ impl MirBuilder {
         None
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn register_class_layout(
         &mut self,
         class_key: &str,
@@ -2584,6 +2698,7 @@ impl MirBuilder {
         iface_ids: Vec<i64>,
         type_params: Vec<String>,
         hashable: bool,
+        iterable_element_kind: MirValueKind,
     ) {
         if self.classes.contains_key(class_key) {
             return;
@@ -2847,6 +2962,7 @@ impl MirBuilder {
                 implemented_interfaces,
                 type_params,
                 hashable,
+                iterable_element_kind,
             },
         );
     }
@@ -2991,6 +3107,8 @@ impl MirBuilder {
                 }
             };
 
+            let saved_in_generator = self.in_generator;
+            self.in_generator = false;
             if let Some(ctor) = explicit_ctor {
                 let super_pos = ctor.body.statements.iter().position(is_super_call_stmt);
                 if let Some(pos) = super_pos {
@@ -3034,6 +3152,7 @@ impl MirBuilder {
                 }
                 emit_field_and_prop_inits(self, &mut ctor_body);
             }
+            self.in_generator = saved_in_generator;
 
             let param_set: BTreeSet<String> = self.locals[scope_depth..]
                 .iter()
@@ -3283,7 +3402,10 @@ impl MirBuilder {
             .map(|s| s.name.clone())
             .collect();
         let boxed_locals = crate::capture::captured_in_statements(body_stmts, &param_set);
+        let saved_in_generator = self.in_generator;
+        self.in_generator = false;
         body.extend(self.lower_statements(body_stmts));
+        self.in_generator = saved_in_generator;
 
         let ret_kind = {
             let inferred = self.infer_statements_return_kind(&body);
@@ -3350,35 +3472,43 @@ impl MirBuilder {
         let scopes: Vec<Vec<(String, Option<String>, bool)>> =
             self.using_scopes[from_depth..].to_vec();
         for scope in scopes.into_iter().rev() {
-            for (name, class_name, is_await) in scope.into_iter().rev() {
-                let obj = self.expression_id(MirExpression::Local { name });
-                let slot_opt = class_name
-                    .as_deref()
-                    .and_then(|cls| self.classes.get(cls))
-                    .and_then(|layout| layout.methods.get("dispose"))
-                    .map(|&(slot, _, _, _)| slot)
-                    .or_else(|| {
-                        let mut candidates: Vec<usize> = self
-                            .classes
-                            .values()
-                            .filter_map(|c| c.methods.get("dispose").map(|&(s, _, _, _)| s))
-                            .collect();
-                        candidates.dedup();
-                        (candidates.len() == 1).then_some(candidates[0])
-                    });
-                if let Some(vslot) = slot_opt {
-                    let call = self.expression_id(MirExpression::VirtualCall {
-                        object: obj,
-                        vtable_slot: vslot,
-                        args: Vec::new(),
-                    });
-                    let expr = if is_await {
-                        self.expression_id(MirExpression::Await { operand: call })
-                    } else {
-                        call
-                    };
-                    out.push(MirStatement::Expression { expression: expr });
-                }
+            self.emit_using_disposals_entries(&scope, out);
+        }
+    }
+
+    fn emit_using_disposals_entries(
+        &mut self,
+        entries: &[(String, Option<String>, bool)],
+        out: &mut Vec<MirStatement>,
+    ) {
+        for (name, class_name, is_await) in entries.iter().rev() {
+            let obj = self.expression_id(MirExpression::Local { name: name.clone() });
+            let slot_opt = class_name
+                .as_deref()
+                .and_then(|cls| self.classes.get(cls))
+                .and_then(|layout| layout.methods.get("dispose"))
+                .map(|&(slot, _, _, _)| slot)
+                .or_else(|| {
+                    let mut candidates: Vec<usize> = self
+                        .classes
+                        .values()
+                        .filter_map(|c| c.methods.get("dispose").map(|&(s, _, _, _)| s))
+                        .collect();
+                    candidates.dedup();
+                    (candidates.len() == 1).then_some(candidates[0])
+                });
+            if let Some(vslot) = slot_opt {
+                let call = self.expression_id(MirExpression::VirtualCall {
+                    object: obj,
+                    vtable_slot: vslot,
+                    args: Vec::new(),
+                });
+                let expr = if *is_await {
+                    self.expression_id(MirExpression::Await { operand: call })
+                } else {
+                    call
+                };
+                out.push(MirStatement::Expression { expression: expr });
             }
         }
     }
@@ -3663,10 +3793,47 @@ impl MirBuilder {
 
     fn lower_statements(&mut self, statements: &[ast::Statement]) -> Vec<MirStatement> {
         self.using_scopes.push(Vec::new());
+        let mut out = self.lower_statement_sequence(statements);
+        let depth = self.using_scopes.len() - 1;
+        if !self.in_generator {
+            self.emit_using_disposals_from(depth, &mut out);
+        }
+        self.using_scopes.pop();
+        out
+    }
+
+    /// Lowers a statement sequence within the current block scope. Inside a
+    /// generator body, a `using` declaration wraps the remainder of the block
+    /// in a `try/finally` so that disposal also runs when the generator is
+    /// suspended and externally disposed.
+    fn lower_statement_sequence(&mut self, statements: &[ast::Statement]) -> Vec<MirStatement> {
         let mut out = Vec::new();
-        for statement in statements {
+        let mut index = 0;
+        while index < statements.len() {
+            let statement = &statements[index];
+            index += 1;
             if is_compile_time_statement(statement) {
                 continue;
+            }
+            if self.in_generator {
+                if let ast::StatementKind::Using(using_stmt) = &statement.kind {
+                    let scope_index = self.using_scopes.len() - 1;
+                    let before = self.using_scopes[scope_index].len();
+                    let mut nested = Vec::new();
+                    self.lower_using_statement(using_stmt, &mut nested);
+                    let entries: Vec<(String, Option<String>, bool)> =
+                        self.using_scopes[scope_index][before..].to_vec();
+                    let rest = self.lower_statement_sequence(&statements[index..]);
+                    let mut finally_body = Vec::new();
+                    self.emit_using_disposals_entries(&entries, &mut finally_body);
+                    out.extend(nested);
+                    out.push(MirStatement::Try {
+                        body: rest,
+                        catches: Vec::new(),
+                        finally_body: Some(finally_body),
+                    });
+                    break;
+                }
             }
             let mut nested = Vec::new();
             match &statement.kind {
@@ -3779,14 +3946,18 @@ impl MirBuilder {
                     self.loop_using_depths.pop();
                 }
                 ast::StatementKind::Break(_) => {
-                    if let Some(&depth) = self.loop_using_depths.last() {
-                        self.emit_using_disposals_from(depth, &mut nested);
+                    if !self.in_generator {
+                        if let Some(&depth) = self.loop_using_depths.last() {
+                            self.emit_using_disposals_from(depth, &mut nested);
+                        }
                     }
                     nested.push(MirStatement::Break);
                 }
                 ast::StatementKind::Continue(_) => {
-                    if let Some(&depth) = self.loop_using_depths.last() {
-                        self.emit_using_disposals_from(depth, &mut nested);
+                    if !self.in_generator {
+                        if let Some(&depth) = self.loop_using_depths.last() {
+                            self.emit_using_disposals_from(depth, &mut nested);
+                        }
                     }
                     nested.push(MirStatement::Continue);
                 }
@@ -3859,9 +4030,10 @@ impl MirBuilder {
                     }
                 }
                 ast::StatementKind::Return(statement) => {
-                    let has_usings = self.using_scopes[self.fn_using_depth..]
-                        .iter()
-                        .any(|s| !s.is_empty());
+                    let has_usings = !self.in_generator
+                        && self.using_scopes[self.fn_using_depth..]
+                            .iter()
+                            .any(|s| !s.is_empty());
                     if has_usings {
                         let value = statement
                             .argument
@@ -3910,9 +4082,6 @@ impl MirBuilder {
             }
             out.extend(nested);
         }
-        let depth = self.using_scopes.len() - 1;
-        self.emit_using_disposals_from(depth, &mut out);
-        self.using_scopes.pop();
         out
     }
 
@@ -4826,7 +4995,10 @@ impl MirBuilder {
         let next_fn = format!("{gen_class}$next");
         let iter_fn = format!("{gen_class}$iterator");
 
-        let mut cfg = GenCfg { blocks: Vec::new() };
+        let mut cfg = GenCfg {
+            blocks: Vec::new(),
+            resume_finally: BTreeMap::new(),
+        };
         let entry = cfg.new_block();
         let exit = flatten_gen_block(&body_with_defaults, &mut cfg, entry, None, None, &[], 0);
         if let Some(active) = exit {
@@ -4837,25 +5009,57 @@ impl MirBuilder {
             name: "$gen_state".to_owned(),
         });
         let neg_one = self.expression_id(MirExpression::Literal(MirLiteral::Int(-1)));
+        let neg_two = self.expression_id(MirExpression::Literal(MirLiteral::Int(-2)));
         let done_cond = self.expression_id(MirExpression::Binary {
             op: "==".to_owned(),
             left: state_ref,
             right: neg_one,
         });
+        let running_cond = self.expression_id(MirExpression::Binary {
+            op: "==".to_owned(),
+            left: state_ref,
+            right: neg_two,
+        });
+        let trap_call = self.stdlib_make_call(
+            "Generator_trap_reentrant".to_owned(),
+            Vec::new(),
+            MirValueKind::Unknown,
+            None,
+        );
         let ret_ref = self.expression_id(MirExpression::Local {
             name: "$gen_ret".to_owned(),
         });
-        let mut next_body = vec![MirStatement::If {
-            condition: done_cond,
-            then_branch: vec![MirStatement::GenReturn {
-                value: Some(ret_ref),
-            }],
-            else_branch: None,
-        }];
+        let mut next_body = vec![
+            MirStatement::If {
+                condition: done_cond,
+                then_branch: vec![MirStatement::GenReturn {
+                    value: Some(ret_ref),
+                }],
+                else_branch: None,
+            },
+            MirStatement::If {
+                condition: running_cond,
+                then_branch: vec![MirStatement::Expression {
+                    expression: trap_call,
+                }],
+                else_branch: None,
+            },
+            MirStatement::Let {
+                name: "$gen_dispatch".to_owned(),
+                initializer: Some(state_ref),
+                mutable: false,
+            },
+            MirStatement::Assign {
+                target: MirTarget::Local {
+                    name: "$gen_state".to_owned(),
+                },
+                value: neg_two,
+            },
+        ];
         let block_count = cfg.blocks.len();
         for id in 0..block_count {
             let state = self.expression_id(MirExpression::Local {
-                name: "$gen_state".to_owned(),
+                name: "$gen_dispatch".to_owned(),
             });
             let lit = self.expression_id(MirExpression::Literal(MirLiteral::Int(id as i64)));
             let cond = self.expression_id(MirExpression::Binary {
@@ -4891,6 +5095,11 @@ impl MirBuilder {
                 Some(gen_class.clone()),
             ),
         );
+        let dispose_fn = format!("{gen_class}$dispose");
+        methods.insert(
+            "dispose".to_owned(),
+            (2usize, dispose_fn.clone(), MirValueKind::Unknown, None),
+        );
         self.classes.insert(
             gen_class.clone(),
             ClassLayout {
@@ -4902,7 +5111,7 @@ impl MirBuilder {
                 field_kinds: BTreeMap::new(),
                 field_classes: BTreeMap::new(),
                 methods,
-                vtable_methods: vec![next_fn.clone(), iter_fn.clone()],
+                vtable_methods: vec![next_fn.clone(), iter_fn.clone(), dispose_fn.clone()],
                 getters: BTreeMap::new(),
                 setters: BTreeMap::new(),
                 static_fields: BTreeMap::new(),
@@ -4913,6 +5122,7 @@ impl MirBuilder {
                 implemented_interfaces: Vec::new(),
                 type_params: Vec::new(),
                 hashable: false,
+                iterable_element_kind: MirValueKind::Unknown,
             },
         );
         self.generator_field_maps
@@ -5033,6 +5243,114 @@ impl MirBuilder {
             body: vec![MirStatement::Return {
                 value: Some(self_ref),
             }],
+            span: Some(*span),
+        }));
+
+        // Per-generator `dispose()`: terminate the state machine and run the
+        // active `finally` bodies (innermost first) for the suspended state.
+        // A created generator (`$gen_state == 0`) has not entered its body, so
+        // no cleanup runs; completed/disposed generators are unaffected.
+        let mut dispose_cfg = GenCfg {
+            blocks: vec![Vec::new()],
+            resume_finally: BTreeMap::new(),
+        };
+        let gen_self_ref = self.expression_id(MirExpression::Local {
+            name: "$gen_self".to_owned(),
+        });
+        let state_offset = gen_fields.get("$gen_state").copied().unwrap_or(2);
+        let neg_one_lit = self.expression_id(MirExpression::Literal(MirLiteral::Int(-1)));
+        let zero_lit = self.expression_id(MirExpression::Literal(MirLiteral::Int(0)));
+        let state_ref = self.expression_id(MirExpression::Local {
+            name: "$gen_state".to_owned(),
+        });
+        let neg_two_lit = self.expression_id(MirExpression::Literal(MirLiteral::Int(-2)));
+        let running_cond = self.expression_id(MirExpression::Binary {
+            op: "==".to_owned(),
+            left: state_ref,
+            right: neg_two_lit,
+        });
+        let trap_call = self.stdlib_make_call(
+            "Generator_trap_reentrant".to_owned(),
+            Vec::new(),
+            MirValueKind::Unknown,
+            None,
+        );
+        let mut dispatch: Vec<MirStatement> = vec![MirStatement::If {
+            condition: running_cond,
+            then_branch: vec![MirStatement::Expression {
+                expression: trap_call,
+            }],
+            else_branch: None,
+        }];
+        let states: Vec<(u32, Vec<Vec<MirStatement>>)> = cfg
+            .resume_finally
+            .iter()
+            .map(|(&id, fins)| (id, fins.clone()))
+            .collect();
+        for (state_id, fins) in states {
+            let state_lit =
+                self.expression_id(MirExpression::Literal(MirLiteral::Int(state_id as i64)));
+            let cond = self.expression_id(MirExpression::Binary {
+                op: "==".to_owned(),
+                left: state_ref,
+                right: state_lit,
+            });
+            let cleanup_block = dispose_cfg.new_block();
+            dispatch.push(MirStatement::If {
+                condition: cond,
+                then_branch: vec![MirStatement::GenGoto(cleanup_block)],
+                else_branch: None,
+            });
+            let mut active = Some(cleanup_block);
+            for fin in fins.iter().rev() {
+                let Some(block) = active else { break };
+                active = flatten_gen_block(fin, &mut dispose_cfg, block, None, None, &[], 0);
+            }
+            if let Some(block) = active {
+                let store = self.expression_id(MirExpression::HeapStore {
+                    object: gen_self_ref,
+                    offset: state_offset,
+                    value: neg_one_lit,
+                });
+                dispose_cfg.blocks[block as usize]
+                    .push(MirStatement::Expression { expression: store });
+                dispose_cfg.blocks[block as usize].push(MirStatement::Return {
+                    value: Some(zero_lit),
+                });
+            }
+        }
+        {
+            let store = self.expression_id(MirExpression::HeapStore {
+                object: gen_self_ref,
+                offset: state_offset,
+                value: neg_one_lit,
+            });
+            dispatch.push(MirStatement::Expression { expression: store });
+            dispatch.push(MirStatement::Return {
+                value: Some(zero_lit),
+            });
+            dispose_cfg.blocks[0].extend(dispatch);
+        }
+        let mut dispose_body = Vec::new();
+        for (id, block) in dispose_cfg.blocks.iter().enumerate() {
+            dispose_body.push(MirStatement::GenLabel(id as u32));
+            dispose_body.extend(block.clone());
+        }
+        self.generator_field_maps
+            .insert(dispose_fn.clone(), gen_fields.clone());
+        self.function_param_counts.insert(dispose_fn.clone(), 1);
+        self.function_has_rest.insert(dispose_fn.clone(), false);
+        out.push(MirStatement::FunctionDecl(MirFunctionDecl {
+            name: dispose_fn,
+            parameters: vec!["$gen_self".to_owned()],
+            type_parameters: Vec::new(),
+            parameters_optional: vec![false],
+            has_rest: false,
+            is_async: false,
+            captures: Vec::new(),
+            boxed_locals: BTreeSet::new(),
+            return_type: "void".to_owned(),
+            body: dispose_body,
             span: Some(*span),
         }));
     }
@@ -5335,7 +5653,10 @@ impl MirBuilder {
         let boxed_locals =
             crate::capture::captured_in_statements(&function.body.statements, &param_set);
         let mut body = prologue;
+        let saved_in_generator = self.in_generator;
+        self.in_generator = false;
         body.extend(self.lower_statements(&function.body.statements));
+        self.in_generator = saved_in_generator;
         let return_kind = {
             let inferred = self.infer_statements_return_kind(&body);
             if inferred != MirValueKind::Unknown {
@@ -5396,6 +5717,19 @@ impl MirBuilder {
         self.fn_using_depth = saved_fn_using;
         self.current_type_params = saved_type_params;
         self.locals.truncate(scope_depth);
+    }
+
+    /// Records the statically declared kind of each annotated parameter so
+    /// later inference (for example, `Map.groupBy` callback result kinds) can
+    /// see through `return param` bodies.
+    fn record_parameter_type_kinds(&mut self, parameters: &[ast::Parameter], names: &[String]) {
+        for (parameter, name) in parameters.iter().zip(names.iter()) {
+            if let Some(type_node) = &parameter.type_node {
+                if let Some(kind) = primitive_kind_from_type_node(type_node) {
+                    self.update_local_value_kind(name, kind);
+                }
+            }
+        }
     }
 
     fn lower_parameters(&mut self, parameters: &[ast::Parameter]) -> MirParameterList {
@@ -5586,6 +5920,7 @@ impl MirBuilder {
             param_set.insert(cap.clone());
         }
         self.declare_locals(names.clone());
+        self.record_parameter_type_kinds(&arrow.parameters, &names);
         if has_rest {
             if let Some(rest_name) = names.last() {
                 self.update_local_value_kind(rest_name, MirValueKind::Array);
@@ -5617,6 +5952,8 @@ impl MirBuilder {
             }
         };
         let mut body = prologue;
+        let saved_in_generator = self.in_generator;
+        self.in_generator = false;
         match &arrow.body {
             ast::ArrowFunctionBody::Block(block) => {
                 if implicit_tail_return {
@@ -5642,6 +5979,7 @@ impl MirBuilder {
                 body.push(MirStatement::Return { value: Some(value) });
             }
         }
+        self.in_generator = saved_in_generator;
         self.lower_function_body(
             &name,
             names,
@@ -5692,6 +6030,7 @@ impl MirBuilder {
             param_set.insert(cap.clone());
         }
         self.declare_locals(names.clone());
+        self.record_parameter_type_kinds(&function.parameters, &names);
         if has_rest {
             if let Some(rest_name) = names.last() {
                 self.update_local_value_kind(rest_name, MirValueKind::Array);
@@ -5710,7 +6049,10 @@ impl MirBuilder {
         let boxed_locals =
             crate::capture::captured_in_statements(&function.body.statements, &param_set);
         let mut body = prologue;
+        let saved_in_generator = self.in_generator;
+        self.in_generator = false;
         body.extend(self.lower_statements(&function.body.statements));
+        self.in_generator = saved_in_generator;
         self.lower_function_body(
             &name,
             names,
@@ -5940,7 +6282,24 @@ impl MirBuilder {
                 }
             },
         };
-        let iterable = self.lower_expression(&statement.expression);
+        let mut iterable = self.lower_expression(&statement.expression);
+        if self.expr_class_name(iterable).is_none() {
+            let iterator_op = match self.stdlib_expr_kinds.get(&iterable.0).copied() {
+                Some(StdKind::Map) => Some(("Map_iterator", "$MapIterator")),
+                Some(StdKind::Set) => Some(("Set_iterator", "$SetIterator")),
+                _ => None,
+            };
+            if let Some((op, class_name)) = iterator_op {
+                let call = self.stdlib_make_call(
+                    op.to_owned(),
+                    vec![iterable],
+                    MirValueKind::Unknown,
+                    None,
+                );
+                self.expression_class_names[call.0] = Some(class_name.to_owned());
+                iterable = call;
+            }
+        }
         let iterable_class = self.expr_class_name(iterable);
         let mut iterator_expr: Option<MirExprId> = None;
         let mut iterator_class: Option<String> = None;
@@ -6690,6 +7049,8 @@ impl MirBuilder {
                 let hashable = cls_expr.implements.iter().any(|ty| {
                     self.type_node_mentions_hashable(ty, self.namespace_prefix.as_deref())
                 });
+                let iterable_element_kind =
+                    Self::class_iterable_element_kind(&cls_expr.members, &cls_expr.implements);
                 self.register_class_layout(
                     &class_key,
                     parent_name,
@@ -6697,6 +7058,7 @@ impl MirBuilder {
                     iface_ids,
                     type_params,
                     hashable,
+                    iterable_element_kind,
                 );
                 let mut static_inits = Vec::new();
                 self.lower_class(
@@ -6743,7 +7105,7 @@ impl MirBuilder {
                         .cloned()
                         .unwrap_or_else(|| id.name.clone());
                     if Self::stdlib_constructor_kind(&canonical).is_some() {
-                        if let Some(args) = self.lower_stdlib_args(arguments) {
+                        if let Some(mut args) = self.lower_stdlib_args(arguments) {
                             let sk = Self::stdlib_constructor_kind(&canonical);
                             let mut op = canonical.clone();
                             if let Some(StdKind::TypedArray(code)) = sk {
@@ -6769,6 +7131,15 @@ impl MirBuilder {
                                     }
                                 } else {
                                     op.push_str("_len");
+                                }
+                            }
+                            if op == "Map" || op == "Set" {
+                                let shape = self.iterable_shape_words(args.first().copied());
+                                for word in shape {
+                                    let literal = self.expression_id(MirExpression::Literal(
+                                        MirLiteral::Int(word),
+                                    ));
+                                    args.push(literal);
                                 }
                             }
                             return self.stdlib_make_call(op, args, MirValueKind::Unknown, sk);
@@ -7449,6 +7820,34 @@ impl MirBuilder {
                                 }
                                 if property.name == "withResolvers" {
                                     return self.expression_id(MirExpression::PromiseWithResolvers);
+                                }
+                                if property.name == "try" {
+                                    let mut call_args = Vec::new();
+                                    let mut has_spread = false;
+                                    for argument in arguments {
+                                        match argument {
+                                            ast::CallArgument::Expression(arg) => {
+                                                call_args.push(self.lower_expression(arg));
+                                            }
+                                            ast::CallArgument::Spread(_) => {
+                                                has_spread = true;
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    if !has_spread {
+                                        if call_args.is_empty() {
+                                            call_args.push(self.expression_id(
+                                                MirExpression::Literal(MirLiteral::Undefined),
+                                            ));
+                                        }
+                                        return self.stdlib_make_call(
+                                            "Promise_try".to_owned(),
+                                            call_args,
+                                            MirValueKind::Unknown,
+                                            None,
+                                        );
+                                    }
                                 }
                                 if matches!(
                                     property.name.as_str(),
@@ -8879,13 +9278,52 @@ impl MirBuilder {
                     | "RegExp"
                     | "Object"
                     | "Array"
+                    | "Map"
                     | "String"
                     | "Symbol"
                     | "Boolean"
             );
             if is_static {
-                let args = self.lower_stdlib_args(arguments)?;
+                let mut args = self.lower_stdlib_args(arguments)?;
                 let op = path.replace('.', "_");
+                if op == "Array_fromAsync" {
+                    // Normalize to `[items, mapper]` so the shape words always
+                    // start at index two for emission.
+                    if args.len() < 2 {
+                        let undefined =
+                            self.expression_id(MirExpression::Literal(MirLiteral::Undefined));
+                        args.push(undefined);
+                    }
+                    let shape = self.iterable_shape_words(args.first().copied());
+                    for word in shape {
+                        let literal =
+                            self.expression_id(MirExpression::Literal(MirLiteral::Int(word)));
+                        args.push(literal);
+                    }
+                }
+                if op == "Map_groupBy" {
+                    let shape = self.iterable_shape_words(args.first().copied());
+                    for word in shape {
+                        let literal =
+                            self.expression_id(MirExpression::Literal(MirLiteral::Int(word)));
+                        args.push(literal);
+                    }
+                    // The group keys are produced by the callback, so the
+                    // stored key kind is inferred from the callback result
+                    // when it is statically known.
+                    let key_kind = args
+                        .get(1)
+                        .copied()
+                        .map(|callback| self.closure_return_kind(callback))
+                        .unwrap_or(MirValueKind::Unknown);
+                    let code = match key_kind {
+                        MirValueKind::String => 2,
+                        MirValueKind::Float => 3,
+                        _ => 1,
+                    };
+                    let literal = self.expression_id(MirExpression::Literal(MirLiteral::Int(code)));
+                    args.push(literal);
+                }
                 let (kind, stdkind) = match op.as_str() {
                     "Math_clz32" | "Math_imul" => (MirValueKind::Int, None),
                     "Math_abs" | "Math_floor" | "Math_ceil" | "Math_round" | "Math_trunc"
@@ -8901,6 +9339,8 @@ impl MirBuilder {
                     }
                     "JSON_stringify" => (MirValueKind::String, None),
                     "Array_from" | "Array_of" => (MirValueKind::Array, None),
+                    "Array_fromAsync" => (MirValueKind::Unknown, None),
+                    "Map_groupBy" => (MirValueKind::Unknown, Some(StdKind::Map)),
                     "Int_getMinValue" | "Int_getMaxValue" => (MirValueKind::Int, None),
                     "Int_Int8_getMinValue"
                     | "Int_Int8_getMaxValue"
@@ -9013,9 +9453,8 @@ impl MirBuilder {
                 "isWellFormed" | "equals" => MirValueKind::Boolean,
                 "get" | "charAt" | "at" | "slice" | "substring" | "toLowerCase" | "toUpperCase"
                 | "trim" | "trimStart" | "trimEnd" | "repeat" | "padStart" | "padEnd"
-                | "replace" | "replaceAll" | "concat" | "toString" | "toWellFormed" => {
-                    MirValueKind::String
-                }
+                | "replace" | "replaceAll" | "concat" | "toString" | "toWellFormed"
+                | "normalize" => MirValueKind::String,
                 "split" => MirValueKind::Array,
                 _ => return None,
             },
@@ -9069,14 +9508,19 @@ impl MirBuilder {
                 "get" => MirValueKind::Unknown,
                 "has" | "delete" => MirValueKind::Boolean,
                 "clear" | "forEach" => MirValueKind::Unknown,
-                "keys" | "values" | "entries" => MirValueKind::Array,
+                "keys" | "values" | "entries" | "iterator" => MirValueKind::Unknown,
+                "getOrInsert" | "getOrInsertComputed" => MirValueKind::Unknown,
                 _ => return None,
             },
             "Set" => match method {
                 "add" => MirValueKind::Unknown,
                 "has" | "delete" => MirValueKind::Boolean,
                 "clear" | "forEach" => MirValueKind::Unknown,
-                "values" | "keys" => MirValueKind::Array,
+                "values" | "keys" | "entries" | "iterator" => MirValueKind::Unknown,
+                "difference" | "intersection" | "symmetricDifference" | "union" => {
+                    MirValueKind::Unknown
+                }
+                "isDisjointFrom" | "isSubsetOf" | "isSupersetOf" => MirValueKind::Boolean,
                 _ => return None,
             },
             "ArrayBuffer" => match method {
@@ -9107,14 +9551,277 @@ impl MirBuilder {
             result_kind
         };
         let stdkind = match (receiver_name, method) {
-            ("Array", "toReversed" | "toSorted" | "toSpliced") => None,
+            ("Map", "set" | "getOrInsert" | "getOrInsertComputed") => Some(StdKind::Map),
+            ("Set", "add" | "difference" | "intersection" | "symmetricDifference" | "union") => {
+                Some(StdKind::Set)
+            }
             _ => None,
         };
+        let is_set_algebra = receiver_name == "Set"
+            && matches!(
+                method,
+                "difference"
+                    | "intersection"
+                    | "isDisjointFrom"
+                    | "isSubsetOf"
+                    | "isSupersetOf"
+                    | "symmetricDifference"
+                    | "union"
+            );
+        if is_set_algebra {
+            let operand = args.get(1).copied();
+            let code = self.set_like_operand_kind(operand);
+            let literal = self.expression_id(MirExpression::Literal(MirLiteral::Int(code)));
+            args.push(literal);
+            if code == 5 {
+                let operand = operand.expect("set-like operand");
+                let cls = self.expr_class_name(operand).unwrap_or_default();
+                let layout = self.classes.get(&cls).cloned();
+                let mut has_slot = -1i64;
+                let mut size_expr = None;
+                let mut keys_call = None;
+                let mut next_slot = -1i64;
+                let mut elem_kind = 1i64;
+                if let Some(layout) = layout {
+                    has_slot = layout
+                        .methods
+                        .get("has")
+                        .map(|method| method.0 as i64)
+                        .unwrap_or(-1);
+                    if let Some(&(getter_slot, _, _)) = layout.getters.get("size") {
+                        size_expr = Some(self.expression_id_with_meta(
+                            MirExpression::VirtualCall {
+                                object: operand,
+                                vtable_slot: getter_slot,
+                                args: Vec::new(),
+                            },
+                            MirValueKind::Int,
+                            None,
+                        ));
+                    } else if let Some(&field_slot) = layout.fields.get("size") {
+                        size_expr = Some(self.expression_id_with_meta(
+                            MirExpression::HeapLoad {
+                                object: operand,
+                                offset: 2 + field_slot,
+                            },
+                            MirValueKind::Int,
+                            None,
+                        ));
+                    }
+                    let keys_method = layout
+                        .methods
+                        .get("keys")
+                        .or_else(|| layout.methods.get("iterator"));
+                    if let Some(&(slot, _, ret_kind, ref ret_cls)) = keys_method {
+                        let ret_cls = ret_cls
+                            .clone()
+                            .or_else(|| layout.methods.contains_key("next").then(|| cls.clone()));
+                        if let Some(rc) = ret_cls.as_ref() {
+                            if let Some(next) = self
+                                .classes
+                                .get(rc)
+                                .and_then(|l| l.methods.get("next"))
+                                .map(|m| m.0 as i64)
+                            {
+                                next_slot = next;
+                            }
+                        }
+                        let call = self.expression_id_with_meta(
+                            MirExpression::VirtualCall {
+                                object: operand,
+                                vtable_slot: slot,
+                                args: Vec::new(),
+                            },
+                            ret_kind,
+                            ret_cls.clone(),
+                        );
+                        if let Some(rc) = ret_cls {
+                            self.expression_class_names[call.0] = Some(rc);
+                        }
+                        keys_call = Some(call);
+                    }
+                    elem_kind = match layout.iterable_element_kind {
+                        MirValueKind::String => 2,
+                        MirValueKind::Float => 3,
+                        _ => 1,
+                    };
+                }
+                let has_literal =
+                    self.expression_id(MirExpression::Literal(MirLiteral::Int(has_slot)));
+                args.push(has_literal);
+                let size_id = size_expr.unwrap_or_else(|| {
+                    self.expression_id(MirExpression::Literal(MirLiteral::Int(-1)))
+                });
+                args.push(size_id);
+                let keys_id = keys_call.unwrap_or_else(|| {
+                    self.expression_id(MirExpression::Literal(MirLiteral::Int(0)))
+                });
+                args.push(keys_id);
+                let slot_literal =
+                    self.expression_id(MirExpression::Literal(MirLiteral::Int(next_slot)));
+                args.push(slot_literal);
+                let elem_literal =
+                    self.expression_id(MirExpression::Literal(MirLiteral::Int(elem_kind)));
+                args.push(elem_literal);
+            }
+        }
         let call = self.stdlib_make_call(op, args, result_kind, stdkind);
-        if (receiver_name, method) == ("String", "iterator") {
-            self.expression_class_names[call.0] = Some("$StringIterator".to_owned());
+        match (receiver_name, method) {
+            ("String", "iterator") => {
+                self.expression_class_names[call.0] = Some("$StringIterator".to_owned());
+            }
+            ("Array", "keys" | "values" | "entries" | "iterator") => {
+                self.expression_class_names[call.0] = Some("$ArrayIterator".to_owned());
+            }
+            ("Map", "keys" | "values" | "entries" | "iterator") => {
+                self.expression_class_names[call.0] = Some("$MapIterator".to_owned());
+            }
+            ("Set", "keys" | "values" | "entries" | "iterator") => {
+                self.expression_class_names[call.0] = Some("$SetIterator".to_owned());
+            }
+            _ => {}
         }
         Some(call)
+    }
+
+    /// Best-effort static result kind of a callback closure argument.
+    fn closure_return_kind(&self, callback: MirExprId) -> MirValueKind {
+        let fn_name = match self.expression(callback) {
+            MirExpression::MakeClosure { function, .. } => function.clone(),
+            MirExpression::Local { name }
+                if name.starts_with("$arrow_") || name.starts_with("$fnexpr_") =>
+            {
+                name.clone()
+            }
+            _ => return MirValueKind::Unknown,
+        };
+        for statement in self.module.statements.iter().rev() {
+            if let MirStatement::FunctionDecl(function) = statement {
+                if function.name == fn_name {
+                    for stmt in function.body.iter().rev() {
+                        if let MirStatement::Return { value: Some(value) } = stmt {
+                            return self.infer_expr_value_kind(*value);
+                        }
+                    }
+                }
+            }
+        }
+        MirValueKind::Unknown
+    }
+
+    /// Classifies a `ReadonlySetLike<T>` operand for the dedicated set
+    /// algebra runtime helpers. `0` marks an operand whose runtime shape is
+    /// not statically known (reported as unsupported by emission).
+    fn set_like_operand_kind(&self, operand: Option<MirExprId>) -> i64 {
+        let Some(operand) = operand else {
+            return 0;
+        };
+        if let Some(sk) = self.stdlib_expr_kinds.get(&operand.0).copied() {
+            return match sk {
+                StdKind::Set => 1,
+                StdKind::Map => 2,
+                _ => 0,
+            };
+        }
+        match self.infer_expr_value_kind(operand) {
+            MirValueKind::Array => {
+                let element = match self.array_element_kind_of(operand) {
+                    MirValueKind::String => 2,
+                    MirValueKind::Float => 3,
+                    _ => 1,
+                };
+                30 + element
+            }
+            MirValueKind::String => 4,
+            _ => {
+                if let Some(cls) = self.expr_class_name(operand) {
+                    if self.classes.get(&cls).is_some_and(|layout| {
+                        layout.methods.contains_key("keys")
+                            || layout.methods.contains_key("iterator")
+                    }) {
+                        return 5;
+                    }
+                }
+                0
+            }
+        }
+    }
+
+    /// Static kind code of the key inside an array-of-tuples literal.
+    fn map_entry_key_kind(&self, operand: MirExprId) -> i64 {
+        if let MirExpression::ArrayLiteral { elements, .. } = self.expression(operand) {
+            if let Some(&first) = elements.first() {
+                if let MirExpression::ArrayLiteral {
+                    elements: inner, ..
+                } = self.expression(first)
+                {
+                    if let Some(&key) = inner.first() {
+                        return match self.infer_expr_value_kind(key) {
+                            MirValueKind::String => 2,
+                            MirValueKind::Float => 3,
+                            _ => 1,
+                        };
+                    }
+                }
+            }
+        }
+        1
+    }
+
+    /// Encodes the runtime shape of an iterable source for collection
+    /// constructors and `Map.groupBy`. Shape words are appended after the
+    /// call's ordinary arguments:
+    /// `0` none, `1 elem key` array, `2` string, `3` map, `4` set,
+    /// `5 iterator next elem` class iterable, `6` unknown (treated as array).
+    fn iterable_shape_words(&self, operand: Option<MirExprId>) -> Vec<i64> {
+        let Some(operand) = operand else {
+            return vec![0];
+        };
+        match self.infer_expr_value_kind(operand) {
+            MirValueKind::Undefined | MirValueKind::Null => return vec![0],
+            MirValueKind::String => return vec![2],
+            MirValueKind::Array => {
+                let element = match self.array_element_kind_of(operand) {
+                    MirValueKind::String => 2,
+                    MirValueKind::Float => 3,
+                    _ => 1,
+                };
+                return vec![1, element, self.map_entry_key_kind(operand)];
+            }
+            _ => {}
+        }
+        if let Some(sk) = self.stdlib_expr_kinds.get(&operand.0).copied() {
+            match sk {
+                StdKind::Map => return vec![3],
+                StdKind::Set => return vec![4],
+                _ => {}
+            }
+        }
+        if let Some(cls) = self.expr_class_name(operand) {
+            if let Some(layout) = self.classes.get(&cls).cloned() {
+                let slots =
+                    if let Some(&(islot, _, _, ref ret_cls)) = layout.methods.get("iterator") {
+                        let ret_cls = ret_cls
+                            .clone()
+                            .or_else(|| layout.methods.contains_key("next").then(|| cls.clone()));
+                        let next = ret_cls
+                            .as_ref()
+                            .and_then(|rc| self.classes.get(rc))
+                            .and_then(|l| l.methods.get("next"))
+                            .map(|m| m.0 as i64);
+                        next.map(|n| (islot as i64, n))
+                    } else if let Some(&(nslot, _, _, _)) = layout.methods.get("next") {
+                        Some((-1, nslot as i64))
+                    } else {
+                        None
+                    };
+                if let Some((islot, nslot)) = slots {
+                    let element = if cls == "$StringIterator" { 2 } else { 1 };
+                    return vec![5, islot, nslot, element];
+                }
+            }
+        }
+        vec![6]
     }
 
     fn try_lower_operator_overload(
@@ -9400,6 +10107,10 @@ fn kind_matches_pattern(actual: MirValueKind, target: MirValueKind) -> bool {
 
 struct GenCfg {
     blocks: Vec<Vec<MirStatement>>,
+    /// Active `finally` bodies for every suspension point (keyed by the
+    /// resume block id stored in `$gen_state`). `dispose()` walks these
+    /// inner-to-outer when it terminates a suspended generator.
+    resume_finally: BTreeMap<u32, Vec<Vec<MirStatement>>>,
 }
 
 impl GenCfg {
@@ -9492,6 +10203,9 @@ fn flatten_gen_block(
             }
             MirStatement::GenYield { value, .. } => {
                 let resume = cfg.new_block();
+                if !finally_stack.is_empty() {
+                    cfg.resume_finally.insert(resume, finally_stack.to_vec());
+                }
                 cfg.blocks[cur as usize].push(MirStatement::GenYield {
                     value: *value,
                     resume,
@@ -9750,6 +10464,48 @@ fn value_kind_from_type_node(type_node: &ast::TypeNode) -> MirValueKind {
             }
         }
         ast::TypeNodeKind::Array(_) | ast::TypeNodeKind::Tuple(_) => MirValueKind::Array,
+        _ => MirValueKind::Unknown,
+    }
+}
+
+/// Extracts the element kind from container-like type annotations such as
+/// `IteratorResult<T>`, `Iterator<T>`, `IteratorObject<T>`, `Iterable<T>`,
+/// `ReadonlySetLike<T>`, `Set<T>`, `Array<T>` and `ReadonlyArray<T>`.
+fn iterator_result_element_kind(type_node: &ast::TypeNode) -> MirValueKind {
+    match &type_node.kind {
+        ast::TypeNodeKind::Named { name, arguments } => {
+            let container = matches!(
+                name.name.as_str(),
+                "IteratorResult"
+                    | "Iterator"
+                    | "IteratorObject"
+                    | "Iterable"
+                    | "ReadonlySetLike"
+                    | "ReadonlySet"
+                    | "Set"
+                    | "ReadonlyMap"
+                    | "Map"
+                    | "Array"
+                    | "ReadonlyArray"
+            );
+            if container {
+                if let Some(first) = arguments.first() {
+                    return value_kind_from_type_node(first);
+                }
+            }
+            MirValueKind::Unknown
+        }
+        ast::TypeNodeKind::Qualified { arguments, .. } => {
+            if let Some(first) = arguments.first() {
+                value_kind_from_type_node(first)
+            } else {
+                MirValueKind::Unknown
+            }
+        }
+        ast::TypeNodeKind::Array(inner) => value_kind_from_type_node(inner),
+        ast::TypeNodeKind::Readonly(inner) | ast::TypeNodeKind::Parenthesized(inner) => {
+            iterator_result_element_kind(inner)
+        }
         _ => MirValueKind::Unknown,
     }
 }

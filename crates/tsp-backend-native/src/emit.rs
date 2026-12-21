@@ -3456,6 +3456,497 @@ ret_false:
         }
     }
 
+    fn literal_int(&self, id: mir::MirExprId) -> Option<i64> {
+        match self.module.expression(id) {
+            mir::MirExpression::Literal(mir::MirLiteral::Int(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    /// Reads the encoded iterable-shape words appended by MIR lowering.
+    fn parse_shape(&self, args: &[mir::MirExprId], mut idx: usize) -> (Vec<i64>, usize) {
+        let mut shape = Vec::new();
+        if idx >= args.len() {
+            return (vec![0], idx);
+        }
+        let code = self.literal_int(args[idx]).unwrap_or(6);
+        shape.push(code);
+        idx += 1;
+        let extra = match code {
+            1 => 2,
+            5 => 3,
+            _ => 0,
+        };
+        for _ in 0..extra {
+            shape.push(
+                args.get(idx)
+                    .and_then(|&arg| self.literal_int(arg))
+                    .unwrap_or(0),
+            );
+            idx += 1;
+        }
+        (shape, idx)
+    }
+
+    fn emit_collection_iterator(
+        &mut self,
+        class_name: &str,
+        source_ptr: &str,
+        mode: i64,
+    ) -> String {
+        let (class_id, vtable) = {
+            let class = self
+                .module
+                .classes
+                .iter()
+                .find(|class| class.name == class_name)
+                .unwrap_or_else(|| panic!("missing collection iterator class {class_name}"));
+            (class.class_id, user_vtable_symbol(&class.name))
+        };
+        self.emit_std_i64(
+            "@tsp_collection_iterator_init",
+            &[
+                format!("ptr {source_ptr}"),
+                format!("i64 {class_id}"),
+                format!("ptr {vtable}"),
+                format!("i64 {mode}"),
+            ],
+        )
+    }
+
+    /// Consumes a cursor through `next()` (at `next_slot`) into a fresh array.
+    fn emit_iterator_to_array(&mut self, iterator_word: &str, next_slot: i64) -> String {
+        let array_slot = self.fn_ctx.alloc_slot();
+        let initial = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{initial} = call ptr @tsp_array_empty()"));
+        self.fn_ctx
+            .push_inst(&format!("store ptr {initial}, ptr {array_slot}"));
+        let loop_label = self.fn_ctx.fresh_label("itarr_loop");
+        let body_label = self.fn_ctx.fresh_label("itarr_body");
+        let done_label = self.fn_ctx.fresh_label("itarr_done");
+        self.fn_ctx.emit_br(&loop_label);
+        self.fn_ctx.emit_label(&loop_label);
+        let res_word =
+            self.emit_virtual_call_with_word(iterator_word, next_slot.max(0) as usize, &[]);
+        let res_ptr = self.inttoptr(&res_word);
+        let tag_ptr = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{tag_ptr} = getelementptr inbounds i64, ptr {res_ptr}, i64 0"
+        ));
+        let tag = self.load_i64(&tag_ptr);
+        let is_yield = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{is_yield} = icmp eq i64 {tag}, 0"));
+        self.fn_ctx
+            .emit_cond_br(&is_yield, &body_label, &done_label);
+        self.fn_ctx.emit_label(&body_label);
+        let value_ptr = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{value_ptr} = getelementptr inbounds i64, ptr {res_ptr}, i64 1"
+        ));
+        let value = self.load_i64(&value_ptr);
+        let current = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{current} = load ptr, ptr {array_slot}"));
+        let next_array = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{next_array} = call ptr @tsp_array_push(ptr {current}, i64 {value})"
+        ));
+        self.fn_ctx
+            .push_inst(&format!("store ptr {next_array}, ptr {array_slot}"));
+        self.fn_ctx.emit_br(&loop_label);
+        self.fn_ctx.emit_label(&done_label);
+        let array = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{array} = load ptr, ptr {array_slot}"));
+        array
+    }
+
+    fn emit_collection_ctor(&mut self, is_map: bool, args: &[mir::MirExprId]) -> String {
+        let func = if is_map {
+            "@tsp_map_init"
+        } else {
+            "@tsp_set_init"
+        };
+        let dest = self.emit_std_ptr(func, &[]);
+        let dest_ptr = self.inttoptr(&dest);
+        if args.is_empty() || (args.len() == 1 && self.literal_int(args[0]) == Some(0)) {
+            return dest;
+        }
+        let (shape, _) = self.parse_shape(args, 1);
+        match shape[0] {
+            0 => dest,
+            1 => {
+                let elemkind = shape.get(1).copied().unwrap_or(1);
+                let keykind = shape.get(2).copied().unwrap_or(1);
+                let src = self.emit_expression(args[0]);
+                let src_ptr = self.inttoptr(&src);
+                if is_map {
+                    self.emit_std_void(
+                        "@tsp_map_ctor_from_array",
+                        &[
+                            format!("ptr {dest_ptr}"),
+                            format!("ptr {src_ptr}"),
+                            format!("i64 {keykind}"),
+                        ],
+                    );
+                } else {
+                    self.emit_std_void(
+                        "@tsp_set_ctor_from_array",
+                        &[
+                            format!("ptr {dest_ptr}"),
+                            format!("ptr {src_ptr}"),
+                            format!("i64 {elemkind}"),
+                        ],
+                    );
+                }
+                dest
+            }
+            2 => {
+                let src = self.emit_expression(args[0]);
+                let src_ptr = self.inttoptr(&src);
+                if is_map {
+                    self.unsupported("Map 构造器的 String 源");
+                } else {
+                    self.emit_std_void(
+                        "@tsp_set_ctor_from_string",
+                        &[format!("ptr {dest_ptr}"), format!("ptr {src_ptr}")],
+                    );
+                }
+                dest
+            }
+            3 => {
+                let src = self.emit_expression(args[0]);
+                let src_ptr = self.inttoptr(&src);
+                if is_map {
+                    self.emit_std_void(
+                        "@tsp_map_ctor_copy",
+                        &[format!("ptr {dest_ptr}"), format!("ptr {src_ptr}")],
+                    );
+                } else {
+                    self.emit_std_void(
+                        "@tsp_set_ctor_from_map",
+                        &[format!("ptr {dest_ptr}"), format!("ptr {src_ptr}")],
+                    );
+                }
+                dest
+            }
+            4 => {
+                let src = self.emit_expression(args[0]);
+                let src_ptr = self.inttoptr(&src);
+                if is_map {
+                    self.emit_std_void(
+                        "@tsp_map_ctor_from_set",
+                        &[format!("ptr {dest_ptr}"), format!("ptr {src_ptr}")],
+                    );
+                } else {
+                    self.emit_std_void(
+                        "@tsp_set_ctor_copy",
+                        &[format!("ptr {dest_ptr}"), format!("ptr {src_ptr}")],
+                    );
+                }
+                dest
+            }
+            5 => {
+                let islot = shape.get(1).copied().unwrap_or(-1);
+                let nslot = shape.get(2).copied().unwrap_or(0);
+                let elemkind = shape.get(3).copied().unwrap_or(1);
+                let src = self.emit_expression(args[0]);
+                let iter_word = if islot >= 0 {
+                    self.emit_virtual_call_with_word(&src, islot as usize, &[])
+                } else {
+                    src
+                };
+                let arr_ptr = self.emit_iterator_to_array(&iter_word, nslot);
+                if is_map {
+                    self.emit_std_void(
+                        "@tsp_map_ctor_from_array",
+                        &[
+                            format!("ptr {dest_ptr}"),
+                            format!("ptr {arr_ptr}"),
+                            "i64 1".to_owned(),
+                        ],
+                    );
+                } else {
+                    self.emit_std_void(
+                        "@tsp_set_ctor_from_array",
+                        &[
+                            format!("ptr {dest_ptr}"),
+                            format!("ptr {arr_ptr}"),
+                            format!("i64 {elemkind}"),
+                        ],
+                    );
+                }
+                dest
+            }
+            _ => {
+                let src = self.emit_expression(args[0]);
+                let src_ptr = self.inttoptr(&src);
+                if is_map {
+                    self.emit_std_void(
+                        "@tsp_map_ctor_from_array",
+                        &[
+                            format!("ptr {dest_ptr}"),
+                            format!("ptr {src_ptr}"),
+                            "i64 1".to_owned(),
+                        ],
+                    );
+                } else {
+                    self.emit_std_void(
+                        "@tsp_set_ctor_from_array",
+                        &[
+                            format!("ptr {dest_ptr}"),
+                            format!("ptr {src_ptr}"),
+                            "i64 1".to_owned(),
+                        ],
+                    );
+                }
+                dest
+            }
+        }
+    }
+
+    fn emit_map_group_by(&mut self, args: &[mir::MirExprId]) -> String {
+        if args.len() < 2 {
+            self.unsupported("Map.groupBy 的参数");
+            return "0".to_owned();
+        }
+        let (shape, next) = self.parse_shape(args, 2);
+        let keykind = args
+            .get(next)
+            .and_then(|&arg| self.literal_int(arg))
+            .unwrap_or(1);
+        let clos = self.std_word(args, 1, "0");
+        let arr_ptr = match shape[0] {
+            0 => {
+                let empty = self.emit_std_ptr("@tsp_map_init", &[]);
+                return empty;
+            }
+            2 => {
+                let src = self.emit_expression(args[0]);
+                let src_ptr = self.inttoptr(&src);
+                let arr = self.emit_std_ptr("@tsp_string_to_array", &[format!("ptr {src_ptr}")]);
+                self.inttoptr(&arr)
+            }
+            3 => {
+                let src = self.emit_expression(args[0]);
+                let src_ptr = self.inttoptr(&src);
+                let arr = self.emit_std_ptr("@tsp_map_entries", &[format!("ptr {src_ptr}")]);
+                self.inttoptr(&arr)
+            }
+            4 => {
+                let src = self.emit_expression(args[0]);
+                let src_ptr = self.inttoptr(&src);
+                let arr = self.emit_std_ptr("@tsp_set_values", &[format!("ptr {src_ptr}")]);
+                self.inttoptr(&arr)
+            }
+            5 => {
+                let islot = shape.get(1).copied().unwrap_or(-1);
+                let nslot = shape.get(2).copied().unwrap_or(0);
+                let src = self.emit_expression(args[0]);
+                let iter_word = if islot >= 0 {
+                    self.emit_virtual_call_with_word(&src, islot as usize, &[])
+                } else {
+                    src
+                };
+                self.emit_iterator_to_array(&iter_word, nslot)
+            }
+            _ => {
+                let src = self.emit_expression(args[0]);
+                self.inttoptr(&src)
+            }
+        };
+        self.emit_std_i64(
+            "@tsp_map_group_by_array",
+            &[
+                format!("ptr {arr_ptr}"),
+                format!("i64 {clos}"),
+                format!("i64 {keykind}"),
+            ],
+        )
+    }
+
+    fn emit_set_operand(
+        &mut self,
+        operand: mir::MirExprId,
+        code: i64,
+        args: &[mir::MirExprId],
+    ) -> (String, String, String, String, String, String, String) {
+        match code {
+            1 | 2 => {
+                let word = self.emit_expression(operand);
+                let ptr = self.inttoptr(&word);
+                let len = self.load_i64(&ptr);
+                let kind_off = if code == 1 { 3 } else { 4 };
+                let vslot = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{vslot} = getelementptr inbounds i64, ptr {ptr}, i64 2"
+                ));
+                let vw = self.load_i64(&vslot);
+                let vals = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{vals} = inttoptr i64 {vw} to ptr"));
+                let kslot = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{kslot} = getelementptr inbounds i64, ptr {ptr}, i64 {kind_off}"
+                ));
+                let kw = self.load_i64(&kslot);
+                let kinds = self.fn_ctx.fresh_reg();
+                self.fn_ctx
+                    .push_inst(&format!("{kinds} = inttoptr i64 {kw} to ptr"));
+                (
+                    vals,
+                    kinds,
+                    len.clone(),
+                    "1".to_owned(),
+                    len,
+                    "0".to_owned(),
+                    "-1".to_owned(),
+                )
+            }
+            31..=33 => {
+                let elemkind = code - 30;
+                let word = self.emit_expression(operand);
+                let arr = self.inttoptr(&word);
+                let len = self.load_i64(&arr);
+                let vals = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{vals} = getelementptr inbounds i64, ptr {arr}, i64 1"
+                ));
+                (
+                    vals,
+                    "null".to_owned(),
+                    len.clone(),
+                    elemkind.to_string(),
+                    len,
+                    "0".to_owned(),
+                    "-1".to_owned(),
+                )
+            }
+            4 => {
+                let word = self.emit_expression(operand);
+                let text = self.inttoptr(&word);
+                let arrw = self.emit_std_ptr("@tsp_string_to_array", &[format!("ptr {text}")]);
+                let arr = self.inttoptr(&arrw);
+                let len = self.load_i64(&arr);
+                let vals = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{vals} = getelementptr inbounds i64, ptr {arr}, i64 1"
+                ));
+                (
+                    vals,
+                    "null".to_owned(),
+                    len.clone(),
+                    "2".to_owned(),
+                    len,
+                    "0".to_owned(),
+                    "-1".to_owned(),
+                )
+            }
+            5 => {
+                let other_word = self.emit_expression(operand);
+                let has_slot = args
+                    .get(3)
+                    .and_then(|&arg| self.literal_int(arg))
+                    .unwrap_or(-1);
+                let explicit_size = match args.get(4).and_then(|&arg| self.literal_int(arg)) {
+                    Some(-1) | None => None,
+                    Some(_) => args.get(4).map(|&arg| self.emit_expression(arg)),
+                };
+                let iter_word = match args.get(5) {
+                    Some(&call) => self.emit_expression(call),
+                    None => "0".to_owned(),
+                };
+                let next_slot = args
+                    .get(6)
+                    .and_then(|&arg| self.literal_int(arg))
+                    .unwrap_or(0);
+                let elemkind = args
+                    .get(7)
+                    .and_then(|&arg| self.literal_int(arg))
+                    .unwrap_or(1);
+                let arr = self.emit_iterator_to_array(&iter_word, next_slot);
+                let len = self.load_i64(&arr);
+                let vals = self.fn_ctx.fresh_reg();
+                self.fn_ctx.push_inst(&format!(
+                    "{vals} = getelementptr inbounds i64, ptr {arr}, i64 1"
+                ));
+                let osize = explicit_size.unwrap_or_else(|| len.clone());
+                (
+                    vals,
+                    "null".to_owned(),
+                    len,
+                    elemkind.to_string(),
+                    osize,
+                    other_word,
+                    has_slot.to_string(),
+                )
+            }
+            _ => {
+                self.unsupported("Set 集合运算的操作数类型");
+                (
+                    "null".to_owned(),
+                    "null".to_owned(),
+                    "0".to_owned(),
+                    "1".to_owned(),
+                    "0".to_owned(),
+                    "0".to_owned(),
+                    "-1".to_owned(),
+                )
+            }
+        }
+    }
+
+    fn emit_set_algebra(&mut self, method: &str, recv: &str, args: &[mir::MirExprId]) -> String {
+        let Some(&operand) = args.get(1) else {
+            self.unsupported("Set 集合运算的参数");
+            return "0".to_owned();
+        };
+        let code = args
+            .get(2)
+            .and_then(|&arg| self.literal_int(arg))
+            .unwrap_or(0);
+        let sp = self.inttoptr(recv);
+        let (ovals, okinds, ocount, okind, osize, other_word, has_slot) =
+            self.emit_set_operand(operand, code, args);
+        let helper = match method {
+            "difference" => "@tsp_set_difference_op",
+            "intersection" => "@tsp_set_intersection_op",
+            "symmetricDifference" => "@tsp_set_symmetric_difference_op",
+            "union" => "@tsp_set_union_op",
+            "isSubsetOf" => "@tsp_set_is_subset_op",
+            "isSupersetOf" => "@tsp_set_is_superset_op",
+            _ => "@tsp_set_is_disjoint_op",
+        };
+        match method {
+            "difference" | "isSubsetOf" => self.emit_std_i64(
+                helper,
+                &[
+                    format!("ptr {sp}"),
+                    format!("ptr {ovals}"),
+                    format!("i64 {ocount}"),
+                    format!("i64 {osize}"),
+                    format!("i64 {other_word}"),
+                    format!("i64 {has_slot}"),
+                ],
+            ),
+            _ => self.emit_std_i64(
+                helper,
+                &[
+                    format!("ptr {sp}"),
+                    format!("ptr {ovals}"),
+                    format!("ptr {okinds}"),
+                    format!("i64 {ocount}"),
+                    format!("i64 {okind}"),
+                    format!("i64 {osize}"),
+                    format!("i64 {other_word}"),
+                    format!("i64 {has_slot}"),
+                ],
+            ),
+        }
+    }
+
     fn emit_parse_promise(
         &mut self,
         helper: &str,
@@ -4082,12 +4573,37 @@ ret_false:
                 return self.emit_std_i64("@tsp_error_new", &[msg, format!("i64 {cause}")]);
             }
             "Map" | "Set" => {
-                let func = if op == "Map" {
-                    "@tsp_map_init"
+                return self.emit_collection_ctor(op == "Map", args);
+            }
+            "Promise_try" => {
+                let callback = self.std_word(args, 0, "0");
+                let rest: Vec<String> = args[1..]
+                    .iter()
+                    .map(|id| self.emit_expression(*id))
+                    .collect();
+                let argc = rest.len();
+                let argv = if rest.is_empty() {
+                    "null".to_owned()
                 } else {
-                    "@tsp_set_init"
+                    let arr_word = self.emit_word_array(&rest);
+                    let arr_ptr = self.inttoptr(&arr_word);
+                    let first = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{first} = getelementptr inbounds i64, ptr {arr_ptr}, i64 1"
+                    ));
+                    first
                 };
-                return self.emit_std_ptr(func, &[]);
+                return self.emit_std_i64(
+                    "@tsp_promise_try",
+                    &[
+                        format!("i64 {callback}"),
+                        format!("ptr {argv}"),
+                        format!("i64 {argc}"),
+                    ],
+                );
+            }
+            "Map_groupBy" => {
+                return self.emit_map_group_by(args);
             }
             "ArrayBuffer" => {
                 let len = self.std_word(args, 0, "0");
@@ -4158,6 +4674,87 @@ ret_false:
             "Array_of" => {
                 let arr_word = self.emit_array_literal(args);
                 return arr_word;
+            }
+            "Array_fromAsync" => {
+                let (shape, _) = self.parse_shape(args, 2);
+                let has_mapper = args
+                    .get(1)
+                    .copied()
+                    .map(|arg| {
+                        !matches!(
+                            self.expression_value_kind(arg),
+                            MirValueKind::Undefined | MirValueKind::Null
+                        )
+                    })
+                    .unwrap_or(false);
+                let mapper_word = if has_mapper {
+                    self.std_word(args, 1, "0")
+                } else {
+                    "0".to_owned()
+                };
+                let has_word = if has_mapper { "1" } else { "0" };
+                let array_helper = |this: &mut Self, arr_ptr: &str| {
+                    this.emit_std_i64(
+                        "@tsp_array_from_async_array",
+                        &[
+                            format!("ptr {arr_ptr}"),
+                            format!("i64 {mapper_word}"),
+                            format!("i64 {has_word}"),
+                        ],
+                    )
+                };
+                match shape[0] {
+                    0 => {
+                        let empty = self.emit_std_ptr("@tsp_array_empty", &[]);
+                        return self
+                            .emit_std_i64("@tsp_promise_resolve", &[format!("i64 {empty}")]);
+                    }
+                    2 => {
+                        let src = self.emit_expression(args[0]);
+                        let sp = self.inttoptr(&src);
+                        let arr = self.emit_std_ptr("@tsp_string_to_array", &[format!("ptr {sp}")]);
+                        let ap = self.inttoptr(&arr);
+                        return array_helper(self, &ap);
+                    }
+                    3 => {
+                        let src = self.emit_expression(args[0]);
+                        let sp = self.inttoptr(&src);
+                        let arr = self.emit_std_ptr("@tsp_map_entries", &[format!("ptr {sp}")]);
+                        let ap = self.inttoptr(&arr);
+                        return array_helper(self, &ap);
+                    }
+                    4 => {
+                        let src = self.emit_expression(args[0]);
+                        let sp = self.inttoptr(&src);
+                        let arr = self.emit_std_ptr("@tsp_set_values", &[format!("ptr {sp}")]);
+                        let ap = self.inttoptr(&arr);
+                        return array_helper(self, &ap);
+                    }
+                    5 => {
+                        let islot = shape.get(1).copied().unwrap_or(-1);
+                        let nslot = shape.get(2).copied().unwrap_or(0);
+                        let src = self.emit_expression(args[0]);
+                        let iter_word = if islot >= 0 {
+                            self.emit_virtual_call_with_word(&src, islot as usize, &[])
+                        } else {
+                            src
+                        };
+                        return self.emit_std_i64(
+                            "@tsp_array_from_async_iter",
+                            &[
+                                format!("i64 {iter_word}"),
+                                format!("i64 {nslot}"),
+                                format!("i64 {mapper_word}"),
+                                format!("i64 {has_word}"),
+                            ],
+                        );
+                    }
+                    _ => {
+                        let src = self.emit_expression(args[0]);
+                        let ap = self.inttoptr(&src);
+                        return array_helper(self, &ap);
+                    }
+                }
             }
             "Array_from" => {
                 let k = args
@@ -4576,6 +5173,89 @@ ret_false:
     ) -> String {
         let recv = self.std_word(args, 0, "0");
         match (recv_kind, method) {
+            ("ArrayIterator", "next") => {
+                return self.emit_std_i64("@tsp_array_iterator_next", &[format!("i64 {recv}")]);
+            }
+            ("MapIterator", "next") => {
+                return self.emit_std_i64("@tsp_map_iterator_next", &[format!("i64 {recv}")]);
+            }
+            ("SetIterator", "next") => {
+                return self.emit_std_i64("@tsp_set_iterator_next", &[format!("i64 {recv}")]);
+            }
+            ("Iterator", "self") => return recv,
+            ("Generator", "trap_reentrant") => {
+                self.emit_std_void("@tsp_generator_trap_reentrant", &[]);
+                return "0".to_owned();
+            }
+            ("ArrayIterator" | "MapIterator" | "SetIterator", "dispose") => {
+                return self
+                    .emit_std_i64("@tsp_collection_iterator_dispose", &[format!("i64 {recv}")]);
+            }
+            ("Array", "keys" | "values" | "entries" | "iterator") => {
+                let arr = self.inttoptr(&recv);
+                let mode = match method {
+                    "keys" => 0,
+                    "values" | "iterator" => 1,
+                    _ => 2,
+                };
+                return self.emit_collection_iterator("$ArrayIterator", &arr, mode);
+            }
+            ("Map", "keys" | "values" | "entries" | "iterator") => {
+                let mp = self.inttoptr(&recv);
+                let mode = match method {
+                    "keys" => 0,
+                    "values" => 1,
+                    _ => 2,
+                };
+                return self.emit_collection_iterator("$MapIterator", &mp, mode);
+            }
+            ("Set", "keys" | "values" | "entries" | "iterator") => {
+                let sp = self.inttoptr(&recv);
+                let mode = if method == "entries" { 2 } else { 1 };
+                return self.emit_collection_iterator("$SetIterator", &sp, mode);
+            }
+            ("Map", "getOrInsert") => {
+                let key = self.std_word(args, 1, "0");
+                let val = self.std_word(args, 2, "0");
+                let kind = self.std_kind_code(args, 1);
+                let mp = self.inttoptr(&recv);
+                return self.emit_std_i64(
+                    "@tsp_map_get_or_insert_h",
+                    &[
+                        format!("ptr {mp}"),
+                        format!("i64 {key}"),
+                        format!("i64 {val}"),
+                        format!("i64 {kind}"),
+                    ],
+                );
+            }
+            ("Map", "getOrInsertComputed") => {
+                let key = self.std_word(args, 1, "0");
+                let clos = self.std_word(args, 2, "0");
+                let kind = self.std_kind_code(args, 1);
+                let mp = self.inttoptr(&recv);
+                return self.emit_std_i64(
+                    "@tsp_map_get_or_insert_computed_h",
+                    &[
+                        format!("ptr {mp}"),
+                        format!("i64 {key}"),
+                        format!("i64 {kind}"),
+                        format!("i64 {clos}"),
+                    ],
+                );
+            }
+            (
+                "Set",
+                "difference"
+                | "intersection"
+                | "isDisjointFrom"
+                | "isSubsetOf"
+                | "isSupersetOf"
+                | "symmetricDifference"
+                | "union",
+            ) => {
+                return self.emit_set_algebra(method, &recv, args);
+            }
             ("Int" | "Boolean", "hashCode") => return recv,
             ("Float", "hashCode") => {
                 let value = self.bitcast_i64_to_double(&recv);
@@ -4783,6 +5463,25 @@ ret_false:
             ("String", "toWellFormed") => {
                 let p = self.inttoptr(&recv);
                 return self.emit_std_ptr("@tsp_string_to_well_formed", &[format!("ptr {p}")]);
+            }
+            ("String", "normalize") => {
+                let p = self.inttoptr(&recv);
+                let form = match args.get(1).copied() {
+                    Some(arg)
+                        if !matches!(
+                            self.expression_value_kind(arg),
+                            MirValueKind::Undefined | MirValueKind::Null
+                        ) =>
+                    {
+                        let word = self.emit_expression(arg);
+                        self.inttoptr(&word)
+                    }
+                    _ => "null".to_owned(),
+                };
+                return self.emit_std_ptr(
+                    "@tsp_string_normalize",
+                    &[format!("ptr {p}"), format!("ptr {form}")],
+                );
             }
             ("String", "trim") | ("String", "trimStart") | ("String", "trimEnd") => {
                 let p = self.inttoptr(&recv);
@@ -5407,15 +6106,6 @@ ret_false:
                 self.emit_std_void("@tsp_map_clear", &[format!("ptr {mp}")]);
                 return "0".to_owned();
             }
-            ("Map", "keys") | ("Map", "values") | ("Map", "entries") => {
-                let mp = self.inttoptr(&recv);
-                let fname = match method {
-                    "keys" => "@tsp_map_keys",
-                    "values" => "@tsp_map_values",
-                    _ => "@tsp_map_entries",
-                };
-                return self.emit_std_ptr(fname, &[format!("ptr {mp}")]);
-            }
             ("Map", "forEach") => {
                 let clos = self.std_word(args, 1, "0");
                 let mp = self.inttoptr(&recv);
@@ -5464,10 +6154,6 @@ ret_false:
                 let sp = self.inttoptr(&recv);
                 self.emit_std_void("@tsp_set_clear", &[format!("ptr {sp}")]);
                 return "0".to_owned();
-            }
-            ("Set", "values") | ("Set", "keys") => {
-                let sp = self.inttoptr(&recv);
-                return self.emit_std_ptr("@tsp_set_values", &[format!("ptr {sp}")]);
             }
             ("Set", "forEach") => {
                 let clos = self.std_word(args, 1, "0");

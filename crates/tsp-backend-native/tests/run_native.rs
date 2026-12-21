@@ -3340,8 +3340,16 @@ Console.log(m.delete("a"), m.has("a"), m.size)
 let m2 = new Map()
 m2.set("x", 10)
 m2.set("y", 20)
-Console.log(m2.keys().join(","))
-Console.log(m2.values().join(","))
+let ks = ""
+for (const k of m2.keys()) {
+  ks = ks + k + ","
+}
+Console.log(ks)
+let vs = ""
+for (const v of m2.values()) {
+  vs = vs + v + ","
+}
+Console.log(vs)
 let m3 = new Map()
 m3.set(true, 7)
 Console.log(m3.get(true))
@@ -3351,7 +3359,11 @@ Console.log(m3.get(key), m3.has(key))
 let objKey = [1, 2]
 m3.set(objKey, 8)
 Console.log(m3.get(objKey))
-Console.log(m3.entries().length)
+let ec = 0
+for (const e of m3.entries()) {
+  ec = ec + 1
+}
+Console.log(ec)
 m3.clear()
 Console.log(m3.size)
 let s = new Set()
@@ -3360,11 +3372,15 @@ s.add(2)
 s.add(2)
 Console.log(s.size, s.has(1), s.has(3))
 Console.log(s.delete(1), s.size)
-Console.log(s.values().join(","))
+let sv = ""
+for (const v of s.values()) {
+  sv = sv + v
+}
+Console.log(sv)
 s.clear()
 Console.log(s.size)
 "#,
-        "2 true false 1\n9 2\ntrue false 1\nx,y\n10,20\n7\n5 true\n8\n3\n0\n2 true false\ntrue 1\n2\n0\n",
+        "2 true false 1\n9 2\ntrue false 1\nx,y,\n10,20,\n7\n5 true\n8\n3\n0\n2 true false\ntrue 1\n2\n0\n",
     );
 }
 
@@ -3601,17 +3617,34 @@ let m = new Map()
 m.set(k1, "one")
 Console.log(m.size, m.has(k1b), m.get(k1b), m.has(k2))
 m.set(k1b, "uno")
-Console.log(m.size, m.get(k1), m.keys().length)
+let kc = 0
+for (const k of m.keys()) {
+  kc = kc + 1
+}
+Console.log(m.size, m.get(k1), kc)
 Console.log(m.delete(k1b), m.size)
 m.set(k2, "two")
-Console.log(m.keys().length, m.values().join(","))
+let kc2 = 0
+for (const k of m.keys()) {
+  kc2 = kc2 + 1
+}
+let vs = ""
+for (const v of m.values()) {
+  vs = vs + v
+}
+Console.log(kc2, vs)
 
 let s = new Set()
 s.add(k1)
 s.add(k1b)
 s.add(k2)
 Console.log(s.size, s.has(new Key(1)), s.has(new Key(3)))
-Console.log(s.delete(new Key(2)), s.size, s.values().length)
+let removed = s.delete(new Key(2))
+let sc = 0
+for (const v of s.values()) {
+  sc = sc + 1
+}
+Console.log(removed, s.size, sc)
 "#,
         "1 true one false\n1 uno 1\ntrue 0\n1 two\n2 true false\ntrue 1 1\n",
     );
@@ -3710,5 +3743,643 @@ s.add(-0.0)
 Console.log(s.size, s.has(nan))
 "#,
         "true nan true\n2 true\n",
+    );
+}
+
+#[test]
+fn array_iterators_follow_the_iterator_protocol() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let a = [10, 20, 30]
+let keys = a.keys()
+Console.log(match (keys.next()) {
+  IteratorResult.Yield(v) => v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+Console.log(match (keys.next()) {
+  IteratorResult.Yield(v) => v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+let entries = a.entries()
+let first = entries.next()
+Console.log(match (first) {
+  IteratorResult.Yield(v) => v[0].toString() + ":" + v[1].toString(),
+  IteratorResult.Done(v) => "done",
+})
+let values = a.values()
+Console.log(match (values.next()) {
+  IteratorResult.Yield(v) => v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+let it = a.iterator()
+let same = it.iterator()
+Console.log(match (same.next()) {
+  IteratorResult.Yield(v) => v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+Console.log(match (same.next()) {
+  IteratorResult.Yield(v) => v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+let empty = [].values()
+Console.log(match (empty.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => "done",
+})
+values.dispose()
+Console.log(match (values.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => "done",
+})
+let out = ""
+for (const v of a.values()) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+"#,
+        "0\n1\n0:10\n10\n10\n20\ndone\ndone\n10,20,30,\n",
+    );
+}
+
+#[test]
+fn map_iterators_and_for_of_follow_insertion_order() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let m = new Map()
+m.set("a", 1)
+m.set("b", 2)
+let it = m.iterator()
+let r1 = it.next()
+Console.log(match (r1) {
+  IteratorResult.Yield(v) => v[0] + ":" + v[1].toString(),
+  IteratorResult.Done(v) => "done",
+})
+let same = it.iterator()
+let r2 = same.next()
+Console.log(match (r2) {
+  IteratorResult.Yield(v) => v[0] + ":" + v[1].toString(),
+  IteratorResult.Done(v) => "done",
+})
+Console.log(match (same.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => "done",
+})
+let out = ""
+for (const k of m.keys()) {
+  out = out + k
+}
+Console.log(out)
+out = ""
+for (const v of m.values()) {
+  out = out + v.toString()
+}
+Console.log(out)
+out = ""
+for (const e of m) {
+  out = out + e[0] + "=" + e[1].toString() + ";"
+}
+Console.log(out)
+let empty = new Map()
+Console.log(match (empty.keys().next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => "done",
+})
+"#,
+        "a:1\nb:2\ndone\nab\n12\na=1;b=2;\ndone\n",
+    );
+}
+
+#[test]
+fn map_get_or_insert_variants_and_group_by() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let m = new Map()
+Console.log(m.getOrInsert("a", 1), m.size)
+Console.log(m.getOrInsert("a", 9), m.size)
+Console.log(m.getOrInsert("b", undefined) == undefined, m.size, m.has("b"))
+
+let calls = 0
+let computed = new Map()
+Console.log(computed.getOrInsertComputed("k", (key: String) => {
+  calls = calls + 1
+  return key + "!"
+}))
+Console.log(calls, computed.get("k"))
+Console.log(computed.getOrInsertComputed("k", (key: String) => {
+  calls = calls + 1
+  return "other"
+}))
+Console.log(calls, computed.get("k"))
+let neg = new Map()
+let seen: Float = neg.getOrInsertComputed(-0.0, (key: Float) => 42.5)
+let zero: Float = neg.get(0.0)
+Console.log(seen, zero, neg.size)
+
+let grouped = Map.groupBy([1, 2, 3, 4, 5], (value: Int) => value % 2)
+Console.log(grouped.size)
+let odds = grouped.get(1)
+let evens = grouped.get(0)
+let oddsOut = ""
+for (const v of odds) {
+  oddsOut = oddsOut + v.toString() + ","
+}
+let evensOut = ""
+for (const v of evens) {
+  evensOut = evensOut + v.toString() + ","
+}
+Console.log(oddsOut, evensOut)
+let words = Map.groupBy("abca", (ch: String) => ch)
+let aGroup = words.get("a")
+let bGroup = words.get("b")
+let aOut = ""
+for (const v of aGroup) {
+  aOut = aOut + v
+}
+let bOut = ""
+for (const v of bGroup) {
+  bOut = bOut + v
+}
+Console.log(words.size, aOut, bOut)
+let groupedMap = Map.groupBy(new Map().set("x", 1), (entry: Array<unknown>) => "k")
+Console.log(groupedMap.size)
+"#,
+        "1 1\n1 1\ntrue 2 true\nk!\n1 k!\nk!\n1 k!\n42.5 42.5 1\n2\n1,3,5, 2,4,\n3 aa b\n1\n",
+    );
+}
+
+#[test]
+fn map_and_set_constructors_consume_iterables() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let fromPairs = new Map([["a", 1], ["b", 2], ["a", 3]])
+Console.log(fromPairs.size, fromPairs.get("a"), fromPairs.get("b"))
+let copy = new Map(fromPairs)
+copy.set("c", 4)
+Console.log(fromPairs.size, copy.size, copy.get("b"))
+
+let fromArray = new Set([1, 2, 2, 3])
+Console.log(fromArray.size, fromArray.has(2), fromArray.has(9))
+let fromString = new Set("a💡a")
+Console.log(fromString.size)
+let out = ""
+for (const ch of fromString) {
+  out = out + ch + ","
+}
+Console.log(out)
+let fromSet = new Set(fromArray)
+fromSet.add(4)
+Console.log(fromArray.size, fromSet.size)
+let fromMap = new Set(fromPairs)
+Console.log(fromMap.size)
+let emptyMap = new Map()
+let emptySet = new Set()
+Console.log(emptyMap.size, emptySet.size)
+let nullSet = new Set(null)
+let undefMap = new Map(undefined)
+Console.log(nullSet.size, undefMap.size)
+"#,
+        "2 3 2\n2 3 2\n3 true false\n2\na,💡,\n3 4\n2\n0 0\n0 0\n",
+    );
+}
+
+#[test]
+fn string_normalize_supports_canonical_and_compatibility_forms() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+Console.log("e\u0301".normalize("NFC") == "\u00E9")
+Console.log("\u00E9".normalize("NFD") == "e\u0301")
+Console.log("e\u0301".normalize() == "\u00E9")
+Console.log("\uFB01".normalize("NFKC") == "fi")
+Console.log("\uFB01".normalize("NFKD") == "fi")
+Console.log("\uFB01".normalize("NFC") == "\uFB01")
+Console.log("\uAC00".normalize("NFD") == "\u1100\u1161")
+Console.log("\u1100\u1161".normalize("NFC") == "\uAC00")
+Console.log("a\u0315\u0300".normalize("NFD") == "a\u0300\u0315")
+Console.log("\u212B".normalize("NFC") == "\u00C5")
+Console.log("abc".normalize("NFKD"))
+"#,
+        "true\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\ntrue\nabc\n",
+    );
+}
+
+#[test]
+fn array_from_async_consumes_iterables_and_awaits_steps() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+
+class Values {
+  *values() {
+    yield "x"
+    yield "y"
+  }
+  iterator() {
+    return this.values()
+  }
+}
+
+async function main(): Promise<void> {
+  let plain = await Array.fromAsync([1, 2, 3])
+  Console.log(plain.length.toString(), plain[0].toString(), plain[2].toString())
+
+  let promised = await Array.fromAsync([Promise.resolve(1), 2, Promise.resolve(3)])
+  let total = 0
+  for (const v of promised) {
+    total += v
+  }
+  Console.log(total.toString())
+
+  let mapped = await Array.fromAsync([2, 3], (value: number, index: number) => {
+    return Promise.resolve(value * 10 + index)
+  })
+  Console.log(mapped[0].toString(), mapped[1].toString())
+
+  let chars: Array<String> = await Array.fromAsync("a💡")
+  Console.log(chars.length.toString(), chars.join(""))
+
+  let fromSet = await Array.fromAsync(new Set([4, 5]))
+  Console.log(fromSet.length.toString(), fromSet[0].toString(), fromSet[1].toString())
+
+  let fromMap = await Array.fromAsync(new Map().set("k", 9))
+  Console.log(fromMap.length.toString(), fromMap[0][0] + fromMap[0][1].toString())
+
+  let custom: Array<String> = await Array.fromAsync(new Values())
+  Console.log(custom.length.toString(), custom.join(""))
+
+  let empty = await Array.fromAsync([])
+  Console.log(empty.length.toString())
+}
+
+await main()
+"#,
+        "3 1 3\n6\n20 31\n2 a💡\n2 4 5\n1 k9\n2 xy\n0\n",
+    );
+}
+
+#[test]
+fn array_from_async_rejects_on_step_element_and_mapper_failures() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+class FailingStep {
+  next(): Promise<IteratorResult<number, void>> {
+    return Promise.reject(new Error("step"))
+  }
+}
+
+class FailingIterable {
+  iterator() {
+    return new FailingStep()
+  }
+}
+
+async function main(): Promise<void> {
+  let elementReason = ""
+  try {
+    await Array.fromAsync([1, Promise.reject(new Error("element")), 3])
+  } catch (e: Error) {
+    elementReason = e.message
+  }
+  Console.log(elementReason)
+
+  let mapperReason = ""
+  let calls = 0
+  try {
+    await Array.fromAsync([1, 2, 3], (value: number) => {
+      calls += 1
+      if (value == 2) {
+        return Promise.reject(new Error("mapper"))
+      }
+      return value
+    })
+  } catch (e: Error) {
+    mapperReason = e.message
+  }
+  Console.log(mapperReason, calls.toString())
+
+  let stepReason = ""
+  try {
+    await Array.fromAsync(new FailingIterable())
+  } catch (e: Error) {
+    stepReason = e.message
+  }
+  Console.log(stepReason)
+}
+
+await main()
+"#,
+        "element\nmapper 2\nstep\n",
+    );
+}
+
+#[test]
+fn set_iterators_and_algebra_follow_readonly_set_like_contract() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { IteratorResult, ReadonlySetLike } from "std/collections"
+
+class IntBag implements ReadonlySetLike<number> {
+  private items: Array<number>
+
+  constructor(items: Array<number>) {
+    this.items = items
+  }
+
+  get size(): number {
+    return this.items.length
+  }
+
+  has(value: number): boolean {
+    return this.items.includes(value)
+  }
+
+  keys(): IteratorObject<number> {
+    return this.items.values()
+  }
+}
+
+class WordBag implements ReadonlySetLike<String> {
+  private items: Array<String>
+
+  constructor(items: Array<String>) {
+    this.items = items
+  }
+
+  get size(): number {
+    return this.items.length
+  }
+
+  has(value: String): boolean {
+    return this.items.includes(value)
+  }
+
+  keys(): IteratorObject<String> {
+    return this.items.values()
+  }
+}
+
+let s = new Set()
+s.add(3)
+s.add(1)
+s.add(2)
+s.add(1)
+let keys = s.keys()
+Console.log(match (keys.next()) {
+  IteratorResult.Yield(v) => v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+let values = s.values()
+Console.log(match (values.next()) {
+  IteratorResult.Yield(v) => v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+let entries = s.entries()
+Console.log(match (entries.next()) {
+  IteratorResult.Yield(v) => v[0].toString() + ":" + v[1].toString(),
+  IteratorResult.Done(v) => "done",
+})
+let it = s.iterator()
+let same = it.iterator()
+Console.log(match (same.next()) {
+  IteratorResult.Yield(v) => v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+let empty = new Set().values()
+Console.log(match (empty.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => "done",
+})
+keys.dispose()
+Console.log(match (keys.next()) {
+  IteratorResult.Yield(v) => "y",
+  IteratorResult.Done(v) => "done",
+})
+
+let out = ""
+let result = new Set([1, 2, 3]).difference(new Set([2]))
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+out = ""
+result = new Set([1, 2, 3]).intersection(new Set([3, 1]))
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+out = ""
+result = new Set([1, 2, 3]).intersection([2, 3, 4])
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+out = ""
+result = new Set([1, 2, 3]).difference([2])
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+out = ""
+result = new Set([1, 2]).union([2, 3])
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+out = ""
+result = new Set([1, 2]).symmetricDifference(new Set([2, 3]))
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+Console.log(new Set([1, 2]).isDisjointFrom(new Set([3, 4])))
+Console.log(new Set([1, 2]).isDisjointFrom(new Set([2, 3])))
+Console.log(new Set().isDisjointFrom(new Set([1])))
+Console.log(new Set([1, 2]).isSubsetOf(new Set([1, 2, 3])))
+Console.log(new Set([1, 2, 3]).isSubsetOf(new Set([1, 2])))
+Console.log(new Set().isSubsetOf(new Set([1])))
+Console.log(new Set([1, 2, 3]).isSupersetOf(new Set([1, 2])))
+Console.log(new Set([1, 2]).isSupersetOf(new Set([1, 2, 3])))
+Console.log(new Set([1, 2]).isSupersetOf(new Set()))
+out = ""
+result = new Set([1, 2, 3]).intersection(new Map().set(2, "x"))
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+out = ""
+result = new Set([1, 2]).difference(new Map().set(2, "x"))
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+
+let bag = new IntBag([2, 5])
+out = ""
+result = new Set([1, 2, 3]).difference(bag)
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+out = ""
+result = new Set([1, 2, 3]).intersection(bag)
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+out = ""
+result = new Set([1, 2]).intersection(bag)
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+Console.log(new Set([1, 2]).isSubsetOf(bag))
+Console.log(new Set([2]).isSubsetOf(bag))
+Console.log(new Set([2, 5, 7]).isSupersetOf(bag))
+Console.log(new Set([2]).isSupersetOf(bag))
+Console.log(new Set([1, 2]).isDisjointFrom(bag))
+Console.log(new Set([3, 4]).isDisjointFrom(bag))
+out = ""
+result = new Set([1, 2]).union(bag)
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+out = ""
+result = new Set([1, 2]).symmetricDifference(bag)
+for (const v of result) {
+  out = out + v.toString() + ","
+}
+Console.log(out)
+
+let words = new WordBag(["b", "c"])
+let wordDiff = new Set(["a", "b"]).difference(new WordBag(["b"]))
+Console.log(wordDiff.size, wordDiff.has("a"), wordDiff.has("b"))
+let wordInter = new Set(["a", "b"]).intersection(words)
+Console.log(wordInter.size, wordInter.has("b"), wordInter.has("a"))
+let wordUnion = new Set(["a", "b"]).union(words)
+Console.log(wordUnion.size, wordUnion.has("a"), wordUnion.has("b"), wordUnion.has("c"))
+Console.log(new Set(["a"]).isSupersetOf(new WordBag(["a"])))
+Console.log(new Set(["x"]).isDisjointFrom(new WordBag(["y"])))
+"#,
+        "3\n3\n3:3\n3\ndone\ndone\n1,3,\n3,1,\n2,3,\n1,3,\n1,2,3,\n1,3,\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\ntrue\nfalse\ntrue\n2,\n1,\n1,3,\n2,\n2,\nfalse\ntrue\ntrue\nfalse\nfalse\ntrue\n1,2,5,\n1,5,\n1 true false\n1 true false\n3 true true true\ntrue\ntrue\n",
+    );
+}
+
+#[test]
+fn promise_try_invokes_synchronously_and_adopts_promises() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+import { Error } from "std"
+
+async function main(): Promise<void> {
+  let order = ""
+  let p = Promise.try(() => {
+    order = order + "sync"
+    return 5
+  })
+  Console.log(order)
+  Console.log((await p).toString())
+
+  let args = Promise.try((a: number, b: number) => a + b, 2, 3)
+  Console.log((await args).toString())
+
+  let adopted = await Promise.try(() => Promise.resolve(9))
+  Console.log(adopted.toString())
+
+  let rejectedReason = ""
+  try {
+    await Promise.try(() => Promise.reject(new Error("no")))
+  } catch (e: Error) {
+    rejectedReason = e.message
+  }
+  Console.log(rejectedReason)
+
+  let directReason = ""
+  try {
+    await Promise.try(() => {
+      return Promise.reject(new Error("direct"))
+    })
+  } catch (e: Error) {
+    directReason = e.message
+  }
+  Console.log(directReason)
+
+  let asyncReason = ""
+  try {
+    await Promise.try(async () => {
+      await Promise.reject(new Error("async"))
+      return 1
+    })
+  } catch (e: Error) {
+    asyncReason = e.message
+  }
+  Console.log(asyncReason)
+}
+
+await main()
+"#,
+        "sync\n5\n5\n9\nno\ndirect\nasync\n",
+    );
+}
+
+#[test]
+fn generator_dispose_terminates_created_and_suspended_generators() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { IteratorResult } from "std/collections"
+
+function* numbers() {
+  Console.log("body")
+  yield 1
+  yield 2
+  return 3
+}
+
+let created = numbers()
+created.dispose()
+Console.log(match (created.next()) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+
+let g = numbers()
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+g.dispose()
+g.dispose()
+Console.log(match (g.next()) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+
+let completed = numbers()
+Console.log(match (completed.next()) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+Console.log(match (completed.next()) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+Console.log(match (completed.next()) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "y" + v.toString(),
+})
+completed.dispose()
+Console.log(match (completed.next()) {
+  IteratorResult.Yield(v) => "y" + v.toString(),
+  IteratorResult.Done(v) => "done",
+})
+"#,
+        "done\nbody\ny1\ndone\nbody\ny1\ny2\ny3\ndone\n",
     );
 }
