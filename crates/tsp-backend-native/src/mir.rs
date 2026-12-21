@@ -8698,14 +8698,16 @@ impl MirBuilder {
                 _ => return None,
             },
             "Array" => match method {
-                "push" | "unshift" | "indexOf" | "lastIndexOf" | "findIndex" => MirValueKind::Int,
-                "includes" | "some" | "every" => MirValueKind::Boolean,
-                "join" => MirValueKind::String,
-                "slice" | "concat" | "map" | "filter" | "reverse" | "fill" | "splice" | "flat"
-                | "flatMap" | "sort" | "toReversed" | "toSorted" | "toSpliced" => {
-                    MirValueKind::Array
+                "push" | "unshift" | "indexOf" | "lastIndexOf" | "findIndex" | "findLastIndex" => {
+                    MirValueKind::Int
                 }
-                "pop" | "shift" | "at" | "reduce" | "reduceRight" | "find" | "forEach" => {
+                "includes" | "some" | "every" => MirValueKind::Boolean,
+                "join" | "toString" => MirValueKind::String,
+                "slice" | "concat" | "map" | "filter" | "reverse" | "fill" | "splice" | "flat"
+                | "flatMap" | "sort" | "toReversed" | "toSorted" | "toSpliced" | "copyWithin"
+                | "with" => MirValueKind::Array,
+                "pop" | "shift" | "at" | "reduce" | "reduceRight" | "find" | "findLast"
+                | "forEach" | "get" | "set" | "keys" | "values" | "entries" | "iterator" => {
                     MirValueKind::Unknown
                 }
                 _ => return None,

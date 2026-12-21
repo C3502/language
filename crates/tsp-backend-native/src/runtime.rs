@@ -683,31 +683,8 @@ done:
 
 define internal ptr @tsp_array_to_string(ptr %arr) {
 entry:
-  %is_null = icmp eq ptr %arr, null
-  br i1 %is_null, label %ret_empty, label %init
-ret_empty:
-  ret ptr @.tsp_empty_str
-init:
-  %len = call i64 @tsp_array_length(ptr %arr)
-  br label %loop
-loop:
-  %i = phi i64 [ 0, %init ], [ %next_i, %body ]
-  %acc = phi ptr [ @.tsp_empty_str, %init ], [ %joined, %body ]
-  %more = icmp slt i64 %i, %len
-  br i1 %more, label %body, label %done
-body:
-  %off = add i64 %i, 1
-  %slot = getelementptr inbounds i64, ptr %arr, i64 %off
-  %elem = load i64, ptr %slot
-  %elem_str = call ptr @tsp_int_to_string_heap(i64 %elem)
-  %nonfirst = icmp sgt i64 %i, 0
-  %pre = select i1 %nonfirst, ptr @.tsp_comma_str, ptr @.tsp_empty_str
-  %sep = call ptr @tsp_string_concat(ptr %acc, ptr %pre)
-  %joined = call ptr @tsp_string_concat(ptr %sep, ptr %elem_str)
-  %next_i = add i64 %i, 1
-  br label %loop
-done:
-  ret ptr %acc
+  %result = call ptr @tsp_array_join(ptr %arr, ptr @.tsp_comma_str)
+  ret ptr %result
 }
 
 @.tsp_rejected_flag = internal global i64 0

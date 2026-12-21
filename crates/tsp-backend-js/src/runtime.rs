@@ -971,6 +971,8 @@ function %current_fn_targ_d%(index) {
   const nativeArrayFlat = g.Array.prototype.flat;
   const nativeArraySort = g.Array.prototype.sort;
   const nativeArrayCopyWithin = g.Array.prototype.copyWithin;
+  const nativeArrayWith = g.Array.prototype.with;
+  const nativeArrayToSpliced = g.Array.prototype.toSpliced;
   const nativeArrayFill = g.Array.prototype.fill;
   const nativeArrayIncludes = g.Array.prototype.includes;
   const nativeArrayIndexOf = g.Array.prototype.indexOf;
@@ -1093,6 +1095,17 @@ function %current_fn_targ_d%(index) {
       asNumber(target),
       asNumber(start),
       end === void 0 ? void 0 : asNumber(end)
+    );
+  });
+  replace(g.Array.prototype, "with", function (index, value) {
+    return nativeArrayWith.call(this, asNumber(index), value);
+  });
+  replace(g.Array.prototype, "toSpliced", function (start, skipCount, ...items) {
+    return nativeArrayToSpliced.call(
+      this,
+      start === void 0 ? void 0 : asNumber(start),
+      skipCount === void 0 ? void 0 : asNumber(skipCount),
+      ...items
     );
   });
   replace(g.Array.prototype, "fill", function (value, start, end) {

@@ -3122,6 +3122,32 @@ Console.log(["x", "y"].join(","))
 }
 
 #[test]
+fn runs_stdlib_array_edge_methods_and_negative_from_index() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+let a = [1, 2, 3, 4]
+Console.log(a.copyWithin(1, 2).join(","))
+Console.log([1, 2, 3, 4].copyWithin(-2, 0, 2).join(","))
+Console.log([1, 2, 3, 4].findLast((x: number) => x < 3), [1, 2, 3, 4].findLastIndex((x: number) => x < 3))
+Console.log([1, 2, 3].with(-1, 9).join(","))
+let orig = [1, 2, 3, 4]
+let ts = orig.toSpliced(1, 2, 8, 9)
+Console.log(orig.join(","), ts.join(","))
+Console.log([1, 2].concat(3, [4, 5]).join(","))
+let d = [1, 2, 3]
+Console.log(d.get(1))
+d.set(1, 8)
+Console.log(d.join(","))
+Console.log([1, 2, 1].indexOf(1, -1), [1, 2, 1].lastIndexOf(1, -2), [1, 2, 1].includes(2, -1))
+Console.log([1, 2].toString())
+Console.log(Array.from([1, 2], (x: number) => x * 10).join(","))
+"#,
+        "1,3,4,4\n1,2,1,2\n2 1\n1,2,9\n1,2,3,4 1,8,9,4\n1,2,3,4,5\n2\n1,8,3\n2 0 false\n1,2\n10,20\n",
+    );
+}
+
+#[test]
 fn runs_stdlib_map_and_set() {
     assert_native_stdout(
         r#"import { Console } from "std/process"

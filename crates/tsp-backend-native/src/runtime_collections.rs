@@ -158,7 +158,10 @@ go:
   br i1 %islast, label %last_init, label %fwd_init
 fwd_init:
   %fn = icmp slt i64 %from, 0
-  %f0 = select i1 %fn, i64 0, i64 %from
+  %fadd = add i64 %len, %from
+  %f0raw = select i1 %fn, i64 %fadd, i64 %from
+  %f0neg = icmp slt i64 %f0raw, 0
+  %f0 = select i1 %f0neg, i64 0, i64 %f0raw
   %ipf = alloca i64
   store i64 %f0, ptr %ipf
   br label %fchk
@@ -182,7 +185,8 @@ fnext:
 last_init:
   %ln = icmp slt i64 %from, 0
   %lcap = sub i64 %len, 1
-  %lsel = select i1 %ln, i64 %lcap, i64 %from
+  %ladd = add i64 %len, %from
+  %lsel = select i1 %ln, i64 %ladd, i64 %from
   %lpos = icmp sgt i64 %lsel, %lcap
   %lstart = select i1 %lpos, i64 %lcap, i64 %lsel
   %ipl = alloca i64
@@ -207,6 +211,50 @@ lnext:
   br label %lchk
 notfound:
   ret i64 -1
+}
+
+define internal i64 @tsp_array_find_last(ptr %arr, i64 %clos, i64 %want_index) {
+entry:
+  %isn = icmp eq ptr %arr, null
+  br i1 %isn, label %notfound, label %go
+go:
+  %len = load i64, ptr %arr
+  %argv = alloca [3 x i64]
+  %ip = alloca i64
+  %last = sub i64 %len, 1
+  store i64 %last, ptr %ip
+  br label %loop
+loop:
+  %i = load i64, ptr %ip
+  %more = icmp sge i64 %i, 0
+  br i1 %more, label %body, label %notfound
+body:
+  %off = add i64 %i, 1
+  %slot = getelementptr inbounds i64, ptr %arr, i64 %off
+  %v = load i64, ptr %slot
+  %a0 = getelementptr inbounds [3 x i64], ptr %argv, i64 0, i64 0
+  %a1 = getelementptr inbounds [3 x i64], ptr %argv, i64 0, i64 1
+  %a2 = getelementptr inbounds [3 x i64], ptr %argv, i64 0, i64 2
+  store i64 %v, ptr %a0
+  store i64 %i, ptr %a1
+  %arrw = ptrtoint ptr %arr to i64
+  store i64 %arrw, ptr %a2
+  %ap = getelementptr inbounds [3 x i64], ptr %argv, i64 0, i64 0
+  %res = call i64 @tsp_call_handler(i64 %clos, i64 3, ptr %ap)
+  %hit = icmp ne i64 %res, 0
+  br i1 %hit, label %found, label %next
+found:
+  %wi = icmp ne i64 %want_index, 0
+  %fr = select i1 %wi, i64 %i, i64 %v
+  ret i64 %fr
+next:
+  %ni = sub i64 %i, 1
+  store i64 %ni, ptr %ip
+  br label %loop
+notfound:
+  %wi2 = icmp ne i64 %want_index, 0
+  %mr = select i1 %wi2, i64 -1, i64 0
+  ret i64 %mr
 }
 
 define internal i64 @tsp_array_includes(ptr %arr, i64 %val, i64 %from, i64 %kind) {
@@ -399,6 +447,86 @@ go:
   %tail = call ptr @tsp_array_slice(ptr %arr, i64 %tail_start, i64 %tail_len)
   %r3 = call ptr @tsp_array_append_all(ptr %r2, ptr %tail)
   ret ptr %r3
+}
+
+define internal ptr @tsp_array_copy_within(ptr %arr, i64 %target, i64 %start, i64 %end) {
+entry:
+  %isn = icmp eq ptr %arr, null
+  br i1 %isn, label %done, label %go
+go:
+  %len = load i64, ptr %arr
+  %tneg = icmp slt i64 %target, 0
+  %tadd = add i64 %len, %target
+  %t1 = select i1 %tneg, i64 %tadd, i64 %target
+  %t2 = icmp slt i64 %t1, 0
+  %t3 = select i1 %t2, i64 0, i64 %t1
+  %t4 = icmp sgt i64 %t3, %len
+  %tn = select i1 %t4, i64 %len, i64 %t3
+  %sneg = icmp slt i64 %start, 0
+  %sadd = add i64 %len, %start
+  %s1 = select i1 %sneg, i64 %sadd, i64 %start
+  %s2 = icmp slt i64 %s1, 0
+  %s3 = select i1 %s2, i64 0, i64 %s1
+  %s4 = icmp sgt i64 %s3, %len
+  %sn = select i1 %s4, i64 %len, i64 %s3
+  %eneg = icmp slt i64 %end, 0
+  %eadd = add i64 %len, %end
+  %e1 = select i1 %eneg, i64 %eadd, i64 %end
+  %e2 = icmp slt i64 %e1, 0
+  %e3 = select i1 %e2, i64 0, i64 %e1
+  %e4 = icmp sgt i64 %e3, %len
+  %en = select i1 %e4, i64 %len, i64 %e3
+  %srclen = sub i64 %en, %sn
+  %dstlen = sub i64 %len, %tn
+  %min1 = icmp slt i64 %srclen, %dstlen
+  %count = select i1 %min1, i64 %srclen, i64 %dstlen
+  %has = icmp sgt i64 %count, 0
+  br i1 %has, label %copy, label %done
+copy:
+  %src_off = add i64 %sn, 1
+  %dst_off = add i64 %tn, 1
+  %src = getelementptr inbounds i64, ptr %arr, i64 %src_off
+  %dst = getelementptr inbounds i64, ptr %arr, i64 %dst_off
+  %bytes = shl i64 %count, 3
+  call void @llvm.memmove.p0.p0.i64(ptr %dst, ptr %src, i64 %bytes, i1 false)
+  br label %done
+done:
+  ret ptr %arr
+}
+
+define internal ptr @tsp_array_with(ptr %arr, i64 %idx, i64 %val) {
+entry:
+  %copy = call ptr @tsp_array_copy(ptr %arr)
+  %len = load i64, ptr %copy
+  %neg = icmp slt i64 %idx, 0
+  %adj = add i64 %len, %idx
+  %eff = select i1 %neg, i64 %adj, i64 %idx
+  %lt = icmp slt i64 %eff, 0
+  %ge = icmp sge i64 %eff, %len
+  %bad = or i1 %lt, %ge
+  br i1 %bad, label %trap, label %set
+set:
+  %off = add i64 %eff, 1
+  %slot = getelementptr inbounds i64, ptr %copy, i64 %off
+  store i64 %val, ptr %slot
+  ret ptr %copy
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_oob_str)
+  unreachable
+}
+
+define internal ptr @tsp_array_to_spliced(ptr %arr, i64 %start, i64 %skip, ptr %items) {
+entry:
+  %copy = call ptr @tsp_array_copy(ptr %arr)
+  %removed_slot = alloca ptr
+  %result = call ptr @tsp_array_splice(ptr %copy, i64 %start, i64 %skip, ptr %items, ptr %removed_slot)
+  ret ptr %result
+}
+
+define internal ptr @tsp_array_from_map(ptr %arr, i64 %clos) {
+entry:
+  %mapped = call ptr @tsp_array_map(ptr %arr, i64 %clos)
+  ret ptr %mapped
 }
 
 define internal i64 @tsp_array_sum(ptr %arr) {

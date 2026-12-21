@@ -4112,19 +4112,33 @@ ret_false:
                     .map(|a| self.expression_value_kind(*a))
                     .unwrap_or(MirValueKind::Array);
                 let w = self.std_word(args, 0, "0");
-                if k == MirValueKind::String {
+                let source = if k == MirValueKind::String {
                     let p = self.inttoptr(&w);
-                    return self.emit_std_ptr(
+                    self.emit_std_ptr(
                         "@tsp_string_split",
                         &[
                             format!("ptr {p}"),
                             "ptr null".to_owned(),
                             "i64 -1".to_owned(),
                         ],
+                    )
+                } else {
+                    let p = self.inttoptr(&w);
+                    self.emit_std_ptr("@tsp_array_copy", &[format!("ptr {p}")])
+                };
+                let mapper = args
+                    .get(1)
+                    .copied()
+                    .filter(|arg| self.expression_value_kind(*arg) != MirValueKind::Undefined);
+                if let Some(mapper) = mapper {
+                    let clos = self.std_word(&[mapper], 0, "0");
+                    let sp = self.inttoptr(&source);
+                    return self.emit_std_ptr(
+                        "@tsp_array_from_map",
+                        &[format!("ptr {sp}"), format!("i64 {clos}")],
                     );
                 }
-                let p = self.inttoptr(&w);
-                return self.emit_std_ptr("@tsp_array_copy", &[format!("ptr {p}")]);
+                return source;
             }
             "JSON_stringify" => {
                 if let Some(first) = args.first().copied() {
@@ -4650,6 +4664,28 @@ ret_false:
                 return self
                     .emit_std_i64("@tsp_array_at", &[format!("ptr {p}"), format!("i64 {idx}")]);
             }
+            ("Array", "get") => {
+                let idx = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_i64(
+                    "@tsp_array_index",
+                    &[format!("ptr {p}"), format!("i64 {idx}")],
+                );
+            }
+            ("Array", "set") => {
+                let idx = self.std_word(args, 1, "0");
+                let val = self.std_word(args, 2, "0");
+                let p = self.inttoptr(&recv);
+                self.emit_std_void(
+                    "@tsp_array_set",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {idx}"),
+                        format!("i64 {val}"),
+                    ],
+                );
+                return "0".to_owned();
+            }
             ("Array", "indexOf") | ("Array", "lastIndexOf") | ("Array", "includes") => {
                 let val = self.std_word(args, 1, "0");
                 let kind = self.std_kind_code(args, 1);
@@ -4684,6 +4720,19 @@ ret_false:
                     ],
                 );
             }
+            ("Array", "findLast") | ("Array", "findLastIndex") => {
+                let clos = self.std_word(args, 1, "0");
+                let p = self.inttoptr(&recv);
+                let want = if method == "findLastIndex" { "1" } else { "0" };
+                return self.emit_std_i64(
+                    "@tsp_array_find_last",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {clos}"),
+                        format!("i64 {want}"),
+                    ],
+                );
+            }
             ("Array", "slice") => {
                 let start = self.std_word(args, 1, "0");
                 let end = self.std_word(args, 2, "9223372036854775807");
@@ -4694,13 +4743,22 @@ ret_false:
                 let mut acc = self.emit_std_ptr("@tsp_array_copy", &[format!("ptr {p}")]);
                 for &arg in args.iter().skip(1) {
                     let w = self.emit_expression(arg);
-                    let ap = self.inttoptr(&w);
+                    let k = self.expression_value_kind(arg);
                     let accp = self.inttoptr(&acc);
-                    let merged = self.fn_ctx.fresh_reg();
-                    self.fn_ctx.push_inst(&format!(
-                        "{merged} = call ptr @tsp_array_append_all(ptr {accp}, ptr {ap})"
-                    ));
-                    acc = self.ptrtoint(&merged);
+                    if k == MirValueKind::Array {
+                        let ap = self.inttoptr(&w);
+                        let merged = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!(
+                            "{merged} = call ptr @tsp_array_append_all(ptr {accp}, ptr {ap})"
+                        ));
+                        acc = self.ptrtoint(&merged);
+                    } else {
+                        let merged = self.fn_ctx.fresh_reg();
+                        self.fn_ctx.push_inst(&format!(
+                            "{merged} = call ptr @tsp_array_push(ptr {accp}, i64 {w})"
+                        ));
+                        acc = self.ptrtoint(&merged);
+                    }
                 }
                 return acc;
             }
@@ -4741,6 +4799,58 @@ ret_false:
                     ],
                 );
             }
+            ("Array", "copyWithin") => {
+                let target = self.std_word(args, 1, "0");
+                let start = self.std_word(args, 2, "0");
+                let end = self.std_word(args, 3, "9223372036854775807");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr(
+                    "@tsp_array_copy_within",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {target}"),
+                        format!("i64 {start}"),
+                        format!("i64 {end}"),
+                    ],
+                );
+            }
+            ("Array", "with") => {
+                let idx = self.std_word(args, 1, "0");
+                let val = self.std_word(args, 2, "0");
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr(
+                    "@tsp_array_with",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {idx}"),
+                        format!("i64 {val}"),
+                    ],
+                );
+            }
+            ("Array", "toSpliced") => {
+                let start = self.std_word(args, 1, "0");
+                let skip = if args.len() >= 3 {
+                    self.std_word(args, 2, "4611686018427387904")
+                } else {
+                    "4611686018427387904".to_owned()
+                };
+                let mut items_ptr = "ptr null".to_owned();
+                if args.len() > 3 {
+                    let items_word = self.emit_array_literal(&args[3..]);
+                    let ip = self.inttoptr(&items_word);
+                    items_ptr = format!("ptr {ip}");
+                }
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr(
+                    "@tsp_array_to_spliced",
+                    &[
+                        format!("ptr {p}"),
+                        format!("i64 {start}"),
+                        format!("i64 {skip}"),
+                        items_ptr,
+                    ],
+                );
+            }
             ("Array", "splice") => {
                 let start = self.std_word(args, 1, "0");
                 let del = if args.len() >= 3 {
@@ -4766,6 +4876,10 @@ ret_false:
                     self.store_var(&name, &newword);
                 }
                 return self.load_i64(&slot);
+            }
+            ("Array", "toString") => {
+                let p = self.inttoptr(&recv);
+                return self.emit_std_ptr("@tsp_array_to_string", &[format!("ptr {p}")]);
             }
             ("Array", "forEach") => {
                 let clos = self.std_word(args, 1, "0");
