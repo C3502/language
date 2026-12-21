@@ -44,6 +44,7 @@ declare i64 @llvm.bswap.i64(i64)
 @.tsp_err_name = private unnamed_addr constant [6 x i8] c"Error\00"
 @.tsp_trap_ta_oob = private unnamed_addr constant [39 x i8] c"Trap: typed array index out of bounds!\00"
 @.tsp_trap_json_str = private unnamed_addr constant [19 x i8] c"Trap: invalid JSON\00"
+@.tsp_trap_code_point = private unnamed_addr constant [33 x i8] c"Trap: invalid Unicode code point\00"
 @.tsp_sym_next = internal global i64 1
 @.tsp_rand_state = internal global i64 88172645463325252
 @.tsp_wk_syms = internal global [16 x i64] zeroinitializer
@@ -365,6 +366,102 @@ encode_four:
   %n4 = getelementptr inbounds i8, ptr %buf4, i64 4
   store i8 0, ptr %n4
   ret ptr %buf4
+}
+
+define internal ptr @tsp_string_from_code_point(i64 %cp) {
+entry:
+  %negative = icmp slt i64 %cp, 0
+  %too_large = icmp ugt i64 %cp, 1114111
+  %high = icmp uge i64 %cp, 55296
+  %low = icmp ule i64 %cp, 57343
+  %surrogate = and i1 %high, %low
+  %bad_range = or i1 %negative, %too_large
+  %bad = or i1 %bad_range, %surrogate
+  br i1 %bad, label %trap, label %encode
+trap:
+  call void @tsp_trap(ptr @.tsp_trap_code_point)
+  unreachable
+encode:
+  %result = call ptr @tsp_utf8_encode(i64 %cp)
+  ret ptr %result
+}
+
+define internal ptr @tsp_string_from_char_codes(ptr %arr) {
+entry:
+  %is_null = icmp eq ptr %arr, null
+  br i1 %is_null, label %empty, label %init
+empty:
+  ret ptr @.tsp_empty_str
+init:
+  %len = load i64, ptr %arr
+  %out = alloca ptr
+  %index = alloca i64
+  %out_code_point = alloca i64
+  %step = alloca i64
+  store ptr @.tsp_empty_str, ptr %out
+  store i64 0, ptr %index
+  br label %loop
+loop:
+  %i = load i64, ptr %index
+  %more = icmp slt i64 %i, %len
+  br i1 %more, label %body, label %done
+body:
+  %offset = add i64 %i, 1
+  %slot = getelementptr inbounds i64, ptr %arr, i64 %offset
+  %unit_raw = load i64, ptr %slot
+  %unit = and i64 %unit_raw, 65535
+  %is_high_start = icmp uge i64 %unit, 55296
+  %is_high_end = icmp ule i64 %unit, 56319
+  %is_high = and i1 %is_high_start, %is_high_end
+  br i1 %is_high, label %high, label %non_high
+high:
+  %next_i = add i64 %i, 1
+  %has_next = icmp slt i64 %next_i, %len
+  br i1 %has_next, label %high_next, label %replacement
+high_next:
+  %next_offset = add i64 %next_i, 1
+  %next_slot = getelementptr inbounds i64, ptr %arr, i64 %next_offset
+  %next_raw = load i64, ptr %next_slot
+  %next_unit = and i64 %next_raw, 65535
+  %is_low_start = icmp uge i64 %next_unit, 56320
+  %is_low_end = icmp ule i64 %next_unit, 57343
+  %is_low = and i1 %is_low_start, %is_low_end
+  br i1 %is_low, label %pair, label %replacement
+pair:
+  %high_value = sub i64 %unit, 55296
+  %low_value = sub i64 %next_unit, 56320
+  %high_shifted = shl i64 %high_value, 10
+  %pair_value = add i64 %high_shifted, %low_value
+  %code_point = add i64 %pair_value, 65536
+  store i64 %code_point, ptr %out_code_point
+  store i64 2, ptr %step
+  br label %append
+replacement:
+  store i64 65533, ptr %out_code_point
+  store i64 1, ptr %step
+  br label %append
+non_high:
+  %is_low_start2 = icmp uge i64 %unit, 56320
+  %is_low_end2 = icmp ule i64 %unit, 57343
+  %is_low2 = and i1 %is_low_start2, %is_low_end2
+  br i1 %is_low2, label %replacement, label %normal
+normal:
+  store i64 %unit, ptr %out_code_point
+  store i64 1, ptr %step
+  br label %append
+append:
+  %cp = load i64, ptr %out_code_point
+  %encoded = call ptr @tsp_string_from_code_point(i64 %cp)
+  %current = load ptr, ptr %out
+  %joined = call ptr @tsp_string_concat(ptr %current, ptr %encoded)
+  store ptr %joined, ptr %out
+  %advance = load i64, ptr %step
+  %next = add i64 %i, %advance
+  store i64 %next, ptr %index
+  br label %loop
+done:
+  %result = load ptr, ptr %out
+  ret ptr %result
 }
 
 define internal ptr @tsp_string_code_unit_string(ptr %s, i64 %idx) {

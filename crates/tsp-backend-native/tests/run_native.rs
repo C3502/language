@@ -147,6 +147,41 @@ fn assert_native_project_stdout(files: &[(&str, &str)], entry: &str, expected: &
 }
 
 #[test]
+fn preserves_unicode_string_construction() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+Console.log(
+  String.fromCharCode(0x41, 0x20, 0x20AC) + "|" +
+  String.fromCharCode(0xD83D, 0xDE00) + "|" +
+  String.fromCodePoint(0x41, 0x20, 0x20AC, 0x1F600)
+)
+"#,
+        "A €|😀|A €😀\n",
+    );
+}
+
+#[test]
+fn traps_on_invalid_unicode_code_points() {
+    let assembly = emit_module(
+        r#"import { Console } from "std/process"
+Console.log(String.fromCodePoint(0x110000))
+"#,
+        Path::new("invalid-code-point.tsp"),
+    )
+    .expect("invalid code point is a runtime failure");
+    let Some(output) = run_native(&assembly) else {
+        return;
+    };
+    assert!(!output.status.success(), "invalid code point must trap");
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("invalid Unicode code point"),
+        "stdout should describe the invalid code point: {}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+}
+
+#[test]
 fn runs_for_loop_with_continue_and_break() {
     assert_native_stdout(
         r#"import { Console } from "std/process"

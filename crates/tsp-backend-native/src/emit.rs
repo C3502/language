@@ -4018,24 +4018,21 @@ ret_false:
                 let p = self.inttoptr(&w);
                 return self.emit_std_i64("@tsp_json_parse", &[format!("ptr {p}")]);
             }
-            "String_fromCharCode" | "String_fromCodePoint" => {
+            "String_fromCharCode" => {
+                let values = self.emit_array_literal(args);
+                let values_ptr = self.inttoptr(&values);
+                return self.emit_std_ptr(
+                    "@tsp_string_from_char_codes",
+                    &[format!("ptr {values_ptr}")],
+                );
+            }
+            "String_fromCodePoint" => {
                 let mut acc = self.ptrtoint("@.tsp_empty_str");
-                for (index, &arg) in args.iter().enumerate() {
-                    let w = self.emit_expression(arg);
-                    let c = self.fn_ctx.fresh_reg();
-                    self.fn_ctx.push_inst(&format!("{c} = trunc i64 {w} to i8"));
-                    let buf = self.fn_ctx.fresh_reg();
-                    let _ = index;
-                    self.fn_ctx
-                        .push_inst(&format!("{buf} = call ptr @tsp_alloc(i64 2)"));
-                    self.fn_ctx.push_inst(&format!("store i8 {c}, ptr {buf}"));
-                    let nulp = self.fn_ctx.fresh_reg();
-                    self.fn_ctx.push_inst(&format!(
-                        "{nulp} = getelementptr inbounds i8, ptr {buf}, i64 1"
-                    ));
-                    self.fn_ctx.push_inst(&format!("store i8 0, ptr {nulp}"));
-                    let cw = self.ptrtoint(&buf);
-                    acc = self.emit_string_concat(&acc, &cw);
+                for &arg in args {
+                    let value = self.emit_expression(arg);
+                    let code_point =
+                        self.emit_std_ptr("@tsp_string_from_code_point", &[format!("i64 {value}")]);
+                    acc = self.emit_string_concat(&acc, &code_point);
                 }
                 return acc;
             }
