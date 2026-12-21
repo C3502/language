@@ -496,6 +496,65 @@ impl Emitter {
         }
     }
 
+    fn collect_array_value_length_receivers(&self, pattern: &Pattern, receivers: &mut Vec<String>) {
+        match &pattern.kind {
+            PatternKind::Binding(identifier) => receivers.push(identifier.name.clone()),
+            PatternKind::Type {
+                binding: Some(identifier),
+                type_node,
+            } if self.type_has_intrinsic_length(type_node) => {
+                receivers.push(identifier.name.clone());
+            }
+            PatternKind::Or(patterns) => {
+                for pattern in patterns {
+                    self.collect_array_value_length_receivers(pattern, receivers);
+                }
+            }
+            PatternKind::Array(array_pattern) => {
+                self.collect_pattern_length_receivers(
+                    &Pattern {
+                        span: pattern.span,
+                        kind: PatternKind::Array(array_pattern.clone()),
+                    },
+                    receivers,
+                );
+            }
+            PatternKind::Rest(inner) => {
+                self.collect_array_value_length_receivers(inner, receivers);
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_pattern_length_receivers(&self, pattern: &Pattern, receivers: &mut Vec<String>) {
+        match &pattern.kind {
+            PatternKind::Or(patterns) => {
+                for pattern in patterns {
+                    self.collect_pattern_length_receivers(pattern, receivers);
+                }
+            }
+            PatternKind::Array(array_pattern) => {
+                for element in &array_pattern.elements {
+                    if let PatternKind::Rest(inner) = &element.kind {
+                        self.collect_array_value_length_receivers(inner, receivers);
+                    } else {
+                        self.collect_pattern_length_receivers(element, receivers);
+                    }
+                }
+            }
+            PatternKind::Enum {
+                payload: Some(payload),
+                ..
+            } => {
+                for pattern in payload {
+                    self.collect_pattern_length_receivers(pattern, receivers);
+                }
+            }
+            PatternKind::Rest(inner) => self.collect_pattern_length_receivers(inner, receivers),
+            _ => {}
+        }
+    }
+
     fn render_identifier(&self, name: &str) -> String {
         if !self.is_locally_bound(name) {
             for scope in self.namespace_scopes.iter().rev() {
@@ -2816,6 +2875,10 @@ impl Emitter {
                 for (name, value) in &compiled.bindings {
                     this.line(&format!("const {name} = {value};"));
                 }
+                let mut length_receivers = Vec::new();
+                this.collect_pattern_length_receivers(&arm.pattern, &mut length_receivers);
+                this.length_receivers
+                    .push(length_receivers.into_iter().collect());
                 match &arm.guard {
                     Some(guard) => {
                         let guard_text = this.emit_expression(guard);
@@ -2827,6 +2890,7 @@ impl Emitter {
                     }
                     None => this.emit_match_arm_body(arm),
                 }
+                this.length_receivers.pop();
                 this.indent -= 1;
                 this.line("}");
             }
