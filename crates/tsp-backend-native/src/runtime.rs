@@ -415,6 +415,34 @@ ret_zero:
   ret i64 0
 }
 
+define internal ptr @tsp_string_to_array(ptr %s) {
+entry:
+  %arr_value = call ptr @tsp_array_empty()
+  %arr = alloca ptr
+  store ptr %arr_value, ptr %arr
+  %idx = alloca i64
+  store i64 0, ptr %idx
+  br label %loop
+loop:
+  %i = load i64, ptr %idx
+  %len = call i64 @tsp_strlen(ptr %s)
+  %more = icmp slt i64 %i, %len
+  br i1 %more, label %body, label %done
+body:
+  %value_ptr = call ptr @tsp_string_code_point_string_at(ptr %s, i64 %i)
+  %value = ptrtoint ptr %value_ptr to i64
+  %current_arr = load ptr, ptr %arr
+  %next_arr = call ptr @tsp_array_push(ptr %current_arr, i64 %value)
+  store ptr %next_arr, ptr %arr
+  %step = call i64 @tsp_string_code_point_step(ptr %s, i64 %i)
+  %next_i = add i64 %i, %step
+  store i64 %next_i, ptr %idx
+  br label %loop
+done:
+  %result = load ptr, ptr %arr
+  ret ptr %result
+}
+
 define internal void @tsp_array_set(ptr %arr, i64 %idx, i64 %val) {
 entry:
   %is_null = icmp eq ptr %arr, null

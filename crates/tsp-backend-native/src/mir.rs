@@ -501,6 +501,7 @@ pub enum MirExpression {
     PromiseCombinator {
         kind: MirPromiseCombinator,
         values: MirExprId,
+        iterable_plan: Option<MirIterablePlan>,
     },
     /// `Promise.withResolvers()`.
     PromiseWithResolvers,
@@ -529,6 +530,16 @@ pub enum MirPromiseCombinator {
     Race,
     AllSettled,
     Any,
+}
+
+/// Statically resolved synchronous iterator dispatch for an iterable object.
+///
+/// Native code uses the class vtable slots to materialize a generic iterable
+/// into the array representation consumed by the promise runtime helpers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MirIterablePlan {
+    pub iterator_slot: Option<usize>,
+    pub next_slot: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -5876,6 +5887,32 @@ impl MirBuilder {
         }]
     }
 
+    fn iterable_plan(&self, iterable: MirExprId) -> Option<MirIterablePlan> {
+        let class_name = self.expr_class_name(iterable)?;
+        let layout = self.classes.get(&class_name)?;
+
+        if let Some(&(iterator_slot, _, _, ref return_class)) = layout.methods.get("iterator") {
+            let iterator_class = return_class.clone().or_else(|| {
+                layout
+                    .methods
+                    .contains_key("next")
+                    .then(|| class_name.clone())
+            })?;
+            let iterator_layout = self.classes.get(&iterator_class)?;
+            let &(next_slot, _, _, _) = iterator_layout.methods.get("next")?;
+            return Some(MirIterablePlan {
+                iterator_slot: Some(iterator_slot),
+                next_slot,
+            });
+        }
+
+        let &(next_slot, _, _, _) = layout.methods.get("next")?;
+        Some(MirIterablePlan {
+            iterator_slot: None,
+            next_slot,
+        })
+    }
+
     /// Lowers `for (let k in arr)` by walking indices `0..arr.length` as strings
     /// (matching JS/TSP `for...in` key semantics over arrays).
     fn lower_for_in(&mut self, statement: &ast::ForInStatement) -> Vec<MirStatement> {
@@ -7057,6 +7094,7 @@ impl MirBuilder {
                                             MirLiteral::Undefined,
                                         )),
                                     };
+                                    let iterable_plan = self.iterable_plan(values);
                                     let kind = match property.name.as_str() {
                                         "all" => MirPromiseCombinator::All,
                                         "race" => MirPromiseCombinator::Race,
@@ -7066,6 +7104,7 @@ impl MirBuilder {
                                     return self.expression_id(MirExpression::PromiseCombinator {
                                         kind,
                                         values,
+                                        iterable_plan,
                                     });
                                 }
                             }

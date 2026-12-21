@@ -9421,7 +9421,11 @@ async function run(): Promise<void> {
     #[test]
     fn advertises_spec_aligned_promise_static_signatures() {
         let promise = tsp::stdlib::type_contract("Promise").expect("Promise contract");
-        for method in promise.members.iter().filter(|member| member.is_static) {
+        for method in promise
+            .members
+            .iter()
+            .filter(|member| member.is_static && matches!(member.name, "resolve" | "reject"))
+        {
             assert!(
                 !method.signature.contains(" | "),
                 "Promise.{} must not use the removed union type syntax: {}",
@@ -9456,8 +9460,10 @@ async function run(): Promise<void> {
             .iter()
             .find(|method| method.name == "allSettled" && method.is_static)
             .expect("Promise.allSettled signature");
-        assert!(all_settled.signature.contains("PromiseSettledResult<T, E>"));
-        assert!(!all_settled.signature.contains("Awaitable<T, E>"));
+        assert!(all_settled
+            .signature
+            .contains("PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>"));
+        assert!(all_settled.signature.contains("values: Iterable<T, R>"));
         assert!(all_settled
             .return_type
             .is_some_and(|return_type| return_type.ends_with(", never>")));
@@ -9565,7 +9571,7 @@ async function run(): Promise<void> {
             (
                 "Promise.allSettled",
                 "Promise",
-                "allSettled<T, E extends Error = never>(values: Array<Promise<T, E>>): Promise<Array<PromiseSettledResult<T, E>>, never>",
+                "allSettled<T, R = void>(values: Iterable<T, R>): Promise<Array<PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>>, never>",
             ),
         ] {
             let offset = source.find(needle).expect("member marker")

@@ -2330,6 +2330,52 @@ Console.log(direct)
 }
 
 #[test]
+fn runs_promise_all_over_string_iterable() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+
+async function main(): Promise<void> {
+  let values = await Promise.all("a😀")
+  Console.log(values.length.toString())
+  Console.log(values[0] + "|" + values[1])
+}
+
+await main()
+"#,
+        "2\na|😀\n",
+    );
+}
+
+#[test]
+fn runs_promise_all_over_custom_iterable() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+
+class Values {
+  *values() {
+    yield "x"
+    yield "y"
+  }
+  iterator() {
+    return this.values()
+  }
+}
+
+async function main(): Promise<void> {
+  let values = await Promise.all(new Values())
+  Console.log(values.length.toString())
+  Console.log(values[0] + "|" + values[1])
+}
+
+await main()
+"#,
+        "2\nx|y\n",
+    );
+}
+
+#[test]
 fn runs_async_generator_and_for_await_of() {
     assert_native_stdout(
         r#"import { Console } from "std/process"

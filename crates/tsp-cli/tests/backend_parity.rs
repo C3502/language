@@ -1428,6 +1428,65 @@ await main()
 }
 
 #[test]
+fn parity_promise_combinators_accept_strings_as_iterables() {
+    assert_parity(
+        "promise-string-iterables",
+        r#"import { Console } from "std/process"
+import { Promise, PromiseSettledResult } from "std/async"
+
+async function main(): Promise<void> {
+  let all = await Promise.all("a😀")
+  Console.log(all.length.toString() + ":" + all[0] + "|" + all[1])
+
+  let settled = await Promise.allSettled("ab")
+  let settled_out = ""
+  for (let item of settled) {
+    settled_out = settled_out + match (item) {
+      PromiseSettledResult.Fulfilled(value) => value,
+      PromiseSettledResult.Rejected(_) => "error",
+    }
+  }
+  Console.log(settled_out)
+
+  Console.log(await Promise.any("xyz"))
+  Console.log(await Promise.race("xyz"))
+}
+
+await main()
+"#,
+        "2:a|😀\nab\nx\nx\n",
+    );
+}
+
+#[test]
+fn parity_promise_combinators_accept_custom_iterables() {
+    assert_parity(
+        "promise-custom-iterables",
+        r#"import { Console } from "std/process"
+import { Promise } from "std/async"
+
+class Values {
+  *values() {
+    yield "x"
+    yield "y"
+  }
+  iterator() {
+    return this.values()
+  }
+}
+
+async function main(): Promise<void> {
+  let all = await Promise.all(new Values())
+  Console.log(all.length.toString() + ":" + all[0] + "|" + all[1])
+}
+
+await main()
+"#,
+        "2:x|y\n",
+    );
+}
+
+#[test]
 fn parity_timeout_and_abort_controller() {
     assert_parity(
         "timeout-abort",

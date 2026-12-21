@@ -32,17 +32,9 @@ use crate::mir::{
 };
 
 /// Options for native code emission.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct EmitOptions {
     pub target: tsp::CompilationTarget,
-}
-
-impl Default for EmitOptions {
-    fn default() -> Self {
-        Self {
-            target: tsp::CompilationTarget::default(),
-        }
-    }
 }
 
 /// Emits portable LLVM IR for an in-memory source file.
@@ -1930,8 +1922,25 @@ ret_false:
                 ));
                 res
             }
-            MirExpression::PromiseCombinator { kind, values } => {
-                let arr_word = self.emit_expression(values);
+            MirExpression::PromiseCombinator {
+                kind,
+                values,
+                iterable_plan,
+            } => {
+                let values_kind = self.expression_value_kind(values);
+                let arr_word = if values_kind == MirValueKind::String {
+                    let string_word = self.emit_expression(values);
+                    let string_ptr = self.inttoptr(&string_word);
+                    let array_ptr = self.fn_ctx.fresh_reg();
+                    self.fn_ctx.push_inst(&format!(
+                        "{array_ptr} = call ptr @tsp_string_to_array(ptr {string_ptr})"
+                    ));
+                    self.ptrtoint(&array_ptr)
+                } else if let Some(plan) = iterable_plan {
+                    self.emit_iterable_to_array(values, plan)
+                } else {
+                    self.emit_expression(values)
+                };
                 let helper = match kind {
                     mir::MirPromiseCombinator::All => "@tsp_promise_all",
                     mir::MirPromiseCombinator::Race => "@tsp_promise_race",
@@ -2987,7 +2996,16 @@ ret_false:
         args: &[MirCallArg],
     ) -> String {
         let obj_word = self.emit_expression(object);
-        let obj_ptr = self.inttoptr(&obj_word);
+        self.emit_virtual_call_with_word(&obj_word, vtable_slot, args)
+    }
+
+    fn emit_virtual_call_with_word(
+        &mut self,
+        obj_word: &str,
+        vtable_slot: usize,
+        args: &[MirCallArg],
+    ) -> String {
+        let obj_ptr = self.inttoptr(obj_word);
         let vt_field = self.fn_ctx.fresh_reg();
         self.fn_ctx.push_inst(&format!(
             "{vt_field} = getelementptr inbounds i64, ptr {obj_ptr}, i64 1"
@@ -3002,7 +3020,70 @@ ret_false:
         let thunk_ptr = self.fn_ctx.fresh_reg();
         self.fn_ctx
             .push_inst(&format!("{thunk_ptr} = load ptr, ptr {fn_slot}"));
-        self.emit_thunk_call_with_receiver(&thunk_ptr, &obj_word, args)
+        self.emit_thunk_call_with_receiver(&thunk_ptr, obj_word, args)
+    }
+
+    fn emit_iterable_to_array(
+        &mut self,
+        object: mir::MirExprId,
+        plan: mir::MirIterablePlan,
+    ) -> String {
+        let object_word = self.emit_expression(object);
+        let iterator_word = match plan.iterator_slot {
+            Some(iterator_slot) => {
+                self.emit_virtual_call_with_word(&object_word, iterator_slot, &[])
+            }
+            None => object_word,
+        };
+
+        let array_slot = self.fn_ctx.alloc_slot();
+        let initial_array = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{initial_array} = call ptr @tsp_array_empty()"));
+        self.fn_ctx
+            .push_inst(&format!("store ptr {initial_array}, ptr {array_slot}"));
+
+        let loop_label = self.fn_ctx.fresh_label("iterable_loop");
+        let body_label = self.fn_ctx.fresh_label("iterable_body");
+        let done_label = self.fn_ctx.fresh_label("iterable_done");
+        self.fn_ctx.emit_br(&loop_label);
+        self.fn_ctx.emit_label(&loop_label);
+
+        let next_word = self.emit_virtual_call_with_word(&iterator_word, plan.next_slot, &[]);
+        let result_ptr = self.inttoptr(&next_word);
+        let tag_ptr = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{tag_ptr} = getelementptr inbounds i64, ptr {result_ptr}, i64 0"
+        ));
+        let tag = self.load_i64(&tag_ptr);
+        let is_yield = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{is_yield} = icmp eq i64 {tag}, 0"));
+        self.fn_ctx
+            .emit_cond_br(&is_yield, &body_label, &done_label);
+
+        self.fn_ctx.emit_label(&body_label);
+        let value_ptr = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{value_ptr} = getelementptr inbounds i64, ptr {result_ptr}, i64 1"
+        ));
+        let value = self.load_i64(&value_ptr);
+        let current_array = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{current_array} = load ptr, ptr {array_slot}"));
+        let next_array = self.fn_ctx.fresh_reg();
+        self.fn_ctx.push_inst(&format!(
+            "{next_array} = call ptr @tsp_array_push(ptr {current_array}, i64 {value})"
+        ));
+        self.fn_ctx
+            .push_inst(&format!("store ptr {next_array}, ptr {array_slot}"));
+        self.fn_ctx.emit_br(&loop_label);
+
+        self.fn_ctx.emit_label(&done_label);
+        let array = self.fn_ctx.fresh_reg();
+        self.fn_ctx
+            .push_inst(&format!("{array} = load ptr, ptr {array_slot}"));
+        self.ptrtoint(&array)
     }
 
     fn emit_thunk_call_with_receiver(

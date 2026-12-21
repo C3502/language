@@ -19869,13 +19869,13 @@ impl Resolver {
         Some(self.intern_type(StaticType::Promise { value, error }))
     }
 
-    fn promise_array_components(&mut self, type_id: usize) -> Option<(usize, usize)> {
-        let (StaticType::Array(element) | StaticType::ReadonlyArray(element)) =
-            self.types.get(type_id).cloned()?
-        else {
-            return None;
-        };
-        Some(self.promise_awaitable_components(element))
+    fn promise_iterable_components(&mut self, type_id: usize) -> Option<(usize, usize)> {
+        let element = self.iteration_source_element(type_id, &mut HashSet::new())?;
+        let (value, error) = self.promise_awaitable_components(element.element_type);
+        let error = element.error_type.map_or(error, |source_error| {
+            self.intern_union([error, source_error])
+        });
+        Some((value, error))
     }
 
     fn promise_static_call_type(
@@ -19900,7 +19900,7 @@ impl Resolver {
             "reject" => (never, argument.unwrap_or(unknown)),
             "all" | "race" | "any" => {
                 let (value, error) = argument
-                    .and_then(|argument| self.promise_array_components(argument))
+                    .and_then(|argument| self.promise_iterable_components(argument))
                     .unwrap_or((unknown, unknown));
                 if method == "all" {
                     let array = self.intern_type(StaticType::Array(value));
@@ -19911,7 +19911,7 @@ impl Resolver {
             }
             "allSettled" => {
                 let (value, error) = argument
-                    .and_then(|argument| self.promise_array_components(argument))
+                    .and_then(|argument| self.promise_iterable_components(argument))
                     .unwrap_or((unknown, unknown));
                 let settled = self.intern_type(StaticType::GenericEnum {
                     name: "PromiseSettledResult".to_owned(),
@@ -25762,34 +25762,36 @@ impl Resolver {
             }
             return;
         }
-        if !matches!(method, "all" | "allSettled" | "any" | "race") {
-            return;
+
+        if matches!(method, "all" | "allSettled" | "any" | "race") {
+            let Some(CallArgument::Expression(expression)) = arguments.first() else {
+                return;
+            };
+            let Some(type_id) = self.static_type_for_expression(expression) else {
+                return;
+            };
+            let Some(iteration) = self.iteration_source_element(type_id, &mut HashSet::new())
+            else {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    expression.span,
+                    "argument-type",
+                    format!(
+                        "argument 1 of `Promise.{method}` must implement synchronous Iterable, but received `{}`",
+                        self.display_static_type(type_id)
+                    ),
+                ));
+                return;
+            };
+            if iteration.semantics != IterationSemantics::Sync {
+                self.diagnostics.push(Diagnostic::error_with_code(
+                    expression.span,
+                    "argument-type",
+                    format!(
+                        "argument 1 of `Promise.{method}` must implement synchronous Iterable, but received an asynchronous iterable"
+                    ),
+                ));
+            }
         }
-        let Some(CallArgument::Expression(expression)) = arguments.first() else {
-            return;
-        };
-        let Some(type_id) = self.static_type_for_expression(expression) else {
-            return;
-        };
-        if matches!(
-            self.types.get(type_id),
-            Some(
-                StaticType::Array(_)
-                    | StaticType::ReadonlyArray(_)
-                    | StaticType::Tuple(_)
-                    | StaticType::ReadonlyTuple(_)
-            )
-        ) {
-            return;
-        }
-        self.diagnostics.push(Diagnostic::error_with_code(
-            expression.span,
-            "argument-type",
-            format!(
-                "argument 1 of `Promise.{method}` expects an array of promises, but received `{}`",
-                self.display_static_type(type_id)
-            ),
-        ));
     }
 
     fn contract_type_argument_constraint_failure(

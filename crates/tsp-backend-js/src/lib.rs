@@ -99,17 +99,9 @@ const JS_RESERVED_WORDS: &[&str] = &[
 const JS_UNBINDABLE_NAMES: &[&str] = &["arguments", "eval"];
 
 /// Options for JavaScript emission.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct EmitOptions {
     pub target: tsp::CompilationTarget,
-}
-
-impl Default for EmitOptions {
-    fn default() -> Self {
-        Self {
-            target: tsp::CompilationTarget::default(),
-        }
-    }
 }
 
 /// Emits a JavaScript module for an in-memory source file.

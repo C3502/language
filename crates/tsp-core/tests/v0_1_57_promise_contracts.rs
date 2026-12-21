@@ -100,14 +100,11 @@ const invalid = Promise.all(1)
         ),
         "argument-type",
     );
-    assert_code(
-        &source(
-            r#"
-const invalid = Promise.race("not an array")
+    assert_ok(&source(
+        r#"
+const fromString: Promise<String, Error> = Promise.race("💡a")
 "#,
-        ),
-        "argument-type",
-    );
+    ));
     assert_code(
         &source(
             r#"

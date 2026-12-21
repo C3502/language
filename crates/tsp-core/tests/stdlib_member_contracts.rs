@@ -209,18 +209,33 @@ fn exposes_promise_static_and_instance_contracts() {
         vec!["then", "catch", "finally"]
     );
 
-    for name in ["resolve", "reject", "all", "allSettled", "any", "race"] {
+    for name in ["resolve", "reject"] {
         let signature = member("Promise", name, true).signature;
         assert!(
             signature.contains("E extends Error = never"),
             "Promise.{name} must retain the rejection constraint: {signature}"
         );
     }
+    assert_eq!(
+        member("Promise", "all", true).signature,
+        "all<T, R = void>(values: Iterable<T, R>): Promise<Array<Awaited<T>>, Error & AwaitedError<T>>"
+    );
     let all_settled = member("Promise", "allSettled", true);
-    assert!(all_settled.signature.contains("PromiseSettledResult<T, E>"));
+    assert_eq!(
+        all_settled.signature,
+        "allSettled<T, R = void>(values: Iterable<T, R>): Promise<Array<PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>>, never>"
+    );
     assert_eq!(
         all_settled.return_type,
-        Some("Promise<Array<PromiseSettledResult<T, E>>, never>")
+        Some("Promise<Array<PromiseSettledResult<Awaited<T>, Error & AwaitedError<T>>>, never>")
+    );
+    assert_eq!(
+        member("Promise", "any", true).signature,
+        "any<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, Error>"
+    );
+    assert_eq!(
+        member("Promise", "race", true).signature,
+        "race<T, R = void>(values: Iterable<T, R>): Promise<Awaited<T>, Error & AwaitedError<T>>"
     );
     assert_eq!(
         member("Promise", "then", false).return_type,

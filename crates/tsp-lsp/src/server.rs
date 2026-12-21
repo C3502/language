@@ -10052,7 +10052,7 @@ customAnnotated()
             (
                 40,
                 "Promise.all",
-                "standard static method `Promise.all<T, E extends Error = never>",
+                "standard static method `Promise.all<T, R = void>(values: Iterable<T, R>)",
             ),
         ] {
             let offset = source.find(marker).expect("member marker")
