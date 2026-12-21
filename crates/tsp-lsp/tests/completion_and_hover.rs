@@ -1624,3 +1624,119 @@ fn hover_shows_keyword_documentation() {
         "unexpected keyword hover: {text}"
     );
 }
+
+#[test]
+fn workspace_symbol_completion_includes_auto_import_edit() {
+    let directory = std::env::temp_dir().join(format!(
+        "tsp-lsp-auto-import-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&directory).expect("create auto import test directory");
+    let source_path = directory.join("workspace-symbol-source.tsp");
+    let main_path = directory.join("editor-assistance.tsp");
+    let source_uri = format!("file://{}", source_path.to_string_lossy());
+    let main_uri = format!("file://{}", main_path.to_string_lossy());
+    let source = "/** Returns the **workspace** marker. */\nexport function CrossFileWorkspaceSymbol(): String {\n  return \"workspace-symbol\";\n}\n";
+    let main = "const marker = CrossFileWorkspaceSymbol()\n";
+    fs::write(&source_path, source).expect("write source");
+    fs::write(&main_path, main).expect("write main");
+    let mut server = open_at(&main_uri, main);
+    open_existing(&mut server, &source_uri, source);
+    let offset =
+        main.find("CrossFileWorkspaceSymbol").expect("name") + "CrossFileWorkspaceSymbol".len();
+    let response = request_at(
+        &mut server,
+        &main_uri,
+        "textDocument/completion",
+        main,
+        offset,
+    );
+    let items = response
+        .pointer("/result/items")
+        .and_then(Value::as_array)
+        .expect("completion items");
+    let item = items
+        .iter()
+        .find(|item| item.get("label") == Some(&json!("CrossFileWorkspaceSymbol")))
+        .unwrap_or_else(|| panic!("missing workspace symbol completion: {items:?}"));
+    assert!(
+        item.pointer("/detail")
+            .and_then(Value::as_str)
+            .is_some_and(|detail| detail.contains("Auto import from")),
+        "unexpected detail: {item:?}"
+    );
+    let edits = item
+        .get("additionalTextEdits")
+        .and_then(Value::as_array)
+        .expect("additional text edits");
+    assert_eq!(edits.len(), 1);
+    let new_text = edits[0]["newText"].as_str().expect("new text");
+    assert!(
+        new_text.contains("workspace-symbol-source"),
+        "unexpected import edit: {new_text}"
+    );
+    assert!(
+        new_text.contains("import { CrossFileWorkspaceSymbol }"),
+        "unexpected import edit: {new_text}"
+    );
+    assert_eq!(edits[0]["range"]["start"]["line"], 0);
+    assert_eq!(edits[0]["range"]["start"]["character"], 0);
+
+    let prefix_offset = main.find("CrossFile").expect("prefix") + "CrossFile".len();
+    let response = request_at(
+        &mut server,
+        &main_uri,
+        "textDocument/completion",
+        main,
+        prefix_offset,
+    );
+    let items = response
+        .pointer("/result/items")
+        .and_then(Value::as_array)
+        .expect("completion items");
+    assert!(
+        items
+            .iter()
+            .any(|item| item.get("label") == Some(&json!("CrossFileWorkspaceSymbol"))),
+        "prefix completion should include workspace symbol: {items:?}"
+    );
+    fs::remove_dir_all(&directory).expect("remove auto import test directory");
+}
+
+#[test]
+fn hover_shows_workspace_declaration_doc_comment() {
+    let directory = std::env::temp_dir().join(format!(
+        "tsp-lsp-doc-hover-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos()
+    ));
+    fs::create_dir_all(&directory).expect("create doc hover test directory");
+    let source_path = directory.join("workspace-symbol-source.tsp");
+    let main_path = directory.join("main.tsp");
+    let source_uri = format!("file://{}", source_path.to_string_lossy());
+    let main_uri = format!("file://{}", main_path.to_string_lossy());
+    let source = "/** Returns the **workspace** marker. */\nexport function CrossFileWorkspaceSymbol(): String {\n  return \"workspace-symbol\";\n}\n";
+    let main = "import { CrossFileWorkspaceSymbol } from \"./workspace-symbol-source\"\nconst marker = CrossFileWorkspaceSymbol()\n";
+    fs::write(&source_path, source).expect("write source");
+    fs::write(&main_path, main).expect("write main");
+    let mut server = open_at(&main_uri, main);
+    open_existing(&mut server, &source_uri, source);
+    let offset = main.find("CrossFileWorkspaceSymbol()").expect("usage");
+    let response = request_at(&mut server, &main_uri, "textDocument/hover", main, offset);
+    let text = response
+        .pointer("/result/contents/value")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    assert!(
+        text.contains("**workspace**"),
+        "hover should include declaration doc comment: {text}"
+    );
+    fs::remove_dir_all(&directory).expect("remove doc hover test directory");
+}
