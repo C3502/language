@@ -303,6 +303,7 @@ pub fn emit_project_with_options(
             }),
         );
         let mut emitter = emitter;
+        emitter.register_overloads(&unit.source_file);
         emitter.emit_statements(&unit.source_file.statements);
         let (body, diagnostics, next_runtime) = emitter.finish();
         if !diagnostics.is_empty() {
@@ -906,6 +907,7 @@ fn emit_source_file(source_file: &SourceFile) -> Result<String, Vec<Diagnostic>>
         ops,
         None,
     );
+    emitter.register_overloads(source_file);
     emitter.emit_statements(&source_file.statements);
     let (body, diagnostics, runtime) = emitter.finish();
 

@@ -8,7 +8,7 @@
 
 use tsp::ast::{self, AssignmentOperator, BinaryOperator, UnaryOperator};
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use tsp::{Diagnostic, Span};
 
 /// A lowered module: ordered statements plus the expression arena.
@@ -768,6 +768,8 @@ pub struct MirBuilder {
     stdlib_namespaces: BTreeMap<String, String>,
     stdlib_var_kinds: BTreeMap<String, StdKind>,
     stdlib_expr_kinds: BTreeMap<usize, StdKind>,
+    overload_symbols: HashMap<(String, Span), String>,
+    overload_candidates: BTreeMap<String, Vec<(Span, Vec<MirValueKind>)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -780,6 +782,34 @@ pub enum StdKind {
     Error,
     Symbol,
     RegExp,
+}
+
+fn mir_kind_from_type_node(type_node: &ast::TypeNode) -> MirValueKind {
+    match &type_node.kind {
+        ast::TypeNodeKind::Named { name, .. } => match name.name.as_str() {
+            "Int" | "BigInt" => MirValueKind::Int,
+            "Float" | "Number" => MirValueKind::Float,
+            "String" => MirValueKind::String,
+            "Boolean" => MirValueKind::Boolean,
+            "Array" | "ReadonlyArray" => MirValueKind::Array,
+            _ => MirValueKind::Unknown,
+        },
+        ast::TypeNodeKind::Array(_) | ast::TypeNodeKind::Tuple(_) => MirValueKind::Array,
+        ast::TypeNodeKind::Optional(inner)
+        | ast::TypeNodeKind::Parenthesized(inner)
+        | ast::TypeNodeKind::Readonly(inner)
+        | ast::TypeNodeKind::Rest(inner) => mir_kind_from_type_node(inner),
+        ast::TypeNodeKind::Union(types) => {
+            let mut kinds = types.iter().map(mir_kind_from_type_node);
+            let first = kinds.next().unwrap_or(MirValueKind::Unknown);
+            if first != MirValueKind::Unknown && kinds.all(|kind| kind == first) {
+                first
+            } else {
+                MirValueKind::Unknown
+            }
+        }
+        _ => MirValueKind::Unknown,
+    }
 }
 
 impl MirBuilder {
@@ -842,6 +872,8 @@ impl MirBuilder {
             stdlib_namespaces: BTreeMap::new(),
             stdlib_var_kinds: BTreeMap::new(),
             stdlib_expr_kinds: BTreeMap::new(),
+            overload_symbols: HashMap::new(),
+            overload_candidates: BTreeMap::new(),
         };
         builder.tagged_enums.insert(
             "IteratorResult".to_owned(),
@@ -1544,6 +1576,7 @@ impl MirBuilder {
         // Pre-register built-in `Error` hierarchy so `class MyError extends Error`,
         // `new Error("msg")`, and `catch (e: Error)` work natively.
         self.register_builtin_errors();
+        self.register_overloads(&source_file.statements);
         self.preregister_declarations(&source_file.statements, None);
         let statements = self.lower_statements(&source_file.statements);
         self.module.statements.extend(statements);
@@ -1566,6 +1599,7 @@ impl MirBuilder {
             self.import_aliases.clear();
 
             self.populate_module_imports(&loaded.source_file.statements);
+            self.register_overloads(&loaded.source_file.statements);
 
             if let Some(ref p) = prefix {
                 self.preregister_module_scope(&loaded.source_file.statements, p, loaded.id);
@@ -3231,6 +3265,83 @@ impl MirBuilder {
         }
     }
 
+    fn register_overloads(&mut self, statements: &[ast::Statement]) {
+        let mut grouped: BTreeMap<String, Vec<ast::FunctionDeclaration>> = BTreeMap::new();
+        for statement in statements {
+            let function = match &statement.kind {
+                ast::StatementKind::Function(function) => Some(function),
+                ast::StatementKind::Export(export) => match &export.kind {
+                    ast::ExportKind::Declaration(inner)
+                    | ast::ExportKind::DefaultDeclaration(inner) => match &inner.kind {
+                        ast::StatementKind::Function(function) => Some(function),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            if let Some(function) = function {
+                grouped
+                    .entry(self.qual_name(&function.name.name))
+                    .or_default()
+                    .push(function.clone());
+            }
+        }
+        for (name, functions) in grouped {
+            if functions.len() < 2 {
+                continue;
+            }
+            let mut candidates = Vec::new();
+            for (slot, function) in functions.iter().enumerate() {
+                let symbol = format!("{name}__tsp_overload_{slot}");
+                self.overload_symbols
+                    .insert((name.clone(), function.span), symbol);
+                candidates.push((
+                    function.span,
+                    function
+                        .parameters
+                        .iter()
+                        .map(|parameter| {
+                            parameter
+                                .type_node
+                                .as_ref()
+                                .map(mir_kind_from_type_node)
+                                .unwrap_or(MirValueKind::Unknown)
+                        })
+                        .collect(),
+                ));
+            }
+            self.overload_candidates.insert(name, candidates);
+        }
+    }
+
+    fn function_symbol(&self, function: &ast::FunctionDeclaration) -> String {
+        let name = self.qual_name(&function.name.name);
+        self.overload_symbols
+            .get(&(name.clone(), function.span))
+            .cloned()
+            .unwrap_or(name)
+    }
+
+    fn select_overload_symbol(&self, name: &str, args: &[MirExprId]) -> Option<String> {
+        let resolved = self
+            .resolve_scoped_name(name)
+            .unwrap_or_else(|| self.qual_name(name));
+        let candidates = self.overload_candidates.get(&resolved)?;
+        let mut matches = candidates.iter().filter(|(_, parameters)| {
+            parameters.len() == args.len()
+                && parameters.iter().zip(args).all(|(expected, actual)| {
+                    *expected == MirValueKind::Unknown
+                        || *expected == self.infer_expr_value_kind(*actual)
+                })
+        });
+        let (span, _) = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        self.overload_symbols.get(&(resolved, *span)).cloned()
+    }
+
     fn resolve_scoped_name(&self, name: &str) -> Option<String> {
         if self.locals.iter().any(|s| s.name == name) {
             return None;
@@ -4310,7 +4421,7 @@ impl MirBuilder {
         function: &ast::FunctionDeclaration,
         out: &mut Vec<MirStatement>,
     ) {
-        let fn_name = self.qual_name(&function.name.name);
+        let fn_name = self.function_symbol(function);
         let lowered = self.lower_parameters(&function.parameters);
         let MirParameterList {
             names,
@@ -4949,7 +5060,7 @@ impl MirBuilder {
             self.lower_generator_function(function, out);
             return;
         }
-        let fn_name = self.qual_name(&function.name.name);
+        let fn_name = self.function_symbol(function);
         let lowered = self.lower_parameters(&function.parameters);
         let MirParameterList {
             names,
@@ -7470,7 +7581,7 @@ impl MirBuilder {
                     }
                 }
 
-                let lowered_callee = self.lower_expression(callee);
+                let mut lowered_callee = self.lower_expression(callee);
                 let mut has_spread = false;
                 let mut call_args =
                     Vec::with_capacity(arguments.len() + usize::from(trailing_closure.is_some()));
@@ -7491,6 +7602,20 @@ impl MirBuilder {
                     let clos_expr = self.lower_arrow_function_inner(closure, true, &mut nested);
                     self.module.statements.extend(nested);
                     call_args.push(MirCallArg::Value(clos_expr));
+                }
+                if !*optional && !has_spread {
+                    if let ast::ExpressionKind::Identifier(id) = &callee.kind {
+                        let args = call_args
+                            .iter()
+                            .map(|arg| match arg {
+                                MirCallArg::Value(id) | MirCallArg::Spread(id) => *id,
+                            })
+                            .collect::<Vec<_>>();
+                        if let Some(symbol) = self.select_overload_symbol(&id.name, &args) {
+                            lowered_callee =
+                                self.expression_id(MirExpression::Local { name: symbol });
+                        }
+                    }
                 }
 
                 if *optional {

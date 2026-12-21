@@ -162,6 +162,26 @@ Console.log(
 }
 
 #[test]
+fn dispatches_top_level_function_overloads_without_duplicate_symbols() {
+    assert_native_stdout(
+        r#"import { Console } from "std/process"
+
+function pick(value: Int): String {
+  return "int"
+}
+
+function pick(value: String): String {
+  return "string"
+}
+
+Console.log(pick(1))
+Console.log(pick("a"))
+"#,
+        "int\nstring\n",
+    );
+}
+
+#[test]
 fn traps_on_invalid_unicode_code_points() {
     let assembly = emit_module(
         r#"import { Console } from "std/process"

@@ -83,6 +83,48 @@ Console.log("Hello, world!")
 }
 
 #[test]
+fn dispatches_top_level_function_overloads_without_shadowing() {
+    assert_run(
+        r#"
+function pick(value: Int): String {
+  return "int"
+}
+
+function pick(value: String): String {
+  return "string"
+}
+
+Console.log(pick(1))
+Console.log(pick("a"))
+"#,
+        "int\nstring\n",
+    );
+}
+
+#[test]
+fn exports_the_overload_dispatcher_once() {
+    let javascript = emit(
+        r#"
+export function pick(value: Int): String {
+  return "int"
+}
+
+function pick(value: String): String {
+  return "string"
+}
+"#,
+    );
+    assert!(
+        javascript.contains("export function pick(...args)"),
+        "dispatcher should be the exported binding:\n{javascript}"
+    );
+    assert!(
+        !javascript.contains("export function pick__tsp_overload_"),
+        "implementations must stay private:\n{javascript}"
+    );
+}
+
+#[test]
 fn supports_standard_library_alias_and_namespace_imports() {
     let source = r#"import { Console as Log } from "std/process"
 import * as Process from "std/process"
