@@ -501,20 +501,279 @@ const RETENTION_POLICY_MEMBERS: &[StdEnumMember] = &[
 ];
 
 const ARRAY_MEMBERS: &[StdMember] = &[
+    StdMember::constructor(
+        "constructor()",
+        &[],
+    ),
+    StdMember::static_method(
+        "from",
+        "from<T, R = void>(items: Iterable<T, R> | IndexedArraySource<T>, mapper?: undefined): Array<T>",
+        &["items: Iterable<T, R> | IndexedArraySource<T>", "mapper?: undefined"],
+        "Array<T>",
+    ),
+    StdMember::static_method(
+        "fromAsync",
+        "fromAsync<T, R = void, Output extends Awaitable<IteratorResult<T, R>, Error> = IteratorResult<T, R>>(items: Iterable<T, R, Output> | IndexedArraySource<T>, mapper?: undefined): Promise<Array<Awaited<T>>, Error>",
+        &["items: Iterable<T, R, Output> | IndexedArraySource<T>", "mapper?: undefined"],
+        "Promise<Array<Awaited<T>>, Error>",
+    ),
+    StdMember::static_method(
+        "isArray",
+        "isArray(arg: unknown): Boolean",
+        &["arg: unknown"],
+        "Boolean",
+    ),
+    StdMember::static_method(
+        "of",
+        "of<T = never>(...items: T[]): Array<T>",
+        &["...items: T[]"],
+        "Array<T>",
+    ),
+    StdMember::property(
+        "length",
+        "readonly length: Int",
+        "Int",
+        true,
+    ),
+    StdMember::method(
+        "get",
+        "get(index: Int): T",
+        &["index: Int"],
+        "T",
+    ),
+    StdMember::method(
+        "set",
+        "set(index: Int, value: T): void",
+        &["index: Int", "value: T"],
+        "void",
+    ),
     StdMember::method(
         "at",
         "at(index: Int): Optional<T>",
         &["index: Int"],
         "Optional<T>",
     ),
-    StdMember::property("length", "readonly length: Int", "Int", true),
-    StdMember::method("iterator", "iterator(): Iterator<T>", &[], "Iterator<T>"),
-    StdMember::method("pop", "pop(): Optional<T>", &[], "Optional<T>"),
+    StdMember::method(
+        "concat",
+        "concat<U = never>(...items: U[]): Array<T | FlattenArrayElement<U>>",
+        &["...items: U[]"],
+        "Array<T | FlattenArrayElement<U>>",
+    ),
+    StdMember::method(
+        "copyWithin",
+        "copyWithin(target: Int, start?: Int, end?: Int): Array<T>",
+        &["target: Int", "start?: Int", "end?: Int"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "entries",
+        "entries(): IteratorObject<[Int, T]>",
+        &[],
+        "IteratorObject<[Int, T]>",
+    ),
+    StdMember::method(
+        "every",
+        "every(callback: ArrayCallback<T, Boolean, Array<T>>): Boolean",
+        &["callback: ArrayCallback<T, Boolean, Array<T>>"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "fill",
+        "fill(value: T, start?: Int, end?: Int): Array<T>",
+        &["value: T", "start?: Int", "end?: Int"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "filter",
+        "filter(callback: ArrayCallback<T, Boolean, Array<T>>): Array<T>",
+        &["callback: ArrayCallback<T, Boolean, Array<T>>"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "find",
+        "find(predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>): Optional<T>",
+        &["predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>"],
+        "Optional<T>",
+    ),
+    StdMember::method(
+        "findIndex",
+        "findIndex(predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>): Int",
+        &["predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>"],
+        "Int",
+    ),
+    StdMember::method(
+        "findLast",
+        "findLast(predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>): Optional<T>",
+        &["predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>"],
+        "Optional<T>",
+    ),
+    StdMember::method(
+        "findLastIndex",
+        "findLastIndex(predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>): Int",
+        &["predicate: ArrayCallback<Optional<T>, Boolean, Array<T>>"],
+        "Int",
+    ),
+    StdMember::method(
+        "flat",
+        "flat(): Array<FlattenArrayElement<T>>",
+        &[],
+        "Array<FlattenArrayElement<T>>",
+    ),
+    StdMember::method(
+        "flatMap",
+        "flatMap<U>(mapper: ArrayCallback<T, U, Array<T>>): Array<FlattenArrayElement<U>>",
+        &["mapper: ArrayCallback<T, U, Array<T>>"],
+        "Array<FlattenArrayElement<U>>",
+    ),
+    StdMember::method(
+        "forEach",
+        "forEach(callback: ArrayCallback<T, void, Array<T>>): void",
+        &["callback: ArrayCallback<T, void, Array<T>>"],
+        "void",
+    ),
+    StdMember::method(
+        "includes",
+        "includes(searchElement: unknown, fromIndex?: Int): Boolean",
+        &["searchElement: unknown", "fromIndex?: Int"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "indexOf",
+        "indexOf(searchElement: unknown, fromIndex?: Int): Int",
+        &["searchElement: unknown", "fromIndex?: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "join",
+        "join(separator?: String): String",
+        &["separator?: String"],
+        "String",
+    ),
+    StdMember::method(
+        "keys",
+        "keys(): IteratorObject<Int>",
+        &[],
+        "IteratorObject<Int>",
+    ),
+    StdMember::method(
+        "lastIndexOf",
+        "lastIndexOf(searchElement: unknown, fromIndex?: Int): Int",
+        &["searchElement: unknown", "fromIndex?: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "map",
+        "map<U>(callback: ArrayCallback<T, U, Array<T>>): Array<U>",
+        &["callback: ArrayCallback<T, U, Array<T>>"],
+        "Array<U>",
+    ),
+    StdMember::method(
+        "pop",
+        "pop(): Optional<T>",
+        &[],
+        "Optional<T>",
+    ),
     StdMember::method(
         "push",
         "push(...items: T[]): Int",
         &["...items: T[]"],
         "Int",
+    ),
+    StdMember::method(
+        "reduce",
+        "reduce(callback: ArrayReducer<T, T, Array<T>>): T",
+        &["callback: ArrayReducer<T, T, Array<T>>"],
+        "T",
+    ),
+    StdMember::method(
+        "reduceRight",
+        "reduceRight(callback: ArrayReducer<T, T, Array<T>>): T",
+        &["callback: ArrayReducer<T, T, Array<T>>"],
+        "T",
+    ),
+    StdMember::method(
+        "reverse",
+        "reverse(): Array<T>",
+        &[],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "shift",
+        "shift(): Optional<T>",
+        &[],
+        "Optional<T>",
+    ),
+    StdMember::method(
+        "slice",
+        "slice(start?: Int, end?: Int): Array<T>",
+        &["start?: Int", "end?: Int"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "some",
+        "some(callback: ArrayCallback<T, Boolean, Array<T>>): Boolean",
+        &["callback: ArrayCallback<T, Boolean, Array<T>>"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "sort",
+        "sort(comparator?: ArrayComparator<T>): Array<T>",
+        &["comparator?: ArrayComparator<T>"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "splice",
+        "splice(start?: Int): Array<T>",
+        &["start?: Int"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "toReversed",
+        "toReversed(): Array<T>",
+        &[],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "toSorted",
+        "toSorted(comparator?: ArrayComparator<T>): Array<T>",
+        &["comparator?: ArrayComparator<T>"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "toSpliced",
+        "toSpliced(start?: Int): Array<T>",
+        &["start?: Int"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "toString",
+        "toString(): String",
+        &[],
+        "String",
+    ),
+    StdMember::method(
+        "unshift",
+        "unshift(...items: T[]): Int",
+        &["...items: T[]"],
+        "Int",
+    ),
+    StdMember::method(
+        "values",
+        "values(): IteratorObject<T>",
+        &[],
+        "IteratorObject<T>",
+    ),
+    StdMember::method(
+        "with",
+        "with<U>(index: Int, value: U): Array<T | U>",
+        &["index: Int", "value: U"],
+        "Array<T | U>",
+    ),
+    StdMember::method(
+        "iterator",
+        "iterator(): Iterator<T>",
+        &[],
+        "Iterator<T>",
     ),
 ];
 
@@ -532,21 +791,89 @@ const MAP_MEMBERS: &[StdMember] = &[
         "constructor<R = void>(iterable?: Nullable<Iterable<readonly [K, V], R>>)",
         &["iterable?: Nullable<Iterable<readonly [K, V], R>>"],
     ),
-    StdMember::property("size", "readonly size: Int", "Int", true),
-    StdMember::method("clear", "clear(): void", &[], "void"),
-    StdMember::method("delete", "delete(key: K): Boolean", &["key: K"], "Boolean"),
+    StdMember::static_method(
+        "groupBy",
+        "groupBy<T, Key, R = void>(items: Iterable<T, R>, callback: IndexedCallback<T, Key>): Map<Key, Array<T>>",
+        &["items: Iterable<T, R>", "callback: IndexedCallback<T, Key>"],
+        "Map<Key, Array<T>>",
+    ),
+    StdMember::property(
+        "size",
+        "readonly size: Int",
+        "Int",
+        true,
+    ),
+    StdMember::method(
+        "clear",
+        "clear(): void",
+        &[],
+        "void",
+    ),
+    StdMember::method(
+        "delete",
+        "delete(key: K): Boolean",
+        &["key: K"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "entries",
+        "entries(): IteratorObject<[K, V]>",
+        &[],
+        "IteratorObject<[K, V]>",
+    ),
+    StdMember::method(
+        "forEach",
+        "forEach(callback: MapCallback<K, V, Map<K, V>>): void",
+        &["callback: MapCallback<K, V, Map<K, V>>"],
+        "void",
+    ),
     StdMember::method(
         "get",
         "get(key: K): Optional<V>",
         &["key: K"],
         "Optional<V>",
     ),
-    StdMember::method("has", "has(key: K): Boolean", &["key: K"], "Boolean"),
+    StdMember::method(
+        "getOrInsert",
+        "getOrInsert(key: K, value: V): V",
+        &["key: K", "value: V"],
+        "V",
+    ),
+    StdMember::method(
+        "getOrInsertComputed",
+        "getOrInsertComputed(key: K, callback: MapInitializer<K, V>): V",
+        &["key: K", "callback: MapInitializer<K, V>"],
+        "V",
+    ),
+    StdMember::method(
+        "has",
+        "has(key: K): Boolean",
+        &["key: K"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "keys",
+        "keys(): IteratorObject<K>",
+        &[],
+        "IteratorObject<K>",
+    ),
     StdMember::method(
         "set",
         "set(key: K, value: V): Map<K, V>",
         &["key: K", "value: V"],
         "Map<K, V>",
+    ),
+    StdMember::method(
+        "values",
+        "values(): IteratorObject<V>",
+        &[],
+        "IteratorObject<V>",
+    ),
+    StdMember::method(
+        "iterator",
+        "iterator(): IteratorObject<[K, V]>",
+        &[],
+        "IteratorObject<[K, V]>",
     ),
 ];
 
@@ -573,7 +900,79 @@ const SET_MEMBERS: &[StdMember] = &[
         &["value: T"],
         "Boolean",
     ),
+    StdMember::method(
+        "difference",
+        "difference(other: ReadonlySetLike<T>): Set<T>",
+        &["other: ReadonlySetLike<T>"],
+        "Set<T>",
+    ),
+    StdMember::method(
+        "entries",
+        "entries(): IteratorObject<[T, T]>",
+        &[],
+        "IteratorObject<[T, T]>",
+    ),
+    StdMember::method(
+        "forEach",
+        "forEach(callback: SetCallback<T, Set<T>>): void",
+        &["callback: SetCallback<T, Set<T>>"],
+        "void",
+    ),
     StdMember::method("has", "has(value: T): Boolean", &["value: T"], "Boolean"),
+    StdMember::method(
+        "intersection",
+        "intersection(other: ReadonlySetLike<T>): Set<T>",
+        &["other: ReadonlySetLike<T>"],
+        "Set<T>",
+    ),
+    StdMember::method(
+        "isDisjointFrom",
+        "isDisjointFrom(other: ReadonlySetLike<T>): Boolean",
+        &["other: ReadonlySetLike<T>"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "isSubsetOf",
+        "isSubsetOf(other: ReadonlySetLike<T>): Boolean",
+        &["other: ReadonlySetLike<T>"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "isSupersetOf",
+        "isSupersetOf<U>(other: ReadonlySetLike<U>): Boolean",
+        &["other: ReadonlySetLike<U>"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "keys",
+        "keys(): IteratorObject<T>",
+        &[],
+        "IteratorObject<T>",
+    ),
+    StdMember::method(
+        "symmetricDifference",
+        "symmetricDifference<U>(other: ReadonlySetLike<U>): Set<T | U>",
+        &["other: ReadonlySetLike<U>"],
+        "Set<T | U>",
+    ),
+    StdMember::method(
+        "union",
+        "union<U>(other: ReadonlySetLike<U>): Set<T | U>",
+        &["other: ReadonlySetLike<U>"],
+        "Set<T | U>",
+    ),
+    StdMember::method(
+        "values",
+        "values(): IteratorObject<T>",
+        &[],
+        "IteratorObject<T>",
+    ),
+    StdMember::method(
+        "iterator",
+        "iterator(): IteratorObject<T>",
+        &[],
+        "IteratorObject<T>",
+    ),
 ];
 
 const SET_CONTRACT: StdTypeContract = StdTypeContract {
@@ -592,6 +991,187 @@ const STRING_MEMBERS: &[StdMember] = &[
         "iterator(): Iterator<String>",
         &[],
         "Iterator<String>",
+    ),
+    StdMember::method(
+        "at",
+        "at(index?: Int): Optional<String>",
+        &["index?: Int"],
+        "Optional<String>",
+    ),
+    StdMember::method(
+        "charAt",
+        "charAt(index?: Int): String",
+        &["index?: Int"],
+        "String",
+    ),
+    StdMember::method(
+        "charCodeAt",
+        "charCodeAt(index?: Int): Optional<Int>",
+        &["index?: Int"],
+        "Optional<Int>",
+    ),
+    StdMember::method(
+        "codePointAt",
+        "codePointAt(index?: Int): Optional<Int>",
+        &["index?: Int"],
+        "Optional<Int>",
+    ),
+    StdMember::method(
+        "concat",
+        "concat(...strings: String[]): String",
+        &["...strings: String[]"],
+        "String",
+    ),
+    StdMember::method(
+        "endsWith",
+        "endsWith(searchString: String, endPosition?: Int): Boolean",
+        &["searchString: String", "endPosition?: Int"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "includes",
+        "includes(searchString: String, position?: Int): Boolean",
+        &["searchString: String", "position?: Int"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "indexOf",
+        "indexOf(searchString: String, position?: Int): Int",
+        &["searchString: String", "position?: Int"],
+        "Int",
+    ),
+    StdMember::method("isWellFormed", "isWellFormed(): Boolean", &[], "Boolean"),
+    StdMember::method(
+        "lastIndexOf",
+        "lastIndexOf(searchString: String, position?: Int): Int",
+        &["searchString: String", "position?: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "match",
+        "match(pattern: RegExp): Optional<Array<String> | RegExp.Match>",
+        &["pattern: RegExp"],
+        "Optional<Array<String> | RegExp.Match>",
+    ),
+    StdMember::method(
+        "matchAll",
+        "matchAll(pattern: RegExp): Iterator<RegExp.Match>",
+        &["pattern: RegExp"],
+        "Iterator<RegExp.Match>",
+    ),
+    StdMember::method(
+        "normalize",
+        "normalize(form?: \"NFC\" | \"NFD\" | \"NFKC\" | \"NFKD\"): String",
+        &["form?: \"NFC\" | \"NFD\" | \"NFKC\" | \"NFKD\""],
+        "String",
+    ),
+    StdMember::method(
+        "padEnd",
+        "padEnd(targetLength: Int, padString?: String): String",
+        &["targetLength: Int", "padString?: String"],
+        "String",
+    ),
+    StdMember::method(
+        "padStart",
+        "padStart(targetLength: Int, padString?: String): String",
+        &["targetLength: Int", "padString?: String"],
+        "String",
+    ),
+    StdMember::method(
+        "repeat",
+        "repeat(count: Int): String",
+        &["count: Int"],
+        "String",
+    ),
+    StdMember::method(
+        "replace",
+        "replace(searchValue: String | RegExp, replacement: String): String",
+        &["searchValue: String | RegExp", "replacement: String"],
+        "String",
+    ),
+    StdMember::method(
+        "replaceAll",
+        "replaceAll(searchValue: String | RegExp, replacement: String): String",
+        &["searchValue: String | RegExp", "replacement: String"],
+        "String",
+    ),
+    StdMember::method(
+        "search",
+        "search(pattern: RegExp): Int",
+        &["pattern: RegExp"],
+        "Int",
+    ),
+    StdMember::method(
+        "slice",
+        "slice(start?: Int, end?: Int): String",
+        &["start?: Int", "end?: Int"],
+        "String",
+    ),
+    StdMember::method(
+        "split",
+        "split(separator?: String, limit?: Int): Array<String>",
+        &["separator?: String", "limit?: Int"],
+        "Array<String>",
+    ),
+    StdMember::method(
+        "startsWith",
+        "startsWith(searchString: String, position?: Int): Boolean",
+        &["searchString: String", "position?: Int"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "substring",
+        "substring(start?: Int, end?: Int): String",
+        &["start?: Int", "end?: Int"],
+        "String",
+    ),
+    StdMember::method("toLowerCase", "toLowerCase(): String", &[], "String"),
+    StdMember::method("toUpperCase", "toUpperCase(): String", &[], "String"),
+    StdMember::method("toWellFormed", "toWellFormed(): String", &[], "String"),
+    StdMember::method("toString", "toString(): String", &[], "String"),
+    StdMember::method("trim", "trim(): String", &[], "String"),
+    StdMember::method("trimEnd", "trimEnd(): String", &[], "String"),
+    StdMember::method("trimStart", "trimStart(): String", &[], "String"),
+    StdMember::method(
+        "add",
+        "add(operand: String): String",
+        &["operand: String"],
+        "String",
+    ),
+    StdMember::method(
+        "equals",
+        "equals(operand: String): Boolean",
+        &["operand: String"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "compareTo",
+        "compareTo(operand: String): Ordering",
+        &["operand: String"],
+        "Ordering",
+    ),
+    StdMember::method("hashCode", "hashCode(): Int", &[], "Int"),
+    StdMember::method("get", "get(index: Int): String", &["index: Int"], "String"),
+    StdMember::static_method(
+        "fromCharCode",
+        "fromCharCode(...codeUnits: Int[]): String",
+        &["...codeUnits: Int[]"],
+        "String",
+    ),
+    StdMember::static_method(
+        "fromCodePoint",
+        "fromCodePoint(...codePoints: Int[]): String",
+        &["...codePoints: Int[]"],
+        "String",
+    ),
+    StdMember::static_method(
+        "raw",
+        "raw(template: String.RawTemplate, ...substitutions: unknown[]): String",
+        &[
+            "template: String.RawTemplate",
+            "...substitutions: unknown[]",
+        ],
+        "String",
     ),
 ];
 
@@ -662,14 +1242,216 @@ const INDEXED_ARRAY_SOURCE_CONTRACT: StdTypeContract = StdTypeContract {
     )],
 };
 
+const READONLYARRAY_MEMBERS: &[StdMember] = &[
+    StdMember::method("get", "get(index: Int): T", &["index: Int"], "T"),
+    StdMember::method(
+        "at",
+        "at(index: Int): Optional<T>",
+        &["index: Int"],
+        "Optional<T>",
+    ),
+    StdMember::method(
+        "concat",
+        "concat<U = never>(...items: U[]): Array<T | FlattenArrayElement<U>>",
+        &["...items: U[]"],
+        "Array<T | FlattenArrayElement<U>>",
+    ),
+    StdMember::method(
+        "entries",
+        "entries(): IteratorObject<[Int, T]>",
+        &[],
+        "IteratorObject<[Int, T]>",
+    ),
+    StdMember::method(
+        "every",
+        "every(callback: ArrayCallback<T, Boolean, ReadonlyArray<T>>): Boolean",
+        &["callback: ArrayCallback<T, Boolean, ReadonlyArray<T>>"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "filter",
+        "filter(callback: ArrayCallback<T, Boolean, ReadonlyArray<T>>): Array<T>",
+        &["callback: ArrayCallback<T, Boolean, ReadonlyArray<T>>"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "find",
+        "find(predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>): Optional<T>",
+        &["predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>"],
+        "Optional<T>",
+    ),
+    StdMember::method(
+        "findIndex",
+        "findIndex(predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>): Int",
+        &["predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>"],
+        "Int",
+    ),
+    StdMember::method(
+        "findLast",
+        "findLast(predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>): Optional<T>",
+        &["predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>"],
+        "Optional<T>",
+    ),
+    StdMember::method(
+        "findLastIndex",
+        "findLastIndex(predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>): Int",
+        &["predicate: ArrayCallback<Optional<T>, Boolean, ReadonlyArray<T>>"],
+        "Int",
+    ),
+    StdMember::method(
+        "flat",
+        "flat(): Array<FlattenArrayElement<T>>",
+        &[],
+        "Array<FlattenArrayElement<T>>",
+    ),
+    StdMember::method(
+        "flatMap",
+        "flatMap<U>(mapper: ArrayCallback<T, U, ReadonlyArray<T>>): Array<FlattenArrayElement<U>>",
+        &["mapper: ArrayCallback<T, U, ReadonlyArray<T>>"],
+        "Array<FlattenArrayElement<U>>",
+    ),
+    StdMember::method(
+        "forEach",
+        "forEach(callback: ArrayCallback<T, void, ReadonlyArray<T>>): void",
+        &["callback: ArrayCallback<T, void, ReadonlyArray<T>>"],
+        "void",
+    ),
+    StdMember::method(
+        "includes",
+        "includes(searchElement: unknown, fromIndex?: Int): Boolean",
+        &["searchElement: unknown", "fromIndex?: Int"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "indexOf",
+        "indexOf(searchElement: unknown, fromIndex?: Int): Int",
+        &["searchElement: unknown", "fromIndex?: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "join",
+        "join(separator?: String): String",
+        &["separator?: String"],
+        "String",
+    ),
+    StdMember::method(
+        "keys",
+        "keys(): IteratorObject<Int>",
+        &[],
+        "IteratorObject<Int>",
+    ),
+    StdMember::method(
+        "lastIndexOf",
+        "lastIndexOf(searchElement: unknown, fromIndex?: Int): Int",
+        &["searchElement: unknown", "fromIndex?: Int"],
+        "Int",
+    ),
+    StdMember::method(
+        "map",
+        "map<U>(callback: ArrayCallback<T, U, ReadonlyArray<T>>): Array<U>",
+        &["callback: ArrayCallback<T, U, ReadonlyArray<T>>"],
+        "Array<U>",
+    ),
+    StdMember::method(
+        "reduce",
+        "reduce(callback: ArrayReducer<T, T, ReadonlyArray<T>>): T",
+        &["callback: ArrayReducer<T, T, ReadonlyArray<T>>"],
+        "T",
+    ),
+    StdMember::method(
+        "reduceRight",
+        "reduceRight(callback: ArrayReducer<T, T, ReadonlyArray<T>>): T",
+        &["callback: ArrayReducer<T, T, ReadonlyArray<T>>"],
+        "T",
+    ),
+    StdMember::method(
+        "slice",
+        "slice(start?: Int, end?: Int): Array<T>",
+        &["start?: Int", "end?: Int"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "some",
+        "some(callback: ArrayCallback<T, Boolean, ReadonlyArray<T>>): Boolean",
+        &["callback: ArrayCallback<T, Boolean, ReadonlyArray<T>>"],
+        "Boolean",
+    ),
+    StdMember::method("toReversed", "toReversed(): Array<T>", &[], "Array<T>"),
+    StdMember::method(
+        "toSorted",
+        "toSorted(comparator?: ArrayComparator<T>): Array<T>",
+        &["comparator?: ArrayComparator<T>"],
+        "Array<T>",
+    ),
+    StdMember::method(
+        "toSpliced",
+        "toSpliced(start?: Int): Array<T>",
+        &["start?: Int"],
+        "Array<T>",
+    ),
+    StdMember::method("toString", "toString(): String", &[], "String"),
+    StdMember::method(
+        "values",
+        "values(): IteratorObject<T>",
+        &[],
+        "IteratorObject<T>",
+    ),
+    StdMember::method(
+        "with",
+        "with<U>(index: Int, value: U): Array<T | U>",
+        &["index: Int", "value: U"],
+        "Array<T | U>",
+    ),
+    StdMember::method("iterator", "iterator(): Iterator<T>", &[], "Iterator<T>"),
+];
+
 const READONLY_ARRAY_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std/collections",
     name: "ReadonlyArray",
     type_parameters: &["T"],
     index_read: Some("T"),
     bases: &["IndexedArraySource", "Iterable"],
-    members: &[],
+    members: READONLYARRAY_MEMBERS,
 };
+
+const READONLYMAP_MEMBERS: &[StdMember] = &[
+    StdMember::method(
+        "entries",
+        "entries(): IteratorObject<[K, V]>",
+        &[],
+        "IteratorObject<[K, V]>",
+    ),
+    StdMember::method(
+        "forEach",
+        "forEach(callback: MapCallback<K, V, ReadonlyMap<K, V>>): void",
+        &["callback: MapCallback<K, V, ReadonlyMap<K, V>>"],
+        "void",
+    ),
+    StdMember::method(
+        "get",
+        "get(key: K): Optional<V>",
+        &["key: K"],
+        "Optional<V>",
+    ),
+    StdMember::method(
+        "keys",
+        "keys(): IteratorObject<K>",
+        &[],
+        "IteratorObject<K>",
+    ),
+    StdMember::method(
+        "values",
+        "values(): IteratorObject<V>",
+        &[],
+        "IteratorObject<V>",
+    ),
+    StdMember::method(
+        "iterator",
+        "iterator(): IteratorObject<[K, V]>",
+        &[],
+        "IteratorObject<[K, V]>",
+    ),
+];
 
 const READONLY_MAP_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std/collections",
@@ -677,8 +1459,83 @@ const READONLY_MAP_CONTRACT: StdTypeContract = StdTypeContract {
     type_parameters: &["K", "V"],
     index_read: Some("Optional<V>"),
     bases: &["IndexReadable", "ReadonlySetLike", "Iterable"],
-    members: &[],
+    members: READONLYMAP_MEMBERS,
 };
+
+const READONLYSET_MEMBERS: &[StdMember] = &[
+    StdMember::method(
+        "difference",
+        "difference(other: ReadonlySetLike<T>): Set<T>",
+        &["other: ReadonlySetLike<T>"],
+        "Set<T>",
+    ),
+    StdMember::method(
+        "entries",
+        "entries(): IteratorObject<[T, T]>",
+        &[],
+        "IteratorObject<[T, T]>",
+    ),
+    StdMember::method(
+        "forEach",
+        "forEach(callback: SetCallback<T, ReadonlySet<T>>): void",
+        &["callback: SetCallback<T, ReadonlySet<T>>"],
+        "void",
+    ),
+    StdMember::method(
+        "intersection",
+        "intersection(other: ReadonlySetLike<T>): Set<T>",
+        &["other: ReadonlySetLike<T>"],
+        "Set<T>",
+    ),
+    StdMember::method(
+        "isDisjointFrom",
+        "isDisjointFrom(other: ReadonlySetLike<T>): Boolean",
+        &["other: ReadonlySetLike<T>"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "isSubsetOf",
+        "isSubsetOf(other: ReadonlySetLike<T>): Boolean",
+        &["other: ReadonlySetLike<T>"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "isSupersetOf",
+        "isSupersetOf<U>(other: ReadonlySetLike<U>): Boolean",
+        &["other: ReadonlySetLike<U>"],
+        "Boolean",
+    ),
+    StdMember::method(
+        "keys",
+        "keys(): IteratorObject<T>",
+        &[],
+        "IteratorObject<T>",
+    ),
+    StdMember::method(
+        "symmetricDifference",
+        "symmetricDifference<U>(other: ReadonlySetLike<U>): Set<T | U>",
+        &["other: ReadonlySetLike<U>"],
+        "Set<T | U>",
+    ),
+    StdMember::method(
+        "union",
+        "union<U>(other: ReadonlySetLike<U>): Set<T | U>",
+        &["other: ReadonlySetLike<U>"],
+        "Set<T | U>",
+    ),
+    StdMember::method(
+        "values",
+        "values(): IteratorObject<T>",
+        &[],
+        "IteratorObject<T>",
+    ),
+    StdMember::method(
+        "iterator",
+        "iterator(): IteratorObject<T>",
+        &[],
+        "IteratorObject<T>",
+    ),
+];
 
 const READONLY_SET_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std/collections",
@@ -686,8 +1543,14 @@ const READONLY_SET_CONTRACT: StdTypeContract = StdTypeContract {
     type_parameters: &["T"],
     index_read: None,
     bases: &["ReadonlySetLike", "Iterable"],
-    members: &[],
+    members: READONLYSET_MEMBERS,
 };
+
+const READONLYSETLIKE_MEMBERS: &[StdMember] = &[
+    StdMember::property("size", "readonly size: Int", "Int", true),
+    StdMember::method("has", "has(value: T): Boolean", &["value: T"], "Boolean"),
+    StdMember::method("keys", "keys(): Iterator<T>", &[], "Iterator<T>"),
+];
 
 const READONLY_SET_LIKE_CONTRACT: StdTypeContract = StdTypeContract {
     specifier: "std/collections",
@@ -695,7 +1558,7 @@ const READONLY_SET_LIKE_CONTRACT: StdTypeContract = StdTypeContract {
     type_parameters: &["T"],
     index_read: None,
     bases: &[],
-    members: &[],
+    members: READONLYSETLIKE_MEMBERS,
 };
 
 const INT_MEMBERS: &[StdMember] = &[
@@ -1026,11 +1889,15 @@ const ABORT_CONTROLLER_CONTRACT: StdTypeContract = StdTypeContract {
 };
 
 const PROMISE_MEMBERS: &[StdMember] = &[
+    StdMember::constructor(
+        "constructor(executor: PromiseExecutor<T, E>)",
+        &["executor: PromiseExecutor<T, E>"],
+    ),
     StdMember::static_method(
         "resolve",
-        "resolve<T = void, E extends Error = never>(value?: Awaitable<T, E>): Promise<T, E>",
-        &["value?: Awaitable<T, E>"],
-        "Promise<T, E>",
+        "resolve(): Promise<void>",
+        &[],
+        "Promise<void>",
     ),
     StdMember::static_method(
         "reject",
@@ -1062,26 +1929,35 @@ const PROMISE_MEMBERS: &[StdMember] = &[
         &["values: Iterable<T, R>"],
         "Promise<Awaited<T>, Error & AwaitedError<T>>",
     ),
+    StdMember::static_method(
+        "try",
+        "try<T, Args = []>(callback: PromiseCallback<T, Args>, ...args: Args): Promise<Awaited<T>, Error & AwaitedError<T>>",
+        &["callback: PromiseCallback<T, Args>", "...args: Args"],
+        "Promise<Awaited<T>, Error & AwaitedError<T>>",
+    ),
+    StdMember::static_method(
+        "withResolvers",
+        "withResolvers<T = unknown, E extends Error = never>(): PromiseWithResolvers<T, E>",
+        &[],
+        "PromiseWithResolvers<T, E>",
+    ),
     StdMember::method(
         "then",
-        "then<U = T, F extends Error = never>(onFulfilled?: (value: T) => Awaitable<U, F>, onRejected?: (reason: E) => Awaitable<U, F>): Promise<U, E | F>",
-        &[
-            "onFulfilled?: (value: T) => Awaitable<U, F>",
-            "onRejected?: (reason: E) => Awaitable<U, F>",
-        ],
-        "Promise<U, E | F>",
+        "then<U, V>(onFulfilled: PromiseHandler<T, U>, onRejected: PromiseHandler<E, V>): Promise<Awaited<U | V>, Error & AwaitedError<U | V>>",
+        &["onFulfilled: PromiseHandler<T, U>", "onRejected: PromiseHandler<E, V>"],
+        "Promise<Awaited<U | V>, Error & AwaitedError<U | V>>",
     ),
     StdMember::method(
         "catch",
-        "catch<U = T, F extends Error = never>(onRejected: (reason: E) => Awaitable<U, F>): Promise<U, F>",
-        &["onRejected: (reason: E) => Awaitable<U, F>"],
-        "Promise<U, F>",
+        "catch(onRejected?: Nullable<never>): Promise<T, E>",
+        &["onRejected?: Nullable<never>"],
+        "Promise<T, E>",
     ),
     StdMember::method(
         "finally",
-        "finally<F extends Error = never>(onFinally?: () => Awaitable<void, F>): Promise<T, E | F>",
-        &["onFinally?: () => Awaitable<void, F>"],
-        "Promise<T, E | F>",
+        "finally<U = never>(onFinally?: Nullable<PromiseFinallyHandler<U>>): Promise<T, E | AwaitedError<U>>",
+        &["onFinally?: Nullable<PromiseFinallyHandler<U>>"],
+        "Promise<T, E | AwaitedError<U>>",
     ),
 ];
 
@@ -1135,7 +2011,16 @@ const GENERATOR_CONTRACT: StdTypeContract = StdTypeContract {
     ],
     index_read: None,
     bases: &["Iterator", "Iterable", "Disposable"],
-    members: &[StdMember::method("dispose", "dispose(): void", &[], "void")],
+    members: &[
+        StdMember::method("next", "next(): Output", &[], "Output"),
+        StdMember::method(
+            "iterator",
+            "iterator(): Generator<T, R, Output>",
+            &[],
+            "Generator<T, R, Output>",
+        ),
+        StdMember::method("dispose", "dispose(): void", &[], "void"),
+    ],
 };
 
 const CONSTRUCTOR_CONTRACT: StdTypeContract = StdTypeContract {

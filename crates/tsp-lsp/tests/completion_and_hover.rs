@@ -2,8 +2,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
-use tsp_lsp::analysis;
 use tsp_lsp::server::Server;
+use tsp_lsp::{analysis, stdlib_files};
 
 const URI: &str = "file:///completion-and-hover.tsp";
 
@@ -153,6 +153,499 @@ fn assert_definition_in_std(server: &mut Server, source: &str, marker: &str) {
     assert!(
         definition.pointer("/result/range/start").is_some(),
         "definition range missing for {marker}: {definition}"
+    );
+}
+
+fn assert_std_member_definition(
+    server: &mut Server,
+    source: &str,
+    marker: &str,
+    module: &str,
+    owner: &str,
+    member: &str,
+) {
+    let start = source.find(marker).expect("definition marker");
+    let offset = start + marker.rfind('.').expect("member marker") + 1;
+    let definition = request(server, "textDocument/definition", source, offset);
+    let expected_uri = stdlib_files::file_uri(module).expect("standard-library URI");
+    assert_eq!(
+        definition.pointer("/result/uri").and_then(Value::as_str),
+        Some(expected_uri.as_str()),
+        "unexpected definition URI for {marker}: {definition}"
+    );
+    let file = stdlib_files::file(module).expect("standard-library file");
+    let span = file
+        .member_span(owner, member)
+        .expect("standard-library member span");
+    let expected_range = stdlib_files::range_json(module, span).expect("standard-library range");
+    assert_eq!(
+        definition.pointer("/result/range"),
+        Some(&expected_range),
+        "unexpected definition range for {marker}: {definition}"
+    );
+}
+
+fn assert_std_completion(source: &str, marker: &str, expected: &[&str]) {
+    let mut server = open(source);
+    let offset = source.find(marker).expect("completion marker") + marker.len();
+    let labels = completion_labels(&mut server, source, offset);
+    assert_contains(&labels, expected);
+}
+
+fn signature_labels(server: &mut Server, source: &str, marker: &str) -> Vec<String> {
+    request(
+        server,
+        "textDocument/signatureHelp",
+        source,
+        source.find(marker).expect("signature marker") + marker.len(),
+    )
+    .pointer("/result/signatures")
+    .and_then(Value::as_array)
+    .map(|signatures| {
+        signatures
+            .iter()
+            .filter_map(|signature| signature.get("label").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+#[test]
+fn core_std_contract_members_complete_for_collections_text_errors_and_promises() {
+    let collection_imports = concat!(
+        "import { Array, ReadonlyArray, Map, ReadonlyMap, Set, ReadonlySet, Iterator, Generator } ",
+        "from \"std/collections\"\n"
+    );
+
+    assert_std_completion(
+        &format!("{collection_imports}let arr: Array<Int> = Array.of(1)\narr."),
+        "arr.",
+        &[
+            "at",
+            "concat",
+            "copyWithin",
+            "entries",
+            "every",
+            "fill",
+            "filter",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "flat",
+            "flatMap",
+            "forEach",
+            "get",
+            "includes",
+            "indexOf",
+            "iterator",
+            "join",
+            "keys",
+            "lastIndexOf",
+            "length",
+            "map",
+            "pop",
+            "push",
+            "reduce",
+            "reduceRight",
+            "reverse",
+            "set",
+            "shift",
+            "slice",
+            "some",
+            "sort",
+            "splice",
+            "toReversed",
+            "toSorted",
+            "toSpliced",
+            "toString",
+            "unshift",
+            "values",
+            "with",
+        ],
+    );
+    assert_std_completion(
+        &format!("{collection_imports}let map: Map<String, Int> = new Map()\nmap."),
+        "map.",
+        &[
+            "clear",
+            "delete",
+            "entries",
+            "forEach",
+            "get",
+            "getOrInsert",
+            "getOrInsertComputed",
+            "has",
+            "iterator",
+            "keys",
+            "set",
+            "size",
+            "values",
+        ],
+    );
+    assert_std_completion(
+        &format!("{collection_imports}let set: Set<Int> = new Set()\nset."),
+        "set.",
+        &[
+            "add",
+            "clear",
+            "delete",
+            "difference",
+            "entries",
+            "forEach",
+            "has",
+            "intersection",
+            "isDisjointFrom",
+            "isSubsetOf",
+            "isSupersetOf",
+            "iterator",
+            "keys",
+            "size",
+            "symmetricDifference",
+            "union",
+            "values",
+        ],
+    );
+    assert_std_completion(
+        &format!("{collection_imports}let roArr: ReadonlyArray<Int> = Array.of(1)\nroArr."),
+        "roArr.",
+        &[
+            "at", "entries", "filter", "get", "iterator", "length", "map", "toString",
+        ],
+    );
+    assert_std_completion(
+        &format!("{collection_imports}let roMap: ReadonlyMap<String, Int> = new Map()\nroMap."),
+        "roMap.",
+        &[
+            "entries", "forEach", "get", "has", "iterator", "keys", "size", "values",
+        ],
+    );
+    assert_std_completion(
+        &format!("{collection_imports}let roSet: ReadonlySet<Int> = new Set()\nroSet."),
+        "roSet.",
+        &[
+            "difference",
+            "entries",
+            "forEach",
+            "has",
+            "intersection",
+            "isDisjointFrom",
+            "isSubsetOf",
+            "isSupersetOf",
+            "iterator",
+            "keys",
+            "size",
+            "symmetricDifference",
+            "union",
+            "values",
+        ],
+    );
+    assert_std_completion(
+        &format!(
+            "{collection_imports}let iterator: Iterator<Int> = Array.of(1).iterator()\niterator."
+        ),
+        "iterator.",
+        &["next"],
+    );
+    assert_std_completion(
+        &format!("{collection_imports}let generator: Generator<Int>\ngenerator."),
+        "generator.",
+        &["dispose", "iterator", "next"],
+    );
+    assert_std_completion(
+        "const str: String = \"text\"\nstr.",
+        "str.",
+        &[
+            "at",
+            "charAt",
+            "charCodeAt",
+            "codePointAt",
+            "concat",
+            "endsWith",
+            "includes",
+            "indexOf",
+            "isWellFormed",
+            "lastIndexOf",
+            "normalize",
+            "padEnd",
+            "padStart",
+            "repeat",
+            "slice",
+            "split",
+            "startsWith",
+            "substring",
+            "toLowerCase",
+            "toUpperCase",
+            "toString",
+            "toWellFormed",
+            "trim",
+            "trimEnd",
+            "trimStart",
+        ],
+    );
+    assert_std_completion(
+        "const error = new Error()\nerror.",
+        "error.",
+        &["cause", "message", "name", "stack", "toString"],
+    );
+    assert_std_completion(
+        "import { Promise } from \"std/async\"\nPromise.",
+        "Promise.",
+        &[
+            "all",
+            "allSettled",
+            "any",
+            "race",
+            "reject",
+            "resolve",
+            "try",
+            "withResolvers",
+        ],
+    );
+    assert_std_completion(
+        "import { Promise } from \"std/async\"\nlet promise: Promise<Int> = Promise.resolve(1)\npromise.",
+        "promise.",
+        &["catch", "finally", "then"],
+    );
+}
+
+#[test]
+fn core_std_member_hover_and_definition_use_declared_members() {
+    let source = concat!(
+        "import { Array, Map, Iterator, Generator } from \"std/collections\"\n",
+        "import { Promise } from \"std/async\"\n",
+        "let arr: Array<Int> = Array.of(1)\n",
+        "let map: Map<String, Int> = new Map()\n",
+        "let iterator: Iterator<Int> = arr.iterator()\n",
+        "let generator: Generator<Int>\n",
+        "let promise: Promise<Int> = Promise.resolve(1)\n",
+        "const str: String = \"text\"\n",
+        "const error = new Error()\n",
+        "arr.push\n",
+        "map.get\n",
+        "iterator.next\n",
+        "generator.dispose\n",
+        "str.toUpperCase\n",
+        "error.message\n",
+        "Promise.all\n",
+        "Promise.try\n",
+        "Promise.withResolvers\n",
+        "promise.then\n",
+        "promise.catch\n",
+        "promise.finally\n",
+    );
+    let mut server = open(source);
+
+    for (marker, expected) in [
+        ("arr.push", "push(...items: T[]): Int"),
+        ("map.get", "get(key: K): Optional<V>"),
+        ("iterator.next", "next(): Output"),
+        ("generator.dispose", "dispose(): void"),
+        ("str.toUpperCase", "toUpperCase(): String"),
+        ("error.message", "message: String"),
+        (
+            "Promise.all",
+            "all<T, R = void>(values: Iterable<T, R>): Promise<Array<Awaited<T>>, Error & AwaitedError<T>>",
+        ),
+        (
+            "Promise.try",
+            "try<T, Args = []>(callback: PromiseCallback<T, Args>, ...args: Args): Promise<Awaited<T>, Error & AwaitedError<T>>",
+        ),
+        (
+            "Promise.withResolvers",
+            "withResolvers<T = unknown, E extends Error = never>(): PromiseWithResolvers<T, E>",
+        ),
+        ("promise.then", "then<U, V>"),
+        ("promise.catch", "catch(onRejected?: Nullable<never>): Promise<T, E>"),
+        (
+            "promise.finally",
+            "finally<U = never>(onFinally?: Nullable<PromiseFinallyHandler<U>>): Promise<T, E | AwaitedError<U>>",
+        ),
+    ] {
+        let offset = source.find(marker).expect("hover marker") + marker.rfind('.').unwrap() + 1;
+        let hover = hover_text(&mut server, source, offset);
+        assert!(hover.contains(expected), "{marker} hover: {hover}");
+    }
+
+    for (marker, module, owner, member) in [
+        ("arr.push", "std/collections", "Array", "push"),
+        ("map.get", "std/collections", "Map", "get"),
+        ("iterator.next", "std/collections", "Iterator", "next"),
+        (
+            "generator.dispose",
+            "std/collections",
+            "Generator",
+            "dispose",
+        ),
+        ("str.toUpperCase", "std", "String", "toUpperCase"),
+        ("error.message", "std", "Error", "message"),
+        ("Promise.all", "std/async", "Promise", "all"),
+        ("Promise.try", "std/async", "Promise", "try"),
+        (
+            "Promise.withResolvers",
+            "std/async",
+            "Promise",
+            "withResolvers",
+        ),
+    ] {
+        assert_std_member_definition(&mut server, source, marker, module, owner, member);
+    }
+}
+
+#[test]
+fn core_std_signature_help_includes_declared_overloads() {
+    let cases = [
+        (
+            "import { Promise } from \"std/async\"\nPromise.resolve(",
+            "Promise.resolve(",
+            2usize,
+            "Promise.resolve",
+        ),
+        (
+            "import { Promise } from \"std/async\"\nPromise.all(",
+            "Promise.all(",
+            2usize,
+            "Promise.all",
+        ),
+        (
+            "import { Array } from \"std/collections\"\nlet arr: Array<Int> = Array.of(1)\narr.flat(",
+            "arr.flat(",
+            2usize,
+            "Array.flat",
+        ),
+        (
+            "import { Array } from \"std/collections\"\nlet arr: Array<Int> = Array.of(1)\narr.reduce(",
+            "arr.reduce(",
+            2usize,
+            "Array.reduce",
+        ),
+        (
+            "import { Array } from \"std/collections\"\nlet arr: Array<Int> = Array.of(1)\narr.reduceRight(",
+            "arr.reduceRight(",
+            2usize,
+            "Array.reduceRight",
+        ),
+        (
+            "import { Array } from \"std/collections\"\nlet arr: Array<Int> = Array.of(1)\narr.splice(",
+            "arr.splice(",
+            2usize,
+            "Array.splice",
+        ),
+        (
+            "import { Array } from \"std/collections\"\nlet arr: Array<Int> = Array.of(1)\narr.toSpliced(",
+            "arr.toSpliced(",
+            2usize,
+            "Array.toSpliced",
+        ),
+        (
+            "import { Map } from \"std/collections\"\nMap.groupBy(",
+            "Map.groupBy(",
+            2usize,
+            "Map.groupBy",
+        ),
+        (
+            "import { Promise } from \"std/async\"\nlet promise: Promise<Int> = Promise.resolve(1)\npromise.then(",
+            "promise.then(",
+            4usize,
+            "Promise.then",
+        ),
+        (
+            "import { Promise } from \"std/async\"\nlet promise: Promise<Int> = Promise.resolve(1)\npromise.catch(",
+            "promise.catch(",
+            3usize,
+            "Promise.catch",
+        ),
+        (
+            "import { Promise } from \"std/async\"\nlet promise: Promise<Int> = Promise.resolve(1)\npromise.finally(",
+            "promise.finally(",
+            1usize,
+            "Promise.finally",
+        ),
+        (
+            "import { Promise } from \"std/async\"\nPromise.try(",
+            "Promise.try(",
+            1usize,
+            "Promise.try",
+        ),
+        (
+            "import { Promise } from \"std/async\"\nPromise.withResolvers(",
+            "Promise.withResolvers(",
+            1usize,
+            "Promise.withResolvers",
+        ),
+        (
+            "const str: String = \"text\"\nstr.toUpperCase(",
+            "str.toUpperCase(",
+            1usize,
+            "String.toUpperCase",
+        ),
+        (
+            "const error = new Error()\nerror.toString(",
+            "error.toString(",
+            1usize,
+            "Error.toString",
+        ),
+    ];
+
+    for (source, marker, expected_count, label_prefix) in cases {
+        let mut server = open(source);
+        let labels = signature_labels(&mut server, source, marker);
+        assert_eq!(
+            labels.len(),
+            expected_count,
+            "{label_prefix} signatures: {labels:?}"
+        );
+        assert!(
+            labels.iter().all(|label| label.starts_with(label_prefix)),
+            "{label_prefix} signature labels: {labels:?}"
+        );
+    }
+}
+
+#[test]
+fn core_std_member_diagnostics_use_existing_checker_rules() {
+    let source = concat!(
+        "import { Array, Map } from \"std/collections\"\n",
+        "import { Promise } from \"std/async\"\n",
+        "let arr: Array<Int> = Array.of(1)\n",
+        "let map: Map<String, Int> = new Map()\n",
+        "arr.nope()\n",
+        "arr.at()\n",
+        "map.get()\n",
+        "Promise.all()\n",
+        "Promise.nope()\n",
+    );
+    let mut server = Server::new();
+    server.handle_message(json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+    }));
+    let notifications = open_existing(&mut server, URI, source);
+    let diagnostics = notifications
+        .iter()
+        .filter(|message| message["method"] == "textDocument/publishDiagnostics")
+        .flat_map(|message| {
+            message
+                .pointer("/params/diagnostics")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .collect::<Vec<_>>();
+    let codes = diagnostics
+        .iter()
+        .filter_map(|diagnostic| diagnostic["code"].as_str())
+        .collect::<Vec<_>>();
+    assert!(
+        codes.contains(&"member-not-found"),
+        "expected member-not-found diagnostics, got {diagnostics:?}"
+    );
+    assert!(
+        codes.contains(&"argument-count"),
+        "expected argument-count diagnostics, got {diagnostics:?}"
     );
 }
 

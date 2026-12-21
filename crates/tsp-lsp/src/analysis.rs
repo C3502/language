@@ -2480,28 +2480,44 @@ impl Analysis {
         let call = call_context(&tokens, offset)?;
         if call.member {
             if let Some(receiver) = call.receiver.as_deref() {
-                let signature = self
-                    .std_enum_at_receiver(receiver, offset)
-                    .and_then(|(module, enum_name)| {
-                        std_enum_signature(&module, &enum_name, &call.name)
-                    })
-                    .or_else(|| {
+                let mut signatures = Vec::new();
+                if let Some((module, enum_name)) = self.std_enum_at_receiver(receiver, offset) {
+                    signatures.extend(std_enum_signature(&module, &enum_name, &call.name));
+                }
+                if signatures.is_empty() {
+                    if let Some(member) =
                         self.std_prelude_member_at_receiver(receiver, &call.name, offset)
-                            .filter(|member| {
-                                member.kind == crate::stdlib_files::StdTypeMemberKind::Method
-                            })
-                            .and_then(|member| prelude_member_signature(&member))
-                    })
-                    .or_else(|| {
+                    {
+                        if member.kind == crate::stdlib_files::StdTypeMemberKind::Method {
+                            signatures = std_type_member_signatures(
+                                &member.module,
+                                &member.owner,
+                                &member.name,
+                                member.is_static,
+                            );
+                            if signatures.is_empty() {
+                                signatures.extend(prelude_member_signature(&member));
+                            }
+                        }
+                    }
+                }
+                if signatures.is_empty() {
+                    if let Some((contract, member, is_static)) =
                         self.std_contract_member_at_receiver(receiver, &call.name, offset)
-                            .map(|(contract, member, _)| std_contract_signature(contract, member))
-                    });
-                if let Some(signature) = signature {
-                    return Some(SignatureHelp {
-                        signatures: vec![signature],
-                        active_signature: 0,
-                        active_parameter: call.active_parameter,
-                    });
+                    {
+                        signatures = std_type_member_signatures(
+                            contract.specifier,
+                            contract.name,
+                            member.name,
+                            is_static,
+                        );
+                        if signatures.is_empty() {
+                            signatures.push(std_contract_signature(contract, member));
+                        }
+                    }
+                }
+                if !signatures.is_empty() {
+                    return signature_help_for_signatures(&call, signatures);
                 }
                 if let Some(member) = self.ast_member_at_receiver(receiver, &call.name, offset) {
                     return Some(SignatureHelp {
@@ -3621,6 +3637,101 @@ fn std_contract_signature(
             })
             .collect(),
     }
+}
+
+fn std_type_member_signatures(
+    module: &str,
+    owner: &str,
+    member_name: &str,
+    is_static: bool,
+) -> Vec<Signature> {
+    let Some(file) = crate::stdlib_files::file(module) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    file.type_members(owner)
+        .iter()
+        .filter(|member| {
+            member.name == member_name
+                && member.is_static == is_static
+                && member.kind == crate::stdlib_files::StdTypeMemberKind::Method
+        })
+        .filter_map(|member| signature_from_std_type_member(owner, member))
+        .filter(|signature| seen.insert(signature.label.clone()))
+        .collect()
+}
+
+fn normalize_std_signature(signature: &str) -> String {
+    let collapsed = signature.split_whitespace().collect::<Vec<_>>().join(" ");
+    collapsed
+        .replace("( ", "(")
+        .replace(" )", ")")
+        .replace(" ,", ",")
+        .replace(",)", ")")
+}
+
+fn signature_parameters_text(signature: &str) -> Option<&str> {
+    let open = signature.find('(')?;
+    let mut depth = 0usize;
+    for (offset, character) in signature[open..].char_indices() {
+        match character {
+            '(' => depth += 1,
+            ')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&signature[open + 1..open + offset]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn signature_from_std_type_member(
+    owner: &str,
+    member: &crate::stdlib_files::StdTypeMember,
+) -> Option<Signature> {
+    if member.kind != crate::stdlib_files::StdTypeMemberKind::Method {
+        return None;
+    }
+    let normalized = normalize_std_signature(&member.signature);
+    let signature = normalized.strip_prefix("static ").unwrap_or(&normalized);
+    let parameters = signature_parameters_text(signature)
+        .map(|text| split_top_level_types(text, ','))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|label| SignatureParameter {
+            type_name: label
+                .split_once(':')
+                .map(|(_, type_name)| type_name.trim().to_owned()),
+            optional: label
+                .split_once(':')
+                .is_some_and(|(name, _)| name.trim_end().ends_with('?')),
+            is_rest: label.starts_with("..."),
+            label,
+        })
+        .collect();
+    let return_type = member
+        .return_type
+        .as_deref()
+        .map(normalize_std_signature)
+        .or_else(|| {
+            signature
+                .rsplit_once("):")
+                .map(|(_, return_type)| return_type.trim().to_owned())
+        })
+        .unwrap_or_default();
+    Some(Signature {
+        declaration_index: 0,
+        name: member.name.clone(),
+        container: Some(owner.to_owned()),
+        member: true,
+        is_constructor: false,
+        label: format!("{owner}.{signature}"),
+        return_type: Some(return_type),
+        parameters,
+    })
 }
 
 fn prelude_member_signature(member: &PreludeMemberInfo) -> Option<Signature> {
@@ -9495,39 +9606,55 @@ async function run(): Promise<void> {
     #[test]
     fn advertises_spec_aligned_promise_static_signatures() {
         let promise = tsp::stdlib::type_contract("Promise").expect("Promise contract");
-        for method in promise
-            .members
-            .iter()
-            .filter(|member| member.is_static && matches!(member.name, "resolve" | "reject"))
-        {
+        for method in promise.members.iter().filter(|member| member.is_static) {
             assert!(
                 !method.signature.contains(" | "),
                 "Promise.{} must not use the removed union type syntax: {}",
                 method.name,
                 method.signature
             );
-            assert!(
-                method.signature.contains("E extends Error = never"),
-                "Promise.{} must constrain its rejection type: {}",
-                method.name,
-                method.signature
-            );
         }
-
-        let resolve = promise
-            .members
-            .iter()
-            .find(|method| method.name == "resolve" && method.is_static)
-            .expect("Promise.resolve signature");
-        assert!(resolve.signature.contains("value?: Awaitable<T, E>"));
-        assert!(!resolve.signature.contains("T |"));
 
         let reject = promise
             .members
             .iter()
             .find(|method| method.name == "reject" && method.is_static)
             .expect("Promise.reject signature");
+        assert!(
+            reject.signature.contains("E extends Error = never"),
+            "Promise.reject must constrain its rejection type: {}",
+            reject.signature
+        );
+
+        let resolve = promise
+            .members
+            .iter()
+            .find(|method| method.name == "resolve" && method.is_static)
+            .expect("Promise.resolve signature");
+        assert_eq!(resolve.signature, "resolve(): Promise<void>");
+        assert_eq!(resolve.return_type, Some("Promise<void>"));
+
         assert!(!reject.signature.contains("unknown"));
+
+        let try_method = promise
+            .members
+            .iter()
+            .find(|method| method.name == "try" && method.is_static)
+            .expect("Promise.try signature");
+        assert_eq!(
+            try_method.signature,
+            "try<T, Args = []>(callback: PromiseCallback<T, Args>, ...args: Args): Promise<Awaited<T>, Error & AwaitedError<T>>"
+        );
+
+        let with_resolvers = promise
+            .members
+            .iter()
+            .find(|method| method.name == "withResolvers" && method.is_static)
+            .expect("Promise.withResolvers signature");
+        assert_eq!(
+            with_resolvers.signature,
+            "withResolvers<T = unknown, E extends Error = never>(): PromiseWithResolvers<T, E>"
+        );
 
         let all_settled = promise
             .members

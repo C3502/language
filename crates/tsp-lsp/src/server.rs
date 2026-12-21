@@ -1612,10 +1612,25 @@ impl Server {
     /// the interface.
     fn std_definition_for_word(&self, document: &Document, word: &analysis::Word) -> Option<Value> {
         let analysis = document.analysis.as_ref()?;
-        if word.member {
-            return None;
-        }
         let info = analysis.std_word_info(word)?;
+        if word.member {
+            let span = if let (Some(enum_name), Some(member)) =
+                (info.enum_name.as_deref(), info.enum_member)
+            {
+                stdlib_files::file(&info.module)?.enum_member_span(enum_name, member.name)?
+            } else if let Some(member) = info.namespace_member.as_ref() {
+                member.span
+            } else if let Some(member) = info.prelude_member.as_ref() {
+                member.span
+            } else if let (Some(contract), Some(member)) = (info.contract, info.member) {
+                stdlib_files::file(contract.specifier)?.member_span(contract.name, member.name)?
+            } else {
+                return None;
+            };
+            let uri = stdlib_files::file_uri(&info.module)?;
+            let range = stdlib_files::range_json(&info.module, span)?;
+            return Some(json!({"uri": uri, "range": range}));
+        }
         let export = info.export?;
         if analysis.is_import_site(word) {
             return None;
@@ -10384,11 +10399,7 @@ customAnnotated()
                 "values.at",
                 "standard method `Array.at(index: Int): Optional<T>`",
             ),
-            (
-                39,
-                "pending.then",
-                "standard method `Promise.then<U = T, F extends Error = never>",
-            ),
+            (39, "pending.then", "standard method `Promise.then<U, V>"),
             (
                 40,
                 "Promise.all",

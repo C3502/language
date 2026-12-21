@@ -34,9 +34,55 @@ fn exposes_required_collection_and_string_members() {
     );
     assert_eq!(
         member_names("Array", false),
-        vec!["at", "length", "iterator", "pop", "push"]
+        vec![
+            "constructor",
+            "length",
+            "get",
+            "set",
+            "at",
+            "concat",
+            "copyWithin",
+            "entries",
+            "every",
+            "fill",
+            "filter",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "flat",
+            "flatMap",
+            "forEach",
+            "includes",
+            "indexOf",
+            "join",
+            "keys",
+            "lastIndexOf",
+            "map",
+            "pop",
+            "push",
+            "reduce",
+            "reduceRight",
+            "reverse",
+            "shift",
+            "slice",
+            "some",
+            "sort",
+            "splice",
+            "toReversed",
+            "toSorted",
+            "toSpliced",
+            "toString",
+            "unshift",
+            "values",
+            "with",
+            "iterator",
+        ]
     );
-    assert!(member_names("Array", true).is_empty());
+    assert_eq!(
+        member_names("Array", true),
+        vec!["from", "fromAsync", "isArray", "of"]
+    );
     assert_eq!(
         member("Array", "at", false).signature,
         "at(index: Int): Optional<T>"
@@ -45,17 +91,17 @@ fn exposes_required_collection_and_string_members() {
     assert!(member("Array", "length", false).readonly);
     assert_eq!(
         contract_member(array, "get", false)
-            .expect("Array inherits IndexReadable.get")
+            .expect("Array declares get")
             .1
             .signature,
-        "get(index: Index): Output"
+        "get(index: Int): T"
     );
     assert_eq!(
         contract_member(array, "set", false)
-            .expect("Array inherits IndexWritable.set")
+            .expect("Array declares set")
             .1
             .signature,
-        "set(index: Index, value: Value): void"
+        "set(index: Int, value: T): void"
     );
     assert_eq!(
         member("Array", "iterator", false).return_type,
@@ -120,12 +166,19 @@ fn exposes_map_and_set_collection_members() {
             "size",
             "clear",
             "delete",
+            "entries",
+            "forEach",
             "get",
+            "getOrInsert",
+            "getOrInsertComputed",
             "has",
-            "set"
+            "keys",
+            "set",
+            "values",
+            "iterator",
         ]
     );
-    assert!(member_names("Map", true).is_empty());
+    assert_eq!(member_names("Map", true), vec!["groupBy"]);
     assert_eq!(
         member("Map", "constructor", false).signature,
         "constructor<R = void>(iterable?: Nullable<Iterable<readonly [K, V], R>>)"
@@ -137,6 +190,14 @@ fn exposes_map_and_set_collection_members() {
     assert_eq!(
         member("Map", "set", false).signature,
         "set(key: K, value: V): Map<K, V>"
+    );
+    assert_eq!(
+        member("Map", "getOrInsert", false).signature,
+        "getOrInsert(key: K, value: V): V"
+    );
+    assert_eq!(
+        member("Map", "groupBy", true).signature,
+        "groupBy<T, Key, R = void>(items: Iterable<T, R>, callback: IndexedCallback<T, Key>): Map<Key, Array<T>>"
     );
     assert_eq!(member("Map", "size", false).signature, "readonly size: Int");
     assert!(member("Map", "size", false).readonly);
@@ -150,7 +211,26 @@ fn exposes_map_and_set_collection_members() {
     assert_eq!(set.bases, &["ReadonlySet"]);
     assert_eq!(
         member_names("Set", false),
-        vec!["constructor", "size", "add", "clear", "delete", "has"]
+        vec![
+            "constructor",
+            "size",
+            "add",
+            "clear",
+            "delete",
+            "difference",
+            "entries",
+            "forEach",
+            "has",
+            "intersection",
+            "isDisjointFrom",
+            "isSubsetOf",
+            "isSupersetOf",
+            "keys",
+            "symmetricDifference",
+            "union",
+            "values",
+            "iterator",
+        ]
     );
     assert!(member_names("Set", true).is_empty());
     assert_eq!(
@@ -218,20 +298,40 @@ fn exposes_promise_static_and_instance_contracts() {
     assert!(promise.type_parameters.contains(&"E extends Error = never"));
     assert_eq!(
         member_names("Promise", true),
-        vec!["resolve", "reject", "all", "allSettled", "any", "race"]
+        vec![
+            "resolve",
+            "reject",
+            "all",
+            "allSettled",
+            "any",
+            "race",
+            "try",
+            "withResolvers"
+        ]
     );
     assert_eq!(
         member_names("Promise", false),
-        vec!["then", "catch", "finally"]
+        vec!["constructor", "then", "catch", "finally"]
     );
 
-    for name in ["resolve", "reject"] {
-        let signature = member("Promise", name, true).signature;
-        assert!(
-            signature.contains("E extends Error = never"),
-            "Promise.{name} must retain the rejection constraint: {signature}"
-        );
-    }
+    let reject = member("Promise", "reject", true);
+    assert!(
+        reject.signature.contains("E extends Error = never"),
+        "Promise.reject must retain the rejection constraint: {}",
+        reject.signature
+    );
+    assert_eq!(
+        member("Promise", "resolve", true).signature,
+        "resolve(): Promise<void>"
+    );
+    assert_eq!(
+        member("Promise", "try", true).signature,
+        "try<T, Args = []>(callback: PromiseCallback<T, Args>, ...args: Args): Promise<Awaited<T>, Error & AwaitedError<T>>"
+    );
+    assert_eq!(
+        member("Promise", "withResolvers", true).signature,
+        "withResolvers<T = unknown, E extends Error = never>(): PromiseWithResolvers<T, E>"
+    );
     assert_eq!(
         member("Promise", "all", true).signature,
         "all<T, R = void>(values: Iterable<T, R>): Promise<Array<Awaited<T>>, Error & AwaitedError<T>>"
@@ -255,15 +355,15 @@ fn exposes_promise_static_and_instance_contracts() {
     );
     assert_eq!(
         member("Promise", "then", false).return_type,
-        Some("Promise<U, E | F>")
+        Some("Promise<Awaited<U | V>, Error & AwaitedError<U | V>>")
     );
     assert_eq!(
         member("Promise", "catch", false).return_type,
-        Some("Promise<U, F>")
+        Some("Promise<T, E>")
     );
     assert_eq!(
         member("Promise", "finally", false).return_type,
-        Some("Promise<T, E | F>")
+        Some("Promise<T, E | AwaitedError<U>>")
     );
 
     let settled = export("std/async", "PromiseSettledResult").expect("PromiseSettledResult export");
@@ -430,7 +530,14 @@ fn exposes_core_prelude_contracts_and_collection_base_contracts() {
         contract("ReadonlySet").bases,
         &["ReadonlySetLike", "Iterable"]
     );
-    assert!(contract("ReadonlySetLike").members.is_empty());
+    assert_eq!(
+        member_names("ReadonlySetLike", false),
+        vec!["size", "has", "keys"]
+    );
+    assert_eq!(
+        contract("ReadonlySetLike").members[0].signature,
+        "readonly size: Int"
+    );
 
     let int = contract("Int");
     assert_eq!(
