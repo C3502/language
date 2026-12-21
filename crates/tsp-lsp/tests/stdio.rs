@@ -371,8 +371,18 @@ fn serves_std_completions_and_relative_module_definitions_with_std_links() {
     let link_array = links["result"].as_array().expect("document links");
     // The two std specifiers resolve; "./types" has no file on disk here.
     assert_eq!(link_array.len(), 2, "{links:?}");
-    assert!(link_array.iter().any(|link| link["target"].as_str().is_some_and(|target| target.ends_with("std/index.d.tsp"))), "{links:?}");
-    assert!(link_array.iter().any(|link| link["target"].as_str().is_some_and(|target| target.ends_with("std/collections.d.tsp"))), "{links:?}");
+    assert!(
+        link_array.iter().any(|link| link["target"]
+            .as_str()
+            .is_some_and(|target| target.ends_with("std/index.d.tsp"))),
+        "{links:?}"
+    );
+    assert!(
+        link_array.iter().any(|link| link["target"]
+            .as_str()
+            .is_some_and(|target| target.ends_with("std/collections.d.tsp"))),
+        "{links:?}"
+    );
 }
 
 #[test]

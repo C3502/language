@@ -50,6 +50,16 @@ pub fn read_message<R: BufRead>(reader: &mut R) -> io::Result<Option<Value>> {
         )
     })?;
     if length > MAX_MESSAGE_SIZE {
+        // Drain the oversized body so the next frame can be parsed.
+        let mut drained = vec![0u8; length.min(1 << 20)];
+        let mut remaining = length;
+        while remaining > 0 {
+            let take = remaining.min(drained.len());
+            if reader.read_exact(&mut drained[..take]).is_err() {
+                break;
+            }
+            remaining -= take;
+        }
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "LSP message exceeds the maximum supported size",

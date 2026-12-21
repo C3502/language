@@ -3,7 +3,7 @@ use std::process::ExitCode;
 fn main() -> ExitCode {
     configure_environment();
     match tsp_lsp::run_stdio() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code as u8),
         Err(error) => {
             eprintln!("tsp-lsp: {error}");
             ExitCode::FAILURE

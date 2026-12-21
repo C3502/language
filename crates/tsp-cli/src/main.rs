@@ -320,7 +320,7 @@ fn run_check(inputs: &[String], json_output: bool, target: CompilationTarget) ->
 
 fn run_lsp() -> ExitCode {
     match tsp_lsp::run_stdio() {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code as u8),
         Err(error) => {
             eprintln!("error: language server failed: {error}");
             ExitCode::FAILURE

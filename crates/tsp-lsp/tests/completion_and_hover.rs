@@ -1425,11 +1425,27 @@ fn module_specifiers_hover_define_and_have_document_links() {
         source,
         0,
     );
-    let link_array = links.pointer("/result").and_then(Value::as_array).expect("document links");
+    let link_array = links
+        .pointer("/result")
+        .and_then(Value::as_array)
+        .expect("document links");
     assert_eq!(link_array.len(), 4, "{links:?}");
-    let targets: Vec<&str> = link_array.iter().filter_map(|link| link["target"].as_str()).collect();
-    assert!(targets.iter().any(|target| target.ends_with("std/process.d.tsp")), "{targets:?}");
-    assert!(targets.iter().any(|target| target.ends_with("std/index.d.tsp")), "{targets:?}");
+    let targets: Vec<&str> = link_array
+        .iter()
+        .filter_map(|link| link["target"].as_str())
+        .collect();
+    assert!(
+        targets
+            .iter()
+            .any(|target| target.ends_with("std/process.d.tsp")),
+        "{targets:?}"
+    );
+    assert!(
+        targets
+            .iter()
+            .any(|target| target.ends_with("std/index.d.tsp")),
+        "{targets:?}"
+    );
     assert!(targets.contains(&doc_uri.as_str()), "{targets:?}");
     assert!(targets.contains(&plain_uri.as_str()), "{targets:?}");
     fs::remove_dir_all(directory).expect("remove module test directory");

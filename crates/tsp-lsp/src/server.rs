@@ -55,6 +55,8 @@ pub struct Server {
     pending_server_requests: HashSet<String>,
     shutdown_requested: bool,
     exit_requested: bool,
+    initialized: bool,
+    exit_without_shutdown: bool,
 }
 
 impl Default for Server {
@@ -82,12 +84,39 @@ impl Server {
             pending_server_requests: HashSet::new(),
             shutdown_requested: false,
             exit_requested: false,
+            initialized: false,
+            exit_without_shutdown: false,
+        }
+    }
+
+    /// Process exit code implied by the session lifecycle: LSP requires
+    /// exit code 1 when `exit` arrives without a preceding `shutdown`.
+    pub fn exit_code(&self) -> i32 {
+        if self.exit_requested && self.exit_without_shutdown {
+            1
+        } else {
+            0
         }
     }
 
     pub fn run<R: BufRead, W: Write>(&mut self, mut reader: R, mut writer: W) -> io::Result<()> {
         while !self.exit_requested {
-            let Some(message) = read_message(&mut reader)? else {
+            let message = match read_message(&mut reader) {
+                Ok(message) => message,
+                // A malformed frame (bad JSON / header / missing
+                // Content-Length) must not kill the server: report a
+                // JSON-RPC parse error and resynchronize on the next frame.
+                Err(error) if error.kind() == io::ErrorKind::InvalidData => {
+                    let _ = write_message(
+                        &mut writer,
+                        &error_response(Value::Null, -32700, format!("parse error: {error}")),
+                    );
+                    continue;
+                }
+                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => break,
+                Err(error) => return Err(error),
+            };
+            let Some(message) = message else {
                 break;
             };
             for outgoing in self.handle_message(message) {
@@ -186,6 +215,43 @@ impl Server {
         };
         let params = message.get("params").cloned().unwrap_or(Value::Null);
 
+        if method == "exit" {
+            self.exit_without_shutdown = !self.shutdown_requested;
+            self.exit_requested = true;
+            return Vec::new();
+        }
+        if !self.initialized {
+            if method != "initialize" {
+                // Requests before initialize are rejected; stray
+                // notifications are ignored until the session starts.
+                return id
+                    .map(|id| {
+                        vec![error_response(
+                            id,
+                            -32002,
+                            "server has not been initialized",
+                        )]
+                    })
+                    .unwrap_or_default();
+            }
+            // An `initialize` notification carries no request to answer
+            // and must not reset session state.
+            if id.is_none() {
+                return Vec::new();
+            }
+            // Fall through to the initialize arm below.
+        } else if method == "initialize" {
+            return id
+                .map(|id| {
+                    vec![error_response(
+                        id,
+                        -32600,
+                        "server has already been initialized",
+                    )]
+                })
+                .unwrap_or_default();
+        }
+
         if self.shutdown_requested && !matches!(method, "shutdown" | "exit") {
             return id
                 .map(|id| {
@@ -200,6 +266,7 @@ impl Server {
 
         match method {
             "initialize" => {
+                self.initialized = true;
                 if let Some(target) =
                     compilation_target_from_config(params.get("initializationOptions"))
                 {
@@ -247,8 +314,7 @@ impl Server {
                     .unwrap_or_default()
             }
             "exit" => {
-                self.exit_requested = true;
-                Vec::new()
+                unreachable!("exit is handled before dispatch")
             }
             "textDocument/didOpen" => self.did_open(params),
             "textDocument/didChange" => self.did_change(params),
@@ -2699,10 +2765,12 @@ fn folder_paths(folders: &Value) -> impl Iterator<Item = PathBuf> + '_ {
         .map(|path| normalize_path(&path))
 }
 
-pub fn run_stdio() -> io::Result<()> {
+pub fn run_stdio() -> io::Result<i32> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    Server::new().run(stdin.lock(), stdout.lock())
+    let mut server = Server::new();
+    server.run(stdin.lock(), stdout.lock())?;
+    Ok(server.exit_code())
 }
 
 fn lsp_diagnostic(
@@ -8026,6 +8094,12 @@ mod tests {
 
         let opened = server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -8061,6 +8135,12 @@ mod tests {
         let valid_source = format!("export {signature}");
         let invalid_source = format!("export {signature} {{ return \"value\" }}");
         let open = |server: &mut Server, uri: &str, text: &str| {
+            server.handle_message(json!({
+                "jsonrpc": "2.0",
+                "id": "__test_initialize__",
+                "method": "initialize",
+                "params": {}
+            }));
             server.handle_message(json!({
                 "jsonrpc": "2.0",
                 "method": "textDocument/didOpen",
@@ -8245,6 +8325,12 @@ platformName()
 "#;
         let opened = server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -8329,6 +8415,12 @@ native()
 const selected = native
 "#;
         let uri = "file:///target-e2e.tsp";
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         let opened = server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -8523,6 +8615,12 @@ customAnnotated()
         let uri = "file:///shadowed-target-annotation.tsp";
         let opened = server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -8555,6 +8653,12 @@ customAnnotated()
     fn keeps_analysis_for_validation_diagnostics() {
         let mut server = Server::new();
         let source = "class Box {\n  value: Int;\n  value: String;\n}\n";
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         let opened = server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -8593,6 +8697,12 @@ customAnnotated()
     fn resolves_hover_definition_and_references() {
         let mut server = Server::new();
         let source = "const answer = 42;\nconst copy = answer;\n";
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -8666,6 +8776,12 @@ customAnnotated()
             "const user: User = new User();\n",
             "user.greet();\n",
         );
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -8755,6 +8871,12 @@ customAnnotated()
         let mut server = Server::new();
         server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -8815,6 +8937,12 @@ customAnnotated()
     #[test]
     fn clears_analysis_after_a_parse_failure() {
         let mut server = Server::new();
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -8878,6 +9006,12 @@ customAnnotated()
     #[test]
     fn rejects_reserved_words_and_guards_prepare_rename() {
         let mut server = Server::new();
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -8965,6 +9099,12 @@ customAnnotated()
             "const role: Models.Admin.Role = new Models.Admin.Role();\n",
             "type Missing = Models.Hidden;\n",
         );
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -9055,6 +9195,12 @@ customAnnotated()
             "const first: Value = 1;\n",
             "const second: Value = first;\n",
         );
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -9168,6 +9314,12 @@ customAnnotated()
         );
         server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -9233,6 +9385,12 @@ customAnnotated()
         let source = "import { Value } from \"./😀/types\";\n";
         server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -9280,6 +9438,100 @@ customAnnotated()
             definition.pointer("/result/uri"),
             Some(&json!("file:///workspace/%F0%9F%98%80/types.tsp"))
         );
+    }
+
+    #[test]
+    fn rejects_requests_before_initialize_and_duplicate_initialize() {
+        let mut server = Server::new();
+        let early = server.handle_message(json!({
+            "jsonrpc": "2.0", "id": 1, "method": "textDocument/hover",
+            "params": {"textDocument": {"uri": "file:///x.tsp"}, "position": {"line": 0, "character": 0}}
+        }));
+        assert_eq!(early[0].pointer("/error/code"), Some(&json!(-32002)));
+        // Notifications before initialize are ignored, not answered.
+        assert!(server
+            .handle_message(json!({
+                "jsonrpc": "2.0", "method": "initialized", "params": {}
+            }))
+            .is_empty());
+        // An initialize notification must not start the session.
+        assert!(server
+            .handle_message(json!({
+                "jsonrpc": "2.0", "method": "initialize", "params": {}
+            }))
+            .is_empty());
+        assert_eq!(server.exit_code(), 0);
+        let init = server.handle_message(json!({
+            "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": {}
+        }));
+        assert_eq!(init.len(), 1);
+        let duplicate = server.handle_message(json!({
+            "jsonrpc": "2.0", "id": 3, "method": "initialize", "params": {}
+        }));
+        assert_eq!(duplicate[0].pointer("/error/code"), Some(&json!(-32600)));
+        // Exit without shutdown => exit code 1; with shutdown => 0.
+        server.handle_message(json!({"jsonrpc": "2.0", "method": "exit"}));
+        assert_eq!(server.exit_code(), 1);
+
+        let mut clean = Server::new();
+        clean.handle_message(
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+        );
+        clean.handle_message(json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}));
+        clean.handle_message(json!({"jsonrpc": "2.0", "method": "exit"}));
+        assert_eq!(clean.exit_code(), 0);
+    }
+
+    #[test]
+    fn survives_malformed_frames_and_answers_parse_errors() {
+        use crate::protocol::write_message;
+        use std::io::Cursor;
+        let mut input = Vec::new();
+        // Garbage header line, then a valid initialize frame.
+        input.extend_from_slice(b"garbage-header\r\n");
+        write_message(
+            &mut input,
+            &json!({
+                "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}
+            }),
+        )
+        .unwrap();
+        // Bad JSON body with a correct Content-Length, then shutdown.
+        let bad_body = b"{not json";
+        input.extend_from_slice(format!("Content-Length: {}\r\n\r\n", bad_body.len()).as_bytes());
+        input.extend_from_slice(bad_body);
+        write_message(
+            &mut input,
+            &json!({"jsonrpc": "2.0", "id": 2, "method": "shutdown"}),
+        )
+        .unwrap();
+        write_message(&mut input, &json!({"jsonrpc": "2.0", "method": "exit"})).unwrap();
+        let mut server = Server::new();
+        let mut output = Vec::new();
+        server.run(Cursor::new(input), &mut output).unwrap();
+        let mut reader = Cursor::new(output);
+        let mut messages = Vec::new();
+        while let Some(message) = crate::protocol::read_message(&mut reader).unwrap() {
+            messages.push(message);
+        }
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.pointer("/error/code") == Some(&json!(-32700))),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.get("id") == Some(&json!(1))
+                    && m.pointer("/result/capabilities").is_some()),
+            "{messages:?}"
+        );
+        assert!(
+            messages.iter().any(|m| m.get("id") == Some(&json!(2))),
+            "{messages:?}"
+        );
+        assert_eq!(server.exit_code(), 0);
     }
 
     #[test]
@@ -9477,6 +9729,12 @@ customAnnotated()
         );
         server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -9555,6 +9813,12 @@ customAnnotated()
             .is_some_and(|value| value.starts_with("```tsp\nmodule \"std/collections\"\n```")));
 
         let source = "import { Value } from \"./types\";\nconst copy = Value;\n";
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -9641,6 +9905,12 @@ customAnnotated()
         let source = "import {  } from \"std\";\n";
         server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -9676,6 +9946,12 @@ customAnnotated()
         let source = "import { Value } from \"std\";\n";
         server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -9708,6 +9984,12 @@ customAnnotated()
         let source = "import * as Std from \"std/collections\";\nStd.";
         server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -9736,6 +10018,12 @@ customAnnotated()
             })));
 
         let source = "import {  } from \"std/unknown\";\n";
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -11963,6 +12251,12 @@ customAnnotated()
         let mut server = Server::new();
         let opened = server.handle_message(json!({
             "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
                 "textDocument": {
@@ -12529,6 +12823,12 @@ customAnnotated()
         );
         let uri = "file:///published-match-diagnostic.tsp";
         let mut server = Server::new();
+        let opened = server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         let opened = server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
@@ -13122,6 +13422,14 @@ class Admin extends User {}
     }
 
     fn open_document(server: &mut Server, uri: &str, text: &str) {
+        // The server rejects requests/notifications before `initialize`;
+        // a duplicate initialize is ignored, so this is safe to repeat.
+        server.handle_message(json!({
+            "jsonrpc": "2.0",
+            "id": "__test_initialize__",
+            "method": "initialize",
+            "params": {}
+        }));
         server.handle_message(json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
